@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-19-claude-rules-odbc-behavior-sql-unbind-bookmark — `.claude/rules/odbc-behavior.md` SQLBindCol bullet omits the `SQL_UNBIND` bookmark exception — open
+- Function: docs
+- Needed: an operator edit to `.claude/rules/odbc-behavior.md`; the lane cannot write `.claude/`.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-claude-rules-odbc-behavior-sql-unbind-bookmark`
+
 ### DEF-2026-12-19-static-analysis-coverage-codeql-rust-only — Static analysis coverage: CodeQL analyzes Rust only — open
 - Function: ci
 - Needed: decide whether to add `csharp`/`java-kotlin`/`actions` to the CodeQL matrix, enable GitHub Code Quality, or accept the gap; revisit when the samples ship in a release, a C#/Java sidecar becomes a supported implementation, a C#/Java security issue appears, or CI has budget for a compiled-language CodeQL build.
@@ -27,16 +32,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLBindParameter
 - Needed: add `SQL_TIME`/`SQL_TIMESTAMP` (10/11) to `decimal_digits_is_mapped` so a negative `DecimalDigits` is `HY104`, with a test; separate fix PR per D4.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-decimal-digits-validation-misses-2x-time-types`
-
-### DEF-2026-12-19-sql-unbind-clears-the-bookmark-record — `SQLFreeStmt(SQL_UNBIND)` clears the bookmark record — open
-- Function: SQLFreeStmt
-- Needed: keep the bookmark record on `SQL_UNBIND` (the reference says it does not unbind the bookmark column), correct the phase-0/phase-2 spec lines, and add a test; separate fix PR per D4.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-sql-unbind-clears-the-bookmark-record`
-
-### DEF-2026-12-19-null-data-writes-the-separate-length-buffer — NULL data writes `SQL_NULL_DATA` to the separate octet-length buffer — open
-- Function: SQLFetch
-- Needed: leave the separate octet-length buffer unmodified on NULL data per the SQLFetch reference, update the pinned test, and add a test; separate fix PR per D4.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-null-data-writes-the-separate-length-buffer`
 
 ### DEF-2026-12-19-sqlsetpos-position-moves-the-rowset — `SQLSetPos(SQL_POSITION)` moves the rowset start — open
 - Function: SQLSetPos
@@ -93,11 +88,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: cross-cutting
 - Needed: a forwarding decision — a `get_info` extension or a capability bit in `HelloRes…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-sql-txn-capable-stays-at-the-reference-d`
-
-### DEF-2026-12-17-b1-residual-the-statement-text-cap-and-i — B1 residual: the statement-text cap and… — open (partially resolved)
-- Function: cross-cutting
-- Needed: raise the statement-text cap toward the 64 MiB gRPC message bound minus headroo…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-b1-residual-the-statement-text-cap-and-i`
 
 ### DEF-2026-12-17-secrets-auth-hardening-accepted-limitati — Secrets/auth hardening accepted limitat… — accepted
 - Function: cross-cutting

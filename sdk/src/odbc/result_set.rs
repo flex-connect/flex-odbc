@@ -2023,11 +2023,10 @@ pub(crate) unsafe fn bind_offset(bind_type: SQLLEN, offset_pointer: usize) -> is
 
 /// Write the indicator and octet-length cells for one bound value.
 ///
-/// When the two addresses differ, the reference's separate-buffer rule applies:
-/// the indicator reports only `SQL_NULL_DATA` (0 for non-NULL data) and the
-/// octet-length cell reports the converted length. When the octet-length
-/// address is absent (0) or the same as the indicator, the one cell reports the
-/// length. A NULL value writes `SQL_NULL_DATA` to both cells.
+/// Separate addresses follow the reference: the indicator reports
+/// `SQL_NULL_DATA` (0 for non-NULL data) and the octet-length cell reports the
+/// converted length. A NULL value writes `SQL_NULL_DATA` to the indicator only
+/// and leaves a separate octet-length cell unmodified; a shared cell gets it.
 ///
 /// # Safety
 ///
@@ -2040,10 +2039,6 @@ unsafe fn write_bound_lengths(indicator: usize, octet_length: usize, value: SQLL
             // offset may leave it unaligned.
             unsafe { (indicator as *mut SQLLEN).write_unaligned(SQL_NULL_DATA) };
         }
-        if separate {
-            // SAFETY: as above, for the separate octet-length cell.
-            unsafe { (octet_length as *mut SQLLEN).write_unaligned(SQL_NULL_DATA) };
-        }
         return;
     }
     if separate {
@@ -2053,16 +2048,13 @@ unsafe fn write_bound_lengths(indicator: usize, octet_length: usize, value: SQLL
         }
         // SAFETY: as above, for the separate octet-length cell.
         unsafe { (octet_length as *mut SQLLEN).write_unaligned(value) };
-    } else {
-        let cell = if octet_length != 0 {
-            octet_length
-        } else {
-            indicator
+    } else if octet_length != 0 || indicator != 0 {
+        let cell = match octet_length {
+            0 => indicator,
+            _ => octet_length,
         };
-        if cell != 0 {
-            // SAFETY: as above.
-            unsafe { (cell as *mut SQLLEN).write_unaligned(value) };
-        }
+        // SAFETY: as above.
+        unsafe { (cell as *mut SQLLEN).write_unaligned(value) };
     }
 }
 
@@ -2651,20 +2643,9 @@ mod tests {
     }
 
     #[test]
-    fn separate_indicator_and_octet_length_buffers_both_report_null_data() {
+    fn separate_indicator_and_octet_length_buffers_leave_the_length_cell_on_null_data() {
         let diags = DiagSink::new();
-        let page = Page {
-            rows: vec![Row {
-                bookmark: 0,
-                cells: vec![Cell {
-                    null: true,
-                    value: None,
-                }],
-            }],
-            has_more: false,
-            ..Default::default()
-        };
-        let result_set = positioned(text_result(-9), page);
+        let result_set = positioned(text_result(-9), null_cell_page());
         let mut data = [0xFFu8; 64];
         let mut indicator: SQLLEN = 0;
         let mut length: SQLLEN = 0;
@@ -2675,14 +2656,33 @@ mod tests {
         );
         separate.octet_length = &mut length as *mut SQLLEN as usize;
         let bindings = [(1, separate)];
-
         // SAFETY: the buffers are sized for the binding above.
         let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
-
         assert_eq!(return_code, SQL_SUCCESS);
         assert_eq!(indicator, SQL_NULL_DATA);
-        assert_eq!(length, SQL_NULL_DATA);
+        assert_eq!(length, 0, "a NULL cell leaves the length cell alone");
         assert_eq!(data, [0xFFu8; 64], "a NULL cell leaves the data untouched");
+    }
+
+    #[test]
+    fn separate_octet_length_buffer_keeps_its_sentinel_on_null_data() {
+        let diags = DiagSink::new();
+        let result_set = positioned(text_result(-9), null_cell_page());
+        let mut data = [0xFFu8; 64];
+        let mut indicator: SQLLEN = 0;
+        let mut length: SQLLEN = 77;
+        let mut separate = binding(
+            data.as_mut_ptr() as usize,
+            64,
+            &mut indicator as *mut SQLLEN as usize,
+        );
+        separate.octet_length = &mut length as *mut SQLLEN as usize;
+        let bindings = [(1, separate)];
+        // SAFETY: the buffers are sized for the binding above.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, SQL_NULL_DATA);
+        assert_eq!(length, 77, "a NULL cell leaves the length cell alone");
     }
 
     #[test]

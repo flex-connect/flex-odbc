@@ -48,12 +48,12 @@ capability-negotiated (ADR 0007, ADR 0008; see
 with mutual TLS or a file-based bearer token; there is no plaintext mode.
 Data-source authentication is host-side and independent of the transport: the
 family is inferred from the connection string (anonymous, Basic, UID-only,
-bearer, API key, OAuth2 with PKCE, or Windows integrated via
-`Trusted_Connection`/`Integrated Security`; certificate keys are recognized and
-fail closed `IM001` until that family lands), secrets are literal connection-string
+bearer, API key, OAuth2 with PKCE, Windows integrated via
+`Trusted_Connection`/`Integrated Security`, or certificate via
+`CertificateThumbprint`/`CertificateFile`), secrets are literal connection-string
 values (the removed file, environment-variable, and placement keys are
 `IM001`), and a sidecar can advertise its accepted
-methods and OAuth2 provider metadata (ADR 0009; see
+methods and OAuth2 provider metadata (ADR 0009, ADR 0011; see
 [docs/adr/0009-data-source-auth.md](docs/adr/0009-data-source-auth.md)).
 Configuration comes only from the `ODBCINST.INI` driver key:
 `ProtocolType=protobuf` and `TransportEndpoint=https://host[:port]` are
@@ -115,17 +115,22 @@ Server, never hand-written; see [BUILD.md](./BUILD.md) for the baseline tool.
 
 ## 📚 Documentation
 
-- [BUILD.md](./BUILD.md) — prerequisites, building, testing, and protobuf generation.
-- [DEVELOPMENT.md](./DEVELOPMENT.md) — repository layout, layers, and test strategy.
-- [docs/ai-assisted-development.md](./docs/ai-assisted-development.md) — the agentic development workflow: roles, queue, boundaries, blocked-task recovery, and how to validate it.
-- [docs/security/agreed-findings.md](./docs/security/agreed-findings.md) — the cumulative security audit ledger: re-reviews of dismissed CodeQL alerts and policy/code drift. Run it with `scripts/audit.ps1 -Kind security`; the policy is [docs/security-review.md](./docs/security-review.md).
-- [docs/workflow/agreed-findings.md](./docs/workflow/agreed-findings.md) — cumulative workflow audit ledger: documented roles, boundaries, invariants, and log/status rules mapped to code and self-tests, in both directions.
-- [docs/memory/agreed-findings.md](./docs/memory/agreed-findings.md) — cumulative memory audit ledger: handle, FFI, transport, result-buffer, conversion, and static-cache ownership mapped to release paths and bounds, with a proof status per finding. Run it with `scripts/audit.ps1 -Kind memory`.
-- [docs/performance/agreed-findings.md](./docs/performance/agreed-findings.md) — cumulative performance audit ledger: measured hot paths, benchmark coverage, and machine-tagged `P` findings. Run it with `scripts/audit.ps1 -Kind performance`; the benchmark is [ADR 0016](./docs/adr/0016-performance-benchmarking.md).
-- [docs/odbc-support.md](./docs/odbc-support.md) — supported ODBC entrypoints by use case, with status and notes.
-- [docs/strategic-direction.md](./docs/strategic-direction.md) — next bets after the Java/Power BI milestone: the four directions, the data-source gap analysis, and the recommendation.
+**Using flex-odbc**
+
+- [BUILD.md](./BUILD.md) — prerequisites, building the driver, and running the tests.
+- [docs/odbc-support.md](./docs/odbc-support.md) — supported ODBC entrypoints by use case, with status and known gaps.
 - [docs/sidecar-guide.md](./docs/sidecar-guide.md) — how to write a sidecar: lifecycle, protocol, paging, SQLSTATEs, timeouts, configuration, and testing.
-- [docs/adr/](./docs/adr/) — architecture decisions, including ADR 0010 (scrollable static cursors, `SQLFetchScroll`, and `SQLExtendedFetch`).
+- [docs/grpc-deployment.md](./docs/grpc-deployment.md) — TLS gRPC deployment, certificates, tokens, and configuration.
+
+**Contributing**
+
+- [DEVELOPMENT.md](./DEVELOPMENT.md) — repository layout, layers, and test strategy.
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — branch/PR process and code style.
+- [docs/ai-assisted-development.md](./docs/ai-assisted-development.md) — the agentic development workflow: roles, queue, boundaries, and blocked-task recovery.
+- [docs/adr/](./docs/adr/) — architecture decisions.
+- [docs/roadmap.md](./docs/roadmap.md) — implementation roadmap and phase ledger.
+
+**Project**
+
 - [SECURITY.md](./SECURITY.md) — supported versions and how to report a vulnerability privately.
 - [CHANGELOG.md](./CHANGELOG.md) — release notes for the current version.

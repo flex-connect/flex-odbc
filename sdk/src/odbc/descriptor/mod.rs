@@ -976,11 +976,13 @@ impl Descriptor {
         }
     }
 
-    /// Release every column binding (`SQLFreeStmt(SQL_UNBIND)`). The records
-    /// are cleared, so the ARD's `SQL_DESC_COUNT` returns to 0.
+    /// Release every ordinary column binding (`SQLFreeStmt(SQL_UNBIND)`). The
+    /// 1-based records are cleared, so the ARD's `SQL_DESC_COUNT` returns to 0.
+    /// The column-0 bookmark record and its binding are kept: the reference
+    /// says `SQL_UNBIND` does not unbind the bookmark column (unbinding it is a
+    /// null `SQL_DESC_DATA_PTR` write on record 0).
     pub fn clear_bindings(&self) {
         lock(&self.records).clear();
-        *lock(&self.bookmark) = BookmarkRecordFields::default();
     }
 
     /// The bound columns in ascending column order, with a binding attached.
@@ -4793,6 +4795,53 @@ mod tests {
             ard.bookmark_numeric(BookmarkMode::Fixed, SQL_DESC_OCTET_LENGTH),
             Some(4)
         );
+    }
+
+    #[test]
+    fn clear_bindings_keeps_the_bookmark_record_and_its_binding() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
+        let ordinary = ColumnBinding {
+            target_type: SQL_C_CHAR,
+            target_value: 0x1000,
+            buffer_length: 64,
+            indicator: 0x2000,
+            octet_length: 0x2000,
+        };
+        let bookmark = ColumnBinding {
+            target_type: SQL_C_BINARY,
+            target_value: 0x3000,
+            buffer_length: 8,
+            indicator: 0x4000,
+            octet_length: 0,
+        };
+        ard.bind_column(1, ordinary).expect("bind column 1");
+        ard.bind_bookmark(bookmark);
+        assert_eq!(ard.record_count(), 1);
+
+        ard.clear_bindings();
+
+        assert!(ard.records().is_empty());
+        assert!(ard.bound_columns().is_empty());
+        assert_eq!(ard.record_count(), 0);
+        assert_eq!(
+            ard.bookmark_numeric(BookmarkMode::Variable, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_C_BINARY))
+        );
+        assert_eq!(
+            ard.bookmark_numeric(BookmarkMode::Variable, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_C_BINARY))
+        );
+        assert_eq!(
+            ard.bookmark_numeric(BookmarkMode::Variable, SQL_DESC_OCTET_LENGTH),
+            Some(8)
+        );
+        assert_eq!(ard.bookmark_pointer(SQL_DESC_DATA_PTR), Some(0x3000));
+        assert_eq!(ard.bookmark_pointer(SQL_DESC_INDICATOR_PTR), Some(0x4000));
+        assert_eq!(
+            ard.bookmark_pointer(SQL_DESC_OCTET_LENGTH_PTR),
+            Some(0x4000)
+        );
+        assert_eq!(ard.bookmark_binding(BookmarkMode::Variable), Some(bookmark));
     }
 
     #[test]

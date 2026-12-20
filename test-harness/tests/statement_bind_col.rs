@@ -808,7 +808,8 @@ fn bind_col_odbc2_signed_targets_keep_their_descriptor_value() {
 
 /// `SQLBindCol` writes the length to `SQL_DESC_OCTET_LENGTH_PTR` when that is a
 /// separate buffer from the indicator: the indicator returns only
-/// `SQL_NULL_DATA`, the octet-length cell returns every other value.
+/// `SQL_NULL_DATA`, the octet-length cell returns every other value and is left
+/// unmodified on NULL data.
 #[test]
 fn bind_col_separate_indicator_and_octet_length() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
@@ -905,7 +906,10 @@ fn bind_col_separate_indicator_and_octet_length() {
     );
     assert_eq!(fetch(stmt), SQL_SUCCESS);
     assert_eq!(null_indicator, SQL_NULL_DATA);
-    assert_eq!(null_octet_length, SQL_NULL_DATA);
+    assert_eq!(
+        null_octet_length, 77,
+        "a NULL cell leaves the separate octet-length cell unmodified"
+    );
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");

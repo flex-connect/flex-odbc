@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::DriverError;
 
 /// Shared execution path behind `SQLExecDirect` and `SQLExecDirectW`.
 ///
@@ -292,6 +293,25 @@ pub(super) fn normalize_wide_statement(units: &[u16]) -> Result<String, OdbcErro
     String::from_utf16(&normalized).map_err(|_| invalid_statement_encoding())
 }
 
+/// Map a statement-text reader error: over-cap text is `HY000`, and any other
+/// invalid length is `HY090`.
+fn statement_text_error(stmt: &handles::Statement, error: DriverError) -> SQLRETURN {
+    match error {
+        DriverError::StringTooLong => {
+            stmt.diags().set(
+                SqlState::GeneralError,
+                0,
+                "Statement text exceeds the maximum allowed length",
+            );
+            SQL_ERROR
+        }
+        DriverError::InvalidLength(_) => {
+            stmt.diags().invalid_length_detail(error);
+            SQL_ERROR
+        }
+    }
+}
+
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLExecDirect(
     statement_handle: SQLHSTMT,
@@ -323,12 +343,9 @@ pub unsafe extern "system" fn SQLExecDirect(
 
         // SAFETY: the caller guarantees the buffer is readable for
         // `text_length` bytes, or NUL-terminated for SQL_NTS.
-        let bytes = match unsafe { read_bytes(statement_text, text_length) } {
+        let bytes = match unsafe { read_statement_bytes(statement_text, text_length) } {
             Ok(bytes) => bytes,
-            Err(error) => {
-                stmt.diags().invalid_length_detail(error);
-                return SQL_ERROR;
-            }
+            Err(error) => return statement_text_error(&stmt, error),
         };
         // Decode the validated CP_ACP bytes strictly and normalize once before
         // the wire (ADR 0017 §2, §7). Invalid input is `22018` with no request.
@@ -379,12 +396,9 @@ pub unsafe extern "system" fn SQLExecDirectW(
 
         // SAFETY: the caller guarantees the buffer is readable for
         // `text_length` units, or NUL-terminated for SQL_NTS.
-        let units = match unsafe { read_wide_units(statement_text, text_length) } {
+        let units = match unsafe { read_statement_wide_units(statement_text, text_length) } {
             Ok(units) => units,
-            Err(error) => {
-                stmt.diags().invalid_length_detail(error);
-                return SQL_ERROR;
-            }
+            Err(error) => return statement_text_error(&stmt, error),
         };
         // Normalize the validated code units and convert strictly to UTF-8
         // (ADR 0017 §2, §7). A lone surrogate is `22018` with no request.
@@ -520,12 +534,9 @@ pub unsafe extern "system" fn SQLPrepare(
 
         // SAFETY: the caller guarantees the buffer is readable for
         // `text_length` bytes, or NUL-terminated for SQL_NTS.
-        let bytes = match unsafe { read_bytes(statement_text, text_length) } {
+        let bytes = match unsafe { read_statement_bytes(statement_text, text_length) } {
             Ok(bytes) => bytes,
-            Err(error) => {
-                stmt.diags().invalid_length_detail(error);
-                return SQL_ERROR;
-            }
+            Err(error) => return statement_text_error(&stmt, error),
         };
         // The reference does not permit preparing over an open cursor, whether
         // it was fetched or not; close it first.
@@ -584,12 +595,9 @@ pub unsafe extern "system" fn SQLPrepareW(
 
         // SAFETY: the caller guarantees the buffer is readable for
         // `text_length` units, or NUL-terminated for SQL_NTS.
-        let units = match unsafe { read_wide_units(statement_text, text_length) } {
+        let units = match unsafe { read_statement_wide_units(statement_text, text_length) } {
             Ok(units) => units,
-            Err(error) => {
-                stmt.diags().invalid_length_detail(error);
-                return SQL_ERROR;
-            }
+            Err(error) => return statement_text_error(&stmt, error),
         };
         // The reference does not permit preparing over an open cursor, whether
         // it was fetched or not; close it first.

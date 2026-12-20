@@ -39,7 +39,8 @@ The reference defines the options as:
 - `SQL_DROP` — deprecated; the Driver Manager maps the call to
   `SQLFreeHandle(SQL_HANDLE_STMT, StatementHandle)`.
 - `SQL_UNBIND` — sets the ARD `SQL_DESC_COUNT` to 0, releasing column buffers
-  bound by `SQLBindCol`. The bookmark column is not unbound.
+  bound by `SQLBindCol`. The bookmark column is not unbound; the bookmark record
+  and its binding survive.
 - `SQL_RESET_PARAMS` — sets the APD `SQL_DESC_COUNT` to 0, releasing parameter
   buffers set by `SQLBindParameter`.
 
@@ -78,7 +79,9 @@ handle is `SQL_INVALID_HANDLE` like any other statement call
 Because `SQLBindCol` and `SQLBindParameter` are not implemented, no column or
 parameter buffers exist to release: `SQL_UNBIND` and `SQL_RESET_PARAMS` can only
 prove that the options are accepted. `SQLBindCol`/`SQLBindParameter` coverage
-belongs to those entrypoints when they land.
+belongs to those entrypoints when they land. The reference's bookmark rule for
+`SQL_UNBIND` (the bookmark column is not unbound) is host-local ARD state; see
+the host-local test note below.
 
 ## Scenarios
 
@@ -245,6 +248,18 @@ with non-zero ids, and a subsequent statement call on the same handle returns
 `SQL_INVALID_HANDLE`. `SQLFreeHandle` on the dropped handle must not free it a
 second time (or must return `SQL_INVALID_HANDLE`).
 
+### `SQL_UNBIND` bookmark survival
+
+`free_stmt_unbind` proves only that the option is accepted; the reference's
+bookmark rule is host-local ARD state and has no capture. The unit test
+`descriptor.rs::clear_bindings_keeps_the_bookmark_record_and_its_binding` and
+the SDK test `free_stmt_unbind_keeps_the_bookmark_binding_through_the_dll` in
+`sdk/abi-tests/tests/statement_descriptor.rs` pin that
+`SQLFreeStmt(SQL_UNBIND)` clears the ordinary column bindings and resets
+`SQL_DESC_COUNT` to 0 while keeping the ARD bookmark record and its
+`SQL_DESC_DATA_PTR`/`SQL_DESC_INDICATOR_PTR`/`SQL_DESC_OCTET_LENGTH_PTR`
+binding (and the fetch binding).
+
 ## Conflicts / pending
 
 - **No reference-vs-capture conflict.** Every captured return code and SQLSTATE
@@ -267,7 +282,9 @@ second time (or must return `SQL_INVALID_HANDLE`).
 - **`SQL_UNBIND`/`SQL_RESET_PARAMS` cannot be observed beyond acceptance.**
   `SQLBindCol`/`SQLBindParameter` are unimplemented, so the capture proves only
   that the options succeed; buffer release is not observable until those
-  entrypoints land and own their own scenarios.
+  entrypoints land and own their own scenarios. The reference's bookmark rule
+  for `SQL_UNBIND` (the bookmark column is not unbound) is host-local ARD state
+  covered by the host-local test described above.
 - **Pending on implementation, not a deviation.** The seven flex/portable
   `free_stmt_*` scenarios stay auto-pending until the coder adds the replay
   mapping and the `SQLFreeStmt` entrypoint; no `PENDING_REPLAY` entry or

@@ -1,6 +1,7 @@
 //! String and buffer helpers at the ANSI/CP_ACP boundary.
 
 use crate::error::DriverError;
+use crate::odbc::statement_text::{MAX_STATEMENT_BYTES, MAX_STATEMENT_UNITS};
 use crate::odbc::*;
 use crate::platform::{decode_ansi, encode_ansi};
 
@@ -21,6 +22,31 @@ pub(super) unsafe fn read_bytes(
     pointer: *const SQLCHAR,
     length: SQLINTEGER,
 ) -> Result<Vec<u8>, DriverError> {
+    // SAFETY: forwarded from the caller.
+    unsafe { read_bytes_with_cap(pointer, length, MAX_STRING_BYTES) }
+}
+
+/// Read statement text bytes with the statement-text cap.
+///
+/// The same rules as [`read_bytes`], bounded by [`MAX_STATEMENT_BYTES`].
+pub(super) unsafe fn read_statement_bytes(
+    pointer: *const SQLCHAR,
+    length: SQLINTEGER,
+) -> Result<Vec<u8>, DriverError> {
+    // SAFETY: forwarded from the caller.
+    unsafe { read_bytes_with_cap(pointer, length, MAX_STATEMENT_BYTES) }
+}
+
+/// Read a length/pointer pair from the application, bounded by `cap` bytes.
+///
+/// An explicit length above `cap` is `DriverError::StringTooLong` without
+/// reading the buffer; a `SQL_NTS` scan that reaches `cap` without a NUL is
+/// `DriverError::StringTooLong` too.
+unsafe fn read_bytes_with_cap(
+    pointer: *const SQLCHAR,
+    length: SQLINTEGER,
+    cap: usize,
+) -> Result<Vec<u8>, DriverError> {
     if pointer.is_null() {
         return Ok(Vec::new());
     }
@@ -30,7 +56,7 @@ pub(super) unsafe fn read_bytes(
             return Err(DriverError::InvalidLength(length));
         }
         let mut len = 0usize;
-        while len < MAX_STRING_BYTES {
+        while len < cap {
             // SAFETY: the caller guarantees a readable NUL-terminated buffer.
             if unsafe { *pointer.add(len) } == 0 {
                 // SAFETY: `len` bytes precede the NUL.
@@ -42,7 +68,7 @@ pub(super) unsafe fn read_bytes(
     }
 
     let len = length as usize;
-    if len > MAX_STRING_BYTES {
+    if len > cap {
         return Err(DriverError::StringTooLong);
     }
     // SAFETY: the caller guarantees `length` readable bytes.
@@ -71,6 +97,32 @@ pub(super) unsafe fn read_wide_units(
     pointer: *const SQLWCHAR,
     length: SQLINTEGER,
 ) -> Result<Vec<SQLWCHAR>, DriverError> {
+    // SAFETY: forwarded from the caller.
+    unsafe { read_wide_units_with_cap(pointer, length, MAX_STRING_UNITS) }
+}
+
+/// Read wide statement text units with the statement-text cap.
+///
+/// The same rules as [`read_wide_units`], bounded by [`MAX_STATEMENT_UNITS`].
+pub(super) unsafe fn read_statement_wide_units(
+    pointer: *const SQLWCHAR,
+    length: SQLINTEGER,
+) -> Result<Vec<SQLWCHAR>, DriverError> {
+    // SAFETY: forwarded from the caller.
+    unsafe { read_wide_units_with_cap(pointer, length, MAX_STATEMENT_UNITS) }
+}
+
+/// Read a wide length/pointer pair from the application, bounded by `cap`
+/// units.
+///
+/// An explicit length above `cap` is `DriverError::StringTooLong` without
+/// reading the buffer; a `SQL_NTS` scan that reaches `cap` without a NUL is
+/// `DriverError::StringTooLong` too.
+unsafe fn read_wide_units_with_cap(
+    pointer: *const SQLWCHAR,
+    length: SQLINTEGER,
+    cap: usize,
+) -> Result<Vec<SQLWCHAR>, DriverError> {
     if pointer.is_null() {
         return Ok(Vec::new());
     }
@@ -80,7 +132,7 @@ pub(super) unsafe fn read_wide_units(
             return Err(DriverError::InvalidLength(length));
         }
         let mut len = 0usize;
-        while len < MAX_STRING_UNITS {
+        while len < cap {
             // SAFETY: the caller guarantees a readable NUL-terminated buffer.
             if unsafe { *pointer.add(len) } == 0 {
                 // SAFETY: `len` units precede the NUL.
@@ -92,7 +144,7 @@ pub(super) unsafe fn read_wide_units(
     }
 
     let len = length as usize;
-    if len > MAX_STRING_UNITS {
+    if len > cap {
         return Err(DriverError::StringTooLong);
     }
     // SAFETY: the caller guarantees `length` readable units.
@@ -513,6 +565,7 @@ pub(super) unsafe fn write_wide_output_string_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::odbc::statement_text::STATEMENT_HEADROOM;
 
     #[test]
     fn nts_reads_up_to_the_nul() {
@@ -1066,5 +1119,109 @@ mod tests {
             unsafe { write_desc_rec_name(buffer.as_mut_ptr(), -1, "customer_id", &mut length) },
             SQL_ERROR
         );
+    }
+
+    #[test]
+    fn statement_text_caps_derive_from_the_message_bound() {
+        assert_eq!(STATEMENT_HEADROOM, 65_536);
+        assert_eq!(MAX_STATEMENT_BYTES, 67_043_328);
+        assert_eq!(MAX_STATEMENT_UNITS, 33_521_664);
+        assert_eq!(
+            MAX_STATEMENT_BYTES,
+            crate::ipc::grpc::MAX_MESSAGE_SIZE - STATEMENT_HEADROOM
+        );
+    }
+
+    #[test]
+    fn statement_bytes_explicit_length_above_cap_is_rejected_without_reading() {
+        let tiny = [b'a'; 1];
+        let result = unsafe { read_bytes_with_cap(tiny.as_ptr(), 9, 8) };
+        assert!(matches!(result, Err(DriverError::StringTooLong)));
+        let result = unsafe { read_statement_bytes(tiny.as_ptr(), MAX_STATEMENT_BYTES as i32 + 1) };
+        assert!(matches!(result, Err(DriverError::StringTooLong)));
+    }
+
+    #[test]
+    fn statement_bytes_nts_scan_reaching_cap_is_rejected() {
+        let unterminated = [b'a'; 4];
+        let result =
+            unsafe { read_bytes_with_cap(unterminated.as_ptr(), SQL_NTS as SQLINTEGER, 4) };
+        assert!(matches!(result, Err(DriverError::StringTooLong)));
+    }
+
+    #[test]
+    fn statement_bytes_nts_scan_finds_nul_before_cap() {
+        let text = b"abc\0";
+        let value =
+            unsafe { read_bytes_with_cap(text.as_ptr(), SQL_NTS as SQLINTEGER, 8) }.expect("read");
+        assert_eq!(value, b"abc");
+    }
+
+    #[test]
+    fn statement_bytes_explicit_length_at_cap_succeeds() {
+        let text = b"abcd";
+        let value = unsafe { read_bytes_with_cap(text.as_ptr(), 4, 4) }.expect("read");
+        assert_eq!(value, b"abcd");
+    }
+
+    #[test]
+    fn statement_bytes_negative_length_other_than_nts_is_invalid() {
+        let text = b"abc\0";
+        let result = unsafe { read_bytes_with_cap(text.as_ptr(), -5, 8) };
+        assert!(matches!(result, Err(DriverError::InvalidLength(-5))));
+    }
+
+    #[test]
+    fn statement_bytes_null_pointer_is_empty() {
+        let value = unsafe { read_bytes_with_cap(std::ptr::null(), SQL_NTS as SQLINTEGER, 8) }
+            .expect("read");
+        assert!(value.is_empty());
+    }
+
+    #[test]
+    fn statement_wide_units_explicit_length_above_cap_is_rejected_without_reading() {
+        let tiny = [b'a' as SQLWCHAR; 1];
+        let result = unsafe { read_wide_units_with_cap(tiny.as_ptr(), 9, 8) };
+        assert!(matches!(result, Err(DriverError::StringTooLong)));
+        let result =
+            unsafe { read_statement_wide_units(tiny.as_ptr(), MAX_STATEMENT_UNITS as i32 + 1) };
+        assert!(matches!(result, Err(DriverError::StringTooLong)));
+    }
+
+    #[test]
+    fn statement_wide_units_nts_scan_reaching_cap_is_rejected() {
+        let unterminated = [b'a' as SQLWCHAR; 4];
+        let result =
+            unsafe { read_wide_units_with_cap(unterminated.as_ptr(), SQL_NTS as SQLINTEGER, 4) };
+        assert!(matches!(result, Err(DriverError::StringTooLong)));
+    }
+
+    #[test]
+    fn statement_wide_units_nts_scan_finds_nul_before_cap() {
+        let text: Vec<SQLWCHAR> = "abc\0".encode_utf16().collect();
+        let value = unsafe { read_wide_units_with_cap(text.as_ptr(), SQL_NTS as SQLINTEGER, 8) }
+            .expect("read");
+        assert_eq!(value, "abc".encode_utf16().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn statement_wide_units_explicit_length_at_cap_succeeds() {
+        let text: Vec<SQLWCHAR> = "abcd".encode_utf16().collect();
+        let value = unsafe { read_wide_units_with_cap(text.as_ptr(), 4, 4) }.expect("read");
+        assert_eq!(value, text);
+    }
+
+    #[test]
+    fn statement_wide_units_negative_length_other_than_nts_is_invalid() {
+        let text: Vec<SQLWCHAR> = "abc\0".encode_utf16().collect();
+        let result = unsafe { read_wide_units_with_cap(text.as_ptr(), -5, 8) };
+        assert!(matches!(result, Err(DriverError::InvalidLength(-5))));
+    }
+
+    #[test]
+    fn statement_wide_units_null_pointer_is_empty() {
+        let value = unsafe { read_wide_units_with_cap(std::ptr::null(), SQL_NTS as SQLINTEGER, 8) }
+            .expect("read");
+        assert!(value.is_empty());
     }
 }

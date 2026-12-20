@@ -331,8 +331,8 @@ The host fallback table is 18 rows in `DATA_TYPE` order:
 | 3.14 | `SQLGetInfo(SQL_QUOTED_IDENTIFIER_CASE)` | 2 bytes, **3** (`SQL_IC_SENSITIVE`) |
 | 3.15 | `SQLGetInfo(SQL_MULT_RESULT_SETS)` | `"Y"`, length 1 |
 | 3.16 | `SQLGetInfo(SQL_SEARCH_PATTERN_ESCAPE)` | `"\"`, length 1 |
-| 3.17 | `SQLGetInfo(SQL_MAX_STATEMENT_LEN)` (ANSI) | 4 bytes, **524,288** — one driver-wide character count, the honest encoding-independent maximum |
-| 3.18 | `SQLGetInfoW(SQL_MAX_STATEMENT_LEN)` | **524,288**, the same driver-wide value (no width-specific plumbing); coder unit test, the harness has no wide `get_info` helper |
+| 3.17 | `SQLGetInfo(SQL_MAX_STATEMENT_LEN)` (ANSI) | 4 bytes, **33,521,664** (`MAX_STATEMENT_UNITS`) — one driver-wide character count, the encoding-independent maximum |
+| 3.18 | `SQLGetInfoW(SQL_MAX_STATEMENT_LEN)` | **33,521,664**, the same driver-wide value (no width-specific plumbing); coder unit test, the harness has no wide `get_info` helper |
 | 3.19 | `SQLGetInfo(SQL_SQL92_PREDICATES)` | 4 bytes, **16,135** (`0x3F07`: the nine Entry-level bits) |
 | 3.20 | `SqlGetInfo.SQL_AGGREGATE_FUNCTIONS=7` on the driver key, never connected | 7, not 127 — the override is consulted before the built-in default; coder ABI test in `sdk/abi-tests` |
 | 3.21 | `SqlGetInfo.SQL_MULT_RESULT_SETS` override | decoded at the YesNo format; `Y`/`N` only |
@@ -442,7 +442,7 @@ The 19 result columns keep `COLUMN_TYPES` and `COLUMN_SIZES` unchanged.
 | SQL_QUOTED_IDENTIFIER_CASE | 93 | SQLUSMALLINT | 3 |
 | SQL_MULT_RESULT_SETS | 36 | character | "Y" |
 | SQL_SEARCH_PATTERN_ESCAPE | 14 | character | "\" |
-| SQL_MAX_STATEMENT_LEN | 105 | SQLUINTEGER | 524,288 (both entrypoints) |
+| SQL_MAX_STATEMENT_LEN | 105 | SQLUINTEGER | 33,521,664 (both entrypoints) |
 | SQL_SQL92_PREDICATES | 160 | SQLUINTEGER | 16,135 |
 
 ## Coder unit-level expectations (`sdk/`)
@@ -468,8 +468,9 @@ the coder:
   the converted length.
 - `info.rs`: the eight values above; the override lookup moves above the
   `host_value`/default branch for every defined InfoType;
-  `SQL_MAX_STATEMENT_LEN` is one driver-wide 524,288 for both entrypoints (no
-  width-specific plumbing).
+  `SQL_MAX_STATEMENT_LEN` is one driver-wide 33,521,664 (`MAX_STATEMENT_UNITS`)
+  for both entrypoints (no width-specific plumbing); the `info.rs` unit test
+  expects `33_521_664` in both the capability-value and expected-table checks.
 - `type_info.rs`: the 18-row table above, version-independent; ODBC2 catalog
   install maps DATA_TYPE 91/92/93 → 9/10/11 and approximate-numeric
   COLUMN_SIZE to binary precision.
@@ -519,15 +520,33 @@ handoff.
 
 ## B1 note
 
-`SQL_MAX_STATEMENT_LEN` reports **524,288** for both the ANSI and wide
-entrypoints: the reference asks for the maximum statement length in characters
-and the InfoType is driver-wide. The cap in `sdk/src/odbc/ffi/strings.rs` is
-`MAX_STRING_BYTES` = 1 MiB (1,048,576 ANSI bytes) and `MAX_STRING_UNITS` =
-524,288 `SQLWCHAR` units; 1 MiB is 1,048,576 characters only in a single-byte
-code page, so 524,288 is the honest encoding-independent maximum. This change
-does not alter the cap. The residual B1 defect — an over-cap statement text must be
-rejected before the round trip with `HY000`/`42000` rather than a truncation or
-transport error — stays deferred in `docs/deferred.md`.
+`SQL_MAX_STATEMENT_LEN` reports **33,521,664** (`MAX_STATEMENT_UNITS`) for both
+the ANSI and wide entrypoints: the reference asks for the maximum statement
+length in characters and the InfoType is driver-wide. Statement text has its
+own caps defined in `sdk/src/odbc/statement_text.rs`, used by the statement-text
+readers in `sdk/src/odbc/ffi/strings.rs` and by `SQL_MAX_STATEMENT_LEN` in
+`sdk/src/odbc/info.rs` (so the domain does not depend on an `ffi/` module,
+ADR 0003 §4), derived from the 64 MiB gRPC message
+bound (`MAX_MESSAGE_SIZE`) minus envelope headroom: `STATEMENT_HEADROOM` =
+64 KiB (65,536 bytes) for the envelope, request fields, and query field
+tag/length varint; `MAX_STATEMENT_BYTES` = `MAX_MESSAGE_SIZE -
+STATEMENT_HEADROOM` = 67,043,328 bytes; and `MAX_STATEMENT_UNITS` =
+`MAX_STATEMENT_BYTES / 2` = 33,521,664 `SQLWCHAR` units. A wide unit is 2 bytes
+and a character is at least one unit, so 33,521,664 is the encoding-independent
+maximum in characters (ANSI allows up to `MAX_STATEMENT_BYTES` characters).
+Other input strings keep `MAX_STRING_BYTES` (1 MiB) / `MAX_STRING_UNITS`
+(524,288 units) and `HY090`.
+
+Over-cap statement text is `SQL_ERROR`/`HY000` (GeneralError), not `HY090`: an
+explicit `TextLength` above the cap is rejected without reading the buffer, and
+a `SQL_NTS` scan that reaches the cap without a NUL is rejected the same way. A
+negative `TextLength` other than `SQL_NTS` stays `HY090`; a null `StatementText`
+stays `HY009`. The final encoded-request check (`OversizeRequest`) remains
+authoritative and already maps to `HY000`. The reader is unit-testable with a
+cap parameter (e.g., private `read_bytes_with_cap`/`read_wide_units_with_cap`
+helpers) so the `SQL_NTS` scan bound is tested without a 67 MB buffer. This
+change resolves the residual B1 defect: an over-cap statement text is rejected
+before the round trip with `HY000` rather than a truncation or transport error.
 
 ## Conflicts / pending
 

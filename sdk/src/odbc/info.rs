@@ -17,6 +17,7 @@ use flex_odbc_proto::{Diagnostic, GetInfoRequest, get_info_response, request, re
 
 use crate::error::IpcError;
 use crate::odbc::handles::{self, Connection};
+use crate::odbc::statement_text::MAX_STATEMENT_UNITS;
 use crate::odbc::*;
 
 /// A resolved information value. The numeric variants carry the C width the
@@ -520,9 +521,10 @@ fn capability_value(info_type: SQLUSMALLINT) -> Option<InfoValue> {
         SQL_MULT_RESULT_SETS => InfoValue::Text("Y".to_owned()),
         // `\` escapes `%` and `_` in a search pattern.
         SQL_SEARCH_PATTERN_ESCAPE => InfoValue::Text("\\".to_owned()),
-        // One driver-wide character count: the honest encoding-independent
-        // maximum for the 1 MiB / 524,288-unit statement cap.
-        SQL_MAX_STATEMENT_LEN => InfoValue::Integer(524_288),
+        // One driver-wide character count: the encoding-independent maximum
+        // for the statement-text cap (64 MiB minus envelope headroom, in
+        // `SQLWCHAR` units).
+        SQL_MAX_STATEMENT_LEN => InfoValue::Integer(MAX_STATEMENT_UNITS as u32),
         SQL_SQL92_PREDICATES => InfoValue::Integer(SQL_SQL92_PREDICATES_ENTRY),
         // `SQL_GB_NO_RELATION` lets a folding client group without the
         // select-list relationship constraint.
@@ -960,7 +962,7 @@ mod tests {
             ),
             (SQL_MULT_RESULT_SETS, InfoValue::Text("Y".to_owned())),
             (SQL_SEARCH_PATTERN_ESCAPE, InfoValue::Text("\\".to_owned())),
-            (SQL_MAX_STATEMENT_LEN, InfoValue::Integer(524_288)),
+            (SQL_MAX_STATEMENT_LEN, InfoValue::Integer(33_521_664)),
             (
                 SQL_SQL92_PREDICATES,
                 InfoValue::Integer(SQL_SQL92_PREDICATES_ENTRY),

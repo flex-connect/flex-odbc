@@ -18,9 +18,18 @@ in this revision. This revision specifies the reference's indicator-only
 binding (a null *TargetValuePtr* with a non-null *StrLen_or_IndPtr*); it is
 host-local ARD state with no new scenario, baseline, or mock change.
 
+This revision adds the reference's separate length/indicator buffer rule for
+NULL data: on NULL data `SQLFetch` sets the indicator buffer to
+`SQL_NULL_DATA` and does not modify a separate octet-length buffer; when the
+two pointers are the same buffer (as `SQLBindCol` sets them), the shared cell
+gets `SQL_NULL_DATA`. It is host-local behavior with no new scenario, baseline,
+or mock change (the captured scenarios use `SQLBindCol`, which sets both
+pointers to the same address).
+
 ## Reference
 
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfreestmt-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetch-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/converting-data-from-sql-to-c-data-types?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-character?view=sql-server-ver17
@@ -56,6 +65,21 @@ SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
 | HYC00 | Optional feature not implemented | The driver or data source does not support the conversion specified by the combination of the *TargetType* argument and the driver-specific SQL data type of the corresponding column. The argument *ColumnNumber* was 0 and the driver does not support bookmarks. The driver supports only ODBC 2.*x* and the argument *TargetType* was one of the following: SQL_C_NUMERIC SQL_C_SBIGINT SQL_C_UBIGINT and any of the interval C data types listed in [C Data Types](../appendixes/c-data-types) in Appendix D: Data Types. The driver only supports ODBC versions prior to 3.50, and the argument *TargetType* was SQL_C_GUID. |
 | HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
 | IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+
+### SQLFreeStmt `SQL_UNBIND` option (verbatim)
+
+From the SQLFreeStmt page above.
+
+SQL_UNBIND: Sets the SQL_DESC_COUNT field of the ARD to 0, releasing all column
+buffers bound by **SQLBindCol** for the given *StatementHandle*. This does not
+unbind the bookmark column; to do that, the SQL_DESC_DATA_PTR field of the ARD
+for the bookmark column is set to NULL. Notice that if this operation is
+performed on an explicitly allocated descriptor that is shared by more than one
+statement, the operation will affect the bindings of all statements that share
+the descriptor. For more information, see [Overview of Retrieving Results
+(Basic)](../develop-app/retrieving-results-basic).
+
+Returns: SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
 
 ### Argument rules
 
@@ -171,8 +195,9 @@ Key points used here (the SQLBindCol reference):
   `TargetValuePtr` with a non-null `StrLen_or_IndPtr` is an indicator-only
   binding: the data buffer is unbound, the length/indicator binding stays, and
   the next fetch writes the converted length or `SQL_NULL_DATA` to the
-  indicator with no data-buffer write. `SQLFreeStmt(SQL_UNBIND)` unbinds all
-  columns; it can also be done by setting `SQL_DESC_COUNT` of the ARD to zero.
+  indicator with no data-buffer write. `SQLFreeStmt(SQL_UNBIND)` sets the ARD's
+  `SQL_DESC_COUNT` to 0, releasing the ordinary column bindings; it does not
+  unbind the bookmark column (the bookmark record and its binding survive).
 - `SQL_DESC_COUNT` grows to `ColumnNumber` only when that increases it; a full
   unbind of the highest bound column drops it to the highest remaining bound
   column (indicator-only columns count as bound).
@@ -250,6 +275,23 @@ SQL_ERROR, or SQL_INVALID_HANDLE.
    100,000 were converted to an SQL_C_TINYINT), **SQLFetch** returns SQLSTATE
    22003 (Numeric value out of range) and SQL_ERROR (if the rowset size is 1)
    or SQL_SUCCESS_WITH_INFO (if the rowset size is greater than 1)."
+
+### SQLFetch reference digest: Separate Length and Indicator Buffers
+
+Verbatim from the SQLFetch page above. Do not paraphrase.
+
+Applications can bind a single buffer or two separate buffers that can be used
+to hold length and indicator values. When an application calls **SQLBindCol**,
+the driver sets the SQL_DESC_OCTET_LENGTH_PTR and SQL_DESC_INDICATOR_PTR fields
+of the ARD to the same address, which is passed in the *StrLen_or_IndPtr*
+argument. When an application calls **SQLSetDescField** or **SQLSetDescRec**,
+it can set these two fields to different addresses.
+
+**SQLFetch** determines whether the application has specified separate length
+and indicator buffers. In this case, when the data is not NULL, **SQLFetch**
+sets the indicator buffer to 0 and returns the length in the length buffer.
+When the data is NULL, **SQLFetch** sets the indicator buffer to SQL_NULL_DATA
+and does not modify the length buffer.
 
 ## Scenarios
 
@@ -424,7 +466,7 @@ Captured detail the coder needs:
 | Full unbind via `SQLBindCol(..., TargetValuePtr = NULL, StrLen_or_IndPtr = NULL)` | `SQL_SUCCESS`, including when the column was not bound; clears the binding; no data or indicator on later fetches. |
 | Indicator-only bind via `SQLBindCol(..., TargetValuePtr = NULL, StrLen_or_IndPtr != NULL)` | `SQL_SUCCESS`; keeps the length/indicator binding; the next fetch writes the converted length or `SQL_NULL_DATA` to the indicator and no data buffer; `SQL_DESC_DATA_PTR` is null, `SQL_DESC_INDICATOR_PTR`/`SQL_DESC_OCTET_LENGTH_PTR` are set, and `SQL_DESC_COUNT` grows to `ColumnNumber`. |
 | Column 0 null target | Releases the bookmark binding (no indicator-only bookmark binding), even with a non-null `StrLen_or_IndPtr`. |
-| Unbind via `SQLFreeStmt(SQL_UNBIND)` | `SQL_SUCCESS`; later fetches write no bound data. |
+| Unbind via `SQLFreeStmt(SQL_UNBIND)` | `SQL_SUCCESS`; clears the ordinary column bindings and resets `SQL_DESC_COUNT` to 0; the bookmark record and its binding survive (the reference does not unbind the bookmark column), so later fetches write no ordinary bound data. |
 | Rebind | `SQL_SUCCESS`; the already-fetched row is not written to the new buffer, the next row is. |
 | `SQLCloseCursor` | Binding survives; a later execute/fetch fills the same buffer. |
 | `SQLFreeStmt(SQL_CLOSE)` | Binding survives; same as close cursor. |
@@ -432,8 +474,9 @@ Captured detail the coder needs:
 | `SQLFreeHandle(STMT)` | The binding dies with the statement; a bind on the stale handle is `SQL_INVALID_HANDLE` (DM). |
 | `SQLFreeStmt(SQL_DROP)` | The binding dies with the statement (same rule; not separately captured). |
 
-The host ARD must therefore survive close/execute and be cleared by
-`SQL_UNBIND` and statement free. Closing the cursor sends the D17
+The host ARD must therefore survive close/execute and have its ordinary column
+bindings cleared by `SQL_UNBIND` (the bookmark record and its binding survive)
+and all bindings dropped by statement free. Closing the cursor sends the D17
 `FreeCursorRequest` (see `sql-close-cursor.md`), but ARD bindings stay
 host-local and the release does not touch them, so the binding lifecycle needs
 no message of its own.
@@ -477,6 +520,14 @@ because no data is written.
   the C type. `bind_col_integer_target` authors 0 to pin this.
 - A NULL value sets the indicator to `SQL_NULL_DATA` and leaves the data
   buffer undefined; the host must not write it.
+- **Separate length and indicator buffers.** `SQLBindCol` sets both
+  `SQL_DESC_INDICATOR_PTR` and `SQL_DESC_OCTET_LENGTH_PTR` to the same address
+  (`StrLen_or_IndPtr`); `SQLSetDescField`/`SQLSetDescRec` can set them to
+  different addresses. On NULL data `SQLFetch` sets the indicator buffer to
+  `SQL_NULL_DATA` and does not modify a separate octet-length buffer; when the
+  two pointers are the same buffer, the shared cell gets `SQL_NULL_DATA`. On
+  non-NULL data with separate buffers the indicator buffer is set to 0 and the
+  length buffer receives the converted length.
 - A null indicator pointer with NULL data makes the fetch
   `SQL_ERROR`/`22002`; the bind itself succeeds.
 - **`SQL_C_WCHAR` indicator units.** The SQL-to-C Character appendix describes
@@ -665,6 +716,29 @@ finding M3).
   `statement_bookmarks.rs` for column 0) cover the fetch write-back, NULL,
   truncation length, validation, descriptor reads, full unbind, `SQL_UNBIND`,
   and the bookmark release.
+- `SQL_UNBIND` bookmark survival: host-local ARD state; no new scenario, no
+  `REQUIRED_SCENARIOS` change, no baseline change, and no mock change. The
+  reference says `SQLFreeStmt(SQL_UNBIND)` sets the ARD `SQL_DESC_COUNT` to 0
+  and releases the ordinary column bindings but does not unbind the bookmark
+  column. The unit test
+  `descriptor.rs::clear_bindings_keeps_the_bookmark_record_and_its_binding`
+  pins that `clear_bindings` empties the ordinary records and resets
+  `SQL_DESC_COUNT` to 0 while keeping the ARD bookmark record and its
+  `SQL_DESC_DATA_PTR`/`SQL_DESC_INDICATOR_PTR`/`SQL_DESC_OCTET_LENGTH_PTR`
+  binding; the SDK test
+  `free_stmt_unbind_keeps_the_bookmark_binding_through_the_dll` in
+  `sdk/abi-tests/tests/statement_descriptor.rs` pins the same through the DLL
+  (ordinary column bindings cleared, `SQL_DESC_COUNT` 0, bookmark record and
+  binding intact, and the next fetch still writes the bound bookmark).
+- Separate length and indicator buffers: host-local ARD state; no new scenario,
+  no `REQUIRED_SCENARIOS` change, no baseline change, and no mock change. The
+  captured scenarios use `SQLBindCol`, which sets both pointers to the same
+  address, so the shared-cell `SQL_NULL_DATA` behavior is unchanged. The coder
+  updates the pinned test `bind_col_separate_indicator_and_octet_length` in
+  `test-harness/tests/statement_bind_col.rs` (and the unit test
+  `separate_indicator_and_octet_length_buffers_both_report_null_data` in
+  `sdk/src/odbc/result_set.rs`) and adds a test for the separate-buffer NULL
+  case.
 
 Per-scenario outcome at this fixture commit:
 
@@ -793,6 +867,21 @@ host-local ARD state), so no mock reply is needed for the new steps.
   null-target calls carry a non-null indicator, so under the reference they are
   indicator-only bindings, not unbinds. The fetch step matches only `return`,
   so replay is unaffected; the scenario and baseline are unchanged.
+- **Separate length and indicator buffers on NULL data follow the reference.**
+  `SQLBindCol` sets `SQL_DESC_INDICATOR_PTR` and `SQL_DESC_OCTET_LENGTH_PTR` to
+  the same address, so the shared cell gets `SQL_NULL_DATA` on NULL data. When
+  `SQLSetDescField`/`SQLSetDescRec` sets them to different addresses, a NULL
+  cell sets the indicator buffer to `SQL_NULL_DATA` and leaves the separate
+  octet-length buffer unmodified; a non-NULL cell sets the indicator buffer to
+  0 and writes the converted length to the octet-length buffer. The existing
+  test-harness test `bind_col_separate_indicator_and_octet_length` in
+  `test-harness/tests/statement_bind_col.rs` pins the old behavior (it asserts
+  the separate octet-length cell becomes `SQL_NULL_DATA`) and must be updated
+  by the coder; the unit test
+  `separate_indicator_and_octet_length_buffers_both_report_null_data` in
+  `sdk/src/odbc/result_set.rs` pins the same old behavior and must be updated
+  too. This is host-local behavior with no new scenario, baseline, or mock
+  change.
 
 ## Conflicts / pending
 
@@ -824,3 +913,6 @@ host-local ARD state), so no mock reply is needed for the new steps.
   in `docs/deferred/open.md` is resolved by this task; the implementation
   commit should close it (and the phase-10 note in
   `docs/test-specs/phase-10/type-binding-conformance.md`).
+- **Deferred entry resolved.** `DEF-2026-12-19-null-data-writes-the-separate-length-buffer`
+  in `docs/deferred/open.md` is resolved by this task (D4 separate fix PR); the
+  implementation commit should close it.

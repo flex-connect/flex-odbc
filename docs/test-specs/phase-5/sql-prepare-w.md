@@ -18,9 +18,11 @@ The target is `SQLPrepareW` only. The ANSI `SQLPrepare` is already landed
 changes only the boundary: `StatementText` is UTF-16LE and `TextLength` is a
 `SQLWCHAR` (16-bit unit) count. The decoded Rust `String` goes through the
 shared prepare path, so this slice adds no protocol frame and no sidecar-visible
-width. `read_wide_string` already exists (`sdk/src/odbc/ffi/strings.rs`) and is
-covered by the `wide_*` unit tests the earlier Phase 5 fixtures added; this
-spec adds no reader behavior.
+width. Statement text is read by the statement-text reader in
+`sdk/src/odbc/ffi/strings.rs`; its `MAX_STATEMENT_BYTES` /
+`MAX_STATEMENT_UNITS` caps are defined in `sdk/src/odbc/statement_text.rs` and
+derived from the 64 MiB gRPC message bound (see
+step 6); other input strings keep `MAX_STRING_BYTES` / `MAX_STRING_UNITS`.
 
 Unlike `SQLExecDirectW`, the mock **echoes the query text for `prepare`**, so
 the ABI test can assert the decoded UTF-16 text end to end, including non-ASCII.
@@ -100,8 +102,9 @@ associated with each SQLSTATE value is SQL\_ERROR unless noted otherwise.
 SQLSTATEs this slice can produce: `HY009`, `HY090`, `24000`, `HY000`,
 `08S01`, any sidecar-supplied operation state passed through `handle_operation`
 (the mock's `42S02` is used below), and `SQL_INVALID_HANDLE` (a return code, not
-an SQLSTATE). The host sets `HY009` for a null text pointer, `HY090` for a bad
-length or a read failure, and `24000` for an open cursor itself. The landed ANSI
+an SQLSTATE). The host sets `HY009` for a null text pointer, `HY090` for a zero
+or negative length other than `SQL_NTS`, `HY000` for statement text above
+`MAX_STATEMENT_UNITS`, and `24000` for an open cursor itself. The landed ANSI
 implementation does **not** snapshot bindings or convert parameters at prepare,
 so the `SQLExecDirect`/`SQLExecute` parameter-conversion states (`07002`,
 `07006`, `07S01`, `22001`, `22003`, `22018`, `HYC00` parameter clauses, bind-time
@@ -214,10 +217,11 @@ prepare replaces the prior prepared statement.
 ## Host behavior contract
 
 The wide entrypoint mirrors `SQLPrepare` exactly, with UTF-16LE `StatementText`
-at the boundary. It decodes to a Rust `String` with
-`read_wide_string(statement_text, TextLength)` and reuses the landed shared
-path. The sidecar is not aware of the width and no protocol field changes. There
-are no output arguments.
+at the boundary. It decodes to a Rust `String` with the statement-text reader
+in `strings.rs` (its `MAX_STATEMENT_BYTES`/`MAX_STATEMENT_UNITS` caps are
+defined in `sdk/src/odbc/statement_text.rs`; see
+step 6) and reuses the landed shared path. The sidecar is not aware of the
+width and no protocol field changes. There are no output arguments.
 
 Validation and call order, checked in this order:
 
@@ -232,21 +236,29 @@ Validation and call order, checked in this order:
 4. **Null text.** A null `StatementText` is `SQL_ERROR`/`HY009`. The null check
    precedes the length check, so a null pointer with `TextLength` 0 or `-5` is
    `HY009`, **not** `HY090` and **not** an empty string. (This entrypoint-level
-   check comes before `read_wide_string`; it overrides that reader's
+   check comes before the statement-text reader; it overrides that reader's
    null-is-empty rule.)
 5. **Length.** `TextLength <= 0 && TextLength != SQL_NTS` is
    `SQL_ERROR`/`HY090`. A non-null empty string must therefore be passed with
    `SQL_NTS` to be valid; explicit length 0 is `HY090`.
-6. **Read the text** with `read_wide_string(statement_text, TextLength)`
-   (`SQLINTEGER` is `i32` on 64-bit Windows; no narrowing, unlike `SQLConnectW`):
+6. **Read the text** with the statement-text reader in `strings.rs`
+   (`SQLINTEGER` is `i32` on 64-bit Windows; no narrowing, unlike `SQLConnectW`).
+   Statement text has its own caps defined in `sdk/src/odbc/statement_text.rs`,
+   derived from the 64 MiB gRPC message bound
+   (`MAX_MESSAGE_SIZE`) minus envelope headroom: `STATEMENT_HEADROOM` = 64 KiB
+   (65,536 bytes) for the envelope, request fields, and query field tag/length
+   varint; `MAX_STATEMENT_BYTES` = `MAX_MESSAGE_SIZE - STATEMENT_HEADROOM` =
+   67,043,328 bytes; and `MAX_STATEMENT_UNITS` = `MAX_STATEMENT_BYTES / 2` =
+   33,521,664 `SQLWCHAR` units. Other input strings keep `MAX_STRING_BYTES`
+   (1 MiB) / `MAX_STRING_UNITS` (524,288 units) and `HY090`.
    - `SQL_NTS` (`-3`) scans to the first NUL `SQLWCHAR`, bounded by
-     `MAX_STRING_UNITS` (524,288 units, a host limit). Reaching the bound is
-     `StringTooLong` -> `SQL_ERROR`/`HY090`.
-   - Any other negative length was already rejected in step 5.
+     `MAX_STATEMENT_UNITS` (33,521,664 units, a host limit). Reaching the bound
+     without a NUL is `StringTooLong` -> `SQL_ERROR`/`HY000` (GeneralError).
+   - Any other negative length was already rejected in step 5 (`HY090`).
    - A non-negative length reads exactly that many `SQLWCHAR`s (it does not scan
      for a NUL). `TextLength` is `SQLINTEGER`, so lengths above `i16::MAX` are
-     valid; a length above `MAX_STRING_UNITS` is `StringTooLong` ->
-     `SQL_ERROR`/`HY090` and the buffer is **not** read. The bound is a host
+     valid; a length above `MAX_STATEMENT_UNITS` is `StringTooLong` ->
+     `SQL_ERROR`/`HY000` and the buffer is **not** read. The bound is a host
      limit, not an ODBC rule.
    - Decode as UTF-16LE with the host's existing lossy convention
      (`String::from_utf16_lossy`); lone surrogates are not specified by the
@@ -310,7 +322,7 @@ available. Each row below is a host test scenario, classified for replay.
 | `prepare_w_null_text` | A null pointer is `HY009`; the null check precedes the length check (a null with `-5` is still `HY009`). | none / portable (ANSI `prepare_null_string` is flex/portable) | ABI 7 |
 | `prepare_w_zero_length` | A non-null text with `TextLength` 0 is `HY090`; no frame is sent. | none / portable | ABI 8 |
 | `prepare_w_negative_length` | A negative `TextLength` other than `SQL_NTS` is `HY090`; no frame is sent. | none / portable (host-enforced; ANSI `prepare_negative_length` is flex/dm) | ABI 9 |
-| `prepare_w_length_above_host_bound` | An explicit length above `MAX_STRING_UNITS` is `HY090` without reading the buffer. | none / portable | ABI 10 |
+| `prepare_w_length_above_host_bound` | An explicit length above `MAX_STATEMENT_UNITS` is `HY000` without reading the buffer; a length above the old 524,288-unit cap but at or below `MAX_STATEMENT_UNITS` succeeds. | none / portable | ABI 10 |
 | `prepare_w_replaces_prepared_state` | A second prepare replaces the first query and IRD (2 columns -> 1), matching `prepare_twice`. | none / portable | ABI 11 |
 | `prepare_w_keeps_ard_bindings` | A column bound before prepare is still written by execute+fetch; the ARD survives. | none / portable | ABI 12 |
 | `prepare_w_open_cursor_rejected` | An executed, unfetched or fetched cursor is `24000` before any request (unlike `SQLExecDirect`); closing the cursor makes the statement preparable. | none / portable (ANSI captures are flex/dm) | ABI 13 |
@@ -341,7 +353,8 @@ whether the host owns the behavior, with the capture classification noted.
 | `SQLPrepareW` | null pointer, `TextLength` -5 | `SQL_ERROR` | `HY009` | no new `request prepare` |
 | `SQLPrepareW` | non-null text, `TextLength` 0 | `SQL_ERROR` | `HY090` | no new `request prepare` |
 | `SQLPrepareW` | non-null text, `TextLength` -5 | `SQL_ERROR` | `HY090` | no new `request prepare` |
-| `SQLPrepareW` | non-null small buffer, `TextLength` 1,000,000 | `SQL_ERROR` | `HY090` | no new frame; buffer never read |
+| `SQLPrepareW` | non-null buffer, `TextLength` 524,289 (above the old 524,288-unit cap, at or below `MAX_STATEMENT_UNITS`) | `SQL_SUCCESS` | — | one new `request prepare`; the text is read and echoed |
+| `SQLPrepareW` | non-null small buffer, `TextLength` 33,521,665 (above `MAX_STATEMENT_UNITS`) | `SQL_ERROR` | `HY000` | no new frame; buffer never read |
 | `SQLPrepareW` | prepare 2-column, then 1-column query | `SQL_SUCCESS` | — | `SQLNumResultCols` 2 then 1 |
 | `SQLPrepareW` | bind col 1, prepare, `SQLExecute`, `SQLFetch` | `SQL_SUCCESS` | — | bound `SQL_C_SLONG` is 1, indicator 4 (ARD kept) |
 | `SQLPrepareW` | `SQLExecDirect` opens a cursor, then prepare | `SQL_ERROR` | `24000` | no new `request prepare`; prepare succeeds after `SQLCloseCursor`; a fetched cursor is also `24000` |
@@ -351,12 +364,12 @@ whether the host owns the behavior, with the capture classification noted.
 | `SQLPrepareW` | unexpected response body | `SQL_ERROR` | `HY000` | inherited shared path |
 | `SQLPrepareW` | missing environment | `SQL_ERROR` | `08001` | inherited; no reference row, not exercised |
 
-`read_wide_string` is already covered by the `strings.rs::wide_*` unit tests;
-this spec adds no reader test and no reader behavior.
+The statement-text reader is covered by the new `strings.rs` unit tests (see
+Unit tests); the existing `wide_*` tests remain for the other input strings.
 
 ## Test plan
 
-### `sdk/abi-tests/tests/statement.rs::prepare_w_through_the_dll`
+### `sdk/abi-tests/tests/statement_execution.rs::prepare_w_through_the_dll`
 
 Mirror `exec_direct_w_through_the_dll` (same `CONFIG_ENV_LOCK`, temporary
 `driver.properties`, mock sidecar, env/attr/DBC/STMT allocation and cleanup) and
@@ -415,8 +428,13 @@ allows; do the `prepare-fail` phase in a second environment):
    count unchanged.
 9. Non-null `wide("select 1")`, `TextLength` `-5` -> `SQL_ERROR`, `HY090`;
    frame count unchanged.
-10. Non-null small buffer, `TextLength` `1_000_000` (> `MAX_STRING_UNITS`) ->
-    `SQL_ERROR`, `HY090`; frame count unchanged; the buffer is not read.
+10. Above-old-cap success: a buffer of 524,289 `SQLWCHAR` units (one above the
+    old 524,288-unit `MAX_STRING_UNITS` cap, at or below `MAX_STATEMENT_UNITS`)
+    with `TextLength` 524,289 -> `SQL_SUCCESS`; one new `request prepare`
+    frame; the echoed query has the expected length. Above-new-cap rejection: a
+    non-null small buffer with `TextLength` `33_521_665` (above
+    `MAX_STATEMENT_UNITS`) -> `SQL_ERROR`, `HY000`; frame count unchanged; the
+    buffer is not read.
 11. Prepare the two-column query, then
     `wide("select credit_limit from customers order by customer_id")` ->
     `SQL_SUCCESS`; `SQLNumResultCols` 2 then 1 (query and IRD replaced).
@@ -441,7 +459,9 @@ allows; do the `prepare-fail` phase in a second environment):
 
 Transport failure (`08S01`) and the missing-environment `08001` stay in the ANSI
 SDK tier (`test-harness/tests/statement_prepare.rs`); do not add a mock mode or
-a new helper for them. The mock models prepare metadata only for golden query
+a new helper for them. The ANSI above-old-cap/above-new-cap cases are in
+`test-harness/tests/statement_prepare.rs` (see "ANSI tests this spec mirrors").
+The mock models prepare metadata only for golden query
 cases: `known_result` returns columns for the two-column and credit-limit replay
 queries, and `None` for a non-golden query. Use those for the IRD assertions; a
 modeled-only fallback such as the `order by customer_id` one-column shape
@@ -449,17 +469,29 @@ prepares with 0 columns in the mock.
 
 ### Unit tests
 
-None. `read_wide_string` is covered by the `strings.rs::wide_*` tests
-(`wide_nts_reads_up_to_the_nul`, `wide_explicit_length_is_honoured`,
-`wide_null_pointer_is_an_empty_string`, `wide_explicit_lengths_above_i16_max_are_accepted`,
-`wide_negative_length_other_than_nts_is_rejected`, `wide_non_ascii_round_trips`,
-`wide_length_is_counted_in_wchar_units_not_bytes`). No new helper is expected.
-If implementation needs one, the fixture is frozen: stop and route the change
-through the architect as a new fixture commit.
+`sdk/src/odbc/ffi/strings.rs` gains statement-text reader unit tests; the
+constants live in `sdk/src/odbc/statement_text.rs`. The
+reader is cap-parameterized (e.g., private `read_bytes_with_cap` /
+`read_wide_units_with_cap` helpers) so the `SQL_NTS` scan bound is tested
+without a 67 MB buffer. Cover, for both ANSI and wide forms:
+
+- the constants: `STATEMENT_HEADROOM` = 65,536, `MAX_STATEMENT_BYTES` =
+  67,043,328, `MAX_STATEMENT_UNITS` = 33,521,664, and `MAX_STATEMENT_BYTES ==
+  MAX_MESSAGE_SIZE - STATEMENT_HEADROOM`;
+- an explicit length above the cap -> `StringTooLong` without reading the
+  buffer (a small cap and a tiny buffer suffice);
+- a `SQL_NTS` scan that reaches the cap without a NUL -> `StringTooLong`;
+- a `SQL_NTS` scan that finds a NUL before the cap -> success;
+- an explicit length at the cap -> success;
+- a negative length other than `SQL_NTS` -> `InvalidLength`;
+- a null pointer -> empty.
+
+The existing `wide_*` tests remain for the other input strings, which keep
+`MAX_STRING_BYTES` / `MAX_STRING_UNITS` and `HY090`.
 
 ### ANSI tests this spec mirrors
 
-- `sdk/abi-tests/tests/statement.rs::prepare_through_the_dll` (line 2967):
+- `sdk/abi-tests/tests/statement_execution.rs::prepare_through_the_dll`:
   null text `HY009`; `-5` `HY090`; a two-column prepare installs 2 IRD columns;
   `set nocount on` reports 0; `SQLExecDirect` over the statement then prepare is
   `24000`; `SQLCloseCursor` makes it preparable; null handle and disconnect are
@@ -469,7 +501,11 @@ through the architect as a new fixture commit.
   (`HY010`), `SQLCloseCursor` `24000`, replacement, `SQLExecDirect` replacing
   the prepared state, the explicit-length prefix reaching the sidecar via the
   `prepare` report line, the fetched-cursor `24000`, `prepare-fail` mapping, and
-  transport `08S01`.
+  transport `08S01`. Add the ANSI cap cases: a 1,048,577-byte statement (one
+  above the old `MAX_STRING_BYTES` cap, at or below `MAX_STATEMENT_BYTES`) ->
+  `SQL_SUCCESS`; a small buffer with `TextLength` above `MAX_STATEMENT_BYTES`
+  (e.g., `67_043_329`) -> `SQL_ERROR`/`HY000`, no new frame (report line count
+  unchanged), buffer unread.
 - Captured replay scenarios (unchanged): `prepare_empty_string`,
   `prepare_execute_valid_select`, `prepare_explicit_length`, `prepare_twice`,
   `prepare_after_close_cursor`, `prepare_on_disconnected_connection`; and the
@@ -595,9 +631,15 @@ through the architect as a new fixture commit.
     environment; the `SQLPrepare` table has no `08001` row. This is pre-existing
     ANSI behavior, not introduced or changed by the wide form, and no new
     scenario asserts it.
-11. **Length above `MAX_STRING_UNITS` maps to `HY090`.** A host limit reusing the
-    table's `HY090` (ANSI `read_bytes` parity), reachable here because
-    `TextLength` is `SQLINTEGER`; the buffer is not read.
+11. **Length above `MAX_STATEMENT_UNITS` maps to `HY000`.** Statement text has
+    its own caps derived from the 64 MiB gRPC message bound minus 64 KiB
+    envelope headroom (`MAX_STATEMENT_BYTES` = 67,043,328 bytes,
+    `MAX_STATEMENT_UNITS` = 33,521,664 units). An explicit length above the cap
+    or a `SQL_NTS` scan that reaches the cap without a NUL is `StringTooLong` ->
+    `SQL_ERROR`/`HY000` (GeneralError), not `HY090`; the buffer is not read for
+    an explicit over-cap length. A negative length other than `SQL_NTS` stays
+    `HY090`, and a null pointer stays `HY009`. The final encoded-request check
+    (`OversizeRequest`) remains authoritative and already maps to `HY000`.
 
 ## Open questions
 

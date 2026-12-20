@@ -49,8 +49,8 @@ use super::common::{
     set_attribute_error, write_attribute_output,
 };
 use super::strings::{
-    read_bytes, read_string, read_wide_string, read_wide_units, write_output_string,
-    write_output_string_whole_chars, write_wide_output_string,
+    read_statement_bytes, read_statement_wide_units, read_string, read_wide_string,
+    write_output_string, write_output_string_whole_chars, write_wide_output_string,
     write_wide_output_string_bytes_whole_units,
 };
 use crate::odbc::handles::TEARDOWN_TIMEOUT;
