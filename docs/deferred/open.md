@@ -226,7 +226,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-12-sqlsetpos-on-an-unpositioned-forward-onl — SQLSetPos on an unpositioned forward-on… — accepted deviation
 - Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: no code change. `docs/conformance-matrix.md` notes the observed precedence in t…
+- Needed: no code change. `docs/developer/conformance-matrix.md` notes the observed precedence in t…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-sqlsetpos-on-an-unpositioned-forward-onl`
 
 ### DEF-2026-12-12-bookmark-capture-deviations-column-0-sho — Bookmark capture deviations: column 0, … — open
