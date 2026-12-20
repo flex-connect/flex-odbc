@@ -252,6 +252,18 @@ runner itself runs in the user's shell, so its git push and gh calls need no
 model permission. `claude -p` denies anything else. A lane worktree is seeded,
 and kept in sync, from the primary checkout's copy.
 
+A long-running lane keeps itself current without an operator restart. At
+startup, after every task, and periodically while idle, it fast-forwards the
+primary checkout's `main` branch to `origin/main` (when the primary is clean
+and on `main`, or updates the local `main` ref without touching the working
+tree when the primary is on another branch), refreshes the lane worktree's
+`.claude/settings.local.json` from the primary, and reloads the runner in
+place when the hash of `scripts/queue-runner.ps1`, `scripts/harness-invocation.ps1`,
+or any `scripts/queue-runner/*.ps1` submodule changed. A dirty primary or one
+on another branch is left alone and logs once that a restart is due. OS
+environment variables of the lane window are still fixed at process start;
+restart the window to change them.
+
 The progress event contract is docs/queue-progress.md; the runner brief carries
 it to the task architect.
 
@@ -347,6 +359,13 @@ $script:CiExcerptMaxChars = 6000
 # repair budgets.
 $script:ToolingRepairLimit = 1
 $script:ReloadCheckPending = $false
+# The lane syncs the primary checkout's main branch, its own settings, and the
+# runner script hash after every task, at startup, and periodically while idle.
+$script:EnvironmentSyncPending = $true
+$script:LastEnvironmentSync = [DateTime]::MinValue
+$script:EnvironmentSyncIntervalSeconds = 60
+$script:LastRestartNoticeHash = ''
+$script:LastSyncFailure = ''
 # Set when the architect job-object P/Invoke type has been added; the type is
 # loaded lazily so dot-sourcing this file does not compile it.
 $script:FlexJobObjectTypeLoaded = $false
@@ -624,14 +643,22 @@ try {
             break
         }
 
-        # A merge that changed the runner script (a tooling fix, or any task
-        # whose PR touched scripts/queue-runner.ps1) sets the reload flag.
-        # Reload in place so the lane picks it up without an operator restart;
-        # a primary checkout that is dirty or on another branch only logs that
-        # a restart is due.
-        if ($script:ReloadCheckPending) {
+        # Sync the primary checkout's main branch, refresh the lane worktree's
+        # .claude/settings.local.json, and reload the runner when its script
+        # changed. This runs after every task, at startup, and periodically
+        # while idle, so a long-running lane picks up merged runner changes and
+        # settings without an operator restart. A primary checkout that is
+        # dirty or on another branch only logs that a restart is due.
+        $now = [DateTime]::UtcNow
+        if (-not $script:EnvironmentSyncPending -and
+            ($now - $script:LastEnvironmentSync).TotalSeconds -ge $script:EnvironmentSyncIntervalSeconds) {
+            $script:EnvironmentSyncPending = $true
+        }
+        if ($script:ReloadCheckPending -or $script:EnvironmentSyncPending) {
             $script:ReloadCheckPending = $false
-            if (Update-RunnerScript) {
+            $script:EnvironmentSyncPending = $false
+            $script:LastEnvironmentSync = [DateTime]::UtcNow
+            if ((Sync-LaneEnvironment) -eq 'reload') {
                 $reloadParams = @{ QueueNumber = $QueueNumber; QueuePath = $QueuePath }
                 if ($script:ClaudePath) { $reloadParams.ClaudePath = $script:ClaudePath }
                 if (-not $script:TriageEnabled) { $reloadParams.NoTriageOnBlock = $true }
@@ -772,6 +799,7 @@ try {
                 $ran++
                 Invoke-TriageForTask $task.id
                 $script:CurrentTaskId = ''
+                $script:EnvironmentSyncPending = $true
                 if ($Once) { break }
                 if ($script:DrainRequested) { break }
                 continue
@@ -788,6 +816,7 @@ try {
             $ran++
             Invoke-TriageForTask $task.id
             $script:CurrentTaskId = ''
+            $script:EnvironmentSyncPending = $true
             if ($Once) { break }
             if ($script:DrainRequested) { break }
             continue
@@ -866,6 +895,7 @@ try {
         Write-CompletionSummary $task.id $attemptStarted
         Invoke-TriageForTask $task.id
         $script:CurrentTaskId = ''
+        $script:EnvironmentSyncPending = $true
         if ($Once) { break }
         if ($script:DrainRequested) { break }
     }

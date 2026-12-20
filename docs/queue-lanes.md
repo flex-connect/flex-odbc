@@ -204,7 +204,8 @@ Start them with `scripts/start-lanes.ps1` (see
 The lane worktree is seeded with the primary checkout's
 `.claude/settings.local.json`, because a linked worktree is its own Claude Code
 project root and `claude -p` denies anything the local allow rules do not
-cover; a stale copy is overwritten from the primary. The rules must name both
+cover; a stale copy is overwritten from the primary at startup, after every
+task, and periodically while idle. The rules must name both
 spellings Claude Code matches literally,
 `PowerShell(.\scripts\queue-control.ps1:*)` and
 `PowerShell(scripts\queue-control.ps1:*)`, because the architect checkpoints
@@ -213,6 +214,22 @@ operator mutations and `PowerShell(.\scripts\queue-proposer.ps1:*)` with
 `PowerShell(scripts\queue-proposer.ps1:*)` for proposals. Logs and the lock
 file live beside that queue (`logs/`, `tasks.json.lock`), so both lanes share
 them.
+
+A long-running lane keeps itself current without an operator restart. At
+startup, after every task, and periodically while idle (every 60 seconds), it
+fast-forwards the primary checkout's `main` branch to `origin/main`: when the
+primary is clean and on `main` it merges `origin/main` into the working tree,
+and when the primary is on another branch it fast-forwards the local `main`
+ref without touching the working tree. A dirty primary on `main`, local commits
+ahead of `origin/main`, or a failed fetch leaves `main` as it is and logs once.
+The same sync refreshes the lane worktree's `.claude/settings.local.json` and
+reloads the runner in place when the hash of `scripts/queue-runner.ps1`,
+`scripts/harness-invocation.ps1`, or any `scripts/queue-runner/*.ps1`
+submodule changed. A dirty primary or one on another branch is left alone and
+logs once that a restart is due; the loaded hash is kept so the change is still
+detected once the primary is clean. OS environment variables of the lane window
+are fixed at process start, so changing them still requires restarting the
+window.
 
 ## Starting the lanes
 
@@ -290,8 +307,9 @@ its handle on timeout or normal exit kills the whole descendant tree. Before
 spawning the next architect the lane also runs a preflight sweep that stops
 stale `flex_odbc-*`/`flex-odbc-*` processes whose image path is under its own
 `target\`, logging each PID and path; it never touches another lane's processes
-and no match is a no-op. A running lane runner must be restarted to pick up
-either change.
+and no match is a no-op. A running lane runner picks up either change after its
+next task through the runner-script reload; a primary checkout that is dirty or
+on another branch logs that a restart is due instead.
 
 ## Commands
 
@@ -326,11 +344,13 @@ The submodules hold only top-level function definitions and comments:
 `scripts/queue-control.ps1`, `scripts/queue-proposer.ps1`,
 `scripts/queue-feeder.ps1`, and `scripts/audit.ps1` dot-source
 `scripts/queue-runner.ps1` and still receive every function. Reload coverage
-matches `scripts/queue-runner.ps1` and any `scripts/queue-runner/*.ps1`
-submodule (`Test-RunnerScriptChanged`), and `$script:RunnerScriptHash` hashes
-the entry point plus every submodule. Lane runners are persistent shells: the
-operator restarts them after a merge that changes the runner layout, because
-a running lane still has the old script loaded.
+matches `scripts/queue-runner.ps1`, `scripts/harness-invocation.ps1`, and any
+`scripts/queue-runner/*.ps1` submodule (`Test-RunnerScriptChanged`), and
+`$script:RunnerScriptHash` hashes the entry point, the shared harness helper,
+and every submodule. Lane runners are persistent shells, but they reload the
+runner in place after a task (or while idle) when that hash changes on a clean
+primary `main`; the operator only restarts a lane when the primary checkout is
+dirty or on another branch, or to change the window's OS environment.
 
 ```powershell
 # Run one lane (all runnable tasks) or a single task.
@@ -1084,11 +1104,13 @@ detected conflicting paths.
   blocked. When that fix merges, delivery resets the original task to
   `pending` with `attempts = 0`, clears its claim and `last_error`, and
   records `tooling-fix-merged`. Delivery also sets the reload flag when any
-  merged PR changed `scripts/queue-runner.ps1` or any `scripts/queue-runner/*.ps1`
-  submodule, so a runner fix merged by a
+  merged PR changed `scripts/queue-runner.ps1`, `scripts/harness-invocation.ps1`,
+  or any `scripts/queue-runner/*.ps1` submodule, so a runner fix merged by a
   normal feature task is picked up too; the lane reloads from the primary
   checkout only when that checkout is clean and on `main` and the script hash
-  actually changed. A `tooling` verdict whose evidence names a substantive spec,
+  actually changed. The same sync runs after every task and periodically while
+  idle, so a merge by a human or another lane is picked up without waiting for
+  a delivery. A `tooling` verdict whose evidence names a substantive spec,
   baseline, test-spec, protocol, or security-policy item
   (`test-data/expected/`, `function-baselines.json`, `query-baselines.json`,
   `docs/test-specs/`, `proto/`, a CodeQL dismissal, or a standing approval) is
@@ -1234,9 +1256,10 @@ git checkout -b <branch> origin/main   # or: git checkout <branch>
 Delivery pushes the feature branch, opens or finds the PR, waits for checks,
 runs `gh pr merge --squash --delete-branch` from the feature branch, and then
 `git fetch origin`. It leaves the worktree on the feature branch, so both
-worktrees can deliver without contending for local `main`. Nothing in the
-runner needs local `main` to be current; the next task branches from the
-freshly fetched `origin/main`.
+worktrees can deliver without contending for local `main`. The next task
+branches from the freshly fetched `origin/main`, and the lane's environment
+sync keeps the primary checkout's local `main` current as well (see
+[Two worktrees, one queue](#two-worktrees-one-queue)).
 
 The runner auto-merges everything else (queued tasks not touching
 CODEOWNERS paths); a PR that touches a CODEOWNERS path waits for a human merge.

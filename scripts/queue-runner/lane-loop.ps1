@@ -49,6 +49,7 @@ function Use-LaneWorktree([int]$Lane) {
         if ($LASTEXITCODE -ne 0) { throw "could not create the lane $Lane worktree '$lanePath' from origin/main" }
         Write-Stamped ("created lane {0} worktree {1}" -f $Lane, $lanePath)
     }
+    $script:PrimaryRoot = $primary
     $script:RepoRoot = (Resolve-Path -LiteralPath $lanePath).Path
     Sync-LocalSettings $primary $script:RepoRoot
 }
@@ -169,49 +170,105 @@ function Get-RunnerReloadDecision([string]$BeforeHash, [string]$AfterHash, [stri
 
 # A delivery that changes the runner script itself sets the reload flag, so a
 # runner fix merged by a normal feature task is picked up too, not only a
-# tooling-fix merge. Other scripts/ files are not loaded by the runner.
+# tooling-fix merge. The runner also loads scripts/harness-invocation.ps1, so
+# a change there reloads it as well. Other scripts/ files are not loaded by the
+# runner.
 function Test-RunnerScriptChanged([string[]]$Paths) {
     foreach ($path in @($Paths)) {
         $normalized = (([string]$path).Trim() -replace '\\', '/')
-        if ($normalized -match '^scripts/queue-runner\.ps1$' -or $normalized -match '^scripts/queue-runner/.*\.ps1$') { return $true }
+        if ($normalized -match '^scripts/queue-runner\.ps1$' -or
+            $normalized -match '^scripts/queue-runner/.*\.ps1$' -or
+            $normalized -match '^scripts/harness-invocation\.ps1$') { return $true }
     }
     $false
 }
 
-# Pulls the primary checkout's main branch after a tooling fix and reports
-# whether the runner script changed. A dirty primary or another branch is not
-# touched: the lane logs that a restart is required instead.
-function Update-RunnerScript {
+# Fast-forward the primary checkout's main branch to origin/main. When the
+# primary is on main and clean, merge origin/main into the working tree; when
+# it is on another branch, fast-forward the local main ref without touching the
+# working tree. A dirty primary on main, local commits ahead of origin, or a
+# failed fetch leaves main as it is and reports why.
+function Sync-PrimaryMain {
+    param([string]$Primary = $script:PrimaryRoot)
+    $branch = ([string](& git -C $Primary rev-parse --abbrev-ref HEAD 2>$null)).Trim()
+    $dirty = @(& git -C $Primary status --porcelain 2>$null | Where-Object { $_ }).Count -gt 0
+    $before = ([string](& git -C $Primary rev-parse refs/heads/main 2>$null)).Trim()
+    & git -C $Primary fetch origin --quiet 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        return [pscustomobject]@{ Status = 'failed'; Branch = $branch; Dirty = $dirty; Before = $before; After = $before; Detail = 'git fetch origin failed' }
+    }
+    if ($branch -eq 'main') {
+        if ($dirty) {
+            return [pscustomobject]@{ Status = 'skipped'; Branch = $branch; Dirty = $true; Before = $before; After = $before; Detail = 'primary checkout is dirty' }
+        }
+        & git -C $Primary merge --ff-only --quiet origin/main 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            return [pscustomobject]@{ Status = 'failed'; Branch = $branch; Dirty = $false; Before = $before; After = $before; Detail = 'main could not be fast-forwarded' }
+        }
+    } else {
+        & git -C $Primary fetch origin main:main --quiet 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            return [pscustomobject]@{ Status = 'failed'; Branch = $branch; Dirty = $dirty; Before = $before; After = $before; Detail = 'local main could not be fast-forwarded' }
+        }
+    }
+    $after = ([string](& git -C $Primary rev-parse refs/heads/main 2>$null)).Trim()
+    $status = if ($before -ne $after) { 'updated' } else { 'current' }
+    return [pscustomobject]@{ Status = $status; Branch = $branch; Dirty = $dirty; Before = $before; After = $after; Detail = '' }
+}
+
+# Sync the primary checkout's main branch, refresh the lane worktree's
+# .claude/settings.local.json, and decide whether the runner script changed.
+# Returns 'reload' when the runner script changed on a clean primary main,
+# 'restart' when it changed but the primary is dirty or on another branch, and
+# 'none' otherwise. A restart notice is logged once per changed hash, and the
+# loaded hash is kept so the change is still detected once the primary is clean.
+function Sync-LaneEnvironment {
+    param([switch]$Quiet)
     $primary = $script:PrimaryRoot
+    $sync = Sync-PrimaryMain -Primary $primary
+    if ($sync.Status -eq 'updated' -and -not $Quiet) {
+        $beforeShort = if ($sync.Before.Length -ge 7) { $sync.Before.Substring(0, 7) } else { $sync.Before }
+        $afterShort = if ($sync.After.Length -ge 7) { $sync.After.Substring(0, 7) } else { $sync.After }
+        Write-Stamped ('lane {0}: primary main updated {1} -> {2}' -f $QueueNumber, $beforeShort, $afterShort)
+    } elseif ($sync.Status -eq 'failed' -and -not $Quiet) {
+        if ($sync.Detail -ne $script:LastSyncFailure) {
+            $script:LastSyncFailure = $sync.Detail
+            Write-Stamped ('lane {0}: primary main not updated: {1}' -f $QueueNumber, $sync.Detail)
+        }
+    } else {
+        $script:LastSyncFailure = ''
+    }
+    Sync-LocalSettings $primary $script:RepoRoot
     $branch = ([string](& git -C $primary rev-parse --abbrev-ref HEAD 2>$null)).Trim()
     $dirty = @(& git -C $primary status --porcelain 2>$null | Where-Object { $_ }).Count -gt 0
-    if ($branch -ne 'main' -or $dirty) {
-        $state = if ($dirty) { 'dirty' } else { "on '$branch'" }
-        Write-Stamped ('lane {0}: runner update pending but the primary checkout is {1}; restart the lane to load it' -f $QueueNumber, $state)
-        return $false
-    }
-    & git -C $primary fetch origin --quiet 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0) { return $false }
-    $before = $script:RunnerScriptHash
-    & git -C $primary pull --ff-only --quiet 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0) { return $false }
     try {
         $after = Get-RunnerScriptHash
     } catch {
-        Write-Stamped ('lane {0}: runner script hash failed after update ({1}); restart the lane to load it' -f $QueueNumber, $_.Exception.Message)
-        return $false
+        Write-Stamped ('lane {0}: runner script hash failed ({1}); restart the lane to load it' -f $QueueNumber, $_.Exception.Message)
+        return 'restart'
     }
-    $decision = Get-RunnerReloadDecision $before $after 'main' $false
-    $script:RunnerScriptHash = $after
+    $decision = Get-RunnerReloadDecision $script:RunnerScriptHash $after $branch $dirty
     if ($decision -eq 'reload') {
+        $script:RunnerScriptHash = $after
+        $script:LastRestartNoticeHash = ''
         Write-Stamped ('lane {0}: runner script updated; reloading' -f $QueueNumber)
-        return $true
+        return 'reload'
     }
-    $false
+    if ($decision -eq 'restart') {
+        if ($after -ne $script:LastRestartNoticeHash) {
+            $script:LastRestartNoticeHash = $after
+            $state = if ($dirty) { 'dirty' } else { "on '$branch'" }
+            Write-Stamped ('lane {0}: runner update pending but the primary checkout is {1}; restart the lane to load it' -f $QueueNumber, $state)
+        }
+        return 'restart'
+    }
+    $script:LastRestartNoticeHash = ''
+    return 'none'
 }
 
-# Deterministic hash of the runner entry point plus every submodule directly
-# under scripts/queue-runner/. A submodule change must trigger a reload too.
+# Deterministic hash of the runner entry point, the shared harness helper it
+# dot-sources, and every submodule directly under scripts/queue-runner/. A
+# change to any of them must trigger a reload too.
 function Get-RunnerScriptHash {
     param(
         [string]$ScriptRoot = $script:ScriptRoot,
@@ -224,12 +281,19 @@ function Get-RunnerScriptHash {
     if (-not (Test-Path -LiteralPath $subDir -PathType Container)) {
         throw "runner submodule directory not found: $subDir"
     }
+    $harness = Join-Path $ScriptRoot 'harness-invocation.ps1'
+    if (-not (Test-Path -LiteralPath $harness -PathType Leaf)) {
+        throw "runner harness helper not found: $harness"
+    }
     $base = Split-Path -Parent $ScriptRoot
     $pathByRel = @{}
     $relList = New-Object System.Collections.Generic.List[string]
     $entryRel = ([System.IO.Path]::GetRelativePath($base, $EntryPath) -replace '\\', '/')
     $pathByRel[$entryRel] = $EntryPath
     $relList.Add($entryRel)
+    $harnessRel = ([System.IO.Path]::GetRelativePath($base, $harness) -replace '\\', '/')
+    $pathByRel[$harnessRel] = $harness
+    $relList.Add($harnessRel)
     foreach ($file in (Get-ChildItem -LiteralPath $subDir -Filter '*.ps1' -File)) {
         $rel = ([System.IO.Path]::GetRelativePath($base, $file.FullName) -replace '\\', '/')
         $pathByRel[$rel] = $file.FullName
