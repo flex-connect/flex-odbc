@@ -330,11 +330,9 @@ function Test-ValueMapParity {
         -SetupDll '[INSTALLDIR]flex_odbc_setup.dll' `
         -SetupSchema '[INSTALLDIR]config\setup-schema.json' `
         -TlsServerName 'localhost' -TokenFile 'C:\token.txt' `
-        -TransportEndpoint 'https://127.0.0.1:8443'
-    $expectedRemote['TransportTlsCert'] = 'C:\cert.pem'
-    $expectedRemote['TransportTlsKey'] = 'C:\key.pem'
-    $expectedRemote['TransportIdleTimeoutMs'] = '12345'
-    $expectedRemote['TransportMaxCallMs'] = '23456'
+        -TransportEndpoint 'https://127.0.0.1:8443' `
+        -TransportTlsCert 'C:\cert.pem' -TransportTlsKey 'C:\key.pem' `
+        -TransportIdleTimeoutMs '12345' -TransportMaxCallMs '23456'
     $expectedLaunch = New-DriverValueMap -DriverDll '[INSTALLDIR]flex_odbc.dll' `
         -SetupDll '[INSTALLDIR]flex_odbc_setup.dll' `
         -SetupSchema '[INSTALLDIR]config\setup-schema.json' `
@@ -537,6 +535,7 @@ function Test-ValidationFailures {
         @{ Name = 'whitespace-padded sidecar path'; Expected = 'SIDECARLAUNCH'; Properties = @{ SIDECARLAUNCH = " $sidecarPath"; SIDECARLAUNCHARGS = '--bind 127.0.0.1:{port}' } },
         @{ Name = 'missing token file'; Expected = 'TRANSPORTTOKENFILE'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $missingPath } },
         @{ Name = 'whitespace-padded token path'; Expected = 'TRANSPORTTOKENFILE'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = " $tokenPath" } },
+        @{ Name = 'whitespace-padded install dir'; Expected = 'INSTALLDIR'; Properties = @{ INSTALLDIR = ' C:\flex-odbc'; TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath } },
         @{ Name = 'bad driver name'; Expected = 'DRIVERNAME'; Properties = @{ DRIVERNAME = "$badRootName\child"; TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath } },
         @{ Name = 'empty driver name'; Expected = 'DRIVERNAME'; Properties = @{ DRIVERNAME = ''; TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath } },
         @{ Name = 'bad idle timeout'; Expected = 'TRANSPORTIDLETIMEOUTMS'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath; TRANSPORTIDLETIMEOUTMS = 'abc' } },
@@ -612,6 +611,14 @@ function Test-Upgrade {
         Assert-Equal -Actual ([string]$code) -Expected '0' -Label 'v1 install exit code'
         $installed = $true
         Assert-True -Condition (Test-Path -LiteralPath (Join-Path $UninstallRoot $v1Code)) -Message 'v1 product entry is missing.'
+        $code = Install-Msi -MsiPath $v2Path -Properties @{
+            DRIVERNAME = $driverName; TRANSPORTENDPOINT = 'http://127.0.0.1:8444'; TRANSPORTTOKENFILE = $tokenPath
+        } -LogPath (Join-Path $ScratchRoot 'upgrade-v2-invalid.log')
+        Assert-True -Condition ($code -ne 0) -Message 'invalid v2 upgrade unexpectedly succeeded.'
+        Assert-True -Condition (Test-Path -LiteralPath (Join-Path $UninstallRoot $v1Code)) -Message 'v1 product entry was removed by a failed upgrade.'
+        Assert-True -Condition (Test-Path -LiteralPath (Join-Path $InstallDir 'flex_odbc.dll')) -Message 'v1 files were removed by a failed upgrade.'
+        Assert-RegistryValue -Path (Join-Path $OdbcInstRoot $driverName) -Name 'TransportEndpoint' -Expected 'https://127.0.0.1:8443'
+        Assert-RegistryValue -Path (Join-Path $OdbcInstRoot $driverName) -Name 'Driver' -Expected (Join-Path $InstallDir 'flex_odbc.dll')
         $code = Install-Msi -MsiPath $v2Path -Properties @{
             DRIVERNAME = $driverName; TRANSPORTENDPOINT = 'https://127.0.0.1:8444'; TRANSPORTTOKENFILE = $tokenPath
         } -LogPath (Join-Path $ScratchRoot 'upgrade-v2.log')

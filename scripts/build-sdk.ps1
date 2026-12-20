@@ -587,6 +587,10 @@ function New-DriverValueMap {
         [string]$TlsServerName,
         [string]$TokenFile,
         [string]$TransportEndpoint,
+        [string]$TransportTlsCert = '',
+        [string]$TransportTlsKey = '',
+        [string]$TransportIdleTimeoutMs = '',
+        [string]$TransportMaxCallMs = '',
         [string]$SidecarLaunch,
         [string]$SidecarLaunchArgs,
         [uint64]$SidecarLaunchTimeoutMs,
@@ -613,6 +617,18 @@ function New-DriverValueMap {
         $values['TransportTlsServerName'] = $TlsServerName
         $values['TransportTokenFile'] = $TokenFile
         $values['TransportEndpoint'] = $TransportEndpoint
+        if (-not [string]::IsNullOrWhiteSpace($TransportTlsCert)) {
+            $values['TransportTlsCert'] = $TransportTlsCert
+        }
+        if (-not [string]::IsNullOrWhiteSpace($TransportTlsKey)) {
+            $values['TransportTlsKey'] = $TransportTlsKey
+        }
+        if (-not [string]::IsNullOrWhiteSpace($TransportIdleTimeoutMs)) {
+            $values['TransportIdleTimeoutMs'] = $TransportIdleTimeoutMs
+        }
+        if (-not [string]::IsNullOrWhiteSpace($TransportMaxCallMs)) {
+            $values['TransportMaxCallMs'] = $TransportMaxCallMs
+        }
     }
     return $values
 }
@@ -1273,8 +1289,9 @@ function Register-Driver {
     # A provider owns its own UI; the built sample has none, so use the schema dialog.
     Remove-ItemProperty -Path $driverKey -Name 'SetupProvider' -ErrorAction SilentlyContinue
     # Stale pre-gRPC values make the key unusable (IM001) or point at a removed
-    # transport. The TLS client identity pair is left alone. A mode change also
-    # removes the other mode's values so the key states exactly one mode.
+    # transport. A mode change also removes the other mode's values, including
+    # the TLS client identity pair in launch mode, so the key states exactly
+    # one mode.
     foreach ($stale in (Get-DriverValueRemovals -LaunchMode:$launchMode)) {
         Remove-ItemProperty -Path $driverKey -Name $stale -ErrorAction SilentlyContinue
     }

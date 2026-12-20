@@ -273,16 +273,21 @@ fn validate(h_install: MsiHandle) -> Result<(), String> {
     validate_driver_name(&driver_name)?;
 
     let install_dir = get_property(h_install, "INSTALLDIR");
-    let trimmed_install_dir = install_dir.trim();
-    if trimmed_install_dir.is_empty() {
+    if install_dir.is_empty() {
         return Err("INSTALLDIR must not be empty.".to_string());
+    }
+    // CostFinalize has already resolved the directory table, so trimming here
+    // would desync the file directory from the registry path. Reject padding
+    // instead of normalizing it.
+    if install_dir != install_dir.trim() {
+        return Err("INSTALLDIR must not have leading or trailing whitespace.".to_string());
     }
     // The registry values concatenate `[INSTALLDIR]` with a file name, so the
     // property must end with a separator.
-    let install_dir = if trimmed_install_dir.ends_with('\\') || trimmed_install_dir.ends_with('/') {
-        trimmed_install_dir.to_string()
+    let install_dir = if install_dir.ends_with('\\') || install_dir.ends_with('/') {
+        install_dir
     } else {
-        format!("{trimmed_install_dir}\\")
+        format!("{install_dir}\\")
     };
     if install_dir != get_property(h_install, "INSTALLDIR") {
         set_property(h_install, "INSTALLDIR", &install_dir);
@@ -483,17 +488,25 @@ pub extern "system" fn CustomAction(h_install: MsiHandle) -> u32 {
 }
 
 /// Restores `DRIVERNAME` from the persisted installer state on uninstall and
-/// maintenance, before the registry components are processed.
+/// maintenance, before the registry components are processed. An invalid
+/// persisted value fails the action rather than falling back to the default
+/// `flex-odbc`, because the default could target an unrelated driver key.
 #[unsafe(no_mangle)]
 pub extern "system" fn RestoreDriverName(h_install: MsiHandle) -> u32 {
-    match std::panic::catch_unwind(|| {
-        if let Some(driver_name) = read_persisted_driver_name()
-            && !driver_name.is_empty()
-        {
+    let result = std::panic::catch_unwind(|| -> Result<(), String> {
+        if let Some(driver_name) = read_persisted_driver_name() {
+            validate_driver_name(&driver_name)
+                .map_err(|reason| format!("the persisted driver name is invalid: {reason}"))?;
             set_property(h_install, "DRIVERNAME", &driver_name);
         }
-    }) {
-        Ok(()) => ERROR_SUCCESS,
+        Ok(())
+    });
+    match result {
+        Ok(Ok(())) => ERROR_SUCCESS,
+        Ok(Err(message)) => {
+            report_error(h_install, &format!("flex-odbc installer: {message}"));
+            ERROR_INSTALL_FAILURE
+        }
         Err(_) => {
             report_error(
                 h_install,

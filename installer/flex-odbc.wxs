@@ -27,8 +27,10 @@
     <Property Id="DefaultUIFont" Value="FlexFont" />
     <Property Id="ErrorDialog" Value="ErrorDlg" />
 
-    <!-- Validation runs before InstallInitialize, so no registry write or file
-         copy happens when a property is invalid. -->
+    <!-- Validation runs before RemoveExistingProducts (scheduled after
+         InstallValidate by MajorUpgrade), so an invalid upgrade fails before
+         the existing product is uninstalled and before any registry write or
+         file copy happens. -->
     <Binary Id="ValidationCA" SourceFile="$(var.CustomActionDll)" />
     <CustomAction Id="ValidateConfiguration"
                   BinaryRef="ValidationCA"
@@ -42,7 +44,7 @@
                   Return="check" />
     <InstallExecuteSequence>
       <Custom Action="RestoreDriverName" Before="InstallInitialize" Condition="Installed" />
-      <Custom Action="ValidateConfiguration" Before="InstallInitialize" Condition="NOT Installed" />
+      <Custom Action="ValidateConfiguration" Before="RemoveExistingProducts" Condition="NOT Installed" />
     </InstallExecuteSequence>
 
     <StandardDirectory Id="ProgramFiles64Folder">
@@ -187,7 +189,7 @@
         <Control Id="Y" Type="PushButton" X="5" Y="62" Width="56" Height="17" Text="Yes" TabSkip="yes">
           <Publish Event="EndDialog" Value="ErrorYes" />
         </Control>
-        <Control Id="A" Type="PushButton" X="65" Y="62" Width="56" Height="17" Text="Cancel" TabSkip="yes">
+        <Control Id="A" Type="PushButton" X="65" Y="62" Width="56" Height="17" Text="Abort" TabSkip="yes">
           <Publish Event="EndDialog" Value="ErrorAbort" />
         </Control>
         <Control Id="C" Type="PushButton" X="125" Y="62" Width="56" Height="17" Text="Cancel" TabSkip="yes">
