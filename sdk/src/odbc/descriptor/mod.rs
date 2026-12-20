@@ -1566,10 +1566,21 @@ impl Descriptor {
                 grow_records(&mut records, index);
                 let record = &mut records[index];
                 record.overrides.datetime_interval_code = Some(value);
-                // A verbose `SQL_DESC_TYPE` write derives its concise type from
-                // the subcode, so a later subcode write updates it.
+                // The reference's interdependence rule: setting the subcode
+                // also sets `SQL_DESC_TYPE` and `SQL_DESC_CONCISE_TYPE`. A
+                // verbose `SQL_DESC_TYPE` write stores its family; otherwise
+                // the record's effective type selects the family, and a
+                // non-datetime or unset type keeps the override-only behavior.
                 if let Some(verbose) = record.overrides.verbose_type {
                     record.overrides.concise_type = Some(concise_type_for_subtype(verbose, code));
+                } else if let Some(type_code) = self.effective_type(record) {
+                    if ColumnFamily::of(type_code) == ColumnFamily::DateTime {
+                        record.overrides.concise_type =
+                            Some(concise_type_for_subtype(SQL_DATETIME, code));
+                    } else if is_interval_type(type_code) {
+                        record.overrides.concise_type =
+                            Some(concise_type_for_subtype(SQL_INTERVAL_TYPE_CODE, code));
+                    }
                 }
                 Ok(())
             }
@@ -6328,6 +6339,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn datetime_interval_code_write_rederives_concise_type_for_datetime_and_interval_records() {
         // An explicit concise datetime record: a subcode write re-derives the
         // concise type from the subcode and keeps SQL_DESC_TYPE in the
