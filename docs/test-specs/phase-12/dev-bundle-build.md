@@ -19,9 +19,9 @@ ADR amendment, and docs named below.
 |---|---|
 | Bundle build script | `scripts/build-dev-bundle.ps1` (new) |
 | Bundle test script | `scripts/test-dev-bundle.ps1` (new) |
-| CI | `.github/workflows/ci.yml` (new `Developer bundle` job; `scripts_selftest` runs `build-dev-bundle.ps1 -SelfTest`) |
-| ADR amendment | `docs/adr/0025-windows-installer.md` (decision 8 amendment) |
-| Docs | `BUILD.md` (`Developer bundle` section), `docs/user/grpc-deployment.md` (`Operations and verification`), `docs/developer/sidecar-guide.md` §11, `docs/queue-lanes.md` (`Script self-tests` list) |
+| CI | `.github/workflows/ci.yml` (new `Developer bundle build` job, id `dev_bundle`; `build` job stages the release harness/mock into `flex-odbc-binaries`; `scripts_selftest` runs `build-dev-bundle.ps1 -SelfTest`) |
+| ADR amendment | `docs/adr/0025-windows-installer.md` (decision 8 amendment; quoted CI job name `Developer bundle build`) |
+| Docs | `BUILD.md` (`### Developer bundle` section; quoted CI job name `Developer bundle build`), `docs/user/grpc-deployment.md` (`Operations and verification`), `docs/developer/sidecar-guide.md` §11, `docs/queue-lanes.md` (`Script self-tests` list), and the quoted CI job name `Developer bundle build` in `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md` |
 | Spec | `docs/test-specs/phase-12/dev-bundle-build.md` (this file) |
 
 Out of scope:
@@ -29,7 +29,9 @@ Out of scope:
 - No host, mock, sample, proto, or wire change. No change to `sdk/`, `proto/`,
   `samples/`, `test-data/`, or any baseline JSON/CSV.
 - No `REQUIRED_SCENARIOS` change, no `PENDING_REPLAY` entry, no
-  `docs/deferred.md` or `docs/deferred/open.md` change.
+  `docs/deferred.md` change, and no new `docs/deferred/open.md` entry (only
+  the quoted CI job name in `docs/deferred/open.md` and
+  `docs/deferred/archive/2026-12.md` changes to `Developer bundle build`).
 - `scripts/build-sdk.ps1` stays as-is (the host build + local `-Register`
   script); it is not renamed, replaced, or edited.
 - No release `flex_odbc.dll`, `flex_odbc_setup.dll`, or `setup-schema.json` in
@@ -192,10 +194,11 @@ success; `self-test <name>: fail - <detail>` and exit 1 on failure.
 | `selftest-residue` | the temporary directory is removed after the self-test |
 | `no-collateral` | `-SelfTest` creates or modifies nothing under `target\dev-bundle\` |
 
-Red state (fixture commit): `scripts/build-dev-bundle.ps1` does not exist, so
-`.\scripts\build-dev-bundle.ps1 -SelfTest` fails (file not found). Green state
-(after implementation): every case passes, exit 0, and the script prints
-`self-test: 8 passed`.
+Red state (fixture commit): the script exists from the prior implementation
+but fails to parse (the prior CI failure), so
+`.\scripts\build-dev-bundle.ps1 -SelfTest` fails. Green state (after
+implementation): the script parses cleanly, every case passes, exit 0, and the
+script prints `self-test: 8 passed`.
 
 ## `scripts/test-dev-bundle.ps1` contract
 
@@ -242,35 +245,70 @@ target (see Conflicts).
 
 ## CI contract
 
-Add a new job to `.github/workflows/ci.yml`:
+`build` job (`.github/workflows/ci.yml`):
 
-- Name: `Developer bundle` (job id `dev_bundle`).
-- `needs: [changes]`.
+- Add a step `cargo build --release -p flex-odbc-test-harness` (produces
+  `target\release\flex-odbc-test-harness.exe` and
+  `target\release\flex-odbc-mock-sidecar.exe`).
+- In the `Stage binaries` step, stage those two release binaries into the
+  `flex-odbc-binaries` artifact under a distinct `release\` subdirectory:
+  `artifacts\release\flex-odbc-test-harness.exe` and
+  `artifacts\release\flex-odbc-mock-sidecar.exe`. The existing debug
+  harness/mock stay at `artifacts\flex-odbc-test-harness.exe` and
+  `artifacts\flex-odbc-mock-sidecar.exe`, and the test DLL stays at
+  `artifacts\flex_odbc_test.dll`. The step throws naming a missing path if
+  either release binary is absent.
+
+New `dev_bundle` job:
+
+- Name: `Developer bundle build` (job id `dev_bundle`).
+- `needs: [changes, build]`.
 - Guard, matching the other non-docs-only jobs:
   `if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' }}`.
 - `runs-on: windows-latest`, bounded `timeout-minutes`.
-- Steps: checkout; install Rust (pinned `1.100.1`); restore the shared Cargo
-  cache (restore only — only `build` saves it); run
-  `cargo build --release -p flex-odbc-test-harness`; run
-  `cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll`;
-  run `.\scripts\build-dev-bundle.ps1 -SkipBuild`; run
-  `.\scripts\test-dev-bundle.ps1 -RequireRun`; upload the artifact.
-- Upload artifact `flex-odbc-dev-bundle` with
-  `path: target/dev-bundle/flex-odbc-*-dev-x64.zip` and
-  `target/dev-bundle/flex-odbc-*-dev-x64.zip.sha256`, and
-  `if-no-files-found: error`.
+- No Rust toolchain install and no Cargo cache step: the job reuses the
+  artifacts built by `build`.
+- Steps:
+  1. checkout;
+  2. download artifact `flex-odbc-binaries` into `artifacts`;
+  3. stage the downloaded binaries:
+     `artifacts\release\flex-odbc-test-harness.exe` →
+     `target\release\flex-odbc-test-harness.exe`,
+     `artifacts\release\flex-odbc-mock-sidecar.exe` →
+     `target\release\flex-odbc-mock-sidecar.exe`, and
+     `artifacts\flex_odbc_test.dll` →
+     `target\test-dll\debug\flex_odbc.dll` (creating the target directories);
+  4. run `.\scripts\build-dev-bundle.ps1 -SkipBuild`;
+  5. run `.\scripts\test-dev-bundle.ps1 -RequireRun`;
+  6. upload artifact `flex-odbc-dev-bundle` with
+     `path: target/dev-bundle/flex-odbc-*-dev-x64.zip` and
+     `target/dev-bundle/flex-odbc-*-dev-x64.zip.sha256`, and
+     `if-no-files-found: error`.
 
-`flex-odbc-binaries` is the separate CI-internal artifact from the `build` job
-(debug harness/mock, release driver/setup, test DLL) consumed by
-`installer_build`/`installer_test`; the `Developer bundle` job builds its own
-release harness and test DLL and uploads the user-facing zip.
+`flex-odbc-binaries` is the CI-internal artifact from the `build` job consumed
+by `installer_build`/`installer_test` and now also by `dev_bundle`: it carries
+the debug harness/mock (`artifacts\flex-odbc-test-harness.exe`,
+`artifacts\flex-odbc-mock-sidecar.exe`), the release driver/setup
+(`artifacts\flex_odbc.dll`, `artifacts\flex_odbc_setup.dll`,
+`artifacts\config\setup-schema.json`), the test DLL
+(`artifacts\flex_odbc_test.dll`), and the release harness/mock
+(`artifacts\release\flex-odbc-test-harness.exe`,
+`artifacts\release\flex-odbc-mock-sidecar.exe`). The `Developer bundle build`
+job does not rebuild the harness, mock sidecar, or test DLL; it uploads the
+user-facing zip.
 
 `scripts_selftest` should run `.\scripts\build-dev-bundle.ps1 -SelfTest`:
 `scripts/*` changes trigger that job, and the new script has a `-SelfTest`.
 Add it to the self-test list in the `scripts_selftest` job and to the
 `Script self-tests` list in `docs/queue-lanes.md`. `test-dev-bundle.ps1` has
 no `-SelfTest` (it needs a built zip); it is exercised by the `Developer
-bundle` job and the acceptance commands.
+bundle build` job and the acceptance commands.
+
+`scripts/build-dev-bundle.ps1` must parse cleanly under the PowerShell parser
+(no parse errors) and its `-SelfTest` must pass; the prior push failed both
+`Script self-tests` and the dev bundle job because of a parse error in the
+script. The coder fixes the script so the parser reports no errors and
+`-SelfTest` exits 0 with `self-test: 8 passed`.
 
 ## ADR 0025 decision 8 amendment
 
@@ -291,6 +329,8 @@ note in decision 8, matching the style of ADR 0007/0003):
   (not `docs/sidecar-guide.md`), `test-data/` (the whole directory),
   `samples/` source, `proto/`, and the README.
 - Note that the MSI-installed release driver is for `--dm` runs.
+- Update the quoted CI job name from `Developer bundle` to `Developer bundle
+  build` (job id `dev_bundle`); keep `Installer build` unchanged.
 - Keep the header `Grill: not required — <reason>` line unchanged (the reason
   still holds: packaging and distribution only; no wire, ABI, or
   security-model change). No grill-notes file is created. The ADR must stay
@@ -305,8 +345,14 @@ note in decision 8, matching the style of ADR 0007/0003):
   example `flex-odbc-test-harness.exe --dll flex_odbc_test.dll --sidecar "<command>"`;
   why `flex_odbc_test.dll` (release DLL fails with `test trust seam absent`;
   MSI-installed release driver is for `--dm` runs); the test script
-  `.\scripts\test-dev-bundle.ps1`; the CI artifact `flex-odbc-dev-bundle`;
-  the Java/C# toolchains.
+  `.\scripts\test-dev-bundle.ps1`; the CI job `Developer bundle build` and
+  artifact `flex-odbc-dev-bundle`; the Java/C# toolchains.
+- Update the quoted CI job name from `Developer bundle` to `Developer bundle
+  build` wherever it appears (`BUILD.md`, `docs/adr/0025-windows-installer.md`,
+  `docs/deferred/open.md`, `docs/deferred/archive/2026-12.md`,
+  `docs/queue-lanes.md`, `docs/user/grpc-deployment.md`,
+  `docs/developer/sidecar-guide.md` as applicable); keep `Installer build`
+  unchanged.
 - `docs/user/grpc-deployment.md` (`Operations and verification`): add the
   developer bundle path — download/extract the zip, run the harness with
   `--dll flex_odbc_test.dll --sidecar "<command>"`, fixtures resolve beside
@@ -334,14 +380,21 @@ From the repository root in PowerShell 7:
 .\scripts\gate.ps1
 ```
 
-`.\scripts\build-dev-bundle.ps1` builds the release harness and test DLL,
-stages, and writes the zip and `.sha256`; `.\scripts\test-dev-bundle.ps1`
-defaults to the newest zip under `target\dev-bundle\`. The change touches
-`scripts/*` and `.github/*`, so `gate.ps1` runs the full gate (not the
-docs-only skip), including `check-adr-grill.ps1` and `check-agent-docs.ps1`.
-PSScriptAnalyzer (`Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity
-Error,Warning -Settings scripts/PSScriptAnalyzerSettings.psd1`) must report no
-findings.
+`.\scripts\build-dev-bundle.ps1` must parse cleanly (no PowerShell parser
+errors) and `-SelfTest` must pass; without `-SkipBuild` it builds the release
+harness and test DLL, stages, and writes the zip and `.sha256`;
+`.\scripts\test-dev-bundle.ps1` defaults to the newest zip under
+`target\dev-bundle\`. The `Developer bundle build` CI job downloads
+`flex-odbc-binaries` from the `build` job, stages the release harness/mock
+into `target\release\` and the test DLL into
+`target\test-dll\debug\flex_odbc.dll`, and runs `build-dev-bundle.ps1
+-SkipBuild` and `test-dev-bundle.ps1 -RequireRun` without installing Rust or
+restoring the Cargo cache; the `build` job stages the release harness/mock
+into `artifacts\release\`. The change touches `scripts/*` and `.github/*`, so
+`gate.ps1` runs the full gate (not the docs-only skip), including
+`check-adr-grill.ps1` and `check-agent-docs.ps1`. PSScriptAnalyzer
+(`Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error,Warning
+-Settings scripts/PSScriptAnalyzerSettings.psd1`) must report no findings.
 
 ## Replay plan
 
@@ -360,10 +413,10 @@ Per-check outcome:
 
 | Check | Classification | Fixture commit (red) | After implementation |
 |---|---|---|---|
-| `build-dev-bundle.ps1 -SelfTest` (8 cases) | host-only tooling | red: script absent | **green** |
-| `build-dev-bundle.ps1` (build + zip + `.sha256`) | host-only tooling | red: script absent | **green** |
-| `test-dev-bundle.ps1` (extract + unified harness run) | host-only tooling | red: script absent | **green** |
-| `Developer bundle` CI job | host-only tooling | red: job absent | **green** |
+| `build-dev-bundle.ps1 -SelfTest` (8 cases) | host-only tooling | red: script parse error (prior CI failure) | **green** |
+| `build-dev-bundle.ps1` (build + zip + `.sha256`) | host-only tooling | red: script parse error | **green** |
+| `test-dev-bundle.ps1` (extract + unified harness run) | host-only tooling | red: script parse error | **green** |
+| `Developer bundle build` CI job (artifact reuse, no Rust/cache) | host-only tooling | red: job name/contract mismatch (rebuilds, installs Rust) | **green** |
 
 ## Conflicts / pending
 
@@ -382,14 +435,27 @@ Per-check outcome:
   an `**Amendment (2026-12-20).**` note in decision 8. The header
   `Grill: not required — <reason>` line stays unchanged and no grill-notes
   file is created; `check-adr-grill.ps1` must stay green.
-- **CI job name.** A new job `Developer bundle` (id `dev_bundle`) is pinned
-  rather than a step in `installer_build`, so the bundle builds independently
-  of the MSI and uploads its own `flex-odbc-dev-bundle` artifact. The job name
-  is quoted in docs and validated by `check-agent-docs.ps1`.
+- **CI job name and artifact reuse.** A new job `Developer bundle build` (id
+  `dev_bundle`) is pinned rather than a step in `installer_build`, so the
+  bundle builds independently of the MSI and uploads its own
+  `flex-odbc-dev-bundle` artifact. It `needs: [changes, build]` and reuses the
+  `flex-odbc-binaries` artifact: the `build` job builds the release harness
+  and mock sidecar and stages them at
+  `artifacts\release\flex-odbc-test-harness.exe` and
+  `artifacts\release\flex-odbc-mock-sidecar.exe` alongside the existing
+  `artifacts\flex_odbc_test.dll`; `dev_bundle` downloads the artifact, stages
+  the release harness/mock into `target\release\` and the test DLL into
+  `target\test-dll\debug\flex_odbc.dll`, and runs `build-dev-bundle.ps1
+  -SkipBuild` with no Rust toolchain install and no Cargo cache. The job name
+  is quoted in docs and validated by `check-agent-docs.ps1`; `Installer build`
+  is unchanged.
 - **Self-test scope.** `build-dev-bundle.ps1 -SelfTest` covers pure helpers
   only (no cargo/build); the full build/zip/test path is exercised by the
-  `Developer bundle` CI job and the acceptance commands. `test-dev-bundle.ps1`
-  has no `-SelfTest` because it needs a built zip.
+  `Developer bundle build` CI job and the acceptance commands.
+  `test-dev-bundle.ps1` has no `-SelfTest` because it needs a built zip.
+  `build-dev-bundle.ps1` must parse cleanly and `-SelfTest` must pass; the
+  prior push failed `Script self-tests` and the dev bundle job on a parse
+  error in the script.
 - **Java/C# toolchains.** The samples ship source and still need JDK 21 +
   Maven and .NET 10; the Rust sample needs a Rust toolchain. The bundle ships
   no built sample jars or DLLs.
