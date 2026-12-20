@@ -723,22 +723,38 @@ function Test-DmSmoke {
         Write-Host 'SKIP: Driver Manager smoke (mock sidecar or harness not built)'
         return
     }
-    $driverName = 'flex-odbc-installer-dm-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+    # The production driver trusts only the Windows system store, and adding a
+    # root to Cert:\CurrentUser\Root shows a confirmation dialog that blocks a
+    # non-interactive CI run. Use the ADR 0008 decision 11 test DLL instead:
+    # the harness injects the minted root into the installed driver module
+    # before the Driver Manager loads it.
+    $testDll = @(
+        (Join-Path $RepoRoot 'target\test-dll\debug\flex_odbc.dll'),
+        (Join-Path $RepoRoot 'artifacts\flex_odbc_test.dll'),
+        (Join-Path $RepoRoot 'target\debug\flex_odbc_test.dll')
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (-not $testDll) {
+        if ($RequireRun) {
+            throw 'the DM smoke needs the test-trust-roots driver DLL (build flex-odbc with --features test-trust-roots --target-dir target\test-dll, or stage artifacts\flex_odbc_test.dll).'
+        }
+        Write-Host 'SKIP: Driver Manager smoke (test-trust-roots driver DLL not built)'
+        return
+    }
+    # The driver reads its configuration from the built-in `flex-odbc` key, so
+    # the smoke installs under the default driver name and refuses to touch a
+    # pre-existing registration.
+    $driverName = 'flex-odbc'
     $dsnName = 'flex-odbc-installer-dm-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
     $materialDir = Join-Path $ScratchRoot 'dm-material'
     $material = Initialize-LocalMaterial -StateDirectory $materialDir
-    $certificate = Read-PublicCertificate -Path $material.CertPath
-    $thumbprint = $certificate.Thumbprint
-    $certificate.Dispose()
-    $certStorePath = "Cert:\CurrentUser\Root\$thumbprint"
-    $importedCert = $false
     $sidecarProcess = $null
     $dsnState = $null
     $installed = $false
     try {
         Assert-DriverKeyAbsent -DriverName $driverName
-        Import-Certificate -FilePath $material.CertPath -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
-        $importedCert = $true
+        if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\flex-odbc\Installer') {
+            throw 'refusing to run the DM smoke while HKLM:\SOFTWARE\flex-odbc\Installer exists.'
+        }
         $stdout = Join-Path $ScratchRoot 'dm-sidecar.out.log'
         $stderr = Join-Path $ScratchRoot 'dm-sidecar.err.log'
         $sidecarProcess = Start-Process -FilePath $sidecar -ArgumentList @(
@@ -771,6 +787,9 @@ function Test-DmSmoke {
         } -LogPath (Join-Path $ScratchRoot 'dm-install.log')
         Assert-Equal -Actual ([string]$code) -Expected '0' -Label 'DM install exit code'
         $installed = $true
+        $installedDll = Join-Path $InstallDir 'flex_odbc.dll'
+        Assert-FileExists -Path $installedDll
+        Copy-Item -LiteralPath $testDll -Destination $installedDll -Force
         $dsnKeyPath = Join-Path 'HKCU:\SOFTWARE\ODBC\ODBC.INI' $dsnName
         $sourcesKeyPath = 'HKCU:\SOFTWARE\ODBC\ODBC.INI\ODBC Data Sources'
         if (Test-Path -LiteralPath $dsnKeyPath) {
@@ -783,7 +802,7 @@ function Test-DmSmoke {
             -DriverName $driverName -DsnName $dsnName `
             -IniRootPath 'HKCU:\SOFTWARE\ODBC\ODBC.INI' -ParentKeys @('HKCU:\SOFTWARE\ODBC') `
             -DriverKeyPath (Join-Path $OdbcInstRoot $driverName) -DriverListKeyPath $OdbcDriversKey
-        $output = @(& $harness --dm --dsn $dsnName 2>&1)
+        $output = @(& $harness --dm --dsn $dsnName --test-trust-dll $installedDll --test-trust-roots $material.CertPath 2>&1)
         $harnessCode = $LASTEXITCODE
         foreach ($line in $output) { Write-Host "$line" }
         Assert-Equal -Actual ([string]$harnessCode) -Expected '0' -Label 'DM harness exit code'
@@ -801,9 +820,6 @@ function Test-DmSmoke {
         }
         if ($dsnState) {
             Remove-DmRegistryProvisioning -State $dsnState -DriverName $driverName -DsnName $dsnName
-        }
-        if ($importedCert -and (Test-Path -LiteralPath $certStorePath)) {
-            Remove-Item -LiteralPath $certStorePath -Force -ErrorAction SilentlyContinue
         }
         if ($installed) {
             [void](Uninstall-Msi -MsiPath $Msi -LogPath (Join-Path $ScratchRoot 'dm-cleanup.log'))
