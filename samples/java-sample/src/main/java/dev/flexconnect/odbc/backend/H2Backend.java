@@ -8,6 +8,7 @@ import dev.flexconnect.odbc.backend.seam.QueryResult;
 import dev.flexconnect.odbc.backend.seam.Statement;
 import dev.flexconnect.odbc.data.CsvDataSource;
 import dev.flexconnect.odbc.model.CancelToken;
+import dev.flexconnect.odbc.model.CatalogPageProvider;
 import dev.flexconnect.odbc.model.ColumnCatalog;
 import dev.flexconnect.odbc.model.ColumnFilters;
 import dev.flexconnect.odbc.model.ColumnPrivilegeFilters;
@@ -32,7 +33,6 @@ import dev.flexconnect.odbc.model.ProceduresCatalog;
 import dev.flexconnect.odbc.model.ProceduresFilters;
 import dev.flexconnect.odbc.model.QueryCatalog;
 import dev.flexconnect.odbc.model.QueryNormalizer;
-import dev.flexconnect.odbc.model.QuerySelection;
 import dev.flexconnect.odbc.model.ResultSchema;
 import dev.flexconnect.odbc.model.RowCursor;
 import dev.flexconnect.odbc.model.SampleData;
@@ -64,6 +64,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 /**
  * The sample's backend: a named in-memory H2 database seeded once from the CSV
@@ -148,32 +149,6 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
         OperationResponse response = super.freeEnv();
         close();
         return response;
-    }
-
-    /**
-     * Execute one statement through the seam and drain every page. A null
-     * {@code spec} means the wire fallback is evaluating arbitrary SQL; the
-     * seam statement decides between the catalog fast path and H2. A null
-     * return means the evaluation was cancelled between pages.
-     */
-    @Override
-    protected QuerySelection evaluate(
-            QueryCatalog.Spec spec, String sql, CancelToken cancel)
-            throws BackendException {
-        try (Connection connection = connect("");
-             Statement statement = connection.createStatement()) {
-            QueryResult result = statement.execute(sql, 0);
-            List<DataRow> rows = new ArrayList<>(result.page().rows());
-            DataPage page = result.page();
-            while (page.hasMore()) {
-                if (cancel.isCancelled()) {
-                    return null;
-                }
-                page = statement.fetch(0);
-                rows.addAll(page.rows());
-            }
-            return new QuerySelection(result.schema(), rows, result.updateCount());
-        }
     }
 
     /** The DBMS name this backend reports for wire {@code getInfo} type 17. */
@@ -603,17 +578,12 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
         // The live query cursor, or null when there is none or it is exhausted.
         private ResultSet resultSet;
         private ResultSchema cursorSchema;
-        // One row read to decide hasMore, returned by the next page.
-        private DataRow pendingRow;
-        // The live catalog cursor, or null when there is none or it is exhausted.
+        // Rows read from the live result set but not yet delivered, kept so a
+        // cancelled page leaves the cursor unchanged.
+        private final List<DataRow> pendingRows = new ArrayList<>();
+        // The live catalog, escape, or date-catalog cursor, or null when there
+        // is none or it is exhausted.
         private RowCursor catalogCursor;
-        // The live escape-result cursor, or null when there is none or it is
-        // exhausted.
-        private RowCursor escapeCursor;
-        // The materialized arbitrary-result cursor, or null when there is none
-        // or it is exhausted. Used only when the derived schema has a decimal
-        // column, because the final digits must be known before the first page.
-        private RowCursor arbitraryCursor;
         private boolean closed;
 
         SeamStatement(java.sql.Statement jdbcStatement, List<Customer> customers) {
@@ -623,20 +593,36 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
 
         @Override
         public QueryResult execute(String sql, int maxRows) throws BackendException {
+            return execute(sql, maxRows, CancelToken.never());
+        }
+
+        @Override
+        public QueryResult execute(String sql, int maxRows, CancelToken cancel)
+                throws BackendException {
+            if (cancel.isCancelled()) {
+                return null;
+            }
             String normalized = QueryNormalizer.normalize(sql);
             EscapeCatalog.Selection escape = EscapeCatalog.lookup(normalized);
             if (escape != null) {
-                closeQueryCursor();
-                catalogCursor = null;
+                closeCursors();
                 schema = escape.schema();
-                RowCursor cursor = new RowCursor(escape.rows());
-                DataPage page = cursor.tryTakePage(maxRows, CancelToken.never());
-                escapeCursor = page.hasMore() ? cursor : null;
+                RowCursor cursor = new RowCursor(new CatalogPageProvider(escape::rows));
+                DataPage page = cursor.tryTakePage(maxRows, cancel);
+                if (page == null) {
+                    cursor.close();
+                    return null;
+                }
+                if (page.hasMore()) {
+                    catalogCursor = cursor;
+                } else {
+                    cursor.close();
+                }
                 return new QueryResult(schema, page);
             }
             QueryCatalog.Spec spec = QueryCatalog.lookup(normalized);
             if (spec != null) {
-                return executeCatalog(sql, spec, maxRows);
+                return executeCatalog(sql, spec, maxRows, cancel);
             }
             // The escape layer owns escape-shaped text: an unrecognised
             // `{call}`/`{escape}`/`{guid}` spelling never reaches H2. Only
@@ -644,20 +630,23 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             if (isEscapeShaped(normalized)) {
                 throw new BackendException("HYC00", "unknown query");
             }
-            return executeArbitrary(sql, normalized, maxRows);
+            return executeArbitrary(sql, normalized, maxRows, cancel);
         }
 
         /** Execute a recognised catalog query and keep its catalog descriptor. */
-        private QueryResult executeCatalog(String sql, QueryCatalog.Spec spec, int maxRows)
+        private QueryResult executeCatalog(
+                String sql, QueryCatalog.Spec spec, int maxRows, CancelToken cancel)
                 throws BackendException {
-            closeQueryCursor();
-            catalogCursor = null;
+            closeCursors();
             schema = spec.schema();
             if (spec.kind() == QueryCatalog.Kind.CUSTOMER_NAME_BY_DATE) {
-                return executeCustomerNameByDate(sql, maxRows);
+                return executeCustomerNameByDate(sql, maxRows, cancel);
             }
             if (schema.columns().isEmpty()) {
                 executeWithoutRows(sql);
+                if (cancel.isCancelled()) {
+                    return null;
+                }
                 return new QueryResult(ResultSchema.empty(), DataPage.EMPTY);
             }
             try {
@@ -670,7 +659,11 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 return new QueryResult(schema, DataPage.EMPTY);
             }
             cursorSchema = schema;
-            return new QueryResult(schema, takeQueryPage(maxRows));
+            DataPage page = takeQueryPage(maxRows, cancel);
+            if (page == null) {
+                return null;
+            }
+            return new QueryResult(schema, page);
         }
 
         /**
@@ -678,10 +671,13 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
          * its descriptor from JDBC metadata; a searched DML reports its update
          * count; any other non-result statement is a plain non-query.
          */
-        private QueryResult executeArbitrary(String sql, String normalized, int maxRows)
+        private QueryResult executeArbitrary(
+                String sql, String normalized, int maxRows, CancelToken cancel)
                 throws BackendException {
-            closeQueryCursor();
-            catalogCursor = null;
+            closeCursors();
+            if (cancel.isCancelled()) {
+                return null;
+            }
             boolean hasResultSet;
             try {
                 hasResultSet = jdbcStatement.execute(sql);
@@ -689,6 +685,9 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 throw backendException(error);
             }
             if (!hasResultSet) {
+                if (cancel.isCancelled()) {
+                    return null;
+                }
                 Long updateCount = null;
                 if (isSearchedDmlText(normalized)) {
                     try {
@@ -720,12 +719,16 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 throw error;
             }
             if (hasDecimalColumn(derived)) {
-                return materializeDecimals(rows, derived, maxRows);
+                return streamWidenedDecimals(sql, rows, derived, maxRows, cancel);
             }
             resultSet = rows;
             cursorSchema = derived;
             schema = derived;
-            return new QueryResult(schema, takeQueryPage(maxRows));
+            DataPage page = takeQueryPage(maxRows, cancel);
+            if (page == null) {
+                return null;
+            }
+            return new QueryResult(schema, page);
         }
 
         /** Whether the derived arbitrary schema contains a decimal column. */
@@ -739,35 +742,91 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
         }
 
         /**
-         * Materialize an arbitrary result whose derived schema has a decimal
+         * Stream an arbitrary result whose derived schema has a decimal
          * column. The schema is sent once with the execute reply and later
          * pages carry only rows, so the final digits must be known before the
-         * first page: drain the live result set, widen every decimal column's
-         * wire digits to the largest scale any non-NULL value carries (capped
-         * at 38), exact-rescale every cell to them, and serve pages from
-         * memory. The drained JDBC result set is closed.
+         * first page: drain the live result set once to widen every decimal
+         * column's wire digits to the largest scale any non-NULL value carries
+         * (capped at 38), then re-execute and stream pages from the widened
+         * result set without retaining the rows.
          */
-        private QueryResult materializeDecimals(
-                ResultSet rows, ResultSchema derived, int maxRows)
+        private QueryResult streamWidenedDecimals(
+                String sql, ResultSet rows, ResultSchema derived, int maxRows,
+                CancelToken cancel) throws BackendException {
+            ResultSchema widened = widenDecimalSchema(rows, derived, cancel);
+            if (widened == null) {
+                return null;
+            }
+            if (cancel.isCancelled()) {
+                return null;
+            }
+            ResultSet streamed;
+            try {
+                if (!jdbcStatement.execute(sql)) {
+                    schema = ResultSchema.empty();
+                    return new QueryResult(ResultSchema.empty(), DataPage.EMPTY);
+                }
+                streamed = jdbcStatement.getResultSet();
+            } catch (SQLException error) {
+                throw backendException(error);
+            }
+            if (streamed == null) {
+                schema = ResultSchema.empty();
+                return new QueryResult(ResultSchema.empty(), DataPage.EMPTY);
+            }
+            resultSet = streamed;
+            cursorSchema = widened;
+            schema = widened;
+            DataPage page = takeQueryPage(maxRows, cancel);
+            if (page == null) {
+                return null;
+            }
+            return new QueryResult(widened, page);
+        }
+
+        /**
+         * Drain the live result set to find the largest scale each decimal
+         * column carries, then close it. Returns null when the token trips
+         * before the scan completes.
+         */
+        private static ResultSchema widenDecimalSchema(
+                ResultSet rows, ResultSchema derived, CancelToken cancel)
                 throws BackendException {
             List<ColumnSpec> sourceColumns = derived.columns();
             int count = sourceColumns.size();
-            List<Object[]> rawRows = new ArrayList<>();
+            int[] digits = new int[count];
+            for (int index = 0; index < count; index++) {
+                digits[index] = sourceColumns.get(index).decimalDigits();
+            }
             try {
                 while (rows.next()) {
-                    Object[] raw = new Object[count];
-                    for (int index = 0; index < count; index++) {
-                        raw[index] = cellValue(rows, index + 1,
-                            sourceColumns.get(index).typeCode());
+                    if (cancel.isCancelled()) {
+                        return null;
                     }
-                    rawRows.add(raw);
+                    for (int index = 0; index < count; index++) {
+                        if (sourceColumns.get(index).typeCode() != 3) {
+                            continue;
+                        }
+                        Object value = rows.getObject(index + 1);
+                        if (value == null) {
+                            continue;
+                        }
+                        int scale = ((BigDecimal) value).scale();
+                        if (scale > 38) {
+                            throw new BackendException("HY000",
+                                "decimal value " + value + " does not fit scale 38");
+                        }
+                        digits[index] = Math.max(digits[index], scale);
+                    }
                 }
             } catch (SQLException error) {
                 throw backendException(error);
             } finally {
                 closeQuietly(rows);
             }
-
+            if (cancel.isCancelled()) {
+                return null;
+            }
             List<ColumnSpec> columns = new ArrayList<>(count);
             for (int index = 0; index < count; index++) {
                 ColumnSpec column = sourceColumns.get(index);
@@ -775,42 +834,14 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                     columns.add(column);
                     continue;
                 }
-                int digits = column.decimalDigits();
-                for (Object[] raw : rawRows) {
-                    Object value = raw[index];
-                    if (value == null) {
-                        continue;
-                    }
-                    int scale = ((BigDecimal) value).scale();
-                    if (scale > 38) {
-                        throw new BackendException("HY000",
-                            "decimal value " + value + " does not fit scale 38");
-                    }
-                    digits = Math.max(digits, scale);
-                }
                 columns.add(new ColumnSpec(
                     column.name(),
                     column.typeCode(),
                     column.columnSize(),
-                    Math.min(digits, 38),
+                    Math.min(digits[index], 38),
                     column.nullability()));
             }
-            ResultSchema widened = new ResultSchema(columns);
-
-            List<DataRow> dataRows = new ArrayList<>(rawRows.size());
-            for (Object[] raw : rawRows) {
-                List<DataCell> cells = new ArrayList<>(count);
-                for (int index = 0; index < count; index++) {
-                    cells.add(toCell(columns.get(index), raw[index]));
-                }
-                dataRows.add(new DataRow(cells));
-            }
-
-            RowCursor cursor = new RowCursor(dataRows);
-            DataPage page = cursor.tryTakePage(maxRows, CancelToken.never());
-            arbitraryCursor = page.hasMore() ? cursor : null;
-            schema = widened;
-            return new QueryResult(widened, page);
+            return new ResultSchema(columns);
         }
 
         /**
@@ -818,7 +849,28 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
          * the substituted timestamp literal matches the customer's
          * {@code created_at} date part.
          */
-        private QueryResult executeCustomerNameByDate(String sql, int maxRows) {
+        private QueryResult executeCustomerNameByDate(
+                String sql, int maxRows, CancelToken cancel) {
+            if (cancel.isCancelled()) {
+                return null;
+            }
+            RowCursor cursor = new RowCursor(
+                new CatalogPageProvider(() -> customerNameByDateRows(sql)));
+            DataPage page = cursor.tryTakePage(maxRows, cancel);
+            if (page == null) {
+                cursor.close();
+                return null;
+            }
+            if (page.hasMore()) {
+                catalogCursor = cursor;
+            } else {
+                cursor.close();
+            }
+            return new QueryResult(schema, page);
+        }
+
+        /** The fixture customer rows matching the date-cast predicate. */
+        private List<DataRow> customerNameByDateRows(String sql) {
             String normalized = QueryNormalizer.normalize(sql);
             String literal = normalized
                 .substring(QueryCatalog.BY_CREATED_DATE_PREFIX.length())
@@ -840,10 +892,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                     }
                 }
             }
-            RowCursor cursor = new RowCursor(rows);
-            DataPage page = cursor.tryTakePage(maxRows, CancelToken.never());
-            catalogCursor = page.hasMore() ? cursor : null;
-            return new QueryResult(schema, page);
+            return rows;
         }
 
         /** The first ten characters of a single-quoted SQL string literal. */
@@ -876,34 +925,30 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
 
         @Override
         public DataPage fetch(int maxRows) throws BackendException {
-            RowCursor escape = escapeCursor;
-            if (escape != null) {
-                DataPage page = escape.tryTakePage(maxRows, CancelToken.never());
+            return fetch(maxRows, CancelToken.never());
+        }
+
+        @Override
+        public DataPage fetch(int maxRows, CancelToken cancel) throws BackendException {
+            if (cancel.isCancelled()) {
+                return null;
+            }
+            RowCursor cursor = catalogCursor;
+            if (cursor != null) {
+                DataPage page = cursor.tryTakePage(maxRows, cancel);
+                if (page == null) {
+                    return null;
+                }
                 if (!page.hasMore()) {
-                    escapeCursor = null;
+                    catalogCursor = null;
+                    cursor.close();
                 }
                 return page;
             }
             if (resultSet != null) {
-                return takeQueryPage(maxRows);
+                return takeQueryPage(maxRows, cancel);
             }
-            RowCursor arbitrary = arbitraryCursor;
-            if (arbitrary != null) {
-                DataPage page = arbitrary.tryTakePage(maxRows, CancelToken.never());
-                if (!page.hasMore()) {
-                    arbitraryCursor = null;
-                }
-                return page;
-            }
-            RowCursor cursor = catalogCursor;
-            if (cursor == null) {
-                return DataPage.EMPTY;
-            }
-            DataPage page = cursor.tryTakePage(maxRows, CancelToken.never());
-            if (!page.hasMore()) {
-                catalogCursor = null;
-            }
-            return page;
+            return DataPage.EMPTY;
         }
 
         /** Read one JDBC row into the catalog-owned cell shape. */
@@ -932,8 +977,14 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             };
         }
 
-        /** Read the next forward-only page from the live JDBC result set. */
-        private DataPage takeQueryPage(int maxRows) throws BackendException {
+        /**
+         * Read the next forward-only page from the live JDBC result set,
+         * observing {@code cancel} before every row and before committing the
+         * page. A cancelled call restores the rows it read so the cursor is
+         * unchanged.
+         */
+        private DataPage takeQueryPage(int maxRows, CancelToken cancel)
+                throws BackendException {
             ResultSet rows = resultSet;
             if (rows == null) {
                 return DataPage.EMPTY;
@@ -941,16 +992,36 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             int size = PagePolicy.pageSize(maxRows);
             List<DataRow> page = new ArrayList<>();
             try {
-                if (pendingRow != null) {
-                    page.add(pendingRow);
-                    pendingRow = null;
+                while (page.size() < size && !pendingRows.isEmpty()) {
+                    if (cancel.isCancelled()) {
+                        restorePending(page);
+                        return null;
+                    }
+                    page.add(pendingRows.remove(0));
                 }
-                while (page.size() < size && rows.next()) {
+                while (page.size() < size) {
+                    if (cancel.isCancelled()) {
+                        restorePending(page);
+                        return null;
+                    }
+                    if (!rows.next()) {
+                        break;
+                    }
                     page.add(readRow(rows, cursorSchema));
+                }
+                if (cancel.isCancelled()) {
+                    restorePending(page);
+                    return null;
                 }
                 boolean hasMore = false;
                 if (page.size() == size && rows.next()) {
-                    pendingRow = readRow(rows, cursorSchema);
+                    DataRow lookahead = readRow(rows, cursorSchema);
+                    if (cancel.isCancelled()) {
+                        pendingRows.add(0, lookahead);
+                        restorePending(page);
+                        return null;
+                    }
+                    pendingRows.add(lookahead);
                     hasMore = true;
                 }
                 if (!hasMore) {
@@ -962,13 +1033,18 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             }
         }
 
+        /** Put rows read for a cancelled page back at the front of the buffer. */
+        private void restorePending(List<DataRow> page) {
+            if (!page.isEmpty()) {
+                pendingRows.addAll(0, page);
+            }
+        }
+
         private void closeQueryCursor() {
             ResultSet rows = resultSet;
             resultSet = null;
             cursorSchema = null;
-            pendingRow = null;
-            escapeCursor = null;
-            arbitraryCursor = null;
+            pendingRows.clear();
             if (rows != null) {
                 try {
                     rows.close();
@@ -978,6 +1054,19 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             }
         }
 
+        private void closeCatalogCursor() {
+            RowCursor cursor = catalogCursor;
+            catalogCursor = null;
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+
+        private void closeCursors() {
+            closeQueryCursor();
+            closeCatalogCursor();
+        }
+
         @Override
         public ResultSchema schema() {
             return schema;
@@ -985,70 +1074,84 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
 
         @Override
         public QueryResult tables(TableFilters filters, int maxRows) {
-            return catalog(TableCatalog.schema(), TableCatalog.rows(filters), maxRows);
+            return catalog(
+                TableCatalog.schema(), () -> TableCatalog.rows(filters), maxRows);
         }
 
         @Override
         public QueryResult columns(ColumnFilters filters, int maxRows) {
-            return catalog(ColumnCatalog.schema(), ColumnCatalog.rows(filters), maxRows);
+            return catalog(
+                ColumnCatalog.schema(), () -> ColumnCatalog.rows(filters), maxRows);
         }
 
         @Override
         public QueryResult primaryKeys(PrimaryKeyFilters filters, int maxRows) {
             return catalog(
-                PrimaryKeyCatalog.schema(), PrimaryKeyCatalog.rows(filters), maxRows);
+                PrimaryKeyCatalog.schema(), () -> PrimaryKeyCatalog.rows(filters), maxRows);
         }
 
         @Override
         public QueryResult foreignKeys(ForeignKeyFilters filters, int maxRows) {
             return catalog(
-                ForeignKeyCatalog.schema(), ForeignKeyCatalog.rows(filters), maxRows);
+                ForeignKeyCatalog.schema(), () -> ForeignKeyCatalog.rows(filters), maxRows);
         }
 
         @Override
         public QueryResult statistics(StatisticsFilters filters, int maxRows) {
             return catalog(
-                StatisticsCatalog.schema(), StatisticsCatalog.rows(filters), maxRows);
+                StatisticsCatalog.schema(), () -> StatisticsCatalog.rows(filters), maxRows);
         }
 
         @Override
         public QueryResult specialColumns(SpecialColumnFilters filters, int maxRows) {
             return catalog(
-                SpecialColumnsCatalog.schema(), SpecialColumnsCatalog.rows(filters), maxRows);
+                SpecialColumnsCatalog.schema(),
+                () -> SpecialColumnsCatalog.rows(filters),
+                maxRows);
         }
 
         @Override
         public QueryResult procedures(ProceduresFilters filters, int maxRows) {
             return catalog(
-                ProceduresCatalog.schema(), ProceduresCatalog.rows(filters), maxRows);
+                ProceduresCatalog.schema(), () -> ProceduresCatalog.rows(filters), maxRows);
         }
 
         @Override
         public QueryResult procedureColumns(ProcedureColumnsFilters filters, int maxRows) {
             return catalog(
-                ProcedureColumnsCatalog.schema(), ProcedureColumnsCatalog.rows(filters), maxRows);
+                ProcedureColumnsCatalog.schema(),
+                () -> ProcedureColumnsCatalog.rows(filters),
+                maxRows);
         }
 
         @Override
         public QueryResult tablePrivileges(TablePrivilegeFilters filters, int maxRows) {
             return catalog(
-                TablePrivilegesCatalog.schema(), TablePrivilegesCatalog.rows(filters), maxRows);
+                TablePrivilegesCatalog.schema(),
+                () -> TablePrivilegesCatalog.rows(filters),
+                maxRows);
         }
 
         @Override
         public QueryResult columnPrivileges(ColumnPrivilegeFilters filters, int maxRows) {
             return catalog(
-                ColumnPrivilegesCatalog.schema(), ColumnPrivilegesCatalog.rows(filters), maxRows);
+                ColumnPrivilegesCatalog.schema(),
+                () -> ColumnPrivilegesCatalog.rows(filters),
+                maxRows);
         }
 
         /** Serve one catalog call from the checked-in model catalog. */
         private QueryResult catalog(
-                ResultSchema resultSchema, List<DataRow> rows, int maxRows) {
-            closeQueryCursor();
+                ResultSchema resultSchema, Supplier<List<DataRow>> rows, int maxRows) {
+            closeCursors();
             schema = resultSchema;
-            RowCursor cursor = new RowCursor(rows);
+            RowCursor cursor = new RowCursor(new CatalogPageProvider(rows));
             DataPage page = cursor.tryTakeCatalogPage(maxRows, CancelToken.never());
-            catalogCursor = page.hasMore() ? cursor : null;
+            if (page.hasMore()) {
+                catalogCursor = cursor;
+            } else {
+                cursor.close();
+            }
             return new QueryResult(resultSchema, page);
         }
 
@@ -1058,8 +1161,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 return;
             }
             closed = true;
-            closeQueryCursor();
-            catalogCursor = null;
+            closeCursors();
             try {
                 jdbcStatement.close();
             } catch (SQLException ignored) {

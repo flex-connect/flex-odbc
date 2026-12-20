@@ -96,36 +96,30 @@ public sealed class CsvBackend : ISidecarBackend
         return QueryNormalizer.Normalize(query) == CustomerTypesSql;
     }
 
-    /// <summary>
-    /// Scan the fixture customers in <c>customer_id</c> order, observing the
-    /// cancel token before every row. <c>null</c> means the call was cancelled
-    /// before the rows were complete.
-    /// </summary>
-    private List<DataRow>? CustomerTypesRows()
+    /// <summary>Remove and release one statement's cursor.</summary>
+    private void RemoveCursor((ulong Connection, ulong Statement) key)
     {
-        var rows = new List<DataRow>();
-        foreach (Customer customer in data.Customers.OrderBy(customer => customer.CustomerId))
+        if (cursors.Remove(key, out RowCursor? cursor))
         {
-            if (cancel.IsCancelled)
-            {
-                return null;
-            }
-            rows.Add(new DataRow(new DataCell[]
-            {
-                DataCell.FromInteger(customer.CustomerId),
-                DataCell.FromText(customer.Name),
-                DataCell.FromText(customer.Country),
-                DataCell.FromTimestamp(customer.CreatedAt),
-                DataCell.FromDecimal(customer.CreditLimit),
-                DataCell.FromBit(customer.Active),
-                DataCell.FromDouble(customer.Rating),
-            }));
+            cursor.Release();
         }
-        if (cancel.IsCancelled)
+    }
+
+    /// <summary>Release every cursor and clear the cursor map.</summary>
+    private void ClearCursors()
+    {
+        foreach (RowCursor cursor in cursors.Values)
         {
-            return null;
+            cursor.Release();
         }
-        return rows;
+        cursors.Clear();
+    }
+
+    /// <summary>Replace one statement's cursor, releasing the previous one.</summary>
+    private void PutCursor((ulong Connection, ulong Statement) key, RowCursor cursor)
+    {
+        RemoveCursor(key);
+        cursors[key] = cursor;
     }
 
     public OperationResponse AllocEnv()
@@ -136,7 +130,7 @@ public sealed class CsvBackend : ISidecarBackend
     public OperationResponse FreeEnv()
     {
         connections.Clear();
-        cursors.Clear();
+        ClearCursors();
         preparedMarkers.Clear();
         integratedAllowUi.Clear();
         certificateSource.Clear();
@@ -309,7 +303,7 @@ public sealed class CsvBackend : ISidecarBackend
                      .Where(key => key.Connection == connectionId)
                      .ToList())
         {
-            cursors.Remove(key);
+            RemoveCursor(key);
         }
         foreach (var key in preparedMarkers.Keys
                      .Where(key => key.Connection == connectionId)
@@ -351,13 +345,13 @@ public sealed class CsvBackend : ISidecarBackend
     {
         // A cursor close discards the cursor but keeps the prepared markers;
         // the host's close path sends it.
-        cursors.Remove((connectionId, statementId));
+        RemoveCursor((connectionId, statementId));
         return ResponseFactory.Success(connectionId);
     }
 
     public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
     {
-        cursors.Remove((connectionId, statementId));
+        RemoveCursor((connectionId, statementId));
         preparedMarkers.Remove((connectionId, statementId));
         return ResponseFactory.Success(connectionId);
     }
@@ -412,7 +406,7 @@ public sealed class CsvBackend : ISidecarBackend
         // Preparation succeeds for any text; the lifecycle tier probes it and
         // describe_param reports the recorded markers. A new statement
         // operation replaces the statement's cursor.
-        cursors.Remove((connectionId, statementId));
+        RemoveCursor((connectionId, statementId));
         preparedMarkers[(connectionId, statementId)] = MarkerScan.Positions(query).Count;
         if (IsCustomerTypes(query))
         {
@@ -462,19 +456,14 @@ public sealed class CsvBackend : ISidecarBackend
         }
         // A new execution replaces the statement's cursor, including when the
         // text is not the one query.
-        cursors.Remove((connectionId, statementId));
+        RemoveCursor((connectionId, statementId));
         if (!IsCustomerTypes(query))
         {
             return StarterGapFor("this statement");
         }
-        // Scan and build the page before committing the cursor, so a cancel
-        // leaves the prior state untouched.
-        List<DataRow>? rows = CustomerTypesRows();
-        if (rows is null)
-        {
-            return ResponseFactory.Cancelled();
-        }
-        var cursor = new RowCursor(rows);
+        // Build the page before committing the cursor, so a cancel leaves the
+        // prior state untouched.
+        var cursor = new RowCursor(new CustomerTypesPageProvider(data));
         if (staticCursor)
         {
             cursor.Truncate(rowLimit);
@@ -485,9 +474,10 @@ public sealed class CsvBackend : ISidecarBackend
             : cursor.TryTakePage(maxRows, cancel);
         if (page is null)
         {
+            cursor.Release();
             return ResponseFactory.Cancelled();
         }
-        cursors[(connectionId, statementId)] = cursor;
+        PutCursor((connectionId, statementId), cursor);
         return ResponseFactory.Success(
             connectionId,
             ResultProjection.ToResult(QueryCatalog.CustomerTypes),
@@ -585,7 +575,7 @@ public sealed class CsvBackend : ISidecarBackend
         }
         // No statement is a batch: an exhausted batch is SQL_NO_DATA and
         // releases the statement's cursor.
-        cursors.Remove((connectionId, statementId));
+        RemoveCursor((connectionId, statementId));
         return ResponseFactory.NoData(connectionId);
     }
 

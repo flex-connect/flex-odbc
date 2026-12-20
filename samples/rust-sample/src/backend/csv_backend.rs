@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use flex_odbc_proto::{
     AttributeResponse, AuthMaterial, CertificateStore, DescribeParamResponse, GetInfoResponse,
@@ -12,14 +13,15 @@ use flex_odbc_proto::{
 
 use crate::data::CsvDataSource;
 use crate::model::{
-    CancelFlag, ColumnFilters, ColumnPrivilegeFilters, ColumnSpec, Customer, DataCell, DataPage,
-    DataRow, ForeignKeyFilters, PrimaryKeyFilters, ProcedureColumnFilters, ProceduresFilters,
-    QueryNormalizer, ResultSchema, RowCursor, SampleData, SpecialColumnFilters, StatisticsFilters,
-    TableFilters, TablePrivilegeFilters, marker_positions,
+    CancelFlag, ColumnFilters, ColumnPrivilegeFilters, ColumnSpec, DataPage, ForeignKeyFilters,
+    PrimaryKeyFilters, ProcedureColumnFilters, ProceduresFilters, QueryNormalizer, ResultSchema,
+    RowCursor, SampleData, SpecialColumnFilters, StatisticsFilters, TableFilters,
+    TablePrivilegeFilters, marker_positions,
 };
 use crate::view::{ResponseFactory, ResultProjection};
 
 use super::Backend;
+use super::customer_types_provider::CustomerTypesPageProvider;
 use super::held_token::HeldToken;
 
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
@@ -35,7 +37,7 @@ const STARTER_GAP: &str = "the Rust starter sample implements only the customer_
 pub struct CsvBackend {
     next_connection_id: u64,
     connections: HashMap<u64, bool>,
-    data: SampleData,
+    data: Arc<SampleData>,
     cursors: HashMap<(u64, u64), RowCursor>,
     /// The `?` marker count recorded by `prepare` for each statement.
     prepared_markers: HashMap<(u64, u64), usize>,
@@ -67,7 +69,7 @@ impl CsvBackend {
         Self {
             next_connection_id: 1,
             connections: HashMap::new(),
-            data,
+            data: Arc::new(data),
             cursors: HashMap::new(),
             prepared_markers: HashMap::new(),
             tokens: HashMap::new(),
@@ -129,33 +131,6 @@ fn customer_types_schema() -> ResultSchema {
 /// not distinguish two spellings of the same fixture query.
 fn is_customer_types(query: &str) -> bool {
     QueryNormalizer::normalize(query) == CUSTOMER_TYPES_SQL
-}
-
-/// Scan the fixture customers in `customer_id` order, observing `cancel` before
-/// every row. `None` means the call was cancelled before the rows were
-/// complete.
-fn customer_types_rows(data: &SampleData, cancel: &CancelFlag) -> Option<Vec<DataRow>> {
-    let mut customers: Vec<&Customer> = data.customers.iter().collect();
-    customers.sort_by_key(|customer| customer.customer_id);
-    let mut rows = Vec::with_capacity(customers.len());
-    for customer in customers {
-        if cancel.is_cancelled() {
-            return None;
-        }
-        rows.push(DataRow::new(vec![
-            DataCell::integer(customer.customer_id),
-            DataCell::text(customer.name.clone()),
-            DataCell::text(customer.country.clone()),
-            DataCell::timestamp(customer.created_at),
-            DataCell::decimal(customer.credit_limit),
-            DataCell::bit(customer.active),
-            DataCell::double(customer.rating),
-        ]));
-    }
-    if cancel.is_cancelled() {
-        return None;
-    }
-    Some(rows)
 }
 
 /// Validate a received `AuthMaterial` exactly as the wire-shape rules do.
@@ -246,6 +221,7 @@ impl Backend for CsvBackend {
     }
 
     fn free_env(&mut self) {
+        self.cursors.clear();
         self.tokens.clear();
     }
 
@@ -423,15 +399,13 @@ impl Backend for CsvBackend {
         if !is_customer_types(query) {
             return starter_gap("this statement");
         }
-        // Scan and build the page before committing the cursor, so a cancel
-        // leaves the prior state untouched.
-        let Some(mut rows) = customer_types_rows(&self.data, &self.cancel) else {
-            return ResponseFactory::cancelled();
-        };
+        // Build the page before committing the cursor, so a cancel leaves the
+        // prior state untouched.
+        let provider = CustomerTypesPageProvider::new(Arc::clone(&self.data));
+        let mut cursor = RowCursor::new(Box::new(provider));
         if static_cursor && row_limit > 0 {
-            rows.truncate(usize::try_from(row_limit).unwrap_or(usize::MAX));
+            cursor.truncate(usize::try_from(row_limit).unwrap_or(usize::MAX));
         }
-        let mut cursor = RowCursor::new(rows);
         let total = cursor.row_count() as u64;
         let page = if static_cursor {
             cursor.try_take_static_page(max_rows, 0, total, &self.cancel)

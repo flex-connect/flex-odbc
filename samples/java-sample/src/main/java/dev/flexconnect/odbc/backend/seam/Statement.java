@@ -1,5 +1,6 @@
 package dev.flexconnect.odbc.backend.seam;
 
+import dev.flexconnect.odbc.model.CancelToken;
 import dev.flexconnect.odbc.model.ColumnFilters;
 import dev.flexconnect.odbc.model.ColumnPrivilegeFilters;
 import dev.flexconnect.odbc.model.DataPage;
@@ -31,6 +32,25 @@ public interface Statement extends AutoCloseable {
      * @throws BackendException when the backend rejects or fails the execution
      */
     QueryResult execute(String sql, int maxRows) throws BackendException;
+
+    /**
+     * Execute a statement directly, observing {@code cancel} before every row
+     * and before committing the first page. {@code null} means the call was
+     * cancelled: no page was built and the statement's cursor is unchanged.
+     *
+     * @param sql the statement text
+     * @param maxRows the maximum rows in the returned page
+     * @param cancel the cancellation token to observe
+     * @return the result descriptor and first page, or {@code null} when cancelled
+     * @throws BackendException when the backend rejects or fails the execution
+     */
+    default QueryResult execute(String sql, int maxRows, CancelToken cancel)
+            throws BackendException {
+        if (cancel.isCancelled()) {
+            return null;
+        }
+        return execute(sql, maxRows);
+    }
 
     /**
      * Run the {@code SQLTables} catalog call and return its descriptor and
@@ -185,6 +205,24 @@ public interface Statement extends AutoCloseable {
      * @throws BackendException when the backend fails the fetch
      */
     DataPage fetch(int maxRows) throws BackendException;
+
+    /**
+     * Advance the current cursor, observing {@code cancel} before every row
+     * and before committing the page. {@code null} means the call was
+     * cancelled: no page was built and the cursor did not advance.
+     *
+     * @param maxRows the maximum rows in the returned page
+     * @param cancel the cancellation token to observe
+     * @return the next page, {@link DataPage#EMPTY} when exhausted, or
+     *     {@code null} when cancelled
+     * @throws BackendException when the backend fails the fetch
+     */
+    default DataPage fetch(int maxRows, CancelToken cancel) throws BackendException {
+        if (cancel.isCancelled()) {
+            return null;
+        }
+        return fetch(maxRows);
+    }
 
     /**
      * Report the descriptor of the current or last result.
