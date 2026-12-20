@@ -398,9 +398,13 @@ other *ParameterType* both arguments are ignored and must not fail the bind.
   `SQL_DESC_PRECISION` (the exact and approximate numeric types). A mapped
   value that the IPD field cannot represent is `HY104`.
 - *DecimalDigits* is validated only where it maps to the precision of
-  `SQL_TYPE_TIME`, `SQL_TYPE_TIMESTAMP`, or a seconds-bearing interval type, or
-  to the `SQL_NUMERIC`/`SQL_DECIMAL` scale. A mapped value outside the data
-  source's range is `HY104`.
+  `SQL_TYPE_TIME` (92), `SQL_TYPE_TIMESTAMP` (93), the ODBC 2.x aliases
+  `SQL_TIME` (10) and `SQL_TIMESTAMP` (11), or a seconds-bearing interval type,
+  or to the `SQL_NUMERIC`/`SQL_DECIMAL` scale. A mapped value outside the data
+  source's range is `HY104`; in particular a negative *DecimalDigits* with a
+  2.x time/timestamp *ParameterType* (`SQL_TIME`/`SQL_TIMESTAMP`) is
+  `SQL_ERROR`/`HY104`, matching the 3.x `SQL_TYPE_TIME`/`SQL_TYPE_TIMESTAMP`
+  rule.
 - For an ignored (unmapped) type an unrepresentable *ColumnSize* must not fail
   the bind: the host records a representable placeholder in the APD (the value
   is unused for that type) and returns `SQL_SUCCESS`. An ignored
@@ -409,6 +413,15 @@ other *ParameterType* both arguments are ignored and must not fail the bind.
 `SQL_DECIMAL` with `DecimalDigits = -1` and `SQL_VARCHAR` with a *ColumnSize*
 that does not fit `SQLLEN` are the mapped `HY104` cases; `SQL_INTEGER` with
 either argument out of range binds `SQL_SUCCESS`.
+
+The host-local tests that pin this rule are the existing harness test
+`bind_parameter_argument_rules_match_the_reference` in
+`test-harness/tests/statement_bind_parameter.rs`, the inline unit test
+`bind_parameter_validates_decimal_digits_only_for_mapped_types` in
+`sdk/src/odbc/ffi/statement/mod.rs`, and/or an ABI test in
+`sdk/abi-tests/tests/statement_execution.rs`; the coder extends them to cover
+`SQL_TIME` (10) and `SQL_TIMESTAMP` (11) with a negative *DecimalDigits*
+(`SQL_ERROR`/`HY104`) alongside the 3.x types.
 
 ### Converting Data from C to SQL Data Types — input-conversion contract
 
@@ -1281,11 +1294,11 @@ silent on descriptor fields.
     the 2.x concise `SQL_TIME`/`SQL_TIMESTAMP` are the same target types under
     "Table selection and ODBC 2.x aliasing" and follow the same rule.
     `SQL_DATE` (9) has no time-of-day precision and is not in this set.
-  - The separate validation gap
-    `DEF-2026-12-19-decimal-digits-validation-misses-2x-time-types`
-    (`decimal_digits_is_mapped` in `sdk/src/odbc/ffi/statement/exec.rs` omits
-    10/11) is not changed by this fix; the reporting rule still maps
-    `DecimalDigits` for 10/11.
+  - The 2.x aliases are validated like the 3.x types:
+    `decimal_digits_is_mapped` in `sdk/src/odbc/ffi/statement/exec.rs` includes
+    `SQL_TIME` (10) and `SQL_TIMESTAMP` (11), so a negative `DecimalDigits`
+    with either is `SQL_ERROR`/`HY104` (closing
+    `DEF-2026-12-19-decimal-digits-validation-misses-2x-time-types`).
 - **IPD `SQL_DESC_SCALE` = `DecimalDigits`** for `SQL_NUMERIC` (2) and
   `SQL_DECIMAL` (3).
 - **All other `ParameterType`s ignore both arguments.** The IPD
@@ -1987,7 +2000,7 @@ stray frame would be observable.
 | Scenario | Portability | What it proves |
 |---|---|---|
 | `bind_parameter_is_host_local_across_bind_rebind_and_null` | host-local | Bind and rebind succeed; a null `ParameterValuePtr` with `SQL_NULL_DATA` binds a NULL parameter (it does not unbind); no sidecar frame is sent. |
-| `bind_parameter_argument_rules_match_the_reference` | host-local | `07009` (number < 1), `HY003`, `HY004`, `HY090`, `HY105`, `HY009` (null value with a null or ordinary indicator), `HY104`, `HYC00` for the streamed kinds, `SQL_SUCCESS` for `SQL_PARAM_OUTPUT`/`SQL_PARAM_INPUT_OUTPUT`, and `SQL_SUCCESS` for a null value with a data-at-execution indicator and for a null indicator with a non-null value (input/input-output). |
+| `bind_parameter_argument_rules_match_the_reference` | host-local | `07009` (number < 1), `HY003`, `HY004`, `HY090`, `HY105`, `HY009` (null value with a null or ordinary indicator), `HY104` (including a negative `DecimalDigits` with the 2.x `SQL_TIME`/`SQL_TIMESTAMP` aliases as well as the 3.x time/timestamp types), `HYC00` for the streamed kinds, `SQL_SUCCESS` for `SQL_PARAM_OUTPUT`/`SQL_PARAM_INPUT_OUTPUT`, and `SQL_SUCCESS` for a null value with a data-at-execution indicator and for a null indicator with a non-null value (input/input-output). |
 | `bind_parameter_rejects_a_parameter_number_above_the_host_cap` | host-local | `ParameterNumber` above `SQLSMALLINT::MAX` (32768, 65535) is `SQL_ERROR`/`07009` with no APD/IPD record growth and an unchanged earlier binding and `SQL_DESC_COUNT`; 32767 is accepted; no sidecar frame is sent. |
 | `num_params_reports_the_marker_count_after_prepare` | mock sidecar | `HY010` before prepare; the prepared text's marker count afterwards; bindings and `SQL_RESET_PARAMS` do not change the count; a marker inside a string literal is not counted; a null output pointer is guarded. |
 | `describe_param_reports_the_sidecar_parameter_metadata` | mock sidecar | `HY010` before prepare; the mock's per-marker records (VARCHAR, ColumnSize `10 * n`, digits 0, `SQL_NULLABLE`) for parameters 1 and 2; `07009` for 0 and for a number past the markers; a binding does not change the answer; a statement with no markers reports no parameters. |
@@ -2128,7 +2141,7 @@ only on `return`.
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., StrLen_or_IndPtr = null)` | `SQL_SUCCESS` | — | accepted at implementation: the reference assumes a non-NULL value and NUL-terminated character/binary data; the capture's SQLSRV32 binds |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = SQL_NULL_DATA)` | `SQL_SUCCESS` | — | a NULL parameter is bound |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = 9)` | `SQL_ERROR` | `HY009` | host: the reference defines `HY009` only for both null pointers and the capture binds (deviation) |
-| `SQLBindParameter(stmt, 1, ..., DecimalDigits = -1, ParameterType = SQL_DECIMAL` / `SQL_NUMERIC` / timestamp / interval)` | `SQL_ERROR` | `HY104` | the captured SQLSRV32 agrees for SQL_DECIMAL |
+| `SQLBindParameter(stmt, 1, ..., DecimalDigits = -1, ParameterType = SQL_DECIMAL` / `SQL_NUMERIC` / `SQL_TYPE_TIME` / `SQL_TYPE_TIMESTAMP` / `SQL_TIME` / `SQL_TIMESTAMP` / interval)` | `SQL_ERROR` | `HY104` | the captured SQLSRV32 agrees for SQL_DECIMAL; the 2.x `SQL_TIME`/`SQL_TIMESTAMP` aliases are validated like the 3.x types |
 | `SQLBindParameter(stmt, 1, ..., DecimalDigits = -1, ParameterType = SQL_INTEGER)` | `SQL_SUCCESS` | — | ignored for an unmapped type; the capture binds |
 | `SQLBindParameter(stmt, 1, ..., ColumnSize` that does not fit `SQLLEN`, `ParameterType = SQL_VARCHAR)` | `SQL_ERROR` | `HY104` | the captured SQLSRV32 agrees (invalid precision) |
 | `SQLBindParameter(stmt, 1, ..., ColumnSize` that does not fit `SQLLEN`, `ParameterType = SQL_INTEGER)` | `SQL_SUCCESS` | — | ignored for an unmapped type; the host records a representable APD placeholder; the capture binds |
@@ -2518,9 +2531,10 @@ only on `return`.
   `DecimalDigits` for time/timestamp/seconds-bearing interval,
   `SQL_DESC_SCALE` = `DecimalDigits` for `SQL_NUMERIC`/`SQL_DECIMAL`, and 0
   for ignored types. The 2.x `SQL_TIME`/`SQL_TIMESTAMP` aliases follow the 3.x
-  rule; the separate validation gap
-  `DEF-2026-12-19-decimal-digits-validation-misses-2x-time-types` is not
-  changed. The coder closes
+  rule and are validated like the 3.x types: a negative `DecimalDigits` with
+  `SQL_TIME` (10) or `SQL_TIMESTAMP` (11) is `SQL_ERROR`/`HY104` (closing
+  `DEF-2026-12-19-decimal-digits-validation-misses-2x-time-types`). The coder
+  closes
   `DEF-2026-12-19-ipd-does-not-report-column-size-and-decimal-digits` in the
   implementation commit. This is a host-versus-reference gap, not a capture
   deviation, so no `PENDING_REPLAY` entry, capture, or baseline change applies.
