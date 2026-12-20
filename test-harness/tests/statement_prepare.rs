@@ -149,6 +149,30 @@ fn statement_prepare() {
         "the sidecar did not receive the explicit-length prefix: {reported:?}"
     );
 
+    // Statement text has its own cap: one byte above the old 1 MiB string cap
+    // succeeds, while a length above MAX_STATEMENT_BYTES is HY000 without
+    // reading the buffer or sending a frame.
+    let mut above_old_cap = vec![b' '; 1_048_577];
+    assert_eq!(
+        prepare(stmt, Some(above_old_cap.as_mut_slice()), 1_048_577),
+        SQL_SUCCESS
+    );
+    let prepare_frames = || -> usize {
+        config
+            .reported()
+            .lines()
+            .filter(|line| *line == "request prepare")
+            .count()
+    };
+    let before = prepare_frames();
+    let mut tiny = [b'a'; 8];
+    assert_eq!(
+        prepare(stmt, Some(tiny.as_mut_slice()), 67_043_329),
+        SQL_ERROR
+    );
+    expect_sqlstate(stmt, "HY000", "over-cap statement text");
+    assert_eq!(prepare_frames(), before);
+
     // A fetched cursor is also an open cursor: fetch, then prepare is 24000.
     assert_eq!(
         exec_direct(stmt, Some(direct.as_mut_slice()), NTS),

@@ -79,6 +79,30 @@ fn statement_exec_direct() {
         SQL_SUCCESS
     );
 
+    // Statement text has its own cap: one byte above the old 1 MiB string cap
+    // succeeds, while a length above MAX_STATEMENT_BYTES is HY000 without
+    // reading the buffer or sending a frame.
+    let mut above_old_cap = vec![b' '; 1_048_577];
+    assert_eq!(
+        exec_direct(stmt, Some(above_old_cap.as_mut_slice()), 1_048_577),
+        SQL_SUCCESS
+    );
+    let exec_direct_frames = || -> usize {
+        config
+            .reported()
+            .lines()
+            .filter(|line| *line == "request exec_direct")
+            .count()
+    };
+    let before = exec_direct_frames();
+    let mut tiny = [b'a'; 8];
+    assert_eq!(
+        exec_direct(stmt, Some(tiny.as_mut_slice()), 67_043_329),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "over-cap statement text");
+    assert_eq!(exec_direct_frames(), before);
+
     // Null and bogus statement handles are rejected.
     assert_eq!(
         exec_direct(std::ptr::null_mut(), Some(text.as_mut_slice()), NTS),
