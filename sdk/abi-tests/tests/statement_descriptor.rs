@@ -5856,6 +5856,153 @@ fn assert_datetime_descriptor_record(
     }
 }
 
+// SQL type identifiers the IPD `ColumnSize`/`DecimalDigits` assertions use
+// that `common` does not define.
+const SQL_CHAR: i16 = 1;
+const SQL_NUMERIC: i16 = 2;
+const SQL_DECIMAL: i16 = 3;
+const SQL_SMALLINT: i16 = 5;
+const SQL_FLOAT: i16 = 6;
+const SQL_REAL: i16 = 7;
+const SQL_DOUBLE: i16 = 8;
+const SQL_LONGVARCHAR: i16 = -1;
+const SQL_BINARY: i16 = -2;
+const SQL_VARBINARY: i16 = -3;
+const SQL_LONGVARBINARY: i16 = -4;
+const SQL_BIGINT: i16 = -5;
+const SQL_TINYINT: i16 = -6;
+const SQL_BIT: i16 = -7;
+const SQL_WCHAR: i16 = -8;
+const SQL_WVARCHAR: i16 = -9;
+const SQL_WLONGVARCHAR: i16 = -10;
+const SQL_INTERVAL_YEAR: i16 = 101;
+const SQL_INTERVAL_SECOND: i16 = 106;
+const SQL_INTERVAL_DAY_TO_SECOND: i16 = 110;
+const SQL_INTERVAL_HOUR_TO_SECOND: i16 = 112;
+const SQL_INTERVAL_MINUTE_TO_SECOND: i16 = 113;
+
+/// Assert the IPD `SQL_DESC_LENGTH`, `SQL_DESC_PRECISION`, and
+/// `SQL_DESC_SCALE` fields through both field entrypoints and the record
+/// entrypoints' `PrecisionPtr`/`ScalePtr`.
+fn assert_ipd_length_precision_scale(
+    readers: &DescriptorReaders,
+    ipd: SqlHandle,
+    length: isize,
+    precision: i16,
+    scale: i16,
+    label: &str,
+) {
+    for (entrypoint, read) in [
+        ("SQLGetDescField", readers.field),
+        ("SQLGetDescFieldW", readers.field_w),
+    ] {
+        let mut value: isize = -1;
+        assert_eq!(
+            unsafe {
+                read(
+                    ipd,
+                    1,
+                    SQL_DESC_LENGTH,
+                    (&mut value as *mut isize).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_SUCCESS,
+            "{label}: {entrypoint} SQL_DESC_LENGTH"
+        );
+        assert_eq!(value, length, "{label}: {entrypoint} SQL_DESC_LENGTH");
+
+        let mut small: i16 = -1;
+        assert_eq!(
+            unsafe {
+                read(
+                    ipd,
+                    1,
+                    SQL_DESC_PRECISION,
+                    (&mut small as *mut i16).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_SUCCESS,
+            "{label}: {entrypoint} SQL_DESC_PRECISION"
+        );
+        assert_eq!(small, precision, "{label}: {entrypoint} SQL_DESC_PRECISION");
+
+        small = -1;
+        assert_eq!(
+            unsafe {
+                read(
+                    ipd,
+                    1,
+                    SQL_DESC_SCALE,
+                    (&mut small as *mut i16).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_SUCCESS,
+            "{label}: {entrypoint} SQL_DESC_SCALE"
+        );
+        assert_eq!(small, scale, "{label}: {entrypoint} SQL_DESC_SCALE");
+    }
+
+    let mut record_precision: i16 = -1;
+    let mut record_scale: i16 = -1;
+    assert_eq!(
+        unsafe {
+            (readers.rec)(
+                ipd,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut record_precision,
+                &mut record_scale,
+                std::ptr::null_mut(),
+            )
+        },
+        SQL_SUCCESS,
+        "{label}: SQLGetDescRec"
+    );
+    assert_eq!(
+        record_precision, precision,
+        "{label}: SQLGetDescRec PrecisionPtr"
+    );
+    assert_eq!(record_scale, scale, "{label}: SQLGetDescRec ScalePtr");
+
+    let mut record_precision_w: i16 = -1;
+    let mut record_scale_w: i16 = -1;
+    assert_eq!(
+        unsafe {
+            (readers.rec_w)(
+                ipd,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut record_precision_w,
+                &mut record_scale_w,
+                std::ptr::null_mut(),
+            )
+        },
+        SQL_SUCCESS,
+        "{label}: SQLGetDescRecW"
+    );
+    assert_eq!(
+        record_precision_w, precision,
+        "{label}: SQLGetDescRecW PrecisionPtr"
+    );
+    assert_eq!(record_scale_w, scale, "{label}: SQLGetDescRecW ScalePtr");
+}
+
 /// Datetime descriptor reporting through the real DLL: `SQLBindParameter` and
 /// `SQLBindCol` record a datetime C or SQL type as `SQL_DATETIME` plus the
 /// concise type and `SQL_DESC_DATETIME_INTERVAL_CODE` on the APD, ARD, and IPD
@@ -6055,37 +6202,46 @@ fn datetime_descriptor_fields_through_the_dll() {
             );
         }
 
-        // IPD: ParameterType for both identifier families.
-        for (value_type, parameter_type, column_size, concise, code) in [
+        // IPD: ParameterType for both identifier families, plus the
+        // ColumnSize/DecimalDigits mapping to LENGTH/PRECISION/SCALE.
+        for (value_type, parameter_type, column_size, decimal_digits, concise, code, precision) in [
             (
                 SQL_C_TYPE_DATE,
                 SQL_TYPE_DATE,
                 10,
+                0,
                 SQL_TYPE_DATE,
                 SQL_CODE_DATE,
+                0,
             ),
             (
                 SQL_C_TYPE_TIME,
                 SQL_TYPE_TIME,
                 8,
+                3,
                 SQL_TYPE_TIME,
                 SQL_CODE_TIME,
+                3,
             ),
             (
                 SQL_C_TYPE_TIMESTAMP,
                 SQL_TYPE_TIMESTAMP,
                 23,
+                3,
                 SQL_TYPE_TIMESTAMP,
                 SQL_CODE_TIMESTAMP,
+                3,
             ),
-            (SQL_C_DATE, SQL_DATE, 10, SQL_DATE, SQL_CODE_DATE),
-            (SQL_C_TIME, SQL_TIME, 8, SQL_TIME, SQL_CODE_TIME),
+            (SQL_C_DATE, SQL_DATE, 10, 0, SQL_DATE, SQL_CODE_DATE, 0),
+            (SQL_C_TIME, SQL_TIME, 8, 3, SQL_TIME, SQL_CODE_TIME, 3),
             (
                 SQL_C_TIMESTAMP,
                 SQL_TIMESTAMP,
                 23,
+                3,
                 SQL_TIMESTAMP,
                 SQL_CODE_TIMESTAMP,
+                3,
             ),
         ] {
             assert_eq!(
@@ -6096,7 +6252,7 @@ fn datetime_descriptor_fields_through_the_dll() {
                     value_type,
                     parameter_type,
                     column_size,
-                    0,
+                    decimal_digits,
                     data.as_mut_ptr().cast(),
                     data.len() as isize,
                     &mut indicator,
@@ -6110,6 +6266,68 @@ fn datetime_descriptor_fields_through_the_dll() {
                 concise,
                 code,
                 None,
+                &format!("IPD ParameterType {parameter_type}"),
+            );
+            assert_ipd_length_precision_scale(
+                &readers,
+                ipd,
+                column_size as isize,
+                precision,
+                0,
+                &format!("IPD ParameterType {parameter_type}"),
+            );
+        }
+
+        // IPD: ColumnSize/DecimalDigits mapping for character, binary,
+        // numeric, interval, and ignored types.
+        for (parameter_type, column_size, decimal_digits, length, precision, scale) in [
+            (SQL_CHAR, 20, 5, 20, 0, 0),
+            (SQL_VARCHAR, 20, 5, 20, 0, 0),
+            (SQL_LONGVARCHAR, 20, 5, 20, 0, 0),
+            (SQL_WCHAR, 20, 5, 20, 0, 0),
+            (SQL_WVARCHAR, 20, 5, 20, 0, 0),
+            (SQL_WLONGVARCHAR, 20, 5, 20, 0, 0),
+            (SQL_BINARY, 16, 5, 16, 0, 0),
+            (SQL_VARBINARY, 16, 5, 16, 0, 0),
+            (SQL_LONGVARBINARY, 16, 5, 16, 0, 0),
+            (SQL_DECIMAL, 12, 4, 0, 12, 4),
+            (SQL_NUMERIC, 12, 4, 0, 12, 4),
+            (SQL_FLOAT, 24, 4, 0, 24, 0),
+            (SQL_REAL, 24, 4, 0, 24, 0),
+            (SQL_DOUBLE, 24, 4, 0, 24, 0),
+            (SQL_INTERVAL_YEAR, 10, 4, 10, 0, 0),
+            (SQL_INTERVAL_SECOND, 10, 4, 10, 4, 0),
+            (SQL_INTERVAL_DAY_TO_SECOND, 10, 4, 10, 4, 0),
+            (SQL_INTERVAL_HOUR_TO_SECOND, 10, 4, 10, 4, 0),
+            (SQL_INTERVAL_MINUTE_TO_SECOND, 10, 4, 10, 4, 0),
+            (SQL_INTEGER, 10, 4, 0, 0, 0),
+            (SQL_SMALLINT, 10, 4, 0, 0, 0),
+            (SQL_TINYINT, 10, 4, 0, 0, 0),
+            (SQL_BIGINT, 10, 4, 0, 0, 0),
+            (SQL_BIT, 1, 4, 0, 0, 0),
+        ] {
+            assert_eq!(
+                bind_parameter(
+                    stmt,
+                    1,
+                    SQL_PARAM_INPUT,
+                    SQL_C_CHAR,
+                    parameter_type,
+                    column_size,
+                    decimal_digits,
+                    data.as_mut_ptr().cast(),
+                    data.len() as isize,
+                    &mut indicator,
+                ),
+                SQL_SUCCESS,
+                "bind ParameterType {parameter_type}"
+            );
+            assert_ipd_length_precision_scale(
+                &readers,
+                ipd,
+                length,
+                precision,
+                scale,
                 &format!("IPD ParameterType {parameter_type}"),
             );
         }
