@@ -2,9 +2,10 @@
 
 - Targets: `.claude/rules/odbc-behavior.md` and
   `.claude/rules/wire-protocol.md` (the two path-scoped rule files).
-- Status: proposal only; not applied. The queue brief forbids writes under
-  `.claude/` (`scripts/queue-runner.ps1`, architect brief), so a main session
-  applies this file.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`), with
+  stale fragments reconciled against current code (streamed kinds bind, null
+  indicators accepted, column-0 bookmark record describeable, `SQLNativeSql`
+  normalizes).
 - Scope: the slices named in the task evidence — SQLGetData/bound-fetch C
   targets, raw statement/connection attribute pass-through, close-cursor
   release, SQLMoreResults, SQLBindParameter output and data-at-execution,

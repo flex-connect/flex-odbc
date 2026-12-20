@@ -3,26 +3,10 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
-### DEF-2026-12-20-claude-rules-odbc-behavior-streamed-kinds — `.claude/rules/odbc-behavior.md` SQLBindParameter bullet still says the streamed kinds are `HYC00` at bind — open
-- Function: docs
-- Needed: an operator edit to `.claude/rules/odbc-behavior.md`; the lane cannot write `.claude/`. Draft: `docs/agent-changes/sqlbindparameter-streamed-kinds-rule.md`.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-claude-rules-odbc-behavior-streamed-kinds`
-
 ### DEF-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row — `SQLSetPos` `SQL_UPDATE`/`SQL_DELETE` do not make the target row current — open
 - Function: SQLSetPos
 - Needed: position the cursor on the target row for `SQL_UPDATE`/`SQL_DELETE` (and refresh the buffered row on update), with a host-local test; separate fix PR per D4.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row`
-
-### DEF-2026-12-20-claude-rules-odbc-behavior-sql-getdata-extensions — `.claude/rules/odbc-behavior.md` `SQL_GETDATA_EXTENSIONS` is stale — open
-- Function: docs
-- Needed: an operator edit to `.claude/rules/odbc-behavior.md`; the lane cannot write `.claude/`.
-- Draft: `docs/agent-changes/sql-getdata-block-rowset-rule.md`
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-claude-rules-odbc-behavior-sql-getdata-extensions`
-
-### DEF-2026-12-19-claude-rules-odbc-behavior-sql-unbind-bookmark — `.claude/rules/odbc-behavior.md` SQLBindCol bullet omits the `SQL_UNBIND` bookmark exception — open
-- Function: docs
-- Needed: an operator edit to `.claude/rules/odbc-behavior.md`; the lane cannot write `.claude/`.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-claude-rules-odbc-behavior-sql-unbind-bookmark`
 
 ### DEF-2026-12-19-static-analysis-coverage-codeql-rust-only — Static analysis coverage: CodeQL analyzes Rust only — open
 - Function: ci
@@ -33,11 +17,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLDescribeParam
 - Needed: decide whether to keep `HYT00` (documented deviation) or switch to `HYT01`; update the spec/test if changed.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-sql-describe-param-timeout-sqlstate`
-
-### DEF-2026-12-19-wire-protocol-rule-catalog-timeout — `.claude/rules/wire-protocol.md` still says `SQL_ATTR_CONNECTION_TIMEOUT` for catalog calls — open
-- Function: docs
-- Needed: an operator edit to `.claude/rules/wire-protocol.md`; the lane cannot write `.claude/`.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-wire-protocol-rule-catalog-timeout`
 
 ### DEF-2026-12-18-sidecar-client-seam-adr — Sidecar client seam and explicit handle parents (S6) — open
 - Function: cross-cutting
@@ -53,11 +32,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: cross-cutting
 - Needed: S2 is ADR-pending: ADR 0022 decides the seam, profiles, and opt-out.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-sql-normalization-seam-adr`
-
-### DEF-2026-12-18-wire-rule-needs-the-rewrite-safety-amend — Wire rule needs the rewrite-safety amen… — open
-- Function: docs
-- Needed: an operator edit to `.claude/rules/wire-protocol.md`; documentation only, no be…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-wire-rule-needs-the-rewrite-safety-amend`
 
 ### DEF-2026-12-18-gitattributes-normalize — Full-repo .gitattributes normalization — open
 - Function: tooling
@@ -95,16 +69,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: the GH-runner-only real-TLS tier already recorded (2026-12-07, 2026-12-08) adds…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-end-to-end-30x-no-resend-over-a-real-htt`
 
-### DEF-2026-12-17-claude-rules-wire-protocol-md-still-says — `.claude/rules/wire-protocol.md` still … — open
-- Function: cross-cutting
-- Needed: the operator updates the rule text; the lane cannot write `.claude/`.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-claude-rules-wire-protocol-md-still-says`
-
-### DEF-2026-12-16-claude-rules-odbc-behavior-md-diagnostic — `.claude/rules/odbc-behavior.md` diagno… — open
-- Function: docs
-- Needed: an operator with write access to `.claude/` applies the update; the lane cannot…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-claude-rules-odbc-behavior-md-diagnostic`
-
 ### DEF-2026-12-16-phase-10-part-6-diagnostic-completeness — Phase-10 Part 6 (diagnostic completenes… — open
 - Function: docs
 - Needed: the scheduler queues a phase-10 Part 6 task and the owner prioritizes it.
@@ -114,11 +78,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: docs
 - Needed: an owner decision on the intended `HY`/`HYT` class origin; until then the host …
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`
-
-### DEF-2026-12-16-claude-rules-wire-protocol-md-omits-the — `.claude/rules/wire-protocol.md` omits … — open
-- Function: docs
-- Needed: an operator with write access to `.claude/` applies the update; the lane cannot…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-claude-rules-wire-protocol-md-omits-the`
 
 ### DEF-2026-12-16-sample-cursors-retain-the-whole-result-n — Sample cursors retain the whole result,… — open
 - Function: cross-cutting
@@ -144,16 +103,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: cross-cutting
 - Needed: keep the page-retention truth table as the unit test in `sdk/src/odbc/ffi/state…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-part-5-page-retention-has-no-sdk-conform`
-
-### DEF-2026-12-16-claude-rules-call-lifetime-statements-ar — `.claude/rules` call-lifetime statement… — open (operator)
-- Function: cross-cutting
-- Needed: an operator applies the rule edits outside the lane (a follow-up docs PR; the l…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-claude-rules-call-lifetime-statements-ar`
-
-### DEF-2026-12-15-claude-rules-odbc-behavior-md-rowset-siz — `.claude/rules/odbc-behavior.md` rowset… — open
-- Function: docs
-- Needed: apply in the main session, the only actor allowed to write `.claude/`; a queue …
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-claude-rules-odbc-behavior-md-rowset-siz`
 
 ### DEF-2026-12-15-java-h2-signed-tinyint-keeps-the-sql-sma — Java H2 signed TINYINT keeps the SQL_SM… — open
 - Function: docs
@@ -190,16 +139,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: owner confirmation of the ADR wording amendment. `0-rust-starter` implements th…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-adr-0015-starter-tier-wording-conflicts`
 
-### DEF-2026-12-12-wire-rule-for-normalization-is-still-uns — Wire rule for normalization is still un… — open
-- Function: docs
-- Needed: an operator allow for `.claude/rules/wire-protocol.md`, or a manual edit by the…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-wire-rule-for-normalization-is-still-uns`
-
-### DEF-2026-12-12-claude-rules-reject-output-parameters-an — `.claude/rules` reject output parameter… — open
-- Function: docs
-- Needed: an interactive session outside the queue, because queue briefs cannot write und…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-claude-rules-reject-output-parameters-an`
-
 ### DEF-2026-12-12-claude-agents-architecture-evaluator-md — `.claude/agents/architecture-evaluator.… — open
 - Function: docs
 - Needed: an interactive session outside the queue applies the exact before/after proposa…
@@ -214,11 +153,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLParamData, SQLPutData
 - Needed: no host change is implied. The scenario is `flex/dm`: the Driver Manager owns o…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-sqlparamdata-with-a-null-valueptrptr-pag`
-
-### DEF-2026-12-12-claude-rules-odbc-behavior-md-still-desc — `.claude/rules/odbc-behavior.md` still … — open (lane documentation lock)
-- Function: SQLParamData, SQLPutData
-- Needed: a follow-up documentation change; the lane harness forbids writing under `.clau…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-claude-rules-odbc-behavior-md-still-desc`
 
 ### DEF-2026-12-12-bulk-operations-are-out-of-v1 — Bulk operations are out of v1 — open
 - Function: SQLFetchScroll, SQLExtendedFetch
@@ -239,11 +173,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: docs
 - Needed: none for the host contract. A real Windows-auth backend is deployment/backend w…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-11-csv-samples-route-integratedauth-but-do`
-
-### DEF-2026-12-11-claude-rules-odbc-behavior-md-sqlcolattr — `.claude/rules/odbc-behavior.md` SQLCol… — open
-- Function: SQLColAttribute
-- Needed: a one-line rule update ("on a character field; numeric fields ignore it"). The …
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-11-claude-rules-odbc-behavior-md-sqlcolattr`
 
 ### DEF-2026-12-11-sql-c-default-for-sql-wvarchar-reference — SQL_C_DEFAULT for SQL_WVARCHAR: referen… — open (deviation)
 - Function: SQLGetData

@@ -2,8 +2,7 @@
 
 - Target: `.claude/rules/odbc-behavior.md`, the `SQLBindParameter` bullet
   (lines 330-350; the sentence to replace is lines 338-340).
-- Status: proposal only; not applied. The task brief forbids writes under
-  `.claude/`, so a main session applies this file.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`).
 - Contract: the `SQLBindParameter` reference
   (https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
   maps `ColumnSize` only to the character/binary/datetime/interval length and

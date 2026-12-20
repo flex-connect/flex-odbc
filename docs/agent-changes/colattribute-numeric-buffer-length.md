@@ -2,8 +2,7 @@
 
 - Target: `.claude/rules/odbc-behavior.md`, the `SQLColAttribute` bullet
   (currently lines 260-288; the replaced sentence is lines 268-269)
-- Status: proposal only; not applied. The queue brief and the harness forbid
-  writes under `.claude/`, so a main session applies it.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`).
 - Scope: one sentence of the ANSI half of the bullet. The wide half
   (lines 279-288) already qualifies its `HY090` with "on a character field",
   and the bullet's later sentence ("Character fields use ...

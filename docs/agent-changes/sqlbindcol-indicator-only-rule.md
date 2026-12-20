@@ -1,8 +1,7 @@
 # SQLBindCol indicator-only binding rule — applyable proposal
 
 - Target: `.claude/rules/odbc-behavior.md`, the `SQLBindCol` bullet.
-- Status: proposal only; not applied. The task brief forbids writes under
-  `.claude/`, so a main session applies this file.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`).
 - Contract: the SQLBindCol reference's indicator-only binding rule. Spec:
   `docs/test-specs/phase-2/sql-bind-col.md`, sections "Host rule: ColumnNumber
   host cap (`07009`)" and "Architect decisions". Host change:

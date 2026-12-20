@@ -1,8 +1,7 @@
 # Wire-protocol `SQL_NULLABLE_UNKNOWN` rule — applyable proposal
 
 - Target: `.claude/rules/wire-protocol.md` (the path-scoped wire-protocol rule)
-- Status: proposal only, not applied. The task forbids writes under `.claude/`;
-  a main session applies it.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`).
 - Scope: one inserted bullet. No other rule text changes; do not reflow or
   renumber the surrounding bullets.
 
@@ -152,8 +151,7 @@ The bullet below the insertion point is unchanged:
 # Behavior-rule `SQL_NULLABLE_UNKNOWN` proposal — applyable proposal
 
 - Target: `.claude/rules/odbc-behavior.md`, the `SQLDescribeCol` bullet.
-- Status: proposal only, not applied. The task forbids writes under `.claude/`;
-  a main session applies it.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`).
 - Scope: the nullability sentence of that one bullet. No other rule text
   changes.
 

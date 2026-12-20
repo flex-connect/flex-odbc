@@ -2,8 +2,7 @@
 
 - Target: `.claude/rules/odbc-behavior.md`, the `SQLBindParameter` bullet, the
   sentence that says a null `StrLen_or_IndPtr` is `HY009`.
-- Status: proposal only; not applied. The task brief forbids writes under
-  `.claude/`, so a main session applies this file.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`).
 - Contract: the `SQLBindParameter` reference
   (https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
   says a null `StrLen_or_IndPtr` means every input value is non-NULL and

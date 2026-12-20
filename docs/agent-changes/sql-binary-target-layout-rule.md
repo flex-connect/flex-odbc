@@ -2,8 +2,7 @@
 
 - Target: `.claude/rules/odbc-behavior.md`, the `SQLGetData` error-precedence
   sentence and the `SQLBindCol` C-target sentence.
-- Status: proposal only; not applied. The task brief forbids writes under
-  `.claude/`, so a main session applies this file.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`).
 - Contract: the SQL-to-C appendix pages (Character, Numeric, Bit, Date, Time,
   Timestamp, Year-Month Intervals, Day-Time Intervals) and the driver's
   canonical-image decision. Spec:

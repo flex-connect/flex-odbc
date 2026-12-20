@@ -1,8 +1,8 @@
 # Wire-protocol integrated-auth rule — applyable proposal
 
 - Target: `.claude/rules/wire-protocol.md` (the path-scoped wire-protocol rule)
-- Status: proposal only; not applied. The queue brief forbids writes under
-  `.claude/`, so a main session applies it.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`); the
+  `supports_integrated_auth` field is 9 (the proposal's field 8 was stale).
 - Scope: one replaced bullet ("Authentication material crosses the wire only by
   capability:"). No other rule text changes; do not reflow or renumber the
   surrounding bullets. The integrated family adds no new envelope entry and no

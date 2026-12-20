@@ -1,8 +1,8 @@
 # Wire-protocol certificate-auth rule — applyable proposal
 
 - Target: `.claude/rules/wire-protocol.md` (the path-scoped wire-protocol rule)
-- Status: proposal only; not applied. The queue brief forbids writes under
-  `.claude/`, so a main session applies it.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`), merged
+  with the integrated-auth bullet.
 - Scope: one replaced bullet ("Authentication material crosses the wire only by
   capability:"). No other rule text changes; do not reflow or renumber the
   surrounding bullets. The certificate family adds no new envelope entry and no
