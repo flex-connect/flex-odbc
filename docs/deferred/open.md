@@ -33,11 +33,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: add `SQL_TIME`/`SQL_TIMESTAMP` (10/11) to `decimal_digits_is_mapped` so a negative `DecimalDigits` is `HY104`, with a test; separate fix PR per D4.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-decimal-digits-validation-misses-2x-time-types`
 
-### DEF-2026-12-19-null-data-writes-the-separate-length-buffer — NULL data writes `SQL_NULL_DATA` to the separate octet-length buffer — open
-- Function: SQLFetch
-- Needed: leave the separate octet-length buffer unmodified on NULL data per the SQLFetch reference, update the pinned test, and add a test; separate fix PR per D4.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-null-data-writes-the-separate-length-buffer`
-
 ### DEF-2026-12-19-sqlsetpos-position-moves-the-rowset — `SQLSetPos(SQL_POSITION)` moves the rowset start — open
 - Function: SQLSetPos
 - Needed: decide whether to keep the task-goal behavior (documented deviation) or keep `RowsetPosition` as the rowset start and track the cursor row separately; update the spec/test if changed.
