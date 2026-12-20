@@ -121,8 +121,12 @@ function Format-ProcessArgument {
 
 function Format-MsiProperty {
     param([string]$Name, [string]$Value)
-    if ($Value -match '\s') {
-        return "$Name=`"$Value`""
+    # msiexec parses the command line with Windows quoting rules: a value with
+    # whitespace or quotes is wrapped in quotes, and an embedded quote is
+    # doubled. A bare embedded quote splits the property and msiexec waits on
+    # an error dialog even under /qn.
+    if ($Value -match '[\s"]') {
+        return "$Name=`"" + ($Value -replace '"', '""') + "`""
     }
     return "$Name=$Value"
 }
