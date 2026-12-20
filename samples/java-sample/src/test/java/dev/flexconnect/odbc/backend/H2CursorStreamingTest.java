@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -219,6 +220,133 @@ class H2CursorStreamingTest {
         assertFalse(decimalThird.getPage().getHasMore());
         assertEquals(2, decimalStatement.fetchCalls.get());
         assertEquals(1, decimalStatement.closeCalls.get());
+    }
+
+    @Test
+    void cancelledFetchReturnsHy008AndLeavesTheCursorUnchanged() {
+        int cancelledPoints = 0;
+        for (int tripAt = 1; ; tripAt++) {
+            Fixture fixture = fixture();
+            OperationResponse first = fixture.backend().execDirect(
+                fixture.connectionId(), 1, CUSTOMER_IDS_SQL, PAGE_ROWS);
+            assertTrue(first.getSuccess(), first.getErrorMessage());
+            assertEquals(PAGE_ROWS, first.getPage().getRowsCount());
+            assertTrue(first.getPage().getHasMore());
+
+            fixture.backend().setCancel(new CountingToken(tripAt));
+            OperationResponse reply = fixture.backend().fetch(
+                fixture.connectionId(), 1, PAGE_ROWS);
+            if (reply.getSuccess()) {
+                // tripAt is past the last cancellation check: the page was
+                // delivered.
+                assertEquals(PAGE_ROWS, reply.getPage().getRowsCount());
+                break;
+            }
+            cancelledPoints++;
+            assertEquals("HY008", reply.getSqlState(), "tripAt=" + tripAt);
+            assertFalse(reply.hasPage(), "tripAt=" + tripAt);
+
+            fixture.backend().setCancel(CancelToken.never());
+            OperationResponse retried = fixture.backend().fetch(
+                fixture.connectionId(), 1, PAGE_ROWS);
+            assertTrue(retried.getSuccess(),
+                "tripAt=" + tripAt + ": " + retried.getErrorMessage());
+            assertEquals(PAGE_ROWS, retried.getPage().getRowsCount(), "tripAt=" + tripAt);
+            assertTrue(retried.getPage().getHasMore(), "tripAt=" + tripAt);
+            OperationResponse last = fixture.backend().fetch(
+                fixture.connectionId(), 1, PAGE_ROWS);
+            assertTrue(last.getSuccess(),
+                "tripAt=" + tripAt + ": " + last.getErrorMessage());
+            assertEquals(PAGE_ROWS, last.getPage().getRowsCount(), "tripAt=" + tripAt);
+            assertFalse(last.getPage().getHasMore(), "tripAt=" + tripAt);
+            CountingStatement statement = fixture.backend().statements.get(0);
+            assertEquals(1, statement.closeCalls.get(), "tripAt=" + tripAt);
+        }
+        assertTrue(cancelledPoints > 0);
+    }
+
+    @Test
+    void cancelledStaticFetchReturnsHy008AndLeavesTheCursorUnchanged() {
+        int cancelledPoints = 0;
+        for (int tripAt = 1; ; tripAt++) {
+            Fixture fixture = fixture();
+            OperationResponse first = fixture.backend().execDirect(
+                fixture.connectionId(), 1, CUSTOMER_IDS_SQL, List.of(),
+                PAGE_ROWS, true, 0);
+            assertTrue(first.getSuccess(), first.getErrorMessage());
+            assertEquals(PAGE_ROWS, first.getPage().getRowsCount());
+            assertTrue(first.getPage().getHasMore());
+
+            fixture.backend().setCancel(new CountingToken(tripAt));
+            OperationResponse reply = fixture.backend().fetch(
+                fixture.connectionId(), 1, PAGE_ROWS, 3);
+            if (reply.getSuccess()) {
+                assertEquals(PAGE_ROWS, reply.getPage().getRowsCount());
+                break;
+            }
+            cancelledPoints++;
+            assertEquals("HY008", reply.getSqlState(), "tripAt=" + tripAt);
+            assertFalse(reply.hasPage(), "tripAt=" + tripAt);
+
+            fixture.backend().setCancel(CancelToken.never());
+            OperationResponse retried = fixture.backend().fetch(
+                fixture.connectionId(), 1, PAGE_ROWS, 3);
+            assertTrue(retried.getSuccess(),
+                "tripAt=" + tripAt + ": " + retried.getErrorMessage());
+            assertEquals(PAGE_ROWS, retried.getPage().getRowsCount(), "tripAt=" + tripAt);
+            assertTrue(retried.getPage().getHasMore(), "tripAt=" + tripAt);
+            assertEquals(3L, retried.getPage().getFirstRow(), "tripAt=" + tripAt);
+            OperationResponse last = fixture.backend().fetch(
+                fixture.connectionId(), 1, PAGE_ROWS, 5);
+            assertTrue(last.getSuccess(),
+                "tripAt=" + tripAt + ": " + last.getErrorMessage());
+            assertEquals(PAGE_ROWS, last.getPage().getRowsCount(), "tripAt=" + tripAt);
+            assertFalse(last.getPage().getHasMore(), "tripAt=" + tripAt);
+            CountingStatement statement = fixture.backend().statements.get(0);
+            assertEquals(1, statement.closeCalls.get(), "tripAt=" + tripAt);
+        }
+        assertTrue(cancelledPoints > 0);
+    }
+
+    @Test
+    void pendingPageMismatchKeepsThePendingPage() throws BackendException {
+        H2Backend backend = TestData.backend();
+        Connection connection = backend.connect("");
+        Statement statement = connection.createStatement();
+        QueryResult first = statement.execute(CUSTOMER_IDS_SQL, PAGE_ROWS);
+        SeamStatementProvider provider = new SeamStatementProvider(
+            connection, statement, CUSTOMER_IDS_SQL, first.schema(), first.page(),
+            false, 0);
+
+        DataPage firstPage = provider.fetchPage(0, PAGE_ROWS, CancelToken.never());
+        assertEquals(PAGE_ROWS, firstPage.rows().size());
+
+        // Trip after Statement.fetch returns the next page, so the provider
+        // keeps it as the pending page and reports cancellation.
+        assertNull(provider.fetchPage(2, PAGE_ROWS, new CountingToken(7)));
+
+        // A request for another position cannot consume the pending page; it
+        // reports cancellation-like null and keeps the pending page.
+        assertNull(provider.fetchPage(0, 1, CancelToken.never()));
+
+        DataPage pending = provider.fetchPage(2, PAGE_ROWS, CancelToken.never());
+        assertEquals(PAGE_ROWS, pending.rows().size());
+        assertTrue(pending.hasMore());
+        provider.close();
+    }
+
+    private static final class CountingToken implements CancelToken {
+        private final int tripAt;
+        private int checks;
+
+        CountingToken(int tripAt) {
+            this.tripAt = tripAt;
+        }
+
+        @Override
+        public boolean isCancelled() {
+            return ++checks >= tripAt;
+        }
     }
 
     /** A wire backend whose seam connections and statements count their calls. */

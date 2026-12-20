@@ -71,6 +71,9 @@ impl RowCursor {
         if self.row_limit > 0 {
             if self.next >= self.row_limit {
                 self.exhausted = true;
+                if !self.static_mode {
+                    self.release();
+                }
                 return Some(DataPage::default());
             }
             size = size.min(self.row_limit - self.next);
@@ -178,7 +181,28 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{PageProvider, RowCursor};
-    use crate::model::{CancelFlag, DataCell, DataPage, DataRow, PagePolicy};
+    use crate::model::{CancelCheck, CancelFlag, DataCell, DataPage, DataRow, PagePolicy};
+
+    #[derive(Debug)]
+    struct CountingCancel {
+        checks: AtomicUsize,
+        trip_at: usize,
+    }
+
+    impl CountingCancel {
+        fn new(trip_at: usize) -> Self {
+            Self {
+                checks: AtomicUsize::new(0),
+                trip_at,
+            }
+        }
+    }
+
+    impl CancelCheck for CountingCancel {
+        fn is_cancelled(&self) -> bool {
+            self.checks.fetch_add(1, Ordering::SeqCst) + 1 >= self.trip_at
+        }
+    }
 
     #[derive(Debug)]
     struct CountingProvider {
@@ -299,5 +323,55 @@ mod tests {
         assert_eq!(releases.load(Ordering::SeqCst), 1);
         drop(cursor);
         assert_eq!(releases.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn row_limit_exhaustion_releases_the_provider() {
+        let (provider, page_requests, releases) = CountingProvider::new(six_rows());
+        let mut cursor = RowCursor::new(Box::new(provider));
+        let cancel = CancelFlag::default();
+        let first = cursor.try_take_page(0, &cancel).expect("not cancelled");
+        assert_eq!(first.rows.len(), 2);
+        assert_eq!(releases.load(Ordering::SeqCst), 0);
+
+        cursor.truncate(1);
+        let page = cursor.try_take_page(0, &cancel).expect("not cancelled");
+        assert!(page.rows.is_empty());
+        assert!(!page.has_more);
+        assert_eq!(releases.load(Ordering::SeqCst), 1);
+        assert_eq!(page_requests.load(Ordering::SeqCst), 1);
+
+        let again = cursor.try_take_page(0, &cancel).expect("not cancelled");
+        assert!(again.rows.is_empty());
+        assert_eq!(releases.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn cancelled_fetch_leaves_the_cursor_unchanged() {
+        let expected = six_rows();
+        for trip_at in 1..=3 {
+            let (provider, _, _) = CountingProvider::new(expected.clone());
+            let mut cursor = RowCursor::new(Box::new(provider));
+            let first = cursor
+                .try_take_page(0, &CancelFlag::default())
+                .expect("not cancelled");
+            assert_eq!(first.rows, expected[0..2].to_vec());
+            assert_eq!(cursor.buffered_rows(), 2);
+
+            let cancel = CancelFlag::new(Arc::new(CountingCancel::new(trip_at)));
+            assert!(cursor.try_take_page(0, &cancel).is_none());
+            assert_eq!(cursor.buffered_rows(), 2);
+
+            let retried = cursor
+                .try_take_page(0, &CancelFlag::default())
+                .expect("not cancelled");
+            assert_eq!(retried.rows, expected[2..4].to_vec());
+            assert!(retried.has_more);
+            let last = cursor
+                .try_take_page(0, &CancelFlag::default())
+                .expect("not cancelled");
+            assert_eq!(last.rows, expected[4..6].to_vec());
+            assert!(!last.has_more);
+        }
     }
 }

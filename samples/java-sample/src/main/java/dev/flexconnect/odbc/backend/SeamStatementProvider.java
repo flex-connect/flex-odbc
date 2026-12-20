@@ -130,8 +130,13 @@ final class SeamStatementProvider implements PageProvider {
             DataPage page = pendingPage;
             pendingPage = null;
             if (start != nextStart) {
+                // The pending page belongs to nextStart; a request for another
+                // position cannot consume it. Return null (cancelled-like) so
+                // the cursor stays unchanged and the pending page is kept for
+                // the matching position, rather than an empty page that would
+                // exhaust and release the cursor.
                 pendingPage = page;
-                return DataPage.EMPTY;
+                return null;
             }
             nextStart += page.rows().size();
             return page;
@@ -150,7 +155,7 @@ final class SeamStatementProvider implements PageProvider {
         }
         DataPage page;
         try {
-            page = ensureStatement().fetch(size, cancel);
+            page = ensureStatement().fetch(Math.max(size, 0), cancel);
         } catch (BackendException error) {
             throw new PageProviderException(error.sqlState(), error.getMessage());
         }
@@ -194,6 +199,7 @@ final class SeamStatementProvider implements PageProvider {
         if (cancel.isCancelled()) {
             return null;
         }
+        size = Math.max(size, 0);
         Statement current = ensureStatement();
         QueryResult result;
         try {
@@ -249,7 +255,8 @@ final class SeamStatementProvider implements PageProvider {
     }
 
     private static DataPage capPage(DataPage page, long total, int size) {
-        int limit = (int) Math.min(Math.min(total, size), page.rows().size());
+        int limit = (int) Math.min(
+            Math.min(total, Math.max(size, 0)), page.rows().size());
         return new DataPage(page.rows().subList(0, limit), limit < total);
     }
 

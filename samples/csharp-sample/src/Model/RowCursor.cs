@@ -73,9 +73,13 @@ public sealed class RowCursor : IDisposable
             if ((ulong)next >= rowLimit)
             {
                 exhausted = true;
+                if (!staticMode)
+                {
+                    Release();
+                }
                 return DataPage.Empty;
             }
-            size = Math.Min(size, (int)(rowLimit - (ulong)next));
+            size = Math.Min(size, (int)Math.Min(rowLimit - (ulong)next, (ulong)int.MaxValue));
         }
         DataPage? page = provider.FetchPage(next, size, token);
         if (page is null)
@@ -142,7 +146,7 @@ public sealed class RowCursor : IDisposable
                     startRow > 0 ? startRow : 0UL,
                     rowCount);
             }
-            size = Math.Min(size, (int)(rowLimit - (ulong)start));
+            size = Math.Min(size, (int)Math.Min(rowLimit - (ulong)start, (ulong)int.MaxValue));
         }
         DataPage? page = provider.FetchPage(start, size, token);
         if (page is null)

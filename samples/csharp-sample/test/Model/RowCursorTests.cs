@@ -56,6 +56,19 @@ public class RowCursorTests
         }
     }
 
+    private sealed class CountingToken : ICancelToken
+    {
+        private readonly int tripAt;
+        private int checks;
+
+        public CountingToken(int tripAt)
+        {
+            this.tripAt = tripAt;
+        }
+
+        public bool IsCancelled => ++checks >= tripAt;
+    }
+
     private static List<DataRow> SixRows()
     {
         return Enumerable.Range(1, 6)
@@ -115,5 +128,51 @@ public class RowCursorTests
         Assert.Equal(1, secondProvider.Releases);
         second.Dispose();
         Assert.Equal(1, secondProvider.Releases);
+    }
+
+    [Fact]
+    public void RowLimitExhaustionReleasesTheProvider()
+    {
+        var provider = new CountingProvider(SixRows());
+        var cursor = new RowCursor(provider);
+        DataPage first = cursor.TakePage(0);
+        Assert.Equal(2, first.Rows.Count);
+        Assert.Equal(0, provider.Releases);
+
+        cursor.Truncate(1);
+        DataPage page = cursor.TakePage(0);
+        Assert.Empty(page.Rows);
+        Assert.False(page.HasMore);
+        Assert.Equal(1, provider.Releases);
+        Assert.Equal(1, provider.PageRequests);
+
+        DataPage again = cursor.TakePage(0);
+        Assert.Empty(again.Rows);
+        Assert.Equal(1, provider.Releases);
+    }
+
+    [Fact]
+    public void CancelledFetchLeavesTheCursorUnchanged()
+    {
+        List<DataRow> expected = SixRows();
+        for (int tripAt = 1; tripAt <= 3; tripAt++)
+        {
+            var provider = new CountingProvider(expected);
+            var cursor = new RowCursor(provider);
+            DataPage first = cursor.TakePage(0);
+            Assert.Equal(expected.Take(2), first.Rows);
+            Assert.Equal(2, cursor.BufferedRowCount);
+
+            DataPage? cancelled = cursor.TryTakePage(0, new CountingToken(tripAt));
+            Assert.Null(cancelled);
+            Assert.Equal(2, cursor.BufferedRowCount);
+
+            DataPage retried = cursor.TakePage(0);
+            Assert.Equal(expected.Skip(2).Take(2), retried.Rows);
+            Assert.True(retried.HasMore);
+            DataPage last = cursor.TakePage(0);
+            Assert.Equal(expected.Skip(4).Take(2), last.Rows);
+            Assert.False(last.HasMore);
+        }
     }
 }

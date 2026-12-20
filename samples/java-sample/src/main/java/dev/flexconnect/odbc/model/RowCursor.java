@@ -50,6 +50,9 @@ public final class RowCursor implements AutoCloseable {
         if (rowLimit > 0) {
             if (next >= rowLimit) {
                 exhausted = true;
+                if (!staticMode) {
+                    close();
+                }
                 return DataPage.EMPTY;
             }
             size = (int) Math.min(size, rowLimit - next);

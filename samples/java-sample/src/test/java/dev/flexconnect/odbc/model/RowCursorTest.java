@@ -6,6 +6,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Provider-backed cursor paging and release behavior. */
@@ -45,6 +47,20 @@ class RowCursorTest {
         @Override
         public void close() {
             releases.incrementAndGet();
+        }
+    }
+
+    private static final class CountingToken implements CancelToken {
+        private final int tripAt;
+        private int checks;
+
+        CountingToken(int tripAt) {
+            this.tripAt = tripAt;
+        }
+
+        @Override
+        public boolean isCancelled() {
+            return ++checks >= tripAt;
         }
     }
 
@@ -100,5 +116,48 @@ class RowCursorTest {
         assertEquals(1, secondProvider.releases.get());
         second.close();
         assertEquals(1, secondProvider.releases.get());
+    }
+
+    @Test
+    void rowLimitExhaustionReleasesTheProvider() {
+        CountingProvider provider = new CountingProvider(sixRows());
+        RowCursor cursor = new RowCursor(provider);
+        DataPage first = cursor.tryTakePage(0, CancelToken.never());
+        assertEquals(2, first.rows().size());
+        assertEquals(0, provider.releases.get());
+
+        cursor.truncate(1);
+        DataPage page = cursor.tryTakePage(0, CancelToken.never());
+        assertTrue(page.rows().isEmpty());
+        assertFalse(page.hasMore());
+        assertEquals(1, provider.releases.get());
+        assertEquals(1, provider.pageRequests.get());
+
+        DataPage again = cursor.tryTakePage(0, CancelToken.never());
+        assertTrue(again.rows().isEmpty());
+        assertEquals(1, provider.releases.get());
+    }
+
+    @Test
+    void cancelledFetchLeavesTheCursorUnchanged() {
+        List<DataRow> expected = sixRows();
+        for (int tripAt = 1; tripAt <= 3; tripAt++) {
+            CountingProvider provider = new CountingProvider(expected);
+            RowCursor cursor = new RowCursor(provider);
+            DataPage first = cursor.tryTakePage(0, CancelToken.never());
+            assertEquals(expected.subList(0, 2), first.rows());
+            assertEquals(2, cursor.bufferedRows());
+
+            DataPage cancelled = cursor.tryTakePage(0, new CountingToken(tripAt));
+            assertNull(cancelled);
+            assertEquals(2, cursor.bufferedRows());
+
+            DataPage retried = cursor.tryTakePage(0, CancelToken.never());
+            assertEquals(expected.subList(2, 4), retried.rows());
+            assertTrue(retried.hasMore());
+            DataPage last = cursor.tryTakePage(0, CancelToken.never());
+            assertEquals(expected.subList(4, 6), last.rows());
+            assertFalse(last.hasMore());
+        }
     }
 }

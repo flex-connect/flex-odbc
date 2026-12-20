@@ -8,7 +8,7 @@ public final class PagePolicy {
     }
 
     public static int pageSize(int maxRows) {
-        if (maxRows != 0 && maxRows < PAGE_ROWS) {
+        if (maxRows > 0 && maxRows < PAGE_ROWS) {
             return maxRows;
         }
         return PAGE_ROWS;
