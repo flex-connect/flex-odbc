@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-20-driver-owned-call-trace-log — No driver-owned ODBC call trace log — open
+- Function: cross-cutting
+- Needed: decide whether flex-odbc should ship a driver-owned call trace (DSN/registry switch, credential redaction, bounded file) or document the existing `FLEX_ODBC_TRACE_FILE` host-warning channel and rely on the Driver Manager `SQL.LOG` for call-level traces; if accepted, an ADR and a queued task.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-driver-owned-call-trace-log`
+
 ### DEF-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row — `SQLSetPos` `SQL_UPDATE`/`SQL_DELETE` do not make the target row current — open
 - Function: SQLSetPos
 - Needed: position the cursor on the target row for `SQL_UPDATE`/`SQL_DELETE` (and refresh the buffered row on update), with a host-local test; separate fix PR per D4.
