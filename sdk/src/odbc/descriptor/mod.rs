@@ -796,6 +796,9 @@ impl Descriptor {
                     }
                     SQL_DESC_TYPE => {
                         let type_code = narrow_type_code(*value);
+                        if is_concise_datetime_or_interval_type(type_code) {
+                            return Err(DescriptorSetError::InconsistentData);
+                        }
                         if matches!(type_code, SQL_DATETIME | SQL_INTERVAL_TYPE_CODE) {
                             // The bookmark record has no subcode field, so the
                             // verbose family derives its concise type from
@@ -1401,6 +1404,9 @@ impl Descriptor {
             }
             SQL_DESC_TYPE => {
                 let type_code = narrow_type_code(value);
+                if is_concise_datetime_or_interval_type(type_code) {
+                    return Err(DescriptorSetError::InconsistentData);
+                }
                 let mut records = lock(&self.records);
                 grow_records(&mut records, index);
                 if matches!(type_code, SQL_DATETIME | SQL_INTERVAL_TYPE_CODE) {

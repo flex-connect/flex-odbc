@@ -2279,11 +2279,7 @@ fn set_desc_rec_through_the_dll() {
                     SQL_ERROR,
                     "record SQL_DESC_TYPE {type_code}"
                 );
-                assert_eq!(
-                    state(handle),
-                    *b"HY021",
-                    "record SQL_DESC_TYPE {type_code}"
-                );
+                assert_eq!(state(handle), *b"HY021", "record SQL_DESC_TYPE {type_code}");
             }
         }
         // The bookmark record 0 path on the explicit descriptor and the ARD.
