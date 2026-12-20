@@ -190,6 +190,147 @@ fn wait_for_process_exit(pid: u32, timeout: Duration) -> bool {
     }
 }
 
+/// The environment variable naming the helper's ready file.
+const HOST_EXIT_READY_ENV: &str = "FLEX_ODBC_HOST_EXIT_READY_FILE";
+/// The environment variable naming the helper's stop file.
+const HOST_EXIT_STOP_ENV: &str = "FLEX_ODBC_HOST_EXIT_STOP_FILE";
+
+/// A launch-mode fixture plus the helper's ready/stop/pid paths.
+struct HostExitSetup {
+    fixture: DriverConfigFixture,
+    _env: EnvGuard,
+    ready: PathBuf,
+    stop: PathBuf,
+    pidfile: PathBuf,
+}
+
+fn host_exit_setup() -> HostExitSetup {
+    let fixture = launch_fixture();
+    // The idle stop must not be the cause of the sidecar's exit.
+    fixture.set_timeouts(10_000, 0);
+    let env = EnvGuard::new();
+    let pidfile = fixture.dir().join("sidecar.pid");
+    let ready = fixture.dir().join("helper.ready");
+    let stop = fixture.dir().join("helper.stop");
+    env.set("MOCK_SIDECAR_PIDFILE", pidfile.display().to_string());
+    env.set(HOST_EXIT_READY_ENV, ready.display().to_string());
+    env.set(HOST_EXIT_STOP_ENV, stop.display().to_string());
+    HostExitSetup {
+        fixture,
+        _env: env,
+        ready,
+        stop,
+        pidfile,
+    }
+}
+
+/// Spawn the same ABI test binary re-exec'd as the `host_exit_helper` test.
+fn spawn_host_exit_helper() -> std::process::Child {
+    let executable = std::env::current_exe().expect("the ABI test executable");
+    std::process::Command::new(executable)
+        .args(["--ignored", "--exact", "host_exit_helper"])
+        .spawn()
+        .expect("spawn the host-exit helper")
+}
+
+/// Kills and reaps the helper and best-effort terminates the sidecar if a test
+/// fails before either has exited, so a regression cannot leak a process.
+struct HostExitGuard {
+    child: Option<std::process::Child>,
+    pidfile: PathBuf,
+    sidecar_pid: Option<u32>,
+}
+
+impl HostExitGuard {
+    fn new(child: std::process::Child, pidfile: PathBuf) -> Self {
+        Self {
+            child: Some(child),
+            pidfile,
+            sidecar_pid: None,
+        }
+    }
+
+    fn set_sidecar_pid(&mut self, pid: u32) {
+        self.sidecar_pid = Some(pid);
+    }
+
+    fn wait_for_ready(&mut self, ready: &Path, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if ready.exists() {
+                return;
+            }
+            let status = {
+                let child = self.child.as_mut().expect("the helper is still owned");
+                child.try_wait().expect("poll the helper")
+            };
+            if let Some(status) = status {
+                self.child = None;
+                panic!("the helper exited before readiness: {status:?}");
+            }
+            if Instant::now() >= deadline {
+                panic!("the helper did not become ready within {timeout:?}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn wait_for_exit(&mut self, timeout: Duration) -> std::process::ExitStatus {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let status = {
+                let child = self.child.as_mut().expect("the helper is still owned");
+                child.try_wait().expect("poll the helper")
+            };
+            if let Some(status) = status {
+                self.child = None;
+                return status;
+            }
+            if Instant::now() >= deadline {
+                panic!("the helper did not exit within {timeout:?}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn terminate(&mut self) -> std::process::ExitStatus {
+        let mut child = self.child.take().expect("the helper is still owned");
+        drop(child.kill());
+        child.wait().expect("reap the helper")
+    }
+}
+
+impl Drop for HostExitGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            drop(child.kill());
+            drop(child.wait());
+        }
+        let pid = self.sidecar_pid.or_else(|| {
+            std::fs::read_to_string(&self.pidfile)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+        });
+        if let Some(pid) = pid
+            && process_is_running(pid)
+        {
+            drop(
+                std::process::Command::new("taskkill")
+                    .args(["/F", "/PID", &pid.to_string()])
+                    .output(),
+            );
+        }
+    }
+}
+
+fn read_sidecar_pid(pidfile: &Path) -> u32 {
+    std::fs::read_to_string(pidfile)
+        .expect("the mock wrote its pid")
+        .trim()
+        .parse()
+        .expect("a decimal pid")
+}
+
 #[test]
 fn launch_readiness_timeout_fails_allocation() {
     let fixture = launch_fixture();
@@ -621,4 +762,94 @@ fn launch_impostor_listener_is_rejected_without_fallback() {
             "the rejected child {port} is terminated"
         );
     }
+}
+
+#[test]
+fn launch_host_exit_kills_the_sidecar() {
+    let setup = host_exit_setup();
+    let mut guard = HostExitGuard::new(spawn_host_exit_helper(), setup.pidfile.clone());
+    guard.wait_for_ready(&setup.ready, Duration::from_secs(15));
+    let pid = read_sidecar_pid(&setup.pidfile);
+    guard.set_sidecar_pid(pid);
+    let port = first_port(&setup.fixture);
+    assert!(
+        process_is_running(pid),
+        "the sidecar is alive before the host exits"
+    );
+    assert!(
+        port_is_open(port),
+        "the sidecar endpoint is open before the host exits"
+    );
+
+    std::fs::write(&setup.stop, b"stop").expect("create the stop file");
+    let status = guard.wait_for_exit(Duration::from_secs(10));
+    assert!(status.success(), "the helper exits normally: {status:?}");
+
+    assert!(
+        wait_for_process_exit(pid, Duration::from_secs(15)),
+        "the sidecar exits within 15 s of the host's normal exit"
+    );
+    assert!(
+        wait_for_port(port, false, Duration::from_secs(15)),
+        "the sidecar port closes within 15 s of the host's normal exit"
+    );
+}
+
+#[test]
+fn launch_host_terminate_kills_the_sidecar() {
+    let setup = host_exit_setup();
+    let mut guard = HostExitGuard::new(spawn_host_exit_helper(), setup.pidfile.clone());
+    guard.wait_for_ready(&setup.ready, Duration::from_secs(15));
+    let pid = read_sidecar_pid(&setup.pidfile);
+    guard.set_sidecar_pid(pid);
+    let port = first_port(&setup.fixture);
+    assert!(
+        process_is_running(pid),
+        "the sidecar is alive before the host is terminated"
+    );
+    assert!(
+        port_is_open(port),
+        "the sidecar endpoint is open before the host is terminated"
+    );
+
+    let status = guard.terminate();
+    assert!(
+        !status.success(),
+        "the helper is terminated, not exited normally: {status:?}"
+    );
+
+    assert!(
+        wait_for_process_exit(pid, Duration::from_secs(15)),
+        "the sidecar exits within 15 s of the host's TerminateProcess"
+    );
+    assert!(
+        wait_for_port(port, false, Duration::from_secs(15)),
+        "the sidecar port closes within 15 s of the host's TerminateProcess"
+    );
+}
+
+#[test]
+#[ignore = "re-exec'd by the host-exit tests"]
+fn host_exit_helper() {
+    let Some(ready) = std::env::var_os(HOST_EXIT_READY_ENV) else {
+        return;
+    };
+    let stop =
+        std::env::var_os(HOST_EXIT_STOP_ENV).expect("the stop file is set with the ready file");
+    let library = open_library();
+    let handles = alloc_pair(&library);
+    assert_eq!(
+        sql_connect(&library, handles.dbc, "user", "password"),
+        SQL_SUCCESS,
+        "the helper connects to the launched mock"
+    );
+    std::fs::write(&ready, b"ready").expect("write the ready file");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !Path::new(&stop).exists() {
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Return without freeing the handles: the process exit is the host exit.
 }
