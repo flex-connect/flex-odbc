@@ -869,6 +869,27 @@ mod tests {
         );
         assert_eq!(first_sql_state(stmt), "HY104");
 
+        // The time and timestamp types map DecimalDigits to the seconds
+        // precision, including the ODBC 2.x aliases SQL_TIME/SQL_TIMESTAMP.
+        for parameter_type in [SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_TIME, SQL_TIMESTAMP] {
+            assert_eq!(
+                bind_parameter(stmt, SQL_C_CHAR, parameter_type, 10, -1),
+                SQL_ERROR,
+                "ParameterType {parameter_type}"
+            );
+            assert_eq!(
+                first_sql_state(stmt),
+                "HY104",
+                "ParameterType {parameter_type}"
+            );
+        }
+
+        // SQL_DATE has no time-of-day precision and ignores DecimalDigits.
+        assert_eq!(
+            bind_parameter(stmt, SQL_C_CHAR, SQL_DATE, 10, -1),
+            SQL_SUCCESS
+        );
+
         // SQL_INTEGER ignores DecimalDigits: the bind succeeds.
         assert_eq!(
             bind_parameter(stmt, SQL_C_SLONG, SQL_INTEGER, 10, -1),

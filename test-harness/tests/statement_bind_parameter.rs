@@ -12,7 +12,9 @@
 //! `Parameter` entries — is covered in `statement_parameter_execution.rs`.
 //! The SQL Server capture of the functions is recorded in `docs/deferred.md`.
 
-use flex_odbc::odbc::convert::types::{SQL_C_SLONG, SQL_INTEGER};
+use flex_odbc::odbc::convert::types::{
+    SQL_C_SLONG, SQL_INTEGER, SQL_TIME, SQL_TIMESTAMP, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP,
+};
 use flex_odbc_test_harness::*;
 
 /// `ValueType` for a text parameter.
@@ -314,6 +316,33 @@ fn bind_parameter_argument_rules_match_the_reference() {
     );
     assert_eq!(return_code, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY104", "negative DecimalDigits");
+
+    // The time and timestamp types map DecimalDigits to the seconds precision,
+    // including the ODBC 2.x aliases SQL_TIME/SQL_TIMESTAMP.
+    for parameter_type in [SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_TIME, SQL_TIMESTAMP] {
+        let return_code = bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_CHAR,
+            parameter_type,
+            9,
+            -1,
+            filter.as_mut_ptr().cast(),
+            10,
+            &mut length,
+        );
+        assert_eq!(
+            return_code, SQL_ERROR,
+            "ParameterType {parameter_type} negative DecimalDigits"
+        );
+        expect_sqlstate(
+            SQL_HANDLE_STMT,
+            stmt,
+            "HY104",
+            &format!("ParameterType {parameter_type} negative DecimalDigits"),
+        );
+    }
 
     // The kind is validated before the value pointer, so an invalid kind is
     // HY105 even with a null value pointer.

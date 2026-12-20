@@ -1857,13 +1857,15 @@ fn column_size_is_mapped(parameter_type: SQLSMALLINT) -> bool {
 
 /// Whether `SQLBindParameter`'s `DecimalDigits` maps to an IPD field for this
 /// SQL type: the seconds precision of the time and seconds-bearing interval
-/// types, or the scale of `SQL_NUMERIC`/`SQL_DECIMAL`. Every other type ignores
-/// the argument.
+/// types (including the ODBC 2.x `SQL_TIME`/`SQL_TIMESTAMP` aliases), or the
+/// scale of `SQL_NUMERIC`/`SQL_DECIMAL`. Every other type ignores the argument.
 fn decimal_digits_is_mapped(parameter_type: SQLSMALLINT) -> bool {
     matches!(
         parameter_type,
         SQL_NUMERIC
             | SQL_DECIMAL
+            | SQL_TIME
+            | SQL_TIMESTAMP
             | SQL_TYPE_TIME
             | SQL_TYPE_TIMESTAMP
             | SQL_INTERVAL_SECOND
