@@ -445,7 +445,7 @@ fn scenario_negative_buffer_length(
 ) -> Result<(), Failure> {
     let step = "SQLDriverConnectW (negative buffer length)";
     let full_units = completed.encode_utf16().count();
-    let mut output = [0xFFFFu16; 8];
+    let mut output = vec![0xFFFFu16; full_units + 1];
     let mut probe = Probe::allocate(manager, env)?;
     let (return_code, _text, length) =
         manager.driver_connect_w_units(probe.dbc, Some(input), SQL_NTS, Some(&mut output), -1);
@@ -467,7 +467,7 @@ fn scenario_negative_buffer_length(
         ));
     }
     probe.connected = true;
-    if output != [0xFFFFu16; 8] {
+    if output != vec![0xFFFFu16; full_units + 1] {
         return Err(mismatch(
             step,
             format!("expected the output buffer untouched, got {output:?}"),
