@@ -566,9 +566,15 @@ function Get-ConflictingPaths([string]$Branch) {
         $remoteExists = ($LASTEXITCODE -eq 0 -and $remoteTip.Count -gt 0)
         $mergeRef = Get-ConflictMergeRef $Branch $remoteExists
 
-        $output = @(& git -C $script:RepoRoot merge-tree --write-tree --name-only --no-messages origin/main $mergeRef 2>$null)
-        if ($LASTEXITCODE -eq 0) { return @() }
-        Get-ConflictPathsFromMergeTree $output $LASTEXITCODE
+        # Read merge-tree output as UTF-8 with core.quotepath=false so a
+        # non-ASCII conflicting path is not quoted. merge-tree exits 1 when
+        # there are conflicts, so keep stdout on a non-zero exit and pass the
+        # exit code through.
+        $exitCode = 0
+        $output = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'merge-tree', '--write-tree', '--name-only', '--no-messages', 'origin/main', $mergeRef) -AllowNonZero -ExitCode ([ref]$exitCode)
+        if ($exitCode -eq 0) { return @() }
+        $lines = @(([string]$output) -split "`r?`n")
+        Get-ConflictPathsFromMergeTree $lines $exitCode
     } catch { @() }
 }
 
@@ -1503,9 +1509,14 @@ function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot)
                 $fixCommit = ''
                 if ($candidate.PSObject.Properties['commit']) { $fixCommit = ([string]$candidate.commit).Trim() }
                 if ($fixCommit -and $branchTip -eq $fixCommit) {
-                    & git -C $RepoRoot merge-base --is-ancestor $recordedTip $fixCommit 2>$null
-                    if ($LASTEXITCODE -eq 0) {
-                        return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+                    # A commit equal to the recorded tip is its own ancestor;
+                    # it does not advance the tip, so fall through to the
+                    # working-tree status check instead of accepting early.
+                    if ($fixCommit -ne $recordedTip) {
+                        & git -C $RepoRoot merge-base --is-ancestor $recordedTip $fixCommit 2>$null
+                        if ($LASTEXITCODE -eq 0) {
+                            return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+                        }
                     }
                 }
                 break
@@ -1514,7 +1525,7 @@ function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot)
                 $fixCommit = ''
                 if ($candidate.PSObject.Properties['commit']) { $fixCommit = ([string]$candidate.commit).Trim() }
                 if ($fixCommit) {
-                    if ($branchTip -eq $fixCommit) {
+                    if ($branchTip -eq $fixCommit -and $fixCommit -ne $recordedTip) {
                         & git -C $RepoRoot merge-base --is-ancestor $recordedTip $fixCommit 2>$null
                         if ($LASTEXITCODE -eq 0) {
                             return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }

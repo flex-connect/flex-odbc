@@ -28,8 +28,10 @@ function Get-ArchitectRepairFingerprints($Task) {
 # Run git and decode its stdout as UTF-8 explicitly. A hidden or redirected
 # child process has an OEM console code page, and PowerShell would otherwise
 # decode git's UTF-8 stdout with it, mangling non-ASCII paths. Returns the
-# stdout text, or $null when git exits non-zero.
-function Get-GitUtf8Text([string]$RepoRoot, [string[]]$Arguments) {
+# stdout text, or $null when git exits non-zero. With -AllowNonZero the stdout
+# is returned even on a non-zero exit (for example merge-tree's conflict exit
+# 1), and -ExitCode receives the process exit code.
+function Get-GitUtf8Text([string]$RepoRoot, [string[]]$Arguments, [switch]$AllowNonZero, [ref]$ExitCode = $null) {
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = 'git'
     foreach ($argument in @('-C', $RepoRoot) + @($Arguments)) {
@@ -45,19 +47,26 @@ function Get-GitUtf8Text([string]$RepoRoot, [string[]]$Arguments) {
     $stderr = $process.StandardError.ReadToEndAsync()
     $process.WaitForExit()
     [void]$stderr.GetAwaiter().GetResult()
-    if ($process.ExitCode -ne 0) { return $null }
+    if ($null -ne $ExitCode) { $ExitCode.Value = $process.ExitCode }
+    if ($process.ExitCode -ne 0 -and -not $AllowNonZero) { return $null }
     return $stdout.GetAwaiter().GetResult()
 }
 
 # Paths changed by the fix commit itself, excluding paths a merge of
-# origin/main brought in unchanged. A triage fix may merge-forward the base;
-# the upstream paths it carries are not the fix's own changes. A merge
-# resolution that deletes an upstream path (or keeps a path upstream deleted)
-# is invisible in diff OldTip..Commit, so paths changed between the merged
-# parent and the commit that are also upstream are candidates too.
+# origin/main brought in unchanged. A triage fix may merge-forward the base
+# and then commit the fix on top, so the merge commit is not necessarily the
+# tip; find the newest merge commit on the first-parent chain in
+# OldTip..Commit. The upstream paths the merge carries are not the fix's own
+# changes. A merge resolution that deletes an upstream path (or keeps a path
+# upstream deleted) is invisible in diff OldTip..Commit, so paths changed
+# between the merged parent and the commit that are also upstream are
+# candidates too.
 function Get-TriageFixOwnPaths([string]$OldTip, [string]$Commit, [string[]]$ChangedPaths) {
     $paths = @($ChangedPaths | ForEach-Object { ([string]$_) -replace '\\', '/' } | Where-Object { $_ })
-    $parentsLine = @(& git -C $script:RepoRoot rev-list --parents -n 1 $Commit 2>$null |
+    $mergeCommit = @(& git -C $script:RepoRoot rev-list --merges --first-parent ("{0}..{1}" -f $OldTip, $Commit) 2>$null |
+        ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
+    if (-not $mergeCommit) { return $paths }
+    $parentsLine = @(& git -C $script:RepoRoot rev-list --parents -n 1 $mergeCommit 2>$null |
         ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
     if (-not $parentsLine) { return $paths }
     $tokens = @($parentsLine -split '\s+' | Where-Object { $_ })
@@ -76,11 +85,18 @@ function Get-TriageFixOwnPaths([string]$OldTip, [string]$Commit, [string[]]$Chan
     if (-not $mergeBase) { return $paths }
     $mergeBase = $mergeBase.Trim()
     $rawUpstream = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', '--no-renames', ("{0}..{1}" -f $mergeBase, $mainParent))
+    # Fail closed: a diff that cannot be read excludes nothing.
+    if ($null -eq $rawUpstream) { return $paths }
     $upstream = @(([string]$rawUpstream) -split "`0" |
         ForEach-Object { ([string]$_) -replace '\\', '/' } | Where-Object { $_ })
     $upstreamSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($upstreamPath in $upstream) { [void]$upstreamSet.Add($upstreamPath) }
     $rawMergeChanged = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', '--no-renames', ("{0}..{1}" -f $mainParent, $Commit))
+    # Fail closed: if the merge-changed diff cannot be read, treat every
+    # upstream path as the fix's own so a merge-resolution deletion is checked.
+    if ($null -eq $rawMergeChanged) {
+        return @($paths + $upstream | Select-Object -Unique)
+    }
     $mergeChanged = @(([string]$rawMergeChanged) -split "`0" |
         ForEach-Object { ([string]$_) -replace '\\', '/' } | Where-Object { $_ })
     $candidates = [System.Collections.Generic.List[string]]::new()
@@ -131,11 +147,16 @@ function Get-TriageFixRefusal($Task, $Verdict, [string]$OldTip, [string]$NewTip,
     if (-not $OldTipIsAncestor) { return 'the fix does not descend from the pre-triage tip' }
     if (-not $HeadOnTaskBranch) { return 'the worktree is not on the task branch' }
     if (-not $TreeClean) { return 'the working tree is not clean after the fix' }
-    if (-not $ChangedPaths -or $ChangedPaths.Count -eq 0) { return 'the fix changed no files' }
     # A merge of origin/main brings in upstream paths unchanged; only the
     # fix's own changes are checked against the forbidden-path and scripts/
-    # rules. An empty FixPaths means a pure merge of origin/main.
+    # rules. An empty FixPaths means a pure merge of origin/main. Refuse only
+    # when there is no change at all: a merge-resolution delete has an empty
+    # net diff but a non-empty FixPaths, and a pure merge has a non-empty net
+    # diff but an empty FixPaths.
     $checkPaths = if ($null -ne $FixPaths) { @($FixPaths) } else { @($ChangedPaths) }
+    if ((-not $ChangedPaths -or $ChangedPaths.Count -eq 0) -and (-not $checkPaths -or $checkPaths.Count -eq 0)) {
+        return 'the fix changed no files'
+    }
     # The gate result is verified by the runner on the committed tip, not
     # trusted from the child.
     $forbidden = @('.claude/', 'test-data/expected/', 'docs/test-specs/', 'proto/')
