@@ -225,6 +225,16 @@
   table.items tr.detail-row td { background: var(--surface-2); padding: 0 10px 14px; border-bottom: 1px solid var(--border); }
   .item-title { font-weight: 550; }
   .item-id { font-size: 11px; color: var(--text-2); font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; word-break: break-all; }
+  .item-id-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .copy-btn {
+    font: inherit; font-size: 11px; line-height: 1; color: var(--text-2);
+    background: transparent; border: 1px solid var(--border); border-radius: 5px;
+    padding: 2px 6px; cursor: pointer; flex: none;
+  }
+  .copy-btn:hover { background: var(--surface-2); color: var(--text); }
+  .copy-btn:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
+  .copy-btn.copied { color: var(--text); border-color: var(--text-2); }
+  .id-copy-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .prio-badge { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12px; white-space: nowrap; }
   .manual-tag { font-size: 10px; font-weight: 500; color: var(--text-2); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
   .src-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
@@ -1050,7 +1060,10 @@
       );
       const titleCell = h('td', {},
         h('div', { class: 'item-title' }, item.title),
-        h('div', { class: 'item-id' }, item.id)
+        h('div', { class: 'item-id-row' },
+          h('span', { class: 'item-id' }, item.id),
+          copyButton(item.id)
+        )
       );
       const catCell = h('td', {}, item.category);
       const statusCell = h('td', {}, item.status_label);
@@ -1087,6 +1100,49 @@
     return block;
   }
 
+  async function copyToClipboard(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (e) { /* fall through to the legacy path */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.append(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function copyButton(text, label = 'Copy') {
+    const btn = h('button', {
+      class: 'copy-btn', type: 'button',
+      title: `Copy ID: ${text}`, 'aria-label': `Copy ID ${text}`,
+    }, label);
+    let timer = null;
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const ok = await copyToClipboard(text);
+      btn.textContent = ok ? 'Copied' : 'Failed';
+      btn.classList.toggle('copied', ok);
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        btn.textContent = label;
+        btn.classList.remove('copied');
+      }, 1200);
+    });
+    return btn;
+  }
+
   function buildDetail(item) {
     const d = item.detail || {};
     const info = h('div', { class: 'detail-info' });
@@ -1094,6 +1150,12 @@
       const block = fieldBlock(label, value, opts);
       if (block) info.append(block);
     };
+
+    info.append(h('div', { class: 'field' },
+      h('div', { class: 'field-label' }, 'ID'),
+      h('div', { class: 'field-value code id-copy-row' },
+        h('span', {}, item.id),
+        copyButton(item.id))));
 
     if (item.source === 'queue') {
       add('Goal', d.goal, { pre: true });

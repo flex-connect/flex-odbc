@@ -73,6 +73,12 @@ Levels: **P0** Critical · **P1** High · **P2** Medium · **P3** Low.
 
 ## Managing items
 
+Each row shows the item's ID under the title with a **Copy** button (the
+expanded detail repeats it). The copied value is the queue task ID for queue
+items (for example `perf-calibration-phase`, usable with `queue-control.ps1`),
+the `DEF-…` ID for deferred items, `#<n>` for issues, and the proposal ID for
+proposals.
+
 Expand a row to:
 
 - override the priority (Auto / P0–P3),
