@@ -544,13 +544,14 @@
     const items = state.data ? state.data.items : [];
     const f = state.filters;
     const q = f.q.trim().toLowerCase();
-    const ignore = options.ignore || null;
+    const ignore = options.ignore || [];
+    const ignored = Array.isArray(ignore) ? ignore : [ignore];
     return items.filter((it) => {
       if (it.dismissed && !f.showDismissed) return false;
-      if (ignore !== 'source' && f.sources.size && !f.sources.has(it.source)) return false;
-      if (ignore !== 'priority' && f.priorities.size && !f.priorities.has(it.priority)) return false;
-      if (ignore !== 'category' && f.categories.size && !f.categories.has(it.category)) return false;
-      if (ignore !== 'status' && f.statuses.size && !f.statuses.has(it.status_group)) return false;
+      if (!ignored.includes('source') && f.sources.size && !f.sources.has(it.source)) return false;
+      if (!ignored.includes('priority') && f.priorities.size && !f.priorities.has(it.priority)) return false;
+      if (!ignored.includes('category') && f.categories.size && !f.categories.has(it.category)) return false;
+      if (!ignored.includes('status') && f.statuses.size && !f.statuses.has(it.status_group)) return false;
       if (q) {
         const hay = [it.title, it.id, it.category, it.notes, it.status_label, it.source]
           .join(' ').toLowerCase();
@@ -1467,10 +1468,10 @@
   // ---------------------------------------------------------------- render root
   function render() {
     if (!state.data) return;
-    // The priority selection is a lens on the Items list only: the KPI row and
-    // charts keep showing the full distribution so the priority counts stay
-    // stable while you toggle priorities.
-    const summaryItems = filteredItems({ ignore: 'priority' });
+    // The priority and status selections are lenses on the Items list only:
+    // the KPI row and charts keep showing the full distribution so the open
+    // total, priority counts, and status counts stay stable while you toggle.
+    const summaryItems = filteredItems({ ignore: ['priority', 'status'] });
     const tableItems = filteredItems();
     updateMultiSelects();
     renderBanner();
