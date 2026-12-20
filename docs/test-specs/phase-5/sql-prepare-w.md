@@ -19,8 +19,9 @@ changes only the boundary: `StatementText` is UTF-16LE and `TextLength` is a
 `SQLWCHAR` (16-bit unit) count. The decoded Rust `String` goes through the
 shared prepare path, so this slice adds no protocol frame and no sidecar-visible
 width. Statement text is read by the statement-text reader in
-`sdk/src/odbc/ffi/strings.rs`, which has its own `MAX_STATEMENT_BYTES` /
-`MAX_STATEMENT_UNITS` caps derived from the 64 MiB gRPC message bound (see
+`sdk/src/odbc/ffi/strings.rs`; its `MAX_STATEMENT_BYTES` /
+`MAX_STATEMENT_UNITS` caps are defined in `sdk/src/odbc/statement_text.rs` and
+derived from the 64 MiB gRPC message bound (see
 step 6); other input strings keep `MAX_STRING_BYTES` / `MAX_STRING_UNITS`.
 
 Unlike `SQLExecDirectW`, the mock **echoes the query text for `prepare`**, so
@@ -217,7 +218,8 @@ prepare replaces the prior prepared statement.
 
 The wide entrypoint mirrors `SQLPrepare` exactly, with UTF-16LE `StatementText`
 at the boundary. It decodes to a Rust `String` with the statement-text reader
-in `strings.rs` (its own `MAX_STATEMENT_BYTES`/`MAX_STATEMENT_UNITS` caps; see
+in `strings.rs` (its `MAX_STATEMENT_BYTES`/`MAX_STATEMENT_UNITS` caps are
+defined in `sdk/src/odbc/statement_text.rs`; see
 step 6) and reuses the landed shared path. The sidecar is not aware of the
 width and no protocol field changes. There are no output arguments.
 
@@ -241,7 +243,8 @@ Validation and call order, checked in this order:
    `SQL_NTS` to be valid; explicit length 0 is `HY090`.
 6. **Read the text** with the statement-text reader in `strings.rs`
    (`SQLINTEGER` is `i32` on 64-bit Windows; no narrowing, unlike `SQLConnectW`).
-   Statement text has its own caps derived from the 64 MiB gRPC message bound
+   Statement text has its own caps defined in `sdk/src/odbc/statement_text.rs`,
+   derived from the 64 MiB gRPC message bound
    (`MAX_MESSAGE_SIZE`) minus envelope headroom: `STATEMENT_HEADROOM` = 64 KiB
    (65,536 bytes) for the envelope, request fields, and query field tag/length
    varint; `MAX_STATEMENT_BYTES` = `MAX_MESSAGE_SIZE - STATEMENT_HEADROOM` =
@@ -466,7 +469,8 @@ prepares with 0 columns in the mock.
 
 ### Unit tests
 
-`sdk/src/odbc/ffi/strings.rs` gains statement-text reader unit tests. The
+`sdk/src/odbc/ffi/strings.rs` gains statement-text reader unit tests; the
+constants live in `sdk/src/odbc/statement_text.rs`. The
 reader is cap-parameterized (e.g., private `read_bytes_with_cap` /
 `read_wide_units_with_cap` helpers) so the `SQL_NTS` scan bound is tested
 without a 67 MB buffer. Cover, for both ANSI and wide forms:

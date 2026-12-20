@@ -523,7 +523,10 @@ handoff.
 `SQL_MAX_STATEMENT_LEN` reports **33,521,664** (`MAX_STATEMENT_UNITS`) for both
 the ANSI and wide entrypoints: the reference asks for the maximum statement
 length in characters and the InfoType is driver-wide. Statement text has its
-own caps in `sdk/src/odbc/ffi/strings.rs`, derived from the 64 MiB gRPC message
+own caps defined in `sdk/src/odbc/statement_text.rs`, used by the statement-text
+readers in `sdk/src/odbc/ffi/strings.rs` and by `SQL_MAX_STATEMENT_LEN` in
+`sdk/src/odbc/info.rs` (so the domain does not depend on an `ffi/` module,
+ADR 0003 §4), derived from the 64 MiB gRPC message
 bound (`MAX_MESSAGE_SIZE`) minus envelope headroom: `STATEMENT_HEADROOM` =
 64 KiB (65,536 bytes) for the envelope, request fields, and query field
 tag/length varint; `MAX_STATEMENT_BYTES` = `MAX_MESSAGE_SIZE -
