@@ -25,12 +25,13 @@ In scope:
   per iteration and both honoring `--iterations`/`--warmup`, with no per-call
   clocks;
 - the fourteen column bindings and buffers in the table below;
-- `tools/perf/src/mock/mod.rs` `PHASES` 16 → 18 and the phase registration in
+- `tools/perf/src/mock/mod.rs` `PHASES` 16 → 21 and the phase registration in
   `tools/perf/tests/mock_acceptance.rs`;
 - the tests and acceptance below.
 
 Out of scope (unchanged): the existing 16 phases and their measurement, the
-report schema, the machine tag, the calibrator (`mock.env.parallel`), the CLI,
+report schema, the machine tag, the calibrator (`mock.calibrate.cpu`, with the
+`mock.env.parallel` fallback), the CLI,
 the scan phases, the `MOCK_SIDECAR_MODE` modes, the sidecar target, `--dm`, and
 any driver behavior. P15 is benchmark coverage only; it fixes no conversion
 code.
@@ -346,17 +347,19 @@ then `iterations` recorded samples with `measure` (reset outside the clock, one
 `Instant` per sample), so `samples == iterations`; there are no per-call
 clocks.
 
-The full report order (18 phases; the two new phases are inserted after
-`mock.env.parallel`, before the four scan phases, because they honor
-`--iterations`/`--warmup` and the scan phases stay last):
+The full report order (21 phases; the two new phases are inserted after
+`mock.calibrate.cpu`, before the four scan phases, because they honor
+`--iterations`/`--warmup`; the scan phases and the two `mock.lob.*` phases stay
+last):
 
 ```text
 mock.env.handshake, mock.connect, mock.prepare, mock.execute,
 mock.fetch.page, mock.getdata.small, mock.bindcol.small,
 mock.catalog.tables, mock.info.dbms, mock.wide.exec_direct,
-mock.wide.info, mock.env.parallel, mock.convert.query,
-mock.convert.page, mock.scan.getdata.call, mock.scan.getdata.page,
-mock.scan.bindcol.call, mock.scan.bindcol.page
+mock.wide.info, mock.env.parallel, mock.calibrate.cpu,
+mock.convert.query, mock.convert.page, mock.scan.getdata.call,
+mock.scan.getdata.page, mock.scan.bindcol.call, mock.scan.bindcol.page,
+mock.lob.getdata.page, mock.lob.getdata.call
 ```
 
 | Phase | Timed call sequence (one sample) | Reset outside the clock |
@@ -381,7 +384,8 @@ mock.scan.bindcol.call, mock.scan.bindcol.page
   (`pub const PHASES: [&str; 2]`, `pub fn run(transport, connection_text,
   iterations, warmup) -> Vec<PhaseSamples>`), called from `mock::run` between
   `workload::run` and `scan::run`. `tools/perf/src/mock/mod.rs` `PHASES` becomes
-  18 in the order above. `CALIBRATOR` stays `mock.env.parallel`.
+  21 in the order above. `CALIBRATOR` becomes `mock.calibrate.cpu` (with the
+  `mock.env.parallel` fallback in `report::compare`'s preference list).
 
 ## Buffers and bindings
 
@@ -423,16 +427,18 @@ data buffer is left untouched; tests pre-fill it with a sentinel to prove that.
 - `mock.convert.page`: `samples == iterations`, one sample per page.
 - `--warmup` runs the same reset + timed sequence unrecorded and is not
   recorded. `--scan-rows` and `--environments` do not affect either phase.
-- Every other phase's sample count is unchanged: the eleven small phases and
-  `mock.env.parallel` use `iterations`; the four scan phases keep
-  `--scan-rows`-derived counts.
+- Every other phase's sample count is unchanged: the eleven small phases,
+  `mock.env.parallel`, and `mock.calibrate.cpu` use `iterations`; the four scan
+  phases keep `--scan-rows`-derived counts; the two `mock.lob.*` phases keep
+  their fixed counts (50 and 4,000).
 
 ## Report changes
 
 `schema` stays `1`, the per-phase shape is unchanged, `mode`/`target`/
 `transport`/`machine_tag` are unchanged, and the comparison/calibrator behavior
-is unchanged. Only the `phases` array grows from 16 to 18 entries, in the order
-above.
+is unchanged by P15 (the calibrator preference list is specified in
+`perf-dm-nightly.md`). Only the `phases` array grows from 16 to 21 entries, in
+the order above.
 
 ## Expected outcomes
 
@@ -468,10 +474,10 @@ one `GrpcCommandServer` with the `Linked` transport (the shape
 | `convert_result_shape` | unit (`result.rs`) | `result(QUERY_CONVERT)` is the 14 columns of the table with exact `name`/`type_code`/`column_size`/`decimal_digits`/`nullable`; `row_count(QUERY_CONVERT, …) == Some(500)`; `page(QUERY_CONVERT, 1, 500, …)` is `first_row 1`, `row_count 500`, `has_more false`; an unknown query is still `None` |
 | `convert_deterministic_rows` | unit (`result.rs`) | rows 1, 366, and 500 have the anchor cells exactly (integer, decimal unscaled/scale, date/time/timestamp components, text, NULL) |
 | `server_convert_query` | unit (`server.rs`) | `exec_direct` of `QUERY_CONVERT` returns the 14-column result and one 500-row page with `has_more false`; a following `fetch` returns an empty page (`row_count 0`, `has_more false`) and the existing queries still answer |
-| `convert_phase_names` | unit (`convert.rs`) | `convert::PHASES` is `["mock.convert.query", "mock.convert.page"]`; `crate::mock::PHASES.len() == 18` and the names are the 18-name order above (also update `workload.rs`'s `crate::mock::PHASES.len() == 16` assertion) |
-| `convert_phase_sample_counts` | integration | a `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` run exits 0; the report has 18 phase names in order; `mock.convert.query` and `mock.convert.page` each have `samples == 3` and finite non-negative metrics; the four scan phases keep `2000/3/250/3` |
+| `convert_phase_names` | unit (`convert.rs`) | `convert::PHASES` is `["mock.convert.query", "mock.convert.page"]`; `crate::mock::PHASES.len() == 21` and the names are the 21-name order above (also update `workload.rs`'s `crate::mock::PHASES.len() == 16` assertion to 21, and `convert.rs`'s `ALL` to 21 names) |
+| `convert_phase_sample_counts` | integration | a `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` run exits 0; the report has 21 phase names in order; `mock.convert.query` and `mock.convert.page` each have `samples == 3` and finite non-negative metrics; the four scan phases keep `2000/3/250/3` |
 | `convert_rows_and_bindcol_parity` | integration | one sidecar via `Linked`: `SQLExecDirect(QUERY_CONVERT)`, 500 fetches, read all 14 columns with the buffer table; row 1 and row 500 buffers/indicators equal the table; `promo_id` is `SQL_NULL_DATA` with its buffer untouched; every call is `SQL_SUCCESS` (no `01004`/`22003`/`22018`); a second statement that binds the same 14 targets and fetches rows 1 and 500 yields byte-identical buffers/indicators (the page path matches the getdata path) |
-| `mock_report_covers_phases` (update) | integration | the phase-name list is the 18 names in order; every phase outside the four scan phases (including the two convert phases) has `samples == iterations`; metrics finite |
+| `mock_report_covers_phases` (update) | integration | the phase-name list is the 21 names in order; every phase outside the four scan phases and the two LOB phases (including the two convert phases and `mock.calibrate.cpu`) has `samples == iterations`; metrics finite |
 
 Red evidence: before implementation these tests fail because `QUERY_CONVERT` is
 unknown (`42000`) and the report has 16 phases without `mock.convert.*`.
@@ -549,7 +555,7 @@ p95 allowance), the one-PR scope, and the governing ADR/contract (ADR 0016;
   after implementation; none needs a capture, a DLL, or a conformance-mock
   change.
 - Regression is frozen by `cargo test -p flex-odbc-perf`, the
-  `convert_rows_and_bindcol_parity` in-process run, and the 18-name
+  `convert_rows_and_bindcol_parity` in-process run, and the 21-name
   `mock_report_covers_phases` assertion, all of which must stay green.
 
 Per-scenario outcome:
@@ -581,6 +587,6 @@ Per-scenario outcome:
   §3); the sidecar's exact-text match requires the post-normalization text.
   This is the skill's "author the ANSI output" rule applied to the wire.
 - **Documentation accuracy.** `docs/test-specs/phase-0/perf-mock.md` gains the
-  two phases in its table, example, test description, and counts (16 → 18), and
+  two phases in its table, example, test description, and counts (16 → 21), and
   `docs/test-specs/phase-0/perf-dm-nightly.md`'s "16 phases" acceptance row
-  becomes 18 because the DM path uses the same phase list.
+  becomes 21 because the DM path uses the same phase list.

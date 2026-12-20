@@ -330,7 +330,7 @@ the `tempfile` dev-dependency. No new crate, no native dependency, no
 
 Suggested (not mandated) module layout: a `src/sidecar/` module mirroring
 `src/mock/` — `client.rs` (the transport trait reuse or a thin wrapper),
-`workload.rs` (the 11 phases), and `PHASES`. The perf-owned `--serve` sidecar
+`workload.rs` (the 12 phases), and `PHASES`. The perf-owned `--serve` sidecar
 stays one mode of the same binary; the customers queries are added to the
 existing `src/mock/result.rs` and `src/mock/server.rs`.
 
@@ -482,12 +482,12 @@ nanosecond 0; `rating` is a `DoubleValue`. There are no NULLs. Six rows fit one
 
 ## Phases
 
-Eleven phases, in this report order. Setup (the shared env with
+Twelve phases, in this report order. Setup (the shared env with
 `SQL_ATTR_ODBC_VERSION = SQL_OV_ODBC3`, one DBC, one connect, and each phase's
 statement allocation and prepare/bind) is outside every clock. Each phase runs
 `warmup` unrecorded samples then `iterations` recorded samples; a sample is one
 execution of the timed call sequence, timed with `std::time::Instant` and stored
-in nanoseconds. All eleven phases have `samples == iterations` (there is no
+in nanoseconds. All twelve phases have `samples == iterations` (there is no
 scan and no page phase). The reset runs before every sample, including the
 first. Every timed call returns `SQL_SUCCESS`.
 
@@ -504,6 +504,7 @@ first. Every timed call returns `SQL_SUCCESS`.
 | `sidecar.wide.exec_direct` | `SQLExecDirectW(stmt, L"select customer_id from customers order by customer_id", SQL_NTS)` | `SQLFreeStmt(stmt, SQL_CLOSE)` |
 | `sidecar.wide.info` | `SQLGetInfoW(dbc, SQL_DBMS_NAME, buf[256], 256, &len)` on the shared connection | none |
 | `sidecar.env.parallel` | spawn `--environments` threads, each doing env alloc → `SQL_OV_ODBC3` → DBC alloc → driver connect → disconnect → DBC free → ENV free; join all; the sample is the wall-clock spawn-to-join duration | none |
+| `sidecar.calibrate.cpu` | fixed CPU work in the benchmark process (no driver call, no I/O, no allocation), deterministic, `std::hint::black_box`; one sample is one execution of the fixed work | none |
 
 `SQLBindCol` for `sidecar.bindcol.row` is called once in setup; `SQLExecute`
 preserves ARD bindings, so the per-sample reset does not re-bind. The seven
@@ -511,6 +512,14 @@ bindings are the C targets in the `ROW` table above. `SQLGetInfoW` passes
 `BufferLength = 256` (even), per the reference's Unicode rule. Both info
 phases assert `SQL_SUCCESS` only, not the served DBMS name (the Java sidecar
 and the perf-owned `--serve` return different names).
+
+`sidecar.calibrate.cpu` is host-side: fixed CPU work in the benchmark process
+with no driver call, no I/O, and no allocation, deterministic, using
+`std::hint::black_box` so the optimizer cannot elide it. It is measured with
+the same `measure()` helper (warmup unrecorded, then `iterations` recorded
+samples), and its p95 is in the millisecond range (comparable to
+`sidecar.env.parallel`) so the scale is stable. It is report-only: the
+comparison excludes the chosen calibrator from compared phases.
 
 ## Report schema
 
@@ -577,7 +586,8 @@ values illustrative):
     { "name": "sidecar.info.dbms", "samples": 3, "p50_ns": 640000.0, "p95_ns": 700000.0, "p99_ns": 710000.0, "throughput_per_sec": 1562500.0 },
     { "name": "sidecar.wide.exec_direct", "samples": 3, "p50_ns": 800000.0, "p95_ns": 880000.0, "p99_ns": 890000.0, "throughput_per_sec": 1250000.0 },
     { "name": "sidecar.wide.info", "samples": 3, "p50_ns": 660000.0, "p95_ns": 720000.0, "p99_ns": 730000.0, "throughput_per_sec": 1515151.5 },
-    { "name": "sidecar.env.parallel", "samples": 3, "p50_ns": 60000000.0, "p95_ns": 72000000.0, "p99_ns": 73000000.0, "throughput_per_sec": 16.7 }
+    { "name": "sidecar.env.parallel", "samples": 3, "p50_ns": 60000000.0, "p95_ns": 72000000.0, "p99_ns": 73000000.0, "throughput_per_sec": 16.7 },
+    { "name": "sidecar.calibrate.cpu", "samples": 3, "p50_ns": 3900000.0, "p95_ns": 4100000.0, "p99_ns": 4200000.0, "throughput_per_sec": 256410.3 }
   ]
 }
 ```
@@ -601,6 +611,19 @@ present and equal in the baseline tag. A mismatch produces no
 - two sidecar runs match only when their `sidecar` command strings are
   identical (hence the stable forward-slash relative path in the script).
 
+For `--target sidecar`, `compare` takes the calibrator preference list
+`["sidecar.calibrate.cpu", "sidecar.env.parallel"]`: it picks the first name
+present in both the run and the baseline, records it as
+`comparison.calibrator`, and divides each compared phase's p95 by `scale` (the
+run's calibrator p95 over the baseline's). The chosen calibrator is the scale
+and is not a compared phase. If no candidate is present in both, it is an
+invalid-baseline runtime failure (exit 1), never a gate failure. On a
+machine-tag mismatch, `comparison.calibrator` is the first candidate
+(`sidecar.calibrate.cpu`) and no phases are compared. `UNMATCHED_TAG_KEYS =
+["cpu"]` when normalized (the sidecar comparison is always normalized), so a
+baseline captured on another CPU model still matches. `--local` passes no
+calibrator and stays absolute.
+
 All other comparison behavior (per-phase `delta_percent`, strict `>`
 tolerance, zero-or-negative baseline p95 → delta 0, `--enforce` exit 3, the
 baseline `tolerance_percent` default 50.0) is unchanged from `perf-local.md`.
@@ -611,8 +634,12 @@ Checked in at `tools/perf/baselines/java-h2.json`, generated by an actual run
 against the Java/H2 jar; do not fabricate numbers. It is the tool's report with
 `schema: 1`, `mode: "sidecar"`, `target: "sidecar"`, `transport: "library"`,
 the `sidecar` command string, the machine tag (including `target`, `transport`,
-`sidecar`), the 11 phase p95 values, and a top-level
-`tolerance_percent: 50.0`.
+`sidecar`), the 12 phase p95 values (including `sidecar.calibrate.cpu`), and a
+top-level `tolerance_percent: 50.0`. It is regenerated on the calibration
+machine with the 12-phase workload; the runner-tagged DM baseline
+(`tools/perf/baselines/java-h2-dm.json`) stays at 11 phases with
+`sidecar.env.parallel` until the operator refreshes it (see
+`perf-dm-nightly.md`).
 
 Generation (the architect runs this after implementation, with the jar built
 and `java` on `PATH`):
@@ -702,6 +729,9 @@ suites and are not timed.
 | `SQLGetInfo`/`SQLGetInfoW` (`SQL_DBMS_NAME`) | `SQL_SUCCESS` | none | n/a |
 | `SQLExecDirectW(SMALL)` | `SQL_SUCCESS` | none | n/a |
 
+The `sidecar.calibrate.cpu` phase makes no ODBC call and has no expected-outcome
+row.
+
 ## Tests the coder must write
 
 This is a tooling fixture, so the tests are the fixture's executable form. The
@@ -714,9 +744,10 @@ spawn `env!("CARGO_BIN_EXE_flex-odbc-perf")` or use `GrpcCommandServer`.
 | `cli_sidecar_matrix` | integration | `--target sidecar --library` (no `--sidecar`) → exit 2 naming `--sidecar`; `--target sidecar --sidecar "x"` (no transport) → exit 2 naming `--library`/`--dll`; both transports → exit 2; `--target sidecar --sidecar "x" --library --scan-rows 5` → exit 2 naming `--scan-rows`; `--target mock --library --sidecar "x"` → exit 2 naming `--sidecar`; `--local --sidecar "x"` → exit 2 naming `--sidecar`; duplicate `--sidecar` → exit 2; empty `--sidecar ""` → exit 2; `--target other` → exit 2 naming `--target`; `--target` with no value → exit 2; `--target sidecar --sidecar "x" --library --environments 0` → exit 2; `--iterations 0`, `--warmup -1` → exit 2; `--enforce` without `--compare` → exit 2; unknown flag → exit 2; every usage error writes nothing to stdout; `--help` exits 0, prints the sidecar usage form, and omits `--serve` |
 | `server_customers_queries` | unit | the perf-owned `--serve` result table answers `SMALL` with one `customer_id` `SQL_INTEGER` 4 / size 10 / digits 0 / not-nullable column and 6 rows (row 1 id 1, row 6 id 6); answers `ROW` with the exact seven columns in order (name, type code, size, digits, nullable per the `ROW` schema table) and 6 rows; row 1 and row 6 cells exactly match the `Rows` table (`DecimalValue` 500000/2 and 0/2, `TimestampValue` with nanosecond 0, `DoubleValue` 4.5 and 1.0); the page is `first_row 1`, `row_count 6`, `has_more false`; the existing `perf_*` queries still answer |
 | `sidecar_report_round_trip` | unit | a report with `mode "sidecar"`, `target "sidecar"`, `transport "library"` (and `"dll"`), and a `sidecar` command serializes and deserializes; the JSON has exactly the required top-level keys plus optional `comparison`; `machine_tag` carries `target`/`transport`/`sidecar`; a `--local` report's tag has none of the three and no top-level `sidecar`; a mock report's tag has `target`/`transport` but no `sidecar`; `compare` matches only a sidecar baseline with the same `target`/`transport`/`sidecar`, and mismatches mock, local, and a different sidecar command |
-| `sidecar_report_covers_phases` | integration | spawn the perf-owned `--serve` as the external command (`"<CARGO_BIN_EXE_flex-odbc-perf>" --serve`), run `--target sidecar --sidecar "<that>" --library --iterations 3 --warmup 1 --environments 2 --out <temp>`; exit 0, stdout empty; the file parses; `schema == 1`, `mode == "sidecar"`, `target == "sidecar"`, `transport == "library"`, `sidecar` equals the passed command, `iterations == 3`, `warmup == 1`, `cargo_profile == "debug"`; `phases` names equal the 11 names in the phase table in order; every phase has `samples == 3` and finite non-negative metrics; the run starts one `--serve` child and reaps it |
+| `sidecar_phase_table` | unit | `crate::sidecar::PHASES` has 12 names in the phase-table order (including `sidecar.calibrate.cpu` after `sidecar.env.parallel`), `crate::sidecar::CALIBRATOR == "sidecar.calibrate.cpu"`, and `crate::sidecar::workload::PHASES` has 12 names |
+| `sidecar_report_covers_phases` | integration | spawn the perf-owned `--serve` as the external command (`"<CARGO_BIN_EXE_flex-odbc-perf>" --serve`), run `--target sidecar --sidecar "<that>" --library --iterations 3 --warmup 1 --environments 2 --out <temp>`; exit 0, stdout empty; the file parses; `schema == 1`, `mode == "sidecar"`, `target == "sidecar"`, `transport == "library"`, `sidecar` equals the passed command, `iterations == 3`, `warmup == 1`, `cargo_profile == "debug"`; `phases` names equal the 12 names in the phase table in order; every phase has `samples == 3` and finite non-negative metrics; the run starts one `--serve` child and reaps it |
 | `sidecar_spawn_failure` | integration | `--target sidecar --sidecar "definitely-not-a-real-command-xyz --serve" --library --iterations 1 --out <temp>` exits 1, writes no report (the `--out` file does not exist), and stderr names the command (or the `spawn` failure) |
-| `java_h2_baseline_is_valid` | unit, `#[ignore]` | after the architect commits `tools/perf/baselines/java-h2.json`: read and parse it with `serde_json`; `schema == 1`, `mode == "sidecar"`, `tolerance_percent == 50.0`; the machine tag has `target == "sidecar"`, `transport`, and `sidecar`; `phases` names equal the 11 phase names in order and every `p95_ns` is a finite non-negative number; `report::parse_baseline` accepts it |
+| `java_h2_baseline_is_valid` | unit, `#[ignore]` | after the architect commits `tools/perf/baselines/java-h2.json`: read and parse it with `serde_json`; `schema == 1`, `mode == "sidecar"`, `tolerance_percent == 50.0`; the machine tag has `target == "sidecar"`, `transport`, and `sidecar`; `phases` names equal the 12 phase names in order (including `sidecar.calibrate.cpu`) and every `p95_ns` is a finite non-negative number; `report::parse_baseline` accepts it; `report::SIDECAR_PHASES` has 12 names including `sidecar.calibrate.cpu` |
 
 `java_h2_baseline_is_valid` is `#[ignore]` because the baseline lands after
 implementation; a plain `cargo test -p flex-odbc-perf` stays green without it,
@@ -763,7 +794,7 @@ Acceptance matrix:
 
 | Command | Expected |
 | --- | --- |
-| `--target sidecar --sidecar "java -jar ..." --library --out tools/perf/baselines/java-h2.json` | exit 0; stdout empty; the file parses with `mode "sidecar"`, `target "sidecar"`, `transport "library"`, the `sidecar` string, the 11 phases in order, `samples == 30` (default); stderr carries the summary; one sidecar child is started and reaped |
+| `--target sidecar --sidecar "java -jar ..." --library --out tools/perf/baselines/java-h2.json` | exit 0; stdout empty; the file parses with `mode "sidecar"`, `target "sidecar"`, `transport "library"`, the `sidecar` string, the 12 phases in order, `samples == 30` (default); stderr carries the summary; one sidecar child is started and reaped |
 | `--target sidecar --sidecar "java -jar ..." --library --compare tools/perf/baselines/java-h2.json` | exit 0 (report-only); `comparison.matched` true on the same machine tag, false on a mismatch; a mismatch never fails |
 | `--target sidecar` with neither/both transports, no `--sidecar`, `--scan-rows`, or `--sidecar` with mock/local | exit 2; stderr names the flag; no report |
 | `--target sidecar --dll <test-trust-roots DLL>` (optional) | exit 0 with `transport "dll"`, using the `--features test-trust-roots` DLL from `perf-mock.md` |
@@ -796,6 +827,7 @@ Per-scenario outcome:
 | `cli_sidecar_matrix` | host-only tooling | red: `--target sidecar` is rejected ("accepts only mock") and `--sidecar` is unknown | **green** |
 | `server_customers_queries` | host-only tooling | red: the `--serve` result table has no customers queries | **green** |
 | `sidecar_report_round_trip` | host-only tooling | red: the report has no `sidecar` field and the fence ignores it | **green** |
+| `sidecar_phase_table` | host-only tooling | red: `PHASES` has 11 names and `CALIBRATOR` is `sidecar.env.parallel` | **green** |
 | `sidecar_report_covers_phases` | host-only tooling | red: no sidecar target | **green** |
 | `sidecar_spawn_failure` | host-only tooling | red: no sidecar target | **green** |
 | `java_h2_baseline_is_valid` | host-only tooling | red/ignored: the baseline does not exist yet | **green** after the architect's baseline commit (`--ignored`) |
@@ -831,6 +863,16 @@ Per-scenario outcome:
   test target is a faithful protocol double, not a row-for-row Java clone. The
   two customers queries are the only row-level parity requirement, and they are
   exact.
+- **Calibrator preference list and legacy DM baseline.** `compare` takes
+  `["sidecar.calibrate.cpu", "sidecar.env.parallel"]` and picks the first name
+  present in both the run and the baseline. `java-h2.json` is regenerated on
+  this machine with 12 phases and `sidecar.calibrate.cpu`;
+  `tools/perf/baselines/java-h2-dm.json` is runner-tagged and operator-refreshed
+  (DM registration needs elevation), so it stays at 11 phases with
+  `sidecar.env.parallel` until then and the nightly keeps normalizing by
+  `sidecar.env.parallel`. If no candidate is present in both, the runtime error
+  names the side lacking a candidate; if each side has a different candidate,
+  it names both.
 - **Naming.** The tool's target value is `sidecar` (the contract and ADR 0016
   §2 call the mode "a sidecar command line" / `--target <sidecar>`); the
   script's user-facing `-Target` value is `java/h2` and maps to
