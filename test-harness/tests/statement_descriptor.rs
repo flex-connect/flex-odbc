@@ -358,4 +358,36 @@ fn bind_parameter_ipd_reports_datetime_descriptor_fields() {
             &format!("IPD ParameterType {parameter_type}"),
         );
     }
+
+    // A negative DecimalDigits is HY104 for the time and timestamp types,
+    // including the ODBC 2.x aliases SQL_TIME/SQL_TIMESTAMP.
+    for (value_type, parameter_type) in [
+        (SQL_C_TYPE_TIME, SQL_TYPE_TIME),
+        (SQL_C_TYPE_TIMESTAMP, SQL_TYPE_TIMESTAMP),
+        (SQL_C_TIME, SQL_TIME),
+        (SQL_C_TIMESTAMP, SQL_TIMESTAMP),
+    ] {
+        assert_eq!(
+            bind_parameter(
+                stmt,
+                1,
+                SQL_PARAM_INPUT,
+                value_type,
+                parameter_type,
+                8,
+                -1,
+                data.as_mut_ptr().cast::<c_void>(),
+                data.len() as SQLLEN,
+                &mut indicator,
+            ),
+            SQL_ERROR,
+            "negative DecimalDigits for ParameterType {parameter_type}"
+        );
+        expect_sqlstate(
+            SQL_HANDLE_STMT,
+            stmt,
+            "HY104",
+            &format!("negative DecimalDigits for ParameterType {parameter_type}"),
+        );
+    }
 }
