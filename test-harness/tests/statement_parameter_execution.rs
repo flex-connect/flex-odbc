@@ -20,13 +20,48 @@ const SQL_C_WCHAR: SQLSMALLINT = -8;
 const SQL_C_DOUBLE: SQLSMALLINT = 8;
 const SQL_C_SLONG: SQLSMALLINT = -16;
 const SQL_C_NUMERIC: SQLSMALLINT = 2;
+const SQL_C_TYPE_DATE: SQLSMALLINT = 91;
+const SQL_C_TYPE_TIMESTAMP: SQLSMALLINT = 93;
 const SQL_TYPE_VARCHAR: SQLSMALLINT = 12;
 const SQL_TYPE_DATE: SQLSMALLINT = 91;
+const SQL_TYPE_TIMESTAMP: SQLSMALLINT = 93;
 const SQL_INTEGER: SQLSMALLINT = 4;
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
 /// The mock's parameterized lookup shape.
 const LOOKUP: &[u8] = b"select name from customers where customer_id = ?\0";
+
+/// The modeled echo-procedure setup DDL.
+const CREATE_ECHO_PROCEDURE: &[u8] = b"create procedure dbo.usp_parameter_echo @in int, @out int output as begin set nocount on; set @out = @in + 1; end\0";
+const DROP_ECHO_PROCEDURE: &[u8] = b"drop procedure dbo.usp_parameter_echo\0";
+const CALL_ECHO_PROCEDURE: &[u8] = b"{call usp_parameter_echo(?, ?)}\0";
+
+/// The ODBC `DATE_STRUCT` layout (`um/sqltypes.h`): 6 bytes.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DateStruct {
+    year: i16,
+    month: u16,
+    day: u16,
+}
+
+/// The ODBC `TIMESTAMP_STRUCT` layout (`um/sqltypes.h`): 16 bytes.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TimestampStruct {
+    year: i16,
+    month: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    fraction: u32,
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<DateStruct>() == 6);
+    assert!(std::mem::size_of::<TimestampStruct>() == 16);
+};
 
 fn connect(dbc: SQLHDBC) {
     let mut input = b"DSN=mock;\0".to_vec();
@@ -1011,4 +1046,407 @@ fn a_sidecar_without_output_parameter_support_is_hyc00_at_execute() {
     );
 
     config.clear_mode();
+}
+
+// The bound-value execute statement modeling: the mock substitutes each marker
+// and matches the literal against the `customers` fixture (`name = ?`,
+// `created_at = ?`, `cast(created_at as date) = ?`) and the modeled
+// `{call usp_parameter_echo(?, ?)}` procedure.
+
+#[test]
+fn bind_parameter_execute_character_varchar_predicate() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut query = b"select name from customers where name = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut name = b"Alice\0".to_vec();
+    let mut indicator: SQLLEN = 5;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            5,
+            0,
+            name.as_mut_ptr().cast(),
+            name.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 1));
+    assert_eq!(
+        fetch(stmt),
+        SQL_SUCCESS,
+        "fetch: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "get_data: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(text.as_deref(), Some("Alice"));
+    assert_eq!(indicator, Some(5));
+
+    // A name that is not in the fixture matches no row.
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    let mut other = b"Nobody\0".to_vec();
+    let mut other_indicator: SQLLEN = 6;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            6,
+            0,
+            other.as_mut_ptr().cast(),
+            other.len() as SQLLEN,
+            &mut other_indicator,
+        ),
+        SQL_SUCCESS,
+        "rebind: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(fetch(stmt), SQL_NO_DATA);
+}
+
+#[test]
+fn bind_parameter_execute_timestamp_predicate() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut query = b"select name from customers where created_at = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut timestamp = TimestampStruct {
+        year: 2023,
+        month: 1,
+        day: 15,
+        hour: 10,
+        minute: 30,
+        second: 0,
+        fraction: 0,
+    };
+    let mut indicator: SQLLEN = 16;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_TYPE_TIMESTAMP,
+            SQL_TYPE_TIMESTAMP,
+            23,
+            0,
+            (&mut timestamp as *mut TimestampStruct).cast(),
+            std::mem::size_of::<TimestampStruct>() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        fetch(stmt),
+        SQL_SUCCESS,
+        "fetch: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "get_data: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(text.as_deref(), Some("Alice"));
+    assert_eq!(indicator, Some(5));
+}
+
+#[test]
+fn bind_parameter_execute_date_to_timestamp_predicate() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut query = b"select name from customers where cast(created_at as date) = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut date = DateStruct {
+        year: 2023,
+        month: 1,
+        day: 15,
+    };
+    let mut indicator: SQLLEN = 6;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_TYPE_DATE,
+            SQL_TYPE_TIMESTAMP,
+            19,
+            0,
+            (&mut date as *mut DateStruct).cast(),
+            std::mem::size_of::<DateStruct>() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        fetch(stmt),
+        SQL_SUCCESS,
+        "fetch: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "get_data: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(text.as_deref(), Some("Alice"));
+    assert_eq!(indicator, Some(5));
+}
+
+#[test]
+fn bind_parameter_execute_echo_procedure_input_output() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut create = CREATE_ECHO_PROCEDURE.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(create.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "create procedure: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut call = CALL_ECHO_PROCEDURE.to_vec();
+    assert_eq!(
+        prepare(stmt, Some(call.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut input: i32 = 3;
+    let mut input_indicator: SQLLEN = 4;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            (&mut input as *mut i32).cast(),
+            4,
+            &mut input_indicator,
+        ),
+        SQL_SUCCESS,
+        "bind input: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut output: i32 = 0;
+    let mut output_indicator: SQLLEN = 4;
+    assert_eq!(
+        bind_output(
+            stmt,
+            2,
+            SQL_PARAM_INPUT_OUTPUT,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            10,
+            (&mut output as *mut i32).cast(),
+            4,
+            &mut output_indicator,
+        ),
+        SQL_SUCCESS,
+        "bind input/output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(output, 4, "output parameter 2 is input 3 + 1");
+    assert_eq!(output_indicator, 4);
+    assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 0));
+
+    let mut drop = DROP_ECHO_PROCEDURE.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(drop.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "drop procedure: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+}
+
+#[test]
+fn bind_parameter_execute_echo_procedure_output_only() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut create = CREATE_ECHO_PROCEDURE.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(create.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "create procedure: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut call = CALL_ECHO_PROCEDURE.to_vec();
+    assert_eq!(
+        prepare(stmt, Some(call.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut input: i32 = 3;
+    let mut input_indicator: SQLLEN = 4;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            (&mut input as *mut i32).cast(),
+            4,
+            &mut input_indicator,
+        ),
+        SQL_SUCCESS,
+        "bind input: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut output: i32 = 0;
+    let mut output_indicator: SQLLEN = 4;
+    assert_eq!(
+        bind_output(
+            stmt,
+            2,
+            SQL_PARAM_OUTPUT,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            10,
+            (&mut output as *mut i32).cast(),
+            4,
+            &mut output_indicator,
+        ),
+        SQL_SUCCESS,
+        "bind output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(output, 4, "output parameter 2 is input 3 + 1");
+    assert_eq!(output_indicator, 4);
+    assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 0));
+
+    let mut drop = DROP_ECHO_PROCEDURE.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(drop.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "drop procedure: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+}
+
+#[test]
+fn create_and_drop_procedure_setup_ddl_succeed() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut create = CREATE_ECHO_PROCEDURE.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(create.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "create procedure: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 0));
+
+    let mut drop = DROP_ECHO_PROCEDURE.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(drop.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "drop procedure: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 0));
 }

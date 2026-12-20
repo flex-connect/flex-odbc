@@ -23,14 +23,101 @@ pub(crate) enum BatchResult {
     Count { affected: u64, unavailable: bool },
 }
 
-/// Split an executed batch at semicolons. The fixture batches contain no
-/// semicolon inside a literal, quoted identifier, or comment.
+/// Split an executed batch at semicolons outside literals, quoted or bracketed
+/// identifiers, comments, and `begin ... end` blocks. The fixture batches
+/// contain no semicolon inside a literal, quoted identifier, or comment; the
+/// `begin ... end` tracking keeps the modeled `create procedure` setup DDL in
+/// one statement.
 pub(crate) fn split_batch(query: &str) -> Vec<&str> {
-    query
-        .split(';')
-        .map(str::trim)
-        .filter(|statement| !statement.is_empty())
-        .collect()
+    let bytes = query.as_bytes();
+    let mut statements = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\'' => index = skip_quoted(bytes, index, b'\''),
+            b'"' => index = skip_quoted(bytes, index, b'"'),
+            b'[' => index = skip_bracketed(bytes, index),
+            b'-' if bytes.get(index + 1) == Some(&b'-') => {
+                index += 2;
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index += 2;
+                while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
+                {
+                    index += 1;
+                }
+                index = (index + 2).min(bytes.len());
+            }
+            b';' if depth == 0 => {
+                let statement = query[start..index].trim();
+                if !statement.is_empty() {
+                    statements.push(statement);
+                }
+                index += 1;
+                start = index;
+            }
+            byte if byte.is_ascii_alphabetic() || byte == b'_' => {
+                let word_start = index;
+                index += 1;
+                while index < bytes.len()
+                    && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+                {
+                    index += 1;
+                }
+                let word = &query[word_start..index];
+                if word.eq_ignore_ascii_case("begin") {
+                    depth += 1;
+                } else if word.eq_ignore_ascii_case("end") {
+                    depth = depth.saturating_sub(1);
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    let statement = query[start..].trim();
+    if !statement.is_empty() {
+        statements.push(statement);
+    }
+    statements
+}
+
+/// The index just past a quoted span starting at `start`, with doubled
+/// delimiters skipped.
+fn skip_quoted(bytes: &[u8], start: usize, delimiter: u8) -> usize {
+    let mut index = start + 1;
+    while index < bytes.len() {
+        if bytes[index] == delimiter {
+            if bytes.get(index + 1) == Some(&delimiter) {
+                index += 2;
+                continue;
+            }
+            return index + 1;
+        }
+        index += 1;
+    }
+    bytes.len()
+}
+
+/// The index just past a bracketed identifier starting at `start`, with `]]`
+/// escapes skipped.
+fn skip_bracketed(bytes: &[u8], start: usize) -> usize {
+    let mut index = start + 1;
+    while index < bytes.len() {
+        if bytes[index] == b']' {
+            if bytes.get(index + 1) == Some(&b']') {
+                index += 2;
+                continue;
+            }
+            return index + 1;
+        }
+        index += 1;
+    }
+    bytes.len()
 }
 
 pub(crate) fn dml_reply(normalized: &str) -> Option<DmlReply> {
@@ -64,6 +151,11 @@ pub(crate) fn dml_reply(normalized: &str) -> Option<DmlReply> {
         // A forwarded searched DML whose count the backend cannot report. The
         // separate table name marks the reply, not the result.
         "update row_count_unavailable set name = name where id = 99" => Some(DmlReply::Unavailable),
+        // The modeled echo-procedure setup DDL: a non-query with no count.
+        "create procedure dbo.usp_parameter_echo @in int, @out int output as begin set nocount on; set @out = @in + 1; end" => {
+            Some(DmlReply::NoCount)
+        }
+        "drop procedure dbo.usp_parameter_echo" => Some(DmlReply::NoCount),
         _ => None,
     }
 }
@@ -224,6 +316,9 @@ pub(crate) fn modeled_query(query: &str) -> bool {
         || normalized.contains("select name from customers order by customer_id")
         || normalized.contains("select customer_id from customers order by customer_id")
         || normalized.contains("select name from customers where customer_id = ")
+        || normalized.contains("select name from customers where name = ")
+        || normalized.contains("select name from customers where created_at = ")
+        || normalized.contains("select name from customers where cast(created_at as date) = ")
         || normalized
             .contains("select name from customers where cast(customer_id as varchar(10)) = cast(")
         || normalized == "select n from many_rows"
@@ -357,6 +452,18 @@ pub(crate) fn exec_direct_response(
             .remove(&(exec.connection_id, exec.statement_id));
         session.deactivate(exec.connection_id, exec.statement_id);
         dml_operation(request_id, exec.connection_id, &reply)
+    } else if is_echo_procedure(query) {
+        // The modeled echo procedure returns no result set; the output record
+        // is attached by `attach_output_parameters`.
+        session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
+        session
+            .pending_fetch
+            .remove(&(exec.connection_id, exec.statement_id));
+        session
+            .static_snapshots
+            .remove(&(exec.connection_id, exec.statement_id));
+        session.deactivate(exec.connection_id, exec.statement_id);
+        operation(request_id, true, "", "", exec.connection_id, None)
     } else if session.is_busy(exec.connection_id, exec.statement_id) {
         // SQL_MAX_CONCURRENT_ACTIVITIES is 1: another statement already has
         // results pending. Leave every piece of state unchanged.
@@ -681,6 +788,11 @@ pub(crate) fn substitute_parameters(
     query: &str,
     parameters: &[Parameter],
 ) -> Result<String, (&'static str, String)> {
+    // The modeled setup DDL ignores any leftover bindings from an earlier
+    // statement on the same handle.
+    if is_echo_procedure_ddl(query) {
+        return Ok(query.to_owned());
+    }
     // Only input-capable parameters supply a value or take part in the marker
     // count; an output-only binding carries no input value (ADR 0004).
     let input_parameters: Vec<&Parameter> = parameters
@@ -688,17 +800,51 @@ pub(crate) fn substitute_parameters(
         .filter(|parameter| is_input_capable(parameter))
         .collect();
     let markers = marker_positions(query);
-    if markers.len() != input_parameters.len() {
-        return Err((
-            "07002",
-            format!(
-                "wrong number of parameters: {} markers, {} bound",
-                markers.len(),
-                input_parameters.len()
-            ),
-        ));
+    if markers.len() == input_parameters.len() {
+        return substitute_markers(query, &markers, &input_parameters);
     }
+    // An output-only binding may occupy a marker position, as in the modeled
+    // `{call usp_parameter_echo(?, ?)}` procedure. Align every binding with its
+    // marker by number; an output-only marker stays as `?`.
+    let mut ordered: Vec<&Parameter> = parameters.iter().collect();
+    ordered.sort_by_key(|parameter| parameter.number);
+    if markers.len() == ordered.len()
+        && ordered
+            .iter()
+            .enumerate()
+            .all(|(index, parameter)| parameter.number == (index + 1) as u32)
+    {
+        let mut substituted = String::with_capacity(query.len());
+        let mut start = 0usize;
+        for (next, position) in markers.iter().enumerate() {
+            let parameter = ordered[next];
+            substituted.push_str(&query[start..*position]);
+            if is_input_capable(parameter) {
+                substituted.push_str(&parameter_literal(parameter)?);
+            } else {
+                substituted.push('?');
+            }
+            start = position + 1;
+        }
+        substituted.push_str(&query[start..]);
+        return Ok(substituted);
+    }
+    Err((
+        "07002",
+        format!(
+            "wrong number of parameters: {} markers, {} bound",
+            markers.len(),
+            input_parameters.len()
+        ),
+    ))
+}
 
+/// Replace each marker with the corresponding input parameter's SQL literal.
+fn substitute_markers(
+    query: &str,
+    markers: &[usize],
+    input_parameters: &[&Parameter],
+) -> Result<String, (&'static str, String)> {
     let mut substituted = String::with_capacity(query.len());
     let mut start = 0usize;
     for (next, position) in markers.iter().enumerate() {
@@ -719,6 +865,20 @@ pub(crate) fn substitute_parameters(
     }
     substituted.push_str(&query[start..]);
     Ok(substituted)
+}
+
+/// Whether the statement is the modeled `usp_parameter_echo` procedure call.
+pub(crate) fn is_echo_procedure(query: &str) -> bool {
+    normalize_sql(query).starts_with("{call usp_parameter_echo(")
+}
+
+/// Whether the statement is the modeled echo-procedure setup DDL.
+pub(crate) fn is_echo_procedure_ddl(query: &str) -> bool {
+    matches!(
+        normalize_sql(query).as_str(),
+        "create procedure dbo.usp_parameter_echo @in int, @out int output as begin set nocount on; set @out = @in + 1; end"
+            | "drop procedure dbo.usp_parameter_echo"
+    )
 }
 
 /// One parameter's SQL literal for substitution.
@@ -815,6 +975,16 @@ pub(crate) fn is_output_capable(parameter: &Parameter) -> bool {
 /// not model is omitted.
 pub(crate) fn output_parameters(query: &str, parameters: &[Parameter]) -> Vec<OutputParameter> {
     let null = query.contains("OUTPUT_NULL");
+    // The modeled echo procedure returns input parameter 1 + 1 in output
+    // parameter 2 instead of the deterministic `40 + number` value.
+    let echo_input = if is_echo_procedure(query) {
+        parameters
+            .iter()
+            .find(|parameter| parameter.number == 1 && is_input_capable(parameter))
+            .and_then(parameter_integer)
+    } else {
+        None
+    };
     let mut capable: Vec<&Parameter> = parameters
         .iter()
         .filter(|parameter| is_output_capable(parameter))
@@ -825,6 +995,10 @@ pub(crate) fn output_parameters(query: &str, parameters: &[Parameter]) -> Vec<Ou
     for parameter in capable {
         let cell = if null {
             null_cell()
+        } else if let Some(input) = echo_input
+            && parameter.number == 2
+        {
+            integer_cell(input + 1)
         } else {
             let Some(cell) = output_cell(parameter.sql_type, parameter.number) else {
                 continue;
@@ -837,6 +1011,18 @@ pub(crate) fn output_parameters(query: &str, parameters: &[Parameter]) -> Vec<Ou
         });
     }
     outputs
+}
+
+/// The integer value of an input parameter, when it carries one.
+fn parameter_integer(parameter: &Parameter) -> Option<i64> {
+    let cell = parameter.value.as_ref()?;
+    if cell.null {
+        return None;
+    }
+    match cell.value.as_ref()?.kind.as_ref()? {
+        value::Kind::Integer(integer) => Some(*integer),
+        _ => None,
+    }
 }
 
 /// One deterministic typed output value for an SQL type.
@@ -961,6 +1147,12 @@ pub(crate) fn execute_prepared(
     if let Some(reply) = dml_reply(&normalized) {
         session.deactivate(connection_id, statement_id);
         return dml_operation(request_id, connection_id, &reply);
+    }
+    if is_echo_procedure(query) {
+        // The modeled echo procedure returns no result set; the output record
+        // is attached by `attach_output_parameters`.
+        session.deactivate(connection_id, statement_id);
+        return operation(request_id, true, "", "", connection_id, None);
     }
     if modeled_query(query) {
         session.activate(connection_id, statement_id);

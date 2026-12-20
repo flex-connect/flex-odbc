@@ -111,6 +111,68 @@ class ParameterSubstitutionTest {
             .build();
     }
 
+    private static Parameter inputOutputParameter(int number, int sqlType, long integer) {
+        return Parameter.newBuilder()
+            .setNumber(number)
+            .setSqlType(sqlType)
+            .setInputOutputType(2)
+            .setValue(Cell.newBuilder()
+                .setNull(false)
+                .setValue(Value.newBuilder().setInteger(integer)))
+            .build();
+    }
+
+    @Test
+    void outputOnlyBindingLeavesItsMarkerAsQuestionMark() {
+        assertEquals(
+            "{call usp_parameter_echo(3, ?)}",
+            ParameterSubstitution.substitute(
+                "{call usp_parameter_echo(?, ?)}",
+                List.of(integerParameter(1, 3), outputParameter(2, 4, 4))));
+    }
+
+    @Test
+    void inputOutputBindingSubstitutesItsMarker() {
+        assertEquals(
+            "{call usp_parameter_echo(3, 0)}",
+            ParameterSubstitution.substitute(
+                "{call usp_parameter_echo(?, ?)}",
+                List.of(integerParameter(1, 3), inputOutputParameter(2, 4, 0))));
+    }
+
+    @Test
+    void echoProcedureReturnsInputPlusOneInOutputParameterTwo() {
+        List<OutputParameter> outputOnly = ParameterSubstitution.outputParameters(
+            "{call usp_parameter_echo(?, ?)}",
+            List.of(integerParameter(1, 3), outputParameter(2, 4, 4)));
+        assertEquals(1, outputOnly.size());
+        assertEquals(2, outputOnly.get(0).getNumber());
+        assertEquals(4L, outputOnly.get(0).getValue().getValue().getInteger());
+
+        List<OutputParameter> inputOutput = ParameterSubstitution.outputParameters(
+            "{call usp_parameter_echo(?, ?)}",
+            List.of(integerParameter(1, 3), inputOutputParameter(2, 4, 0)));
+        assertEquals(1, inputOutput.size());
+        assertEquals(2, inputOutput.get(0).getNumber());
+        assertEquals(4L, inputOutput.get(0).getValue().getValue().getInteger());
+    }
+
+    @Test
+    void echoProcedureSetupDdlIgnoresLeftoverBindings() {
+        String create = "create procedure dbo.usp_parameter_echo @in int, @out int output as"
+            + " begin set nocount on; set @out = @in + 1; end";
+        assertEquals(
+            create,
+            ParameterSubstitution.substitute(
+                create,
+                List.of(integerParameter(1, 3), outputParameter(2, 4, 4))));
+        assertEquals(
+            "drop procedure dbo.usp_parameter_echo",
+            ParameterSubstitution.substitute(
+                "drop procedure dbo.usp_parameter_echo",
+                List.of(integerParameter(1, 3), outputParameter(2, 4, 4))));
+    }
+
     @Test
     void outputRecordsAreOrderedAndDeterministic() {
         List<OutputParameter> outputs = ParameterSubstitution.outputParameters(

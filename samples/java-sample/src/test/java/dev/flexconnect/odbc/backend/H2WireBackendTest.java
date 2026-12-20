@@ -20,6 +20,7 @@ import dev.flexconnect.odbc.proto.SetPosOperation;
 import dev.flexconnect.odbc.proto.SetPosRequest;
 import dev.flexconnect.odbc.proto.SetPosValue;
 import dev.flexconnect.odbc.proto.StoreCertificate;
+import dev.flexconnect.odbc.proto.TimestampValue;
 import dev.flexconnect.odbc.proto.Value;
 import dev.flexconnect.odbc.support.TestData;
 import org.junit.jupiter.api.Test;
@@ -387,6 +388,122 @@ class H2WireBackendTest {
             .setSqlType(sqlType)
             .setInputOutputType(4)
             .build();
+    }
+
+    private static Parameter textParameter(int number, String text) {
+        return Parameter.newBuilder()
+            .setNumber(number)
+            .setSqlType(12)
+            .setValue(Cell.newBuilder()
+                .setNull(false)
+                .setValue(Value.newBuilder().setText(text)))
+            .build();
+    }
+
+    private static Parameter timestampParameter(
+            int number, int year, int month, int day, int hour, int minute, int second) {
+        return Parameter.newBuilder()
+            .setNumber(number)
+            .setSqlType(93)
+            .setValue(Cell.newBuilder()
+                .setNull(false)
+                .setValue(Value.newBuilder().setTimestamp(
+                    TimestampValue.newBuilder()
+                        .setYear(year)
+                        .setMonth(month)
+                        .setDay(day)
+                        .setHour(hour)
+                        .setMinute(minute)
+                        .setSecond(second)
+                        .setNanosecond(0))))
+            .build();
+    }
+
+    @Test
+    void boundValuePredicatesMatchTheFixtureCustomers() {
+        Connected fixture = connected();
+
+        OperationResponse byName = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select name from customers where name = ?",
+            List.of(textParameter(1, "Alice")),
+            0);
+        assertTrue(byName.getSuccess(), byName.getSqlState());
+        assertEquals("Alice", byName.getPage().getRows(0).getCells(0).getValue().getText());
+
+        OperationResponse byTimestamp = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select name from customers where created_at = ?",
+            List.of(timestampParameter(1, 2023, 1, 15, 10, 30, 0)),
+            0);
+        assertTrue(byTimestamp.getSuccess(), byTimestamp.getSqlState());
+        assertEquals(
+            "Alice", byTimestamp.getPage().getRows(0).getCells(0).getValue().getText());
+
+        OperationResponse byDate = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select name from customers where cast(created_at as date) = ?",
+            List.of(timestampParameter(1, 2023, 1, 15, 0, 0, 0)),
+            0);
+        assertTrue(byDate.getSuccess(), byDate.getSqlState());
+        assertEquals("Alice", byDate.getPage().getRows(0).getCells(0).getValue().getText());
+
+        OperationResponse noDate = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select name from customers where cast(created_at as date) = ?",
+            List.of(timestampParameter(1, 2024, 1, 1, 0, 0, 0)),
+            0);
+        assertTrue(noDate.getSuccess(), noDate.getSqlState());
+        assertEquals(0, noDate.getPage().getRowsCount());
+    }
+
+    @Test
+    void echoProcedureReturnsInputPlusOneForInputOutputAndOutputOnlyBindings() {
+        Connected fixture = connected();
+        String create = "create procedure dbo.usp_parameter_echo @in int, @out int output as"
+            + " begin set nocount on; set @out = @in + 1; end";
+        assertTrue(fixture.backend().execDirect(
+            fixture.connectionId(), 1, create, 0).getSuccess());
+
+        Parameter inputOutput = Parameter.newBuilder()
+            .setNumber(2)
+            .setSqlType(4)
+            .setInputOutputType(2)
+            .setValue(Cell.newBuilder()
+                .setNull(false)
+                .setValue(Value.newBuilder().setInteger(0)))
+            .build();
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(), 1, "{call usp_parameter_echo(?, ?)}").getSuccess());
+        OperationResponse inputOutputReply = fixture.backend().execute(
+            fixture.connectionId(), 1, List.of(integerParameter(3), inputOutput), 0);
+        assertTrue(inputOutputReply.getSuccess(), inputOutputReply.getSqlState());
+        assertEquals(1, inputOutputReply.getOutputParametersCount());
+        assertEquals(2, inputOutputReply.getOutputParameters(0).getNumber());
+        assertEquals(
+            4L, inputOutputReply.getOutputParameters(0).getValue().getValue().getInteger());
+
+        OperationResponse outputOnlyReply = fixture.backend().execute(
+            fixture.connectionId(),
+            1,
+            List.of(integerParameter(3), outputParameter(2, 4)),
+            0);
+        assertTrue(outputOnlyReply.getSuccess(), outputOnlyReply.getSqlState());
+        assertEquals(1, outputOnlyReply.getOutputParametersCount());
+        assertEquals(2, outputOnlyReply.getOutputParameters(0).getNumber());
+        assertEquals(
+            4L, outputOnlyReply.getOutputParameters(0).getValue().getValue().getInteger());
+
+        assertTrue(fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "drop procedure dbo.usp_parameter_echo",
+            List.of(integerParameter(3), outputParameter(2, 4)),
+            0).getSuccess());
     }
 
     @Test

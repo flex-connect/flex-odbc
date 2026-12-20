@@ -62,6 +62,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -88,12 +89,14 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
     private static final AtomicLong NEXT_NAME = new AtomicLong();
 
     private final String url;
+    private final List<Customer> customers;
     private java.sql.Connection connection;
 
-    private H2Backend(String url, java.sql.Connection connection) {
+    private H2Backend(String url, java.sql.Connection connection, List<Customer> customers) {
         super();
         this.url = url;
         this.connection = connection;
+        this.customers = List.copyOf(customers);
     }
 
     /** Load the fixture named by {@code FLEX_ODBC_SAMPLE_DATA} into a new database. */
@@ -122,7 +125,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
         if (current == null) {
             throw new BackendException("08003", "the database is closed");
         }
-        return new SeamConnection(current);
+        return new SeamConnection(current, customers);
     }
 
     /** Close the connection, dropping the in-memory database; idempotent. */
@@ -202,7 +205,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             closeQuietly(connection);
             throw new IllegalStateException("failed to seed " + url, ex);
         }
-        return new H2Backend(url, connection);
+        return new H2Backend(url, connection, data.customers());
     }
 
     private static void createSchema(java.sql.Connection connection) throws SQLException {
@@ -535,17 +538,20 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
     /** A seam connection over the instance's held JDBC connection. */
     private static final class SeamConnection implements Connection {
         private final java.sql.Connection jdbcConnection;
+        private final List<Customer> customers;
         private final List<SeamStatement> statements = new ArrayList<>();
         private boolean closed;
 
-        SeamConnection(java.sql.Connection jdbcConnection) {
+        SeamConnection(java.sql.Connection jdbcConnection, List<Customer> customers) {
             this.jdbcConnection = jdbcConnection;
+            this.customers = customers;
         }
 
         @Override
         public Statement createStatement() {
             try {
-                SeamStatement statement = new SeamStatement(jdbcConnection.createStatement());
+                SeamStatement statement =
+                    new SeamStatement(jdbcConnection.createStatement(), customers);
                 statements.add(statement);
                 return statement;
             } catch (SQLException error) {
@@ -592,6 +598,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
     /** A seam statement over one JDBC statement on the held connection. */
     private static final class SeamStatement implements Statement {
         private final java.sql.Statement jdbcStatement;
+        private final List<Customer> customers;
         private ResultSchema schema = ResultSchema.empty();
         // The live query cursor, or null when there is none or it is exhausted.
         private ResultSet resultSet;
@@ -609,8 +616,9 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
         private RowCursor arbitraryCursor;
         private boolean closed;
 
-        SeamStatement(java.sql.Statement jdbcStatement) {
+        SeamStatement(java.sql.Statement jdbcStatement, List<Customer> customers) {
             this.jdbcStatement = jdbcStatement;
+            this.customers = customers;
         }
 
         @Override
@@ -645,6 +653,9 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             closeQueryCursor();
             catalogCursor = null;
             schema = spec.schema();
+            if (spec.kind() == QueryCatalog.Kind.CUSTOMER_NAME_BY_DATE) {
+                return executeCustomerNameByDate(sql, maxRows);
+            }
             if (schema.columns().isEmpty()) {
                 executeWithoutRows(sql);
                 return new QueryResult(ResultSchema.empty(), DataPage.EMPTY);
@@ -800,6 +811,50 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             arbitraryCursor = page.hasMore() ? cursor : null;
             schema = widened;
             return new QueryResult(widened, page);
+        }
+
+        /**
+         * Serve the bound-value date-cast predicate from the fixture customers:
+         * the substituted timestamp literal matches the customer's
+         * {@code created_at} date part.
+         */
+        private QueryResult executeCustomerNameByDate(String sql, int maxRows) {
+            String normalized = QueryNormalizer.normalize(sql);
+            String literal = normalized
+                .substring(QueryCatalog.BY_CREATED_DATE_PREFIX.length())
+                .trim();
+            String date = datePart(literal);
+            List<DataRow> rows = new ArrayList<>();
+            if (date != null) {
+                for (Customer customer : customers) {
+                    TimestampValue created = customer.createdAt();
+                    String createdDate = String.format(
+                        Locale.ROOT,
+                        "%04d-%02d-%02d",
+                        created.year(),
+                        created.month(),
+                        created.day());
+                    if (createdDate.equals(date)) {
+                        rows.add(DataRow.of(DataCell.text(customer.name())));
+                        break;
+                    }
+                }
+            }
+            RowCursor cursor = new RowCursor(rows);
+            DataPage page = cursor.tryTakePage(maxRows, CancelToken.never());
+            catalogCursor = page.hasMore() ? cursor : null;
+            return new QueryResult(schema, page);
+        }
+
+        /** The first ten characters of a single-quoted SQL string literal. */
+        private static String datePart(String literal) {
+            if (literal.length() < 2
+                    || literal.charAt(0) != '\''
+                    || literal.charAt(literal.length() - 1) != '\'') {
+                return null;
+            }
+            String inner = literal.substring(1, literal.length() - 1).replace("''", "'");
+            return inner.length() >= 10 ? inner.substring(0, 10) : null;
         }
 
         /** Execute text whose catalog schema has no columns; discard any rows. */

@@ -1351,18 +1351,110 @@ abstract class WireBackend implements SessionBackend {
     }
 
     /**
-     * Split an executed batch at semicolons. The fixture batches contain no
-     * semicolon inside a literal, quoted identifier, or comment.
+     * Split an executed batch at semicolons outside literals, quoted or
+     * bracketed identifiers, comments, and {@code begin ... end} blocks. The
+     * {@code begin ... end} tracking keeps the modeled {@code create procedure}
+     * setup DDL in one statement.
      */
     private static List<String> splitStatements(String query) {
         List<String> statements = new ArrayList<>();
-        for (String statement : query.split(";")) {
-            String trimmed = statement.trim();
-            if (!trimmed.isEmpty()) {
-                statements.add(trimmed);
+        int start = 0;
+        int depth = 0;
+        int index = 0;
+        int length = query.length();
+        while (index < length) {
+            char character = query.charAt(index);
+            if (character == '\'' || character == '"') {
+                index = skipQuoted(query, index, character);
+            } else if (character == '[') {
+                index = skipBracketed(query, index);
+            } else if (character == '-'
+                    && index + 1 < length
+                    && query.charAt(index + 1) == '-') {
+                index += 2;
+                while (index < length && query.charAt(index) != '\n') {
+                    index++;
+                }
+            } else if (character == '/'
+                    && index + 1 < length
+                    && query.charAt(index + 1) == '*') {
+                index += 2;
+                while (index + 1 < length
+                        && !(query.charAt(index) == '*' && query.charAt(index + 1) == '/')) {
+                    index++;
+                }
+                index = Math.min(index + 2, length);
+            } else if (character == ';' && depth == 0) {
+                String statement = query.substring(start, index).trim();
+                if (!statement.isEmpty()) {
+                    statements.add(statement);
+                }
+                index++;
+                start = index;
+            } else if (isAsciiLetter(character) || character == '_') {
+                int wordStart = index;
+                index++;
+                while (index < length
+                        && (isAsciiLetterOrDigit(query.charAt(index))
+                            || query.charAt(index) == '_')) {
+                    index++;
+                }
+                String word = query.substring(wordStart, index);
+                if (word.equalsIgnoreCase("begin")) {
+                    depth++;
+                } else if (word.equalsIgnoreCase("end")) {
+                    depth = Math.max(0, depth - 1);
+                }
+            } else {
+                index++;
             }
         }
+        String statement = query.substring(start).trim();
+        if (!statement.isEmpty()) {
+            statements.add(statement);
+        }
         return statements;
+    }
+
+    /** The index just past a quoted span, with doubled delimiters skipped. */
+    private static int skipQuoted(String query, int start, char delimiter) {
+        int index = start + 1;
+        while (index < query.length()) {
+            if (query.charAt(index) == delimiter) {
+                if (index + 1 < query.length() && query.charAt(index + 1) == delimiter) {
+                    index += 2;
+                    continue;
+                }
+                return index + 1;
+            }
+            index++;
+        }
+        return query.length();
+    }
+
+    /** The index just past a bracketed identifier, with {@code ]]} escapes skipped. */
+    private static int skipBracketed(String query, int start) {
+        int index = start + 1;
+        while (index < query.length()) {
+            if (query.charAt(index) == ']') {
+                if (index + 1 < query.length() && query.charAt(index + 1) == ']') {
+                    index += 2;
+                    continue;
+                }
+                return index + 1;
+            }
+            index++;
+        }
+        return query.length();
+    }
+
+    private static boolean isAsciiLetter(char character) {
+        return (character >= 'a' && character <= 'z')
+            || (character >= 'A' && character <= 'Z');
+    }
+
+    private static boolean isAsciiLetterOrDigit(char character) {
+        return isAsciiLetter(character) || (character >= '0' && character <= '9');
     }
 
     /**

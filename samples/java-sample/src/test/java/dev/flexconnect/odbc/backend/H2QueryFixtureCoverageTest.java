@@ -103,6 +103,32 @@ class H2QueryFixtureCoverageTest {
     }
 
     @Test
+    void catalogModelsTheEchoProcedureAndSetupDdl() {
+        assertEquals(
+            QueryCatalog.Kind.NON_QUERY,
+            QueryCatalog.lookup(QueryNormalizer.normalize(
+                "{call usp_parameter_echo(3, 0)}")).kind());
+        assertEquals(
+            QueryCatalog.Kind.NON_QUERY,
+            QueryCatalog.lookup(QueryNormalizer.normalize(
+                "{call usp_parameter_echo(3, ?)}")).kind());
+        assertEquals(
+            QueryCatalog.Kind.NON_QUERY,
+            QueryCatalog.lookup(QueryNormalizer.normalize(
+                "create procedure dbo.usp_parameter_echo @in int, @out int output as"
+                    + " begin set nocount on; set @out = @in + 1; end")).kind());
+        assertEquals(
+            QueryCatalog.Kind.NON_QUERY,
+            QueryCatalog.lookup(QueryNormalizer.normalize(
+                "drop procedure dbo.usp_parameter_echo")).kind());
+        assertEquals(
+            QueryCatalog.Kind.CUSTOMER_NAME_BY_DATE,
+            QueryCatalog.lookup(QueryNormalizer.normalize(
+                "select name from customers where cast(created_at as date) ="
+                    + " '2023-01-15 00:00:00'")).kind());
+    }
+
+    @Test
     void resultMetadataComesFromTheCatalogForTheExtendedFixtures() throws BackendException {
         H2Backend h2 = H2Backend.load(TestData.dataDir());
         try (Connection connection = h2.connect(CONNECTION_STRING);
