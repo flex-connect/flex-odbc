@@ -10,10 +10,10 @@ accepted.
 
 - The host exports 92 entrypoints against ODBC 3.5; phases 0–9 have landed and
   phases 6–7 are in progress with tracked deferred items
-  ([`roadmap.md`](./roadmap.md), [`odbc-support.md`](./odbc-support.md)).
+  ([`roadmap.md`](./roadmap.md), [`odbc-support.md`](./user/odbc-support.md)).
 - Power BI Desktop works end to end against the Rust host and the H2-backed Java
   sidecar, for both Import and DirectQuery
-  ([`java-power-bi-demo.md`](./java-power-bi-demo.md)).
+  ([`java-power-bi-demo.md`](./user/java-power-bi-demo.md)).
 - Known framework gaps: `SQLEndTran` is an autocommit no-op, bulk operations and
   the multirow `SQLSetPos` row-operation array are out of scope, asynchronous
   execution is out of scope, and the supported platform is 64-bit Windows only

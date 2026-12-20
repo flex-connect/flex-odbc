@@ -364,7 +364,7 @@ the set of files the task may touch. A typical record looks like this:
   "branch": "feat/sql-fetch-scroll",
   "depends_on": [],
   "queue": 1,
-  "touches": ["sdk/src/odbc/", "test-harness/tests/", "docs/odbc-support.md"]
+  "touches": ["sdk/src/odbc/", "test-harness/tests/", "docs/user/odbc-support.md"]
 }
 ```
 
@@ -792,7 +792,7 @@ Run these before merging a workflow change; all must exit 0.
 | Performance audit (hot paths, benchmark protocol, and the cumulative ledger) | `tools/perf`, `scripts/perf.ps1`, `scripts/audit.ps1 -Kind performance` | `cargo test -p flex-odbc-perf`, `check-audit-deliverable.ps1 -Prefix P -SelfTest` | `docs/performance/agreed-findings.md`, `DEVELOPMENT.md` performance benchmark section, ADR 0016 |
 | Memory audit (ownership, release paths, bounds, high-water) | `scripts/audit.ps1 -Kind memory`, `.claude/skills/memory-audit`, `memory-cartographer`, `memory-evaluator` | `check-audit-deliverable.ps1 -Prefix M -SelfTest`, `audit.ps1 -Kind memory -WhatIf` | `docs/memory/agreed-findings.md`, `docs/agent-changes/memory-audit-tool.md`, `docs/memory/memory-map.md` (ignored snapshot) |
 | ADR grill (draft, three lenses, one counter-round, notes) | `.claude/skills/adr-grill/SKILL.md`, `.claude/agents/adr-griller.md`, `.claude/rules/adr-process.md`, `scripts/check-adr-grill.ps1` | `check-adr-grill.ps1 -SelfTest` | `docs/adr/0015-0017-grill-notes.md`, this guide section 5.2 |
-| Repo hygiene checks (secrets, export surface, Rust line budget, agent docs, code owners) | `scripts/check-secrets.ps1`, `scripts/check-docs-export-surface.ps1`, `scripts/check-rs-line-budget.ps1`, `scripts/check-agent-docs.ps1`, `.github/CODEOWNERS` | `.\scripts\check-secrets.ps1 -SelfTest`, `.\scripts\check-docs-export-surface.ps1 -SelfTest`, `.\scripts\check-rs-line-budget.ps1 -SelfTest`, `.\scripts\check-agent-docs.ps1 -SelfTest` | `docs/conformance-matrix.md`, this guide section 8 |
+| Repo hygiene checks (secrets, export surface, Rust line budget, agent docs, code owners) | `scripts/check-secrets.ps1`, `scripts/check-docs-export-surface.ps1`, `scripts/check-rs-line-budget.ps1`, `scripts/check-agent-docs.ps1`, `.github/CODEOWNERS` | `.\scripts\check-secrets.ps1 -SelfTest`, `.\scripts\check-docs-export-surface.ps1 -SelfTest`, `.\scripts\check-rs-line-budget.ps1 -SelfTest`, `.\scripts\check-agent-docs.ps1 -SelfTest` | `docs/developer/conformance-matrix.md`, this guide section 8 |
 | Fixture freeze | `scripts/check-fixture-freeze.ps1` | `check-fixture-freeze.ps1 -SelfTest` | `docs/queue-lanes.md` fixture freeze section |
 | Reviewer tree check | `Test-ReviewerTreeUnchanged`, `Test-FixtureFreezeForTask` | `-SelfTestFixtureFreeze` | `docs/queue-lanes.md` fixture freeze section |
 | PR state | `scripts/pr-state.ps1` | `pr-state.ps1 -SelfTest` | `docs/queue-lanes.md` PR state helper |

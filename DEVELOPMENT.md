@@ -127,7 +127,7 @@ attributes (`SQL_ATTR_LOGIN_TIMEOUT`, `SQL_ATTR_QUERY_TIMEOUT`,
 `SQL_ATTR_CONNECTION_TIMEOUT`), and the environment handshake is bounded by a
 fixed 30-second host constant; a missed deadline cancels the in-flight RPC and
 keeps the session. The operator reference is
-[docs/grpc-deployment.md](docs/grpc-deployment.md).
+[docs/user/grpc-deployment.md](docs/user/grpc-deployment.md).
 
 ### Data-source authentication
 
@@ -394,8 +394,9 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 90 | Envelope routing, the reduced CSV starter and marker scan, and the gRPC server |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 210 | Envelope routing, the H2 backend, backend selection, parameter substitution, and the gRPC server |
 
-`docs/conformance-matrix.md` maps each of the 92 exports to the SQLSTATEs and
-argument rules the host enforces and to the test of record that asserts them.
+`docs/developer/conformance-matrix.md` maps each of the 92 exports to the
+SQLSTATEs and argument rules the host enforces and to the test of record that
+asserts them.
 
 The Phase 8 authentication tiers have no SQL Server capture; the frozen contract
 is `docs/test-specs/phase-8/`. Unit tests under `sdk/src/odbc/auth.rs` and
@@ -1158,10 +1159,10 @@ response to exercise the mid-session `08001` paths.
   `SQLCompleteAsync`).
 - gRPC deployment automation: the transport, TLS/mTLS/token client,
   Rust/C#/Java server SDKs, end-to-end conformance, and the operator guide
-  ([docs/grpc-deployment.md](docs/grpc-deployment.md)) are landed. Endpoint
-  provisioning, certificate and token distribution/rotation, authorization
-  policy, and audit shipping remain deferred operator tooling (ADR 0007,
-  ADR 0008).
+  ([docs/user/grpc-deployment.md](docs/user/grpc-deployment.md)) are landed.
+  Endpoint provisioning, certificate and token distribution/rotation,
+  authorization policy, and audit shipping remain deferred operator tooling
+  (ADR 0007, ADR 0008).
 
 ## Formatting and lint
 
