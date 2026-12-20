@@ -442,9 +442,11 @@ def _queue_status_label(task: dict) -> str:
     status = task.get("status") or "pending"
     stage = task.get("stage")
     if status == "claimed":
-        return f"Claimed · {stage}" if stage else "Claimed"
+        return f"Fixing · {stage}" if stage else "Fixing"
     if status == "pending":
         return f"Pending · {stage}" if stage else "Pending"
+    if status == "blocked":
+        return f"Blocked · {stage}" if stage else "Blocked"
     return status
 
 
@@ -478,11 +480,13 @@ def build_backlog() -> dict:
         url = f"{GITHUB_PR}{pr}" if pr else task.get("reference_url")
         status = task.get("status") or "pending"
         if status == "claimed":
-            group = "claimed"
-        elif ready:
-            group = "ready"
-        else:
+            group = "fixing"
+        elif status == "blocked":
             group = "blocked"
+        elif status == "pending":
+            group = "pending"
+        else:
+            group = "pending" if ready else "blocked"
         # Age: earliest known timestamp for the task (claim time or first
         # progress event); pending tasks without either have no age.
         stamps = [task.get("claimed_at")]
@@ -551,7 +555,12 @@ def build_backlog() -> dict:
         detail_path = fields.get("detail")
         url = GITHUB_BLOB + detail_path if detail_path else GITHUB_BLOB + "docs/deferred/open.md"
         lowered = state.lower()
-        group = "open" if "open" in lowered else "deferred"
+        if "accepted" in lowered:
+            group = "accepted"
+        elif "open" in lowered:
+            group = "open"
+        else:
+            group = "deferred"
         items.append(
             {
                 "key": f"deferred:{entry['id']}",

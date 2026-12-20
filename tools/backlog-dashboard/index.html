@@ -640,18 +640,18 @@
     const root = document.getElementById('kpis');
     const total = items.length;
     const byPrio = { P0: 0, P1: 0, P2: 0, P3: 0 };
-    let ready = 0, blocked = 0, claimed = 0;
+    let pending = 0, blocked = 0, fixing = 0;
     for (const it of items) {
       if (byPrio[it.priority] != null) byPrio[it.priority] += 1;
-      if (it.status_group === 'ready') ready += 1;
+      if (it.status_group === 'pending') pending += 1;
       if (it.status_group === 'blocked') blocked += 1;
-      if (it.status_group === 'claimed') claimed += 1;
+      if (it.status_group === 'fixing') fixing += 1;
     }
     const f = state.filters;
     const hero = h('div', { class: 'hero' },
       h('div', { class: 'hero-label' }, 'Open items'),
       h('div', { class: 'hero-value' }, String(total)),
-      h('div', { class: 'hero-sub' }, `${claimed} claimed · ${ready} ready · ${blocked} blocked`)
+      h('div', { class: 'hero-sub' }, `${fixing} fixing · ${pending} pending · ${blocked} blocked`)
     );
     const tiles = [];
     for (const p of PRIORITIES) {
@@ -673,16 +673,16 @@
       );
       tiles.push(tile);
     }
-    const readyActive = f.statuses.has('ready');
+    const pendingActive = f.statuses.has('pending');
     tiles.push(h('button', {
-      class: 'tile' + (readyActive ? ' active' : ''),
+      class: 'tile' + (pendingActive ? ' active' : ''),
       type: 'button',
-      'aria-pressed': readyActive ? 'true' : 'false',
-      onclick: () => toggleSet('statuses', 'ready'),
+      'aria-pressed': pendingActive ? 'true' : 'false',
+      onclick: () => toggleSet('statuses', 'pending'),
     },
-      h('div', { class: 'tile-label' }, 'Ready now'),
-      h('div', { class: 'tile-value' }, String(ready)),
-      h('div', { class: 'tile-sub' }, 'queue tasks, deps done')
+      h('div', { class: 'tile-label' }, 'Pending'),
+      h('div', { class: 'tile-value' }, String(pending)),
+      h('div', { class: 'tile-sub' }, 'queue tasks, waiting')
     ));
     const blockedActive = f.statuses.has('blocked');
     tiles.push(h('button', {
@@ -693,7 +693,7 @@
     },
       h('div', { class: 'tile-label' }, 'Blocked'),
       h('div', { class: 'tile-value' }, String(blocked)),
-      h('div', { class: 'tile-sub' }, 'queue tasks, deps open')
+      h('div', { class: 'tile-sub' }, 'queue tasks, blocked')
     ));
     root.replaceChildren(hero, ...tiles);
   }
@@ -1267,12 +1267,13 @@
 
   // ---------------------------------------------------------------- filters + state
   const STATUS_OPTIONS = [
-    ['ready', 'Ready'],
     ['blocked', 'Blocked'],
-    ['claimed', 'Claimed'],
-    ['open', 'Open'],
-    ['deferred', 'Deferred / accepted'],
+    ['fixing', 'Fixing'],
+    ['pending', 'Pending'],
+    ['accepted', 'Accepted'],
+    ['deferred', 'Deferred'],
     ['proposed', 'Proposed'],
+    ['open', 'Open'],
   ];
   const STATUS_LABELS = Object.fromEntries(STATUS_OPTIONS);
 
