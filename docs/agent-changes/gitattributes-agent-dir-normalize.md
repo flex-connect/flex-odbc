@@ -2,8 +2,8 @@
 
 - Targets: the 18 CRLF files under `.claude/` in the primary checkout
   (`DEF-2026-12-18-gitattributes-normalize`).
-- Status: open; the lane cannot write `.claude/`, so the operator applies this
-  from the primary checkout root.
+- Status: applied 2026-12-20 (#801, `149ae8f5`); `git ls-files --eol` shows
+  every tracked file LF in the index, including `.claude/` (0 non-LF).
 - Why: `.gitattributes` now normalizes every text file to LF
   (`* text=auto eol=lf` plus explicit extension rules). The lane renormalized
   every path outside `.claude/`; the 18 CRLF files under `.claude/` remain in

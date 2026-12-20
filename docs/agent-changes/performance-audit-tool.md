@@ -1,5 +1,9 @@
 # Implementation brief: performance audit tool
 
+- Status: applied 2026-12-20 (#709, `c1a517d9`); the `performance-audit`
+  skill, the `performance-cartographer`/`performance-evaluator` agents, and
+  `scripts/audit.ps1` are present.
+
 ## Goal
 
 Add an on-demand **performance audit** modeled on the existing architecture,

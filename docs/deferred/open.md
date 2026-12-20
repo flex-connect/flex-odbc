@@ -38,12 +38,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: S2 is ADR-pending: ADR 0022 decides the seam, profiles, and opt-out.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-sql-normalization-seam-adr`
 
-### DEF-2026-12-18-gitattributes-normalize — Full-repo .gitattributes normalization — open
-- Function: tooling
-- Needed: an operator applies full-repo line-ending normalization and the 18 `.claude/` r…
-- Draft: `docs/agent-changes/gitattributes-agent-dir-normalize.md`
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-gitattributes-normalize`
-
 ### DEF-2026-12-17-sqlgettypeinfo-is-host-only-a-backend-s — `SQLGetTypeInfo` is host-only; a backen… — open
 - Function: cross-cutting
 - Needed: an additive type-info request (per-type or all-types, with `max_rows` and later…
@@ -84,11 +78,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: an owner decision on the intended `HY`/`HYT` class origin; until then the host …
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`
 
-### DEF-2026-12-16-sample-cursors-retain-the-whole-result-n — Sample cursors retain the whole result,… — open
-- Function: cross-cutting
-- Needed: a backend page-provider seam per sample, so the cursor owns a query handle inst…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-sample-cursors-retain-the-whole-result-n`
-
 ### DEF-2026-12-16-no-200-kb-longvarchar-query-case-for-the — No 200 KB LONGVARCHAR query case for th… — open
 - Function: cross-cutting
 - Needed: tester fixture revision; the coder does not edit the baseline.
@@ -98,11 +87,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: ci
 - Needed: regenerate both DM baselines (`tools/perf/baselines/mock-dm.json` and `java-h2-dm.json`) with the new calibrator phase and update the phase counts…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-the-checked-in-mock-driver-manager-basel`
-
-### DEF-2026-12-16-part-5-page-retention-has-no-sdk-conform — Part 5 page retention has no SDK-confor… — open
-- Function: cross-cutting
-- Needed: keep the page-retention truth table as the unit test in `sdk/src/odbc/ffi/state…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-part-5-page-retention-has-no-sdk-conform`
 
 ### DEF-2026-12-15-java-h2-signed-tinyint-keeps-the-sql-sma — Java H2 signed TINYINT keeps the SQL_SM… — open
 - Function: docs
@@ -123,21 +107,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLGetDescRec
 - Needed: the host exposes the bookmark record on the implicit and explicit ARD, so recor…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-sqlgetdescrec-rejects-populated-implicit`
-
-### DEF-2026-12-13-nightly-driver-manager-perf-job-starts-r — Nightly Driver Manager perf job starts … — open
-- Function: docs
-- Needed: the owner decides when to check in reviewed DM baselines and whether the nightl…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-13-nightly-driver-manager-perf-job-starts-r`
-
-### DEF-2026-12-13-java-epic — Java epic — scheduled
-- Function: docs
-- Needed: only `java-strict-acceptance` remains.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-13-java-epic`
-
-### DEF-2026-12-12-adr-0015-starter-tier-wording-conflicts — ADR 0015 starter tier wording conflicts… — open
-- Function: docs
-- Needed: owner confirmation of the ADR wording amendment. `0-rust-starter` implements th…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-adr-0015-starter-tier-wording-conflicts`
 
 ### DEF-2026-12-12-claude-agents-architecture-evaluator-md — `.claude/agents/architecture-evaluator.… — open
 - Function: docs
@@ -274,11 +243,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: a later ADR per remaining grant if a target data source requires it.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-oauth2-grants-beyond-code-pkce-client-cr`
 
-### DEF-2026-12-07-dm-diagnostics-and-cleanup-coverage-is-i — DM diagnostics and cleanup coverage is … — open
-- Function: cross-cutting
-- Needed: the required `dm-tier` CI job is the confirming run; its first result is the pu…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-dm-diagnostics-and-cleanup-coverage-is-i`
-
 ### DEF-2026-12-07-keyset-driven-dynamic-and-mixed-cursors — Keyset-driven, dynamic, and mixed curso… — open
 - Function: SQLFetchScroll, SQLExtendedFetch
 - Needed: a later ADR that adds row identity/version and change detection to the wire.
@@ -303,11 +267,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLFetchScroll, SQLExtendedFetch
 - Needed: raise or redesign the record cap if a real application needs every per-row deta…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-per-row-diagnostic-ordering-beyond-01s01`
-
-### DEF-2026-12-06-the-dm-path-for-a-config-failure-diagnos — The DM path for a config-failure diagno… — open
-- Function: tooling
-- Needed: run `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on a provisio…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-06-the-dm-path-for-a-config-failure-diagnos`
 
 ### DEF-2026-12-06-sqlsetdescrec-subtype-bookmark-records-a — SQLSetDescRec SubType, bookmark records… — captured 2026-12-08; models deferred
 - Function: SQLSetDescRec
@@ -359,7 +318,3 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: no behavior change. If a direct-FFI policy is ever wanted, capture it below the…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-02-sqlnumresultcols-with-a-null-columncount`
 
-### DEF-2026-12-02-host-sql-parsing-rewriting-and-optimizat — Host SQL parsing, rewriting, and optimi… — open
-- Function: cross-cutting
-- Needed: choose and pin a parser, define the rewrite rules and the dialect boundary, kee…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-02-host-sql-parsing-rewriting-and-optimizat`

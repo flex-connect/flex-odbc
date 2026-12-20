@@ -1,6 +1,6 @@
 # Test job timeout and architect reaping
 
-- Status: open (this PR).
+- Status: applied 2026-12-20 (#732, `292d40c3`).
 - Scope: `scripts/harness-invocation.ps1`, `scripts/test.ps1`,
   `scripts/queue-runner.ps1`, `DEVELOPMENT.md`,
   `docs/ai-assisted-development.md`, `docs/queue-lanes.md`. Tooling and docs

@@ -1,5 +1,9 @@
 # Implementation brief: memory audit tool
 
+- Status: applied 2026-12-20 (#706, `83678cfd`); the `memory-audit` skill,
+  the `memory-cartographer`/`memory-evaluator` agents, and `scripts/audit.ps1`
+  are present.
+
 ## Goal
 
 Add an on-demand **memory audit** modeled on the architecture, document,
