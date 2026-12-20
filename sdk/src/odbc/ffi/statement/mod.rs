@@ -467,6 +467,19 @@ mod tests {
         SQL_SMALLINT, SQL_TINYINT,
     };
 
+    use std::sync::Arc;
+
+    use flex_odbc_proto::grpc::sidecar_server::Sidecar as SidecarService;
+    use flex_odbc_proto::tonic::codegen::async_trait;
+    use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
+    use flex_odbc_proto::{HelloResponse, OperationResponse, Request, Response};
+
+    use crate::error::{IpcError, ProtocolError, ReestablishError};
+    use crate::ipc::PROTOCOL_VERSION;
+    use crate::ipc::grpc::test_support::{TestServer, WAIT};
+    use crate::sidecar::Sidecar;
+    use crate::transport::GrpcClientPlan;
+
     #[test]
     fn header_field_ignores_rec_number_on_ard_and_explicit_descriptor() {
         let env = handles::alloc_env();
@@ -1788,5 +1801,223 @@ mod tests {
 
         let error = normalize_wide_statement(&[b'S' as u16, 0xD800]).unwrap_err();
         assert_eq!(error.state, SqlState::InvalidCharacterValueForCast);
+    }
+
+    /// A sidecar that answers the handshake and fails every `free_cursor` with
+    /// a non-fatal server rejection or a fatal unavailable status.
+    struct FailingFreeCursor {
+        fatal: bool,
+    }
+
+    #[async_trait]
+    impl SidecarService for FailingFreeCursor {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            let request_id = request.request_id;
+            let body = match request.body {
+                Some(request::Body::Hello(_)) => response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    implementation: "release-test".to_owned(),
+                    ..Default::default()
+                }),
+                Some(request::Body::AllocEnv(_)) => response::Body::Operation(OperationResponse {
+                    success: true,
+                    ..Default::default()
+                }),
+                Some(request::Body::FreeCursor(_)) => {
+                    return Err(if self.fatal {
+                        Status::unavailable("the sidecar is gone")
+                    } else {
+                        Status::failed_precondition("the cursor could not be released")
+                    });
+                }
+                _ => response::Body::Operation(OperationResponse {
+                    success: true,
+                    ..Default::default()
+                }),
+            };
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id,
+                body: Some(body),
+            }))
+        }
+    }
+
+    /// An environment with a plaintext test sidecar installed, as in the
+    /// connect tests' `Fixture::new`.
+    fn sidecar_environment(fatal: bool) -> (handles::EnvId, Arc<Sidecar>, TestServer) {
+        let server = TestServer::start(FailingFreeCursor { fatal });
+        let sidecar =
+            Arc::new(Sidecar::connect_grpc_plaintext(server.endpoint()).expect("sidecar"));
+        let next_request_id = crate::sidecar::run_handshake(&sidecar, 0, WAIT).expect("handshake");
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("environment");
+        let plan = GrpcClientPlan {
+            uri_host: "127.0.0.1".to_owned(),
+            port: 1,
+            server_name: "localhost".to_owned(),
+            loopback: true,
+            cert_pem: None,
+            key_pem: None,
+            token: None,
+            token_property: None,
+            idle_timeout: None,
+            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
+            pin: None,
+            launch: None,
+        };
+        env.install_sidecar(Arc::clone(&sidecar), plan, next_request_id);
+        (env_id, sidecar, server)
+    }
+
+    /// A connected statement with one buffered row in an open cursor.
+    fn statement_with_buffered_page(env_id: handles::EnvId) -> (handles::DbcId, handles::StmtId) {
+        let dbc_id = handles::alloc_dbc(env_id, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc_id).expect("dbc").mark_connected();
+        let stmt_id = handles::alloc_stmt(dbc_id).expect("stmt");
+        let stmt = handles::get_stmt(stmt_id).expect("stmt");
+        let result = flex_odbc_proto::Result {
+            columns: vec![Column {
+                name: "id".to_owned(),
+                type_code: 4,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+                nullability: None,
+            }],
+        };
+        let page = Page {
+            rows: vec![Row {
+                bookmark: 0,
+                cells: vec![Cell {
+                    null: false,
+                    value: Some(flex_odbc_proto::Value {
+                        kind: Some(flex_odbc_proto::value::Kind::Integer(1)),
+                    }),
+                }],
+            }],
+            has_more: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            install_result(&stmt, result, page, 0, CursorType::ForwardOnly),
+            SQL_SUCCESS
+        );
+        (dbc_id, stmt_id)
+    }
+
+    /// A failed `free_cursor` keeps the buffered page for every error class:
+    /// the fatal/non-fatal predicate truth table, and the retained cursor for a
+    /// non-fatal server rejection and a fatal closed channel.
+    #[test]
+    fn a_release_failure_keeps_the_page_for_every_error_class() {
+        // The predicate truth table: non-fatal classes keep the session usable.
+        let non_fatal = [
+            IpcError::Timeout { deadline_ms: 1 },
+            IpcError::Aborted,
+            IpcError::Cancelled,
+            IpcError::Server {
+                request_id: 1,
+                code: "FailedPrecondition".to_owned(),
+                message: "rejected".to_owned(),
+            },
+            IpcError::OversizeRequest {
+                encoded_len: 1,
+                limit: 0,
+            },
+            IpcError::Reestablish(ReestablishError::new("reopen failed")),
+        ];
+        for error in &non_fatal {
+            assert!(error.transport_applied_fate(), "{error:?} is non-fatal");
+        }
+        let decode_error = <flex_odbc_proto::Response as prost::Message>::decode(&[0xff][..])
+            .expect_err("invalid protobuf");
+        let fatal = [
+            IpcError::Closed,
+            IpcError::Protocol(ProtocolError::new("bad frame")),
+            IpcError::Unauthenticated,
+            IpcError::Decode(decode_error),
+        ];
+        for error in &fatal {
+            assert!(!error.transport_applied_fate(), "{error:?} is fatal");
+        }
+
+        // Non-fatal: a server rejection posts HY000, keeps the cursor and the
+        // buffered row, and leaves the session usable.
+        let (env_id, sidecar, _server) = sidecar_environment(false);
+        let env = handles::get_env(env_id).expect("environment");
+        let (dbc_id, stmt_id) = statement_with_buffered_page(env_id);
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        let stmt = handles::get_stmt(stmt_id).expect("stmt");
+
+        assert_eq!(
+            release_cursor(&stmt, &dbc, &env, stmt_id.get()),
+            SQL_ERROR,
+            "a non-fatal free_cursor failure is SQL_ERROR"
+        );
+        assert_eq!(first_sql_state(stmt_id), "HY000");
+        assert!(stmt.has_open_cursor(), "the buffered cursor is kept");
+        assert!(!sidecar.session_is_dead(), "the session stays usable");
+        // SAFETY: the statement token is live and connected.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt_id.get())) },
+            SQL_SUCCESS,
+            "the buffered row is still fetchable"
+        );
+        // A retry still attempts the release instead of reporting 24000.
+        assert_eq!(release_cursor(&stmt, &dbc, &env, stmt_id.get()), SQL_ERROR);
+        assert_eq!(first_sql_state(stmt_id), "HY000");
+        // The session is usable for another request.
+        let follow_up = env
+            .request_with_refresh(
+                &dbc,
+                |connection_id| {
+                    request::Body::FreeStmt(FreeStmtRequest {
+                        connection_id,
+                        statement_id: WireStmtId::from(stmt_id.get()).get(),
+                    })
+                },
+                None,
+            )
+            .expect("the session stays usable");
+        assert!(matches!(
+            follow_up,
+            response::Body::Operation(operation) if operation.success
+        ));
+        free_connected_statement(env_id, dbc_id, stmt_id);
+
+        // Fatal: a closed channel posts 08S01, shuts the sidecar down, and
+        // keeps the cursor and the buffered row.
+        let (env_id, sidecar, _server) = sidecar_environment(true);
+        let env = handles::get_env(env_id).expect("environment");
+        let (dbc_id, stmt_id) = statement_with_buffered_page(env_id);
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        let stmt = handles::get_stmt(stmt_id).expect("stmt");
+
+        assert_eq!(
+            release_cursor(&stmt, &dbc, &env, stmt_id.get()),
+            SQL_ERROR,
+            "a fatal free_cursor failure is SQL_ERROR"
+        );
+        assert_eq!(first_sql_state(stmt_id), "08S01");
+        assert!(stmt.has_open_cursor(), "the buffered cursor is kept");
+        assert!(
+            sidecar.session_is_dead(),
+            "the fatal failure shuts the sidecar down"
+        );
+        // SAFETY: the statement token is live and connected.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt_id.get())) },
+            SQL_SUCCESS,
+            "the buffered row is still fetchable"
+        );
+        // A retry still attempts the release instead of reporting 24000.
+        assert_eq!(release_cursor(&stmt, &dbc, &env, stmt_id.get()), SQL_ERROR);
+        assert_eq!(first_sql_state(stmt_id), "08S01");
+        free_connected_statement(env_id, dbc_id, stmt_id);
     }
 }

@@ -89,7 +89,7 @@ const STATEMENT_ENTRYPOINTS: [&str; 63] = [
     "SQLCopyDesc",
 ];
 
-const STATEMENT_TESTS: [&str; 23] = [
+const STATEMENT_TESTS: [&str; 24] = [
     "header_field_ignores_rec_number_on_ard_and_explicit_descriptor",
     "cursor_name_copy_keeps_whole_encoded_characters",
     "catalog_pages_map_datetime_codes_and_binary_precision",
@@ -113,6 +113,7 @@ const STATEMENT_TESTS: [&str; 23] = [
     "install_result_leaves_no_ird_records_for_a_rejected_static_page",
     "need_data_blocks_the_statement_entrypoints",
     "invalid_statement_encoding_posts_22018",
+    "a_release_failure_keeps_the_page_for_every_error_class",
 ];
 
 const EXPORTED_SYMBOL_COUNT: usize = 92;
