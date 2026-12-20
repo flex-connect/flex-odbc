@@ -21,12 +21,61 @@ fn script() -> PathBuf {
 }
 
 fn run(args: &[&str]) -> Output {
-    Command::new("pwsh")
+    run_with_env(args, &[])
+}
+
+fn run_with_env(args: &[&str], env: &[(&str, Option<&str>)]) -> Output {
+    let mut command = Command::new("pwsh");
+    command
         .args(["-NoProfile", "-NonInteractive", "-File"])
         .arg(script())
-        .args(args)
-        .output()
-        .expect("PowerShell runs")
+        .args(args);
+    for (key, value) in env {
+        match value {
+            Some(value) => {
+                command.env(key, value);
+            }
+            None => {
+                command.env_remove(key);
+            }
+        }
+    }
+    command.output().expect("PowerShell runs")
+}
+
+/// Create a `cargo.cmd` that records each argument on its own line and exits
+/// 0, so the script's cargo fallback can be observed without building.
+fn stub_cargo(directory: &Path) -> (PathBuf, PathBuf) {
+    let bin = directory.join("stub-bin");
+    fs::create_dir_all(&bin).expect("the stub bin directory");
+    let args_file = directory.join("cargo-args.txt");
+    let body = format!(
+        "@echo off\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\n>>\"{}\" echo %~1\r\nshift\r\ngoto loop\r\n:done\r\nexit /b 0\r\n",
+        args_file.display()
+    );
+    fs::write(bin.join("cargo.cmd"), body).expect("the stub cargo");
+    (bin, args_file)
+}
+
+fn path_with_stub(stub_bin: &Path) -> String {
+    let mut paths = vec![stub_bin.to_path_buf()];
+    if let Some(existing) = std::env::var_os("PATH") {
+        paths.extend(std::env::split_paths(&existing));
+    }
+    std::env::join_paths(paths)
+        .expect("a valid PATH")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn recorded_args(args_file: &Path) -> Vec<String> {
+    fs::read_to_string(args_file)
+        .expect("the stub cargo recorded its arguments")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 #[test]
@@ -197,4 +246,258 @@ fn perf_script_require_match() {
         serde_json::from_str(&fs::read_to_string(&out).expect("the report is written"))
             .expect("the report parses");
     assert_eq!(report["comparison"]["matched"], true);
+}
+
+#[test]
+fn perf_script_dll_mode() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+
+    // A missing DLL is a runtime failure naming the resolved path, with no
+    // report.
+    let missing = directory.path().join("missing.dll");
+    let out = directory.path().join("missing.json");
+    let output = run(&[
+        "-Target",
+        "mock",
+        "-Dll",
+        &missing.display().to_string(),
+        "-Iterations",
+        "1",
+        "-Warmup",
+        "0",
+        "-ScanRows",
+        "200",
+        "-Out",
+        &out.display().to_string(),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "stdout is empty");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&missing.display().to_string()),
+        "stderr {stderr:?} names the resolved path"
+    );
+    assert!(!out.exists(), "no report is written for a missing DLL");
+
+    // An existing DLL without the test trust seam proves the script passed
+    // `--dll` instead of `--library`.
+    let kernel = Path::new(r"C:\Windows\System32\kernel32.dll");
+    let out = directory.path().join("kernel.json");
+    let output = run(&[
+        "-Target",
+        "mock",
+        "-Dll",
+        &kernel.display().to_string(),
+        "-Iterations",
+        "1",
+        "-Warmup",
+        "0",
+        "-ScanRows",
+        "200",
+        "-Out",
+        &out.display().to_string(),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "stdout is empty");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("test trust seam absent"),
+        "stderr {stderr:?}"
+    );
+    assert!(!out.exists(), "no report is written for a non-seam DLL");
+
+    // `-Dll` without `-Dm` is valid only with `-Target mock`.
+    let output = run(&["-Target", "java/h2", "-Dll", "p"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty(), "stdout is empty");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("-Dll"), "stderr {stderr:?} names -Dll");
+}
+
+#[test]
+fn perf_script_environments() {
+    let probes: &[(&[&str], &str)] = &[
+        (&["-Target", "mock", "-Environments", "0"], "-Environments"),
+        (&["-Environments", "0"], "-Environments"),
+        (&["-Target", "local", "-Environments", "2"], "-Environments"),
+    ];
+    std::thread::scope(|scope| {
+        let outputs: Vec<_> = probes
+            .iter()
+            .map(|(args, _)| scope.spawn(move || run(args)))
+            .collect();
+        for ((args, named), output) in probes.iter().zip(outputs) {
+            let output = output.join().expect("the probe process starts");
+            assert_eq!(output.status.code(), Some(2), "args {args:?}");
+            assert!(output.stdout.is_empty(), "stdout is empty for {args:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains(named),
+                "stderr {stderr:?} names {named} for {args:?}"
+            );
+        }
+    });
+
+    // The parallel phase records one sample per iteration.
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let out = directory.path().join("mock.json");
+    let output = run(&[
+        "-Target",
+        "mock",
+        "-Iterations",
+        "2",
+        "-Warmup",
+        "0",
+        "-ScanRows",
+        "200",
+        "-Environments",
+        "2",
+        "-Out",
+        &out.display().to_string(),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "stdout is empty");
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(&out).expect("the report is written"))
+            .expect("the report parses");
+    let phases = report["phases"].as_array().expect("a phase array");
+    let parallel = phases
+        .iter()
+        .find(|phase| phase["name"] == "mock.env.parallel")
+        .expect("the report has mock.env.parallel");
+    assert_eq!(parallel["samples"], 2);
+
+    // The cargo fallback passes `--environments 2` through to the tool.
+    let (stub_bin, args_file) = stub_cargo(directory.path());
+    let path = path_with_stub(&stub_bin);
+    let out = directory.path().join("stub.json");
+    let output = run_with_env(
+        &[
+            "-Target",
+            "mock",
+            "-Iterations",
+            "2",
+            "-Warmup",
+            "0",
+            "-ScanRows",
+            "200",
+            "-Environments",
+            "2",
+            "-Out",
+            &out.display().to_string(),
+        ],
+        &[
+            ("PATH", Some(path.as_str())),
+            ("CARGO_BIN_EXE_flex-odbc-perf", None),
+        ],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let args = recorded_args(&args_file);
+    let position = args
+        .iter()
+        .position(|arg| arg == "--environments")
+        .expect("--environments is passed");
+    assert_eq!(args.get(position + 1).map(String::as_str), Some("2"));
+}
+
+#[test]
+fn perf_script_cargo_locked() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let (stub_bin, args_file) = stub_cargo(directory.path());
+    let path = path_with_stub(&stub_bin);
+    let out = directory.path().join("mock.json");
+    let output = run_with_env(
+        &[
+            "-Target",
+            "mock",
+            "-Iterations",
+            "1",
+            "-Warmup",
+            "0",
+            "-ScanRows",
+            "200",
+            "-Out",
+            &out.display().to_string(),
+        ],
+        &[
+            ("PATH", Some(path.as_str())),
+            ("CARGO_BIN_EXE_flex-odbc-perf", None),
+        ],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let args = recorded_args(&args_file);
+    assert_eq!(
+        &args[..9],
+        [
+            "run",
+            "--locked",
+            "-q",
+            "-p",
+            "flex-odbc-perf",
+            "--",
+            "--target",
+            "mock",
+            "--library"
+        ]
+    );
+
+    // The prebuilt binary branch is unchanged: with CARGO_BIN_EXE set, the
+    // stub cargo is never invoked.
+    fs::remove_file(&args_file).expect("the stub record is removed");
+    let out = directory.path().join("prebuilt.json");
+    let prebuilt = env!("CARGO_BIN_EXE_flex-odbc-perf");
+    let output = run_with_env(
+        &[
+            "-Target",
+            "mock",
+            "-Iterations",
+            "1",
+            "-Warmup",
+            "0",
+            "-ScanRows",
+            "200",
+            "-Out",
+            &out.display().to_string(),
+        ],
+        &[
+            ("PATH", Some(path.as_str())),
+            ("CARGO_BIN_EXE_flex-odbc-perf", Some(prebuilt)),
+        ],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !args_file.exists(),
+        "the prebuilt binary runs without cargo"
+    );
+    assert!(out.exists(), "the prebuilt run writes its report");
 }

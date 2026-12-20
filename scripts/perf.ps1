@@ -19,11 +19,20 @@
     driver and DSN in HKLM/HKCU and removes exactly what it created;
     `-VerifyCleanup` asserts the removal. Both require an elevated shell.
 
+    `-Target mock -Dll <path>` (without `-Dm`) selects the direct-DLL
+    transport: the path is resolved against the repository root when not
+    rooted, must name an existing file, is exported as `FLEX_ODBC_DLL`, and
+    is passed as `--dll <path>` instead of `--library`. `-Dll` without `-Dm`
+    is valid only with `-Target mock`.
+
     `-Target java/h2` exports `FLEX_ODBC_SAMPLE_DATA` (default
     `<RepoRoot>/test-data`). `-Target local` exports nothing.
 
     `-ScanRows N` (mock only) bounds the mock scan instead of the tool's
     1000000-row default; it is passed through as `--scan-rows`.
+
+    `-Environments N` (mock or java/h2, not local) sets the parallel
+    environment count; it is passed through as `--environments <N>`.
 
     The privileged HKLM/HKCU registration, its cleanup, and the survivor check
     live in `scripts/dm-provisioning.ps1`, shared with `scripts/test-dm.ps1`.
@@ -37,6 +46,7 @@ param(
     [int]$Iterations = 30,
     [int]$Warmup = 5,
     [int]$ScanRows,
+    [int]$Environments,
     [string]$Target = "local",
     [string]$Sidecar = "java -jar samples/java-sample/target/java-sidecar.jar",
     [string]$SampleData,
@@ -124,6 +134,14 @@ if ($PSBoundParameters.ContainsKey("ScanRows")) {
         Write-UsageError "-ScanRows must be at least 1"
     }
 }
+if ($PSBoundParameters.ContainsKey("Environments")) {
+    if ($Target -eq "local") {
+        Write-UsageError "-Environments is valid only with -Target mock or -Target java/h2"
+    }
+    if ($Environments -lt 1) {
+        Write-UsageError "-Environments must be at least 1"
+    }
+}
 if ($Target -eq "java/h2" -and [string]::IsNullOrWhiteSpace($Sidecar)) {
     Write-UsageError "-Sidecar must not be empty for -Target java/h2"
 }
@@ -142,7 +160,10 @@ if ($Dm -and -not (Test-RegistryName $DriverName)) {
 if ($Dm -and $Target -eq "local") {
     Write-UsageError "-Dm is not valid with -Target local"
 }
-foreach ($name in @("Dll", "Dsn", "DriverName", "Provision", "VerifyCleanup")) {
+if ($PSBoundParameters.ContainsKey("Dll") -and -not $Dm -and $Target -ne "mock") {
+    Write-UsageError "-Dll is valid only with -Dm or -Target mock"
+}
+foreach ($name in @("Dsn", "DriverName", "Provision", "VerifyCleanup")) {
     if ($PSBoundParameters.ContainsKey($name) -and -not $Dm) {
         Write-UsageError "-$name is valid only with -Dm"
     }
@@ -186,6 +207,17 @@ if ($Dm) {
     }
     $env:FLEX_ODBC_DLL = $Dll
 }
+elseif ($PSBoundParameters.ContainsKey('Dll')) {
+    if (-not [System.IO.Path]::IsPathRooted($Dll)) {
+        $Dll = Join-Path $RepoRoot $Dll
+    }
+    $Dll = [System.IO.Path]::GetFullPath($Dll)
+    if (-not (Test-Path -LiteralPath $Dll -PathType Leaf)) {
+        [Console]::Error.WriteLine("perf.ps1: the -Dll file '$Dll' does not exist")
+        exit 1
+    }
+    $env:FLEX_ODBC_DLL = $Dll
+}
 
 $toolArguments = @()
 if ($Target -eq "local") {
@@ -193,13 +225,17 @@ if ($Target -eq "local") {
 }
 elseif ($Target -eq "mock") {
     $toolArguments += @('--target', 'mock')
-    if ($Dm) { $toolArguments += @('--dm', '--dsn', $Dsn) } else { $toolArguments += '--library' }
+    if ($Dm) { $toolArguments += @('--dm', '--dsn', $Dsn) }
+    elseif ($PSBoundParameters.ContainsKey('Dll')) { $toolArguments += @('--dll', $Dll) }
+    else { $toolArguments += '--library' }
     if ($PSBoundParameters.ContainsKey("ScanRows")) { $toolArguments += @('--scan-rows', "$ScanRows") }
+    if ($PSBoundParameters.ContainsKey("Environments")) { $toolArguments += @('--environments', "$Environments") }
 }
 else {
     $env:FLEX_ODBC_SAMPLE_DATA = $SampleData
     $toolArguments += @('--target', 'sidecar', '--sidecar', $Sidecar)
     if ($Dm) { $toolArguments += @('--dm', '--dsn', $Dsn) } else { $toolArguments += '--library' }
+    if ($PSBoundParameters.ContainsKey("Environments")) { $toolArguments += @('--environments', "$Environments") }
 }
 $toolArguments += @('--iterations', "$Iterations", '--warmup', "$Warmup", '--out', $Out)
 if ($Compare) {
@@ -228,7 +264,7 @@ try {
         & $prebuilt @toolArguments
     }
     else {
-        cargo run -q -p flex-odbc-perf -- @toolArguments
+        cargo run --locked -q -p flex-odbc-perf -- @toolArguments
     }
     $exitCode = $LASTEXITCODE
     if ($null -eq $exitCode) { $exitCode = 1 }
