@@ -217,10 +217,10 @@ function Get-MeaningfulError([string]$Stderr) {
     Remove-CredentialText $text
 }
 
-function Get-TaskBranchTip([string]$Branch) {
+function Get-TaskBranchTip([string]$Branch, [string]$RepoRoot = $script:RepoRoot) {
     if (-not $Branch) { return '' }
     foreach ($ref in @("refs/heads/$Branch", "refs/remotes/origin/$Branch")) {
-        $tip = [string](& git -C $script:RepoRoot rev-parse --verify --quiet $ref 2>$null)
+        $tip = [string](& git -C $RepoRoot rev-parse --verify --quiet $ref 2>$null)
         if ($LASTEXITCODE -eq 0 -and $tip) { return $tip.Trim() }
     }
     ''
