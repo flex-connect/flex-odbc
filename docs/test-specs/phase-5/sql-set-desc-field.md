@@ -861,11 +861,11 @@ are:
   non-datetime `SQL_C_CHAR` record, an unset record, and the verbose
   `SQL_DESC_TYPE` datetime and interval paths.
 - `sdk/abi-tests/tests/statement_descriptor.rs` ABI test
-  `set_desc_field_datetime_interval_code_rederives_concise_type_through_the_dll`
+  `datetime_descriptor_fields_through_the_dll` (extended)
   - the same cases through the real DLL: explicit concise date and interval
-  records, `SQLBindCol`/`SQLBindParameter` binding-derived datetime records, a
-  non-datetime record, and the verbose `SQL_DESC_TYPE` datetime and interval
-  paths.
+    records, `SQLBindCol`/`SQLBindParameter` binding-derived datetime records,
+    a non-datetime record, and the verbose `SQL_DESC_TYPE` datetime and
+    interval paths.
 
 ## Scenarios
 - `set_desc_field_explicit_header_round_trip` - header COUNT, ARRAY_SIZE, BIND_TYPE, ARRAY_STATUS_PTR, and BIND_OFFSET_PTR written on an explicit descriptor read back, and the pointer headers reset to null.
@@ -1158,7 +1158,7 @@ have no row.
 - The DATA_PTR type/negative-length rows add no scenario: SQLSRV32 rejects the invalid type at the type write, so a record with an invalid declared type is unreachable after that failure. The executable oracle is the host-only ABI test `set_desc_field_data_ptr_check_through_the_dll` and a unit test on the shared helper (conflict 12). The shared check applies to pointer writes through `SQLSetDescFieldW`; no new wide scenario is added.
 - The `SQL_DESC_TYPE` concise datetime/interval rejection is **host-only, reference-derived, no capture**: it adds no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no `replay`/`portability` value, and no `PENDING_REPLAY` entry, and no baseline is re-captured. No scenario sets `SQL_DESC_TYPE` (the existing scenarios only read it). The executable oracles are the unit test `descriptor.rs::set_field_type_rejects_concise_datetime_and_interval_types` and the folded ABI assertions in `sdk/abi-tests/tests/statement_descriptor.rs::set_desc_rec_through_the_dll`. `SQLSetDescRec` is out of scope.
 - The `SQL_DESC_DATA_PTR` clear-on-type-change rule is **host-only, reference-derived, no capture**: it adds no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no `replay`/`portability` value, and no `PENDING_REPLAY` entry, and no baseline is re-captured. No existing scenario writes a trigger field after `SQL_DESC_DATA_PTR` and then reads the pointer, so the captured expectations are unchanged. The executable oracles are the unit tests `sdk/src/odbc/descriptor/mod.rs::set_field_type_change_clears_data_ptr` and `sdk/src/odbc/descriptor/mod.rs::set_field_type_change_clears_bookmark_data_ptr` and the ABI test `sdk/abi-tests/tests/statement_descriptor.rs::set_desc_field_clear_on_type_change_through_the_dll`. `SQLSetDescRec` and `SQLCopyDesc` are out of scope.
-- The `SQL_DESC_DATETIME_INTERVAL_CODE` re-derivation rule is **host-defined, reference-derived, replay none, no capture**: it adds no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no `replay`/`portability` value, and no `PENDING_REPLAY` entry, and no baseline is re-captured. The executable oracles are the unit test `datetime_interval_code_write_rederives_concise_type_for_datetime_and_interval_records` and the ABI test `set_desc_field_datetime_interval_code_rederives_concise_type_through_the_dll` listed above.
+- The `SQL_DESC_DATETIME_INTERVAL_CODE` re-derivation rule is **host-defined, reference-derived, replay none, no capture**: it adds no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no `replay`/`portability` value, and no `PENDING_REPLAY` entry, and no baseline is re-captured. The executable oracles are the unit test `datetime_interval_code_write_rederives_concise_type_for_datetime_and_interval_records` and the extended ABI test `datetime_descriptor_fields_through_the_dll` listed above.
 - Phase-5 writable record fields: the 10 scenarios are appended to `REQUIRED_SCENARIOS`; no new `DriverApi` method is needed (`set_desc_field_numeric` already passes the integer in `ValuePtr`).
   - The replay field map gains `SQL_DESC_DATETIME_INTERVAL_CODE`. `SQL_DESC_DATETIME_INTERVAL_PRECISION` is deferred (conflict 18), so its identifier 26 stays mapped to the `SQL_DESC_ROWS_PROCESSED_PTR` header only and no `fieldName` override is kept.
   - golden/green now (3): `set_desc_field_num_prec_radix_application_descriptors`, `set_desc_field_num_prec_radix_ipd`, `set_desc_field_application_descriptor_implementation_fields_rejected`. They pass because the current host rejects the unimplemented fields exactly as the capture does.

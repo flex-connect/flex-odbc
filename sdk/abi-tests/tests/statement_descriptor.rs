@@ -6402,6 +6402,13 @@ fn assert_ipd_length_precision_scale(
 /// concise type and `SQL_DESC_DATETIME_INTERVAL_CODE` on the APD, ARD, and IPD
 /// for both the ODBC 3.x (91/92/93) and 2.x (9/10/11) identifiers, and
 /// `SQLGetDescField`/`W` and `SQLGetDescRec`/`W` report the same fields.
+///
+/// Also covers the reference-derived `SQL_DESC_DATETIME_INTERVAL_CODE`
+/// re-derivation through the real DLL: a subcode write re-derives
+/// `SQL_DESC_CONCISE_TYPE` for a datetime or interval effective type (explicit
+/// concise records and `SQLBindCol`/`SQLBindParameter` binding-derived
+/// records), while a non-datetime record keeps its concise type and the
+/// verbose `SQL_DESC_TYPE` path is unchanged.
 #[test]
 fn datetime_descriptor_fields_through_the_dll() {
     let mock = mock_sidecar_path();
@@ -6438,13 +6445,16 @@ fn datetime_descriptor_fields_through_the_dll() {
         unsafe { library.get(b"SQLGetDescRec\0") }.expect("SQLGetDescRec");
     let get_desc_rec_w: Symbol<'_, GetDescRecWFn> =
         unsafe { library.get(b"SQLGetDescRecW\0") }.expect("SQLGetDescRecW");
+    let set_desc_field: Symbol<'_, SetDescFieldFn> =
+        unsafe { library.get(b"SQLSetDescField\0") }.expect("SQLSetDescField");
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut dbc: SqlHandle = std::ptr::null_mut();
     let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut desc: SqlHandle = std::ptr::null_mut();
 
     // SAFETY: the driver owns whatever it allocates; every handle is freed
-    // below (the statement before the connection).
+    // below (the descriptor and statement before the connection).
     unsafe {
         assert_eq!(
             alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
@@ -6472,6 +6482,7 @@ fn datetime_descriptor_fields_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut desc), SQL_SUCCESS);
 
         let mut ard: SqlHandle = std::ptr::null_mut();
         let mut apd: SqlHandle = std::ptr::null_mut();
@@ -6726,100 +6737,10 @@ fn datetime_descriptor_fields_through_the_dll() {
             );
         }
 
-        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
-        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
-        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
-    }
-}
-
-/// The reference-derived `SQL_DESC_DATETIME_INTERVAL_CODE` re-derivation
-/// through the real DLL: a subcode write re-derives `SQL_DESC_CONCISE_TYPE`
-/// for a datetime or interval effective type (explicit concise records and
-/// `SQLBindCol`/`SQLBindParameter` binding-derived records), while a
-/// non-datetime record keeps its concise type and the verbose `SQL_DESC_TYPE`
-/// path is unchanged.
-#[test]
-fn set_desc_field_datetime_interval_code_rederives_concise_type_through_the_dll() {
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
-
-    let library = library();
-
-    // SAFETY: symbols resolved with the signatures the driver exports.
-    let alloc: Symbol<'_, AllocHandleFn> =
-        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
-    let free: Symbol<'_, FreeHandleFn> =
-        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
-    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
-        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
-    let driver_connect: Symbol<'_, DriverConnectFn> =
-        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
-    let bind_col: Symbol<'_, BindColFn> =
-        unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
-    let bind_parameter: Symbol<'_, BindParameterFn> =
-        unsafe { library.get(b"SQLBindParameter\0") }.expect("SQLBindParameter");
-    let get_stmt_attr: Symbol<'_, GetAttrFn> =
-        unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
-    let get_desc_field: Symbol<'_, GetDescFieldFn> =
-        unsafe { library.get(b"SQLGetDescField\0") }.expect("SQLGetDescField");
-    let set_desc_field: Symbol<'_, SetDescFieldFn> =
-        unsafe { library.get(b"SQLSetDescField\0") }.expect("SQLSetDescField");
-
-    let mut env: SqlHandle = std::ptr::null_mut();
-    let mut dbc: SqlHandle = std::ptr::null_mut();
-    let mut stmt: SqlHandle = std::ptr::null_mut();
-    let mut desc: SqlHandle = std::ptr::null_mut();
-
-    // SAFETY: the driver owns whatever it allocates; every handle is freed
-    // below (the descriptor and statement before the connection).
-    unsafe {
-        assert_eq!(
-            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
-            SQL_SUCCESS
-        );
-        assert_eq!(
-            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
-            SQL_SUCCESS
-        );
-        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
-        let mut input = b"DSN=mock;\0".to_vec();
-        let mut output = [0u8; 128];
-        let mut output_length: i16 = 0;
-        assert_eq!(
-            driver_connect(
-                dbc,
-                std::ptr::null_mut(),
-                input.as_mut_ptr(),
-                -3,
-                output.as_mut_ptr(),
-                output.len() as i16,
-                &mut output_length,
-                0,
-            ),
-            SQL_SUCCESS
-        );
-        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
-        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut desc), SQL_SUCCESS);
-
-        let mut ard: SqlHandle = std::ptr::null_mut();
-        let mut ipd: SqlHandle = std::ptr::null_mut();
-        for (attribute, slot) in [
-            (SQL_ATTR_APP_ROW_DESC, &mut ard as *mut SqlHandle),
-            (SQL_ATTR_IMP_PARAM_DESC, &mut ipd as *mut SqlHandle),
-        ] {
-            assert_eq!(
-                get_stmt_attr(stmt, attribute, slot.cast(), 0, std::ptr::null_mut()),
-                SQL_SUCCESS
-            );
-            assert!(!(*slot).is_null(), "attribute {attribute} handle");
-        }
-
+        // The reference-derived SQL_DESC_DATETIME_INTERVAL_CODE re-derivation:
+        // a subcode write re-derives SQL_DESC_CONCISE_TYPE for a datetime or
+        // interval effective type, while a non-datetime record keeps its
+        // concise type and the verbose SQL_DESC_TYPE path is unchanged.
         let numeric = |handle: SqlHandle, rec: i16, field: u16| -> (SqlReturn, isize) {
             let mut value: isize = 0;
             let code = get_desc_field(
@@ -6902,8 +6823,6 @@ fn set_desc_field_datetime_interval_code_rederives_concise_type_through_the_dll(
 
         // A binding-derived datetime effective type re-derives on a subcode
         // write: the ARD binding's C target type.
-        let mut data = [0u8; 16];
-        let mut indicator: isize = 0;
         assert_eq!(
             bind_col(
                 stmt,
