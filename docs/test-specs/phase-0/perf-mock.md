@@ -578,7 +578,8 @@ members, serialized only when present:
 `--local` leaves both absent, so a local report's JSON keys are exactly the eight
 from `perf-local.md` (`skip_serializing_if = "Option::is_none"`).
 
-Comparison is `perf-local.md`'s plus a transport fence:
+Comparison is `perf-local.md`'s plus a transport fence and the mock calibrator
+preference list:
 
 - `matched` is true only when every key the baseline `machine_tag` records
   equals the current tag's value **and** every optional key the current tag
@@ -586,12 +587,24 @@ Comparison is `perf-local.md`'s plus a transport fence:
   A local baseline compared against a mock run is therefore a mismatch, and a
   mock baseline compared against a local run is a mismatch (the baseline keys
   `target`/`transport` are absent from the local tag). A mismatch never gates.
+- For `--target mock`, `compare` takes the calibrator preference list
+  `["mock.calibrate.cpu", "mock.env.parallel"]`: it picks the first name
+  present in both the run and the baseline, records it as
+  `comparison.calibrator`, and divides each compared phase's p95 by `scale`
+  (the run's calibrator p95 over the baseline's). The chosen calibrator is the
+  scale and is not a compared phase. If no candidate is present in both, it is
+  an invalid-baseline runtime failure (exit 1), never a gate failure. On a
+  machine-tag mismatch, `comparison.calibrator` is the first candidate
+  (`mock.calibrate.cpu`) and no phases are compared. `UNMATCHED_TAG_KEYS =
+  ["cpu"]` when normalized (the mock comparison is always normalized), so a
+  baseline captured on another CPU model still matches. `--local` passes no
+  calibrator and stays absolute.
 - All other comparison and enforcement behavior (per-phase delta, strict `>`
   tolerance, zero-or-negative baseline p95, `--enforce` exit 3, baseline
   `tolerance_percent` default 50.0) is unchanged.
 
 Full example (`--scan-rows 250`, `--iterations 3`, `--warmup 1`,
-`--transport library`; values illustrative, all 18 phases shown):
+`--transport library`; values illustrative, all 21 phases shown):
 
 ```json
 {
@@ -628,32 +641,45 @@ Full example (`--scan-rows 250`, `--iterations 3`, `--warmup 1`,
     { "name": "mock.wide.exec_direct", "samples": 3, "p50_ns": 470000.0, "p95_ns": 490000.0, "p99_ns": 500000.0, "throughput_per_sec": 2127660.0 },
     { "name": "mock.wide.info", "samples": 3, "p50_ns": 430000.0, "p95_ns": 450000.0, "p99_ns": 460000.0, "throughput_per_sec": 2325581.4 },
     { "name": "mock.env.parallel", "samples": 3, "p50_ns": 3900000.0, "p95_ns": 4200000.0, "p99_ns": 4250000.0, "throughput_per_sec": 256410.3 },
+    { "name": "mock.calibrate.cpu", "samples": 3, "p50_ns": 3900000.0, "p95_ns": 4100000.0, "p99_ns": 4200000.0, "throughput_per_sec": 256410.3 },
     { "name": "mock.convert.query", "samples": 3, "p50_ns": 8200000.0, "p95_ns": 8500000.0, "p99_ns": 8600000.0, "throughput_per_sec": 121951.2 },
     { "name": "mock.convert.page", "samples": 3, "p50_ns": 2100000.0, "p95_ns": 2200000.0, "p99_ns": 2250000.0, "throughput_per_sec": 476190.5 },
     { "name": "mock.scan.getdata.call", "samples": 2000, "p50_ns": 2100.0, "p95_ns": 3400.0, "p99_ns": 4200.0, "throughput_per_sec": 476190.5 },
     { "name": "mock.scan.getdata.page", "samples": 3, "p50_ns": 470000.0, "p95_ns": 495000.0, "p99_ns": 500000.0, "throughput_per_sec": 2127660.0 },
     { "name": "mock.scan.bindcol.call", "samples": 250, "p50_ns": 900.0, "p95_ns": 1600.0, "p99_ns": 2200.0, "throughput_per_sec": 1111111.1 },
-    { "name": "mock.scan.bindcol.page", "samples": 3, "p50_ns": 440000.0, "p95_ns": 470000.0, "p99_ns": 480000.0, "throughput_per_sec": 2272727.3 }
+    { "name": "mock.scan.bindcol.page", "samples": 3, "p50_ns": 440000.0, "p95_ns": 470000.0, "p99_ns": 480000.0, "throughput_per_sec": 2272727.3 },
+    { "name": "mock.lob.getdata.page", "samples": 50, "p50_ns": 2100000.0, "p95_ns": 2400000.0, "p99_ns": 2500000.0, "throughput_per_sec": 476190.5 },
+    { "name": "mock.lob.getdata.call", "samples": 4000, "p50_ns": 45000.0, "p95_ns": 60000.0, "p99_ns": 70000.0, "throughput_per_sec": 22222.2 }
   ]
 }
 ```
 
-`phases` is ordered exactly as the phase table below. Non-scan phases have
-`samples == iterations`; the scan phases have the counts defined in the phase
-table, never `iterations`. Every recorded sample is kept; there is no outlier
-discard. Write the report with a trailing newline.
+`phases` is ordered exactly as the phase table below. Non-scan, non-LOB phases
+have `samples == iterations`; the scan and LOB phases have the counts defined
+in the phase table, never `iterations`. Every recorded sample is kept; there is
+no outlier discard. Write the report with a trailing newline.
 
 ## Phases and timed call sequences
 
 `PAGE_SIZE = 500`. Setup (registry key, `GrpcCommandServer`, trust roots,
 one long-lived connected environment/connection used by the small phases) is
-outside every clock and outside every reset. Each non-scan phase runs `warmup`
-unrecorded samples then `iterations` recorded ones; a sample is one execution
-of the timed call sequence, timed with `std::time::Instant` and stored in
-nanoseconds. Scan phases run once (no warm-up) and their samples are per call
-or per page. The two `mock.convert.*` phases are specified in
-`perf-datatype-conversion.md`: they honor `--iterations`/`--warmup` and
+outside every clock and outside every reset. Each non-scan, non-LOB phase runs
+`warmup` unrecorded samples then `iterations` recorded ones; a sample is one
+execution of the timed call sequence, timed with `std::time::Instant` and
+stored in nanoseconds. Scan and LOB phases run once (no warm-up) and their
+samples are per call or per page. The two `mock.convert.*` phases are specified
+in `perf-datatype-conversion.md`: they honor `--iterations`/`--warmup` and
 allocate their own environment and connection like the scan phases.
+
+`mock.calibrate.cpu` is host-side: fixed CPU work in the benchmark process with
+no driver call, no I/O, and no allocation, deterministic, using
+`std::hint::black_box` so the optimizer cannot elide it. It is measured with
+the same `measure()` helper (warmup unrecorded, then `iterations` recorded
+samples), and its p95 is in the millisecond range (comparable to
+`mock.env.parallel`) so the scale is stable. It is report-only: the comparison
+excludes the chosen calibrator from compared phases. The two `mock.lob.*`
+phases stream the 200 MB `perf_lob` result (1,000 rows of 200,000 bytes) and
+ignore `--iterations` and `--scan-rows`; `--skip-lob` omits them.
 
 One environment (`SQLAllocHandle(SQL_HANDLE_ENV)`, then
 `SQLSetEnvAttr(SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3)`), one DBC, and one
@@ -676,12 +702,15 @@ allocates its own fresh statement where the table says so. Connection string is
 | `mock.wide.exec_direct` | `SQLExecDirectW(stmt, L"select n from perf_small", SQL_NTS)` | `SQLFreeStmt(stmt, SQL_CLOSE)` |
 | `mock.wide.info` | `SQLGetInfoW(dbc, SQL_DBMS_NAME, buf[256], 256, &len)` on the shared connection | none |
 | `mock.env.parallel` | spawn `--environments` threads, each doing env alloc → `SQL_OV_ODBC3` → DBC alloc → driver connect → disconnect → DBC free → ENV free; join all; the sample is the wall-clock spawn-to-join duration | none |
+| `mock.calibrate.cpu` | fixed CPU work in the benchmark process (no driver call, no I/O, no allocation), deterministic, `std::hint::black_box`; one sample is one execution of the fixed work | none |
 | `mock.convert.query` | one `SQLExecDirect` of the `perf_convert` query, then fetch every row and read every column with its non-default `SQLGetData` target (`perf-datatype-conversion.md`) | `SQLFreeStmt(stmt, SQL_CLOSE)` |
 | `mock.convert.page` | one page of `SQLFetch` calls over the 500 bound rows of the `perf_convert` query (one page, no round trip) | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
 | `mock.scan.getdata.call` | each `SQLGetData` call of the scan variant is one sample | scan runs once; see below |
 | `mock.scan.getdata.page` | reading one page of the scan variant is one sample | scan runs once |
 | `mock.scan.bindcol.call` | each `SQLFetch` call of the bound scan variant is one sample | scan runs once |
 | `mock.scan.bindcol.page` | reading one page of the bound scan variant is one sample | scan runs once |
+| `mock.lob.getdata.page` | reading one page of the `perf_lob` result (20 rows, each streamed with `SQLGetData`) is one sample; 50 samples | the LOB query executes once per variant; no per-sample reset |
+| `mock.lob.getdata.call` | each data-bearing `SQLGetData` call of the `perf_lob` stream is one sample (4 calls per row); 4,000 samples | the LOB query executes once per variant; no per-sample reset |
 
 Buffer and binding table for `mock.getdata.small`, the scan, and
 `mock.bindcol.small` (`Column` = position 1-8):
@@ -764,6 +793,9 @@ covered by the SDK and conformance suites and are not timed.
 | `SQLGetInfo`/`SQLGetInfoW` (`SQL_DBMS_NAME`) | `SQL_SUCCESS` | none | n/a |
 | `SQLExecDirectW("select n from perf_small")` | `SQL_SUCCESS` | none | n/a |
 
+The `mock.calibrate.cpu` phase makes no ODBC call and has no expected-outcome
+row.
+
 ## Tests the coder must write
 
 This is a tooling fixture, so the tests are the fixture's executable form. The
@@ -777,11 +809,12 @@ spawn `env!("CARGO_BIN_EXE_flex-odbc-perf")` or use `GrpcCommandServer`.
 | `server_page_boundaries` | unit | with `scan_rows = 1250`, execute page 1 is `first_row 1`, `row_count 500`, `has_more true`; fetch page 2 is `first_row 501`, `row_count 500`, `has_more true`; fetch page 3 is `first_row 1001`, `row_count 250`, `has_more false`; row 1 is exactly the deterministic values above and row 1250 too |
 | `server_echoes_request_id` | unit | every reply's `request_id` equals its request's, for `hello`, `alloc_env`, `alloc_connect`, `connect`, `prepare`, `execute`, `exec_direct`, `fetch`, `free_stmt`, `free_cursor`, `get_info`, `get_tables`, and `free_env`; the reply's `protocol_version` is 1 |
 | `mock_report_round_trip` | unit | a report with `mode "mock"`, `target "mock"`, `transport "library"` (and with `"dll"`) serializes and deserializes; the JSON has exactly the required top-level keys plus optional `comparison`; `machine_tag` carries `target`/`transport`; a `--local` report's `machine_tag` has neither key; comparison matches only a baseline with the same `target`/`transport` and mismatches a local baseline |
+| `mock_phase_table` | unit | `crate::mock::PHASES` has 21 names in the phase-table order (including `mock.calibrate.cpu` after `mock.env.parallel` and the two `mock.lob.*` phases last), `crate::mock::CALIBRATOR == "mock.calibrate.cpu"`, and `crate::mock::workload::PHASES` has 13 names |
 | `scan_phase_sample_counts` | integration | `--target mock --library --iterations 2 --warmup 0 --scan-rows 250 --environments 2 --out <temp>` exits 0; `mock.scan.getdata.call` samples `2000`, `mock.scan.bindcol.call` `250`, both `.page` phases `3`; the four scan phase names are present and ordered as in the phase table |
-| `parallel_environments` | integration | the same run's `mock.env.parallel` has `samples == 2` and finite non-negative metrics; with `--environments 1` it also succeeds |
-| `skip_lob_omits_the_lob_phases` | integration | `--target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob --out <temp>` exits 0; the report's phase names are the 18 non-LOB names in order and contain no `mock.lob.*` phase |
+| `parallel_environments` | integration | the same run's `mock.env.parallel` and `mock.calibrate.cpu` each have `samples == 2` and finite non-negative metrics; with `--environments 1` it also succeeds |
+| `skip_lob_omits_the_lob_phases` | integration | `--target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob --out <temp>` exits 0; the report's phase names are the 19 non-LOB names in order (including `mock.calibrate.cpu`) and contain no `mock.lob.*` phase |
 | `wide_phases_succeed` | integration | the same run's `mock.wide.exec_direct` and `mock.wide.info` are present with finite non-negative metrics (the run asserts their `SQL_SUCCESS`) |
-| `mock_report_covers_phases` | integration | a `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` report parses; `schema == 1`, `mode == "mock"`, `target == "mock"`, `transport == "library"`, `iterations == 3`, `warmup == 1`, `cargo_profile == "debug"`; `phases` names equal the 18 names in the phase table in order; every non-scan phase has `samples == 3`; every metric is a finite non-negative JSON number |
+| `mock_report_covers_phases` | integration | a `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` report parses; `schema == 1`, `mode == "mock"`, `target == "mock"`, `transport == "library"`, `iterations == 3`, `warmup == 1`, `cargo_profile == "debug"`; `phases` names equal the 21 names in the phase table in order; every phase outside the four scan phases and the two LOB phases (including `mock.calibrate.cpu`) has `samples == 3`; every metric is a finite non-negative JSON number |
 | `dll_without_trust_seam_is_rejected` | integration | `--target mock --dll <System32>\kernel32.dll --iterations 1` exits 1, writes no report, and its stderr contains `test trust seam absent` (the `--dll` transport must refuse a DLL without the ADR 0008 decision 11 seam instead of silently trusting the system store) |
 | `dll_transport_parity` | integration, `#[ignore]` | with `FLEX_ODBC_DLL` naming the `test-trust-roots` DLL, the same small workload (`--scan-rows 250 --iterations 1`) via `--library` and via `--dll` returns identical rows for the deterministic queries; requires the explicit DLL build below |
 
@@ -825,7 +858,7 @@ Acceptance matrix:
 
 | Command | Expected |
 | --- | --- |
-| `--target mock --library ... --out target/perf/mock.json` | exit 0; stdout empty; the file parses with `mode "mock"`, `target "mock"`, `transport "library"`, all 18 phases in order, `mock.scan.*` sample counts per `--scan-rows`; stderr carries the summary; one `--serve` child process is started by the run and reaped at exit |
+| `--target mock --library ... --out target/perf/mock.json` | exit 0; stdout empty; the file parses with `mode "mock"`, `target "mock"`, `transport "library"`, all 21 phases in order, `mock.scan.*` sample counts per `--scan-rows`; stderr carries the summary; one `--serve` child process is started by the run and reaped at exit |
 | `--target mock --dll %FLEX_ODBC_DLL% ...` | exit 0; same schema with `transport "dll"` |
 | `--target mock --dll <release DLL>` | exit 1; stderr names the path and `test trust seam absent`; no report |
 | `--target mock` with neither/both transports | exit 2; stderr names the flag; no report |
@@ -857,8 +890,10 @@ Per-scenario outcome:
 | `server_page_boundaries` | host-only tooling | red: no server module | **green** |
 | `server_echoes_request_id` | host-only tooling | red: no server module | **green** |
 | `mock_report_round_trip` | host-only tooling | red: report lacks `mode`/`target`/`transport` | **green** |
+| `mock_phase_table` | host-only tooling | red: `PHASES` has 20 names and `CALIBRATOR` is `mock.env.parallel` | **green** |
 | `scan_phase_sample_counts` | host-only tooling | red: no scan | **green** |
 | `parallel_environments` | host-only tooling | red: no `--environments` | **green** |
+| `skip_lob_omits_the_lob_phases` | host-only tooling | red: no `--skip-lob` | **green** |
 | `wide_phases_succeed` | host-only tooling | red: no mock target | **green** |
 | `mock_report_covers_phases` | host-only tooling | red: no mock target | **green** |
 | `dll_without_trust_seam_is_rejected` | host-only tooling | red: no `--dll` | **green** |

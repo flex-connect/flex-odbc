@@ -1,5 +1,7 @@
 //! End-to-end acceptance for the `--target mock` benchmark.
 
+#![allow(clippy::expect_used, clippy::panic)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -21,7 +23,7 @@ use flex_odbc_perf::mock::client::{Dll, Linked, Transport};
 use flex_odbc_perf::mock::result::{QUERY_CONVERT, QUERY_SCAN};
 use flex_odbc_test_support::{DllTrustRootsGuard, DriverConfigFixture, GrpcCommandServer};
 
-const PHASES: [&str; 20] = [
+const PHASES: [&str; 21] = [
     "mock.env.handshake",
     "mock.connect",
     "mock.prepare",
@@ -34,6 +36,7 @@ const PHASES: [&str; 20] = [
     "mock.wide.exec_direct",
     "mock.wide.info",
     "mock.env.parallel",
+    "mock.calibrate.cpu",
     "mock.convert.query",
     "mock.convert.page",
     "mock.scan.getdata.call",
@@ -584,7 +587,7 @@ fn convert_phase_sample_counts() {
     );
 
     let report = read_report(&out);
-    assert_eq!(phase_names(&report), PHASES, "20 phases in order");
+    assert_eq!(phase_names(&report), PHASES, "21 phases in order");
     for name in ["mock.convert.query", "mock.convert.page"] {
         let entry = phase(&report, name);
         assert_eq!(entry["samples"].as_u64(), Some(3), "{name}");
@@ -748,7 +751,9 @@ fn skip_lob_omits_the_lob_phases() {
     );
     let report = read_report(&out);
     let names = phase_names(&report);
+    assert_eq!(names.len(), 19, "19 non-LOB phases");
     assert_eq!(names, PHASES[..PHASES.len() - 2]);
+    assert!(names.iter().any(|name| name == "mock.calibrate.cpu"));
     assert!(!names.iter().any(|name| name.starts_with("mock.lob.")));
 }
 
@@ -760,6 +765,9 @@ fn parallel_environments() {
     let parallel = phase(&report, "mock.env.parallel");
     assert_eq!(parallel["samples"], 2);
     assert_metrics(parallel);
+    let calibrate = phase(&report, "mock.calibrate.cpu");
+    assert_eq!(calibrate["samples"], 2);
+    assert_metrics(calibrate);
 
     // A single environment also succeeds.
     let _ = run_mock_scan(&path, "2", "1");

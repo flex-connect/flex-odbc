@@ -239,10 +239,10 @@ pub fn parse_baseline(text: &str) -> Result<Baseline, String> {
 /// The tag keys a normalized comparison records but never matches.
 ///
 /// The CPU model is recorded for provenance only: a comparison normalized by
-/// the target's `env.parallel` phase already accounts for machine speed, so
-/// every runner CPU model compares against the same baseline. The hosted pool
-/// mixes models whose absolute p95s differ by up to 1.7x while the normalized
-/// ratios agree within about 10%. An absolute comparison (no calibrator) still
+/// the target's calibrator phase already accounts for machine speed, so every
+/// runner CPU model compares against the same baseline. The hosted pool mixes
+/// models whose absolute p95s differ by up to 1.7x while the normalized ratios
+/// agree within about 10%. An absolute comparison (no calibrator) still
 /// requires the same model.
 const UNMATCHED_TAG_KEYS: [&str; 1] = ["cpu"];
 
@@ -252,30 +252,41 @@ const UNMATCHED_TAG_KEYS: [&str; 1] = ["cpu"];
 /// current tag's value, and every optional key the current tag records
 /// (`target`, `transport`, `sidecar`, `dm_version`, `driver_registered`) is
 /// present and equal in the baseline tag. A mismatch produces no phase entries
-/// and never gates.
+/// and never gates; `calibrator` is then the first candidate (absent when the
+/// preference list is empty).
 ///
-/// With a `calibrator` phase, each phase's p95 is divided by the run's
+/// `calibrators` is the preference list of calibrator phase names. The first
+/// name present in both the run and the baseline is chosen and recorded as
+/// `calibrator`; each compared phase's p95 is divided by the run's
 /// machine-speed scale (the run's calibrator p95 over the baseline's), so a
-/// slower or faster runner does not read as a regression; the calibrator
-/// phase itself is the scale and is not compared, and the CPU model joins the
-/// [`UNMATCHED_TAG_KEYS`] set because the ratio already accounts for it.
-/// Without a calibrator the comparison is absolute and the CPU model must
-/// match. A calibrator that either side lacks is a runtime failure.
+/// slower or faster runner does not read as a regression. The chosen
+/// calibrator phase itself is the scale and is not compared, and the CPU model
+/// joins the [`UNMATCHED_TAG_KEYS`] set because the ratio already accounts for
+/// it. An empty preference list is an absolute comparison: no calibrator, a
+/// scale of `1.0`, and the CPU model must match. When no candidate is present
+/// in both sides it is a runtime failure naming the side lacking one.
 pub fn compare(
     current: &MachineTag,
     phases: &[PhaseReport],
     baseline: &Baseline,
-    calibrator: Option<&str>,
+    calibrators: &[&str],
 ) -> Result<Comparison, String> {
-    if !tag_matches(current, baseline, calibrator.is_some()) {
+    let normalized = !calibrators.is_empty();
+    if !tag_matches(current, baseline, normalized) {
         return Ok(Comparison {
             matched: false,
             tolerance_percent: baseline.tolerance_percent,
-            calibrator: calibrator.map(str::to_owned),
+            calibrator: calibrators.first().map(|name| (*name).to_owned()),
             scale: 1.0,
             phases: Vec::new(),
         });
     }
+
+    let calibrator = if calibrators.is_empty() {
+        None
+    } else {
+        Some(select_calibrator(phases, baseline, calibrators)?)
+    };
 
     let scale = match calibrator {
         Some(name) => {
@@ -283,7 +294,7 @@ pub fn compare(
                 .phases
                 .iter()
                 .find(|phase| phase.name == name)
-                .ok_or_else(|| format!("baseline has no {name} phase to calibrate against"))?;
+                .ok_or_else(|| format!("the baseline has no {name} phase to calibrate against"))?;
             let current_phase = phases
                 .iter()
                 .find(|phase| phase.name == name)
@@ -332,8 +343,51 @@ pub fn compare(
     })
 }
 
+/// Pick the first calibrator candidate present in both the run and the
+/// baseline, or describe which side lacks one.
+fn select_calibrator<'a>(
+    phases: &[PhaseReport],
+    baseline: &Baseline,
+    calibrators: &[&'a str],
+) -> Result<&'a str, String> {
+    let in_run = |name: &str| phases.iter().any(|phase| phase.name == name);
+    let in_baseline = |name: &str| baseline.phases.iter().any(|phase| phase.name == name);
+    if let Some(name) = calibrators
+        .iter()
+        .copied()
+        .find(|name| in_run(name) && in_baseline(name))
+    {
+        return Ok(name);
+    }
+    let tried = calibrators.join(", ");
+    let run_has: Vec<&str> = calibrators
+        .iter()
+        .copied()
+        .filter(|name| in_run(name))
+        .collect();
+    let baseline_has: Vec<&str> = calibrators
+        .iter()
+        .copied()
+        .filter(|name| in_baseline(name))
+        .collect();
+    Err(match (run_has.is_empty(), baseline_has.is_empty()) {
+        (true, true) => {
+            format!("neither the run nor the baseline has a calibrator phase (tried {tried})")
+        }
+        (true, false) => format!("the run has no calibrator phase (tried {tried})"),
+        (false, true) => format!("the baseline has no calibrator phase (tried {tried})"),
+        (false, false) => format!(
+            "the run has {} and the baseline has {}; no common calibrator phase",
+            run_has.join(", "),
+            baseline_has.join(", ")
+        ),
+    })
+}
+
 fn tag_matches(current: &MachineTag, baseline: &Baseline, normalized: bool) -> bool {
-    let current_tag = serde_json::to_value(current).expect("the machine tag serializes");
+    let Ok(current_tag) = serde_json::to_value(current) else {
+        return false;
+    };
     let keys_match = baseline
         .machine_tag
         .iter()
@@ -427,7 +481,7 @@ mod tests {
         phases: &[PhaseReport],
         baseline: &Baseline,
     ) -> Comparison {
-        compare(current, phases, baseline, None).expect("an absolute comparison")
+        compare(current, phases, baseline, &[]).expect("an absolute comparison")
     }
 
     fn phase(name: &str, p95: f64) -> PhaseReport {
@@ -686,7 +740,7 @@ mod tests {
 
         // A matching tag compares the phase and computes the delta.
         let matched =
-            compare(&current, &phases, &baseline(50.0, 100_000.0), None).expect("compared");
+            compare(&current, &phases, &baseline(50.0, 100_000.0), &[]).expect("compared");
         assert!(matched.matched);
         assert_eq!(matched.calibrator, None);
         assert_eq!(matched.scale, 1.0);
@@ -699,13 +753,13 @@ mod tests {
 
         // Equality with the tolerance is not a regression.
         let at_limit =
-            compare(&current, &phases, &baseline(100.0, 100_000.0), None).expect("compared");
+            compare(&current, &phases, &baseline(100.0, 100_000.0), &[]).expect("compared");
         assert!(!at_limit.phases[0].regressed);
         assert_eq!(enforced_exit(&at_limit, true, false), 0);
         assert_eq!(enforced_exit(&at_limit, true, true), 0);
 
         // A baseline below the gate floor is reported, never gated.
-        let small = compare(&current, &phases, &baseline(50.0, 50_000.0), None).expect("compared");
+        let small = compare(&current, &phases, &baseline(50.0, 50_000.0), &[]).expect("compared");
         assert!(small.matched);
         assert!(!small.phases[0].gated);
         assert!(!small.phases[0].regressed);
@@ -716,20 +770,15 @@ mod tests {
         assert_eq!(enforced_exit(&matched, false, true), 0);
 
         // A zero baseline p95 maps to delta 0 and never regresses.
-        let zero = compare(&current, &phases, &baseline(50.0, 0.0), None).expect("compared");
+        let zero = compare(&current, &phases, &baseline(50.0, 0.0), &[]).expect("compared");
         assert_eq!(zero.phases[0].delta_percent, 0.0);
         assert!(!zero.phases[0].regressed);
 
         // A negative tolerance flags a faster run, so a floor-anchored
         // baseline regresses whatever the measured speed.
         let faster_phases = vec![phase("local.getdata.char", 50_000.0)];
-        let faster = compare(
-            &current,
-            &faster_phases,
-            &baseline(-1000.0, 100_000.0),
-            None,
-        )
-        .expect("compared");
+        let faster = compare(&current, &faster_phases, &baseline(-1000.0, 100_000.0), &[])
+            .expect("compared");
         assert!(faster.phases[0].gated);
         assert!(faster.phases[0].regressed);
         assert_eq!(enforced_exit(&faster, true, false), 3);
@@ -740,7 +789,7 @@ mod tests {
             .machine_tag
             .insert("cpu".to_owned(), Value::String("another cpu".to_owned()));
         assert!(
-            !compare(&current, &phases, &other_cpu, None)
+            !compare(&current, &phases, &other_cpu, &[])
                 .expect("compared")
                 .matched
         );
@@ -751,7 +800,7 @@ mod tests {
         changed
             .machine_tag
             .insert("os_build".to_owned(), Value::String("19045".to_owned()));
-        let mismatched = compare(&current, &phases, &changed, None).expect("compared");
+        let mismatched = compare(&current, &phases, &changed, &[]).expect("compared");
         assert!(!mismatched.matched);
         assert!(mismatched.phases.is_empty());
         assert_eq!(enforced_exit(&mismatched, true, false), 0);
@@ -760,33 +809,40 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn comparison_normalizes_by_the_calibrator() {
         let current = tag();
 
-        // The baseline: a 500 µs phase, a 40 µs phase, and the 1 ms
-        // calibrator.
+        // The baseline: a 500 µs phase, a 40 µs phase, the new calibrator,
+        // and the legacy `env.parallel` calibrator.
         let mut base = baseline(25.0, 500_000.0);
         base.phases.push(BaselinePhase {
             name: "cal".to_owned(),
             p95_ns: 1_000_000.0,
         });
         base.phases.push(BaselinePhase {
+            name: "legacy".to_owned(),
+            p95_ns: 2_000_000.0,
+        });
+        base.phases.push(BaselinePhase {
             name: "small".to_owned(),
             p95_ns: 40_000.0,
         });
 
-        // A machine 1.6x slower with the same ratios is not a regression.
+        // The first candidate present in both is chosen and recorded.
         let slow = vec![
             phase("local.getdata.char", 800_000.0),
             phase("cal", 1_600_000.0),
+            phase("legacy", 3_200_000.0),
             phase("small", 64_000.0),
         ];
-        let compared = compare(&current, &slow, &base, Some("cal")).expect("compared");
+        let compared = compare(&current, &slow, &base, &["cal", "legacy"]).expect("compared");
         assert!(compared.matched);
         assert_eq!(compared.calibrator.as_deref(), Some("cal"));
         assert!((compared.scale - 1.6).abs() < 1e-9);
-        // The calibrator is the scale, not a compared phase.
-        assert_eq!(compared.phases.len(), 2);
+        // The chosen calibrator is the scale, not a compared phase; the
+        // unchosen candidate is compared.
+        assert_eq!(compared.phases.len(), 3);
         for phase in &compared.phases {
             assert!(
                 phase.delta_percent.abs() < 1e-9,
@@ -797,16 +853,17 @@ mod tests {
             assert!(!phase.regressed);
         }
         assert!(compared.phases[0].gated);
-        assert!(!compared.phases[1].gated);
+        assert!(!compared.phases[2].gated);
         assert_eq!(enforced_exit(&compared, true, false), 0);
 
         // A phase 40% slower relative to the calibrator is a regression.
         let regressed = vec![
             phase("local.getdata.char", 1_120_000.0),
             phase("cal", 1_600_000.0),
+            phase("legacy", 3_200_000.0),
             phase("small", 64_000.0),
         ];
-        let compared = compare(&current, &regressed, &base, Some("cal")).expect("compared");
+        let compared = compare(&current, &regressed, &base, &["cal", "legacy"]).expect("compared");
         let hot = &compared.phases[0];
         assert!(
             (hot.delta_percent - 40.0).abs() < 1e-9,
@@ -816,6 +873,26 @@ mod tests {
         assert!(hot.regressed);
         assert_eq!(enforced_exit(&compared, true, false), 3);
 
+        // A legacy baseline lacking the new calibrator falls back to the next
+        // candidate.
+        let mut legacy_base = base.clone();
+        legacy_base.phases.retain(|phase| phase.name != "cal");
+        let compared =
+            compare(&current, &slow, &legacy_base, &["cal", "legacy"]).expect("compared");
+        assert_eq!(compared.calibrator.as_deref(), Some("legacy"));
+        assert!((compared.scale - 1.6).abs() < 1e-9);
+        // `cal` has no baseline entry and is skipped; the rest normalize by
+        // `legacy`.
+        assert_eq!(compared.phases.len(), 2);
+        for phase in &compared.phases {
+            assert!(
+                phase.delta_percent.abs() < 1e-9,
+                "{} delta {}",
+                phase.name,
+                phase.delta_percent
+            );
+        }
+
         // A normalized comparison does not require the same CPU model: the
         // scale already accounts for machine speed.
         let mut other_cpu = base.clone();
@@ -823,26 +900,67 @@ mod tests {
             .machine_tag
             .insert("cpu".to_owned(), Value::String("another cpu".to_owned()));
         assert!(
-            compare(&current, &slow, &other_cpu, Some("cal"))
+            compare(&current, &slow, &other_cpu, &["cal", "legacy"])
                 .expect("compared")
                 .matched
         );
 
-        // Either side missing the calibrator is a runtime failure, never a
-        // gate verdict.
+        // No candidate present in both is a runtime failure naming the side,
+        // never a gate verdict.
         let mut missing = base.clone();
-        missing.phases.retain(|phase| phase.name != "cal");
-        let error = compare(&current, &slow, &missing, Some("cal"))
+        missing
+            .phases
+            .retain(|phase| phase.name != "cal" && phase.name != "legacy");
+        let error = compare(&current, &slow, &missing, &["cal", "legacy"])
             .expect_err("the baseline has no calibrator");
-        assert!(error.contains("baseline has no cal phase"), "{error}");
+        assert!(
+            error.contains("baseline has no calibrator phase"),
+            "{error}"
+        );
         let error = compare(
             &current,
             &[phase("local.getdata.char", 1.0)],
             &base,
-            Some("cal"),
+            &["cal", "legacy"],
         )
         .expect_err("the run has no calibrator");
-        assert!(error.contains("the run has no cal phase"), "{error}");
+        assert!(error.contains("run has no calibrator phase"), "{error}");
+
+        // Each side has a different candidate: the error names both.
+        let mut only_legacy = base.clone();
+        only_legacy.phases.retain(|phase| phase.name != "cal");
+        let only_cal = vec![
+            phase("local.getdata.char", 800_000.0),
+            phase("cal", 1_600_000.0),
+        ];
+        let error = compare(&current, &only_cal, &only_legacy, &["cal", "legacy"])
+            .expect_err("no common calibrator");
+        assert!(error.contains("the run has cal"), "{error}");
+        assert!(error.contains("the baseline has legacy"), "{error}");
+
+        // Neither side has a candidate: the error names both sides.
+        let error = compare(
+            &current,
+            &[phase("local.getdata.char", 1.0)],
+            &missing,
+            &["cal", "legacy"],
+        )
+        .expect_err("neither side has a calibrator");
+        assert!(
+            error.contains("neither the run nor the baseline has a calibrator phase"),
+            "{error}"
+        );
+
+        // On a machine-tag mismatch, `calibrator` is the first candidate and
+        // no phases are compared.
+        let mut changed = base.clone();
+        changed
+            .machine_tag
+            .insert("os_build".to_owned(), Value::String("19045".to_owned()));
+        let mismatched = compare(&current, &slow, &changed, &["cal", "legacy"]).expect("compared");
+        assert!(!mismatched.matched);
+        assert_eq!(mismatched.calibrator.as_deref(), Some("cal"));
+        assert!(mismatched.phases.is_empty());
     }
 
     #[test]
@@ -896,7 +1014,7 @@ mod tests {
     }
 
     const SIDECAR_COMMAND: &str = "java -jar samples/java-sample/target/java-sidecar.jar";
-    const SIDECAR_PHASES: [&str; 11] = [
+    const SIDECAR_PHASES: [&str; 12] = [
         "sidecar.env.handshake",
         "sidecar.connect",
         "sidecar.prepare",
@@ -908,6 +1026,7 @@ mod tests {
         "sidecar.wide.exec_direct",
         "sidecar.wide.info",
         "sidecar.env.parallel",
+        "sidecar.calibrate.cpu",
     ];
 
     fn sidecar_report(transport: &str) -> Report {
@@ -1136,7 +1255,7 @@ mod tests {
         assert_eq!(decoded.machine_tag.driver_registered, Some(true));
 
         // A sidecar DM report adds the `sidecar` members.
-        let mut side = report.clone();
+        let mut side = report;
         side.mode = "sidecar".to_owned();
         side.target = Some("sidecar".to_owned());
         side.sidecar = Some(SIDECAR_COMMAND.to_owned());

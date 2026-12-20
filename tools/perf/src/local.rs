@@ -114,6 +114,9 @@ pub struct Fixture {
 
 impl Fixture {
     /// Allocate the environment and a connected connection without a sidecar.
+    #[allow(clippy::expect_used)]
+    // The fixture allocates handles through the SDK's own registry; a failure
+    // is an internal invariant and aborts the benchmark.
     pub fn new() -> Self {
         let env_id = handles::alloc_env();
         let dbc_id =
@@ -146,6 +149,9 @@ impl Fixture {
     }
 
     /// Allocate a statement and install the prepared result.
+    #[allow(clippy::expect_used)]
+    // The fixture allocates handles through the SDK's own registry; a failure
+    // is an internal invariant and aborts the benchmark.
     pub fn new_statement(&self) -> SQLHSTMT {
         let id = handles::alloc_stmt(self.dbc_id).expect("a statement handle");
         let handle = handles::to_handle(id.get());
@@ -174,6 +180,9 @@ impl Fixture {
     /// statement stays executed, which is what the type-info phase needs:
     /// `SQLGetTypeInfo` accepts a statement with no cursor and installs its
     /// own result.
+    #[allow(clippy::expect_used)]
+    // The handle was allocated by this fixture; a stale token is an internal
+    // invariant and aborts the benchmark.
     pub fn clear_cursor(&self, handle: SQLHSTMT) {
         let id = handles::from_handle(handle).expect("a statement token");
         let statement = handles::get_stmt(handles::StmtId::from(id)).expect("the statement object");
@@ -642,6 +651,9 @@ struct PhaseStmt {
 }
 
 impl PhaseStmt {
+    #[allow(clippy::expect_used)]
+    // The fixture allocates handles through the SDK's own registry; a failure
+    // is an internal invariant and aborts the benchmark.
     fn new(fixture: &Fixture) -> Self {
         let id = handles::alloc_stmt(fixture.dbc_id).expect("a statement handle");
         let handle = handles::to_handle(id.get());

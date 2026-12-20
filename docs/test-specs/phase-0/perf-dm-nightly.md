@@ -28,7 +28,7 @@ In scope:
   `DSN=<dsn>;` connection text;
 - the in-process Driver Manager transport in the tool: `libloading` against
   `odbc32.dll`, resolving the same ODBC entrypoint subset the workload drives;
-  the `Transport` trait, the 18 mock phases, and the 11 sidecar phases are
+  the `Transport` trait, the 21 mock phases, and the 12 sidecar phases are
   unchanged;
 - the test-trust seam: mint the fixture certificate and install it into the
   DLL named by `FLEX_ODBC_DLL` through
@@ -64,7 +64,7 @@ dependency; any ODBC entrypoint or SQLSTATE behavior; Linux/unixODBC.
   machine tag, percentiles, comparison, and exit-code conventions. Where this
   spec is silent, `perf-local.md` governs.
 - `docs/test-specs/phase-0/perf-mock.md`: the mock target, the `Transport`
-  trait, the `DriverConfigFixture` and `DllTrustRootsGuard` seams, the 18
+  trait, the `DriverConfigFixture` and `DllTrustRootsGuard` seams, the 21
   phases, and the report additions this task extends.
 - `docs/test-specs/phase-0/java-sidecar-perf-target.md`: the sidecar target,
   the reference-digest reuse pattern, and the per-scenario replay-plan shape.
@@ -368,7 +368,7 @@ Suggested (not mandated) module layout: `src/dm/mod.rs` (the run, mirroring
 the `odbc32.dll` entrypoint resolution), and `src/dm/registry.rs` (`dm_version`
 and `driver_registered`). The existing `src/mock/client.rs` `Transport` trait is
 reused unchanged; the workload's one `driver_connect` setup helper takes the
-connection text so the 18/11 phase sequences stay transport-agnostic.
+connection text so the 21/12 phase sequences stay transport-agnostic.
 
 ## CLI contract
 
@@ -436,8 +436,9 @@ resolves the same entrypoint subset the `Transport` trait drives:
 forwards to the DM export with the same C ABI; a missing export is a runtime
 error (exit 1, no report).
 
-The trait, the 18 mock phases, the 11 sidecar phases, their reset sequences,
-and the `--environments` parallel phase are unchanged. The only per-transport
+The trait, the 21 mock phases, the 12 sidecar phases, their reset sequences,
+and the `--environments` parallel phase are unchanged; the host-side calibrator
+phase makes no driver call, so it is transport-agnostic. The only per-transport
 difference is the connection text: `DSN=<dsn>;` for `--dm`, `DSN=mock;` for
 `--library`/`--dll`, both with `SQL_DRIVER_NOPROMPT`. The sidecar target still
 spawns its own `--sidecar` command with `GrpcCommandServer`; the DM only
@@ -558,7 +559,7 @@ members serialized only when present:
   `"library"`/`"dll"`.
 
 Full example (`--target mock --dm --dsn "flex-odbc-perf Test" --iterations 3
---warmup 1`; values illustrative, the full 18-phase list is `perf-mock.md`'s):
+--warmup 1`; values illustrative, the full 21-phase list is `perf-mock.md`'s):
 
 ```json
 {
@@ -591,9 +592,10 @@ Full example (`--target mock --dm --dsn "flex-odbc-perf Test" --iterations 3
 }
 ```
 
-`phases` is ordered exactly as the target's phase table (18 mock / 11
-sidecar), `samples == iterations` for every non-scan phase, and every recorded
-sample is kept. Write the report with a trailing newline.
+`phases` is ordered exactly as the target's phase table (21 mock / 12
+sidecar), `samples == iterations` for every iteration-counted phase (the scan
+and LOB phases have their fixed counts), and every recorded sample is kept.
+Write the report with a trailing newline.
 
 ### Machine-tag matching and `comparison`
 
@@ -620,14 +622,33 @@ Consequences:
   `--enforce`; it is a gate failure only under `--require-match` (exit 4),
   which the nightly job passes (see the addendum).
 
-For `--target mock` and `--target sidecar`, `compare` takes the target's
-calibrator phase (`mock.env.parallel` / `sidecar.env.parallel`): every phase's
-p95 is divided by `scale`, the run's calibrator p95 over the baseline's, and
-the normalized value is compared. The calibrator phase is the scale and is not
-itself a compared phase. A calibrator that the run or the baseline lacks is an
-invalid-baseline runtime failure (exit 1), never a gate failure. `--local`
-passes no calibrator and stays absolute. `comparison` gains `calibrator` (the
-phase name, absent for `--local`) and `scale` (1.0 when absolute).
+For `--target mock` and `--target sidecar`, `compare` takes a calibrator
+preference list: mock passes `["mock.calibrate.cpu", "mock.env.parallel"]` and
+sidecar passes `["sidecar.calibrate.cpu", "sidecar.env.parallel"]`. It picks
+the first name present in both the run and the baseline, records it as
+`comparison.calibrator`, and divides every compared phase's p95 by `scale`, the
+run's calibrator p95 over the baseline's. The chosen calibrator is the scale
+and is not itself a compared phase. If no candidate is present in both, it is
+an invalid-baseline runtime failure (exit 1), never a gate failure. On a
+machine-tag mismatch, `comparison.calibrator` is the first candidate (or absent
+for `--local`) and no phases are compared. `--local` passes no calibrator and
+stays absolute. `comparison` gains `calibrator` (the chosen phase name, absent
+for `--local`) and `scale` (1.0 when absolute). `UNMATCHED_TAG_KEYS = ["cpu"]`
+when normalized (a non-empty preference list), so a baseline captured on
+another CPU model still matches; an absolute `--local` comparison still
+matches `cpu`.
+
+The new host-side calibration phases are `mock.calibrate.cpu` and
+`sidecar.calibrate.cpu`, inserted immediately after `mock.env.parallel` /
+`sidecar.env.parallel` in the phase order. Each runs fixed CPU work in the
+benchmark process with no driver call, no I/O, and no allocation; it is
+deterministic, uses `std::hint::black_box` so the optimizer cannot elide it,
+and is measured with the existing `measure()` helper (warmup unrecorded, then
+`iterations` recorded samples). Its p95 is in the millisecond range (comparable
+to `env.parallel`) so the scale is stable. It is report-only: the chosen
+calibrator is excluded from compared phases. The preference-list fallback keeps
+the nightly normalized by `env.parallel` against the checked-in DM baselines
+until the operator refresh adds the new calibrator.
 
 Each `comparison.phases` entry carries `name`, `baseline_p95_ns`,
 `current_p95_ns`, `delta_percent`, `tolerance_percent`, `gated`, and
@@ -640,7 +661,11 @@ gated set is the mock `connect`, `prepare`, `execute`, `fetch.page`,
 `scan.getdata.page`, and `scan.bindcol.page` phases, and the sidecar
 `connect`, `prepare`, `execute`, `catalog.tables`, `info.dbms`,
 `wide.exec_direct`, and `wide.info` phases; the handshake, single-row
-`getdata`/`bindcol`, per-call scan, and `env.parallel` phases are report-only.
+`getdata`/`bindcol`, per-call scan, and the chosen calibrator phase are
+report-only. `env.parallel` is report-only only while it is the chosen
+calibrator (the legacy DM baselines); once the DM baselines carry the new
+calibrator, `env.parallel` is compared and gated (its baseline p95 is above the
+floor) and the calibrator phase is report-only.
 
 All other comparison behavior (per-phase `delta_percent`, strict `>` tolerance,
 zero-or-negative baseline p95 → delta 0, `--enforce` exit 3, `--require-match`
@@ -790,8 +815,12 @@ dependency-scan schedule and its `dependency_scan` guard.
 - The checked-in baselines `tools/perf/baselines/mock-dm.json` and
   `java-h2-dm.json` carry the machine tag and the tolerance; the CPU model is
   recorded but not matched, and the comparison is normalized by the target's
-  `env.parallel` phase. Promotion to a required check under the ADR 0016 §5
-  evidence rule stays an owner decision.
+  calibrator preference list (`mock.calibrate.cpu` then `mock.env.parallel`;
+  `sidecar.calibrate.cpu` then `sidecar.env.parallel`). The checked-in DM
+  baselines still carry `env.parallel` until the operator refresh, so the
+  fallback normalizes by it; after the refresh they carry the new calibrator.
+  Promotion to a required check under the ADR 0016 §5 evidence rule stays an
+  owner decision.
 - The job name is new and non-required; `Driver Manager tier`, `Build`,
   `Unit tests`, `ABI tests`, and every other existing check keep their names.
 
@@ -829,21 +858,21 @@ driver registration or DSN.
 | --- | --- | --- |
 | `cli_dm_matrix` | integration | `--local --dm --dsn x` → exit 2 naming `--dm`; `--target mock --dm` (no `--dsn`) → exit 2 naming `--dsn`; `--target mock --dm --dsn x --dsn y` → exit 2 naming `--dsn`; `--target mock --dm --dsn ""` → exit 2 naming `--dsn`; `--target mock --dm --dsn x --library` and `... --dll p` → exit 2 naming the transport flags; `--target mock --library --dsn x` and `--target mock --dll p --dsn x` → exit 2 naming `--dsn`; `--target mock --dsn x` (no transport) → exit 2 naming `--dsn`; `--target sidecar --sidecar "x" --library --dsn x` → exit 2; `parse_args` returns `Parsed::Run` for `--target mock --dm --dsn x --scan-rows 5` and `--target sidecar --sidecar "x" --dm --dsn x`; `--help` exits 0, prints `--dm` and `--dsn`, and omits `--serve`; every usage error writes nothing to stdout |
 | `dm_transport_loads_odbc32` | unit | `Dm::load()` succeeds on Windows and resolves every entrypoint the `Transport` trait drives; `TransportChoice::Dm.name() == "dm"`; loading needs no registration or DSN |
-| `dm_connection_text` | unit | the workload's connection text is `DSN=<dsn>;` for `--dm` and `DSN=mock;` for `--library`/`--dll`, both NUL-terminated and passed with `SQL_DRIVER_NOPROMPT`; the phase tables and reset sequences are unchanged |
+| `dm_connection_text` | unit | the workload's connection text is `DSN=<dsn>;` for `--dm` and `DSN=mock;` for `--library`/`--dll`, both NUL-terminated and passed with `SQL_DRIVER_NOPROMPT`; the phase tables and reset sequences are unchanged apart from the host-side calibrator: `mock::workload::PHASES` is 13 names, `mock::PHASES` is 21, and `sidecar::PHASES` is 12 |
 | `dm_version_parser` | unit | `format_file_version` renders a synthetic `VS_FIXEDFILEINFO` (signature `0xFEEF04BD`, `dwFileVersionMS = 0x0001_0002`, `dwFileVersionLS = 0x0003_0004`) as `1.2.3.4`; an absent/short buffer or a wrong signature yields `unknown`; `dm_version()` returns a non-empty string (a `a.b.c.d` version or `unknown`) without panicking |
 | `driver_registered_lookup` | unit | against a throwaway `HKCU\SOFTWARE\FlexOdbcPerfTests\<pid>` ini/installer root pair: a DSN `Driver` naming a driver key whose `Driver` value is an existing temp `.dll` → true; a DSN `Driver` that is itself an existing temp `.dll` path → true; an absent DSN key, an unregistered driver name, and a `Driver` naming a missing file → false |
 | `dm_report_round_trip` | unit | a mock DM report (`mode "mock"`, `target "mock"`, `transport "dm"`, machine tag `target`/`transport "dm"`/`dm_version`/`driver_registered`) serializes and deserializes; the JSON has exactly the required top-level keys plus optional `comparison`; a sidecar DM report adds `sidecar` and its tag member; a library/dll report has neither `dm_version` nor `driver_registered`; a local report has no `transport` |
 | `comparison_dm_fence` | unit | a DM mock current tag matches only an equal DM mock baseline; it mismatches a mock/`library` baseline, a local baseline, a sidecar DM baseline, a DM baseline with a different `dm_version`, and a DM baseline with `driver_registered` false; every mismatch has empty `phases` and `enforced_exit(..., true) == 0` |
 | `dm_missing_dll_env_is_an_error` | integration | spawning `--target mock --dm --dsn "flex-odbc-perf Test" --iterations 1 --warmup 0 --out <temp>` with `FLEX_ODBC_DLL` removed (and again empty) exits 1, the `--out` file does not exist, and stderr contains `FLEX_ODBC_DLL`; no sidecar child is started |
 | `perf_script_validation` | script | each misuse exits 2, writes nothing to stdout, and names the parameter on stderr: `-Provision` without `-Dm`; `-VerifyCleanup` without `-Dm`; `-Dm -Target local`; `-Dm` with an empty `-Dsn`; explicitly supplied `-Dsn x` without `-Dm`; `-Dll p` without `-Dm` and without `-Target mock`; `-DriverName x` without `-Dm`; `-Enforce` without `-Compare`; `-RequireMatch` without `-Compare`; `-Iterations 0`; `-Warmup -1`; `-ScanRows 5` without `-Target mock`; `-Target mock -ScanRows 0`; `-Target bogus`; `-Target java/h2 -Sidecar ''`; a valid `-Target mock` (no `-Dm`) with `-Out <temp>` and `-ScanRows 200` exits 0, writes the report with `transport "library"`, and both scan page phases report two page samples (200 rows at a 100-row page) |
-| `perf_script_require_match` | script | a mock run compared with `-RequireMatch` against the checked-in Java/H2 baseline (a different machine tag) exits 4, the report's `comparison.matched` is false with no compared phases, and stderr names the file with no matching entry; a mock run compared with `-RequireMatch` against a baseline recorded on this machine exits 0 with `matched` true |
+| `perf_script_require_match` | script | a mock run compared with `-RequireMatch` against the checked-in Java/H2 baseline (a different machine tag) exits 4, the report's `comparison.matched` is false with no compared phases and `comparison.calibrator == "mock.calibrate.cpu"`, and stderr names the file with no matching entry; a mock run compared with `-RequireMatch` against a baseline recorded on this machine exits 0 with `matched` true |
 | `perf_script_dll_mode` | script | `-Target mock -Dll <missing>` (an absolute missing path under the temp directory) exits 1, stdout empty, stderr names the resolved path, and no report is written; `-Target mock -Dll <existing non-seam DLL>` (an absolute path such as `C:\Windows\System32\kernel32.dll`) exits 1, stdout empty, stderr contains `test trust seam absent`, and no report is written (proves `--dll` was passed instead of `--library`); `-Target java/h2 -Dll p` (without `-Dm`) exits 2, stdout empty, and stderr names `-Dll` |
-| `perf_script_environments` | script | `-Target mock -Environments 0`, `-Environments 0`, and `-Target local -Environments 2` each exit 2, stdout empty, and stderr names `-Environments`; `-Target mock -Iterations 2 -Warmup 0 -ScanRows 200 -Environments 2 -Out <temp>` exits 0 and the report's `mock.env.parallel` phase has `samples == 2` (the phase records one sample per iteration; a stub `cargo` on `PATH` with `CARGO_BIN_EXE_flex-odbc-perf` unset records `--environments 2` on the tool command line) |
+| `perf_script_environments` | script | `-Target mock -Environments 0`, `-Environments 0`, and `-Target local -Environments 2` each exit 2, stdout empty, and stderr names `-Environments`; `-Target mock -Iterations 2 -Warmup 0 -ScanRows 200 -Environments 2 -Out <temp>` exits 0 and the report's `mock.env.parallel` and `mock.calibrate.cpu` phases each have `samples == 2` (each phase records one sample per iteration; a stub `cargo` on `PATH` with `CARGO_BIN_EXE_flex-odbc-perf` unset records `--environments 2` on the tool command line) |
 | `perf_script_cargo_locked` | script | the script's cargo fallback is `cargo run --locked -q -p flex-odbc-perf -- ...` (a static check of the script text, or a stub `cargo` on `PATH` with `CARGO_BIN_EXE_flex-odbc-perf` unset records the arguments); the prebuilt `CARGO_BIN_EXE_flex-odbc-perf` branch is unchanged |
-| `comparison_normalizes_by_the_calibrator` | unit | with a calibrator, a machine 1.6x slower with the same ratios reports every phase at a 0% delta and no regression; a phase 40% slower relative to the calibrator reports a 40% delta and exits 3 under `--enforce`; the calibrator is recorded as `calibrator` with `scale`, is not a compared phase, and a sub-floor phase stays ungated; a run or baseline missing the calibrator is a runtime error naming the side |
-| `dm_baselines_are_valid` | unit | both checked-in baselines parse; each carries tolerance 30.0, the captured phase count (16 mock — the checked-in baseline predates the two `mock.convert.*` phases — / 11 sidecar), the target's `env.parallel` calibrator phase, at least one phase at or above the gate floor, `target`/`transport "dm"`/`driver_registered true`/a non-empty `dm_version` |
-| `dm_mock_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out target\perf\mock-dm.json` (elevated) exits 0; the file parses with `mode "mock"`, `target "mock"`, `transport "dm"`, the 18 phase names in order, `samples == iterations` for non-scan phases; the machine tag has a non-empty `dm_version` and `driver_registered == true`; `-VerifyCleanup` confirms the driver key, `ODBC Drivers` value, DSN key, and `ODBC Data Sources` value are gone; the stderr summary is captured |
-| `dm_java_h2_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup -Out target\perf\java-h2-dm.json` (elevated, jar built) exits 0; the file parses with `mode "sidecar"`, `target "sidecar"`, `transport "dm"`, the `--Sidecar` string, the 11 phase names in order, `samples == iterations`; the machine tag has the DM fields with `driver_registered == true`; cleanup verified |
+| `comparison_normalizes_by_the_calibrator` | unit | with a calibrator preference list, the first candidate present in both the run and the baseline is chosen and recorded as `calibrator` with `scale`; a machine 1.6x slower with the same ratios reports every phase at a 0% delta and no regression; a phase 40% slower relative to the calibrator reports a 40% delta and exits 3 under `--enforce`; the chosen calibrator is not a compared phase and a sub-floor phase stays ungated; a legacy baseline lacking the new calibrator falls back to the next candidate (`env.parallel`); when no candidate is present in both, it is a runtime error (exit 1) naming the side; on a machine-tag mismatch, `calibrator` is the first candidate and no phases are compared; a different CPU model still matches when normalized (`UNMATCHED_TAG_KEYS = ["cpu"]`) |
+| `dm_baselines_are_valid` | unit | both checked-in DM baselines parse; each carries tolerance 30.0, the captured phase count (16 mock — the checked-in baseline predates the two `mock.convert.*`, two `mock.lob.*`, and `mock.calibrate.cpu` phases — / 11 sidecar — predates `sidecar.calibrate.cpu`), the target's legacy `env.parallel` calibrator phase, at least one phase at or above the gate floor, `target`/`transport "dm"`/`driver_registered true`/a non-empty `dm_version`; the DM baselines are operator-refreshed and the preference-list fallback normalizes by `env.parallel` until then |
+| `dm_mock_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out target\perf\mock-dm.json` (elevated) exits 0; the file parses with `mode "mock"`, `target "mock"`, `transport "dm"`, the 21 phase names in order (including `mock.calibrate.cpu`), `samples == iterations` for iteration-counted phases; the machine tag has a non-empty `dm_version` and `driver_registered == true`; `-VerifyCleanup` confirms the driver key, `ODBC Drivers` value, DSN key, and `ODBC Data Sources` value are gone; the stderr summary is captured |
+| `dm_java_h2_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup -Out target\perf\java-h2-dm.json` (elevated, jar built) exits 0; the file parses with `mode "sidecar"`, `target "sidecar"`, `transport "dm"`, the `--Sidecar` string, the 12 phase names in order (including `sidecar.calibrate.cpu`), `samples == iterations`; the machine tag has the DM fields with `driver_registered == true`; cleanup verified |
 
 The two operator rows are never part of `cargo test -p flex-odbc-perf`: they
 are the nightly CI job's two `perf.ps1 -Dm` invocations (the unprivileged
@@ -894,13 +923,13 @@ Acceptance matrix:
 | `--local --dm --dsn x`, `--target mock --dm` (no DSN), `... --dsn x --library`, `--target mock --library --dsn x` | exit 2; stderr names the flag; stdout and report empty |
 | `--target mock --dm --dsn x` with `FLEX_ODBC_DLL` unset | exit 1; no report; stderr names `FLEX_ODBC_DLL`; no child |
 | `.\scripts\perf.ps1 -Target mock` | exit 0; `target/perf/mock.json` parses with `transport "library"`, no DM tag fields |
-| `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup` (elevated) | exit 0; `target/perf/mock-dm.json` with `transport "dm"`, `dm_version`, `driver_registered true`, 18 phases; registration removed |
-| `.\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup` (elevated, jar built) | exit 0; `target/perf/java-h2-dm.json` with `transport "dm"`, 11 phases; registration removed |
+| `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup` (elevated) | exit 0; `target/perf/mock-dm.json` with `transport "dm"`, `dm_version`, `driver_registered true`, 21 phases; registration removed |
+| `.\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup` (elevated, jar built) | exit 0; `target/perf/java-h2-dm.json` with `transport "dm"`, 12 phases; registration removed |
 | `.\scripts\perf.ps1 -Dm -Target local`, `-Provision` without `-Dm`, `-Dsn` without `-Dm` | exit 2; stderr names the parameter; stdout empty |
-| `.\scripts\perf.ps1 -Target mock -Dll <path>` (test-trust-roots DLL) | exit 0; report parses with `transport "dll"`, 18 phases; `FLEX_ODBC_DLL` exported; `--dll <path>` passed instead of `--library` |
+| `.\scripts\perf.ps1 -Target mock -Dll <path>` (test-trust-roots DLL) | exit 0; report parses with `transport "dll"`, 21 phases; `FLEX_ODBC_DLL` exported; `--dll <path>` passed instead of `--library` |
 | `.\scripts\perf.ps1 -Target mock -Dll <missing>` | exit 1; stderr names the resolved path; no report |
 | `.\scripts\perf.ps1 -Target mock -Dll <non-seam DLL>` | exit 1; stderr contains `test trust seam absent`; no report |
-| `.\scripts\perf.ps1 -Target mock -Iterations 2 -Environments 2` | exit 0; report's `mock.env.parallel` has `samples == 2` |
+| `.\scripts\perf.ps1 -Target mock -Iterations 2 -Environments 2` | exit 0; report's `mock.env.parallel` and `mock.calibrate.cpu` each have `samples == 2` |
 | `.\scripts\perf.ps1 -Environments 0`, `.\scripts\perf.ps1 -Target local -Environments 2`, `.\scripts\perf.ps1 -Target java/h2 -Dll p` | exit 2; stderr names the parameter; stdout empty |
 | `cargo run -q -p flex-odbc-perf -- --target mock --dm --dsn "<dsn>" --compare <mock-dm baseline>` with a mismatch | exit 0; `comparison.matched` false; no gate |
 | the same run with `--require-match` | exit 4; `comparison.matched` false; stderr names the baseline |
@@ -934,6 +963,8 @@ Per-scenario outcome:
 | `driver_registered_lookup` | host-only tooling | red: no `driver_registered` | **green** |
 | `dm_report_round_trip` | host-only tooling | red: the report has no `transport "dm"` or DM tag fields | **green** |
 | `comparison_dm_fence` | host-only tooling | red: the fence ignores `dm_version`/`driver_registered` | **green** |
+| `comparison_normalizes_by_the_calibrator` | host-only tooling | red: `compare` takes a single calibrator name, not a preference list | **green** |
+| `dm_baselines_are_valid` | host-only tooling | red: the DM baselines stay 16/11 with `env.parallel` until the operator refresh | **green** (16/11, `env.parallel`; the preference-list fallback normalizes by it) |
 | `dm_missing_dll_env_is_an_error` | host-only tooling | red: `--dm` is a usage error (exit 2) | **green** |
 | `perf_script_validation` | host-only tooling | red: `-Dm`, `-Dsn`, `-Dll`, `-Provision`, `-VerifyCleanup` are unknown parameters | **green** |
 | `perf_script_dll_mode` | host-only tooling | red: `-Dll` without `-Dm` is a usage error and the mock target always passes `--library` | **green** |
@@ -995,6 +1026,17 @@ Per-scenario outcome:
 - **Names do not collide with the DM tier.** The perf script defaults to driver
   `flex-odbc-perf` and DSN `flex-odbc-perf Test`; `scripts/test-dm.ps1` and the
   CI `Driver Manager tier` keep `flex-odbc`/`flex-odbc Test`.
+- **Calibrator preference list and legacy DM baselines.** `report::compare`
+  takes a calibrator preference list (`mock`: `["mock.calibrate.cpu",
+  "mock.env.parallel"]`; `sidecar`: `["sidecar.calibrate.cpu",
+  "sidecar.env.parallel"]`; `--local`: none). The checked-in DM baselines
+  (`mock-dm.json`, `java-h2-dm.json`) are runner-tagged and operator-refreshed,
+  so they stay at 16/11 phases with `env.parallel` until the operator refresh;
+  the fallback keeps the nightly normalized by `env.parallel` until then.
+  `tools/perf/baselines/java-h2.json` is regenerated on this machine with 12
+  phases and `sidecar.calibrate.cpu`. When no candidate is present in both the
+  run and the baseline, the runtime error names the side lacking a candidate;
+  if each side has a different candidate, it names both.
 - **No reference fetch.** The digests are reused verbatim from
   `perf-mock.md`; the timed calls are unchanged, and the DM's setup
   `SQLDriverConnect` is not a timed call. There is no capture question to
@@ -1026,15 +1068,24 @@ baseline, report-only" outcome above; everything else in this spec still holds.
   RAM, rustc version, and DM version. Two AMD runners differed by 1.4–1.7x on
   every gated phase, so neither an absolute gate nor a per-CPU baseline set
   can work — the pool's model changes every run. Dividing each phase's p95 by
-  the run's `env.parallel` phase over the baseline's collapses that 1.7x
-  machine difference to within ±10% on the gated phases, so one baseline per
-  target serves every runner and the CPU model is not matched. The calibrator
-  itself is the scale, not a compared phase.
-- **Ratio-gate blind spot.** A slowdown that scales the calibrator too — one
-  confined to the parallel path, or one that slows every phase uniformly —
-  leaves the ratios unchanged and is not gated. The absolute per-phase deltas
-  remain in the report; catching it automatically needs a host-side
-  calibration phase, recorded in `docs/deferred.md`.
+  the run's calibrator phase over the baseline's (the host-side
+  `*.calibrate.cpu` phase when both sides have it, else the legacy
+  `*.env.parallel` phase) collapses that 1.7x machine difference to within
+  ±10% on the gated phases, so one baseline per target serves every runner and
+  the CPU model is not matched. The calibrator itself is the scale, not a
+  compared phase.
+- **Ratio-gate blind spot (resolved).** A slowdown that scales the calibrator
+  too — one confined to the parallel path, or one that slows every phase
+  uniformly — leaves the ratios unchanged and is not gated. The host-side
+  calibration phase (`mock.calibrate.cpu` / `sidecar.calibrate.cpu`) fixes
+  this: it runs fixed CPU work in the benchmark process with no driver call,
+  so a driver-wide slowdown raises every ratio. The comparison prefers the new
+  calibrator and falls back to `env.parallel` for a baseline that lacks it;
+  the checked-in DM baselines pick up the new calibrator on the operator
+  refresh. The absolute per-phase deltas remain in the report. The
+  `DEF-2026-12-16-the-nightly-ratio-gate-is-blind-to-a-mac` deferred entry is
+  resolved; `DEF-2026-12-16-the-checked-in-mock-driver-manager-basel` is
+  extended to cover both DM baselines and the new calibrator phase.
 - **Gate floor.** A phase whose baseline p95 is below 100 µs is compared and
   reported with `gated: false`, and can never fail the run. At 2–99 µs the p95
   is dominated by timer granularity and syscall jitter — the 2026-12-16
@@ -1063,6 +1114,14 @@ baseline, report-only" outcome above; everything else in this spec still holds.
      `tools/perf/baselines/java-h2-dm.json` through a reviewed pull request.
   4. `gh workflow run perf-benchmark.yml --ref <branch> -f perf_compare=true`
      validates the enforced path before the pull request merges.
+
+  The DM baselines are runner-tagged and operator-refreshed (DM registration
+  needs elevation); they stay at 16/11 phases with `env.parallel` until the
+  operator refresh, and the preference-list fallback keeps the nightly
+  normalized by `env.parallel` until then. The library baseline
+  `tools/perf/baselines/java-h2.json` is regenerated on this machine in this
+  task (library transport, this machine's tag) and carries 12 phases with
+  `sidecar.calibrate.cpu` and `tolerance_percent: 50.0`.
 - **Notification.** GitHub sends scheduled-workflow notifications to the user
   who last modified the cron lines, at that account's notification email. No
   mail action, allowlist entry, or SMTP secret is involved, so nothing

@@ -240,7 +240,7 @@ pub fn run(
 mod tests {
     use super::PHASES;
 
-    const ALL: [&str; 20] = [
+    const ALL: [&str; 21] = [
         "mock.env.handshake",
         "mock.connect",
         "mock.prepare",
@@ -253,6 +253,7 @@ mod tests {
         "mock.wide.exec_direct",
         "mock.wide.info",
         "mock.env.parallel",
+        "mock.calibrate.cpu",
         "mock.convert.query",
         "mock.convert.page",
         "mock.scan.getdata.call",
@@ -266,7 +267,7 @@ mod tests {
     #[test]
     fn convert_phase_names() {
         assert_eq!(PHASES, ["mock.convert.query", "mock.convert.page"]);
-        assert_eq!(crate::mock::PHASES.len(), 20);
+        assert_eq!(crate::mock::PHASES.len(), 21);
         assert_eq!(crate::mock::PHASES, ALL);
     }
 }

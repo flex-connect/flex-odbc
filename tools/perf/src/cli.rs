@@ -73,6 +73,9 @@ pub(crate) const DEFAULT_SCAN_ROWS: usize = 1_000_000;
 pub(crate) const DEFAULT_ENVIRONMENTS: usize = 4;
 
 /// Parse the process arguments. The first element is the program name.
+#[allow(clippy::too_many_lines)]
+// Every flag is parsed in one pass so duplicate and conflict errors stay in
+// argument order.
 pub fn parse_args<I>(args: I) -> Result<Parsed, String>
 where
     I: IntoIterator<Item = OsString>,
@@ -326,11 +329,11 @@ where
             ));
         }
     }
-    let transport = match (library, dll.is_some(), dm) {
-        (true, false, false) => TransportChoice::Library,
-        (false, true, false) => TransportChoice::Dll(dll.expect("--dll is set")),
-        (false, false, true) => TransportChoice::Dm,
-        (false, false, false) => {
+    let transport = match (library, dll, dm) {
+        (true, None, false) => TransportChoice::Library,
+        (false, Some(path), false) => TransportChoice::Dll(path),
+        (false, None, true) => TransportChoice::Dm,
+        (false, None, false) => {
             return Err(format!(
                 "--target {target_name} requires exactly one of --library, --dll, or --dm"
             ));

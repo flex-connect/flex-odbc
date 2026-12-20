@@ -55,6 +55,9 @@ fn rows_in_page(page: usize) -> usize {
 /// Stream one positioned row's LOB value in `LOB_READ_BYTES` parts. Each
 /// data-bearing call is timed into `samples` when it is given; the terminating
 /// `SQL_NO_DATA` call is not a sample.
+#[allow(clippy::panic)]
+// A failed ODBC call aborts the phase run; `capture_panic` turns it into an
+// error message and exit 1.
 fn read_row(
     transport: &dyn Transport,
     stmt: SQLHSTMT,

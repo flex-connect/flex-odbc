@@ -1,6 +1,6 @@
-//! The eleven sidecar phases: environment lifecycle, connect, prepare/execute,
+//! The twelve sidecar phases: environment lifecycle, connect, prepare/execute,
 //! the per-row `SQLGetData` and bound-fetch variants, catalog, info, wide
-//! entrypoints, and N independent environments.
+//! entrypoints, N independent environments, and the host-side calibration.
 //!
 //! The workload drives the Java/H2 sample's two customers queries; the
 //! perf-owned `--serve` sidecar answers the same queries for the tests.
@@ -17,12 +17,12 @@ use crate::local::TimestampStruct;
 use crate::mock::client::Transport;
 use crate::mock::workload::{
     alloc_dbc, alloc_env, alloc_stmt, check, close_cursor, driver_connect, free_stmt_handle,
-    measure, prepare, set_odbc3,
+    measure, phase_calibrate_cpu, prepare, set_odbc3,
 };
 use crate::report::PhaseSamples;
 
-/// The eleven sidecar phase names, in report order.
-pub const PHASES: [&str; 11] = [
+/// The twelve sidecar phase names, in report order.
+pub const PHASES: [&str; 12] = [
     "sidecar.env.handshake",
     "sidecar.connect",
     "sidecar.prepare",
@@ -34,6 +34,7 @@ pub const PHASES: [&str; 11] = [
     "sidecar.wide.exec_direct",
     "sidecar.wide.info",
     "sidecar.env.parallel",
+    "sidecar.calibrate.cpu",
 ];
 
 const SMALL_QUERY: &str = "select customer_id from customers order by customer_id\0";
@@ -512,7 +513,7 @@ fn phase_env_parallel(
     }
 }
 
-/// Run the eleven phases in report order.
+/// Run the twelve phases in report order.
 pub fn run(
     transport: &dyn Transport,
     connection_text: &[u8],
@@ -539,6 +540,7 @@ pub fn run(
         phase_wide_exec_direct(transport, dbc, iterations, warmup),
         phase_wide_info(transport, dbc, iterations, warmup),
         phase_env_parallel(transport, connection_text, iterations, warmup, environments),
+        phase_calibrate_cpu("sidecar.calibrate.cpu", iterations, warmup),
     ];
 
     check(transport.disconnect(dbc), "SQLDisconnect (shared)");

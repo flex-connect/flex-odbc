@@ -1,5 +1,7 @@
 //! The `scripts/perf.ps1` usage matrix and its report-only mock run.
 
+#![allow(clippy::expect_used, clippy::panic)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -210,6 +212,7 @@ fn perf_script_require_match() {
         serde_json::from_str(&fs::read_to_string(&out).expect("the report is written"))
             .expect("the report parses");
     assert_eq!(report["comparison"]["matched"], false);
+    assert_eq!(report["comparison"]["calibrator"], "mock.calibrate.cpu");
     assert!(
         report["comparison"]["phases"]
             .as_array()
@@ -348,7 +351,7 @@ fn perf_script_environments() {
         }
     });
 
-    // The parallel phase records one sample per iteration.
+    // The parallel and calibration phases record one sample per iteration.
     let directory = tempfile::tempdir().expect("a temporary directory");
     let out = directory.path().join("mock.json");
     let output = run(&[
@@ -376,11 +379,13 @@ fn perf_script_environments() {
         serde_json::from_str(&fs::read_to_string(&out).expect("the report is written"))
             .expect("the report parses");
     let phases = report["phases"].as_array().expect("a phase array");
-    let parallel = phases
-        .iter()
-        .find(|phase| phase["name"] == "mock.env.parallel")
-        .expect("the report has mock.env.parallel");
-    assert_eq!(parallel["samples"], 2);
+    for name in ["mock.env.parallel", "mock.calibrate.cpu"] {
+        let entry = phases
+            .iter()
+            .find(|phase| phase["name"] == name)
+            .unwrap_or_else(|| panic!("the report has {name}"));
+        assert_eq!(entry["samples"], 2, "{name}");
+    }
 
     // The cargo fallback passes `--environments 2` through to the tool.
     let (stub_bin, args_file) = stub_cargo(directory.path());

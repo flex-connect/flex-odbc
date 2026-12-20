@@ -289,21 +289,20 @@ impl PerfSession {
         query: &str,
         page_size: usize,
         max_bytes: u32,
-    ) -> (flex_odbc_proto::Result, flex_odbc_proto::Page, u64) {
+    ) -> Option<(flex_odbc_proto::Result, flex_odbc_proto::Page, u64)> {
         let key = (query.trim().to_lowercase(), page_size, max_bytes);
         if let Some(entry) = self.bench.get(&key) {
-            return entry.clone();
+            return Some(entry.clone());
         }
-        let result = result::result(query).expect("a known query result");
-        let (page, next_row) = result::page_at(query, 1, page_size, max_bytes, self.scan_rows)
-            .expect("page 1 of a known query");
+        let result = result::result(query)?;
+        let (page, next_row) = result::page_at(query, 1, page_size, max_bytes, self.scan_rows)?;
         #[cfg(test)]
         {
             self.bench_builds += 1;
         }
         let entry = (result, page, next_row);
         self.bench.insert(key, entry.clone());
-        entry
+        Some(entry)
     }
 
     /// The result metadata the cache holds for a query, or the pure
@@ -321,6 +320,8 @@ impl PerfSession {
 }
 
 impl SessionHandler for PerfSession {
+    #[allow(clippy::too_many_lines)]
+    // The dispatch match mirrors the protocol envelope, one arm per request.
     fn call(&mut self, request: Request, _token: CancelToken) -> SessionReply {
         let Request {
             protocol_version,
@@ -496,14 +497,15 @@ impl SessionHandler for PerfSession {
                     return self.error(request_id, "HY010", "no cursor", connection_id);
                 };
                 let page_size = Self::page_size(max_rows);
-                let (page, next_row) = result::page_at(
+                let Some((page, next_row)) = result::page_at(
                     &cursor.query,
                     cursor.next_row,
                     page_size,
                     max_bytes,
                     self.scan_rows,
-                )
-                .expect("a known query page");
+                ) else {
+                    return self.error(request_id, "42000", "unknown query", connection_id);
+                };
                 cursor.next_row = next_row;
                 operation_reply(
                     request_id,
@@ -612,12 +614,19 @@ impl PerfSession {
         let page_size = Self::page_size(max_rows);
         let (result, page, next_row) = match self.mode {
             Mode::BenchFloor => return self.ok(request_id, connection_id),
-            Mode::Bench => self.bench_entry(query, page_size, max_bytes),
+            Mode::Bench => match self.bench_entry(query, page_size, max_bytes) {
+                Some(entry) => entry,
+                None => return self.error(request_id, "42000", "unknown query", connection_id),
+            },
             Mode::Ok => {
-                let result = result::result(query).expect("a known query result");
-                let (page, next_row) =
+                let Some(result) = result::result(query) else {
+                    return self.error(request_id, "42000", "unknown query", connection_id);
+                };
+                let Some((page, next_row)) =
                     result::page_at(query, 1, page_size, max_bytes, self.scan_rows)
-                        .expect("page 1 of a known query");
+                else {
+                    return self.error(request_id, "42000", "unknown query", connection_id);
+                };
                 (result, page, next_row)
             }
         };
@@ -658,7 +667,7 @@ mod tests {
             }
         }
         match kind(&cells[2]) {
-            value::Kind::Bit(bit) => assert_eq!(*bit, i % 2 == 0, "bit_col"),
+            value::Kind::Bit(bit) => assert_eq!(*bit, i.is_multiple_of(2), "bit_col"),
             _ => panic!("column 2 is not bit"),
         }
         match kind(&cells[3]) {
@@ -1130,5 +1139,52 @@ mod tests {
             reply.response.body.as_ref().expect("a body"),
             response::Body::GetInfo(info) if info.success
         ));
+    }
+
+    /// An unknown query is `42000` in both `ok` and `bench` modes, on
+    /// `exec_direct`, `prepare`, a `fetch` whose cursor holds an unknown
+    /// query, and `first_page` itself.
+    #[test]
+    fn server_unknown_query_42000() {
+        const UNKNOWN: &str = "select n from unknown";
+        for (label, mode) in [("ok", Mode::Ok), ("bench", Mode::Bench)] {
+            let (mut session, connection_id) = connected(mode);
+
+            let reply = exec_direct(&mut session, connection_id, 1, UNKNOWN, 10);
+            let executed = operation(&reply);
+            assert!(!executed.success, "exec_direct {label}");
+            assert_eq!(executed.sql_state, "42000", "exec_direct {label}");
+
+            let reply = session.call_with_token(request(
+                11,
+                request::Body::Prepare(PrepareRequest {
+                    connection_id,
+                    statement_id: 2,
+                    query: UNKNOWN.to_owned(),
+                }),
+            ));
+            let prepared = operation(&reply);
+            assert!(!prepared.success, "prepare {label}");
+            assert_eq!(prepared.sql_state, "42000", "prepare {label}");
+
+            // `execute` replays a prepared query, so an unknown query reaches
+            // the fetch path only through a cursor; insert one directly.
+            session.cursors.insert(
+                (connection_id, 3),
+                Cursor {
+                    query: UNKNOWN.to_owned(),
+                    next_row: 1,
+                },
+            );
+            let reply = fetch(&mut session, connection_id, 3, 12);
+            let fetched = operation(&reply);
+            assert!(!fetched.success, "fetch {label}");
+            assert_eq!(fetched.sql_state, "42000", "fetch {label}");
+
+            let reply = session.first_page(13, connection_id, 4, UNKNOWN, PAGE_SIZE as u32, 0);
+            let first = operation(&reply);
+            assert!(!first.success, "first_page {label}");
+            assert_eq!(first.sql_state, "42000", "first_page {label}");
+        }
     }
 }

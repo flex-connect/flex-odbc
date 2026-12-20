@@ -1,12 +1,14 @@
 //! End-to-end acceptance for the `--target sidecar` benchmark.
 
+#![allow(clippy::expect_used, clippy::panic)]
+
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
 use serde_json::Value;
 
-const PHASES: [&str; 11] = [
+const PHASES: [&str; 12] = [
     "sidecar.env.handshake",
     "sidecar.connect",
     "sidecar.prepare",
@@ -18,6 +20,7 @@ const PHASES: [&str; 11] = [
     "sidecar.wide.exec_direct",
     "sidecar.wide.info",
     "sidecar.env.parallel",
+    "sidecar.calibrate.cpu",
 ];
 
 fn run(args: &[&str]) -> Output {
@@ -102,6 +105,14 @@ fn sidecar_report_covers_phases() {
         assert_eq!(entry["samples"].as_u64(), Some(3), "{name}");
         assert_metrics(entry);
     }
+    let calibrate = report["phases"]
+        .as_array()
+        .expect("a phase array")
+        .iter()
+        .find(|phase| phase["name"] == "sidecar.calibrate.cpu")
+        .expect("the calibrator phase is present");
+    assert_eq!(calibrate["samples"].as_u64(), Some(3));
+    assert_metrics(calibrate);
 }
 
 #[test]
