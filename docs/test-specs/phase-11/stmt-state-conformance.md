@@ -82,11 +82,24 @@ Quotes are verbatim.
 
 ### SQLSetPos
 
+- `RowNumber`: "Position of the row in the rowset on which to perform the
+  operation specified with the *Operation* argument. If *RowNumber* is 0, the
+  operation applies to every row in the rowset."
+- "The *RowNumber* argument specifies the number of the row in the rowset on
+  which to perform the operation specified by the *Operation* argument. If
+  *RowNumber* is 0, the operation applies to every row in the rowset.
+  *RowNumber* must be a value from 0 to the number of rows in the rowset."
+- "In the C language, arrays are 0-based and the *RowNumber* argument is
+  1-based. For example, to update the fifth row of the rowset, an application
+  modifies the rowset buffers at array index 4 but specifies a *RowNumber* of
+  5."
 - "All operations position the cursor on the row specified by RowNumber."
 - `SQL_POSITION`: "The driver positions the cursor on the row specified by
   RowNumber. The contents of the row status array pointed to by the
   SQL_ATTR_ROW_OPERATION_PTR statement attribute are ignored for the
   SQL_POSITION Operation."
+- `SQL_REFRESH`: "The driver positions the cursor on the row specified by
+  *RowNumber* and refreshes data in the rowset buffers for that row."
 - `HY109`: "The Operation argument was SQL_UPDATE, SQL_DELETE, or SQL_REFRESH,
   and the row identified by the RowNumber argument had been deleted or had not
   been fetched. (DM) The RowNumber argument was 0, and the Operation argument
@@ -272,8 +285,11 @@ In scope (fourteen host conformance fixes):
     `clear_prepared`.
 13. **`SQLGetDiagField` header fields ignore `rec_number`**; verify against the
     reference and pin the behavior.
-14. **`SQLSetPos` `SQL_POSITION` updates `RowsetPosition`** so a later
-    `SQLSetPos` row operation uses the updated position.
+14. **`SQLSetPos` `SQL_POSITION` keeps the rowset start.** `SQL_POSITION`
+    positions the cursor on the row within the current rowset and does not
+    move the rowset start; `RowNumber` is the row in the current rowset, so a
+    later `SQL_REFRESH` with `RowNumber` 1 targets the rowset's first row
+    (absolute row 1), not the positioned row.
 
 Out of scope:
 
@@ -348,7 +364,7 @@ contract.
 | `catalog_and_describe_param_use_query_timeout` | 11 | `SQLTables` and `SQLDescribeParam` time out with `HYT00` under `SQL_ATTR_QUERY_TIMEOUT`; `SQLGetInfo` stays `HYT01` under `SQL_ATTR_CONNECTION_TIMEOUT` |
 | `get_type_info_resets_the_catalog_state` | 12 | `SQLGetTypeInfo` replaces the prepared/executed state and IRD; `SQLExecute` is `HY010`; the 19-column catalog is installed |
 | `diag_header_fields_ignore_rec_number` | 13 | `SQL_DIAG_NUMBER`, `SQL_DIAG_RETURNCODE`, `SQL_DIAG_CURSOR_ROW_COUNT`, and `SQL_DIAG_ROW_COUNT` ignore `RecNumber`; `SQL_DIAG_CURSOR_ROW_COUNT`/`SQL_DIAG_ROW_COUNT` on non-statement handles are `SQL_ERROR` |
-| `set_pos_position_updates_rowset_position` | 14 | After `SQL_POSITION` on row 2 of a 3-row rowset, `SQL_ATTR_ROW_NUMBER` is 2 and `SQL_REFRESH` with `RowNumber` 1 refreshes absolute row 2 |
+| `set_pos_position_keeps_the_rowset_start` | 14 | After `SQL_POSITION` on row 2 of a 3-row rowset, `SQL_ATTR_ROW_NUMBER` is 2; `SQL_REFRESH` with `RowNumber` 1 refreshes absolute row 1 (the rowset's first row) and `SQL_ATTR_ROW_NUMBER` becomes 1; `SQL_REFRESH` with `RowNumber` 2 refreshes absolute row 2 and `SQL_ATTR_ROW_NUMBER` becomes 2 |
 
 Scenario 11 waits out the mock's 2 s bounded hold after each `HYT00` and uses a
 fresh environment for the `SQLDescribeParam` phase, because the mock fixes its
@@ -383,7 +399,7 @@ Per-scenario outcome:
 | `catalog_and_describe_param_use_query_timeout` | host-only tooling | red: catalog/describe-param use connection timeout (`HYT01`) | **green** |
 | `get_type_info_resets_the_catalog_state` | host-only tooling | red: the need-data gate is missing; the state reset is pinned | **green** |
 | `diag_header_fields_ignore_rec_number` | host-only tooling | red: `SQL_DIAG_ROW_COUNT` is treated as a record field | **green** |
-| `set_pos_position_updates_rowset_position` | host-only tooling | red: `RowsetPosition` stays at the old rowset start | **green** |
+| `set_pos_position_keeps_the_rowset_start` | host-only tooling | red: `SQL_POSITION` moves `RowsetPosition`, so `SQL_REFRESH` with `RowNumber` 1 refreshes absolute row 2 | **green** |
 
 ## Conflicts / pending
 
@@ -423,13 +439,14 @@ Per-scenario outcome:
   `SQLGetDiagField` "always returns an error in this state when DiagIdentifier
   is SQL_DIAG_ROW_COUNT"; the test pins `SQL_ERROR` there and `SQL_SUCCESS` in
   S4/S5.
-- **`SQLSetPos(SQL_POSITION)` and `RowsetPosition` (divergence 14).** The
-  reference defines `RowNumber` as the row in the current rowset and
-  `SQL_POSITION` positions the cursor within the rowset without moving it; the
-  task goal and scenario 14 pin `SQL_POSITION` updating `RowsetPosition` so a
-  later `SQL_REFRESH` with `RowNumber` 1 targets the positioned row. Recorded
-  as a documented deviation in `docs/deferred/open.md`
-  (`DEF-2026-12-19-sqlsetpos-position-moves-the-rowset`).
+- **`SQLSetPos(SQL_POSITION)` and `RowsetPosition` (divergence 14) — resolved.**
+  The reference defines `RowNumber` as the row in the current rowset and
+  `SQL_POSITION` positions the cursor within the rowset without moving it.
+  Scenario 14 now pins the reference behavior: `SQL_POSITION` on row 2 leaves
+  the rowset start at row 1, so `SQL_REFRESH` with `RowNumber` 1 refreshes
+  absolute row 1. The earlier task-goal deviation
+  (`DEF-2026-12-19-sqlsetpos-position-moves-the-rowset`) is closed by the
+  coder.
 - **`SQLSetConnectAttr` need-data gate.** The reference's `SQLSetConnectAttr`
   `HY010` covers a statement on the connection in `SQL_NEED_DATA`; the task's
   14 divergences did not list this entrypoint. Recorded as a follow-up in

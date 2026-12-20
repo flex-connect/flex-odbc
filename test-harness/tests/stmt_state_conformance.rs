@@ -1938,11 +1938,11 @@ fn diag_header_fields_ignore_rec_number() {
 }
 
 // -------------------------------------------------------------------------
-// 14. SQLSetPos SQL_POSITION updates RowsetPosition
+// 14. SQLSetPos SQL_POSITION keeps the rowset start
 // -------------------------------------------------------------------------
 
 #[test]
-fn set_pos_position_updates_rowset_position() {
+fn set_pos_position_keeps_the_rowset_start() {
     let config = SidecarConfig::new(mock());
     config.set_mode("set-pos");
     let env = alloc_env();
@@ -1995,21 +1995,40 @@ fn set_pos_position_updates_rowset_position() {
         "SQL_POSITION positions the cursor on row 2"
     );
 
-    // A later row operation with RowNumber 1 targets the positioned row (2).
+    // RowNumber is the row in the current rowset, so SQL_REFRESH with
+    // RowNumber 1 targets the rowset's first row (absolute row 1), not the
+    // positioned row 2.
     assert_eq!(
         set_pos(stmt, 1, SQL_REFRESH, SQL_LOCK_NO_CHANGE),
         SQL_SUCCESS,
-        "SQL_REFRESH: {}",
+        "SQL_REFRESH row 1: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        data, 1,
+        "SQL_REFRESH with RowNumber 1 refreshes absolute row 1"
+    );
+    assert_eq!(
+        get_ulen(stmt, SQL_ATTR_ROW_NUMBER),
+        (SQL_SUCCESS, 1),
+        "the refreshed row is absolute row 1"
+    );
+
+    // SQL_REFRESH with RowNumber 2 targets absolute row 2.
+    assert_eq!(
+        set_pos(stmt, 2, SQL_REFRESH, SQL_LOCK_NO_CHANGE),
+        SQL_SUCCESS,
+        "SQL_REFRESH row 2: {}",
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
     assert_eq!(
         data, 2,
-        "SQL_REFRESH with RowNumber 1 refreshes the positioned row 2"
+        "SQL_REFRESH with RowNumber 2 refreshes absolute row 2"
     );
     assert_eq!(
         get_ulen(stmt, SQL_ATTR_ROW_NUMBER),
         (SQL_SUCCESS, 2),
-        "the refreshed row is the positioned row"
+        "the refreshed row is absolute row 2"
     );
 
     config.clear_mode();
