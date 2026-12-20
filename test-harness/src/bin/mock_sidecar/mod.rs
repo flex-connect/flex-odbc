@@ -5847,8 +5847,56 @@ mod grpc_mode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::handlers::statement::{split_batch, substitute_parameters};
     use flex_odbc::odbc::sql_normalize::mappings::normalize_units;
     use std::collections::HashSet;
+
+    fn integer_parameter(number: u32, integer: i64) -> Parameter {
+        Parameter {
+            number,
+            sql_type: SQL_INTEGER,
+            value: Some(Cell {
+                null: false,
+                value: Some(Value {
+                    kind: Some(value::Kind::Integer(integer)),
+                }),
+            }),
+            input_output_type: 0,
+        }
+    }
+
+    #[test]
+    fn split_batch_ignores_semicolons_in_literals_and_comments() {
+        assert_eq!(
+            split_batch("select ';' as x; select 1"),
+            vec!["select ';' as x", "select 1"]
+        );
+        assert_eq!(
+            split_batch("select 1 -- ;\n; select 2"),
+            vec!["select 1 -- ;", "select 2"]
+        );
+        assert_eq!(
+            split_batch("select 1 /* ; */; select 2"),
+            vec!["select 1 /* ; */", "select 2"]
+        );
+        assert_eq!(
+            split_batch("create procedure p as begin set nocount on; set @x = 1; end; select 1"),
+            vec![
+                "create procedure p as begin set nocount on; set @x = 1; end",
+                "select 1"
+            ]
+        );
+    }
+
+    #[test]
+    fn substitute_parameters_rejects_non_contiguous_bindings() {
+        let error = substitute_parameters(
+            "select ?, ?",
+            &[integer_parameter(1, 1), integer_parameter(3, 2)],
+        )
+        .expect_err("non-contiguous bindings are 07002");
+        assert_eq!(error.0, "07002");
+    }
 
     /// The many_rows golden case is executed here with an explicit 100-row
     /// page, so the first page stops at 100 rows and the remaining 47 wait for

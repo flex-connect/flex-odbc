@@ -1571,7 +1571,7 @@ host processes `output_parameters` in ascending `number` order:
   buffer and indicator is left untouched.
 - `SQL_PARAM_OUTPUT` with both pointers null discards the returned value.
 
-### Sidecar convention (mock and the three samples)
+### Sidecar convention (mock and the Java sample)
 
 The mock and the Java sample (`samples/java-sample/`, the strict-acceptance
 sidecar that replays the golden set) return deterministic, type-correct output
