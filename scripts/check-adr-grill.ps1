@@ -157,9 +157,27 @@ function Get-BaselineText {
     param([string]$Root, [string]$Ref, [string]$RelativePath)
 
     if (-not $Ref) { return $null }
-    $lines = & git -C $Root show ("{0}:{1}" -f $Ref, $RelativePath) 2>$null
-    if ($LASTEXITCODE -ne 0) { return $null }
-    return ($lines -join "`n")
+    # Decode git's stdout as UTF-8 explicitly. A hidden or redirected child
+    # process has an OEM console code page, and PowerShell would otherwise
+    # decode the UTF-8 blob with it, so a notes file with non-ASCII text would
+    # never compare equal to its baseline and would be validated as modified.
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = 'git'
+    foreach ($argument in @('-C', $Root, 'show', ("{0}:{1}" -f $Ref, $RelativePath))) {
+        $psi.ArgumentList.Add($argument)
+    }
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $psi.CreateNoWindow = $true
+    $process = [System.Diagnostics.Process]::Start($psi)
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
+    $process.WaitForExit()
+    [void]$stderr.GetAwaiter().GetResult()
+    if ($process.ExitCode -ne 0) { return $null }
+    return $stdout.GetAwaiter().GetResult()
 }
 
 function Invoke-AdrGrillCheck {
@@ -338,6 +356,37 @@ function Invoke-SelfTest {
         $crlf = Invoke-AdrGrillCheck -Root $tempRoot -Baseline 'HEAD'
         $crlfMessages = @($crlf.Findings | ForEach-Object { $_.Message })
         Assert-Findings 'scan-unchanged-notes-crlf-skipped' $crlfMessages ''
+        # A notes file with non-ASCII text must still match its baseline when
+        # the console output encoding is not UTF-8 (a hidden gate child uses
+        # the OEM code page). The legacy row would fail validation if the
+        # unchanged file were treated as modified.
+        $legacyNotes = (@(
+                '# ADR 0015-0017 grill notes',
+                '',
+                '## Method',
+                '',
+                '- reference — checked the ODBC pages.',
+                '- adversarial — attacked the migration.',
+                '',
+                '## Final status',
+                '',
+                '| ID | Status | Note |',
+                '|---|---|---|',
+                '| G11 | resolved | legacy status row |'
+            ) -join "`n")
+        Set-Content -LiteralPath (Join-Path $adrDir '0015-old.md') -Value "# 0015 — Old`n`n## Context" -NoNewline
+        Set-Content -LiteralPath (Join-Path $adrDir '0015-0017-grill-notes.md') -Value $legacyNotes -NoNewline
+        & git -C $tempRoot add -A 2>$null | Out-Null
+        & git -C $tempRoot -c user.name=test -c user.email=test@example.com commit -q -m unicode 2>$null | Out-Null
+        $savedEncoding = [Console]::OutputEncoding
+        try {
+            [Console]::OutputEncoding = [System.Text.Encoding]::ASCII
+            $unicode = Invoke-AdrGrillCheck -Root $tempRoot -Baseline 'HEAD'
+            $unicodeMessages = @($unicode.Findings | ForEach-Object { $_.Message })
+            Assert-Findings 'scan-unchanged-notes-non-utf8-console' $unicodeMessages ''
+        } finally {
+            [Console]::OutputEncoding = $savedEncoding
+        }
         Set-Content -LiteralPath (Join-Path $adrDir '0023-new.md') -Value "# 0023 — New`n`n## Context" -NoNewline
         $dirty = Invoke-AdrGrillCheck -Root $tempRoot -Baseline 'HEAD'
         $dirtyMessages = @($dirty.Findings | ForEach-Object { $_.Message })
