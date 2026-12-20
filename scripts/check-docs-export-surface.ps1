@@ -378,7 +378,7 @@ function Invoke-Scan {
     if ($ExportReadable) {
         # (a) Conformance matrix: first-column names are exports, and every export
         # has a row.
-        $MatrixPath = Join-Path $Root "docs\conformance-matrix.md"
+        $MatrixPath = Join-Path $Root "docs\developer\conformance-matrix.md"
         $MatrixLines = Read-DocLines $MatrixPath
         if ($null -ne $MatrixLines) {
             $MatrixNames = New-Object System.Collections.Generic.List[string]
@@ -419,7 +419,7 @@ function Invoke-Scan {
 
         # (b) ODBC support matrix: documented entrypoints are exports; the Not
         # supported table lists only non-exports.
-        $SupportPath = Join-Path $Root "docs\odbc-support.md"
+        $SupportPath = Join-Path $Root "docs\user\odbc-support.md"
         $SupportLines = Read-DocLines $SupportPath
         if ($null -ne $SupportLines) {
             $InNotSupported = $false
@@ -478,8 +478,8 @@ function Invoke-Scan {
 
         # (c) Stated counts in the narrative must match the export list.
         $CountFiles = @(
-            "docs\conformance-matrix.md",
-            "docs\odbc-support.md",
+            "docs\developer\conformance-matrix.md",
+            "docs\user\odbc-support.md",
             "docs\roadmap.md",
             "README.md",
             "DEVELOPMENT.md"
@@ -599,12 +599,12 @@ function Invoke-SelfTest {
             'sdk/abi-tests/exported-symbols.txt' = "SQLGetData`nSQLBindCol`nSQLBindParameter`n"
             'sdk/src/lib.rs'                     = 'fn existing_test() {}'
             'test-data/expected/function-baselines.json' = '{"name": "existing_replay"}'
-            'docs/odbc-support.md'               = "# ODBC support`n`n| Function | Status |`n|---|---|`n| ``SQLGetData`` | supported |`n`n## Not supported`n`n| Function | Reason |`n|---|---|`n| ``SQLBogus`` | not implemented |`n"
+            'docs/user/odbc-support.md'          = "# ODBC support`n`n| Function | Status |`n|---|---|`n| ``SQLGetData`` | supported |`n`n## Not supported`n`n| Function | Reason |`n|---|---|`n| ``SQLBogus`` | not implemented |`n"
             'docs/roadmap.md'                    = '# Roadmap'
             'README.md'                          = '# Readme'
             'DEVELOPMENT.md'                     = '# Development'
             'docs/test-specs/phase-11/repo-hygiene-checks.md' = '# Spec'
-            'docs/conformance-matrix.md'         = $MatrixText
+            'docs/developer/conformance-matrix.md' = $MatrixText
         }
     }
 
@@ -718,7 +718,7 @@ function Invoke-SelfTest {
         $rows = @($baseRows | Where-Object { $_ -notmatch 'SQLGetData.*GUID' })
         $dir = New-BaseRepo (Get-MatrixText -CTypesRows $rows)
         $result = Invoke-Check $dir
-        Assert-Case 'missing-required-row' ($result.Code -eq 1 -and $result.Output -match 'docs/conformance-matrix\.md:1: missing C type coverage row for SQLGetData/GUID') $result.Output
+        Assert-Case 'missing-required-row' ($result.Code -eq 1 -and $result.Output -match 'docs/developer/conformance-matrix\.md:1: missing C type coverage row for SQLGetData/GUID') $result.Output
 
         # duplicate row
         $rows = @($baseRows | ForEach-Object { $_ })

@@ -12,7 +12,7 @@ unconditionally (ADR 0017 §7), so an unnormalized T-SQL spelling misses and is
 `HYC00`. `prepare` and `describe_param` stay implemented so the harness
 lifecycle marker probe runs.
 The implementer-facing contract is
-[docs/sidecar-guide.md](../../docs/sidecar-guide.md).
+[docs/developer/sidecar-guide.md](../../docs/developer/sidecar-guide.md).
 
 ## Build
 
@@ -95,7 +95,7 @@ the loopback port at each spawn and replaces `{port}`, so args without `{port}`
 are `IM001`. The host then spawns the process at the first environment
 allocation, shares it across environments, and stops it after
 `SidecarIdleTimeoutMs` with no connected connection. See
-[docs/grpc-deployment.md](../../docs/grpc-deployment.md#host-launched-sidecar).
+[docs/user/grpc-deployment.md](../../docs/user/grpc-deployment.md#host-launched-sidecar).
 
 The CSV backend loads `customers.csv` and `orders.csv` from the directory named
 by `FLEX_ODBC_SAMPLE_DATA` when it creates a channel's session; an unset

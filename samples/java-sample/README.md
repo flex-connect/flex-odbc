@@ -6,9 +6,9 @@ listener. The host opens one channel per ODBC environment and creates one
 application session per accepted channel. H2 is the backend: it seeds a named
 in-memory H2 database from the source CSVs and executes the host-normalized
 ANSI text. The implementer-facing contract is
-[docs/sidecar-guide.md](../../docs/sidecar-guide.md).
+[docs/developer/sidecar-guide.md](../../docs/developer/sidecar-guide.md).
 
-A step-by-step Power BI Desktop demo is in [docs/java-power-bi-demo.md](../../docs/java-power-bi-demo.md).
+A step-by-step Power BI Desktop demo is in [docs/user/java-power-bi-demo.md](../../docs/user/java-power-bi-demo.md).
 
 The catalog keys are the host normalizer's ANSI output; the host normalizes
 unconditionally (ADR 0017 §7), so a raw T-SQL spelling that reaches the backend
@@ -103,7 +103,7 @@ ignored: the host chooses the loopback port at each spawn and replaces `{port}`,
 so args without `{port}` are `IM001`. The host then spawns the process at the
 first environment allocation, shares it across environments, and stops it after
 `SidecarIdleTimeoutMs` with no connected connection. See
-[docs/grpc-deployment.md](../../docs/grpc-deployment.md#host-launched-sidecar).
+[docs/user/grpc-deployment.md](../../docs/user/grpc-deployment.md#host-launched-sidecar).
 
 The H2 backend loads `customers.csv` and `orders.csv` from the directory named
 by `FLEX_ODBC_SAMPLE_DATA` when it creates a channel's session; an unset

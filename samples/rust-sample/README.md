@@ -4,7 +4,7 @@ A minimal, working sidecar for the flex-odbc host. It speaks protocol version 1
 over the unary `Sidecar.Call` gRPC method on a TLS listener. The host opens one
 channel per ODBC environment and creates one application session per accepted
 channel. The implementer-facing contract is
-[docs/sidecar-guide.md](../../docs/sidecar-guide.md).
+[docs/developer/sidecar-guide.md](../../docs/developer/sidecar-guide.md).
 
 This is a reduced starter sample (ADR 0015). It answers the `customer_types`
 all-types fixture query and returns `HYC00` for every other statement, catalog
@@ -98,7 +98,7 @@ ignored: the host chooses the loopback port at each spawn and replaces `{port}`,
 so args without `{port}` are `IM001`. The host then spawns the process at the
 first environment allocation, shares it across environments, and stops it after
 `SidecarIdleTimeoutMs` with no connected connection. See
-[docs/grpc-deployment.md](../../docs/grpc-deployment.md#host-launched-sidecar).
+[docs/user/grpc-deployment.md](../../docs/user/grpc-deployment.md#host-launched-sidecar).
 
 The sidecar accepts any non-empty connection string and rejects strings
 containing `FAIL` so the error path can be exercised. It loads the fixture

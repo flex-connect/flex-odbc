@@ -3,7 +3,8 @@
 A reusable conformance harness for flex-odbc sidecar implementations. It drives
 the SDK (the linked library or a built `flex_odbc.dll`) through the implemented
 ODBC lifecycle against any sidecar command line. The contract the server must
-implement is in [docs/sidecar-guide.md](../docs/sidecar-guide.md).
+implement is in
+[docs/developer/sidecar-guide.md](../docs/developer/sidecar-guide.md).
 
 ```
 cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--case <name>]... [--scenario <name>]... [--strict-acceptance] [--sidecar <command>]...

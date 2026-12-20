@@ -193,7 +193,7 @@ spawn, replaces every `{port}` in `SidecarLaunchArgs` with it, and dials
 `https://127.0.0.1:<port>`; a configured `TransportEndpoint` is ignored, so an
 operator cannot pin a port. A relative/missing executable, args absent or
 without `{port}`, or an unparseable timeout is `IM001`. See
-[docs/grpc-deployment.md](docs/grpc-deployment.md#host-launched-sidecar).
+[docs/user/grpc-deployment.md](docs/user/grpc-deployment.md#host-launched-sidecar).
 
 ### Windows installer
 
@@ -569,8 +569,8 @@ dismissal:
 `test-harness` is a reusable conformance harness for any sidecar implementation,
 not just the samples. The implementer-facing walkthrough of the protocol,
 server lifecycle, paging, SQLSTATE ownership, and testing is
-[docs/sidecar-guide.md](docs/sidecar-guide.md). The feature-enabled test
-driver is built with:
+[docs/developer/sidecar-guide.md](docs/developer/sidecar-guide.md). The
+feature-enabled test driver is built with:
 
 ```powershell
 cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
