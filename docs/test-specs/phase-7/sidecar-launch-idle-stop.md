@@ -52,6 +52,31 @@ Verbatim from ADR 0021 decision 4 (failure mapping; no new SQLSTATE):
 | Idle stop with no connected connection | Not a failure. The next sidecar-backed call relaunches and reopens; a failed relaunch uses the rows above. |
 | Idle stop while a connection is connected | Cannot occur: the timer requires zero connected connections. |
 
+Verbatim from ADR 0021 decision 3 (spawn, step 3) and decision 5 (security
+boundaries):
+
+> 3. Assign the child to the process-wide kill-on-close Job Object
+>    (`platform::keep_child_on_host_exit`, the helper the setup provider already
+>    uses). A nesting refusal is reported and is not fatal, matching the setup
+>    provider's behavior.
+
+> - The process tree is bounded: the Job Object's
+>   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` kills the sidecar and its descendants
+>   when the host exits, and the idle stop terminates it explicitly.
+>   The host does not loop on respawn, so a crashing executable cannot become a
+>   fork bomb.
+
+Verbatim from `docs/grpc-deployment.md`, "Host-launched sidecar" (spawn and
+readiness):
+
+> - **Spawn and readiness.** The executable is quoted as the first command-line
+>   token and the configured args plus the host's bind and material flags are
+>   appended; the host environment is
+>   inherited, the child's current directory is the executable's directory,
+>   stdin is the launch-material pipe (stdout and stderr are inherited), and the
+>   child joins the process-wide kill-on-close Job Object so it dies with the
+>   host. A nesting refusal is reported on stderr and is not fatal.
+
 ## Behavior rule
 
 **Launch mode.** Enabled only by a present, non-empty `SidecarLaunchExecutable` naming an
@@ -103,9 +128,10 @@ new connection cancels it. The stop uses the existing channel idle condition —
 no request in flight and no connected connection (`Channel`'s `in_flight` and
 `connected`) — applied to every channel of the entry; no second notion of idle
 is introduced. A zero value disables the stop, so the process lives until the
-host-exit Job Object closes. The existing per-channel `TransportIdleTimeoutMs`
-close is independent: the process outlives a channel close, and the transparent
-reopen re-dials the same child while it is alive.
+host-exit Job Object closes; the host-exit ABI tests below prove that a normal
+host exit and a `TerminateProcess` both end the child. The existing per-channel
+`TransportIdleTimeoutMs` close is independent: the process outlives a channel
+close, and the transparent reopen re-dials the same child while it is alive.
 
 **Relaunch.** After an idle stop the next sidecar-backed call — an environment
 allocation, `SQLConnect`, or `SQLDriverConnect` — relaunches the child under the
@@ -366,7 +392,55 @@ Tests:
 - `launch_zero_idle_timeout_keeps_the_child` — `SidecarIdleTimeoutMs=0`,
   `TransportIdleTimeoutMs=500`: connect, `SQLDisconnect`, wait 3 s; the
   endpoint is still open (no idle stop). The child's lifetime is then the test
-  process, which also proves the host-exit Job Object kill-on-close rule.
+  process; the host-exit tests below prove the Job Object kill-on-close rule
+  explicitly.
+
+Host-exit tests (the launched child must not outlive its host process; the
+current random-port fixture `DriverConfigFixture::launch_mode` and
+`LAUNCH_ARGS_TEMPLATE` from `sidecar-launch-random-port.md` are used, and the
+host-exit Job Object rule is unchanged by that spec):
+
+- `launch_host_exit_kills_the_sidecar` — normal host exit. The parent creates a
+  launch-mode fixture with `SidecarIdleTimeoutMs=0` (so the idle stop cannot be
+  the cause), sets `MOCK_SIDECAR_PIDFILE` to `<fixture.dir()>/sidecar.pid` and
+  the helper's ready/stop file paths, and spawns the helper process. The helper
+  allocates ENV + DBC and `SQLConnect`s to `mock`, writes the ready file, and
+  waits for the stop file; the parent waits for readiness, reads the sidecar
+  pid and port, asserts the sidecar is alive, creates the stop file, waits for
+  the helper to exit normally (exit 0), then asserts the sidecar process exits
+  within 15 s and the port closes within 15 s.
+- `launch_host_terminate_kills_the_sidecar` — `TerminateProcess`. The same
+  setup; the parent calls `Child::kill()` (TerminateProcess on Windows) and
+  reaps the helper, then asserts the sidecar process exits within 15 s and the
+  port closes within 15 s.
+- `host_exit_helper` — the `#[ignore]` helper test re-exec'd by the two tests;
+  it returns immediately unless `FLEX_ODBC_HOST_EXIT_READY_FILE` is set. It
+  loads the DLL, allocates ENV + DBC, `SQLConnect`s to `mock`, writes the ready
+  file, polls for `FLEX_ODBC_HOST_EXIT_STOP_FILE` (bounded at 60 s), and
+  returns normally without freeing the handles (the process exit is the host
+  exit).
+
+Helper mechanism and observation: re-exec the same ABI test binary with
+`--ignored --exact host_exit_helper` (the `platform.rs` `spawn_child_probe`
+pattern); no new binary target and no `sdk/abi-tests/Cargo.toml` change is
+needed (`Child::kill()` is `TerminateProcess` on Windows, and cleanup uses
+`taskkill /F /PID`). The parent creates the launch-mode fixture, which sets
+`FLEX_ODBC_ODBCINST_ROOT` and `FLEX_ODBC_ODBCINI_ROOT` in its environment; the
+helper inherits those overrides and `FLEX_ODBC_DLL`, so it reads the same
+driver key and loads the same DLL. The parent sets `MOCK_SIDECAR_PIDFILE`,
+`FLEX_ODBC_HOST_EXIT_READY_FILE`, and `FLEX_ODBC_HOST_EXIT_STOP_FILE` in its
+environment before spawning the helper, which inherits them. Readiness is the
+helper's ready file (written after `SQLConnect` succeeds); the sidecar pid
+comes from the mock's `MOCK_SIDECAR_PIDFILE` and the port from the fixture's
+`--bind-port-file` (`wait_for_bound_ports`), both black-box observations. The
+parent asserts `process_is_running(pid)` and `port_is_open(port)` before the
+host exit. Every wait is bounded: readiness 15 s (also polling
+`child.try_wait()` so an early helper failure is reported with its exit
+status), helper exit 10 s, sidecar exit and port close 15 s, helper self-wait
+60 s. A drop guard kills and reaps the helper if it is still running and
+best-effort terminates the sidecar pid (`taskkill /F /PID <pid>`) if it is
+still alive after a failure, so a regression cannot leak a process; the fixture
+then drops and deletes the registry tree and temp directory.
 
 ## Expected outcomes
 
@@ -408,6 +482,8 @@ Tests:
 | Env free, no stop | `SQLFreeHandle(ENV)`, wait | no failure | channel closed; child alive until the idle stop |
 | Crash after session | connect, then execute | `08S01` on the execute | child gone, no relaunch under that env; a new env relaunches |
 | Zero idle timeout | connect, disconnect, wait | no failure | child lives (job-only lifetime) |
+| Host normal exit | helper ENV + DBC + connect, then normal exit | helper exit 0 | sidecar exits within 15 s; port closes |
+| Host TerminateProcess | helper ENV + DBC + connect, then `TerminateProcess` | helper terminated | sidecar exits within 15 s; port closes |
 
 ## Replay plan
 
@@ -425,10 +501,17 @@ Tests:
   `cargo test -q -p flex-odbc-abi-tests --test launch -- --test-threads=1`
   (the auto-discovered target name for `sdk/abi-tests/tests/launch.rs`);
   `.\scripts\gate.ps1` once before handoff.
+- The host-exit tests are native Rust ABI tests in
+  `sdk/abi-tests/tests/launch.rs`; the existing command
+  `cargo test -q -p flex-odbc-abi-tests --test launch -- --test-threads=1`
+  runs them. The helper is re-exec'd from the same test binary with
+  `--ignored --exact host_exit_helper`, so the prerequisites and commands are
+  unchanged.
 - Test-only observation is black box: the child is observed through the
-  endpoint (`port_is_open`) and the launch marker, never through host internals.
-  Tests use generous margins (poll to 15–20 s; assert "not yet" at ≤ 500 ms
-  against a ≥ 800 ms grace) so they do not depend on scheduler timing.
+  endpoint (`port_is_open`), the bind-port file, and the sidecar pid
+  (`MOCK_SIDECAR_PIDFILE`), never through host internals. Tests use generous
+  margins (poll to 15–20 s; assert "not yet" at ≤ 500 ms against a ≥ 800 ms
+  grace) so they do not depend on scheduler timing.
 
 ## Conflicts / pending
 
@@ -448,4 +531,12 @@ Tests:
   means a child that never binds would block the allocation indefinitely. The
   spec tests only the parse (`None`); no ABI test uses `0` for the launch
   timeout.
+- **Host-exit Job Object.** The production path already assigns the launched
+  child to the process-wide kill-on-close Job Object
+  (`sdk/src/platform/windows.rs::keep_child_on_host_exit`, called from
+  `sdk/src/launcher.rs::spawn`). The host-exit tests are expected to pass
+  without a production change. If they expose a real gap (for example, a
+  nesting refusal under the test runner's job), record it in
+  `docs/deferred/open.md` and report it to the architect; do not weaken the
+  test.
 - No capture, reference, or replay conflict exists.
