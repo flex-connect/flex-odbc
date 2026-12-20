@@ -8,10 +8,15 @@ This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: the bundle is packaging and
 distribution only. There is no SQL Server scenario, no `ScenarioDefinition`,
 no `REQUIRED_SCENARIOS` change, no baseline JSON, no `PENDING_REPLAY` work,
-and no `docs/deferred.md` change. Nothing under `tools/sqlserver-baseline/`,
-`test-data/`, `sdk/`, `proto/`, `samples/`, or `docs/deferred.md` changes.
-The tester changes only this spec; the coder implements the scripts, CI job,
-ADR amendment, and docs named below.
+and no new ODBC deviation entry in `docs/deferred.md`. Nothing under
+`tools/sqlserver-baseline/`, `test-data/`, `sdk/`, `proto/`, or `samples/`
+changes. The existing tooling deferred entry
+`DEF-2026-12-20-dev-bundle-test-script-no-selftest` (added in commit
+4a9f860c) stays, and the `docs/deferred.md` counts update from 368/86 to
+369/87 is allowed; only the quoted CI job name in `docs/deferred/open.md`
+and `docs/deferred/archive/2026-12.md` changes. The tester changes only this
+spec; the coder implements the scripts, CI job, ADR amendment, and docs
+named below.
 
 ## Scope
 
@@ -21,17 +26,21 @@ ADR amendment, and docs named below.
 | Bundle test script | `scripts/test-dev-bundle.ps1` (new) |
 | CI | `.github/workflows/ci.yml` (new `Developer bundle build` job, id `dev_bundle`; `build` job stages the release harness/mock into `flex-odbc-binaries`; `scripts_selftest` runs `build-dev-bundle.ps1 -SelfTest`) |
 | ADR amendment | `docs/adr/0025-windows-installer.md` (decision 8 amendment; quoted CI job name `Developer bundle build`) |
-| Docs | `BUILD.md` (`### Developer bundle` section; quoted CI job name `Developer bundle build`), `docs/user/grpc-deployment.md` (`Operations and verification`), `docs/developer/sidecar-guide.md` §11, `docs/queue-lanes.md` (`Script self-tests` list), and the quoted CI job name `Developer bundle build` in `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md` |
+| Docs | `BUILD.md` (`### Developer bundle` section; quoted CI job name `Developer bundle build`), `docs/user/grpc-deployment.md` (`Operations and verification`), `docs/developer/sidecar-guide.md` §11, `docs/queue-lanes.md` (`Script self-tests` list) |
+| Deferred log | `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md` (the existing `DEF-2026-12-20-dev-bundle-test-script-no-selftest` entry stays; only the quoted CI job name changes to `Developer bundle build`), `docs/deferred.md` (counts 369/87, from 368/86, for that entry) |
 | Spec | `docs/test-specs/phase-12/dev-bundle-build.md` (this file) |
 
 Out of scope:
 
 - No host, mock, sample, proto, or wire change. No change to `sdk/`, `proto/`,
   `samples/`, `test-data/`, or any baseline JSON/CSV.
-- No `REQUIRED_SCENARIOS` change, no `PENDING_REPLAY` entry, no
-  `docs/deferred.md` change, and no new `docs/deferred/open.md` entry (only
-  the quoted CI job name in `docs/deferred/open.md` and
-  `docs/deferred/archive/2026-12.md` changes to `Developer bundle build`).
+- No `REQUIRED_SCENARIOS` change, no `PENDING_REPLAY` entry, and no new ODBC
+  deviation entry in `docs/deferred.md`. No new deferred entry is added by
+  this task: the existing `DEF-2026-12-20-dev-bundle-test-script-no-selftest`
+  entry (added in 4a9f860c) stays, and the `docs/deferred.md` counts 369/87
+  (from 368/86) are allowed. Only the quoted CI job name in
+  `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md` changes to
+  `Developer bundle build`.
 - `scripts/build-sdk.ps1` stays as-is (the host build + local `-Register`
   script); it is not renamed, replaced, or edited.
 - No release `flex_odbc.dll`, `flex_odbc_setup.dll`, or `setup-schema.json` in
@@ -353,6 +362,12 @@ note in decision 8, matching the style of ADR 0007/0003):
   `docs/queue-lanes.md`, `docs/user/grpc-deployment.md`,
   `docs/developer/sidecar-guide.md` as applicable); keep `Installer build`
   unchanged.
+- Deferred log: the existing `DEF-2026-12-20-dev-bundle-test-script-no-selftest`
+  entry in `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md`
+  stays (it records that `scripts/test-dev-bundle.ps1` has no self-test for
+  its summary and missing-zip failure paths); only its quoted CI job name
+  changes to `Developer bundle build`. `docs/deferred.md` keeps the 369/87
+  counts from 4a9f860c; no new deferred entry is added.
 - `docs/user/grpc-deployment.md` (`Operations and verification`): add the
   developer bundle path — download/extract the zip, run the harness with
   `--dll flex_odbc_test.dll --sidecar "<command>"`, fixtures resolve beside
@@ -404,8 +419,9 @@ into `artifacts\release\`. The change touches `scripts/*` and `.github/*`, so
 - Classification: not applicable to tooling. Every check is a host-only
   tooling fixture (`replay: none`, `portability: host`). The self-test runs
   green after implementation; the bundle test runs green against the built
-  zip. No SQL Server capture, no baseline JSON, no deviation entry in
-  `docs/deferred.md`.
+  zip. No SQL Server capture, no baseline JSON, and no new ODBC deviation
+  entry in `docs/deferred.md` (the existing tooling deferred entry and its
+  369/87 count update are not an ODBC deviation).
 - Behavior regression is frozen by the existing suites in `gate.ps1`, which
   must stay green.
 
@@ -452,10 +468,19 @@ Per-check outcome:
 - **Self-test scope.** `build-dev-bundle.ps1 -SelfTest` covers pure helpers
   only (no cargo/build); the full build/zip/test path is exercised by the
   `Developer bundle build` CI job and the acceptance commands.
-  `test-dev-bundle.ps1` has no `-SelfTest` because it needs a built zip.
+  `test-dev-bundle.ps1` has no `-SelfTest` because it needs a built zip; that
+  gap is recorded in `DEF-2026-12-20-dev-bundle-test-script-no-selftest`.
   `build-dev-bundle.ps1` must parse cleanly and `-SelfTest` must pass; the
   prior push failed `Script self-tests` and the dev bundle job on a parse
   error in the script.
+- **Deferred entry and counts.** The existing
+  `DEF-2026-12-20-dev-bundle-test-script-no-selftest` entry (added in
+  4a9f860c, per the operator's note that finding 3 was deferred to
+  `docs/deferred/open.md`) stays; the `docs/deferred.md` counts 369/87 (from
+  368/86) are allowed. The spec does not require removing the entry or
+  reverting the counts. Only the quoted CI job name in
+  `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md` changes to
+  `Developer bundle build`.
 - **Java/C# toolchains.** The samples ship source and still need JDK 21 +
   Maven and .NET 10; the Rust sample needs a Rust toolchain. The bundle ships
   no built sample jars or DLLs.
