@@ -2932,6 +2932,36 @@ function Invoke-FixtureFreezeSelfTests {
         Assert-FfEqual $task.status 'claimed' 'runner-reviewed-clean' 'the task is not blocked'
         Write-Host 'PASS runner-reviewed-clean'
 
+        # --- runner behavior: lane worktree on the previous task's branch ---
+        $previousRepo = Join-Path $temp 'previous-branch'
+        $previousInfo = New-FfRepo $previousRepo
+        & git -C $previousRepo checkout -q -b feat/previous $previousInfo.Base
+        $previousTask = New-FfTask 'reviewed-previous-branch' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $previousInfo.Fixture },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $previousInfo.Head; status = '' }
+        )
+        Write-FfQueue @($previousTask)
+        $guard = Test-DeliveryGuard 'reviewed-previous-branch' $previousRepo
+        $task = Find-Task (Read-Queue) 'reviewed-previous-branch'
+        $checkedOut = ((& git -C $previousRepo rev-parse --abbrev-ref HEAD) | Select-Object -First 1).Trim()
+        Assert-FfTrue $guard.Ok 'runner-previous-branch' ("expected the guard to pass after checking out the task branch; got Ok=$($guard.Ok) Message=$($guard.Message)")
+        Assert-FfEqual $checkedOut 'feat/ff' 'runner-previous-branch' 'the guard checks out the task branch'
+        Assert-FfEqual $task.status 'claimed' 'runner-previous-branch' 'the task is not blocked'
+        Write-Host 'PASS runner-previous-branch'
+
+        # --- runner behavior: task branch cannot be checked out -------------
+        $missingBranchTask = New-FfTask 'reviewed-missing-branch' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $info.Fixture }
+        )
+        $missingBranchTask.branch = 'feat/missing'
+        Write-FfQueue @($missingBranchTask)
+        $guard = Test-DeliveryGuard 'reviewed-missing-branch' $repo
+        $task = Find-Task (Read-Queue) 'reviewed-missing-branch'
+        Assert-FfTrue ((-not $guard.Ok) -and ([string]$guard.Message).StartsWith('delivery checkout:')) 'runner-missing-branch' ("expected a checkout block; got Ok=$($guard.Ok) Message=$($guard.Message)")
+        Assert-FfEqual $task.status 'blocked' 'runner-missing-branch' 'the task is blocked'
+        Assert-FfEqual ([string]$task.progress[-1].event) 'delivery-checkout-blocked' 'runner-missing-branch' 'the progress event is delivery-checkout-blocked'
+        Write-Host 'PASS runner-missing-branch'
+
         # --- runner behavior: pr_open resumed with a changed tree -----------
         $prOpenDirty = New-FfTask 'pr-open-dirty' 'pr_open' @(
             [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $info.Fixture },

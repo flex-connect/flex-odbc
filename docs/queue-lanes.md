@@ -922,7 +922,12 @@ checkpoint fields above). The runner reads them in two guards:
 
 Both guards run before the runner accepts `reviewed` or `pr_open` in the
 post-architect path and the resumed delivery-stage path, and inside
-`Invoke-Delivery` before any push, PR, or merge. On failure the runner blocks
+`Invoke-Delivery` before any push, PR, or merge. Before running either guard,
+`Test-DeliveryGuard` checks out the task branch in the lane worktree when HEAD
+is on another branch (for example, the previous task's branch), so the checks
+inspect the task branch rather than a stale checkout; a checkout failure blocks
+the task with `last_error = 'delivery checkout: <Reason>'` and a
+`delivery-checkout-blocked` progress event. On failure the runner blocks
 the task with `last_error = 'fixture freeze: <Reason>'` or
 `last_error = 'reviewer tree changed during review: <Reason>'` and appends a
 `fixture-freeze-blocked` or `reviewer-tree-violation` progress event. A rebase

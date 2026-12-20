@@ -1495,6 +1495,26 @@ function Set-TaskGuardBlock([string]$TaskId, [string]$Message, [string]$Event) {
 function Test-DeliveryGuard([string]$TaskId, [string]$RepoRoot = $script:RepoRoot) {
     $task = Find-Task (Read-Queue) $TaskId
     if (-not $task) { return [pscustomobject]@{ Ok = $false; Message = 'task missing' } }
+    # The lane worktree may still hold the previous task's branch when the
+    # runner calls this guard before Invoke-Delivery. Check out the task branch
+    # first so the fixture-freeze and reviewer-tree checks inspect the task
+    # branch, not a stale checkout.
+    $branch = [string]$task.branch
+    if (-not [string]::IsNullOrWhiteSpace($branch)) {
+        $current = ([string](& git -C $RepoRoot rev-parse --abbrev-ref HEAD 2>$null)).Trim()
+        if ($current -ne $branch) {
+            $checkoutOutput = @(& git -C $RepoRoot checkout --quiet $branch 2>&1)
+            if ($LASTEXITCODE -ne 0) {
+                $holders = (@(& git -C $RepoRoot worktree list) -join '; ')
+                $detail = @($checkoutOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
+                $message = "delivery checkout: git checkout $branch failed in '$RepoRoot'"
+                if ($detail) { $message += ": $detail" }
+                $message += "; a branch can be checked out in only one worktree. Worktrees: $holders"
+                Set-TaskGuardBlock $TaskId $message 'delivery-checkout-blocked'
+                return [pscustomobject]@{ Ok = $false; Message = $message }
+            }
+        }
+    }
     $freeze = Test-FixtureFreezeForTask $task $RepoRoot
     if (-not $freeze.Ok) {
         $message = 'fixture freeze: ' + $freeze.Reason
