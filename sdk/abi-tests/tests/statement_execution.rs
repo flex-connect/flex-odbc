@@ -261,13 +261,26 @@ fn exec_direct_w_through_the_dll() {
         );
         assert_eq!(exec_direct_frames(), frames);
 
-        // 9. A length above the host bound is HY090 without reading the buffer.
+        // 9. Statement text has its own cap: 600,000 units (above the old
+        // 524,288-unit string cap) succeeds and sends one frame; a length above
+        // MAX_STATEMENT_UNITS is HY000 without reading the buffer.
+        let mut long_statement = vec![b' ' as u16; 600_000];
+        frames = exec_direct_frames();
+        assert_eq!(
+            exec_direct_w(stmt, long_statement.as_mut_ptr(), 600_000),
+            SQL_SUCCESS
+        );
+        assert_eq!(exec_direct_frames(), frames + 1);
+
         let mut tiny = [b'a' as u16; 8];
         frames = exec_direct_frames();
-        assert_eq!(exec_direct_w(stmt, tiny.as_mut_ptr(), 1_000_000), SQL_ERROR);
+        assert_eq!(
+            exec_direct_w(stmt, tiny.as_mut_ptr(), 33_521_665),
+            SQL_ERROR
+        );
         assert_eq!(
             diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
-            *b"HY090"
+            *b"HY000"
         );
         assert_eq!(exec_direct_frames(), frames);
 
@@ -1228,13 +1241,24 @@ fn prepare_w_through_the_dll() {
         );
         assert_eq!(prepare_frames(), frames);
 
-        // 10. A length above the host bound is HY090 without reading the buffer.
+        // 10. Statement text has its own cap: 524,289 units (one above the old
+        // 524,288-unit string cap) succeeds and is echoed; a length above
+        // MAX_STATEMENT_UNITS is HY000 without reading the buffer.
+        let mut long_statement = vec![b' ' as u16; 524_289];
+        frames = prepare_frames();
+        assert_eq!(
+            prepare_w(stmt, long_statement.as_mut_ptr(), 524_289),
+            SQL_SUCCESS
+        );
+        assert_eq!(prepare_frames(), frames + 1);
+        assert_eq!(last_prepare_text().len(), 524_289);
+
         let mut tiny = [b'a' as u16; 8];
         frames = prepare_frames();
-        assert_eq!(prepare_w(stmt, tiny.as_mut_ptr(), 1_000_000), SQL_ERROR);
+        assert_eq!(prepare_w(stmt, tiny.as_mut_ptr(), 33_521_665), SQL_ERROR);
         assert_eq!(
             diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
-            *b"HY090"
+            *b"HY000"
         );
         assert_eq!(prepare_frames(), frames);
 

@@ -1480,7 +1480,9 @@ capture cannot portably assert:
   `SQL_QUOTED_IDENTIFIER_CASE` (93) `SQLUSMALLINT` 3 (`SQL_IC_SENSITIVE`);
   `SQL_MULT_RESULT_SETS` (36) `"Y"` length 1;
   `SQL_SEARCH_PATTERN_ESCAPE` (14) `"\"` length 1;
-  `SQL_MAX_STATEMENT_LEN` (105) `SQLUINTEGER` 524,288 on both entrypoints;
+  `SQL_MAX_STATEMENT_LEN` (105) `SQLUINTEGER` 33,521,664 on both entrypoints
+  (the dedicated `get_info_max_statement_len_is_driver_wide` test and the
+  capability table both expect `33_521_664`);
   `SQL_SQL92_PREDICATES` (160) `SQLUINTEGER` 16,135. `SQL_TXN_CAPABLE` is
   unchanged and no sidecar type-info request is added.
 - **Capability values replace the default for the 65 InfoTypes in the

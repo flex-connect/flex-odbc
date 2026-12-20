@@ -94,11 +94,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: a forwarding decision — a `get_info` extension or a capability bit in `HelloRes…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-sql-txn-capable-stays-at-the-reference-d`
 
-### DEF-2026-12-17-b1-residual-the-statement-text-cap-and-i — B1 residual: the statement-text cap and… — open (partially resolved)
-- Function: cross-cutting
-- Needed: raise the statement-text cap toward the 64 MiB gRPC message bound minus headroo…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-b1-residual-the-statement-text-cap-and-i`
-
 ### DEF-2026-12-17-secrets-auth-hardening-accepted-limitati — Secrets/auth hardening accepted limitat… — accepted
 - Function: cross-cutting
 - Needed: accepted limitation: bearer metadata has no `Zeroize` in tonic; keys drop…

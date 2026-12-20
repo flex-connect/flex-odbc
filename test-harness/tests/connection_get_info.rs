@@ -59,8 +59,8 @@ fn get_info_aggregate_functions_is_sql_af_all() {
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }
 
-/// `SQL_MAX_STATEMENT_LEN` is one driver-wide character count: 524,288, the
-/// 1 MiB cap in `SQLWCHAR` units, not the ANSI byte count.
+/// `SQL_MAX_STATEMENT_LEN` is one driver-wide character count: 33,521,664, the
+/// statement-text cap in `SQLWCHAR` units, not the ANSI byte count.
 #[test]
 fn get_info_max_statement_len_is_driver_wide() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
@@ -73,7 +73,7 @@ fn get_info_max_statement_len_is_driver_wide() {
     assert_eq!((code, length), (SQL_SUCCESS, 4));
     assert_eq!(
         u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-        524_288
+        33_521_664
     );
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
@@ -273,7 +273,7 @@ fn connection_get_info() {
         // SQL-92 Entry capabilities and the driver-wide character cap.
         (SQL_AGGREGATE_FUNCTIONS, 127),
         (SQL_SQL92_PREDICATES, 16_135),
-        (SQL_MAX_STATEMENT_LEN, 524_288),
+        (SQL_MAX_STATEMENT_LEN, 33_521_664),
     ] {
         let (code, bytes, length) = get_info(dbc, info_type, 4, false);
         assert_eq!((code, length), (SQL_SUCCESS, 4));
