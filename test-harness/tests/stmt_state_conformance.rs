@@ -1938,11 +1938,11 @@ fn diag_header_fields_ignore_rec_number() {
 }
 
 // -------------------------------------------------------------------------
-// 14. SQLSetPos SQL_POSITION updates RowsetPosition
+// 14. SQLSetPos SQL_POSITION keeps the rowset start
 // -------------------------------------------------------------------------
 
 #[test]
-fn set_pos_position_updates_rowset_position() {
+fn set_pos_position_keeps_the_rowset_start() {
     let config = SidecarConfig::new(mock());
     config.set_mode("set-pos");
     let env = alloc_env();
@@ -1959,9 +1959,14 @@ fn set_pos_position_updates_rowset_position() {
         SQL_SUCCESS
     );
     assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 3), SQL_SUCCESS);
-    let mut data: i32 = 0;
-    let mut indicator: SQLLEN = 0;
-    assert_eq!(bind_slong(stmt, &mut data, &mut indicator), SQL_SUCCESS);
+    // Column-wise binding with a 3-row rowset: the buffer holds one element per
+    // rowset row, and RowNumber n maps to array index n - 1.
+    let mut data = [0i32; 3];
+    let mut indicators: [SQLLEN; 3] = [0; 3];
+    assert_eq!(
+        bind_slong(stmt, data.as_mut_ptr(), indicators.as_mut_ptr()),
+        SQL_SUCCESS
+    );
     let mut status = [SQL_ROW_NOROW; 3];
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_ROW_STATUS_PTR, status.as_mut_ptr() as isize,),
@@ -1979,7 +1984,7 @@ fn set_pos_position_updates_rowset_position() {
         "fetch rows 1-3: {}",
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
-    assert_eq!(data, 1);
+    assert_eq!(data, [1, 2, 3]);
     assert_eq!(status, [SQL_ROW_SUCCESS; 3]);
 
     // Position on row 2 of the rowset.
@@ -1995,21 +2000,40 @@ fn set_pos_position_updates_rowset_position() {
         "SQL_POSITION positions the cursor on row 2"
     );
 
-    // A later row operation with RowNumber 1 targets the positioned row (2).
+    // RowNumber is the row in the current rowset, so SQL_REFRESH with
+    // RowNumber 1 targets the rowset's first row (absolute row 1), not the
+    // positioned row 2.
     assert_eq!(
         set_pos(stmt, 1, SQL_REFRESH, SQL_LOCK_NO_CHANGE),
         SQL_SUCCESS,
-        "SQL_REFRESH: {}",
+        "SQL_REFRESH row 1: {}",
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
     assert_eq!(
-        data, 2,
-        "SQL_REFRESH with RowNumber 1 refreshes the positioned row 2"
+        data[0], 1,
+        "SQL_REFRESH with RowNumber 1 refreshes absolute row 1"
+    );
+    assert_eq!(
+        get_ulen(stmt, SQL_ATTR_ROW_NUMBER),
+        (SQL_SUCCESS, 1),
+        "the refreshed row is absolute row 1"
+    );
+
+    // SQL_REFRESH with RowNumber 2 targets absolute row 2.
+    assert_eq!(
+        set_pos(stmt, 2, SQL_REFRESH, SQL_LOCK_NO_CHANGE),
+        SQL_SUCCESS,
+        "SQL_REFRESH row 2: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        data[1], 2,
+        "SQL_REFRESH with RowNumber 2 refreshes absolute row 2"
     );
     assert_eq!(
         get_ulen(stmt, SQL_ATTR_ROW_NUMBER),
         (SQL_SUCCESS, 2),
-        "the refreshed row is the positioned row"
+        "the refreshed row is absolute row 2"
     );
 
     config.clear_mode();

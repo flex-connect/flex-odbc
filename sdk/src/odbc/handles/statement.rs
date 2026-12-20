@@ -1431,7 +1431,7 @@ impl Statement {
         }
     }
 
-    /// Make the absolute row the cursor's current row and update the
+    /// Make the absolute row the cursor's current row without moving the
     /// positioned rowset. `None` means no cursor is open; `Some(false)` means
     /// the row is not buffered.
     pub fn position_cursor_row(&self, absolute: usize) -> Option<bool> {
@@ -1440,13 +1440,7 @@ impl Statement {
             StmtState::Executed {
                 cursor: Some(result_set),
                 ..
-            } => {
-                let positioned = result_set.cursor.take_positioned_row(absolute).is_some();
-                if positioned {
-                    result_set.cursor.set_position(RowsetPosition::At(absolute));
-                }
-                Some(positioned)
-            }
+            } => Some(result_set.cursor.take_positioned_row(absolute).is_some()),
             _ => None,
         }
     }
@@ -1554,8 +1548,8 @@ mod tests {
 
     use super::{
         Connection, CursorType, DataAtExecutionState, DataAtExecutionTarget,
-        MAX_CURSOR_NAME_LENGTH, ParamDataStep, ParameterBinding, ResultSet, Statement,
-        UNKNOWN_ROW_COUNT,
+        MAX_CURSOR_NAME_LENGTH, ParamDataStep, ParameterBinding, ResultSet, RowNumberState,
+        RowsetPosition, Statement, UNKNOWN_ROW_COUNT,
     };
     use crate::odbc::handles::ids::{DbcId, EnvId, StmtId, WireConnId};
 
@@ -1639,6 +1633,42 @@ mod tests {
 
         statement.install_cursor(ResultSet::new(Default::default(), static_page()));
         assert_eq!(statement.cursor_row_count(), UNKNOWN_ROW_COUNT);
+    }
+
+    #[test]
+    fn positioning_the_cursor_keeps_the_rowset_start() {
+        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        let page = flex_odbc_proto::Page {
+            rows: vec![flex_odbc_proto::Row::default(); 3],
+            row_count: 3,
+            first_row: 1,
+            has_more: false,
+        };
+        let mut result_set = ResultSet::from_page(Default::default(), page, 0, CursorType::Static)
+            .expect("a static page");
+        result_set.cursor.set_position(RowsetPosition::At(1));
+        result_set
+            .cursor
+            .install_rowset_current(flex_odbc_proto::Row::default(), 1);
+        statement.install_cursor(result_set);
+
+        // SQL_POSITION on row 2 makes absolute row 2 current but leaves the
+        // rowset start at row 1.
+        assert_eq!(statement.position_cursor_row(2), Some(true));
+        assert_eq!(
+            statement.cursor_shape(),
+            Some((CursorType::Static, RowsetPosition::At(1)))
+        );
+        assert_eq!(statement.row_number_state(), RowNumberState::Positioned(2));
+
+        // A refresh of rowset row 1 makes absolute row 1 current without
+        // moving the rowset start.
+        statement.install_cursor_rowset_current(flex_odbc_proto::Row::default(), 1);
+        assert_eq!(statement.row_number_state(), RowNumberState::Positioned(1));
+        assert_eq!(
+            statement.cursor_shape(),
+            Some((CursorType::Static, RowsetPosition::At(1)))
+        );
     }
 
     #[test]

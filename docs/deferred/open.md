@@ -18,11 +18,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: derive `SQL_DESC_CONCISE_TYPE` from the subcode for any datetime/interval effective type (not only a verbose `SQL_DESC_TYPE` write), update the phase-5 spec's override rule, and add a test; separate fix PR per D4.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-datetime-interval-code-write-does-not-rederive-the-concise-type`
 
-### DEF-2026-12-19-sqlsetpos-position-moves-the-rowset — `SQLSetPos(SQL_POSITION)` moves the rowset start — open
-- Function: SQLSetPos
-- Needed: decide whether to keep the task-goal behavior (documented deviation) or keep `RowsetPosition` as the rowset start and track the cursor row separately; update the spec/test if changed.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-sqlsetpos-position-moves-the-rowset`
-
 ### DEF-2026-12-19-sql-describe-param-timeout-sqlstate — `SQLDescribeParam` timeout SQLSTATE `HYT00` vs the reference's `HYT01` — open
 - Function: SQLDescribeParam
 - Needed: decide whether to keep `HYT00` (documented deviation) or switch to `HYT01`; update the spec/test if changed.
