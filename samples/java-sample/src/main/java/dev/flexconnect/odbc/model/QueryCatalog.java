@@ -15,6 +15,8 @@ public final class QueryCatalog {
         CUSTOMER_IDS,
         CUSTOMER_NAMES,
         CUSTOMER_NAME_BY_ID,
+        /** The bound-value date-cast predicate over the fixture customers. */
+        CUSTOMER_NAME_BY_DATE,
         CUSTOMER_ID_AND_NAME,
         CUSTOMER_IDS_FIRST_TWO,
         CUSTOMER_ID_NAME_FIRST_TWO,
@@ -78,6 +80,14 @@ public final class QueryCatalog {
         "select name from customers where customer_id = ";
     private static final String CAST_PROBE_PREFIX =
         "select name from customers where cast(customer_id as varchar(10)) ";
+    /** The bound-value date-cast predicate prefix (normalized text). */
+    public static final String BY_CREATED_DATE_PREFIX =
+        "select name from customers where cast(created_at as date) = ";
+    private static final String ECHO_PROCEDURE_PREFIX = "{call usp_parameter_echo(";
+    private static final String ECHO_CREATE_DDL =
+        "create procedure dbo.usp_parameter_echo @in int, @out int output as begin"
+            + " set nocount on; set @out = @in + 1; end";
+    private static final String ECHO_DROP_DDL = "drop procedure dbo.usp_parameter_echo";
 
     // The captured wide descriptor-field aliases. Built from char constants so
     // the source stays pure ASCII and compiles under any platform encoding:
@@ -127,11 +137,25 @@ public final class QueryCatalog {
             return new Spec(Kind.NO_ROWS, nameResult());
         }
 
+        // The bound-value date-cast predicate matches the fixture customer by
+        // the date part of the substituted timestamp literal.
+        if (query.startsWith(BY_CREATED_DATE_PREFIX)) {
+            return new Spec(Kind.CUSTOMER_NAME_BY_DATE, nameResult());
+        }
+
+        // The modeled echo procedure returns no result set; its output record
+        // is attached by ParameterSubstitution.
+        if (query.startsWith(ECHO_PROCEDURE_PREFIX)) {
+            return new Spec(Kind.NON_QUERY, ResultSchema.empty());
+        }
+
         switch (query) {
             case "":
             case "select 1":
                 return new Spec(Kind.EMPTY, ResultSchema.empty());
             case "set nocount on":
+            case ECHO_CREATE_DDL:
+            case ECHO_DROP_DDL:
                 return new Spec(Kind.NON_QUERY, ResultSchema.empty());
             case "create table #row_count_temp (id int not null, name varchar(20) null)":
                 return new Spec(Kind.NON_QUERY, ResultSchema.empty());

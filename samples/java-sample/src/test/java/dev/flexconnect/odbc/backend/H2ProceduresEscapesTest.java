@@ -191,6 +191,32 @@ class H2ProceduresEscapesTest {
     }
 
     @Test
+    void dateCastPredicateServesTheFixtureCustomer() throws BackendException {
+        H2Backend h2 = H2Backend.load(TestData.dataDir());
+        try (Connection connection = factory(h2).connect(CONNECTION_STRING);
+                Statement statement = connection.createStatement()) {
+            QueryResult match = statement.execute(
+                "select name from customers where cast(created_at as date) ="
+                    + " '2023-01-15 00:00:00'",
+                MAX_ROWS);
+            assertEquals(NAME_SCHEMA, match.schema());
+            assertEquals(List.of(DataRow.of(DataCell.text("Alice"))), match.page().rows());
+            assertFalse(match.page().hasMore());
+            assertEquals(DataPage.EMPTY, statement.fetch(MAX_ROWS));
+
+            QueryResult noMatch = statement.execute(
+                "select name from customers where cast(created_at as date) ="
+                    + " '2024-01-01 00:00:00'",
+                MAX_ROWS);
+            assertEquals(NAME_SCHEMA, noMatch.schema());
+            assertTrue(noMatch.page().rows().isEmpty());
+            assertFalse(noMatch.page().hasMore());
+        } finally {
+            h2.close();
+        }
+    }
+
+    @Test
     void unknownCallIsHyc00() throws BackendException {
         H2Backend h2 = H2Backend.load(TestData.dataDir());
         try (Connection connection = factory(h2).connect(CONNECTION_STRING);

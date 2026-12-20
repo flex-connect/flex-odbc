@@ -189,11 +189,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: open as a documented capture limitation.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-sqlsrv32-rejects-the-sql-type-date-sql-t`
 
-### DEF-2026-12-15-bound-value-execute-captures-need-mock-s — Bound-value execute captures need mock-… — open
-- Function: SQLBindParameter
-- Needed: extend the mock's modeled statements with an equality predicate on a text colum…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-bound-value-execute-captures-need-mock-s`
-
 ### DEF-2026-12-15-sqlgetdescrec-rejects-populated-implicit — SQLGetDescRec rejects populated implici… — capture deviation
 - Function: SQLGetDescRec
 - Needed: the host exposes the bookmark record on the implicit and explicit ARD, so recor…

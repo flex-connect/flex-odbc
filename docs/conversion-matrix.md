@@ -590,12 +590,10 @@ This audit adds no scenario, baseline, capture, `REQUIRED_SCENARIOS` entry, or
   `bind_parameter_execute_output_value`,
   `bind_parameter_execute_input_output_value`, `bind_parameter_execute_time`,
   `bind_parameter_execute_timestamp`, and `bind_parameter_deferred_c_types`.
-  Seven are `PENDING_REPLAY` with their recorded reasons: the mock sidecar
-  does not model the character, timestamp, or date-cast predicate
-  (`_character_varchar`, `_timestamp`, `_date_to_timestamp`) or the `{call}`
-  procedure output (`_input_output_value`, `_output_value`), and SQLSRV32
-  rejects the `SQL_TYPE_DATE`/`SQL_TYPE_TIME` targets (`_date`, `_time`). The
-  rest replay green.
+  Two are `PENDING_REPLAY` with their recorded reasons: SQLSRV32 rejects the
+  `SQL_TYPE_DATE`/`SQL_TYPE_TIME` targets (`_date`, `_time`). The rest replay
+  green; the mock sidecar models the character, timestamp, and date-cast
+  predicates and the `{call}` echo procedure output.
 - **Matrix 2 host-local rows.** `SQL_C_DEFAULT`, `SQL_C_NUMERIC`,
   `SQL_C_GUID`, the interval C sources, character -> binary, and
   character -> interval are unit-test-only: the capture executes parameterized

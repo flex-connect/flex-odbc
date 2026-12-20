@@ -1743,6 +1743,54 @@ fn customer_id_literal(query: &str) -> Option<String> {
     Some(literal.trim().to_owned())
 }
 
+/// The `customers` fixture rows: name and `created_at` timestamp.
+const CUSTOMERS: [(&str, &str); 6] = [
+    ("Alice", "2023-01-15 10:30:00"),
+    ("Bob", "2023-02-20 08:00:00"),
+    ("Carol", "2023-03-05 12:15:30"),
+    ("Dan", "2023-04-10 16:45:00"),
+    ("Eve", "2023-05-25 09:05:10"),
+    ("Frank", "2023-06-30 23:59:59"),
+];
+
+/// The literal after a case-insensitive predicate in the query, preserving the
+/// literal's original case.
+fn predicate_literal(query: &str, predicate: &str) -> Option<String> {
+    let lower = query.to_ascii_lowercase();
+    let index = lower.find(predicate)?;
+    Some(query[index + predicate.len()..].trim().to_owned())
+}
+
+/// Parse a single-quoted SQL string literal, or `None` for any other literal.
+fn sql_text_literal(literal: &str) -> Option<String> {
+    let inner = literal.strip_prefix('\'')?.strip_suffix('\'')?;
+    Some(inner.replace("''", "'"))
+}
+
+/// The customer whose `name` matches, if any.
+fn customer_by_name(name: &str) -> Option<&'static str> {
+    CUSTOMERS
+        .iter()
+        .find(|entry| entry.0 == name)
+        .map(|entry| entry.0)
+}
+
+/// The customer whose `created_at` timestamp matches, if any.
+fn customer_by_created_at(timestamp: &str) -> Option<&'static str> {
+    CUSTOMERS
+        .iter()
+        .find(|entry| entry.1 == timestamp)
+        .map(|entry| entry.0)
+}
+
+/// The customer whose `created_at` date part matches, if any.
+fn customer_by_created_date(date: &str) -> Option<&'static str> {
+    CUSTOMERS
+        .iter()
+        .find(|entry| entry.1.get(..10) == Some(date))
+        .map(|entry| entry.0)
+}
+
 fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
@@ -2389,6 +2437,9 @@ fn demo_result(query: &str) -> ResultMeta {
         } else if query.contains("select '😀' as pair_text") {
             ("pair_text", -9, 2, false)
         } else if query.contains("select name from customers where customer_id = ")
+            || query.contains("select name from customers where name = ")
+            || query.contains("select name from customers where created_at = ")
+            || query.contains("select name from customers where cast(created_at as date) = ")
             || query.contains("select name from customers order by customer_id")
             || normalize_sql(query).ends_with("select name from customers where 1 = 0")
         {
@@ -2627,6 +2678,31 @@ fn demo_page(query: &str) -> Page {
                 page_from_typed(&[names[id - 1]], SQL_WVARCHAR, 0)
             }
             _ => Page::default(),
+        };
+    }
+    if let Some(literal) = predicate_literal(query, "where name = ") {
+        let name = sql_text_literal(&literal);
+        return match name.as_deref().and_then(customer_by_name) {
+            Some(customer) => page_from_typed(&[customer], SQL_WVARCHAR, 0),
+            None => Page::default(),
+        };
+    }
+    if let Some(literal) = predicate_literal(query, "where created_at = ") {
+        let timestamp = sql_text_literal(&literal);
+        return match timestamp.as_deref().and_then(customer_by_created_at) {
+            Some(customer) => page_from_typed(&[customer], SQL_WVARCHAR, 0),
+            None => Page::default(),
+        };
+    }
+    if let Some(literal) = predicate_literal(query, "where cast(created_at as date) = ") {
+        let timestamp = sql_text_literal(&literal);
+        return match timestamp
+            .as_deref()
+            .and_then(|timestamp| timestamp.get(..10))
+            .and_then(customer_by_created_date)
+        {
+            Some(customer) => page_from_typed(&[customer], SQL_WVARCHAR, 0),
+            None => Page::default(),
         };
     }
     if query.contains("select customer_id from customers order by customer_id") {

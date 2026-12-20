@@ -588,32 +588,12 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "capture deviation: SQLSRV32 returns 07006 where the reference's SQLGetData HY003 applies to a non-bookmark C target on column 0 (docs/deferred.md)",
     ),
     (
-        "bind_parameter_execute_character_varchar",
-        "awaited replay data: the mock sidecar does not model a character-equality parameter predicate (`name = ?`) (docs/deferred.md)",
-    ),
-    (
-        "bind_parameter_execute_timestamp",
-        "awaited replay data: the mock sidecar does not model the DATETIME equality predicate (`created_at = ?`) (docs/deferred.md)",
-    ),
-    (
         "bind_parameter_execute_date",
         "capture deviation: SQLSRV32 rejects the SQL_TYPE_DATE parameter target with HYC00; the reference and the host implement the pair (docs/deferred.md)",
     ),
     (
         "bind_parameter_execute_time",
         "capture deviation: SQLSRV32 rejects the SQL_TYPE_TIME parameter target with HYC00; the reference and the host implement the pair (docs/deferred.md)",
-    ),
-    (
-        "bind_parameter_execute_date_to_timestamp",
-        "awaited replay data: the mock sidecar does not model the date-cast predicate (`cast(created_at as date) = ?`) (docs/deferred.md)",
-    ),
-    (
-        "bind_parameter_execute_input_output_value",
-        "awaited replay data: the mock sidecar does not model the `{call}` procedure and returns deterministic output parameters (40 + parameter) instead of the procedure's value (docs/deferred.md)",
-    ),
-    (
-        "bind_parameter_execute_output_value",
-        "awaited replay data: the mock sidecar does not model the `{call}` procedure and returns deterministic output parameters (40 + parameter) instead of the procedure's value (docs/deferred.md)",
     ),
 ];
 
@@ -4291,11 +4271,16 @@ mod tests {
                 "bind_parameter_column_size_out_of_range_character",
                 "bind_parameter_deferred_c_types",
                 "bind_parameter_execute_character_integer",
+                "bind_parameter_execute_character_varchar",
+                "bind_parameter_execute_date_to_timestamp",
                 "bind_parameter_execute_double",
                 "bind_parameter_execute_double_to_decimal",
                 "bind_parameter_execute_float",
+                "bind_parameter_execute_input_output_value",
                 "bind_parameter_execute_integer",
                 "bind_parameter_execute_null",
+                "bind_parameter_execute_output_value",
+                "bind_parameter_execute_timestamp",
                 "bind_parameter_input_character",
                 "bind_parameter_input_integer",
                 "bind_parameter_input_output_kind",

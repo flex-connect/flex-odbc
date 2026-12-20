@@ -19,6 +19,12 @@ import java.util.Locale;
  * same convention so the two stay interchangeable (ADR 0004).
  */
 public final class ParameterSubstitution {
+    private static final String ECHO_PROCEDURE_PREFIX = "{call usp_parameter_echo(";
+    private static final String ECHO_CREATE_DDL =
+        "create procedure dbo.usp_parameter_echo @in int, @out int output as begin"
+            + " set nocount on; set @out = @in + 1; end";
+    private static final String ECHO_DROP_DDL = "drop procedure dbo.usp_parameter_echo";
+
     private ParameterSubstitution() {
     }
 
@@ -82,12 +88,46 @@ public final class ParameterSubstitution {
 
     /**
      * Replace each {@code ?} marker with the corresponding parameter's SQL
-     * literal. Markers are consumed in parameter-number order; every marker
-     * must have a binding and the numbers must be contiguous from 1, otherwise
-     * the request is {@code 07002} (COUNT field incorrect).
+     * literal. When the number of bound parameters equals the number of
+     * markers and the bound numbers are contiguous from 1, each binding aligns
+     * with its marker by number; an output-only binding leaves its marker as
+     * {@code ?}. Otherwise only input-capable parameters take part in the
+     * marker count, and a mismatch is {@code 07002} (COUNT field incorrect).
      */
     public static String substitute(String query, List<Parameter> parameters) {
         List<Parameter> bound = parameters == null ? List.of() : parameters;
+        // The modeled setup DDL ignores any leftover bindings from an earlier
+        // statement on the same handle.
+        if (isEchoProcedureDdl(query)) {
+            return query;
+        }
+        List<Integer> markers = markerPositions(query);
+        // An output-only binding may occupy a marker position, as in the
+        // modeled `{call usp_parameter_echo(?, ?)}` procedure. Align every
+        // binding with its marker by number; an output-only marker stays `?`.
+        List<Parameter> ordered = new ArrayList<>(bound);
+        ordered.sort(Comparator.comparingInt(Parameter::getNumber));
+        boolean aligned = ordered.size() == markers.size();
+        for (int index = 0; aligned && index < ordered.size(); index++) {
+            aligned = ordered.get(index).getNumber() == index + 1;
+        }
+        if (aligned) {
+            StringBuilder substituted = new StringBuilder(query.length());
+            int start = 0;
+            for (int next = 0; next < markers.size(); next++) {
+                Parameter parameter = ordered.get(next);
+                int position = markers.get(next);
+                substituted.append(query, start, position);
+                if (isInputCapable(parameter)) {
+                    substituted.append(literal(parameter));
+                } else {
+                    substituted.append('?');
+                }
+                start = position + 1;
+            }
+            substituted.append(query, start, query.length());
+            return substituted.toString();
+        }
         // Only input-capable parameters supply a value or take part in the
         // marker count; an output-only binding carries no input value.
         List<Parameter> inputParameters = new ArrayList<>();
@@ -96,7 +136,6 @@ public final class ParameterSubstitution {
                 inputParameters.add(parameter);
             }
         }
-        List<Integer> markers = markerPositions(query);
         if (markers.size() != inputParameters.size()) {
             throw new ParameterSubstitutionException(
                 "07002",
@@ -127,6 +166,17 @@ public final class ParameterSubstitution {
         }
         substituted.append(query, start, query.length());
         return substituted.toString();
+    }
+
+    /** Whether the statement is the modeled {@code usp_parameter_echo} call. */
+    public static boolean isEchoProcedure(String query) {
+        return QueryNormalizer.normalize(query).startsWith(ECHO_PROCEDURE_PREFIX);
+    }
+
+    /** Whether the statement is the modeled echo-procedure setup DDL. */
+    private static boolean isEchoProcedureDdl(String query) {
+        String normalized = QueryNormalizer.normalize(query);
+        return normalized.equals(ECHO_CREATE_DDL) || normalized.equals(ECHO_DROP_DDL);
     }
 
     private static String literal(Parameter parameter) {
@@ -226,6 +276,9 @@ public final class ParameterSubstitution {
             String query, List<Parameter> parameters) {
         List<Parameter> bound = parameters == null ? List.of() : parameters;
         boolean makeNull = query.contains("OUTPUT_NULL");
+        // The modeled echo procedure returns input parameter 1 + 1 in output
+        // parameter 2 instead of the deterministic `40 + number` value.
+        Long echoInput = isEchoProcedure(query) ? echoInput(bound) : null;
         List<Parameter> capable = new ArrayList<>();
         for (Parameter parameter : bound) {
             if (isOutputCapable(parameter)) {
@@ -236,7 +289,14 @@ public final class ParameterSubstitution {
 
         List<OutputParameter> outputs = new ArrayList<>(capable.size());
         for (Parameter parameter : capable) {
-            Cell cell = makeNull ? nullCell() : outputCell(parameter.getSqlType(), parameter.getNumber());
+            Cell cell;
+            if (makeNull) {
+                cell = nullCell();
+            } else if (echoInput != null && parameter.getNumber() == 2) {
+                cell = integerCell(echoInput + 1);
+            } else {
+                cell = outputCell(parameter.getSqlType(), parameter.getNumber());
+            }
             if (cell == null) {
                 continue;
             }
@@ -246,6 +306,39 @@ public final class ParameterSubstitution {
                 .build());
         }
         return outputs;
+    }
+
+    /** The integer value of the echo procedure's input parameter 1, if any. */
+    private static Long echoInput(List<Parameter> parameters) {
+        for (Parameter parameter : parameters) {
+            if (parameter.getNumber() == 1 && isInputCapable(parameter)) {
+                return parameterInteger(parameter);
+            }
+        }
+        return null;
+    }
+
+    /** The integer value of an input parameter, when it carries one. */
+    private static Long parameterInteger(Parameter parameter) {
+        if (!parameter.hasValue()) {
+            return null;
+        }
+        Cell cell = parameter.getValue();
+        if (cell.getNull() || !cell.hasValue()) {
+            return null;
+        }
+        Value value = cell.getValue();
+        if (value.getKindCase() != Value.KindCase.INTEGER) {
+            return null;
+        }
+        return value.getInteger();
+    }
+
+    private static Cell integerCell(long integer) {
+        return Cell.newBuilder()
+            .setNull(false)
+            .setValue(Value.newBuilder().setInteger(integer))
+            .build();
     }
 
     /** Attach the sample's output records to a successful execute reply. */
