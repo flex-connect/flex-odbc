@@ -1,5 +1,9 @@
 # Implementation brief: workflow audit tool
 
+- Status: applied 2026-12-20 (`9b036713`); the `workflow-audit` skill, the
+  `workflow-cartographer`/`workflow-evaluator` agents, and `scripts/audit.ps1`
+  are present.
+
 ## Goal
 
 Add an on-demand **workflow audit** modeled on the existing architecture

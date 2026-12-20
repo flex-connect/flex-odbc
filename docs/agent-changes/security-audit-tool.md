@@ -1,5 +1,9 @@
 # Implementation brief: security audit tool
 
+- Status: applied 2026-12-20 (`f9334e91`); the `security-audit` skill, the
+  `security-cartographer`/`security-evaluator` agents, and `scripts/audit.ps1`
+  are present.
+
 ## Goal
 
 Add an on-demand **security audit** modeled on the existing architecture audit.
