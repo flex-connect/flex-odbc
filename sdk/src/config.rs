@@ -678,7 +678,10 @@ fn check_launch_sha256(path: &Path, expected: [u8; 32]) -> Result<(), &'static s
 /// Parse `SidecarLaunchSha256`: absent, empty, or whitespace-only is no pin;
 /// otherwise ASCII-trimmed 64 hexadecimal characters (case-insensitive).
 fn parse_launch_sha256(raw: Option<&str>) -> Result<Option<[u8; 32]>, ConfigError> {
-    let Some(text) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
+    let Some(text) = raw
+        .map(|raw| raw.trim_matches(|character: char| character.is_ascii_whitespace()))
+        .filter(|text| !text.is_empty())
+    else {
         return Ok(None);
     };
     let invalid = || ConfigError::InvalidLaunchSha256 {
@@ -2607,6 +2610,8 @@ mod tests {
                 "g".repeat(64),
                 format!("{} {}", &valid[..32], &valid[32..]),
                 format!("0x{}", &valid[..62]),
+                format!("\u{00A0}{valid}\u{00A0}"),
+                format!("\u{2003}{valid}"),
             ];
             for raw in malformed {
                 let key = launch_key();
