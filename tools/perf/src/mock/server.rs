@@ -504,7 +504,7 @@ impl SessionHandler for PerfSession {
                     max_bytes,
                     self.scan_rows,
                 ) else {
-                    return self.error(request_id, "HY000", "unknown query", connection_id);
+                    return self.error(request_id, "42000", "unknown query", connection_id);
                 };
                 cursor.next_row = next_row;
                 operation_reply(
@@ -616,16 +616,16 @@ impl PerfSession {
             Mode::BenchFloor => return self.ok(request_id, connection_id),
             Mode::Bench => match self.bench_entry(query, page_size, max_bytes) {
                 Some(entry) => entry,
-                None => return self.error(request_id, "HY000", "unknown query", connection_id),
+                None => return self.error(request_id, "42000", "unknown query", connection_id),
             },
             Mode::Ok => {
                 let Some(result) = result::result(query) else {
-                    return self.error(request_id, "HY000", "unknown query", connection_id);
+                    return self.error(request_id, "42000", "unknown query", connection_id);
                 };
                 let Some((page, next_row)) =
                     result::page_at(query, 1, page_size, max_bytes, self.scan_rows)
                 else {
-                    return self.error(request_id, "HY000", "unknown query", connection_id);
+                    return self.error(request_id, "42000", "unknown query", connection_id);
                 };
                 (result, page, next_row)
             }

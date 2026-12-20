@@ -809,6 +809,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn comparison_normalizes_by_the_calibrator() {
         let current = tag();
 
@@ -936,6 +937,19 @@ mod tests {
             .expect_err("no common calibrator");
         assert!(error.contains("the run has cal"), "{error}");
         assert!(error.contains("the baseline has legacy"), "{error}");
+
+        // Neither side has a candidate: the error names both sides.
+        let error = compare(
+            &current,
+            &[phase("local.getdata.char", 1.0)],
+            &missing,
+            &["cal", "legacy"],
+        )
+        .expect_err("neither side has a calibrator");
+        assert!(
+            error.contains("neither the run nor the baseline has a calibrator phase"),
+            "{error}"
+        );
 
         // On a machine-tag mismatch, `calibrator` is the first candidate and
         // no phases are compared.

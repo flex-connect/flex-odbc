@@ -1049,6 +1049,11 @@ mod tests {
     }
 
     #[test]
+    fn page_at_unknown_query_is_none() {
+        assert!(page_at("select n from unknown", 1, PAGE_SIZE, 0, 0).is_none());
+    }
+
+    #[test]
     fn convert_deterministic_rows() {
         assert_convert_row(
             1,
