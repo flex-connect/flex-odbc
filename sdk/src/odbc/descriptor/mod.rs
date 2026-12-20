@@ -197,6 +197,25 @@ pub struct HeaderSnapshot {
     pub bind_offset_ptr: usize,
 }
 
+/// Whether a successful record-field write is a type or type-attribute change
+/// that clears the record's effective `SQL_DESC_DATA_PTR` (the reference's
+/// "Sequence of Setting Descriptor Fields" step 3). Header fields and the
+/// deferred pointers, `SQL_DESC_PARAMETER_TYPE`, `SQL_DESC_UNNAMED`, and
+/// `SQL_DESC_NAME` are not triggers.
+fn is_type_change_trigger(field: SQLUSMALLINT) -> bool {
+    matches!(
+        field,
+        SQL_DESC_TYPE
+            | SQL_DESC_CONCISE_TYPE
+            | SQL_DESC_DATETIME_INTERVAL_CODE
+            | SQL_DESC_OCTET_LENGTH
+            | SQL_DESC_PRECISION
+            | SQL_DESC_SCALE
+            | SQL_DESC_LENGTH
+            | SQL_DESC_NUM_PREC_RADIX
+    )
+}
+
 impl Descriptor {
     /// One of the four implicit descriptors owned by a statement.
     pub fn implicit(kind: DescriptorKind, statement: StmtId) -> Self {
@@ -1315,7 +1334,11 @@ impl Descriptor {
         }
         // Record 0 is the bookmark record of an application descriptor.
         if rec_number == 0 {
-            return self.set_bookmark_field(field, &value);
+            self.set_bookmark_field(field, &value)?;
+            if is_type_change_trigger(field) {
+                self.clear_bookmark_data_ptr();
+            }
+            return Ok(());
         }
         let index = (rec_number as usize) - 1;
         // Every `SQL_DESC_DATA_PTR` write runs the consistency check after the
@@ -1329,9 +1352,45 @@ impl Descriptor {
             }
         }
         match value {
-            DescriptorFieldValue::Integer(value) => self.set_record_numeric(index, field, value),
-            DescriptorFieldValue::Pointer(value) => self.set_record_pointer(index, field, value),
-            DescriptorFieldValue::Text(text) => self.set_record_text(index, field, text),
+            DescriptorFieldValue::Integer(value) => self.set_record_numeric(index, field, value)?,
+            DescriptorFieldValue::Pointer(value) => self.set_record_pointer(index, field, value)?,
+            DescriptorFieldValue::Text(text) => self.set_record_text(index, field, text)?,
+        }
+        // The reference's "Sequence of Setting Descriptor Fields" step 3: a
+        // successful type or type-attribute write after `SQL_DESC_DATA_PTR`
+        // clears the effective data pointer and unbinds the record.
+        if is_type_change_trigger(field) {
+            self.clear_record_data_ptr(index);
+        }
+        Ok(())
+    }
+
+    /// Clear the bookmark record's `SQL_DESC_DATA_PTR` after a successful
+    /// type/type-attribute write. The indicator and octet-length pointers are
+    /// not affected.
+    fn clear_bookmark_data_ptr(&self) {
+        lock(&self.bookmark).data_ptr = 0;
+    }
+
+    /// Clear a record's effective `SQL_DESC_DATA_PTR` after a successful
+    /// type/type-attribute write. An IPD never stores `SQL_DESC_DATA_PTR`, so
+    /// the rule is a no-op there. On an application descriptor the clear is
+    /// the same override a null `SQL_DESC_DATA_PTR` write stores: an ARD
+    /// binding with indicator/octet-length pointers becomes indicator-only,
+    /// and one without becomes fully unbound.
+    fn clear_record_data_ptr(&self, index: usize) {
+        if self.kind() == Some(DescriptorKind::Ipd) {
+            return;
+        }
+        let mut records = lock(&self.records);
+        let Some(record) = records.get_mut(index) else {
+            return;
+        };
+        if record
+            .descriptor_pointer(self.kind(), SQL_DESC_DATA_PTR)
+            .is_some_and(|pointer| pointer != 0)
+        {
+            record.overrides.data_ptr = Some(0);
         }
     }
 
@@ -2323,14 +2382,24 @@ mod tests {
         assert_eq!(ard.record_count(), 0);
 
         // Unbinding a column below the count record leaves the count and its
-        // metadata-only count record alone.
+        // count record alone. The precision write clears the data pointer, so
+        // the count record is the host's indicator-only binding.
         ard.bind_column(1, bound).expect("bind column 1");
         ard.bind_column(2, bound).expect("bind column 2");
         ard.set_field(2, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
             .expect("precision");
         ard.unbind_column(1);
         assert_eq!(ard.record_count(), 2);
-        assert_eq!(ard.bound_columns(), vec![(2, bound)]);
+        assert_eq!(
+            ard.bound_columns(),
+            vec![(
+                2,
+                super::ColumnBinding {
+                    target_value: 0,
+                    ..bound
+                }
+            )]
+        );
         ard.unbind_column(2);
         assert_eq!(ard.record_count(), 0);
 
@@ -5457,6 +5526,614 @@ mod tests {
                 -1,
                 SQL_DESC_TYPE,
                 DescriptorFieldValue::Integer(SQLLEN::from(SQL_TYPE_DATE)),
+            ),
+            Err(DescriptorSetError::InvalidIndex)
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn set_field_type_change_clears_data_ptr() {
+        // The reference's "Sequence of Setting Descriptor Fields" step 3: a
+        // successful write of a type or type-attribute record field after
+        // SQL_DESC_DATA_PTR clears the effective data pointer and unbinds the
+        // record.
+        let triggers: [(SQLUSMALLINT, SQLLEN); 8] = [
+            (SQL_DESC_TYPE, SQLLEN::from(SQL_C_SLONG)),
+            (SQL_DESC_CONCISE_TYPE, SQLLEN::from(SQL_C_SLONG)),
+            (
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                SQLLEN::from(SQL_CODE_TIMESTAMP),
+            ),
+            (SQL_DESC_OCTET_LENGTH, 4),
+            (SQL_DESC_PRECISION, 10),
+            (SQL_DESC_SCALE, 2),
+            (SQL_DESC_LENGTH, 12),
+            (SQL_DESC_NUM_PREC_RADIX, 10),
+        ];
+
+        // Every trigger field clears an explicit descriptor's data pointer.
+        for (field, value) in triggers {
+            let explicit = Descriptor::explicit(DbcId::from(1));
+            explicit
+                .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
+                .expect("data pointer");
+            assert_eq!(
+                explicit.set_field(1, field, DescriptorFieldValue::Integer(value)),
+                Ok(()),
+                "trigger field {field}"
+            );
+            assert_eq!(
+                explicit
+                    .record(1)
+                    .expect("record 1")
+                    .pointer_attribute(None, SQL_DESC_DATA_PTR),
+                Some(0),
+                "trigger field {field} clears DATA_PTR"
+            );
+        }
+
+        // An ARD binding with indicator/octet-length pointers becomes the
+        // host's indicator-only binding; the other fields are unchanged.
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
+        ard.bind_column(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_SLONG,
+                target_value: 0x1000,
+                buffer_length: 4,
+                indicator: 0x2000,
+                octet_length: 0x3000,
+            },
+        )
+        .expect("bind column");
+        assert_eq!(
+            ard.set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_CHAR)),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            ard.bound_columns(),
+            vec![(
+                1,
+                ColumnBinding {
+                    target_type: SQL_C_CHAR,
+                    target_value: 0,
+                    buffer_length: 4,
+                    indicator: 0x2000,
+                    octet_length: 0x3000,
+                }
+            )]
+        );
+        let record = ard.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_pointer(Some(DescriptorKind::Ard), SQL_DESC_DATA_PTR),
+            Some(0)
+        );
+        assert_eq!(
+            record.descriptor_pointer(Some(DescriptorKind::Ard), SQL_DESC_INDICATOR_PTR),
+            Some(0x2000)
+        );
+        assert_eq!(
+            record.descriptor_pointer(Some(DescriptorKind::Ard), SQL_DESC_OCTET_LENGTH_PTR),
+            Some(0x3000)
+        );
+
+        // An ARD binding with no indicator/octet-length pointers becomes fully
+        // unbound.
+        let unbound = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(2));
+        unbound
+            .bind_column(
+                1,
+                ColumnBinding {
+                    target_type: SQL_C_SLONG,
+                    target_value: 0x1000,
+                    buffer_length: 4,
+                    indicator: 0,
+                    octet_length: 0,
+                },
+            )
+            .expect("bind column");
+        assert_eq!(
+            unbound.set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(4)),
+            Ok(())
+        );
+        assert!(unbound.bound_columns().is_empty());
+        assert_eq!(
+            unbound
+                .record(1)
+                .expect("record 1")
+                .descriptor_pointer(Some(DescriptorKind::Ard), SQL_DESC_DATA_PTR),
+            Some(0)
+        );
+
+        // An explicit record with a data pointer and no indicator/octet-length
+        // pointers is fully unbound too.
+        let explicit = Descriptor::explicit(DbcId::from(2));
+        explicit
+            .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
+            .expect("data pointer");
+        assert_eq!(
+            explicit.set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(4)),
+            Ok(())
+        );
+        assert!(explicit.bound_columns().is_empty());
+        assert_eq!(
+            explicit
+                .record(1)
+                .expect("record 1")
+                .pointer_attribute(None, SQL_DESC_DATA_PTR),
+            Some(0)
+        );
+
+        // An explicit record with an indicator pointer keeps it as an
+        // indicator-only binding.
+        let indicator_only = Descriptor::explicit(DbcId::from(3));
+        indicator_only
+            .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
+            .expect("data pointer");
+        indicator_only
+            .set_field(
+                1,
+                SQL_DESC_INDICATOR_PTR,
+                DescriptorFieldValue::Pointer(0x2000),
+            )
+            .expect("indicator pointer");
+        assert_eq!(
+            indicator_only.set_field(1, SQL_DESC_SCALE, DescriptorFieldValue::Integer(2)),
+            Ok(())
+        );
+        assert_eq!(
+            indicator_only.bound_columns(),
+            vec![(
+                1,
+                ColumnBinding {
+                    target_type: SQL_C_DEFAULT,
+                    target_value: 0,
+                    buffer_length: 0,
+                    indicator: 0x2000,
+                    octet_length: 0,
+                }
+            )]
+        );
+
+        // An APD binding's effective data pointer becomes null.
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(3));
+        apd.bind_parameter(
+            1,
+            ParameterBinding {
+                value_type: SQL_C_SLONG,
+                parameter_type: SQL_INTEGER,
+                parameter_kind: SQL_PARAM_INPUT,
+                value: 0x1000,
+                buffer_length: 4,
+                indicator: 0x2000,
+                column_size: 10,
+                decimal_digits: 0,
+                source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+                source_scale: 0,
+            },
+        )
+        .expect("bind parameter");
+        assert_eq!(
+            apd.set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10)),
+            Ok(())
+        );
+        assert_eq!(
+            apd.record(1)
+                .expect("record 1")
+                .descriptor_pointer(Some(DescriptorKind::Apd), SQL_DESC_DATA_PTR),
+            Some(0)
+        );
+        assert_eq!(
+            apd.record(1)
+                .expect("record 1")
+                .pointer_attribute(Some(DescriptorKind::Apd), SQL_DESC_DATA_PTR),
+            Some(0)
+        );
+
+        // An IPD never stores SQL_DESC_DATA_PTR, so the rule is a no-op there.
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(4));
+        assert_eq!(
+            ipd.set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_INTEGER)),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            ipd.set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(4)),
+            Ok(())
+        );
+        assert_eq!(
+            ipd.set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000)),
+            Ok(())
+        );
+        assert_eq!(
+            ipd.set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10)),
+            Ok(())
+        );
+        assert_eq!(ipd.record(1).expect("record 1").overrides.data_ptr, None);
+        assert_eq!(
+            ipd.record(1)
+                .expect("record 1")
+                .pointer_attribute(Some(DescriptorKind::Ipd), SQL_DESC_DATA_PTR),
+            None
+        );
+
+        // Non-trigger record fields and header fields do not clear the data
+        // pointer.
+        let non_trigger = Descriptor::explicit(DbcId::from(4));
+        non_trigger
+            .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x4000))
+            .expect("data pointer");
+        for (field, value) in [
+            (
+                SQL_DESC_INDICATOR_PTR,
+                DescriptorFieldValue::Pointer(0x2000),
+            ),
+            (
+                SQL_DESC_OCTET_LENGTH_PTR,
+                DescriptorFieldValue::Pointer(0x3000),
+            ),
+            (SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x4000)),
+        ] {
+            assert_eq!(non_trigger.set_field(1, field, value), Ok(()));
+            assert_eq!(
+                non_trigger
+                    .record(1)
+                    .expect("record 1")
+                    .pointer_attribute(None, SQL_DESC_DATA_PTR),
+                Some(0x4000),
+                "non-trigger field {field}"
+            );
+        }
+        for (field, value) in [
+            (SQL_DESC_COUNT, DescriptorFieldValue::Integer(1)),
+            (SQL_DESC_ARRAY_SIZE, DescriptorFieldValue::Integer(2)),
+            (SQL_DESC_BIND_TYPE, DescriptorFieldValue::Integer(0)),
+            (
+                SQL_DESC_ARRAY_STATUS_PTR,
+                DescriptorFieldValue::Pointer(0x5000),
+            ),
+            (
+                SQL_DESC_BIND_OFFSET_PTR,
+                DescriptorFieldValue::Pointer(0x6000),
+            ),
+        ] {
+            assert_eq!(non_trigger.set_field(1, field, value), Ok(()));
+            assert_eq!(
+                non_trigger
+                    .record(1)
+                    .expect("record 1")
+                    .pointer_attribute(None, SQL_DESC_DATA_PTR),
+                Some(0x4000),
+                "header field {field}"
+            );
+        }
+
+        // The IPD-only non-trigger fields do not clear anything either.
+        let ipd_non_trigger = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(5));
+        assert_eq!(
+            ipd_non_trigger.set_field(
+                1,
+                SQL_DESC_PARAMETER_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_PARAM_INPUT)),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            ipd_non_trigger.set_field(1, SQL_DESC_UNNAMED, DescriptorFieldValue::Integer(1)),
+            Ok(())
+        );
+        assert_eq!(
+            ipd_non_trigger.set_field(
+                1,
+                SQL_DESC_NAME,
+                DescriptorFieldValue::Text("param".to_owned()),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            ipd_non_trigger
+                .record(1)
+                .expect("record 1")
+                .overrides
+                .data_ptr,
+            None
+        );
+
+        // A trigger write when SQL_DESC_DATA_PTR is already null is a no-op
+        // for SQL_DESC_DATA_PTR.
+        let already_null = Descriptor::explicit(DbcId::from(5));
+        assert_eq!(
+            already_null.set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_SLONG)),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            already_null.record(1).expect("record 1").overrides.data_ptr,
+            None
+        );
+        assert_eq!(
+            already_null
+                .record(1)
+                .expect("record 1")
+                .pointer_attribute(None, SQL_DESC_DATA_PTR),
+            Some(0)
+        );
+
+        // Other fields are not affected by the clear.
+        let other = Descriptor::explicit(DbcId::from(6));
+        other
+            .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
+            .expect("data pointer");
+        other
+            .set_field(
+                1,
+                SQL_DESC_INDICATOR_PTR,
+                DescriptorFieldValue::Pointer(0x2000),
+            )
+            .expect("indicator pointer");
+        other
+            .set_field(
+                1,
+                SQL_DESC_OCTET_LENGTH_PTR,
+                DescriptorFieldValue::Pointer(0x3000),
+            )
+            .expect("octet-length pointer");
+        other
+            .set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
+            .expect("precision");
+        assert_eq!(
+            other.set_field(1, SQL_DESC_SCALE, DescriptorFieldValue::Integer(2)),
+            Ok(())
+        );
+        let record = other.record(1).expect("record 1");
+        assert_eq!(record.descriptor_pointer(None, SQL_DESC_DATA_PTR), Some(0));
+        assert_eq!(
+            record.descriptor_pointer(None, SQL_DESC_INDICATOR_PTR),
+            Some(0x2000)
+        );
+        assert_eq!(
+            record.descriptor_pointer(None, SQL_DESC_OCTET_LENGTH_PTR),
+            Some(0x3000)
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_PRECISION),
+            Some(10)
+        );
+        assert_eq!(record.descriptor_numeric(None, SQL_DESC_SCALE), Some(2));
+
+        // A failed trigger write leaves the record undefined; no clear is
+        // asserted after the failure.
+        let failed = Descriptor::explicit(DbcId::from(7));
+        failed
+            .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
+            .expect("data pointer");
+        assert_eq!(
+            failed.set_field(
+                1,
+                SQL_DESC_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_TYPE_DATE)),
+            ),
+            Err(DescriptorSetError::InconsistentData)
+        );
+
+        // Error precedence: the IRD rule and the record-index rule outrank the
+        // trigger rule.
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(6));
+        assert_eq!(
+            ird.set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_SLONG)),
+            ),
+            Err(DescriptorSetError::ImplementationRow)
+        );
+        for descriptor in [
+            Descriptor::implicit(DescriptorKind::Apd, StmtId::from(7)),
+            Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(7)),
+        ] {
+            assert_eq!(
+                descriptor.set_field(
+                    0,
+                    SQL_DESC_CONCISE_TYPE,
+                    DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_SLONG)),
+                ),
+                Err(DescriptorSetError::InvalidIndex)
+            );
+        }
+        assert_eq!(
+            failed.set_field(
+                -1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_SLONG)),
+            ),
+            Err(DescriptorSetError::InvalidIndex)
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn set_field_type_change_clears_bookmark_data_ptr() {
+        // Record 0 of an ARD or an explicitly allocated descriptor is the
+        // bookmark record. Its writable numeric fields are all triggers: a
+        // successful write clears SQL_DESC_DATA_PTR and unbinds the record,
+        // leaving the indicator and octet-length pointers and SQL_DESC_COUNT
+        // unchanged.
+        let triggers: [(SQLUSMALLINT, SQLLEN); 5] = [
+            (SQL_DESC_TYPE, SQLLEN::from(SQL_C_SLONG)),
+            (SQL_DESC_CONCISE_TYPE, SQLLEN::from(SQL_C_SLONG)),
+            (SQL_DESC_OCTET_LENGTH, 4),
+            (SQL_DESC_PRECISION, 10),
+            (SQL_DESC_SCALE, 2),
+        ];
+
+        for (field, value) in triggers {
+            for descriptor in [
+                Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1)),
+                Descriptor::explicit(DbcId::from(1)),
+            ] {
+                assert_eq!(
+                    descriptor.set_field(
+                        0,
+                        SQL_DESC_DATA_PTR,
+                        DescriptorFieldValue::Pointer(0x1000),
+                    ),
+                    Ok(())
+                );
+                assert_eq!(
+                    descriptor.set_field(
+                        0,
+                        SQL_DESC_INDICATOR_PTR,
+                        DescriptorFieldValue::Pointer(0x2000),
+                    ),
+                    Ok(())
+                );
+                assert_eq!(
+                    descriptor.set_field(
+                        0,
+                        SQL_DESC_OCTET_LENGTH_PTR,
+                        DescriptorFieldValue::Pointer(0x3000),
+                    ),
+                    Ok(())
+                );
+                assert_eq!(
+                    descriptor.set_field(0, field, DescriptorFieldValue::Integer(value)),
+                    Ok(()),
+                    "bookmark trigger field {field}"
+                );
+                assert_eq!(
+                    descriptor.bookmark_pointer(SQL_DESC_DATA_PTR),
+                    Some(0),
+                    "bookmark trigger field {field} clears DATA_PTR"
+                );
+                assert_eq!(
+                    descriptor.bookmark_pointer(SQL_DESC_INDICATOR_PTR),
+                    Some(0x2000)
+                );
+                assert_eq!(
+                    descriptor.bookmark_pointer(SQL_DESC_OCTET_LENGTH_PTR),
+                    Some(0x3000)
+                );
+                assert_eq!(descriptor.bookmark_binding(BookmarkMode::Variable), None);
+                assert_eq!(descriptor.record_count(), 0);
+            }
+        }
+
+        // Non-trigger pointer fields and header fields do not clear the
+        // bookmark data pointer.
+        let non_trigger = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(2));
+        assert_eq!(
+            non_trigger.set_field(0, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x4000)),
+            Ok(())
+        );
+        for (field, value) in [
+            (
+                SQL_DESC_INDICATOR_PTR,
+                DescriptorFieldValue::Pointer(0x2000),
+            ),
+            (
+                SQL_DESC_OCTET_LENGTH_PTR,
+                DescriptorFieldValue::Pointer(0x3000),
+            ),
+            (SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x4000)),
+        ] {
+            assert_eq!(non_trigger.set_field(0, field, value), Ok(()));
+            assert_eq!(
+                non_trigger.bookmark_pointer(SQL_DESC_DATA_PTR),
+                Some(0x4000),
+                "bookmark non-trigger field {field}"
+            );
+        }
+        for (field, value) in [
+            (SQL_DESC_COUNT, DescriptorFieldValue::Integer(2)),
+            (SQL_DESC_ARRAY_SIZE, DescriptorFieldValue::Integer(2)),
+            (SQL_DESC_BIND_TYPE, DescriptorFieldValue::Integer(0)),
+            (
+                SQL_DESC_ARRAY_STATUS_PTR,
+                DescriptorFieldValue::Pointer(0x5000),
+            ),
+            (
+                SQL_DESC_BIND_OFFSET_PTR,
+                DescriptorFieldValue::Pointer(0x6000),
+            ),
+        ] {
+            assert_eq!(non_trigger.set_field(0, field, value), Ok(()));
+            assert_eq!(
+                non_trigger.bookmark_pointer(SQL_DESC_DATA_PTR),
+                Some(0x4000),
+                "bookmark header field {field}"
+            );
+        }
+
+        // A trigger write when the bookmark data pointer is already null is a
+        // no-op for SQL_DESC_DATA_PTR.
+        let already_null = Descriptor::explicit(DbcId::from(2));
+        assert_eq!(
+            already_null.set_field(
+                0,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_SLONG)),
+            ),
+            Ok(())
+        );
+        assert_eq!(already_null.bookmark_pointer(SQL_DESC_DATA_PTR), Some(0));
+        assert_eq!(already_null.bookmark_binding(BookmarkMode::Variable), None);
+
+        // A failed trigger write leaves the record undefined; no clear is
+        // asserted after the failure.
+        let failed = Descriptor::explicit(DbcId::from(3));
+        assert_eq!(
+            failed.set_field(0, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000)),
+            Ok(())
+        );
+        assert_eq!(
+            failed.set_field(
+                0,
+                SQL_DESC_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_TYPE_DATE)),
+            ),
+            Err(DescriptorSetError::InconsistentData)
+        );
+
+        // Error precedence: APD/IPD record 0 and a negative record are 07009;
+        // the IRD is HY016.
+        for descriptor in [
+            Descriptor::implicit(DescriptorKind::Apd, StmtId::from(3)),
+            Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(3)),
+        ] {
+            assert_eq!(
+                descriptor.set_field(
+                    0,
+                    SQL_DESC_CONCISE_TYPE,
+                    DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_SLONG)),
+                ),
+                Err(DescriptorSetError::InvalidIndex)
+            );
+        }
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(4));
+        assert_eq!(
+            ird.set_field(
+                0,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_SLONG)),
+            ),
+            Err(DescriptorSetError::ImplementationRow)
+        );
+        assert_eq!(
+            failed.set_field(
+                -1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_SLONG)),
             ),
             Err(DescriptorSetError::InvalidIndex)
         );

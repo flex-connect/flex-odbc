@@ -299,11 +299,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: none for the host; the tier's teardown follows the DM's state.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-a-driver-side-sqldriverconnectw-error-le`
 
-### DEF-2026-12-08-sqlsetdescfield-data-ptr-consistency-che — SQLSetDescField DATA_PTR consistency ch… — resolved for SQLSetDescField and SQLSetDescRec; SQLCopyDesc reuse open
-- Function: SQLSetDescField
-- Needed: the generic clear-on-type-change rule is a separate follow-up.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-sqlsetdescfield-data-ptr-consistency-che`
-
 ### DEF-2026-12-08-sqlsrv32-s-default-cursor-sensitivity-is — SQLSRV32's default cursor sensitivity i… — open
 - Function: SQLFetchScroll, SQLExtendedFetch
 - Needed: nothing; the host behavior is correct and the scenario stays in `PENDING_REPLAY…

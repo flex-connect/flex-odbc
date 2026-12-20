@@ -41,4 +41,4 @@ driver behavior to resolve an item silently.
 |---|---|---|
 | 2026-12 | `docs/deferred/archive/2026-12.md` | 366 |
 
-Open items: 93 in `docs/deferred/open.md`.
+Open items: 92 in `docs/deferred/open.md`.
