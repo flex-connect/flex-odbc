@@ -1,15 +1,9 @@
 # OpenRouter token-usage baseline
 
 Captured 2026-12-07 from `GET https://openrouter.ai/api/v1/activity`, the
-account-level activity API. Reproduce with:
-
-```powershell
-.\tools\openrouter-activity.ps1 -Days 7
-.\tools\openrouter-activity.ps1 -Days 7 -Json > target\openrouter-baseline.json
-```
-
-The script reads `OPENROUTER_MANAGEMENT_KEY` from the process environment. The
-raw JSON snapshot stays under `target/` and is not committed.
+account-level activity API. The capture script (`tools/openrouter-activity.ps1`)
+was removed on 2026-12-19. The raw JSON snapshot stays under `target/` and is
+not committed.
 
 ## Per day
 
