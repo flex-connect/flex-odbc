@@ -1,6 +1,7 @@
 //! String and buffer helpers at the ANSI/CP_ACP boundary.
 
 use crate::error::DriverError;
+use crate::odbc::statement_text::{MAX_STATEMENT_BYTES, MAX_STATEMENT_UNITS};
 use crate::odbc::*;
 use crate::platform::{decode_ansi, encode_ansi};
 
@@ -10,20 +11,6 @@ pub(super) const MAX_STRING_BYTES: usize = 1 << 20;
 /// Upper bound for any wide string taken from the application, in `SQLWCHAR`
 /// (16-bit unit) counts. A host limit, not an ODBC rule.
 pub(super) const MAX_STRING_UNITS: usize = MAX_STRING_BYTES / 2;
-
-/// Headroom reserved inside the 64 MiB gRPC message bound for the envelope,
-/// request fields, and the query field's tag/length varint.
-pub(super) const STATEMENT_HEADROOM: usize = 64 * 1024;
-
-/// Upper bound for statement text in bytes: the gRPC message bound minus the
-/// envelope headroom. A host limit, not an ODBC rule.
-pub(super) const MAX_STATEMENT_BYTES: usize =
-    crate::ipc::grpc::MAX_MESSAGE_SIZE - STATEMENT_HEADROOM;
-
-/// Upper bound for wide statement text in `SQLWCHAR` (16-bit unit) counts.
-/// A wide unit is two bytes, so this is the encoding-independent maximum in
-/// characters.
-pub(crate) const MAX_STATEMENT_UNITS: usize = MAX_STATEMENT_BYTES / 2;
 
 /// Read a length/pointer pair from the application.
 ///
@@ -578,6 +565,7 @@ pub(super) unsafe fn write_wide_output_string_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::odbc::statement_text::STATEMENT_HEADROOM;
 
     #[test]
     fn nts_reads_up_to_the_nul() {

@@ -16,8 +16,8 @@
 use flex_odbc_proto::{Diagnostic, GetInfoRequest, get_info_response, request, response};
 
 use crate::error::IpcError;
-use crate::odbc::ffi::MAX_STATEMENT_UNITS;
 use crate::odbc::handles::{self, Connection};
+use crate::odbc::statement_text::MAX_STATEMENT_UNITS;
 use crate::odbc::*;
 
 /// A resolved information value. The numeric variants carry the C width the

@@ -24,7 +24,6 @@ mod env;
 mod statement;
 mod strings;
 
-pub(crate) use strings::MAX_STATEMENT_UNITS;
 #[cfg(feature = "test-trust-roots")]
 mod test_trust;
 
