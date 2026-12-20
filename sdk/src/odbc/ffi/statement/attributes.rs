@@ -385,7 +385,9 @@ pub unsafe extern "system" fn SQLFreeStmt(
                 };
                 release_cursor(&stmt, &dbc, &env, stmt_id)
             }
-            // Unbind every column; with nothing bound this still succeeds.
+            // Unbind the ordinary columns and reset SQL_DESC_COUNT to 0; the
+            // bookmark record and its binding are kept. With nothing bound this
+            // still succeeds.
             SQL_UNBIND => {
                 stmt.effective_ard().clear_bindings();
                 SQL_SUCCESS

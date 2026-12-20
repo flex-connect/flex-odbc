@@ -5077,6 +5077,215 @@ fn get_desc_bookmark_record_through_the_dll() {
     });
 }
 
+/// `SQLFreeStmt(SQL_UNBIND)` through the real DLL: the ordinary column
+/// bindings are cleared and `SQL_DESC_COUNT` returns to 0, while the ARD
+/// bookmark record and its binding survive and the next fetch still writes the
+/// bound bookmark.
+#[test]
+fn free_stmt_unbind_keeps_the_bookmark_binding_through_the_dll() {
+    with_mock(|library| {
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let alloc: Symbol<'_, AllocHandleFn> =
+            unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+        let free: Symbol<'_, FreeHandleFn> =
+            unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+        let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+            unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+        let driver_connect: Symbol<'_, DriverConnectFn> =
+            unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+        let exec_direct: Symbol<'_, ExecDirectFn> =
+            unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+        let set_stmt_attr: Symbol<'_, SetAttrFn> =
+            unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+        let get_stmt_attr: Symbol<'_, GetAttrFn> =
+            unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
+        let bind_col: Symbol<'_, BindColFn> =
+            unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+        let free_stmt: Symbol<'_, FreeStmtFn> =
+            unsafe { library.get(b"SQLFreeStmt\0") }.expect("SQLFreeStmt");
+        let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+        let get_desc_field: Symbol<'_, GetDescFieldFn> =
+            unsafe { library.get(b"SQLGetDescField\0") }.expect("SQLGetDescField");
+
+        let mut env: SqlHandle = std::ptr::null_mut();
+        let mut dbc: SqlHandle = std::ptr::null_mut();
+        let mut stmt: SqlHandle = std::ptr::null_mut();
+
+        // SAFETY: the driver owns whatever it allocates; the handles are freed
+        // below.
+        unsafe {
+            assert_eq!(
+                alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+            let mut input = b"DSN=mock;\0".to_vec();
+            let mut output = [0u8; 128];
+            let mut output_length: i16 = 0;
+            assert_eq!(
+                driver_connect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    -3,
+                    output.as_mut_ptr(),
+                    output.len() as i16,
+                    &mut output_length,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(
+                    stmt,
+                    SQL_ATTR_CURSOR_TYPE,
+                    SQL_CURSOR_STATIC as *mut c_void,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_stmt_attr(
+                    stmt,
+                    SQL_ATTR_USE_BOOKMARKS,
+                    SQL_UB_VARIABLE as *mut c_void,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            let mut query = b"select customer_id from customers order by customer_id\0".to_vec();
+            assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+
+            let mut ard: SqlHandle = std::ptr::null_mut();
+            assert_eq!(
+                get_stmt_attr(
+                    stmt,
+                    SQL_ATTR_APP_ROW_DESC,
+                    (&mut ard as *mut SqlHandle).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+
+            let small = |desc: SqlHandle, rec: i16, field: u16| -> (SqlReturn, i16) {
+                let mut value: i16 = i16::MIN;
+                let code = get_desc_field(
+                    desc,
+                    rec,
+                    field,
+                    (&mut value as *mut i16).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                );
+                (code, value)
+            };
+            let length = |desc: SqlHandle, rec: i16, field: u16| -> (SqlReturn, isize) {
+                let mut value: isize = isize::MIN;
+                let code = get_desc_field(
+                    desc,
+                    rec,
+                    field,
+                    (&mut value as *mut isize).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                );
+                (code, value)
+            };
+            let pointer = |desc: SqlHandle, rec: i16, field: u16| -> (SqlReturn, *mut c_void) {
+                let mut value: *mut c_void = std::ptr::null_mut();
+                let code = get_desc_field(
+                    desc,
+                    rec,
+                    field,
+                    (&mut value as *mut *mut c_void).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                );
+                (code, value)
+            };
+
+            let mut bookmark = [0u8; 8];
+            let mut bookmark_indicator: isize = 0;
+            let mut data = [0xAAu8; 64];
+            let mut indicator: isize = 77;
+            assert_eq!(
+                bind_col(
+                    stmt,
+                    0,
+                    SQL_C_BINARY,
+                    bookmark.as_mut_ptr().cast(),
+                    bookmark.len() as isize,
+                    &mut bookmark_indicator,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                bind_col(
+                    stmt,
+                    1,
+                    SQL_C_CHAR,
+                    data.as_mut_ptr().cast(),
+                    data.len() as isize,
+                    &mut indicator,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(small(ard, 0, SQL_DESC_COUNT), (SQL_SUCCESS, 1));
+
+            // The first fetch writes both the bookmark and the ordinary column.
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(bookmark_indicator, 8);
+            assert_eq!(u64::from_le_bytes(bookmark), 1);
+            assert_eq!(indicator, 1);
+            assert_eq!(&data[..2], b"1\0");
+
+            // SQL_UNBIND clears the ordinary binding and resets the count.
+            assert_eq!(free_stmt(stmt, SQL_UNBIND), SQL_SUCCESS);
+            assert_eq!(small(ard, 0, SQL_DESC_COUNT), (SQL_SUCCESS, 0));
+            assert_eq!(pointer(ard, 1, SQL_DESC_DATA_PTR).0, SQL_NO_DATA);
+
+            // The bookmark record and its binding survive.
+            assert_eq!(small(ard, 0, SQL_DESC_TYPE), (SQL_SUCCESS, SQL_C_BINARY));
+            assert_eq!(
+                small(ard, 0, SQL_DESC_CONCISE_TYPE),
+                (SQL_SUCCESS, SQL_C_BINARY)
+            );
+            assert_eq!(length(ard, 0, SQL_DESC_OCTET_LENGTH), (SQL_SUCCESS, 8));
+            let (code, data_pointer) = pointer(ard, 0, SQL_DESC_DATA_PTR);
+            assert_eq!(code, SQL_SUCCESS);
+            assert!(data_pointer == bookmark.as_mut_ptr().cast::<c_void>());
+            let (code, indicator_pointer) = pointer(ard, 0, SQL_DESC_INDICATOR_PTR);
+            assert_eq!(code, SQL_SUCCESS);
+            assert!(indicator_pointer == (&mut bookmark_indicator as *mut isize).cast::<c_void>());
+            let (code, octet_length_pointer) = pointer(ard, 0, SQL_DESC_OCTET_LENGTH_PTR);
+            assert_eq!(code, SQL_SUCCESS);
+            assert!(octet_length_pointer == indicator_pointer);
+
+            // The next fetch still writes the bound bookmark and leaves the
+            // unbound ordinary buffers untouched.
+            bookmark = [0u8; 8];
+            bookmark_indicator = 0;
+            data = [0xAAu8; 64];
+            indicator = 77;
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(bookmark_indicator, 8);
+            assert_eq!(u64::from_le_bytes(bookmark), 2);
+            assert_eq!(indicator, 77);
+            assert_eq!(data, [0xAAu8; 64]);
+
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+    });
+}
+
 /// `SQLSetDescField`/`SQLSetDescRec(ARD, 0)` through the real DLL: independent
 /// pointer fields, the unbind, the explicit-descriptor exemption, and the
 /// APD/IPD/IRD gates.
