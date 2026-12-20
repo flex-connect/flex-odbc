@@ -1550,6 +1550,13 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true $true $false) -like '*not on the task branch*') 'triage-fix-gate' 'a commit on another branch is refused'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('.github/workflows/ci.yml') $true $true) -like 'fix touches a forbidden path*return repair*') 'triage-fix-gate' 'a ci.yml fix is refused and points to repair'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('.github/workflows/codeql.yml') $true $true) -like 'fix touches a forbidden path*return repair*') 'triage-fix-gate' 'another workflow fix is refused and points to repair'
+    # A triage fix may merge origin/main; upstream paths the merge brings in
+    # unchanged are excluded from the forbidden-path and scripts/ checks.
+    $mergePaths = @('scripts/check-adr-grill.ps1', 'docs/test-specs/x.md')
+    Assert-TlEqual (Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' $mergePaths $true $true $true $true @()) '' 'triage-fix-gate' 'a pure merge of origin/main is allowed'
+    Assert-TlEqual (Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' $mergePaths $true $true $true $true @('sdk/a.rs')) '' 'triage-fix-gate' 'a merge of origin/main with an own sdk change is allowed'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' $mergePaths $true $true $true $true @('docs/test-specs/x.md')) -like 'fix touches a forbidden path*') 'triage-fix-gate' 'a forbidden path in FixPaths is still refused'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' $mergePaths $true $true $true $true @('scripts/check-adr-grill.ps1')) -like 'fix touches a scripts/ path outside the task touches*') 'triage-fix-gate' 'an undeclared scripts/ path in FixPaths is still refused'
     Write-Host 'PASS triage-fix-gate'
 
     # --- identical-delivery-guard ------------------------------------------
@@ -2846,6 +2853,54 @@ Done.
     }
     Write-Host 'PASS triage-fix-routing'
 
+    # --- triage-fix-own-paths ----------------------------------------------
+    # A triage fix may merge origin/main; paths the merge brings in unchanged
+    # from origin/main are not the fix's own changes.
+    $ownDir = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-own-' + [guid]::NewGuid().ToString('N'))
+    $savedRepoRoot = $script:RepoRoot
+    try {
+        New-Item -ItemType Directory -Path $ownDir -Force | Out-Null
+        & git -C $ownDir init -q -b main 2>$null
+        & git -C $ownDir config user.name 'selftest'
+        & git -C $ownDir config user.email 'selftest@example.invalid'
+        & git -C $ownDir config core.autocrlf false
+        Set-Content -LiteralPath (Join-Path $ownDir 'base.txt') -Value 'base' -Encoding utf8
+        & git -C $ownDir add -- base.txt
+        & git -C $ownDir commit -q -m 'base'
+        & git -C $ownDir checkout -q -b feat/own
+        Set-Content -LiteralPath (Join-Path $ownDir 'branch.txt') -Value 'branch' -Encoding utf8
+        & git -C $ownDir add -- branch.txt
+        & git -C $ownDir commit -q -m 'branch commit'
+        $oldTip = ((& git -C $ownDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $ownDir checkout -q main
+        New-Item -ItemType Directory -Path (Join-Path $ownDir 'scripts') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $ownDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $ownDir 'scripts/check-adr-grill.ps1') -Value 'upstream' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $ownDir 'docs/test-specs/x.md') -Value 'upstream' -Encoding utf8
+        & git -C $ownDir add -- scripts/check-adr-grill.ps1 docs/test-specs/x.md
+        & git -C $ownDir commit -q -m 'upstream'
+        $mainSha = ((& git -C $ownDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $ownDir update-ref refs/remotes/origin/main $mainSha
+        & git -C $ownDir checkout -q feat/own
+        & git -C $ownDir merge -q --no-commit --no-ff origin/main 2>$null
+        Set-Content -LiteralPath (Join-Path $ownDir 'own.txt') -Value 'own' -Encoding utf8
+        & git -C $ownDir add -- own.txt
+        & git -C $ownDir commit -q -m 'merge origin/main and fix'
+        $fixCommit = ((& git -C $ownDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $changed = @(& git -C $ownDir diff --name-only ("{0}..{1}" -f $oldTip, $fixCommit) 2>$null |
+            ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+        $script:RepoRoot = $ownDir
+        $own = @(Get-TriageFixOwnPaths $oldTip $fixCommit $changed)
+        Assert-TrTrue ($own -contains 'own.txt') 'triage-fix-own-paths' 'the fix''s own changed path is kept'
+        Assert-TrTrue ($own -notcontains 'scripts/check-adr-grill.ps1') 'triage-fix-own-paths' 'an upstream scripts/ path is excluded'
+        Assert-TrTrue ($own -notcontains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'an upstream docs/test-specs/ path is excluded'
+        Assert-TrEqual $own.Count 1 'triage-fix-own-paths' 'only the fix''s own path remains'
+    } finally {
+        $script:RepoRoot = $savedRepoRoot
+        if (Test-Path -LiteralPath $ownDir) { Remove-Item -LiteralPath $ownDir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    Write-Host 'PASS triage-fix-own-paths'
+
     # --- triage-brief-agent (role boundary) --------------------------------
     # The recovery brief limits direct architect/triage repair to scripts/,
     # docs/, and configuration; driver, mock, and sample code go through
@@ -3234,6 +3289,40 @@ function Invoke-FixtureFreezeSelfTests {
         $r = Test-ReviewerTreeUnchanged $triageFixTask $triageFixRepo
         Assert-FfTrue ((-not $r.Ok) -and ([string]$r.Reason).StartsWith('tip ')) 'reviewer-tree-triage-fix-later' ("expected a tip mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
         Write-Host 'PASS reviewer-tree-triage-fix-later'
+
+        # --- runner behavior: review-fix-done after reviewer-start ----------
+        # A review-fix-done event recorded after the last reviewer-start
+        # advances the branch tip past the reviewed snapshot.
+        $reviewFixRepo = Join-Path $temp 'review-fix'
+        $reviewFixInfo = New-FfRepo $reviewFixRepo
+        Set-Content -LiteralPath (Join-Path $reviewFixRepo 'review-fix.txt') -Value 'fix' -Encoding utf8
+        & git -C $reviewFixRepo add -- review-fix.txt
+        & git -C $reviewFixRepo commit -q -m 'review fix'
+        $reviewFixTip = ((& git -C $reviewFixRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $script:RepoRoot = $reviewFixRepo
+        $reviewFixTask = New-FfTask 'review-fix-done' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewFixInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass'; commit = $reviewFixTip }
+        )
+        $r = Test-ReviewerTreeUnchanged $reviewFixTask $reviewFixRepo
+        Assert-FfTrue $r.Ok 'reviewer-tree-review-fix-done' ("expected the recorded review-fix commit to pass; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-review-fix-done'
+
+        $legacyReviewFixTask = New-FfTask 'review-fix-done-legacy' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewFixInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass' }
+        )
+        $r = Test-ReviewerTreeUnchanged $legacyReviewFixTask $reviewFixRepo
+        Assert-FfTrue $r.Ok 'reviewer-tree-review-fix-done-legacy' ("expected a descendant tip to pass; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-review-fix-done-legacy'
+
+        $mismatchReviewFixTask = New-FfTask 'review-fix-done-mismatch' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewFixInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass'; commit = $reviewFixInfo.Head }
+        )
+        $r = Test-ReviewerTreeUnchanged $mismatchReviewFixTask $reviewFixRepo
+        Assert-FfTrue ((-not $r.Ok) -and ([string]$r.Reason).StartsWith('tip ')) 'reviewer-tree-review-fix-done-mismatch' ("expected a tip mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-review-fix-done-mismatch'
     } finally {
         $script:RepoRoot = $savedRepoRoot
         $QueuePath = $savedQueuePath
@@ -3352,7 +3441,7 @@ function Invoke-SplitSelfTests {
             'Invoke-Delivery'
         )
         'triage.ps1' = @(
-            'Get-TriageFixRefusal', 'Test-SubstantiveMarker', 'Get-ArchitectRepairFingerprints',
+            'Get-TriageFixOwnPaths', 'Get-TriageFixRefusal', 'Test-SubstantiveMarker', 'Get-ArchitectRepairFingerprints',
             'Get-ToolingRepairRefusal', 'Get-ToolingFixSlug', 'New-ToolingFixTask',
             'Test-ToolingFixDiff', 'Test-PendingArchitectRepair', 'Get-ArchitectBriefKind',
             'Get-ArchitectRepairRefusal', 'Invoke-ArchitectRepairRoute', 'Get-TriageGatePlan',
@@ -3421,7 +3510,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 219'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 220'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })

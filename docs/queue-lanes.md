@@ -434,13 +434,13 @@ for `-SetLane`.
 ```
 
 `-Checkpoint <id> -Event <slug> -Detail <text>` takes the queue lock and
-appends a progress event. Two events also capture git state from `-RepoRoot`
+appends a progress event. Three events also capture git state from `-RepoRoot`
 (default: the worktree containing the script): `fixture-committed` /
-`fixture_committed` records `commit` (HEAD), and `reviewer-start` records `tip`
-(HEAD) and `status` (`git status --porcelain`, normalized to `\n` line
-endings). Run the checkpoint from the task worktree so the captured HEAD is the
-task branch tip, not the primary checkout's HEAD. The runner's fixture-freeze
-and reviewer-tree guards read these fields.
+`fixture_committed` and `review-fix-done` record `commit` (HEAD), and
+`reviewer-start` records `tip` (HEAD) and `status` (`git status --porcelain`,
+normalized to `\n` line endings). Run the checkpoint from the task worktree so
+the captured HEAD is the task branch tip, not the primary checkout's HEAD. The
+runner's fixture-freeze and reviewer-tree guards read these fields.
 
 `-Remove <id>` takes the queue lock, refuses a `claimed` task with an error
 and writes nothing, otherwise drops the record and saves through the same
@@ -926,8 +926,9 @@ when the operator applies `docs/agent-changes/reviewer-readonly-hooks.md`.
 - `-SelfTest` runs the deterministic cases in temp repositories.
 
 `queue-control.ps1 -Checkpoint` records `commit` at `fixture-committed` /
-`fixture_committed` and `tip` and `status` at `reviewer-start` (see the
-checkpoint fields above). The runner reads them in two guards:
+`fixture_committed` and `review-fix-done`, and `tip` and `status` at
+`reviewer-start` (see the checkpoint fields above). The runner reads them in
+two guards:
 
 - `Test-FixtureFreezeForTask` resolves the task branch tip and runs
   `check-fixture-freeze.ps1 -FixtureCommit <recorded> -Head <task-branch-tip>`.
@@ -945,6 +946,10 @@ checkpoint fields above). The runner reads them in two guards:
   `working tree changed during review`. A `triage-fix` event recorded after the
   last `reviewer-start` whose `commit` is the task branch tip is accepted: the
   runner gated that commit and it advances the tip past the reviewed snapshot.
+  A `review-fix-done` event recorded after the last `reviewer-start` is also
+  accepted: when it records a `commit`, the branch tip must equal that commit;
+  a legacy `review-fix-done` without a `commit` accepts a branch tip that
+  descends from the `reviewer-start` snapshot.
   The reviewer must use `$env:TEMP` for scratch files or clean them up, because
   untracked files count.
 
@@ -1039,7 +1044,10 @@ detected conflicting paths.
   `.github/workflows/`). A workflow change is refused with a pointer to
   `repair`, so the architect/coder owns it. A `scripts/` path is allowed only when it overlaps the
   task's declared `touches` (so a tooling task can fix its own script), never
-  for a normal task. A green runner gate then sets the task to
+  for a normal task. A triage fix may merge `origin/main`; paths the merge
+  brings in unchanged from `origin/main` are excluded from the forbidden-path
+  and `scripts/` checks, while the fix's own changes remain subject to them.
+  A green runner gate then sets the task to
   `pending` at stage `reviewed` with `attempts = 0` and records a `triage-fix`
   event; delivery pushes, opens/updates the PR, and merges. A refused fix
   records `triage escalate: fix refused: <reason>` with a settling `triage`

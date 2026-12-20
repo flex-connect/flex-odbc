@@ -1480,18 +1480,35 @@ function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot)
     if ([string]::IsNullOrWhiteSpace($branchTip)) {
         return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = ("cannot resolve task branch '{0}'" -f $branch) }
     }
-    # A runner-recorded triage fix after the last reviewer-start is a gated
-    # commit the runner accepted; it advances the branch tip past the reviewed
-    # snapshot. Accept it when the branch tip is that fix commit.
+    # A runner-recorded triage fix or review fix after the last reviewer-start
+    # advances the branch tip past the reviewed snapshot. Accept it when the
+    # branch tip is that fix commit; a legacy review-fix-done without a commit
+    # accepts a branch tip that descends from the reviewer-start snapshot.
     if ($Task -and $Task.PSObject.Properties['progress'] -and $Task.progress) {
         $entries = @($Task.progress)
         for ($i = $entries.Count - 1; $i -gt $entryIndex; $i--) {
             $candidate = $entries[$i]
             if ($null -eq $candidate) { continue }
-            if ([string]$candidate.event -eq 'triage-fix') {
+            $eventName = [string]$candidate.event
+            if ($eventName -eq 'triage-fix') {
                 $fixCommit = ''
                 if ($candidate.PSObject.Properties['commit']) { $fixCommit = ([string]$candidate.commit).Trim() }
                 if ($fixCommit -and $branchTip -eq $fixCommit) {
+                    return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+                }
+                break
+            }
+            if ($eventName -eq 'review-fix-done') {
+                $fixCommit = ''
+                if ($candidate.PSObject.Properties['commit']) { $fixCommit = ([string]$candidate.commit).Trim() }
+                if ($fixCommit) {
+                    if ($branchTip -eq $fixCommit) {
+                        return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+                    }
+                    break
+                }
+                & git -C $RepoRoot merge-base --is-ancestor $recordedTip $branchTip 2>$null
+                if ($LASTEXITCODE -eq 0) {
                     return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
                 }
                 break
