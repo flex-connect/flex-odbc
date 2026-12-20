@@ -651,7 +651,7 @@
     const hero = h('div', { class: 'hero' },
       h('div', { class: 'hero-label' }, 'Open items'),
       h('div', { class: 'hero-value' }, String(total)),
-      h('div', { class: 'hero-sub' }, `${fixing} fixing · ${pending} pending · ${blocked} blocked`)
+      h('div', { class: 'hero-sub' }, `${blocked} blocked · ${fixing} fixing · ${pending} pending`)
     );
     const tiles = [];
     for (const p of PRIORITIES) {
@@ -673,17 +673,6 @@
       );
       tiles.push(tile);
     }
-    const pendingActive = f.statuses.has('pending');
-    tiles.push(h('button', {
-      class: 'tile' + (pendingActive ? ' active' : ''),
-      type: 'button',
-      'aria-pressed': pendingActive ? 'true' : 'false',
-      onclick: () => toggleSet('statuses', 'pending'),
-    },
-      h('div', { class: 'tile-label' }, 'Pending'),
-      h('div', { class: 'tile-value' }, String(pending)),
-      h('div', { class: 'tile-sub' }, 'queue tasks, waiting')
-    ));
     const blockedActive = f.statuses.has('blocked');
     tiles.push(h('button', {
       class: 'tile' + (blockedActive ? ' active' : ''),
@@ -694,6 +683,28 @@
       h('div', { class: 'tile-label' }, 'Blocked'),
       h('div', { class: 'tile-value' }, String(blocked)),
       h('div', { class: 'tile-sub' }, 'queue tasks, blocked')
+    ));
+    const fixingActive = f.statuses.has('fixing');
+    tiles.push(h('button', {
+      class: 'tile' + (fixingActive ? ' active' : ''),
+      type: 'button',
+      'aria-pressed': fixingActive ? 'true' : 'false',
+      onclick: () => toggleSet('statuses', 'fixing'),
+    },
+      h('div', { class: 'tile-label' }, 'Fixing'),
+      h('div', { class: 'tile-value' }, String(fixing)),
+      h('div', { class: 'tile-sub' }, 'queue tasks, claimed')
+    ));
+    const pendingActive = f.statuses.has('pending');
+    tiles.push(h('button', {
+      class: 'tile' + (pendingActive ? ' active' : ''),
+      type: 'button',
+      'aria-pressed': pendingActive ? 'true' : 'false',
+      onclick: () => toggleSet('statuses', 'pending'),
+    },
+      h('div', { class: 'tile-label' }, 'Pending'),
+      h('div', { class: 'tile-value' }, String(pending)),
+      h('div', { class: 'tile-sub' }, 'queue tasks, waiting')
     ));
     root.replaceChildren(hero, ...tiles);
   }
