@@ -532,6 +532,10 @@ task without a new external tool.
 
 ## Part 5 — Retained page and sample cursor streaming
 
+Reference: sample-side; no new ODBC reference fetch. Where this part touches
+`SQLFetch` behavior, reuse the digest in
+`docs/test-specs/phase-2/query-tier.md`.
+
 ### Behavior
 
 - `Cursor::finish` (reached at `SQL_NO_DATA`, the row limit, or the end of the
@@ -543,9 +547,66 @@ task without a new external tool.
   unchanged. `advance` checks `exhausted` first, so a second fetch still
   returns `SQL_NO_DATA`; `take_positioned_row` still returns `None`.
 - Samples: stream pages instead of retaining every row of every open cursor.
-  The Rust sample cursor and the C# `BufferedCursor`/Java cursor keep at most
-  one page (or a bounded lookahead) and re-fetch the next page from the
-  backend, so a large result does not double the peak.
+  The Rust sample cursor, the C# `RowCursor` (the CSV starter's cursor;
+  `BufferedCursor` was removed with `OdbcBackend` in #542), and the Java
+  `RowCursor` own a query handle / page provider instead of the result rows
+  and keep at most one page (or a bounded lookahead), re-fetching the next
+  page from the backend, so a large result does not double the peak.
+
+### Page-provider seam contract
+
+- **Cursor owns a provider, not rows.** Each sample's `RowCursor` takes a
+  backend page-provider handle instead of a materialized row list. The
+  provider is the backend seam that builds rows on demand from the backend's
+  data source: the CSV fixture data for Rust and C# (`SampleData` /
+  `CsvDataSource`), and the seam `Statement`/H2 query or catalog model for
+  Java. The provider must not retain the whole result; it yields one bounded
+  page per request and reports whether more rows remain.
+- **Bounded buffer.** The cursor keeps at most one page (or a bounded
+  lookahead) and re-fetches the next page from the provider. It exposes a
+  buffered-row count (or equivalent) that the unit test asserts is at most
+  `PagePolicy` page size (2 rows in all three samples) while paging a result
+  larger than one page.
+- **Release.** The provider is released/closed when the cursor is exhausted or
+  released: `free_cursor`, `free_stmt`, `more_results`,
+  disconnect/`free_connect`/`free_env`, and a replacement execute. Exhaustion
+  releases the provider as soon as the last page is delivered (or on the next
+  fetch), and a released cursor releases it exactly once.
+- **Preserved behavior.** Forward paging, static pages (start row, row count,
+  bookmarks), row limit/truncate, cancellation (no page built, cursor
+  unchanged), row count, `SetPos` where supported (Java), and identical
+  cross-implementation query-tier rows are unchanged. Cancellation is observed
+  before every row and before committing a page, as today.
+- **Java two layers.** `WireBackend` is the wire layer and `H2Backend`
+  implements the seam `Statement`. The query path must stream from the seam
+  `Statement` (`execute`/`fetch`) instead of draining it into a
+  `List<DataRow>`; catalog, escape, and arbitrary-result cursors also move to
+  providers. `WireBackend`'s cursor map holds the provider-backed `RowCursor`;
+  `H2Backend`'s seam `Statement` keeps its live JDBC result set / catalog
+  model as the provider and closes it on exhaustion or `close()`.
+
+### Sample unit-test plan
+
+Each sample adds a unit test that pages a result larger than one page (the
+six-row fixture query, page size 2) and asserts: the cursor's buffered-row
+count is at most `PagePolicy` page size after every page; the pages match the
+expected rows; and the provider is released exactly once on exhaustion and on
+explicit release. Existing sample tests stay green.
+
+| Sample | Test file | Test name(s) |
+| --- | --- | --- |
+| Rust | `samples/rust-sample/src/model/row_cursor.rs` (`#[cfg(test)] mod tests`) | `cursor_pages_with_at_most_one_page_buffered`, `cursor_releases_the_provider_on_exhaustion_and_release` |
+| C# | `samples/csharp-sample/test/Model/RowCursorTests.cs` | `CursorPagesWithAtMostOnePageBuffered`, `CursorReleasesTheProviderOnExhaustionAndRelease` |
+| Java | `samples/java-sample/src/test/java/dev/flexconnect/odbc/model/RowCursorTest.java` | `cursorPagesWithAtMostOnePageBuffered`, `cursorReleasesTheProviderOnExhaustionAndRelease` |
+| Java seam | `samples/java-sample/src/test/java/dev/flexconnect/odbc/backend/H2CursorStreamingTest.java` | `queryPathStreamsFromTheSeamStatement`, `catalogEscapeAndArbitraryCursorsUseProviders` |
+
+The Rust/C# tests use a fake/counting provider (or the real CSV provider with
+a release counter) and assert the provider's page requests and release count.
+The Java cursor test uses a fake provider; the Java seam test uses a counting
+seam `Statement` (or the real H2 seam) and asserts the wire query path calls
+`execute`/`fetch` page by page and closes the seam `Statement` on exhaustion
+and on `free_cursor`/`free_stmt`/`more_results`/disconnect/`free_connect`/
+`free_env`/replacement execute.
 
 ### Test matrix
 
@@ -556,7 +617,8 @@ task without a new external tool.
 | SDK conformance | fetch to end, then fetch again | `SQL_NO_DATA` both times |
 | SDK conformance | close cursor after end and re-execute | `SQL_SUCCESS` |
 | cross-impl | samples on the query tier | identical rows; cursor buffer bounded to one page |
-| sample unit | C#/Java/Rust cursor retains at most one page | assertion on the buffered row count |
+| sample unit | Rust/C#/Java cursor retains at most one page | buffered-row count at most `PagePolicy` page size (2) after every page; pages match expected rows; provider released on exhaustion/release |
+| sample unit | Java seam query path streams from the seam `Statement` | `execute`/`fetch` page by page, not drained into a `List<DataRow>`; seam `Statement` closed on exhaustion/release |
 
 ## Expected outcomes
 
