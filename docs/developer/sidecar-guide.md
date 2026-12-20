@@ -1096,6 +1096,21 @@ https://github.com/flex-connect/flex-odbc/blob/main/docs/user/grpc-deployment.md
 sidecar. It can link the SDK library or load a built DLL, and it starts each
 sidecar command once as a gRPC server.
 
+For an implementer without a Rust toolchain, the developer bundle
+(`flex-odbc-<version>-dev-x64.zip`) ships the prebuilt harness, the mock
+sidecar, `flex_odbc_test.dll`, `test-data/`, the sample sources, `proto/`, and
+this guide. Extract it and run from the extracted directory:
+
+```text
+flex-odbc-test-harness.exe --dll flex_odbc_test.dll --sidecar "<command>"
+```
+
+`test-data/` resolves beside the executable, so no `FLEX_ODBC_TEST_DATA` is
+needed. Use the bundled `flex_odbc_test.dll` for `--dll` + `--sidecar` runs:
+the release `flex_odbc.dll` fails with `test trust seam absent` because the
+harness injects the minted CA through the `test-trust-roots` seam. The
+MSI-installed release driver is for `--dm` runs.
+
 ```text
 flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries]
                        [--parameters] [--sidecar <command>]...
