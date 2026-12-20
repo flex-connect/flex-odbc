@@ -138,6 +138,9 @@ struct BookmarkRecordFields {
     /// The written `SQL_DESC_TYPE`/`SQL_DESC_CONCISE_TYPE`; `SQLBindCol(0)`
     /// stores its C target here.
     concise_type: Option<SQLSMALLINT>,
+    /// The verbose `SQL_DESC_TYPE` (`SQL_DATETIME` or `SQL_INTERVAL`) when the
+    /// application wrote the verbose family rather than a concise type.
+    verbose_type: Option<SQLSMALLINT>,
     /// `SQL_DESC_OCTET_LENGTH`; `SQLBindCol(0)` stores its `BufferLength` here.
     octet_length: Option<SQLLEN>,
     precision: Option<SQLLEN>,
@@ -670,6 +673,7 @@ impl Descriptor {
     pub fn bind_bookmark(&self, binding: ColumnBinding) {
         *lock(&self.bookmark) = BookmarkRecordFields {
             concise_type: Some(binding.target_type),
+            verbose_type: None,
             octet_length: Some(binding.buffer_length),
             precision: None,
             scale: None,
@@ -722,6 +726,7 @@ impl Descriptor {
         let stored = *lock(&self.bookmark);
         let mut record = DescriptorRecord::metadata(Column::default());
         record.overrides.concise_type = stored.concise_type;
+        record.overrides.verbose_type = stored.verbose_type;
         record.overrides.octet_length = stored.octet_length;
         record.overrides.precision = stored.precision;
         record.overrides.scale = stored.scale;
@@ -739,9 +744,11 @@ impl Descriptor {
         }
         let stored = *lock(&self.bookmark);
         Some(match field {
-            SQL_DESC_TYPE => {
-                SQLLEN::from(verbose_type(stored.concise_type.unwrap_or(SQL_C_DEFAULT)))
-            }
+            SQL_DESC_TYPE => SQLLEN::from(
+                stored
+                    .verbose_type
+                    .unwrap_or_else(|| verbose_type(stored.concise_type.unwrap_or(SQL_C_DEFAULT))),
+            ),
             SQL_DESC_CONCISE_TYPE => SQLLEN::from(stored.concise_type.unwrap_or(SQL_C_DEFAULT)),
             SQL_DESC_OCTET_LENGTH | SQL_COLUMN_LENGTH | SQL_DESC_LENGTH => {
                 stored.octet_length.unwrap_or(0)
@@ -783,8 +790,22 @@ impl Descriptor {
             DescriptorFieldValue::Integer(value) => {
                 let mut stored = lock(&self.bookmark);
                 match field {
-                    SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
+                    SQL_DESC_CONCISE_TYPE => {
                         stored.concise_type = Some(narrow_type_code(*value));
+                        stored.verbose_type = None;
+                    }
+                    SQL_DESC_TYPE => {
+                        let type_code = narrow_type_code(*value);
+                        if matches!(type_code, SQL_DATETIME | SQL_INTERVAL_TYPE_CODE) {
+                            // The bookmark record has no subcode field, so the
+                            // verbose family derives its concise type from
+                            // subcode 0.
+                            stored.concise_type = Some(concise_type_for_subtype(type_code, 0));
+                            stored.verbose_type = Some(type_code);
+                        } else {
+                            stored.concise_type = Some(type_code);
+                            stored.verbose_type = None;
+                        }
                     }
                     SQL_DESC_OCTET_LENGTH => stored.octet_length = Some(*value),
                     SQL_DESC_PRECISION => stored.precision = Some(*value),
@@ -840,6 +861,7 @@ impl Descriptor {
         )?;
         let mut stored = lock(&self.bookmark);
         stored.concise_type = Some(concise_type);
+        stored.verbose_type = verbose.then_some(type_code);
         stored.octet_length = Some(length);
         stored.precision = Some(SQLLEN::from(precision));
         stored.scale = Some(SQLLEN::from(scale));
@@ -4164,6 +4186,26 @@ mod tests {
             timestamp.check_data_ptr_record(1),
             Err(DescriptorSetError::InconsistentData)
         );
+
+        // Bullet (3): the ODBC 2.x concise time and timestamp types carry a
+        // seconds precision too.
+        for (index, type_code) in [SQL_TIME, SQL_TIMESTAMP].into_iter().enumerate() {
+            let descriptor = Descriptor::explicit(DbcId::from(5 + index));
+            descriptor
+                .set_field(
+                    1,
+                    SQL_DESC_CONCISE_TYPE,
+                    DescriptorFieldValue::Integer(SQLLEN::from(type_code)),
+                )
+                .expect("type");
+            descriptor
+                .set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
+                .expect("precision");
+            assert_eq!(
+                descriptor.check_data_ptr_record(1),
+                Err(DescriptorSetError::InconsistentData)
+            );
+        }
     }
 
     #[test]
@@ -4750,6 +4792,49 @@ mod tests {
         assert_eq!(
             ard.bookmark_numeric(BookmarkMode::Fixed, SQL_DESC_OCTET_LENGTH),
             Some(4)
+        );
+    }
+
+    #[test]
+    fn bookmark_record_zero_type_distinguishes_verbose_interval_from_concise_time() {
+        // SQL_DESC_TYPE = 10 is verbose SQL_INTERVAL; the bookmark record has
+        // no subcode, so it reads back as verbose 10 and concise 10.
+        let verbose = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
+        assert_eq!(
+            verbose.set_field(
+                0,
+                SQL_DESC_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_INTERVAL_TYPE_CODE)),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            verbose.bookmark_numeric(BookmarkMode::Variable, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_INTERVAL_TYPE_CODE))
+        );
+        assert_eq!(
+            verbose.bookmark_numeric(BookmarkMode::Variable, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_INTERVAL_TYPE_CODE))
+        );
+
+        // SQL_DESC_CONCISE_TYPE = 10 is concise SQL_TIME; it reports verbose
+        // SQL_DATETIME (9) and concise 10.
+        let concise = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(2));
+        assert_eq!(
+            concise.set_field(
+                0,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_TIME)),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            concise.bookmark_numeric(BookmarkMode::Variable, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            concise.bookmark_numeric(BookmarkMode::Variable, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_TIME))
         );
     }
 
