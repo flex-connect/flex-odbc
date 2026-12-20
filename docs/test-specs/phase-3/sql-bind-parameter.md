@@ -1726,8 +1726,13 @@ the Driver Manager screens).
 
 This slice implements `SQL_PARAM_OUTPUT` and `SQL_PARAM_INPUT_OUTPUT`. The
 streamed kinds (`SQL_PARAM_INPUT_OUTPUT_STREAM`, `SQL_PARAM_OUTPUT_STREAM`)
-stay `HYC00`, and `SQLParamData`/`SQLPutData` stay out of scope. Input-only
-behavior must not change.
+were initially `HYC00` at bind; the later `streamed-parameter-kinds` slice
+(see `docs/test-specs/phase-3/sql-bind-parameter-streamed-kinds.md`) accepts
+both at bind, enforces the reference's execute-time `07007` rule for kind 8,
+and returns `HYC00` at execute for the unimplemented streaming slice. The
+`SQL_PARAM_DATA_AVAILABLE` state machine, `SQLGetData` on parameters, the
+`SQLParamData` token, and `SQLMoreResults` for streamed output stay out of
+scope. Input-only behavior must not change.
 
 ### Wire shape and capability
 
@@ -2000,7 +2005,12 @@ stray frame would be observable.
 | Scenario | Portability | What it proves |
 |---|---|---|
 | `bind_parameter_is_host_local_across_bind_rebind_and_null` | host-local | Bind and rebind succeed; a null `ParameterValuePtr` with `SQL_NULL_DATA` binds a NULL parameter (it does not unbind); no sidecar frame is sent. |
-| `bind_parameter_argument_rules_match_the_reference` | host-local | `07009` (number < 1), `HY003`, `HY004`, `HY090`, `HY105`, `HY009` (null value with a null or ordinary indicator), `HY104` (including a negative `DecimalDigits` with the 2.x `SQL_TIME`/`SQL_TIMESTAMP` aliases as well as the 3.x time/timestamp types), `HYC00` for the streamed kinds, `SQL_SUCCESS` for `SQL_PARAM_OUTPUT`/`SQL_PARAM_INPUT_OUTPUT`, and `SQL_SUCCESS` for a null value with a data-at-execution indicator and for a null indicator with a non-null value (input/input-output). |
+| `bind_parameter_argument_rules_match_the_reference` | host-local | `07009` (number < 1), `HY003`, `HY004`, `HY090`, `HY105`, `HY009` (null value with a null or ordinary indicator), `HY104` (including a negative `DecimalDigits` with the 2.x `SQL_TIME`/`SQL_TIMESTAMP` aliases as well as the 3.x time/timestamp types), `SQL_SUCCESS` for `SQL_PARAM_OUTPUT`/`SQL_PARAM_INPUT_OUTPUT` and for the streamed kinds (`SQL_PARAM_INPUT_OUTPUT_STREAM`, `SQL_PARAM_OUTPUT_STREAM`), and `SQL_SUCCESS` for a null value with a data-at-execution indicator and for a null indicator with a non-null value (input/input-output). |
+| `bind_parameter_accepts_streamed_kinds_and_reports_parameter_type` | host-local | Kinds 8 and 16 bind with `SQL_DATA_AT_EXEC`; `SQL_DESC_PARAMETER_TYPE` reports 8/16 on the IPD and APD records; kind 16 binds with an ordinary length, a null indicator, and both pointers null; kind 8 with both pointers null is `HY009`; no sidecar frame is sent. |
+| `streamed_input_output_parameter_with_an_input_buffer_is_07007_at_execute` | host-local | A prepared statement with kind 8 and an ordinary length, `SQL_NTS`, or a null indicator is `SQL_ERROR`/`07007` at `SQLExecute` with no frame; the prepared state survives a rebind and execute; `07007` precedes the data-at-execution path. |
+| `streamed_input_output_parameter_with_an_input_buffer_is_07007_at_exec_direct` | host-local | Kind 8 with an ordinary length is `SQL_ERROR`/`07007` at `SQLExecDirect` with no frame. |
+| `streamed_parameter_with_an_allowed_indicator_is_hyc00_at_execute` | host-local | Kind 8 with `SQL_NULL_DATA`, `SQL_DEFAULT_PARAM`, `SQL_DATA_AT_EXEC`, or `SQL_LEN_DATA_AT_EXEC(len)`, and kind 16 with any indicator (including both pointers null), are `SQL_ERROR`/`HYC00` at `SQLExecute` with no frame. |
+| `streamed_parameter_with_an_allowed_indicator_is_hyc00_at_exec_direct` | host-local | Kind 8 with `SQL_DATA_AT_EXEC` is `SQL_ERROR`/`HYC00` (not `SQL_NEED_DATA`) at `SQLExecDirect` with no frame. |
 | `bind_parameter_rejects_a_parameter_number_above_the_host_cap` | host-local | `ParameterNumber` above `SQLSMALLINT::MAX` (32768, 65535) is `SQL_ERROR`/`07009` with no APD/IPD record growth and an unchanged earlier binding and `SQL_DESC_COUNT`; 32767 is accepted; no sidecar frame is sent. |
 | `num_params_reports_the_marker_count_after_prepare` | mock sidecar | `HY010` before prepare; the prepared text's marker count afterwards; bindings and `SQL_RESET_PARAMS` do not change the count; a marker inside a string literal is not counted; a null output pointer is guarded. |
 | `describe_param_reports_the_sidecar_parameter_metadata` | mock sidecar | `HY010` before prepare; the mock's per-marker records (VARCHAR, ColumnSize `10 * n`, digits 0, `SQL_NULLABLE`) for parameters 1 and 2; `07009` for 0 and for a number past the markers; a binding does not change the answer; a statement with no markers reports no parameters. |
@@ -2089,7 +2099,7 @@ the scenario matched it, SQLSTATE.
 | `bind_parameter_column_size_out_of_range_character` | flex / portable | `SQL_ERROR` / `HY104` (driver, invalid precision) | golden |
 | `bind_parameter_output_kind` | flex / portable | `SQL_SUCCESS` (`SQL_PARAM_OUTPUT`) | golden |
 | `bind_parameter_input_output_kind` | flex / portable | `SQL_SUCCESS` (`SQL_PARAM_INPUT_OUTPUT`) | golden |
-| `bind_parameter_streamed_output_kinds` | flex / portable | `SQL_ERROR` / `HY105` (DM) for both streamed kinds | `PENDING_REPLAY` |
+| `bind_parameter_streamed_output_kinds` | flex / portable | `SQL_ERROR` / `HY105` (DM) for both streamed kinds; the host binds (`SQL_SUCCESS`) and returns `HYC00` at execute after the `07007` check | `PENDING_REPLAY` |
 | `bind_parameter_null_indicator` | flex / portable | `SQL_SUCCESS` (null `StrLen_or_IndPtr`, non-null value) | golden |
 | `bind_parameter_null_value_ordinary_indicator` | flex / portable | `SQL_SUCCESS` (null value, indicator 9) | `PENDING_REPLAY` |
 | `bind_parameter_negative_decimal_digits_ignored` | flex / portable | `SQL_SUCCESS` (SQL_INTEGER, DecimalDigits -1) | golden |
@@ -2131,7 +2141,12 @@ only on `return`.
 | `SQLBindParameter(stmt, 3, ...)` then parameter 1, or binding parameter 1 twice | `SQL_SUCCESS` | — | the APD `SQL_DESC_COUNT` grows to the highest number and a rebind replaces the earlier binding |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_OUTPUT` / `SQL_PARAM_INPUT_OUTPUT`, ...)` | `SQL_SUCCESS` | — | output/input-output bind is host-local; the capture's SQLSRV32 agrees |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_OUTPUT, ..., ParameterValuePtr = null, StrLen_or_IndPtr = null)` | `SQL_SUCCESS` | — | both null discards the output value |
-| `SQLBindParameter(stmt, 1, streamed kind, ...)` | `SQL_ERROR` | `HYC00` | host: optional feature not implemented; the reference defines the kinds (the capture's DM returns `HY105`) |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT_OUTPUT_STREAM` / `SQL_PARAM_OUTPUT_STREAM`, ...)` | `SQL_SUCCESS` | — | host: the reference defines the kinds; `SQL_DESC_PARAMETER_TYPE` reports 8/16 on the IPD and APD (the capture's DM returns `HY105`) |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_OUTPUT_STREAM, ..., ParameterValuePtr = null, StrLen_or_IndPtr = null)` | `SQL_SUCCESS` | — | both null discards the output value |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT_OUTPUT_STREAM, ..., ParameterValuePtr = null, StrLen_or_IndPtr = null)` | `SQL_ERROR` | `HY009` | kind 8 is not `SQL_PARAM_OUTPUT` |
+| execute with a kind-8 binding whose indicator is an ordinary length, `SQL_NTS`, or null | `SQL_ERROR` | `07007` | an input bound buffer is not allowed for `SQL_PARAM_INPUT_OUTPUT_STREAM`; checked before any frame |
+| execute with a kind-8 binding whose indicator is `SQL_NULL_DATA`, `SQL_DEFAULT_PARAM`, `SQL_DATA_AT_EXEC`, or `SQL_LEN_DATA_AT_EXEC(len)` | `SQL_ERROR` | `HYC00` | the streaming slice is not implemented; checked before any frame and before the data-at-execution path |
+| execute with a kind-16 binding (any indicator, including both pointers null) | `SQL_ERROR` | `HYC00` | the streaming slice is not implemented; kind 16 ignores its indicator at input and is not `07007` |
 | execute with a character `SQL_PARAM_OUTPUT` binding | `SQL_SUCCESS`, buffer `output-1`, indicator 8 | — | write-back through the SQL-to-C matrix |
 | execute with a NULL output record | `SQL_SUCCESS`, indicator `SQL_NULL_DATA`, buffer untouched | — | absent/NULL output |
 | execute with a short character output buffer | `SQL_SUCCESS_WITH_INFO`, truncated text, indicator = untruncated length | `01004` | right truncation |
@@ -2233,7 +2248,7 @@ only on `return`.
 | `bind_parameter_column_size_out_of_range_character` | flex / portable | green in the golden set |
 | `bind_parameter_output_kind` | flex / portable | golden; replays green once the host binds `SQL_PARAM_OUTPUT` |
 | `bind_parameter_input_output_kind` | flex / portable | golden; replays green once the host binds `SQL_PARAM_INPUT_OUTPUT` |
-| `bind_parameter_streamed_output_kinds` | flex / portable | `PENDING_REPLAY`: DM `HY105`, host `HYC00`; the streamed kinds remain unimplemented |
+| `bind_parameter_streamed_output_kinds` | flex / portable | `PENDING_REPLAY`: DM `HY105` at bind, host `SQL_SUCCESS` at bind and `HYC00` at execute after the `07007` check; the streaming slice remains unimplemented |
 | `bind_parameter_null_indicator` | flex / portable | green in the golden set |
 | `bind_parameter_null_value_ordinary_indicator` | flex / portable | `PENDING_REPLAY`: capture binds, host `HY009` |
 | `bind_parameter_negative_decimal_digits_ignored` | flex / portable | golden; replays green once validation is scoped to the mapped types (coder removes the `PENDING_REPLAY` entry) |
@@ -2257,6 +2272,16 @@ only on `return`.
 | `bind_parameter_execute_input_output_value` | flex / portable | golden; replays green once the mock and the Java sample model the `{call}` echo procedure (coder removes the `PENDING_REPLAY` entry) |
 | `bind_parameter_execute_output_value` | flex / portable | golden; replays green once the mock and the Java sample model the `{call}` echo procedure (coder removes the `PENDING_REPLAY` entry) |
 
+- **Streamed parameter kinds (2026-12-20, task `streamed-parameter-kinds`).**
+  No new capture, `ScenarioDefinition`, `REQUIRED_SCENARIOS` entry, baseline
+  change, golden-list entry, or `PENDING_REPLAY` entry. The existing
+  `bind_parameter_streamed_output_kinds` stays `PENDING_REPLAY` with the
+  updated reason (the legacy DM returns `HY105` at bind; the host binds
+  `SQL_SUCCESS` and returns `HYC00` at execute after the `07007` check). The
+  five new host-local tests listed under "Scenarios" are the red-first
+  contract for bind acceptance, the `SQL_DESC_PARAMETER_TYPE` read-back, the
+  execute-time `07007` rule for kind 8, and the execute-time `HYC00` boundary;
+  see `docs/test-specs/phase-3/sql-bind-parameter-streamed-kinds.md`.
 - **Bound-value execute capture (2026-12-15, task
   `3-sql-bind-parameter-execute-capture`).** Thirteen scenarios in
   `Scenarios.Bind` prepare, bind a real typed C value, execute, and fetch or
@@ -2312,7 +2337,10 @@ only on `return`.
   contract above) and mock-verified. `bind_parameter_output_kind` and
   `bind_parameter_input_output_kind` move from `PENDING_REPLAY` to the golden
   set; `bind_parameter_streamed_output_kinds` stays pending with the DM `HY105`
-  versus host `HYC00` reason. `REQUIRED_SCENARIOS` and both baseline files are
+  versus host `HYC00` reason (the later `streamed-parameter-kinds` slice keeps
+  it pending with the updated bind-acceptance reason; see
+  `docs/test-specs/phase-3/sql-bind-parameter-streamed-kinds.md`).
+  `REQUIRED_SCENARIOS` and both baseline files are
   unchanged. The direct SDK tests listed under "Scenarios" are the red-first
   contract: on the current tree they fail because the host still reports
   `HYC00` at bind, the mock does not advertise or return output parameters, and
@@ -2611,15 +2639,20 @@ only on `return`.
   (`bind_parameter_null_value_ordinary_indicator`), which stays
   `PENDING_REPLAY`. A `docs/agent-changes/` proposal carries the updated
   `.claude/rules/odbc-behavior.md` `SQLBindParameter` bullet.
-- **Output parameters are implemented; the streamed kinds remain `HYC00`.**
-  This slice makes `SQL_PARAM_OUTPUT` and `SQL_PARAM_INPUT_OUTPUT` bind and
-  write the returned value back through the SQLGetData SQL-to-C matrix, so
+- **Output parameters are implemented; the streamed kinds bind and return
+  `HYC00` at execute (revised 2026-12-20).** This slice makes
+  `SQL_PARAM_OUTPUT` and `SQL_PARAM_INPUT_OUTPUT` bind and write the returned
+  value back through the SQLGetData SQL-to-C matrix, so
   `bind_parameter_output_kind` and `bind_parameter_input_output_kind` move to
-  the golden set. The reference defines the streamed kinds, but this driver
-  still reports "optional feature not implemented"; the capture's legacy Driver
-  Manager rejects them with `HY105` even though the reference notes "the driver
-  manager will not generate an error for an invalid SQL type".
-  `bind_parameter_streamed_output_kinds` stays `PENDING_REPLAY`. A NULL value
+  the golden set. The reference defines the streamed kinds, and the later
+  `streamed-parameter-kinds` slice accepts `SQL_PARAM_INPUT_OUTPUT_STREAM` and
+  `SQL_PARAM_OUTPUT_STREAM` at bind, enforces the execute-time `07007` rule for
+  kind 8, and returns `HYC00` at execute for the unimplemented streaming slice
+  (see `docs/test-specs/phase-3/sql-bind-parameter-streamed-kinds.md`). The
+  capture's legacy Driver Manager rejects them with `HY105` even though the
+  reference notes "the driver manager will not generate an error for an invalid
+  SQL type", so `bind_parameter_streamed_output_kinds` stays `PENDING_REPLAY`
+  with the updated reason. A NULL value
   with a data-at-execution marker is accepted at bind
   (`bind_parameter_null_value_data_at_exec` replays green) and executes through
   the exported `SQLParamData`/`SQLPutData` (`SQL_NEED_DATA`).
@@ -2659,7 +2692,10 @@ only on `return`.
   DM callers; the host also enforces them directly so direct-FFI callers see the
   same answer, as with the existing `HY095` `SQLGetFunctions` path. The capture
   records the DM's answers: `07009` for parameter number 0, `HY105` for an
-  invalid or streamed kind, and `HY009` for both-null value/indicator pointers.
+  invalid kind (the legacy DM also returns `HY105` for the streamed kinds,
+  which the reference defines; the host accepts them at bind and returns
+  `HYC00` at execute after the `07007` check), and `HY009` for both-null
+  value/indicator pointers.
   It also shows the DM rejecting an unknown `ValueType` with `HY003` before the
   driver, although the reference assigns that check to the driver; the scenario
   is flex/dm because the recorded answer is the DM's.

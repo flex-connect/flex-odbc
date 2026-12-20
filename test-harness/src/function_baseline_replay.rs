@@ -537,7 +537,7 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     ),
     (
         "bind_parameter_streamed_output_kinds",
-        "capture deviation: SQLSRV32's Driver Manager rejects the ODBC 3.8 streamed kinds with HY105 even though the reference defines them; the host binds SQL_PARAM_OUTPUT and SQL_PARAM_INPUT_OUTPUT and reports HYC00 only for the streamed kinds, which remain unimplemented (docs/deferred.md)",
+        "capture deviation: SQLSRV32's Driver Manager rejects the ODBC 3.8 streamed kinds with HY105 even though the reference defines them; the host accepts the bind (SQL_SUCCESS) and reports HYC00 at execute after the 07007 check, because the streaming slice remains unimplemented (docs/deferred.md)",
     ),
     (
         "bind_parameter_null_value_ordinary_indicator",

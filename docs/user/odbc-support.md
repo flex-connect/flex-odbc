@@ -91,7 +91,7 @@ and `IntegratedAuth` also requires `supports_integrated_auth` while
 | Entrypoint | Status | Notes |
 |---|---|---|
 | `SQLPrepare`, `SQLPrepareW` | Supported | Installs the IRD and keeps the ARD; an open cursor is `24000`; server-side validation is deferred to `SQLExecute`. |
-| `SQLBindParameter` | Supported | Input, input/output, and output parameters. Streamed kinds are `HYC00`. `SQL_APD_TYPE` resolves the APD record's `SQL_DESC_CONCISE_TYPE` as the `ValueType` (missing or zero is `HY003`). Execution snapshots the APD and returns output values after a successful execute through the `SQLGetData` conversion matrix; output-capable bindings against a sidecar that does not advertise `supports_output_parameters` are `HYC00` before any request. A multi-row parameter array (`SQL_DESC_ARRAY_SIZE` above 1) is `HYC00` before any request. The input conversion matrix implements every C-to-SQL pair the reference defines except `SQL_C_NUMERIC`, `SQL_C_GUID`, the interval types, character-to-binary, and `SQL_C_DEFAULT`, which are `HYC00`; an undefined pair is `07006`. |
+| `SQLBindParameter` | Supported | Input, input/output, and output parameters. The ODBC 3.8 streamed kinds (`SQL_PARAM_INPUT_OUTPUT_STREAM` 8 and `SQL_PARAM_OUTPUT_STREAM` 16) bind (`SQL_SUCCESS`); at execute a kind-8 input bound buffer is `07007` and the unimplemented streaming slice is `HYC00` before any request. `SQL_APD_TYPE` resolves the APD record's `SQL_DESC_CONCISE_TYPE` as the `ValueType` (missing or zero is `HY003`). Execution snapshots the APD and returns output values after a successful execute through the `SQLGetData` conversion matrix; output-capable bindings against a sidecar that does not advertise `supports_output_parameters` are `HYC00` before any request. A multi-row parameter array (`SQL_DESC_ARRAY_SIZE` above 1) is `HYC00` before any request. The input conversion matrix implements every C-to-SQL pair the reference defines except `SQL_C_NUMERIC`, `SQL_C_GUID`, the interval types, character-to-binary, and `SQL_C_DEFAULT`, which are `HYC00`; an undefined pair is `07006`. |
 | `SQLParamData`, `SQLPutData` | Supported | ANSI only (the reference defines no wide form). A bound input parameter with `SQL_DATA_AT_EXEC` or `SQL_LEN_DATA_AT_EXEC` makes `SQLExecDirect`/`SQLExecute` return `SQL_NEED_DATA` with no request; `SQLParamData` reports the bound `ParameterValuePtr` token in ascending parameter order and the call after the last value assembles the chunks host-side and executes the statement once. Character C data may be chunked; a fixed-width C value is one chunk (`HY019`), `SQL_NULL_DATA` supplies NULL (`HY020` for data after it), `SQL_DEFAULT_PARAM` is `07S01`, an invalid length is `HY090`, and a null `DataPtr` with a non-zero length is `HY009`. While the sequence is open every other statement entrypoint — `SQLExecDirect`, `SQLExecute`, `SQLPrepare`, `SQLFetch`, `SQLGetData`, `SQLBindParameter`, `SQLSetStmtAttr`, `SQLCloseCursor`, and `SQLFreeHandle(SQL_HANDLE_STMT)` — is `HY010`; `SQLParamData`, `SQLPutData`, and `SQLCancel` remain available. |
 | `SQLNumParams` | Supported | Counts `?` markers in the prepared text, skipping literals, delimited identifiers, and comments. |
 | `SQLDescribeParam` | Supported | Sidecar-backed; `HY010` before a successful prepare or direct execute; a live direct-execute cursor is describable, and closing it or a failed execute returns to `HY010`. |
@@ -252,8 +252,12 @@ a `.dsn` on `SAVEFILE`; the host reads and writes no `.dsn`, and a direct-FFI
 present the host omits secret-valued keywords from `OutConnectionString` so the
 Driver Manager cannot persist one (ADR 0014 decision 5; implemented
 2026-12-12). Asynchronous execution
-(`SQL_ATTR_ASYNC_ENABLE` accepts only the off value), `SQL_ATTR_METADATA_ID`,
-and the ODBC 3.8 streamed parameter kinds are out of scope too. Credential
+(`SQL_ATTR_ASYNC_ENABLE` accepts only the off value) and `SQL_ATTR_METADATA_ID`
+are out of scope too. The ODBC 3.8 streamed parameter kinds bind, but the
+streaming slice (the `SQL_PARAM_DATA_AVAILABLE` state machine, `SQLGetData` on
+parameters, the `SQLParamData` token, `SQLMoreResults` for streamed output, and
+deferred bound output write-back) is out of scope and returns `HYC00` at
+execute after the kind-8 `07007` check. Credential
 persistence is out of scope: there is no save-password, no DSN or `.dsn` secret
 persistence, no encrypted client-secret or Credential Manager store, and no
 passphrase-protected transport private key. Secrets are supplied per connect

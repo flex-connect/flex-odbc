@@ -446,7 +446,9 @@ also `07006` for a multi-field C interval to an exact numeric target
 Precedence, in order:
 
 1. **Bind-time gates.** Unchanged from the parent spec: `ParameterNumber` < 1
-   `07009`; an unknown kind `HY105` (the streamed kinds `HYC00`); an unknown C
+   `07009`; an unknown kind `HY105` (the streamed kinds bind and return `HYC00`
+   at execute after the `07007` check; see
+   `docs/test-specs/phase-3/sql-bind-parameter-streamed-kinds.md`); an unknown C
    type `HY003`; an unknown SQL type `HY004`; both `ParameterValuePtr` and
    `StrLen_or_IndPtr` null `HY009`; a negative `BufferLength` `HY090`; a mapped
    `ColumnSize` that does not fit `SQLLEN` or a mapped negative

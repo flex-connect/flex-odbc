@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-20-claude-rules-odbc-behavior-streamed-kinds — `.claude/rules/odbc-behavior.md` SQLBindParameter bullet still says the streamed kinds are `HYC00` at bind — open
+- Function: docs
+- Needed: an operator edit to `.claude/rules/odbc-behavior.md`; the lane cannot write `.claude/`. Draft: `docs/agent-changes/sqlbindparameter-streamed-kinds-rule.md`.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-claude-rules-odbc-behavior-streamed-kinds`
+
 ### DEF-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row — `SQLSetPos` `SQL_UPDATE`/`SQL_DELETE` do not make the target row current — open
 - Function: SQLSetPos
 - Needed: position the cursor on the target row for `SQL_UPDATE`/`SQL_DELETE` (and refresh the buffered row on update), with a host-local test; separate fix PR per D4.
@@ -410,9 +415,9 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: the `SQLPrepare` slice stores the query and must not fabricate a prepare-time v…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-02-server-side-prepare-validation-is-deferr`
 
-### DEF-2026-12-02-output-parameters-and-data-at-execution — Output parameters and data-at-execution… — output values and data-at-execution resolved; streamed kinds open
+### DEF-2026-12-02-output-parameters-and-data-at-execution — Output parameters and data-at-execution… — output values and data-at-execution resolved; streamed kinds bind, streaming slice open
 - Function: SQLBindParameter
-- Needed: the ODBC 3.8 streamed parameter kinds still return `HYC00`; they are a separate…
+- Needed: the ODBC 3.8 streamed kinds bind and enforce the execute-time 07007 rule, but the streaming slice (SQL_PARAM_DATA_AVAILABLE, SQLGetData on parameters, SQLParamData token, SQLMoreResults, deferred bound output write-back) still returns HYC00 at execute; it is a separate surface from data-at-execution.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-02-output-parameters-and-data-at-execution`
 
 ### DEF-2026-12-02-a-freed-connection-handle-as-an-sql-hand — A freed connection handle as an SQL_HAN… — open

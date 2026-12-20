@@ -775,7 +775,9 @@ substitute for `07006`.
 Precedence, in order:
 
 1. **Bind-time gates.** Unchanged from the parent spec: `ParameterNumber` below
-   1 `07009`; an unknown kind `HY105` (the streamed kinds `HYC00`); an unknown C
+   1 `07009`; an unknown kind `HY105` (the streamed kinds bind and return `HYC00`
+   at execute after the `07007` check; see
+   `docs/test-specs/phase-3/sql-bind-parameter-streamed-kinds.md`); an unknown C
    type `HY003`; an unknown SQL type `HY004`; both `ParameterValuePtr` and
    `StrLen_or_IndPtr` null `HY009`; a negative `BufferLength` `HY090`; an
    unrepresentable mapped `ColumnSize` or a mapped negative `DecimalDigits`
