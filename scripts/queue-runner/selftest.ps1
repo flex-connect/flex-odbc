@@ -2971,6 +2971,41 @@ function Invoke-FixtureFreezeSelfTests {
         Assert-FfTrue (([string]$task.last_error).StartsWith('fixture freeze:')) 'runner-freeze-violation' ("last_error: $($task.last_error)")
         Assert-FfEqual ([string]$task.progress[-1].event) 'fixture-freeze-blocked' 'runner-freeze-violation' 'the progress event is fixture-freeze-blocked'
         Write-Host 'PASS runner-freeze-violation'
+
+        # --- runner behavior: task branch not checked out -------------------
+        # The lane worktree can be left on another branch when delivery
+        # resumes; the guard must evaluate the task branch, not the worktree
+        # HEAD.
+        $otherRepo = Join-Path $temp 'other-branch'
+        $otherInfo = New-FfRepo $otherRepo
+        & git -C $otherRepo checkout -q -b feat/other $otherInfo.Base
+        $script:RepoRoot = $otherRepo
+        $otherTask = New-FfTask 'other-branch' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $otherInfo.Fixture },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $otherInfo.Head; status = '' }
+        )
+        Write-FfQueue @($otherTask)
+        $guard = Test-DeliveryGuard 'other-branch'
+        $task = Find-Task (Read-Queue) 'other-branch'
+        Assert-FfTrue $guard.Ok 'runner-other-branch' ("expected the guard to pass; got Ok=$($guard.Ok) Message=$($guard.Message)")
+        Assert-FfEqual $task.status 'claimed' 'runner-other-branch' 'the task is not blocked'
+        Write-Host 'PASS runner-other-branch'
+
+        # --- runner behavior: violation on the task branch while another branch is checked out
+        $violationOtherRepo = Join-Path $temp 'violation-other'
+        $violationOtherInfo = New-FfRepo $violationOtherRepo -Violation
+        & git -C $violationOtherRepo checkout -q -b feat/other $violationOtherInfo.Base
+        $script:RepoRoot = $violationOtherRepo
+        $violationOtherTask = New-FfTask 'violation-other' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $violationOtherInfo.Fixture }
+        )
+        Write-FfQueue @($violationOtherTask)
+        $guard = Test-DeliveryGuard 'violation-other'
+        $task = Find-Task (Read-Queue) 'violation-other'
+        Assert-FfTrue ((-not $guard.Ok) -and ([string]$guard.Message).StartsWith('fixture freeze:')) 'runner-violation-other-branch' ("expected fixture-freeze block; got Ok=$($guard.Ok) Message=$($guard.Message)")
+        Assert-FfEqual $task.status 'blocked' 'runner-violation-other-branch' 'the task is blocked'
+        Assert-FfEqual ([string]$task.progress[-1].event) 'fixture-freeze-blocked' 'runner-violation-other-branch' 'the progress event is fixture-freeze-blocked'
+        Write-Host 'PASS runner-violation-other-branch'
     } finally {
         $script:RepoRoot = $savedRepoRoot
         $QueuePath = $savedQueuePath

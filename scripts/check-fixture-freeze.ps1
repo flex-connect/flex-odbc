@@ -4,7 +4,9 @@
 # frozen path (test-data/expected/, docs/test-specs/,
 # tools/sqlserver-baseline/Scenarios/) unless every commit that touched the path
 # carries a `Fixture-Revision:` trailer. There is no merge-base fallback: an
-# empty or unresolvable SHA fails closed.
+# empty or unresolvable SHA fails closed. -Head <ref> (default HEAD) is the tip
+# compared against the fixture commit; the runner passes the task branch tip so
+# the guard does not depend on which branch the lane worktree has checked out.
 #
 # -PrBase <ref> is the CI/PR mode: a PR that changes test-data/expected/*.json
 # must also change a scenario under tools/sqlserver-baseline/Scenarios/ or add
@@ -15,6 +17,7 @@ param(
     [string]$FixtureCommit = '',
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
     [string]$PrBase = '',
+    [string]$Head = 'HEAD',
     [switch]$SelfTest
 )
 
@@ -70,14 +73,14 @@ function Invoke-FixtureCommitMode {
         Write-Output ("fixture freeze: cannot resolve fixture commit '{0}'" -f $FixtureCommit)
         $script:FixtureFreezeExitCode = 1; return
     }
-    $ancestor = Invoke-FixtureGit @('merge-base', '--is-ancestor', $resolved, 'HEAD')
+    $ancestor = Invoke-FixtureGit @('merge-base', '--is-ancestor', $resolved, $Head)
     if ($ancestor.ExitCode -ne 0) {
-        Write-Output ("fixture freeze: fixture commit {0} is not an ancestor of HEAD" -f $resolved)
+        Write-Output ("fixture freeze: fixture commit {0} is not an ancestor of {1}" -f $resolved, $Head)
         $script:FixtureFreezeExitCode = 1; return
     }
-    $diff = Invoke-FixtureGit @('diff', '--name-only', '--no-renames', "$resolved..HEAD")
+    $diff = Invoke-FixtureGit @('diff', '--name-only', '--no-renames', "$resolved..$Head")
     if ($diff.ExitCode -ne 0) {
-        Write-Output ("fixture freeze: cannot diff fixture commit {0}..HEAD" -f $resolved)
+        Write-Output ("fixture freeze: cannot diff fixture commit {0}..{1}" -f $resolved, $Head)
         $script:FixtureFreezeExitCode = 1; return
     }
     $paths = @(Get-NormalizedPaths $diff.Output)
@@ -85,7 +88,7 @@ function Invoke-FixtureCommitMode {
     $violations = [System.Collections.Generic.List[string]]::new()
     foreach ($path in $paths) {
         if (-not (Test-FrozenPath $path)) { continue }
-        $log = Invoke-FixtureGit @('log', '--format=%H', "$resolved..HEAD", '--', $path)
+        $log = Invoke-FixtureGit @('log', '--format=%H', "$resolved..$Head", '--', $path)
         if ($log.ExitCode -ne 0) {
             $violations.Add($path)
             continue
@@ -257,6 +260,21 @@ function Invoke-FixtureFreezeSelfTests {
         Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change' | Out-Null
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'not-ancestor' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'is not an ancestor of HEAD') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- head-ref -------------------------------------------------------
+        # The runner passes the task branch tip so the guard does not depend on
+        # which branch the lane worktree has checked out.
+        $repo = New-TestRepo 'head-ref'
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
+        Add-TestCommit $repo 'sdk/impl.rs' 'impl' 'implementation' | Out-Null
+        & git -C $repo checkout -q main
+        Add-TestCommit $repo 'sdk/main.rs' 'main' 'main change' | Out-Null
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-Head', 'feat/ff', '-RepoRoot', $repo)
+        Assert-Case 'head-ref' ($r.Code -eq 0 -and ($r.Output -join "`n") -match 'fixture freeze passed \(1 files checked\)') ("exit $($r.Code): $($r.Output -join ' | ')")
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'head-ref-default' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'is not an ancestor of HEAD') ("exit $($r.Code): $($r.Output -join ' | ')")
 
         # --- fixture-equals-head -------------------------------------------
         $repo = New-TestRepo 'head'

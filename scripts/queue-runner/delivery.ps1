@@ -1428,9 +1428,15 @@ function Test-FixtureFreezeForTask($Task, [string]$RepoRoot = $script:RepoRoot) 
     if ([string]::IsNullOrWhiteSpace($commit)) {
         return [pscustomobject]@{ Ok = $false; Reason = 'no recorded fixture commit (fixture-committed event has no commit)' }
     }
+    $branch = ''
+    if ($Task -and $Task.PSObject.Properties['branch']) { $branch = ([string]$Task.branch).Trim() }
+    $head = Get-TaskBranchTip $branch $RepoRoot
+    if ([string]::IsNullOrWhiteSpace($head)) {
+        return [pscustomobject]@{ Ok = $false; Reason = ("cannot resolve task branch '{0}'" -f $branch) }
+    }
     $scriptPath = Join-Path $script:ScriptRoot 'check-fixture-freeze.ps1'
     try {
-        $output = @(& $scriptPath -FixtureCommit $commit -RepoRoot $RepoRoot 2>&1)
+        $output = @(& $scriptPath -FixtureCommit $commit -Head $head -RepoRoot $RepoRoot 2>&1)
         $code = $LASTEXITCODE
     } catch {
         return [pscustomobject]@{ Ok = $false; Reason = (Remove-CredentialText $_.Exception.Message) }
@@ -1461,14 +1467,23 @@ function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot)
     }
     $recordedTip = ([string]$entry.tip).Trim()
     $recordedStatus = (([string]$entry.status) -replace "`r`n", "`n").TrimEnd("`n")
+    $branch = ''
+    if ($Task -and $Task.PSObject.Properties['branch']) { $branch = ([string]$Task.branch).Trim() }
+    $branchTip = Get-TaskBranchTip $branch $RepoRoot
+    if ([string]::IsNullOrWhiteSpace($branchTip)) {
+        return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = ("cannot resolve task branch '{0}'" -f $branch) }
+    }
+    if ($branchTip -ne $recordedTip) {
+        return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = ("tip {0} -> {1}" -f $recordedTip, $branchTip) }
+    }
     $current = Get-RepoHeadAndStatus $RepoRoot
     if ($null -eq $current) {
         return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = 'cannot read git state' }
     }
-    if ($current.Tip -ne $recordedTip) {
-        return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = ("tip {0} -> {1}" -f $recordedTip, $current.Tip) }
-    }
-    if ($current.Status -ne $recordedStatus) {
+    # The status snapshot belongs to the task branch. When the lane worktree
+    # is on another branch, the tip check above is the meaningful one; the
+    # post-checkout guard inside Invoke-Delivery verifies the status.
+    if ($current.Tip -eq $branchTip -and $current.Status -ne $recordedStatus) {
         return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = 'working tree changed during review' }
     }
     return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }

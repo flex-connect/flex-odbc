@@ -890,11 +890,11 @@ when the operator applies `docs/agent-changes/reviewer-readonly-hooks.md`.
 `tools/sqlserver-baseline/Scenarios/`). It has two modes and `-SelfTest`:
 
 - `-FixtureCommit <sha>` checks the commits after the fixture commit up to
-  `HEAD`. There is no merge-base fallback: an empty, missing, unresolvable, or
-  non-ancestor SHA fails closed. A changed frozen path is a violation unless
-  every offending commit carries a `Fixture-Revision:` trailer line matching
-  `^Fixture-Revision:[ \t]*\S`; a trailer on a different commit does not exempt
-  the path. Violations print
+  `-Head <ref>` (default `HEAD`). There is no merge-base fallback: an empty,
+  missing, unresolvable, or non-ancestor SHA fails closed. A changed frozen path
+  is a violation unless every offending commit carries a `Fixture-Revision:`
+  trailer line matching `^Fixture-Revision:[ \t]*\S`; a trailer on a different
+  commit does not exempt the path. Violations print
   `fixture freeze: <path> changed after fixture commit <short-sha> without a Fixture-Revision trailer`
   (short SHA is the first 12 characters), sorted ordinal, and exit 1. A clean
   run prints `fixture freeze passed (<n> files checked)` and exits 0.
@@ -909,16 +909,24 @@ when the operator applies `docs/agent-changes/reviewer-readonly-hooks.md`.
 `fixture_committed` and `tip` and `status` at `reviewer-start` (see the
 checkpoint fields above). The runner reads them in two guards:
 
-- `Test-FixtureFreezeForTask` runs `check-fixture-freeze.ps1 -FixtureCommit`
-  with the recorded commit. A missing recorded commit fails with
-  `no recorded fixture commit (fixture-committed event has no commit)`.
-- `Test-ReviewerTreeUnchanged` compares the recorded `tip` and `status` with
-  the current HEAD and `git status --porcelain`. No `reviewer-start` event is
-  skipped; missing fields fail with
-  `reviewer-start has no recorded tip/status`; a tip change reports
+- `Test-FixtureFreezeForTask` resolves the task branch tip and runs
+  `check-fixture-freeze.ps1 -FixtureCommit <recorded> -Head <task-branch-tip>`.
+  A missing recorded commit fails with
+  `no recorded fixture commit (fixture-committed event has no commit)`; an
+  unresolvable task branch fails with `cannot resolve task branch '<branch>'`.
+- `Test-ReviewerTreeUnchanged` compares the recorded `tip` with the task branch
+  tip, and compares the recorded `status` with `git status --porcelain` when the
+  worktree is at that tip. No `reviewer-start` event is skipped; missing fields
+  fail with `reviewer-start has no recorded tip/status`; a tip change reports
   `tip <recorded> -> <current>`; a status change reports
   `working tree changed during review`. The reviewer must use `$env:TEMP` for
   scratch files or clean them up, because untracked files count.
+
+Both guards evaluate the task branch, not the lane worktree's current HEAD, so
+a lane worktree left on another branch does not produce a false
+`not an ancestor of HEAD` or tip-mismatch block. The status snapshot is only
+compared when the worktree is at the task branch tip; the post-checkout guard
+inside `Invoke-Delivery` verifies it after the branch is checked out.
 
 Both guards run before the runner accepts `reviewed` or `pr_open` in the
 post-architect path and the resumed delivery-stage path, and inside
