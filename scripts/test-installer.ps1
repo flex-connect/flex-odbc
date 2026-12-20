@@ -41,6 +41,17 @@ function Assert-True {
     }
 }
 
+# Sort-Object is culture-sensitive, so punctuation order (for example
+# flex_odbc.dll vs flex_odbc_setup.dll) varies with the runner's collation.
+# Use a deterministic ordinal comparison wherever a sorted list is compared
+# against a fixed order.
+function Sort-OrdinalIgnoreCase {
+    param([string[]]$Values)
+    $items = [string[]]@($Values)
+    [Array]::Sort($items, [System.StringComparer]::OrdinalIgnoreCase)
+    return $items
+}
+
 function Assert-Equal {
     param([string]$Actual, [string]$Expected, [string]$Label)
     if ($Actual -ne $Expected) {
@@ -202,13 +213,13 @@ function Get-InstalledFiles {
     if (-not (Test-Path -LiteralPath $Directory)) {
         return @()
     }
-    return @(Get-ChildItem -LiteralPath $Directory -Recurse -File |
-        ForEach-Object { $_.FullName.Substring($Directory.Length + 1) } |
-        Sort-Object)
+    $files = @(Get-ChildItem -LiteralPath $Directory -Recurse -File |
+        ForEach-Object { $_.FullName.Substring($Directory.Length + 1) })
+    return @(Sort-OrdinalIgnoreCase -Values $files)
 }
 
 function Assert-InstalledPayload {
-    $expected = @('config\setup-schema.json', 'flex_odbc.dll', 'flex_odbc_setup.dll', 'LICENSE')
+    $expected = Sort-OrdinalIgnoreCase -Values @('config\setup-schema.json', 'flex_odbc.dll', 'flex_odbc_setup.dll', 'LICENSE')
     $actual = @(Get-InstalledFiles -Directory $InstallDir)
     Assert-Equal -Actual ($actual -join '|') -Expected ($expected -join '|') -Label 'installed payload'
     Assert-Equal -Actual ([string](Get-PeMachine -Path (Join-Path $InstallDir 'flex_odbc.dll'))) -Expected '34404' -Label 'flex_odbc.dll machine'
@@ -348,10 +359,10 @@ function Test-ValueMapParity {
     foreach ($name in $remoteKeys) {
         Assert-True -Condition (-not $normalizedLaunch.ContainsKey($name)) -Message "installer launch map contains remote key $name."
     }
-    Assert-Equal -Actual ((@($normalizedRemote.Keys) | Sort-Object) -join '|') `
-        -Expected ((@($expectedRemote.Keys) | Sort-Object) -join '|') -Label 'remote key set'
-    Assert-Equal -Actual ((@($normalizedLaunch.Keys) | Sort-Object) -join '|') `
-        -Expected ((@($expectedLaunch.Keys) | Sort-Object) -join '|') -Label 'launch key set'
+    Assert-Equal -Actual ((Sort-OrdinalIgnoreCase -Values @($normalizedRemote.Keys)) -join '|') `
+        -Expected ((Sort-OrdinalIgnoreCase -Values @($expectedRemote.Keys)) -join '|') -Label 'remote key set'
+    Assert-Equal -Actual ((Sort-OrdinalIgnoreCase -Values @($normalizedLaunch.Keys)) -join '|') `
+        -Expected ((Sort-OrdinalIgnoreCase -Values @($expectedLaunch.Keys)) -join '|') -Label 'launch key set'
     foreach ($entry in $expectedRemote.GetEnumerator()) {
         Assert-True -Condition ($normalizedRemote.ContainsKey($entry.Key)) -Message "installer remote map lacks $($entry.Key)."
         Assert-Equal -Actual ([string]$normalizedRemote[$entry.Key]) -Expected ([string]$entry.Value) -Label "remote value $($entry.Key)"
@@ -362,10 +373,10 @@ function Test-ValueMapParity {
     }
 
     $commonRemovals = @($components['DriverKey'].Removals)
-    $remoteRemovals = @($commonRemovals + @($components['RemoveLaunchValues'].Removals)) | Sort-Object
-    $launchRemovals = @($commonRemovals + @($components['RemoveRemoteValues'].Removals)) | Sort-Object
-    $expectedRemoteRemovals = @(Get-DriverValueRemovals) | Sort-Object
-    $expectedLaunchRemovals = @(Get-DriverValueRemovals -LaunchMode) | Sort-Object
+    $remoteRemovals = Sort-OrdinalIgnoreCase -Values @($commonRemovals + @($components['RemoveLaunchValues'].Removals))
+    $launchRemovals = Sort-OrdinalIgnoreCase -Values @($commonRemovals + @($components['RemoveRemoteValues'].Removals))
+    $expectedRemoteRemovals = Sort-OrdinalIgnoreCase -Values @(Get-DriverValueRemovals)
+    $expectedLaunchRemovals = Sort-OrdinalIgnoreCase -Values @(Get-DriverValueRemovals -LaunchMode)
     Assert-Equal -Actual ($remoteRemovals -join '|') -Expected ($expectedRemoteRemovals -join '|') -Label 'remote removals'
     Assert-Equal -Actual ($launchRemovals -join '|') -Expected ($expectedLaunchRemovals -join '|') -Label 'launch removals'
 
