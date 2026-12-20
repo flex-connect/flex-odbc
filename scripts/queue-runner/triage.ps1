@@ -29,7 +29,7 @@ function Get-ArchitectRepairFingerprints($Task) {
 # origin/main brought in unchanged. A triage fix may merge-forward the base;
 # the upstream paths it carries are not the fix's own changes.
 function Get-TriageFixOwnPaths([string]$OldTip, [string]$Commit, [string[]]$ChangedPaths) {
-    $paths = @($ChangedPaths | ForEach-Object { ([string]$_).Trim() -replace '\\', '/' } | Where-Object { $_ })
+    $paths = @($ChangedPaths | ForEach-Object { ([string]$_) -replace '\\', '/' } | Where-Object { $_ })
     if ($paths.Count -eq 0) { return @() }
     $parentsLine = @(& git -C $script:RepoRoot rev-list --parents -n 1 $Commit 2>$null |
         ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
@@ -37,25 +37,31 @@ function Get-TriageFixOwnPaths([string]$OldTip, [string]$Commit, [string[]]$Chan
     $tokens = @($parentsLine -split '\s+' | Where-Object { $_ })
     $parents = @($tokens | Select-Object -Skip 1)
     if ($parents.Count -lt 2) { return $paths }
+    # The first parent is the task branch's old tip; only another parent that
+    # is origin/main or an ancestor of it is the merged upstream base. A parent
+    # ahead of origin/main is not upstream: its paths stay the fix's own.
     $mainParent = ''
-    foreach ($parent in $parents) {
-        & git -C $script:RepoRoot merge-base --is-ancestor origin/main $parent 2>$null
+    foreach ($parent in @($parents | Select-Object -Skip 1)) {
+        & git -C $script:RepoRoot merge-base --is-ancestor $parent origin/main 2>$null
         if ($LASTEXITCODE -eq 0) { $mainParent = $parent; break }
     }
     if (-not $mainParent) { return $paths }
     $mergeBase = [string](& git -C $script:RepoRoot merge-base $OldTip $mainParent 2>$null | Select-Object -First 1)
     if (-not $mergeBase) { return $paths }
     $mergeBase = $mergeBase.Trim()
-    $upstream = @(& git -C $script:RepoRoot diff --name-only ("{0}..{1}" -f $mergeBase, $mainParent) 2>$null |
-        ForEach-Object { ([string]$_).Trim() -replace '\\', '/' } | Where-Object { $_ })
+    $rawUpstream = @(& git -C $script:RepoRoot -c core.quotepath=false diff --name-only -z ("{0}..{1}" -f $mergeBase, $mainParent) 2>$null)
+    $upstream = @((($rawUpstream | ForEach-Object { [string]$_ }) -join '') -split "`0" |
+        ForEach-Object { ([string]$_) -replace '\\', '/' } | Where-Object { $_ })
     $upstreamSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($upstreamPath in $upstream) { [void]$upstreamSet.Add($upstreamPath) }
     $own = [System.Collections.Generic.List[string]]::new()
     foreach ($path in $paths) {
         if ($upstreamSet.Contains($path)) {
-            $commitBlob = [string](& git -C $script:RepoRoot rev-parse --verify --quiet ("{0}:{1}" -f $Commit, $path) 2>$null | Select-Object -First 1)
-            $parentBlob = [string](& git -C $script:RepoRoot rev-parse --verify --quiet ("{0}:{1}" -f $mainParent, $path) 2>$null | Select-Object -First 1)
-            if ($commitBlob.Trim() -eq $parentBlob.Trim()) { continue }
+            # Exclude only when the full tree entry (content and mode) is
+            # identical in the merged parent and the fix commit. A mode-only
+            # change, addition, or deletion is the fix's own path.
+            & git -C $script:RepoRoot --literal-pathspecs diff --quiet $mainParent $Commit -- $path 2>$null
+            if ($LASTEXITCODE -eq 0) { continue }
         }
         $own.Add($path)
     }
@@ -90,7 +96,7 @@ function Get-TriageFixRefusal($Task, $Verdict, [string]$OldTip, [string]$NewTip,
     $forbidden = @('.claude/', 'test-data/expected/', 'docs/test-specs/', 'proto/')
     $taskTouches = @(Get-TaskTouches $Task)
     foreach ($path in $checkPaths) {
-        $normalized = ([string]$path).Trim() -replace '\\', '/'
+        $normalized = ([string]$path) -replace '\\', '/'
         # Workflow changes belong to the architect/coder repair route, not the
         # triage first responder.
         if ($normalized.StartsWith('.github/workflows/', [StringComparison]::OrdinalIgnoreCase)) {
@@ -700,8 +706,9 @@ function Invoke-TriageFixVerdict([string]$TaskId, $Verdict, [string]$LogPath, [s
     $treeClean = ((@(& git -C $script:RepoRoot status --porcelain --untracked-files=no 2>$null) | Where-Object { $_ }).Count -eq 0)
     $changedPaths = @()
     if ($commitExists -and $TipBefore) {
-        $changedPaths = @(& git -C $script:RepoRoot diff --name-only ("{0}..{1}" -f $TipBefore, $commit) 2>$null |
-            ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+        $rawChanged = @(& git -C $script:RepoRoot -c core.quotepath=false diff --name-only -z ("{0}..{1}" -f $TipBefore, $commit) 2>$null)
+        $changedPaths = @((($rawChanged | ForEach-Object { [string]$_ }) -join '') -split "`0" |
+            ForEach-Object { ([string]$_) -replace '\\', '/' } | Where-Object { $_ })
     }
     $oldTipIsAncestor = $false
     if ($commitExists -and $TipBefore) {
@@ -710,6 +717,9 @@ function Invoke-TriageFixVerdict([string]$TaskId, $Verdict, [string]$LogPath, [s
     }
     $headBranch = [string](& git -C $script:RepoRoot symbolic-ref --short -q HEAD 2>$null)
     $headOnTaskBranch = ($headBranch.Trim() -eq [string]$task.branch)
+    # Refresh origin/main before deciding which merged paths are upstream; a
+    # fetch failure is not fatal (offline), and the local ref is used.
+    try { [void](& git -C $script:RepoRoot fetch origin 2>$null) } catch { }
     $fixPaths = @(Get-TriageFixOwnPaths $TipBefore $commit $changedPaths)
     $refusal = Get-TriageFixRefusal $task $Verdict $TipBefore $newTip $changedPaths $treeClean $commitExists $oldTipIsAncestor $headOnTaskBranch $fixPaths
     $gateResult = $null

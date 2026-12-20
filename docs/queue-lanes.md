@@ -947,9 +947,12 @@ two guards:
   last `reviewer-start` whose `commit` is the task branch tip is accepted: the
   runner gated that commit and it advances the tip past the reviewed snapshot.
   A `review-fix-done` event recorded after the last `reviewer-start` is also
-  accepted: when it records a `commit`, the branch tip must equal that commit;
-  a legacy `review-fix-done` without a `commit` accepts a branch tip that
-  descends from the `reviewer-start` snapshot.
+  accepted: when it records a `commit`, the branch tip must equal that commit
+  and the recorded `tip` must be an ancestor of it (an amend or rebase is
+  refused); a legacy `review-fix-done` without a `commit` accepts only an
+  immediate child of the recorded `tip` (one commit, not a later unrelated
+  commit), and an unchanged tip still runs the working-tree status check.
+  A `review-fix-done` before the last `reviewer-start` is ignored.
   The reviewer must use `$env:TEMP` for scratch files or clean them up, because
   untracked files count.
 
@@ -1044,9 +1047,16 @@ detected conflicting paths.
   `.github/workflows/`). A workflow change is refused with a pointer to
   `repair`, so the architect/coder owns it. A `scripts/` path is allowed only when it overlaps the
   task's declared `touches` (so a tooling task can fix its own script), never
-  for a normal task. A triage fix may merge `origin/main`; paths the merge
-  brings in unchanged from `origin/main` are excluded from the forbidden-path
-  and `scripts/` checks, while the fix's own changes remain subject to them.
+  for a normal task. A triage fix may merge `origin/main`; the runner fetches `origin` first and
+  treats only a non-first parent that is `origin/main` or an ancestor of it as
+  the merged upstream base. Paths the merge brings in unchanged from that
+  parent are excluded from the forbidden-path and `scripts/` checks, while the
+  fix's own changes remain subject to them. A parent ahead of `origin/main` is
+  not upstream, and a non-merge or fast-forward commit treats every path as its
+  own. Changed paths are read raw (`core.quotepath=false`, NUL-delimited) so
+  non-ASCII paths reach the checks, and a path is excluded only when its full
+  tree entry (content and mode) is identical in the merged parent and the fix
+  commit; a mode-only change, addition, or deletion is the fix's own.
   A green runner gate then sets the task to
   `pending` at stage `reviewed` with `attempts = 0` and records a `triage-fix`
   event; delivery pushes, opens/updates the PR, and merges. A refused fix

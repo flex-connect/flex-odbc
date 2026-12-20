@@ -1482,8 +1482,9 @@ function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot)
     }
     # A runner-recorded triage fix or review fix after the last reviewer-start
     # advances the branch tip past the reviewed snapshot. Accept it when the
-    # branch tip is that fix commit; a legacy review-fix-done without a commit
-    # accepts a branch tip that descends from the reviewer-start snapshot.
+    # branch tip is that fix commit and the reviewed snapshot is still in its
+    # history; a legacy review-fix-done without a commit accepts only an
+    # immediate child of the reviewer-start snapshot.
     if ($Task -and $Task.PSObject.Properties['progress'] -and $Task.progress) {
         $entries = @($Task.progress)
         for ($i = $entries.Count - 1; $i -gt $entryIndex; $i--) {
@@ -1503,13 +1504,21 @@ function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot)
                 if ($candidate.PSObject.Properties['commit']) { $fixCommit = ([string]$candidate.commit).Trim() }
                 if ($fixCommit) {
                     if ($branchTip -eq $fixCommit) {
-                        return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+                        & git -C $RepoRoot merge-base --is-ancestor $recordedTip $fixCommit 2>$null
+                        if ($LASTEXITCODE -eq 0) {
+                            return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+                        }
                     }
                     break
                 }
-                & git -C $RepoRoot merge-base --is-ancestor $recordedTip $branchTip 2>$null
-                if ($LASTEXITCODE -eq 0) {
-                    return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+                if ($branchTip -ne $recordedTip) {
+                    & git -C $RepoRoot merge-base --is-ancestor $recordedTip $branchTip 2>$null
+                    if ($LASTEXITCODE -eq 0) {
+                        $count = [string](& git -C $RepoRoot rev-list --count ("{0}..{1}" -f $recordedTip, $branchTip) 2>$null | Select-Object -First 1)
+                        if ($count.Trim() -eq '1') {
+                            return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+                        }
+                    }
                 }
                 break
             }
