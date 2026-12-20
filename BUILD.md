@@ -308,8 +308,8 @@ directory, asserts the extracted layout, and runs the extracted harness with
 from the extracted root with `FLEX_ODBC_TEST_DATA` and
 `FLEX_ODBC_CONFORMANCE_SIDECARS` cleared; it requires exit 0 and the four
 `SUMMARY` lines with `failed=0`. `-RequireRun` turns a missing zip into a
-failure. CI's `Developer bundle` job builds the bundle and uploads it as the
-`flex-odbc-dev-bundle` artifact.
+failure. CI's `Developer bundle build` job builds the bundle and uploads it as
+the `flex-odbc-dev-bundle` artifact.
 
 ### `SQLGetInfo` overrides
 

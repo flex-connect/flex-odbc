@@ -316,7 +316,7 @@ function Get-BundleDirectorySignature {
                 "D:$relative"
             }
             else {
-                "F:$relative:$($_.Length):$($_.LastWriteTimeUtc.Ticks)"
+                "F:${relative}:$($_.Length):$($_.LastWriteTimeUtc.Ticks)"
             }
         })
     return ($items -join '|')

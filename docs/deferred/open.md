@@ -10,7 +10,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-20-dev-bundle-test-script-no-selftest — `scripts/test-dev-bundle.ps1` has no self-test for its summary and missing-zip failure paths — open
 - Function: tooling
-- Needed: decide whether to add a pure-output self-test for `Assert-BundleSummary` and the missing-zip `-RequireRun` path (requires a spec revision to the `test-dev-bundle.ps1` contract); the script is exercised end-to-end by the `Developer bundle` CI job.
+- Needed: decide whether to add a pure-output self-test for `Assert-BundleSummary` and the missing-zip `-RequireRun` path (requires a spec revision to the `test-dev-bundle.ps1` contract); the script is exercised end-to-end by the `Developer bundle build` CI job.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-dev-bundle-test-script-no-selftest`
 
 ### DEF-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row — `SQLSetPos` `SQL_UPDATE`/`SQL_DELETE` do not make the target row current — open

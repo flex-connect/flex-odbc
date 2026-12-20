@@ -231,7 +231,8 @@ developer bundle alongside the MSI, from the same tag:
 **Amendment (2026-12-20).** The fixture-resolution prerequisite is satisfied
 (runtime resolution landed in #828), and the bundle is built by
 `scripts/build-dev-bundle.ps1` and verified by `scripts/test-dev-bundle.ps1`
-in the `Developer bundle` CI job. The README example now uses the bundled
+in the `Developer bundle build` CI job (job id `dev_bundle`). The README
+example now uses the bundled
 `flex_odbc_test.dll` because the release `flex_odbc.dll` fails on the `--dll`
 + `--sidecar` path with `test trust seam absent` (the harness injects the
 minted CA through the `test-trust-roots` seam, which the release DLL does not
