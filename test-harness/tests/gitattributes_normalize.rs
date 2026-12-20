@@ -228,28 +228,41 @@ fn operator_draft_covers_agent_directory() {
 fn deferred_entry_points_to_operator_draft() {
     let root = repo_root();
     let mut failures = Vec::new();
-    for relative in ["docs/deferred/open.md", "docs/deferred/archive/2026-12.md"] {
-        let path = root.join(relative);
-        let text = match read_normalized(&path) {
-            Ok(text) => text,
-            Err(error) => {
-                failures.push(error);
-                continue;
+
+    let open_path = root.join("docs/deferred/open.md");
+    match read_normalized(&open_path) {
+        Ok(text) => {
+            if entry_section(&text, DEFERRED_ID).is_some() {
+                failures.push(format!(
+                    "docs/deferred/open.md: `{DEFERRED_ID}` is resolved and must not stay open"
+                ));
             }
-        };
-        let Some(section) = entry_section(&text, DEFERRED_ID) else {
-            failures.push(format!("{relative}: missing `{DEFERRED_ID}` entry"));
-            continue;
-        };
-        if !section.lines().next().unwrap_or("").contains("open") {
-            failures.push(format!("{relative}: `{DEFERRED_ID}` must stay open"));
         }
-        if !section.contains(DRAFT_PATH) {
-            failures.push(format!(
-                "{relative}: `{DEFERRED_ID}` must point to `{DRAFT_PATH}`"
-            ));
-        }
+        Err(error) => failures.push(error),
     }
+
+    let archive_path = root.join("docs/deferred/archive/2026-12.md");
+    match read_normalized(&archive_path) {
+        Ok(text) => match entry_section(&text, DEFERRED_ID) {
+            Some(section) => {
+                if !section.lines().next().unwrap_or("").contains("resolved") {
+                    failures.push(format!(
+                        "docs/deferred/archive/2026-12.md: `{DEFERRED_ID}` must be resolved"
+                    ));
+                }
+                if !section.contains(DRAFT_PATH) {
+                    failures.push(format!(
+                        "docs/deferred/archive/2026-12.md: `{DEFERRED_ID}` must point to `{DRAFT_PATH}`"
+                    ));
+                }
+            }
+            None => failures.push(format!(
+                "docs/deferred/archive/2026-12.md: missing `{DEFERRED_ID}` entry"
+            )),
+        },
+        Err(error) => failures.push(error),
+    }
+
     assert!(
         failures.is_empty(),
         "deferred entry:\n{}",
