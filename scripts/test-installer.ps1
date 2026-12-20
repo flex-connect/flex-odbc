@@ -493,6 +493,56 @@ function Test-LaunchInstall {
     }
 }
 
+function Test-InvalidPersistedDriverName {
+    $driverName = 'flex-odbc-installer-persisted-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $tokenPath = Join-Path $ScratchRoot 'persisted-token.txt'
+    $installLog = Join-Path $ScratchRoot 'persisted-install.log'
+    $badUninstallLog = Join-Path $ScratchRoot 'persisted-bad-uninstall.log'
+    $uninstallLog = Join-Path $ScratchRoot 'persisted-uninstall.log'
+    $stateKey = 'HKLM:\SOFTWARE\flex-odbc\Installer'
+    $keyPathReg = Join-Path $OdbcInstRoot $driverName
+    [IO.File]::WriteAllText($tokenPath, 'token')
+    $installed = $false
+    try {
+        Assert-DriverKeyAbsent -DriverName $driverName
+        $code = Install-Msi -MsiPath $Msi -Properties @{
+            DRIVERNAME = $driverName; TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath
+        } -LogPath $installLog
+        Assert-Equal -Actual ([string]$code) -Expected '0' -Label 'persisted-name install exit code'
+        $installed = $true
+        Assert-RegistryValue -Path $stateKey -Name 'DriverName' -Expected $driverName
+        Assert-RegistryValue -Path $keyPathReg -Name 'Driver' -Expected (Join-Path $InstallDir 'flex_odbc.dll')
+        Set-ItemProperty -LiteralPath $stateKey -Name 'DriverName' -Value 'bad\name'
+        $code = Uninstall-Msi -MsiPath $Msi -LogPath $badUninstallLog
+        Assert-True -Condition ($code -ne 0) -Message 'uninstall with an invalid persisted driver name unexpectedly succeeded.'
+        $logText = if (Test-Path -LiteralPath $badUninstallLog) { Get-Content -LiteralPath $badUninstallLog -Raw } else { '' }
+        Assert-True -Condition ($logText -match 'persisted driver name is invalid') -Message 'invalid persisted driver name log does not name the failure.'
+        Assert-RegistryValue -Path $keyPathReg -Name 'Driver' -Expected (Join-Path $InstallDir 'flex_odbc.dll')
+        Assert-RegistryValue -Path $OdbcDriversKey -Name $driverName -Expected 'Installed'
+        Assert-FileExists -Path (Join-Path $InstallDir 'flex_odbc.dll')
+        Set-ItemProperty -LiteralPath $stateKey -Name 'DriverName' -Value $driverName
+        $code = Uninstall-Msi -MsiPath $Msi -LogPath $uninstallLog
+        Assert-Equal -Actual ([string]$code) -Expected '0' -Label 'persisted-name uninstall exit code'
+        $installed = $false
+        Assert-FileAbsent -Path (Join-Path $InstallDir 'flex_odbc.dll')
+        Assert-DriverKeyAbsent -DriverName $driverName
+        Assert-True -Condition (-not (Test-Path -LiteralPath $stateKey)) -Message 'installer state key survived uninstall.'
+        Write-Host 'PASS: invalid persisted driver name rejected on uninstall'
+    }
+    finally {
+        if ($installed) {
+            if (Test-Path -LiteralPath $stateKey) {
+                Set-ItemProperty -LiteralPath $stateKey -Name 'DriverName' -Value $driverName -ErrorAction SilentlyContinue
+            }
+            [void](Uninstall-Msi -MsiPath $Msi -LogPath (Join-Path $ScratchRoot 'persisted-cleanup.log'))
+        }
+        if (Test-Path -LiteralPath $stateKey) {
+            Remove-Item -LiteralPath $stateKey -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Remove-DriverRegistration -DriverName $driverName
+    }
+}
+
 function Test-ValidationFailures {
     $tokenPath = Join-Path $ScratchRoot 'validation-token.txt'
     $certPath = Join-Path $ScratchRoot 'validation-cert.pem'
@@ -776,6 +826,7 @@ try {
     Test-ValueMapParity
     Test-RemoteInstall
     Test-LaunchInstall
+    Test-InvalidPersistedDriverName
     Test-ValidationFailures
     Test-Upgrade
     Test-DmSmoke
