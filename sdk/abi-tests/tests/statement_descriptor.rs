@@ -6793,7 +6793,6 @@ fn datetime_descriptor_fields_through_the_dll() {
         // An explicit concise interval record: SQL_INTERVAL_YEAR (101) with
         // subcode 2 re-derives SQL_INTERVAL_MONTH (102) and reads SQL_INTERVAL
         // (10).
-        const SQL_INTERVAL_YEAR: i16 = 101;
         const SQL_INTERVAL_MONTH: i16 = 102;
         assert_eq!(
             set_numeric(
@@ -6900,6 +6899,85 @@ fn datetime_descriptor_fields_through_the_dll() {
         assert_eq!(
             numeric(ipd, 1, SQL_DESC_DATETIME_INTERVAL_CODE),
             (SQL_SUCCESS, isize::from(SQL_CODE_TIME))
+        );
+
+        // An APD binding-derived datetime record: the binding's C value type
+        // selects the datetime family and the subcode write re-derives the
+        // concise type.
+        assert_eq!(
+            bind_parameter(
+                stmt,
+                1,
+                SQL_PARAM_INPUT,
+                SQL_C_TYPE_DATE,
+                SQL_TYPE_DATE,
+                10,
+                0,
+                data.as_mut_ptr().cast(),
+                data.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(apd, 1, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_C_TYPE_DATE))
+        );
+        assert_eq!(
+            set_numeric(
+                apd,
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                isize::from(SQL_CODE_TIME)
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(apd, 1, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_TYPE_TIME))
+        );
+        assert_eq!(
+            numeric(apd, 1, SQL_DESC_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            numeric(apd, 1, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, isize::from(SQL_CODE_TIME))
+        );
+
+        // A binding-derived interval record: the ARD binding's interval C
+        // target type selects the interval family and the subcode write
+        // re-derives the concise interval type.
+        assert_eq!(
+            bind_col(
+                stmt,
+                1,
+                SQL_INTERVAL_YEAR,
+                data.as_mut_ptr().cast(),
+                data.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(ard, 1, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_INTERVAL_YEAR))
+        );
+        assert_eq!(
+            set_numeric(ard, 1, SQL_DESC_DATETIME_INTERVAL_CODE, 2),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(ard, 1, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_INTERVAL_MONTH))
+        );
+        assert_eq!(
+            numeric(ard, 1, SQL_DESC_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_INTERVAL))
+        );
+        assert_eq!(
+            numeric(ard, 1, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, 2)
         );
 
         // A non-datetime record keeps its concise type and stores the code
