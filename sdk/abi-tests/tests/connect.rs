@@ -32,6 +32,8 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
         unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
     let driver_connect: Symbol<'_, DriverConnectFn> =
         unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
     let exec_direct: Symbol<'_, ExecDirectFn> =
         unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
     let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
@@ -112,6 +114,63 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
         let mut input = b"DSN=mock;\0".to_vec();
         let mut output = [0u8; 128];
         let mut output_length: i16 = 0;
+
+        // A negative BufferLength is treated as no output buffer: the
+        // connection opens, no text is written, and the full length is
+        // reported. Test both -1 and SQL_NTS (-3).
+        for negative_length in [-1i16, -3i16] {
+            let mut untouched = [0xFFu8; 128];
+            output_length = -1;
+            assert_eq!(
+                driver_connect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    -3,
+                    untouched.as_mut_ptr(),
+                    negative_length,
+                    &mut output_length,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(output_length, 9);
+            assert_eq!(untouched, [0xFFu8; 128]);
+            assert_eq!(
+                diagnostic_return(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                SQL_NO_DATA
+            );
+            // The connection stays open: a second connect is 08002.
+            assert_eq!(
+                driver_connect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    -3,
+                    output.as_mut_ptr(),
+                    output.len() as i16,
+                    &mut output_length,
+                    0,
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(
+                get_diag_rec(
+                    SQL_HANDLE_DBC,
+                    dbc,
+                    1,
+                    state.as_mut_ptr(),
+                    &mut native_error,
+                    message.as_mut_ptr(),
+                    message.len() as i16,
+                    &mut length,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(&state[..5], b"08002");
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        }
+
         assert_eq!(
             driver_connect(
                 dbc,
@@ -848,36 +907,51 @@ fn driver_connect_w_through_the_dll() {
             *b"HY090"
         );
 
-        // 7. A negative output length is SQL_ERROR with no diagnostic. The
-        // connection still opens, so the next call is 08002.
-        let mut state = [0u8; 6];
-        let mut native_error: i32 = 0;
-        let mut message = [0u8; 64];
-        let mut length: i16 = 0;
+        // 7. A negative output length is treated as no output buffer: the
+        // connection opens, no text is written, and the full length is
+        // reported. Test both -1 and SQL_NTS (-3).
+        let mut untouched = [0xFFFFu16; 128];
+        output_length = -1;
         assert_eq!(
             driver_connect_w(
                 dbc,
                 std::ptr::null_mut(),
                 input.as_mut_ptr(),
                 -3,
-                output.as_mut_ptr(),
+                untouched.as_mut_ptr(),
                 -1,
                 &mut output_length,
                 0,
             ),
-            SQL_ERROR
+            SQL_SUCCESS
         );
+        assert_eq!(output_length, 9);
+        assert_eq!(untouched, [0xFFFFu16; 128]);
         assert_eq!(
-            get_diag_rec(
-                SQL_HANDLE_DBC,
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            SQL_NO_DATA
+        );
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+        untouched = [0xFFFFu16; 128];
+        output_length = -1;
+        assert_eq!(
+            driver_connect_w(
                 dbc,
-                1,
-                state.as_mut_ptr(),
-                &mut native_error,
-                message.as_mut_ptr(),
-                message.len() as i16,
-                &mut length,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                untouched.as_mut_ptr(),
+                -3,
+                &mut output_length,
+                0,
             ),
+            SQL_SUCCESS
+        );
+        assert_eq!(output_length, 9);
+        assert_eq!(untouched, [0xFFFFu16; 128]);
+        assert_eq!(
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_DBC, dbc),
             SQL_NO_DATA
         );
 

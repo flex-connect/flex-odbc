@@ -383,6 +383,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/setup_connection_tester.rs` | 5 | The dialog's `HostConnectionTester` against the mock: one spawn per Test, reaping on success/failure, inline discovery/spawn failures, and the no-write guarantee |
 | SDK conformance | `test-harness/tests/dm_cli.rs` | 9 | Hermetic `--dm`/`--dsn` usage validation; no Driver Manager load and no registry access |
 | SDK conformance | `test-harness/tests/connection_driver_connect_prompt.rs` | 61 | `SQLDriverConnect` prompting: completion modes, DSN resolution, and scripted dialogs |
+| SDK conformance | `test-harness/tests/connection_driver_connect_negative_buffer.rs` | 1 | `SQLDriverConnect`/`SQLDriverConnectW` negative `BufferLength` as no output buffer |
 | SDK conformance | `test-harness/tests/ipc_deadline.rs` | 5 | Per-request deadlines: login/query/connection timeout expiry and session fate |
 | SDK conformance | `test-harness/tests/teardown_deadline.rs` | 4 | The fixed teardown deadline bounds `free_stmt`, `free_connect`, and disconnect notifications |
 | SDK conformance | `test-harness/tests/grpc_fixture.rs` | 9 | The gRPC mock-sidecar fixture: lifecycle, listening line, token/CA gate, and SQLSTATE switches |
