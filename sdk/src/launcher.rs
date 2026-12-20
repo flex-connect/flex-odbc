@@ -209,6 +209,7 @@ struct LaunchSpec {
     args: Option<String>,
     launch_timeout: Option<Duration>,
     idle_timeout: Option<Duration>,
+    sha256: Option<[u8; 32]>,
 }
 
 impl LaunchSpec {
@@ -218,6 +219,7 @@ impl LaunchSpec {
             args: plan.args.clone(),
             launch_timeout: plan.launch_timeout,
             idle_timeout: plan.idle_timeout,
+            sha256: plan.sha256,
         }
     }
 }
@@ -678,7 +680,7 @@ impl Entry {
 /// The private key is dropped after the write; only the token and pin remain
 /// in the returned material. A nesting refusal is reported and is not fatal.
 fn spawn(spec: &LaunchSpec, port: u16) -> Result<(Child, Arc<LaunchMaterial>), SidecarError> {
-    crate::config::recheck_launch_path(&spec.executable)?;
+    crate::config::recheck_launch_path(&spec.executable, spec.sha256)?;
     let args = launch_args(spec.args.as_deref(), port);
 
     let mut material = LaunchMaterial::mint()?;

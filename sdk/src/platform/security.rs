@@ -117,6 +117,23 @@ pub(crate) fn check_launch_path_dacl(path: &Path) -> Result<(), &'static str> {
     walk_dacl(dacl, &current_user, descriptor.owner)
 }
 
+/// Check that `path` hashes to `expected`.
+///
+/// Returns a fixed diagnostic fragment on a mismatch or an unreadable file;
+/// the fragment never contains a path or digest.
+pub(crate) fn check_launch_path_sha256(
+    path: &Path,
+    expected: [u8; 32],
+) -> Result<(), &'static str> {
+    let digest = crate::platform::file_sha256(path)
+        .map_err(|_| "the file could not be read for the SHA-256 check")?;
+    if digest == expected {
+        Ok(())
+    } else {
+        Err("the file's SHA-256 does not match SidecarLaunchSha256")
+    }
+}
+
 /// The SID location within an access-allowed ACE.
 enum AllowedAce {
     /// A plain or callback access-allowed ACE: mask at 4, SID at 8.

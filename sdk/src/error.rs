@@ -62,6 +62,9 @@ pub enum ConfigError {
     #[error("invalid SidecarLaunchArgs: {reason}")]
     InvalidLaunchArgs { value: String, reason: &'static str },
 
+    #[error("invalid SidecarLaunchSha256 '{value}': expected 64 hexadecimal characters")]
+    InvalidLaunchSha256 { value: String },
+
     #[error("could not choose a loopback port for the launched sidecar: {reason}")]
     LaunchPortUnavailable { reason: String },
 
@@ -172,6 +175,10 @@ impl fmt::Debug for ConfigError {
                 .debug_struct("InvalidLaunchArgs")
                 .field("reason", reason)
                 .finish(),
+            Self::InvalidLaunchSha256 { value } => f
+                .debug_struct("InvalidLaunchSha256")
+                .field("value", value)
+                .finish(),
             Self::LaunchPortUnavailable { reason } => f
                 .debug_struct("LaunchPortUnavailable")
                 .field("reason", reason)
@@ -246,6 +253,7 @@ impl ConfigError {
             | ConfigError::InvalidLaunchPath { .. }
             | ConfigError::InvalidLaunchTimeout { .. }
             | ConfigError::InvalidLaunchArgs { .. }
+            | ConfigError::InvalidLaunchSha256 { .. }
             | ConfigError::LaunchPortUnavailable { .. }
             | ConfigError::IncompleteTlsIdentity
             | ConfigError::InvalidServerName { .. }

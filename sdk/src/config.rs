@@ -74,6 +74,7 @@ pub const REGISTRY_SIDECAR_LAUNCH_EXECUTABLE: &str = "SidecarLaunchExecutable";
 pub const REGISTRY_SIDECAR_LAUNCH_ARGS: &str = "SidecarLaunchArgs";
 pub const REGISTRY_SIDECAR_LAUNCH_TIMEOUT: &str = "SidecarLaunchTimeoutMs";
 pub const REGISTRY_SIDECAR_IDLE_TIMEOUT: &str = "SidecarIdleTimeoutMs";
+pub const REGISTRY_SIDECAR_LAUNCH_SHA256: &str = "SidecarLaunchSha256";
 
 /// The diagnostic names used for the registry values.
 pub const PROPERTY_PROTOCOL_TYPE: &str = "protocol.type";
@@ -89,6 +90,7 @@ pub const PROPERTY_SIDECAR_LAUNCH_EXECUTABLE: &str = "sidecar.launch_executable"
 pub const PROPERTY_SIDECAR_LAUNCH_ARGS: &str = "sidecar.launch_args";
 pub const PROPERTY_SIDECAR_LAUNCH_TIMEOUT: &str = "sidecar.launch_timeout_ms";
 pub const PROPERTY_SIDECAR_IDLE_TIMEOUT: &str = "sidecar.idle_timeout_ms";
+pub const PROPERTY_SIDECAR_LAUNCH_SHA256: &str = "sidecar.launch_sha256";
 
 /// The `ODBCINST.INI` base key, in production under `HKLM`.
 const ODBCINST_INI: &str = r"SOFTWARE\ODBC\ODBCINST.INI";
@@ -147,6 +149,8 @@ pub struct DriverConfig {
     /// Idle-stop grace for the launched child. `None` (the value `0`) disables
     /// the idle stop. Read only in launch mode.
     pub sidecar_idle_timeout: Option<Duration>,
+    /// Optional SHA-256 pin of the launch executable. `None` means no pin.
+    pub sidecar_launch_sha256: Option<[u8; 32]>,
     /// The resolved registry key path, used as the launcher registry key.
     pub driver_key: String,
 }
@@ -183,6 +187,7 @@ impl DriverConfig {
             sidecar_launch_args: None,
             sidecar_launch_timeout: None,
             sidecar_idle_timeout: None,
+            sidecar_launch_sha256: None,
             driver_key: String::new(),
         }
     }
@@ -204,6 +209,7 @@ impl DriverConfig {
             sidecar_launch_args: None,
             sidecar_launch_timeout: None,
             sidecar_idle_timeout: None,
+            sidecar_launch_sha256: None,
             driver_key: "test-launch".to_owned(),
         }
     }
@@ -426,6 +432,7 @@ struct RegistryValues {
     sidecar_launch_args: Option<String>,
     sidecar_launch_timeout: Option<String>,
     sidecar_idle_timeout: Option<String>,
+    sidecar_launch_sha256: Option<String>,
     /// Parsed `SqlGetInfo.*` overrides, sorted by InfoType.
     info_overrides: Vec<(SQLUSMALLINT, InfoValue)>,
 }
@@ -506,14 +513,19 @@ impl DriverConfig {
             return Err(ConfigError::UnsupportedProtocol(protocol_type));
         }
         // Launch values are read only when `SidecarLaunchExecutable` is present
-        // and non-empty; without it the other three are inert and never parsed.
-        let sidecar_launch_executable = values
+        // and non-empty; without it the other launch values are inert and never
+        // parsed.
+        let launch = values
             .sidecar_launch_executable
             .as_deref()
             .map(str::trim)
             .filter(|raw| !raw.is_empty())
-            .map(validate_launch_path)
+            .map(|raw| validate_launch_path(raw, values.sidecar_launch_sha256.as_deref()))
             .transpose()?;
+        let (sidecar_launch_executable, sidecar_launch_sha256) = match launch {
+            Some((path, sha256)) => (Some(path), sha256),
+            None => (None, None),
+        };
 
         // The transport-liveness backstop applies to operator-started and
         // host-launched channels alike: it bounds a call whose ODBC deadline is
@@ -590,14 +602,19 @@ impl DriverConfig {
             sidecar_launch_args,
             sidecar_launch_timeout,
             sidecar_idle_timeout,
+            sidecar_launch_sha256,
             driver_key: key.to_owned(),
         })
     }
 }
 
 /// Validate a `SidecarLaunchExecutable` path: absolute, existing, a file, and
-/// writable only by accepted principals.
-fn validate_launch_path(raw: &str) -> Result<PathBuf, ConfigError> {
+/// writable only by accepted principals. Then parse the optional SHA-256 pin
+/// and, when present, hash the file and compare.
+fn validate_launch_path(
+    raw: &str,
+    sha256_raw: Option<&str>,
+) -> Result<(PathBuf, Option<[u8; 32]>), ConfigError> {
     let path = PathBuf::from(raw);
     let invalid = |reason: &'static str| ConfigError::InvalidLaunchPath {
         value: raw.to_owned(),
@@ -614,18 +631,82 @@ fn validate_launch_path(raw: &str) -> Result<PathBuf, ConfigError> {
     }
     #[cfg(windows)]
     crate::platform::security::check_launch_path_dacl(&path).map_err(invalid)?;
-    Ok(path)
+    let sha256 = parse_launch_sha256(sha256_raw)?;
+    if let Some(expected) = sha256 {
+        check_launch_sha256(&path, expected).map_err(invalid)?;
+    }
+    Ok((path, sha256))
 }
 
-/// Re-run the launch-path access-control check immediately before a spawn.
-pub(crate) fn recheck_launch_path(path: &Path) -> Result<(), ConfigError> {
+/// Re-run the launch-path access-control check and, when a pin is present, the
+/// SHA-256 check immediately before a spawn.
+pub(crate) fn recheck_launch_path(
+    path: &Path,
+    sha256: Option<[u8; 32]>,
+) -> Result<(), ConfigError> {
     let invalid = |reason: &'static str| ConfigError::InvalidLaunchPath {
         value: path.display().to_string(),
         reason,
     };
     #[cfg(windows)]
     crate::platform::security::check_launch_path_dacl(path).map_err(invalid)?;
+    if let Some(expected) = sha256 {
+        check_launch_sha256(path, expected).map_err(invalid)?;
+    }
     Ok(())
+}
+
+/// Compare the file's SHA-256 with `expected`, returning the fixed diagnostic
+/// fragment on a mismatch or an unreadable file.
+fn check_launch_sha256(path: &Path, expected: [u8; 32]) -> Result<(), &'static str> {
+    #[cfg(windows)]
+    {
+        crate::platform::security::check_launch_path_sha256(path, expected)
+    }
+    #[cfg(not(windows))]
+    {
+        let digest = crate::platform::file_sha256(path)
+            .map_err(|_| "the file could not be read for the SHA-256 check")?;
+        if digest == expected {
+            Ok(())
+        } else {
+            Err("the file's SHA-256 does not match SidecarLaunchSha256")
+        }
+    }
+}
+
+/// Parse `SidecarLaunchSha256`: absent, empty, or whitespace-only is no pin;
+/// otherwise ASCII-trimmed 64 hexadecimal characters (case-insensitive).
+fn parse_launch_sha256(raw: Option<&str>) -> Result<Option<[u8; 32]>, ConfigError> {
+    let Some(text) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    let invalid = || ConfigError::InvalidLaunchSha256 {
+        value: text.to_owned(),
+    };
+    let bytes = text.as_bytes();
+    if bytes.len() != 64 {
+        return Err(invalid());
+    }
+    let mut out = [0_u8; 32];
+    for index in 0..32 {
+        let (Some(high), Some(low)) =
+            (hex_digit(bytes[index * 2]), hex_digit(bytes[index * 2 + 1]))
+        else {
+            return Err(invalid());
+        };
+        out[index] = (high << 4) | low;
+    }
+    Ok(Some(out))
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Validate `SidecarLaunchArgs` in launch mode. The value is optional; when
@@ -747,6 +828,13 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
     let launch_on = sidecar_launch_executable
         .as_deref()
         .is_some_and(|raw| !raw.trim().is_empty());
+    // The optional executable pin is part of the launch read set: outside
+    // launch mode it is inert and not read at all.
+    let sidecar_launch_sha256 = if launch_on {
+        read(REGISTRY_SIDECAR_LAUNCH_SHA256)?
+    } else {
+        None
+    };
     let (
         transport_endpoint,
         transport_idle_timeout,
@@ -782,6 +870,7 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         sidecar_launch_args: read(REGISTRY_SIDECAR_LAUNCH_ARGS)?,
         sidecar_launch_timeout: read(REGISTRY_SIDECAR_LAUNCH_TIMEOUT)?,
         sidecar_idle_timeout: read(REGISTRY_SIDECAR_IDLE_TIMEOUT)?,
+        sidecar_launch_sha256,
         info_overrides: read_info_overrides(&key),
     })
 }

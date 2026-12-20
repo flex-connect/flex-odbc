@@ -103,7 +103,8 @@ imports no certificate into `Cert:\CurrentUser\Root`, and expands no argument
 token. It writes `ProtocolType`, `SidecarLaunchExecutable`, `SidecarLaunchArgs`
 (when non-empty), both timeouts, and no `TransportEndpoint`, no
 `TransportTokenFile`, and no `TransportTls*` value; it removes a stale
-`TransportEndpoint` and the retired `SidecarLaunch` value. `-NoTrustStore` has
+`TransportEndpoint` and the retired `SidecarLaunch` value. `SidecarLaunchSha256` is an optional driver-key value set directly; `-Register`
+does not write it. `-NoTrustStore` has
 no effect in launch mode. The host starts the sidecar at the first environment
 allocation and chooses a free loopback port at each spawn.
 
@@ -159,6 +160,7 @@ present-but-unusable (`IM001`):
 | `SidecarLaunchArgs` | Optional in launch mode; one verbatim argument string appended after the executable. It must not set `--bind`/`-bind` or contain `{port}`; the host appends `--bind 127.0.0.1:<port>` and `--launch-material-stdin`. |
 | `SidecarLaunchTimeoutMs` | Optional; readiness deadline in ms (default 10000, `0` disables). |
 | `SidecarIdleTimeoutMs` | Optional; idle-stop grace in ms (default 300000, `0` disables); read only in launch mode. |
+| `SidecarLaunchSha256` | Optional in launch mode; SHA-256 pin of the launch executable: 64 hexadecimal characters (case-insensitive), ASCII-trimmed; absent, empty, or whitespace-only means no pin. A malformed value, a mismatch, or an unreadable file is `IM001`; the check runs at load and again at every spawn. |
 | `SetupSchema`, `SetupProvider` | Setup-only; never satisfy the connection configuration. |
 
 Server trust roots come from the Windows system trust store outside launch
@@ -191,7 +193,12 @@ chooses a free loopback port at each spawn, appends `--bind 127.0.0.1:<port>`
 and `--launch-material-stdin` to the arguments, and dials
 `https://127.0.0.1:<port>`; a configured `TransportEndpoint` is ignored, so an
 operator cannot pin a port. A relative/missing executable, arguments that set
-`--bind`/`-bind` or contain `{port}`, or an unparseable timeout is `IM001`. See
+`--bind`/`-bind` or contain `{port}`, or an unparseable timeout is `IM001`.
+`SidecarLaunchSha256` optionally pins the executable's SHA-256: absent or
+empty means no pin; otherwise it must be 64 hexadecimal characters
+(case-insensitive), and a malformed value, a mismatch, or an unreadable file
+is `IM001` before any process is created. The check runs at configuration
+load and again at every spawn. See
 [docs/user/grpc-deployment.md](docs/user/grpc-deployment.md#host-launched-sidecar).
 
 ### Windows installer
