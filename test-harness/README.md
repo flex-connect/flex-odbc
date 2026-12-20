@@ -62,9 +62,20 @@ SUMMARY tier=parameters passed=<n> failed=<n>
 
 `skipped` is `0` when no skip is in effect.
 
-The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data/` for every
-sidecar it spawns, so the CSV-backed samples read the source fixtures without
-manual environment setup.
+The harness resolves its fixture directory at runtime, in this order:
+
+1. `FLEX_ODBC_TEST_DATA` when set and non-empty, used unconditionally (no
+   existence check and no fallback; an empty value is treated as unset);
+2. `test-data/` beside the running executable, when it is a directory;
+3. `test-data/` one level above the running executable, when it is a directory;
+4. `test-data/` next to the crate manifest directory (the in-repo fallback).
+
+The resolved directory supplies the query, function, and parameter baselines
+and the source CSVs. The harness sets `FLEX_ODBC_SAMPLE_DATA` to that same
+resolved directory for every sidecar it spawns and for the in-process CSV
+server, so the CSV-backed samples read the source fixtures without manual
+environment setup. `target_dir()` is dev-only and unaffected by
+`FLEX_ODBC_TEST_DATA` or the executable location.
 
 The command is a full gRPC server command line, so quoted paths and runtimes
 work:
