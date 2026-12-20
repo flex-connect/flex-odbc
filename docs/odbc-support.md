@@ -213,6 +213,19 @@ reports the operation's existing timeout SQLSTATE (`HYT00`, `HYT01`, or
 The SDK conformance, function-replay, query, and cross-implementation harness
 tiers all run over TLS gRPC.
 
+## Installation
+
+The Windows installer (`.\scripts\build-installer.ps1`) produces a per-machine
+64-bit MSI that installs `flex_odbc.dll`, `flex_odbc_setup.dll`,
+`config\setup-schema.json`, and `LICENSE` under `%ProgramFiles%\flex-odbc` and
+registers the driver key and `ODBC Drivers` entry. It installs no sidecar, DSN,
+or 32-bit binary. Remote and launch modes are selected with the public MSI
+properties described in [BUILD.md](../BUILD.md#windows-installer); the installer
+validates them before writing the registry and removes stale pre-gRPC and
+other-mode values. `.\scripts\test-installer.ps1 -Msi <msi>` verifies the
+installer on an elevated shell, including a Driver Manager smoke through
+`odbc32.dll`.
+
 ## Cancellation
 
 | Entrypoint | Status | Notes |
