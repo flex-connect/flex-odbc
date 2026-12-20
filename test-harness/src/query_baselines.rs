@@ -94,20 +94,27 @@ pub const TEST_DATA_ENV: &str = "FLEX_ODBC_TEST_DATA";
 /// Order: a set and non-empty `FLEX_ODBC_TEST_DATA` (used unconditionally, with
 /// no existence check or fallback), `exe_dir/test-data` when it is a directory,
 /// `exe_dir/../test-data` when it is a directory, then
-/// `manifest_dir/../test-data`.
-pub fn resolve_data_dir(env_value: Option<&OsStr>, exe_dir: &Path, manifest_dir: &Path) -> PathBuf {
+/// `manifest_dir/../test-data`. When the executable directory is unavailable
+/// (`None`), the beside-exe candidates are skipped.
+pub fn resolve_data_dir(
+    env_value: Option<&OsStr>,
+    exe_dir: Option<&Path>,
+    manifest_dir: &Path,
+) -> PathBuf {
     if let Some(value) = env_value
         && !value.is_empty()
     {
         return PathBuf::from(value);
     }
-    let beside_exe = exe_dir.join("test-data");
-    if beside_exe.is_dir() {
-        return beside_exe;
-    }
-    let above_exe = exe_dir.join("..").join("test-data");
-    if above_exe.is_dir() {
-        return above_exe;
+    if let Some(exe_dir) = exe_dir {
+        let beside_exe = exe_dir.join("test-data");
+        if beside_exe.is_dir() {
+            return beside_exe;
+        }
+        let above_exe = exe_dir.join("..").join("test-data");
+        if above_exe.is_dir() {
+            return above_exe;
+        }
     }
     manifest_dir.join("..").join("test-data")
 }
@@ -118,9 +125,8 @@ pub fn data_dir() -> PathBuf {
     let env_value = std::env::var_os(TEST_DATA_ENV);
     let exe_dir = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| manifest_dir.to_path_buf());
-    resolve_data_dir(env_value.as_deref(), &exe_dir, manifest_dir)
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    resolve_data_dir(env_value.as_deref(), exe_dir.as_deref(), manifest_dir)
 }
 
 /// Path to the checked-in query baselines.
@@ -888,7 +894,7 @@ mod tests {
         std::fs::create_dir_all(exe_dir.join("test-data")).expect("beside-exe fixture");
         let selected = temp.path().join("does-not-exist");
         assert_eq!(
-            resolve_data_dir(Some(selected.as_os_str()), &exe_dir, &manifest_dir),
+            resolve_data_dir(Some(selected.as_os_str()), Some(&exe_dir), &manifest_dir),
             selected,
             "a non-empty env value wins even when it does not exist"
         );
@@ -901,7 +907,11 @@ mod tests {
         let manifest_dir = temp.path().join("crate");
         std::fs::create_dir_all(exe_dir.join("test-data")).expect("beside-exe fixture");
         assert_eq!(
-            resolve_data_dir(Some(std::ffi::OsStr::new("")), &exe_dir, &manifest_dir),
+            resolve_data_dir(
+                Some(std::ffi::OsStr::new("")),
+                Some(&exe_dir),
+                &manifest_dir
+            ),
             exe_dir.join("test-data"),
             "an empty env value falls through to the beside-exe directory"
         );
@@ -914,7 +924,7 @@ mod tests {
         let manifest_dir = temp.path().join("crate");
         std::fs::create_dir_all(exe_dir.join("test-data")).expect("beside-exe fixture");
         assert_eq!(
-            resolve_data_dir(None, &exe_dir, &manifest_dir),
+            resolve_data_dir(None, Some(&exe_dir), &manifest_dir),
             exe_dir.join("test-data")
         );
     }
@@ -926,7 +936,7 @@ mod tests {
         let manifest_dir = temp.path().join("crate");
         std::fs::create_dir_all(temp.path().join("test-data")).expect("parent fixture");
         assert_eq!(
-            resolve_data_dir(None, &exe_dir, &manifest_dir),
+            resolve_data_dir(None, Some(&exe_dir), &manifest_dir),
             exe_dir.join("..").join("test-data")
         );
     }
@@ -939,7 +949,7 @@ mod tests {
         std::fs::create_dir_all(exe_dir.join("test-data")).expect("beside-exe fixture");
         std::fs::create_dir_all(temp.path().join("test-data")).expect("parent fixture");
         assert_eq!(
-            resolve_data_dir(None, &exe_dir, &manifest_dir),
+            resolve_data_dir(None, Some(&exe_dir), &manifest_dir),
             exe_dir.join("test-data")
         );
     }
@@ -952,7 +962,7 @@ mod tests {
         let manifest_data = temp.path().join("repo").join("test-data");
         std::fs::create_dir_all(&manifest_data).expect("manifest fixture");
         assert_eq!(
-            resolve_data_dir(None, &exe_dir, &manifest_dir),
+            resolve_data_dir(None, Some(&exe_dir), &manifest_dir),
             manifest_dir.join("..").join("test-data")
         );
     }
@@ -967,8 +977,35 @@ mod tests {
         std::fs::create_dir_all(&manifest_data).expect("manifest fixture");
         std::fs::write(exe_dir.join("test-data"), "not a directory").expect("file fixture");
         assert_eq!(
-            resolve_data_dir(None, &exe_dir, &manifest_dir),
+            resolve_data_dir(None, Some(&exe_dir), &manifest_dir),
             manifest_dir.join("..").join("test-data")
+        );
+    }
+
+    #[test]
+    fn resolve_data_dir_without_exe_dir_falls_back_to_manifest_directory() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let manifest_dir = temp.path().join("repo").join("test-harness");
+        let manifest_data = temp.path().join("repo").join("test-data");
+        std::fs::create_dir_all(&manifest_data).expect("manifest fixture");
+        // A `test-data` directory inside the manifest directory itself is not a
+        // candidate; the fallback is always `manifest_dir/../test-data`.
+        std::fs::create_dir_all(manifest_dir.join("test-data")).expect("manifest-local fixture");
+        assert_eq!(
+            resolve_data_dir(None, None, &manifest_dir),
+            manifest_dir.join("..").join("test-data")
+        );
+    }
+
+    #[test]
+    fn resolve_data_dir_without_exe_dir_still_prefers_non_empty_env() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let manifest_dir = temp.path().join("repo").join("test-harness");
+        let selected = temp.path().join("does-not-exist");
+        assert_eq!(
+            resolve_data_dir(Some(selected.as_os_str()), None, &manifest_dir),
+            selected,
+            "a non-empty env value wins even when exe_dir is unavailable"
         );
     }
 }
