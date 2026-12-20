@@ -12,8 +12,10 @@ Methods are named after the ODBC entrypoint without the `SQL` prefix:
 `close_cursor`; host infrastructure adds `acquire_until`, `try_acquire`,
 `wait_until`, `request_with_refresh_until`, `notify` (with
 `NotifyOutcome::{Sent, Deferred, Failed}`), `begin_reopen_until`,
-`enqueue`/`cancel_queued`, `with_deadline`, and
-`retains_result_after_release_failure`.
+`enqueue`/`cancel_queued`, `with_deadline`, and `IpcError::transport_applied_fate`
+(the fatal/non-fatal error predicate; the Part 5 page-retention unit test is
+`a_release_failure_keeps_the_page_for_every_error_class` in the inline
+`#[cfg(test)] mod tests` block of `sdk/src/odbc/ffi/statement/mod.rs`).
 
 ## Reference
 
@@ -475,9 +477,11 @@ SQL\_SUCCESS\_WITH\_INFO.)". Therefore:
    `install_catalog_result` already does the reverse
    (`sdk/src/odbc/handles/statement.rs`).
 5. **Teardown retention.** `release_cursor`'s error arm never takes
-   `stmt.result` (`sdk/src/odbc/ffi/statement.rs`;
+   `stmt.result` (`sdk/src/odbc/ffi/statement/mod.rs`;
    `sdk/src/odbc/response.rs`), retaining up to 64 MiB until free, disconnect,
-   or re-execute.
+   or re-execute. (Superseded by phase-11 divergence 7 / #806: a failed
+   `free_cursor` now keeps the buffered cursor for every error class; see
+   Required behavior item 8.)
 
 ## Required behavior
 
@@ -502,9 +506,17 @@ SQL\_SUCCESS\_WITH\_INFO.)". Therefore:
 7. On the execute path the result set is installed before (or with) the IRD, so
    a rejected static page installs neither; the statement keeps its prepare-time
    IRD and `SQLNumResultCols` reports the prepare-time count (or `HY010`).
-8. A failed `free_cursor` retains the buffered page only when the transport
-   applied the error's fate (`transport_applied_fate`), never merely because the
-   error is not a server failure.
+8. A failed `free_cursor` keeps the buffered cursor for every error class
+   (fatal and non-fatal), so a retry can release it and read the buffered rows.
+   `IpcError::transport_applied_fate` is true for the non-fatal classes
+   (`Timeout`, `Aborted`, `Cancelled`, `Server`, `OversizeRequest`,
+   `Reestablish`) and false for the fatal classes (`Closed`, `Protocol`,
+   `Unauthenticated`, `Decode`); a fatal error shuts the sidecar down and posts
+   `08S01`, while a non-fatal error leaves the session usable (`Timeout` ->
+   `HYT00`, `Cancelled` -> `HY008`, `Server`/`OversizeRequest` -> `HY000`,
+   `Aborted`/`Reestablish` -> `08S01` without shutdown). Superseded by
+   phase-11 divergence 7 / #806: the earlier rule retained the page only when
+   `transport_applied_fate` was true.
 9. A notification-only teardown send reports `NotifyOutcome::Failed(error)` on
    failure and records `08S01` on the environment handle; a deferred notice
    whose write fails when the slot frees records the same `08S01` diagnostic
@@ -543,7 +555,7 @@ Unit — `cargo test -p flex-odbc --lib`:
 - `cancel_handle`: `cancel_handle_stmt_ends_a_need_data_sequence` — a statement in need-data returns `SQL_SUCCESS` and leaves need-data; no wait.
 - `cancel_handle`: `cancel_leaves_the_original_operation_diagnostics_in_place` — statement and DBC branches preserve the original `HY008` record; no wait.
 - `execute`/`install_result`: `install_result_leaves_no_ird_records_for_a_rejected_static_page` — a two-column reply with a malformed static page installs no IRD records and no cursor; no wait.
-- `free_handle`/`retains_result_after_release_failure`: `a_release_failure_keeps_the_page_only_when_the_transport_applied_fate` — `Timeout`/`Aborted`/`Server`/`Reestablish` retain, `Closed`/`Protocol`/`Unauthenticated` drop; no wait.
+- `close_cursor`/`free_handle`/`release_cursor`: `a_release_failure_keeps_the_page_for_every_error_class` — in the inline `#[cfg(test)] mod tests` block of `sdk/src/odbc/ffi/statement/mod.rs`; `transport_applied_fate` is true for `Timeout`/`Aborted`/`Cancelled`/`Server`/`OversizeRequest`/`Reestablish` and false for `Closed`/`Protocol`/`Unauthenticated`/`Decode`; a failed `free_cursor` keeps the buffered page for every error class (fatal and non-fatal), so a retry can release it and read buffered rows; fatal errors shut the sidecar down and post `08S01`, non-fatal errors leave the session usable (`Timeout` -> `HYT00`, `Cancelled` -> `HY008`, `Server`/`OversizeRequest` -> `HY000`, `Aborted`/`Reestablish` -> `08S01` without shutdown); no wait.
 - `execute`/`with_deadline`: `an_absolute_deadline_becomes_the_grpc_request_timeout` — a bounded call carries `grpc-timeout`, an unbounded call carries none; no wait.
 - `free_handle`/`notify`: `a_failed_teardown_send_reports_failed` — with the writer receiver dropped, `notify` returns `NotifyOutcome::Failed(_)` under 1 s; no wait.
 - `exec_direct`/`execute`/`prepare`/`fetch`/`get_data`/`bind_parameter`/`set_stmt_attr`/`close_cursor`/`free_handle`: `need_data_blocks_the_statement_entrypoints` — a statement in `SQL_NEED_DATA` (with a prepared query and an installed result set so each call would otherwise succeed) returns `SQL_ERROR`/`HY010` from all nine entrypoints; `SQLFreeHandle(STMT)` leaves the handle valid; no wait.
@@ -603,7 +615,7 @@ ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
 | `cancel_handle` on a need-data statement | `SQL_SUCCESS`, need-data cleared | none | STMT | n/a |
 | `cancel_handle` with nothing in flight | `SQL_SUCCESS`, record preserved | none | STMT/DBC | n/a |
 | `install_result` with a malformed static page | `SQL_ERROR`, IRD unchanged, no cursor | `HY000` | STMT | n/a |
-| `retains_result_after_release_failure` | truth table | n/a | n/a | n/a |
+| failed `free_cursor` (every error class) | `SQL_ERROR`; page retained; fatal shuts the sidecar down, non-fatal leaves the session usable | fatal `08S01`; non-fatal `HYT00`/`HY008`/`HY000`/`08S01` | STMT | n/a |
 | `with_deadline` | `grpc-timeout` present/absent | n/a | n/a | n/a |
 | B `exec_direct` queued behind A, query timeout 1 s | `SQL_ERROR` under 1.8 s | `HYT00` | STMT | n/a |
 | `free_handle(SQL_HANDLE_STMT)` during A's query | `SQL_SUCCESS` under 1 s | none asserted | STMT | n/a |
@@ -636,7 +648,10 @@ ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
 - Replay test location and scenario filter: unit tests in `sdk/src/session.rs`,
   `sdk/src/sidecar.rs`, `sdk/src/odbc/handles/channel.rs`,
   `sdk/src/odbc/ffi/allocation.rs`, `sdk/src/odbc/ffi/cancel.rs`,
-  `sdk/src/odbc/ffi/statement.rs`, and `sdk/src/ipc/grpc.rs`; server unit tests
+  `sdk/src/odbc/ffi/statement/mod.rs` (the inline `#[cfg(test)] mod tests`
+  block next to `release_cursor`; the Part 5 page-retention test is
+  `a_release_failure_keeps_the_page_for_every_error_class`), and
+  `sdk/src/ipc/grpc.rs`; server unit tests
   in `crates/flex-odbc-server/src/tests.rs`; SDK conformance in
   `test-harness/tests/ipc_deadline.rs`, `statement_execute.rs`,
   `statement_free.rs`, `connection_release.rs`, `transport_failures.rs`, and
@@ -656,7 +671,6 @@ ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
   a host test whose replay class is `replay: n/a`, `portability: n/a`.
   - RED before implementation, by seam: the four `set_stmt_attr`/`cancel_handle`
     session unit tests, the two sidecar unit tests, the channel unit test, the
-    `retains_result_after_release_failure` truth table, the
     `with_deadline` metadata test, and the `a_failed_teardown_send_reports_failed`
     test call `unimplemented!()` seams.
   - RED before implementation, by behavior: the two `cancel_handle` unit tests
@@ -691,7 +705,12 @@ ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
     (notice order and non-blocking `Deferred` return),
     `a_failed_teardown_send_reports_failed` (immediate failure value), and the
     new test's successful-deferred-write case (a successful deferred write
-    already records nothing).
+    already records nothing). The Part 5 page-retention test
+    `a_release_failure_keeps_the_page_for_every_error_class` is also a
+    regression pin for the post-#806 behavior (phase-11 divergence 7): it
+    covers the `transport_applied_fate` predicate truth table and the
+    retained-page behavior for the fatal and non-fatal error classes (both
+    retain; fatal shuts the sidecar down, non-fatal leaves the session usable).
 - Cross-implementation: the SDK conformance tests drive the mock, which is built
   on `flex-odbc-server`, so Part 3's server-side slot rule is exercised through
   the real server crate. The cross-implementation binary has no fault-injection
@@ -723,9 +742,18 @@ final shape; if a name changes, the test changes with it. Every seam is an
   frame is written when the slot next frees.
 - `Channel::begin_reopen_until(&self, deadline: Option<Instant>) -> Result<Reopen, IpcError>`
   — bounded reopen/stop-claim wait; expiry is `IpcError::Timeout`.
-- `retains_result_after_release_failure(&IpcError) -> bool` in
-  `sdk/src/odbc/ffi/statement.rs` — the page-retention predicate for a failed
-  `free_cursor`.
+- No `retains_result_after_release_failure` predicate: phase-11 divergence 7 /
+  #806 removed it. `release_cursor` in `sdk/src/odbc/ffi/statement/mod.rs`
+  keeps the buffered cursor on every `free_cursor` error (fatal and non-fatal),
+  so a retry can release it and read buffered rows. `IpcError::transport_applied_fate`
+  in `sdk/src/error.rs` is the fatal/non-fatal predicate: true for `Timeout`,
+  `Aborted`, `Cancelled`, `Server`, `OversizeRequest`, and `Reestablish`; false
+  for `Closed`, `Protocol`, `Unauthenticated`, and `Decode`. The unit test
+  `a_release_failure_keeps_the_page_for_every_error_class` lives in the inline
+  `#[cfg(test)] mod tests` block of `sdk/src/odbc/ffi/statement/mod.rs` next to
+  `release_cursor` and covers the predicate truth table and the retained-page
+  behavior for both classes (fatal shuts the sidecar down and posts `08S01`;
+  non-fatal leaves the session usable).
 - `with_deadline(request: tonic::Request<Request>, deadline: Option<Instant>) -> tonic::Request<Request>`
   in `sdk/src/ipc/grpc.rs` — carries the ODBC deadline as `grpc-timeout`.
 - `NotifyOutcome::Failed(IpcError)` in `sdk/src/sidecar.rs` — a failed
@@ -773,16 +801,27 @@ final shape; if a name changes, the test changes with it. Every seam is an
 - `SQLDisconnect` keeps its `SQL_ATTR_CONNECTION_TIMEOUT` behavior (including 0
   meaning no deadline) from `docs/test-specs/phase-7/teardown-deadline.md`; this
   slice only removes the unbounded *slot* wait in front of it.
-- Part 5's page-retention decision (`free_cursor` error arm) is the unit truth
-  table: every error that drops the page (`Closed`, `Protocol`,
-  `Unauthenticated`) is fatal and shuts the sidecar down, and every error that
-  keeps the session (`Timeout`, `Aborted`, `Server`, `Reestablish`) retains the
-  page by design, so no non-fatal drop case exists to observe through the SDK.
-  The Part 5 conformance tests therefore observe the *teardown* release
+- Part 5's page-retention decision (`free_cursor` error arm) is superseded by
+  phase-11 divergence 7 / #806
+  (`docs/test-specs/phase-11/stmt-state-conformance.md`): `release_cursor` now
+  keeps the buffered cursor on every error class (fatal and non-fatal), so a
+  retry can release it and read buffered rows. The `transport_applied_fate`
+  predicate still separates the classes: true for the non-fatal `Timeout`,
+  `Aborted`, `Cancelled`, `Server`, `OversizeRequest`, and `Reestablish`
+  (session stays usable; `Timeout` -> `HYT00`, `Cancelled` -> `HY008`,
+  `Server`/`OversizeRequest` -> `HY000`, `Aborted`/`Reestablish` -> `08S01`
+  without shutdown), false for the fatal `Closed`, `Protocol`,
+  `Unauthenticated`, and `Decode` (sidecar shut down, `08S01`). The unit test
+  `a_release_failure_keeps_the_page_for_every_error_class` in the inline
+  `#[cfg(test)] mod tests` block of `sdk/src/odbc/ffi/statement/mod.rs` covers
+  the predicate truth table and the retained-page behavior for both classes.
+  The Part 5 conformance tests still observe the *teardown* release
   (`free_stmt`, `free_connect`) instead: the local statement or DBC is freed,
   the injected server failure is recorded, and a second connection is
-  unaffected. That is the "does not retain the page / second connection is
-  unaffected" claim for the teardown path.
+  unaffected. The deferred entry
+  `DEF-2026-12-16-part-5-page-retention-has-no-sdk-conform` still records the
+  pre-#806 premise (page dropped on fatal errors); it is stale and is not
+  edited by this fixture.
 - The Part 6 H1 wording "a second disconnect is `01002`" is read as the
   disconnect whose notice failed after its local teardown. The reference's
   `08003` row is `(DM)` "The connection ... was not open", so a later
