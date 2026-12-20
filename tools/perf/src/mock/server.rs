@@ -1140,4 +1140,51 @@ mod tests {
             response::Body::GetInfo(info) if info.success
         ));
     }
+
+    /// An unknown query is `42000` in both `ok` and `bench` modes, on
+    /// `exec_direct`, `prepare`, a `fetch` whose cursor holds an unknown
+    /// query, and `first_page` itself.
+    #[test]
+    fn server_unknown_query_42000() {
+        const UNKNOWN: &str = "select n from unknown";
+        for (label, mode) in [("ok", Mode::Ok), ("bench", Mode::Bench)] {
+            let (mut session, connection_id) = connected(mode);
+
+            let reply = exec_direct(&mut session, connection_id, 1, UNKNOWN, 10);
+            let executed = operation(&reply);
+            assert!(!executed.success, "exec_direct {label}");
+            assert_eq!(executed.sql_state, "42000", "exec_direct {label}");
+
+            let reply = session.call_with_token(request(
+                11,
+                request::Body::Prepare(PrepareRequest {
+                    connection_id,
+                    statement_id: 2,
+                    query: UNKNOWN.to_owned(),
+                }),
+            ));
+            let prepared = operation(&reply);
+            assert!(!prepared.success, "prepare {label}");
+            assert_eq!(prepared.sql_state, "42000", "prepare {label}");
+
+            // `execute` replays a prepared query, so an unknown query reaches
+            // the fetch path only through a cursor; insert one directly.
+            session.cursors.insert(
+                (connection_id, 3),
+                Cursor {
+                    query: UNKNOWN.to_owned(),
+                    next_row: 1,
+                },
+            );
+            let reply = fetch(&mut session, connection_id, 3, 12);
+            let fetched = operation(&reply);
+            assert!(!fetched.success, "fetch {label}");
+            assert_eq!(fetched.sql_state, "42000", "fetch {label}");
+
+            let reply = session.first_page(13, connection_id, 4, UNKNOWN, PAGE_SIZE as u32, 0);
+            let first = operation(&reply);
+            assert!(!first.success, "first_page {label}");
+            assert_eq!(first.sql_state, "42000", "first_page {label}");
+        }
+    }
 }
