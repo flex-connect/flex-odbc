@@ -41,6 +41,15 @@ pub(super) fn exec_direct(
         );
         return SQL_ERROR;
     }
+    // The streamed-kind rules run before the output-capability check and the
+    // data-at-execution path: a kind-8 input bound buffer is 07007, and any
+    // streamed-kind binding is the unimplemented streaming slice (HYC00).
+    // SAFETY: SQLBindParameter requires the application buffers to remain
+    // valid until the statement is executed.
+    if let Err(error) = unsafe { parameter::validate_streamed_parameters(&bindings) } {
+        stmt.diags().set(error.sql_state, 0, error.message);
+        return SQL_ERROR;
+    }
     let has_output = bindings
         .iter()
         .any(|(_, binding)| parameter::is_output_capable(binding));
@@ -712,6 +721,16 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 0,
                 "Optional feature not implemented: multi-row parameter arrays",
             );
+            return SQL_ERROR;
+        }
+        // The streamed-kind rules run before the output-capability check and
+        // the data-at-execution path: a kind-8 input bound buffer is 07007,
+        // and any streamed-kind binding is the unimplemented streaming slice
+        // (HYC00).
+        // SAFETY: SQLBindParameter requires the application buffers to remain
+        // valid until the statement is executed.
+        if let Err(error) = unsafe { parameter::validate_streamed_parameters(&bindings) } {
+            stmt.diags().set(error.sql_state, 0, error.message);
             return SQL_ERROR;
         }
         let has_output = bindings
@@ -1590,10 +1609,10 @@ fn bind_parameter(stmt: &handles::Statement, target: &BindTarget) -> SQLRETURN {
         return SQL_ERROR;
     }
 
-    // Validate the kind first. Input, input/output, and output parameters
-    // bind host-locally; the streamed kinds remain unimplemented, and any
-    // other value is invalid. A null value buffer is then a NULL or
-    // data-at-execution parameter, not an unbind.
+    // Validate the kind first. Input, input/output, output, and the ODBC 3.8
+    // streamed kinds bind host-locally; any other value is invalid. A null
+    // value buffer is then a NULL or data-at-execution parameter, not an
+    // unbind.
     if let Err(return_code) = bind_parameter_kind(stmt, target.input_output_type) {
         return return_code;
     }
@@ -1668,17 +1687,13 @@ fn bind_parameter_kind(
     input_output_type: SQLSMALLINT,
 ) -> Result<(), SQLRETURN> {
     match input_output_type {
-        SQL_PARAM_INPUT | SQL_PARAM_INPUT_OUTPUT | SQL_PARAM_OUTPUT => Ok(()),
-        // The reference defines the streamed kinds; this driver does not
-        // implement streaming, so they are unsupported rather than invalid.
-        SQL_PARAM_INPUT_OUTPUT_STREAM | SQL_PARAM_OUTPUT_STREAM => {
-            stmt.diags().set(
-                SqlState::OptionalFeatureNotImplemented,
-                0,
-                "Optional feature not implemented: streamed parameters",
-            );
-            Err(SQL_ERROR)
-        }
+        // The reference defines the streamed kinds; the host accepts them at
+        // bind and enforces the execute-time 07007/HYC00 rules.
+        SQL_PARAM_INPUT
+        | SQL_PARAM_INPUT_OUTPUT
+        | SQL_PARAM_OUTPUT
+        | SQL_PARAM_INPUT_OUTPUT_STREAM
+        | SQL_PARAM_OUTPUT_STREAM => Ok(()),
         _ => {
             stmt.diags()
                 .set(SqlState::InvalidParameterType, 0, "Invalid parameter type");
@@ -1725,10 +1740,13 @@ fn bind_parameter_pointers(
     // kind: the reference assumes the input value is non-NULL and that
     // character and binary data is NUL-terminated, and an output parameter
     // ignores the indicator at input. With a null value it is accepted only
-    // for SQL_PARAM_OUTPUT, which discards the output value; the
-    // reference's HY009 covers the both-null input and input/output forms.
-    let discards_output = target.input_output_type == SQL_PARAM_OUTPUT
-        && target.parameter_value_ptr.is_null()
+    // for SQL_PARAM_OUTPUT or SQL_PARAM_OUTPUT_STREAM, which discard the
+    // output value; the reference's HY009 covers the both-null input and
+    // input/output forms.
+    let discards_output = matches!(
+        target.input_output_type,
+        SQL_PARAM_OUTPUT | SQL_PARAM_OUTPUT_STREAM
+    ) && target.parameter_value_ptr.is_null()
         && target.str_len_or_ind_ptr.is_null();
     if target.str_len_or_ind_ptr.is_null()
         && target.parameter_value_ptr.is_null()

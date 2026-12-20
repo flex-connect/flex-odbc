@@ -75,6 +75,14 @@ impl ConvertError {
         }
     }
 
+    /// A streamed input/output parameter bound with an input buffer: `07007`.
+    pub fn restricted_parameter_value(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: "07007",
+            message: message.into(),
+        }
+    }
+
     /// A length or indicator that the binding cannot describe: `HY090`.
     pub fn invalid_length(message: impl Into<String>) -> Self {
         Self {

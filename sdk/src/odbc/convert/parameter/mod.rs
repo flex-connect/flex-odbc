@@ -45,7 +45,8 @@ use crate::ipc::grpc::MAX_MESSAGE_SIZE;
 use crate::odbc::descriptor::{ColumnBinding, NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding};
 use crate::odbc::{
     SQL_DATA_AT_EXEC, SQL_DEFAULT_PARAM, SQL_LEN_DATA_AT_EXEC_OFFSET, SQL_NTS, SQL_NULL_DATA,
-    SQL_PARAM_INPUT, SQL_PARAM_INPUT_OUTPUT, SQL_PARAM_OUTPUT, SQLLEN, SQLSMALLINT,
+    SQL_PARAM_INPUT, SQL_PARAM_INPUT_OUTPUT, SQL_PARAM_INPUT_OUTPUT_STREAM, SQL_PARAM_OUTPUT,
+    SQL_PARAM_OUTPUT_STREAM, SQLLEN, SQLSMALLINT,
 };
 use crate::platform::{decode_ansi, encode_ansi, is_ansi_lead_byte};
 
@@ -586,6 +587,60 @@ unsafe fn is_data_at_execution(binding: &ParameterBinding) -> bool {
     // SAFETY: forwarded from the caller.
     let indicator = unsafe { *(binding.indicator as *const SQLLEN) };
     indicator == SQL_DATA_AT_EXEC || indicator <= SQL_LEN_DATA_AT_EXEC_OFFSET
+}
+
+/// Whether a binding's kind is one of the ODBC 3.8 streamed kinds.
+pub fn is_streamed_kind(kind: SQLSMALLINT) -> bool {
+    matches!(
+        kind,
+        SQL_PARAM_INPUT_OUTPUT_STREAM | SQL_PARAM_OUTPUT_STREAM
+    )
+}
+
+/// Validate the execute-time streamed-parameter rules.
+///
+/// A `SQL_PARAM_INPUT_OUTPUT_STREAM` binding must carry one of the reference's
+/// four indicators (`SQL_NULL_DATA`, `SQL_DEFAULT_PARAM`, `SQL_DATA_AT_EXEC`,
+/// or `SQL_LEN_DATA_AT_EXEC(len)`); an input bound buffer (including a null
+/// indicator pointer) is `07007`. After that check, any streamed-kind binding
+/// is the unimplemented streaming slice (`HYC00`). `SQL_PARAM_OUTPUT_STREAM`
+/// ignores its indicator at input, so it is never `07007`.
+///
+/// # Safety
+///
+/// Every non-null binding indicator must be readable.
+pub unsafe fn validate_streamed_parameters(
+    bindings: &[(usize, ParameterBinding)],
+) -> Result<(), ConvertError> {
+    for (_, binding) in bindings {
+        if binding.parameter_kind != SQL_PARAM_INPUT_OUTPUT_STREAM {
+            continue;
+        }
+        let allowed = if binding.indicator == 0 {
+            false
+        } else {
+            // SAFETY: the caller guarantees every non-null indicator is readable.
+            let indicator = unsafe { *(binding.indicator as *const SQLLEN) };
+            indicator == SQL_NULL_DATA
+                || indicator == SQL_DEFAULT_PARAM
+                || indicator == SQL_DATA_AT_EXEC
+                || indicator <= SQL_LEN_DATA_AT_EXEC_OFFSET
+        };
+        if !allowed {
+            return Err(ConvertError::restricted_parameter_value(
+                "Restricted parameter value violation: SQL_PARAM_INPUT_OUTPUT_STREAM requires a data-at-execution indicator",
+            ));
+        }
+    }
+    if bindings
+        .iter()
+        .any(|(_, binding)| is_streamed_kind(binding.parameter_kind))
+    {
+        return Err(ConvertError::unsupported(
+            "Optional feature not implemented: streamed parameters",
+        ));
+    }
+    Ok(())
 }
 
 /// Validate every non-data-at-execution binding without reading a
