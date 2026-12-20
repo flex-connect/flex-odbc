@@ -210,10 +210,17 @@ fn bind_parameter_argument_rules_match_the_reference() {
     assert_eq!(return_code, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY105", "invalid InputOutputType");
 
-    // Output and input/output parameters bind successfully (the output value
-    // is written back after execution). The ODBC 3.8 streamed kinds are a
-    // defined but unimplemented feature: HYC00.
-    for kind in [SQL_PARAM_OUTPUT, SQL_PARAM_INPUT_OUTPUT] {
+    // Output, input/output, and the ODBC 3.8 streamed kinds bind successfully
+    // (the output value is written back after execution). The streamed kinds
+    // are accepted at bind; their execute-time rules (07007 for an input bound
+    // buffer on kind 8, HYC00 for the unimplemented streaming slice) are pinned
+    // by the streamed-kind tests below.
+    for kind in [
+        SQL_PARAM_OUTPUT,
+        SQL_PARAM_INPUT_OUTPUT,
+        SQL_PARAM_INPUT_OUTPUT_STREAM,
+        SQL_PARAM_OUTPUT_STREAM,
+    ] {
         let return_code = bind_parameter(
             stmt,
             1,
@@ -226,23 +233,7 @@ fn bind_parameter_argument_rules_match_the_reference() {
             10,
             &mut length,
         );
-        assert_eq!(return_code, SQL_SUCCESS, "output kind {kind}");
-    }
-    for kind in [SQL_PARAM_INPUT_OUTPUT_STREAM, SQL_PARAM_OUTPUT_STREAM] {
-        let return_code = bind_parameter(
-            stmt,
-            1,
-            kind,
-            SQL_C_CHAR,
-            SQL_TYPE_VARCHAR,
-            9,
-            0,
-            filter.as_mut_ptr().cast(),
-            10,
-            &mut length,
-        );
-        assert_eq!(return_code, SQL_ERROR, "streamed kind {kind}");
-        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "streamed parameter");
+        assert_eq!(return_code, SQL_SUCCESS, "kind {kind}");
     }
 
     // A null StrLen_or_IndPtr with a non-null value is accepted for input: the
@@ -1185,4 +1176,606 @@ fn bind_parameter_accepts_sql_apd_type() {
     assert_eq!(fetch(stmt), SQL_SUCCESS);
     let (return_code, text, _) = get_data(stmt, 1, SQL_C_CHAR, 64);
     assert_eq!((return_code, text.as_deref()), (SQL_SUCCESS, Some("Carol")));
+}
+
+#[test]
+fn bind_parameter_accepts_streamed_kinds_and_reports_parameter_type() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+    let before = config.reported();
+    let mut token: i32 = 1;
+    let mut indicator: SQLLEN = SQL_DATA_AT_EXEC;
+
+    // SQL_PARAM_INPUT_OUTPUT_STREAM (8) binds with a data-at-execution
+    // indicator and an application token.
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT_OUTPUT_STREAM,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            (&mut token as *mut i32).cast(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "input/output stream bind: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // SQL_PARAM_OUTPUT_STREAM (16) binds with a data-at-execution indicator.
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            2,
+            SQL_PARAM_OUTPUT_STREAM,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            (&mut token as *mut i32).cast(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "output stream bind: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // SQL_DESC_PARAMETER_TYPE reports the bound kind on the IPD (the
+    // reference's field) and the APD (the host mirrors the binding there).
+    let (return_code, ipd) = get_stmt_attr_handle(stmt, SQL_ATTR_IMP_PARAM_DESC);
+    assert_eq!(return_code, SQL_SUCCESS, "read the implicit IPD");
+    let (return_code, apd) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_PARAM_DESC);
+    assert_eq!(return_code, SQL_SUCCESS, "read the implicit APD");
+    for (desc, name) in [(ipd, "IPD"), (apd, "APD")] {
+        for (record, expected) in [
+            (1, SQL_PARAM_INPUT_OUTPUT_STREAM),
+            (2, SQL_PARAM_OUTPUT_STREAM),
+        ] {
+            let (return_code, value) =
+                get_desc_field_numeric(desc, record, SQL_DESC_PARAMETER_TYPE as SQLSMALLINT);
+            assert_eq!(
+                return_code, SQL_SUCCESS,
+                "{name} record {record} parameter type"
+            );
+            assert_eq!(
+                value,
+                SQLLEN::from(expected),
+                "{name} record {record} parameter type"
+            );
+        }
+    }
+
+    // SQL_PARAM_OUTPUT_STREAM ignores StrLen_or_IndPtr at input: an ordinary
+    // length, a null indicator, and both pointers null all bind.
+    let mut ordinary: SQLLEN = 9;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            3,
+            SQL_PARAM_OUTPUT_STREAM,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            (&mut token as *mut i32).cast(),
+            0,
+            &mut ordinary,
+        ),
+        SQL_SUCCESS,
+        "output stream with an ordinary indicator: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            3,
+            SQL_PARAM_OUTPUT_STREAM,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            (&mut token as *mut i32).cast(),
+            0,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS,
+        "output stream with a null indicator: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            3,
+            SQL_PARAM_OUTPUT_STREAM,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS,
+        "output stream with both pointers null: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // SQL_PARAM_INPUT_OUTPUT_STREAM is not SQL_PARAM_OUTPUT, so both null
+    // pointers stays HY009.
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            4,
+            SQL_PARAM_INPUT_OUTPUT_STREAM,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+        ),
+        SQL_ERROR,
+        "input/output stream with both pointers null"
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY009",
+        "input/output stream both null pointers",
+    );
+
+    // Binding is host-local: no frame reaches the sidecar.
+    assert_eq!(
+        config.reported(),
+        before,
+        "SQLBindParameter with a streamed kind must not send a sidecar frame"
+    );
+}
+
+#[test]
+fn streamed_input_output_parameter_with_an_input_buffer_is_07007_at_execute() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+    let mut query = b"select name from customers where customer_id = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // SQL_PARAM_INPUT_OUTPUT_STREAM with an ordinary length indicator is an
+    // input bound buffer, which the reference forbids for this kind: 07007 at
+    // execute, before any frame.
+    let mut token: i32 = 1;
+    let mut ordinary: SQLLEN = 9;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT_OUTPUT_STREAM,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            (&mut token as *mut i32).cast(),
+            0,
+            &mut ordinary,
+        ),
+        SQL_SUCCESS,
+        "bind streamed input/output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let before = config.reported();
+    assert_eq!(execute(stmt), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "07007",
+        "streamed input/output with an input bound buffer",
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "the 07007 check must reject before any execute frame"
+    );
+
+    // SQL_NTS is not one of the four allowed indicators either.
+    let mut nts: SQLLEN = SQLLEN::from(SQL_NTS);
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT_OUTPUT_STREAM,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            (&mut token as *mut i32).cast(),
+            0,
+            &mut nts,
+        ),
+        SQL_SUCCESS,
+        "rebind streamed input/output with SQL_NTS: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(execute(stmt), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "07007",
+        "streamed input/output with SQL_NTS",
+    );
+    assert_eq!(config.reported(), before, "no frame for SQL_NTS");
+
+    // A null indicator pointer is not one of the four allowed indicators: the
+    // driver assumes a non-NULL input value, so it is an input bound buffer.
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT_OUTPUT_STREAM,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            (&mut token as *mut i32).cast(),
+            0,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS,
+        "rebind streamed input/output with a null indicator: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(execute(stmt), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "07007",
+        "streamed input/output with a null indicator",
+    );
+    assert_eq!(config.reported(), before, "no frame for a null indicator");
+
+    // The prepared state survives the validation failure: rebinding as an
+    // ordinary input parameter executes the prepared statement.
+    let mut value: i32 = 3;
+    let mut value_indicator: SQLLEN = 4;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            10,
+            0,
+            (&mut value as *mut i32).cast(),
+            4,
+            &mut value_indicator,
+        ),
+        SQL_SUCCESS,
+        "rebind as input: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "execute after rebind: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (return_code, text, length) = get_data(stmt, 1, SQL_C_CHAR, 16);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("Carol"));
+    assert_eq!(length, Some(5));
+
+    // The 07007 check precedes the data-at-execution SQL_NEED_DATA path: a
+    // disallowed kind-8 binding alongside a data-at-execution input binding
+    // is 07007, not SQL_NEED_DATA.
+    let stmt2 = statement();
+    let mut two_markers =
+        b"select name from customers where customer_id = ? and name = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt2, Some(two_markers.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare two markers: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt2)
+    );
+    let mut ordinary2: SQLLEN = 9;
+    assert_eq!(
+        bind_parameter(
+            stmt2,
+            1,
+            SQL_PARAM_INPUT_OUTPUT_STREAM,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            (&mut token as *mut i32).cast(),
+            0,
+            &mut ordinary2,
+        ),
+        SQL_SUCCESS,
+        "bind streamed input/output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt2)
+    );
+    let mut dae: SQLLEN = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        bind_parameter(
+            stmt2,
+            2,
+            SQL_PARAM_INPUT,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            (&mut token as *mut i32).cast(),
+            0,
+            &mut dae,
+        ),
+        SQL_SUCCESS,
+        "bind data-at-execution input: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt2)
+    );
+    let before2 = config.reported();
+    assert_eq!(execute(stmt2), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt2,
+        "07007",
+        "streamed input/output with an input bound buffer alongside data-at-execution",
+    );
+    assert_eq!(
+        config.reported(),
+        before2,
+        "the 07007 check must precede the data-at-execution path"
+    );
+}
+
+#[test]
+fn streamed_input_output_parameter_with_an_input_buffer_is_07007_at_exec_direct() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+    let mut token: i32 = 1;
+    let mut ordinary: SQLLEN = 9;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT_OUTPUT_STREAM,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            (&mut token as *mut i32).cast(),
+            0,
+            &mut ordinary,
+        ),
+        SQL_SUCCESS,
+        "bind streamed input/output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let before = config.reported();
+    let mut query = b"select name from customers where customer_id = ?\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "07007",
+        "streamed input/output with an input bound buffer at SQLExecDirect",
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "the 07007 check must reject before any exec_direct frame"
+    );
+}
+
+#[test]
+fn streamed_parameter_with_an_allowed_indicator_is_hyc00_at_execute() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+    let mut query = b"select name from customers where customer_id = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let mut token: i32 = 1;
+    let before = config.reported();
+
+    // Every indicator the reference allows for SQL_PARAM_INPUT_OUTPUT_STREAM
+    // passes the 07007 check and reaches the unimplemented streaming slice:
+    // HYC00, before any frame and before the data-at-execution SQL_NEED_DATA
+    // path.
+    for (name, indicator) in [
+        ("SQL_NULL_DATA", SQL_NULL_DATA),
+        ("SQL_DEFAULT_PARAM", SQL_DEFAULT_PARAM),
+        ("SQL_DATA_AT_EXEC", SQL_DATA_AT_EXEC),
+        ("SQL_LEN_DATA_AT_EXEC(10)", SQL_LEN_DATA_AT_EXEC_OFFSET - 10),
+    ] {
+        let mut indicator = indicator;
+        assert_eq!(
+            bind_parameter(
+                stmt,
+                1,
+                SQL_PARAM_INPUT_OUTPUT_STREAM,
+                SQL_C_CHAR,
+                SQL_TYPE_VARCHAR,
+                20,
+                0,
+                (&mut token as *mut i32).cast(),
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS,
+            "bind streamed input/output with {name}: {}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_eq!(execute(stmt), SQL_ERROR, "execute with {name}");
+        expect_sqlstate(
+            SQL_HANDLE_STMT,
+            stmt,
+            "HYC00",
+            &format!("streamed input/output with {name}"),
+        );
+        assert_eq!(
+            config.reported(),
+            before,
+            "the streamed-kind check must reject before any execute frame ({name})"
+        );
+    }
+
+    // SQL_PARAM_OUTPUT_STREAM ignores the indicator at input: a data-at-
+    // execution marker, an ordinary length, and both pointers null all reach
+    // the same HYC00 boundary.
+    let mut data_at_exec: SQLLEN = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT_STREAM,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            (&mut token as *mut i32).cast(),
+            0,
+            &mut data_at_exec,
+        ),
+        SQL_SUCCESS,
+        "bind streamed output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(execute(stmt), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HYC00",
+        "streamed output with SQL_DATA_AT_EXEC",
+    );
+    assert_eq!(config.reported(), before, "no frame for streamed output");
+
+    let mut ordinary: SQLLEN = 9;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT_STREAM,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            (&mut token as *mut i32).cast(),
+            0,
+            &mut ordinary,
+        ),
+        SQL_SUCCESS,
+        "bind streamed output with an ordinary indicator: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(execute(stmt), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HYC00",
+        "streamed output with an ordinary indicator",
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "no frame for streamed output with an ordinary indicator"
+    );
+
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT_STREAM,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS,
+        "bind streamed output with both pointers null: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(execute(stmt), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HYC00",
+        "streamed output with both pointers null",
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "no frame for streamed output with both pointers null"
+    );
+}
+
+#[test]
+fn streamed_parameter_with_an_allowed_indicator_is_hyc00_at_exec_direct() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+    let mut token: i32 = 1;
+    let mut data_at_exec: SQLLEN = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT_OUTPUT_STREAM,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            (&mut token as *mut i32).cast(),
+            0,
+            &mut data_at_exec,
+        ),
+        SQL_SUCCESS,
+        "bind streamed input/output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let before = config.reported();
+    let mut query = b"select name from customers where customer_id = ?\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HYC00",
+        "streamed input/output with SQL_DATA_AT_EXEC at SQLExecDirect",
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "the streamed-kind check must reject before any exec_direct frame"
+    );
 }

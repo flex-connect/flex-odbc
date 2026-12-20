@@ -414,10 +414,14 @@ fixed by the class-local `check_pair`.
   wire has no interval value variant; the `Parameter`'s SQL type identifies
   the interval.
 - **Precedence.** Bind-time gates first: `07009` (number below 1),
-  `HY105` (bad kind), `HYC00` (streamed kinds), `HY003`/`HY004`
+  `HY105` (bad kind), `HY003`/`HY004`
   (unknown `ValueType`/`ParameterType`), `HY009` (both value and indicator
   null for input/input-output; an output-only discard is allowed), `HY090`
-  (negative length), `HY104` (size/digits). At execute: `SQL_DEFAULT_PARAM`
+  (negative length), `HY104` (size/digits). The streamed kinds bind
+  (`SQL_SUCCESS`); at execute a kind-8 input bound buffer is `07007` and the
+  unimplemented streaming slice is `HYC00` after that check (see
+  `docs/test-specs/phase-3/sql-bind-parameter-streamed-kinds.md`). At execute:
+  `SQL_DEFAULT_PARAM`
   is `07S01`; a data-at-
   execution marker defers its value to the final `SQLParamData`; a
   `SQL_NULL_DATA` value suppresses the value but **not** the pair check.

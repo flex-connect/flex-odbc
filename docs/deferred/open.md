@@ -410,9 +410,9 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: the `SQLPrepare` slice stores the query and must not fabricate a prepare-time v…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-02-server-side-prepare-validation-is-deferr`
 
-### DEF-2026-12-02-output-parameters-and-data-at-execution — Output parameters and data-at-execution… — output values and data-at-execution resolved; streamed kinds open
+### DEF-2026-12-02-output-parameters-and-data-at-execution — Output parameters and data-at-execution… — output values and data-at-execution resolved; streamed kinds bind, streaming slice open
 - Function: SQLBindParameter
-- Needed: the ODBC 3.8 streamed parameter kinds still return `HYC00`; they are a separate…
+- Needed: the ODBC 3.8 streamed kinds bind and enforce the execute-time 07007 rule, but the streaming slice (SQL_PARAM_DATA_AVAILABLE, SQLGetData on parameters, SQLParamData token, SQLMoreResults, deferred bound output write-back) still returns HYC00 at execute; it is a separate surface from data-at-execution.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-02-output-parameters-and-data-at-execution`
 
 ### DEF-2026-12-02-a-freed-connection-handle-as-an-sql-hand — A freed connection handle as an SQL_HAN… — open
