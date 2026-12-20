@@ -1,25 +1,59 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace FlexOdbc.Sidecar.CSharp.Model;
 
-/// <summary>One statement's ordered result rows and the index of the next page.</summary>
-public sealed class RowCursor
+/// <summary>
+/// A backend page provider: builds one bounded page per request from a data
+/// source without retaining the whole result.
+/// </summary>
+public interface IPageProvider
 {
-    private List<DataRow> rows;
-    private readonly HashSet<int> deleted = new();
-    private int next;
+    /// <summary>Total rows in the result, or -1 when the total is unknown.</summary>
+    int RowCount { get; }
 
-    public RowCursor(IReadOnlyList<DataRow> rows)
+    /// <summary>
+    /// Build the page starting at 0-based <paramref name="start"/> with at most
+    /// <paramref name="size"/> rows, observing <paramref name="token"/> before
+    /// every row and before committing the page. <c>null</c> means the call was
+    /// cancelled: no page was built and the provider position is unchanged.
+    /// </summary>
+    DataPage? FetchPage(int start, int size, ICancelToken token);
+
+    /// <summary>The row at a 1-based absolute row number.</summary>
+    DataRow? Row(ulong rowNumber);
+
+    /// <summary>Release the provider; called exactly once.</summary>
+    void Release();
+}
+
+/// <summary>One statement's provider-backed result cursor.</summary>
+public sealed class RowCursor : IDisposable
+{
+    private readonly IPageProvider provider;
+    private readonly Dictionary<ulong, DataRow> overrides = new();
+    private readonly HashSet<ulong> deleted = new();
+    private DataPage buffered = DataPage.Empty;
+    private int next;
+    private ulong rowLimit;
+    private int total;
+    private bool released;
+    private bool staticMode;
+    private bool exhausted;
+
+    public RowCursor(IPageProvider provider)
     {
-        this.rows = rows.ToList();
+        this.provider = provider;
+        total = provider.RowCount;
     }
+
+    /// <summary>The number of rows currently buffered (at most one page).</summary>
+    public int BufferedRowCount => buffered.Rows.Count;
 
     public DataPage TakePage(uint maxRows)
     {
         return TryTakePage(maxRows, NeverCancelToken.Instance)
-            ?? throw new System.InvalidOperationException("a never-cancelled cursor finishes");
+            ?? throw new InvalidOperationException("a never-cancelled cursor finishes");
     }
 
     /// <summary>
@@ -29,23 +63,42 @@ public sealed class RowCursor
     /// </summary>
     public DataPage? TryTakePage(uint maxRows, ICancelToken token)
     {
-        int size = PagePolicy.PageSize(maxRows);
-        int end = Math.Min(next + size, rows.Count);
-        var pageRows = new List<DataRow>();
-        for (int index = next; index < end; index++)
+        if (released || exhausted)
         {
-            if (token.IsCancelled)
-            {
-                return null;
-            }
-            pageRows.Add(rows[index]);
+            return DataPage.Empty;
         }
-        if (token.IsCancelled)
+        int size = PagePolicy.PageSize(maxRows);
+        if (rowLimit > 0)
+        {
+            if ((ulong)next >= rowLimit)
+            {
+                exhausted = true;
+                if (!staticMode)
+                {
+                    Release();
+                }
+                return DataPage.Empty;
+            }
+            size = Math.Min(size, (int)Math.Min(rowLimit - (ulong)next, (ulong)int.MaxValue));
+        }
+        DataPage? page = provider.FetchPage(next, size, token);
+        if (page is null)
         {
             return null;
         }
-        next = end;
-        return new DataPage(pageRows, next < rows.Count);
+        next += page.Rows.Count;
+        bool hasMore = page.HasMore && (rowLimit == 0 || (ulong)next < rowLimit);
+        var result = page with { HasMore = hasMore };
+        buffered = result;
+        if (!hasMore)
+        {
+            exhausted = true;
+            if (!staticMode)
+            {
+                Release();
+            }
+        }
+        return result;
     }
 
     /// <summary>
@@ -57,7 +110,7 @@ public sealed class RowCursor
     public DataPage TakeStaticPage(uint maxRows, ulong startRow, ulong rowCount)
     {
         return TryTakeStaticPage(maxRows, startRow, rowCount, NeverCancelToken.Instance)
-            ?? throw new System.InvalidOperationException("a never-cancelled cursor finishes");
+            ?? throw new InvalidOperationException("a never-cancelled cursor finishes");
     }
 
     /// <summary>
@@ -72,29 +125,43 @@ public sealed class RowCursor
         ulong rowCount,
         ICancelToken token)
     {
+        staticMode = true;
+        if (released)
+        {
+            return new DataPage(
+                Array.Empty<DataRow>(),
+                false,
+                startRow > 0 ? startRow : 0UL,
+                rowCount);
+        }
         int size = PagePolicy.PageSize(maxRows);
         int start = startRow == 0 ? next : (int)Math.Min(startRow - 1, int.MaxValue);
-        int end = Math.Min(start + size, rows.Count);
-        var pageRows = new List<DataRow>();
-        for (int index = start; index < end; index++)
+        if (rowLimit > 0)
         {
-            if (token.IsCancelled)
+            if ((ulong)start >= rowLimit)
             {
-                return null;
+                return new DataPage(
+                    Array.Empty<DataRow>(),
+                    false,
+                    startRow > 0 ? startRow : 0UL,
+                    rowCount);
             }
-            pageRows.Add(rows[index]);
+            size = Math.Min(size, (int)Math.Min(rowLimit - (ulong)start, (ulong)int.MaxValue));
         }
-        if (token.IsCancelled)
+        DataPage? page = provider.FetchPage(start, size, token);
+        if (page is null)
         {
             return null;
         }
-        next = end;
+        next = start + page.Rows.Count;
         ulong firstRow = startRow > 0
             ? startRow
-            : pageRows.Count == 0 ? 0UL : (ulong)(start + 1);
-        bool hasMore = pageRows.Count > 0
-            && firstRow + (ulong)pageRows.Count - 1 < rowCount;
-        return new DataPage(pageRows, hasMore, firstRow, rowCount);
+            : page.Rows.Count == 0 ? 0UL : (ulong)(start + 1);
+        bool hasMore = page.Rows.Count > 0
+            && firstRow + (ulong)page.Rows.Count - 1 < rowCount;
+        var result = new DataPage(page.Rows, hasMore, firstRow, rowCount);
+        buffered = result;
+        return result;
     }
 
     /// <summary>
@@ -119,21 +186,32 @@ public sealed class RowCursor
     /// <summary>Truncate the retained snapshot to a SQL_ATTR_MAX_ROWS limit.</summary>
     public void Truncate(ulong rowLimit)
     {
-        if (rowLimit > 0 && rowLimit < (ulong)rows.Count)
+        if (rowLimit > 0 && (total < 0 || rowLimit < (ulong)total))
         {
-            rows = rows.Take((int)rowLimit).ToList();
-            deleted.RemoveWhere(index => index >= rows.Count);
+            this.rowLimit = rowLimit;
+            deleted.RemoveWhere(rowNumber => rowNumber > rowLimit);
+            foreach (ulong rowNumber in new List<ulong>(overrides.Keys))
+            {
+                if (rowNumber > rowLimit)
+                {
+                    overrides.Remove(rowNumber);
+                }
+            }
         }
     }
 
     /// <summary>The snapshot row at a 1-based absolute row number.</summary>
     public DataRow? Row(ulong rowNumber)
     {
-        if (rowNumber < 1 || rowNumber > (ulong)rows.Count)
+        if (rowNumber < 1 || rowNumber > (ulong)RowCount)
         {
             return null;
         }
-        return rows[(int)(rowNumber - 1)];
+        if (overrides.TryGetValue(rowNumber, out DataRow? overridden))
+        {
+            return overridden;
+        }
+        return provider.Row(rowNumber);
     }
 
     /// <summary>Replace one cell of a 1-based absolute row.</summary>
@@ -146,16 +224,16 @@ public sealed class RowCursor
         }
         var cells = new List<DataCell>(row.Cells);
         cells[column] = cell;
-        rows[(int)(rowNumber - 1)] = new DataRow(cells);
+        overrides[rowNumber] = new DataRow(cells);
         return true;
     }
 
     /// <summary>Tombstone a 1-based absolute row.</summary>
     public void MarkDeleted(ulong rowNumber)
     {
-        if (rowNumber >= 1 && rowNumber <= (ulong)rows.Count)
+        if (rowNumber >= 1 && rowNumber <= (ulong)RowCount)
         {
-            deleted.Add((int)(rowNumber - 1));
+            deleted.Add(rowNumber);
         }
     }
 
@@ -163,10 +241,38 @@ public sealed class RowCursor
     public bool IsDeleted(ulong rowNumber)
     {
         return rowNumber >= 1
-            && rowNumber <= (ulong)rows.Count
-            && deleted.Contains((int)(rowNumber - 1));
+            && rowNumber <= (ulong)RowCount
+            && deleted.Contains(rowNumber);
     }
 
     /// <summary>The snapshot's total row count.</summary>
-    public int RowCount => rows.Count;
+    public int RowCount
+    {
+        get
+        {
+            int count = total < 0 ? 0 : total;
+            if (rowLimit > 0 && (ulong)count > rowLimit)
+            {
+                count = (int)rowLimit;
+            }
+            return count;
+        }
+    }
+
+    /// <summary>Release the provider exactly once.</summary>
+    public void Release()
+    {
+        if (released)
+        {
+            return;
+        }
+        released = true;
+        buffered = DataPage.Empty;
+        provider.Release();
+    }
+
+    public void Dispose()
+    {
+        Release();
+    }
 }

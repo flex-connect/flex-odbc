@@ -2,8 +2,11 @@ package dev.flexconnect.odbc.backend;
 
 import dev.flexconnect.odbc.backend.seam.BackendException;
 import dev.flexconnect.odbc.backend.seam.Connection;
+import dev.flexconnect.odbc.backend.seam.QueryResult;
+import dev.flexconnect.odbc.backend.seam.Statement;
 import dev.flexconnect.odbc.controller.SessionBackend;
 import dev.flexconnect.odbc.model.CancelToken;
+import dev.flexconnect.odbc.model.CatalogPageProvider;
 import dev.flexconnect.odbc.model.ColumnCatalog;
 import dev.flexconnect.odbc.model.ColumnFilters;
 import dev.flexconnect.odbc.model.ColumnPrivilegeFilters;
@@ -21,9 +24,11 @@ import dev.flexconnect.odbc.model.ProcedureColumnsCatalog;
 import dev.flexconnect.odbc.model.ProcedureColumnsFilters;
 import dev.flexconnect.odbc.model.ProceduresCatalog;
 import dev.flexconnect.odbc.model.ProceduresFilters;
+import dev.flexconnect.odbc.model.PageProvider;
+import dev.flexconnect.odbc.model.PageProviderException;
 import dev.flexconnect.odbc.model.QueryCatalog;
 import dev.flexconnect.odbc.model.QueryNormalizer;
-import dev.flexconnect.odbc.model.QuerySelection;
+import dev.flexconnect.odbc.model.ResultSchema;
 import dev.flexconnect.odbc.model.RowCursor;
 import dev.flexconnect.odbc.model.SpecialColumnFilters;
 import dev.flexconnect.odbc.model.SpecialColumnsCatalog;
@@ -195,15 +200,68 @@ abstract class WireBackend implements SessionBackend {
     protected WireBackend() {
     }
 
+    /** One opened query stream: its descriptor, provider, and optional count. */
+    private record QueryStream(ResultSchema schema, PageProvider provider, Long updateCount) {
+    }
+
     /**
-     * Evaluate one statement through the subclass's data source. A recognised
-     * catalog {@code spec} selects that catalog fast path; a {@code null} spec
-     * means the wire fallback is evaluating arbitrary SQL. A null return means
-     * the evaluation was cancelled.
+     * Open one statement through the seam and return its streaming provider.
+     * A null return means the execution was cancelled.
      */
-    protected abstract QuerySelection evaluate(
-            QueryCatalog.Spec spec, String sql, CancelToken cancel)
-            throws BackendException;
+    private QueryStream openQuery(
+            String sql, int maxRows, boolean staticCursor, long rowLimit, CancelToken cancel)
+            throws BackendException {
+        Connection connection = connect("");
+        Statement statement = null;
+        try {
+            statement = connection.createStatement();
+            QueryResult result = statement.execute(sql, maxRows, cancel);
+            if (result == null) {
+                closeQuietly(statement, connection);
+                return null;
+            }
+            if (result.schema().columns().isEmpty()) {
+                closeQuietly(statement, connection);
+                return new QueryStream(result.schema(), null, result.updateCount());
+            }
+            SeamStatementProvider provider = new SeamStatementProvider(
+                connection,
+                statement,
+                sql,
+                result.schema(),
+                result.page(),
+                staticCursor,
+                rowLimit);
+            if (staticCursor && !provider.prepareStatic(cancel)) {
+                provider.close();
+                return null;
+            }
+            return new QueryStream(result.schema(), provider, result.updateCount());
+        } catch (PageProviderException error) {
+            closeQuietly(statement, connection);
+            throw new BackendException(error.sqlState(), error.getMessage());
+        } catch (BackendException | RuntimeException error) {
+            closeQuietly(statement, connection);
+            throw error;
+        }
+    }
+
+    private static void closeQuietly(Statement statement, Connection connection) {
+        if (statement != null) {
+            try {
+                statement.close();
+            } catch (RuntimeException ignored) {
+                // Best-effort close.
+            }
+        }
+        if (connection != null) {
+            try {
+                connection.close();
+            } catch (RuntimeException ignored) {
+                // Best-effort close.
+            }
+        }
+    }
 
     /** The DBMS name this backend reports for wire {@code getInfo} type 17. */
     protected abstract String sampleName();
@@ -218,10 +276,32 @@ abstract class WireBackend implements SessionBackend {
         return ResponseFactory.success(0);
     }
 
+    /** Remove and release one statement's cursor. */
+    private void closeCursor(Key key) {
+        RowCursor cursor = cursors.remove(key);
+        if (cursor != null) {
+            cursor.close();
+        }
+    }
+
+    /** Replace one statement's cursor, releasing the previous one. */
+    private void putCursor(Key key, RowCursor cursor) {
+        closeCursor(key);
+        cursors.put(key, cursor);
+    }
+
+    /** Release every cursor and clear the cursor map. */
+    private void closeAllCursors() {
+        for (RowCursor cursor : cursors.values()) {
+            cursor.close();
+        }
+        cursors.clear();
+    }
+
     @Override
     public OperationResponse freeEnv() {
         connections.clear();
-        cursors.clear();
+        closeAllCursors();
         prepared.clear();
         directExecuted.clear();
         batchResults.clear();
@@ -437,7 +517,7 @@ abstract class WireBackend implements SessionBackend {
     public OperationResponse freeCursor(long connectionId, long statementId) {
         // A cursor close discards the cursor and pending results but keeps the
         // prepared text, retained direct-execute text, and attributes.
-        cursors.remove(new Key(connectionId, statementId));
+        closeCursor(new Key(connectionId, statementId));
         batchResults.remove(new Key(connectionId, statementId));
         deactivate(connectionId, statementId);
         return ResponseFactory.success(connectionId);
@@ -445,7 +525,7 @@ abstract class WireBackend implements SessionBackend {
 
     @Override
     public OperationResponse freeStmt(long connectionId, long statementId) {
-        cursors.remove(new Key(connectionId, statementId));
+        closeCursor(new Key(connectionId, statementId));
         batchResults.remove(new Key(connectionId, statementId));
         prepared.remove(new Key(connectionId, statementId));
         directExecuted.remove(new Key(connectionId, statementId));
@@ -504,7 +584,7 @@ abstract class WireBackend implements SessionBackend {
             return ResponseFactory.failure("08003", "connection not open");
         }
         // A new statement operation replaces the statement's catalog cursor.
-        cursors.remove(new Key(connectionId, statementId));
+        closeCursor(new Key(connectionId, statementId));
         // A prepared batch reports the first statement's metadata; the
         // remaining statements run when SQLMoreResults advances.
         List<String> statements = splitStatements(query);
@@ -586,24 +666,29 @@ abstract class WireBackend implements SessionBackend {
             if (isBusy(connectionId, statementId)) {
                 return busyFailure();
             }
-            QuerySelection selection;
+            QueryStream stream;
             try {
-                selection = evaluate(null, substituted, cancel);
+                stream = openQuery(substituted, maxRows, staticCursor, rowLimit, cancel);
             } catch (BackendException error) {
                 return ResponseFactory.failure(error.sqlState(), error.getMessage());
             }
-            if (selection == null) {
+            if (stream == null) {
                 return ResponseFactory.cancelled();
             }
-            OperationResponse reply =
-                arbitraryReply(connectionId, key, selection, maxRows, staticCursor, rowLimit);
+            OperationResponse reply;
+            try {
+                reply = arbitraryReply(
+                    connectionId, key, stream, maxRows, staticCursor, rowLimit);
+            } catch (PageProviderException error) {
+                return ResponseFactory.failure(error.sqlState(), error.getMessage());
+            }
             if (reply == null) {
                 return ResponseFactory.cancelled();
             }
             batchResults.remove(key);
             prepared.remove(key);
             directExecuted.put(key, query);
-            if (selection.schema().columns().isEmpty()) {
+            if (stream.schema().columns().isEmpty()) {
                 deactivate(connectionId, statementId);
             } else {
                 activate(connectionId, statementId);
@@ -615,7 +700,7 @@ abstract class WireBackend implements SessionBackend {
         if (selected.kind() == QueryCatalog.Kind.AFFECTED_ROWS) {
             batchResults.remove(key);
             prepared.remove(key);
-            cursors.remove(key);
+            closeCursor(key);
             deactivate(connectionId, statementId);
             directExecuted.put(key, query);
             return ParameterSubstitution.attachOutputParameters(
@@ -629,16 +714,18 @@ abstract class WireBackend implements SessionBackend {
         if (selected.kind() == QueryCatalog.Kind.NO_ROWS_AFFECTED) {
             batchResults.remove(key);
             prepared.remove(key);
-            cursors.remove(key);
+            closeCursor(key);
             deactivate(connectionId, statementId);
             return ResponseFactory.noData(connectionId);
         }
-        // A non-query succeeds without a result set or page; its cursor is
-        // replaced by no result, so it releases the connection's slot.
-        if (selected.kind() == QueryCatalog.Kind.NON_QUERY) {
+        // A non-query or empty statement succeeds without a result set or
+        // page; its cursor is replaced by no result, so it releases the
+        // connection's slot.
+        if (selected.kind() == QueryCatalog.Kind.NON_QUERY
+            || selected.kind() == QueryCatalog.Kind.EMPTY) {
             batchResults.remove(key);
             prepared.remove(key);
-            cursors.remove(key);
+            closeCursor(key);
             deactivate(connectionId, statementId);
             if (normalized.equals("set nocount on")) {
                 nocount.add(connectionId);
@@ -650,38 +737,44 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        // Scan and build the page before replacing any statement state, so a
-        // cancel leaves the prior cursor and text untouched.
-        QuerySelection selection;
+        // Build the page before replacing any statement state, so a cancel
+        // leaves the prior cursor and text untouched.
+        QueryStream stream;
         try {
-            selection = evaluate(selected, substituted, cancel);
+            stream = openQuery(substituted, maxRows, staticCursor, rowLimit, cancel);
         } catch (BackendException error) {
             return ResponseFactory.failure(error.sqlState(), error.getMessage());
         }
-        if (selection == null) {
+        if (stream == null) {
             return ResponseFactory.cancelled();
         }
-        RowCursor cursor = new RowCursor(selection.rows());
+        RowCursor cursor = new RowCursor(stream.provider());
         if (staticCursor) {
             cursor.truncate(rowLimit);
         }
-        DataPage page = staticCursor
-            ? cursor.tryTakeStaticPage(maxRows, 0, cursor.rowCount(), cancel)
-            : cursor.tryTakePage(maxRows, cancel);
+        DataPage page;
+        try {
+            page = staticCursor
+                ? cursor.tryTakeStaticPage(maxRows, 0, cursor.rowCount(), cancel)
+                : cursor.tryTakePage(maxRows, cancel);
+        } catch (PageProviderException error) {
+            cursor.close();
+            return ResponseFactory.failure(error.sqlState(), error.getMessage());
+        }
         if (page == null) {
+            cursor.close();
             return ResponseFactory.cancelled();
         }
         // A direct execution replaces the statement's catalog cursor.
         batchResults.remove(key);
         prepared.remove(key);
-        cursors.remove(key);
         activate(connectionId, statementId);
-        cursors.put(key, cursor);
+        putCursor(key, cursor);
         directExecuted.put(key, query);
         return ParameterSubstitution.attachOutputParameters(
             ResponseFactory.success(
                 connectionId,
-                ResultProjection.toResult(selection.schema()),
+                ResultProjection.toResult(stream.schema()),
                 ResultProjection.toPage(page)),
             query,
             parameters);
@@ -725,22 +818,27 @@ abstract class WireBackend implements SessionBackend {
             if (isBusy(connectionId, statementId)) {
                 return busyFailure();
             }
-            QuerySelection selection;
+            QueryStream stream;
             try {
-                selection = evaluate(null, substituted, cancel);
+                stream = openQuery(substituted, maxRows, staticCursor, rowLimit, cancel);
             } catch (BackendException error) {
                 return ResponseFactory.failure(error.sqlState(), error.getMessage());
             }
-            if (selection == null) {
+            if (stream == null) {
                 return ResponseFactory.cancelled();
             }
-            OperationResponse reply =
-                arbitraryReply(connectionId, key, selection, maxRows, staticCursor, rowLimit);
+            OperationResponse reply;
+            try {
+                reply = arbitraryReply(
+                    connectionId, key, stream, maxRows, staticCursor, rowLimit);
+            } catch (PageProviderException error) {
+                return ResponseFactory.failure(error.sqlState(), error.getMessage());
+            }
             if (reply == null) {
                 return ResponseFactory.cancelled();
             }
             batchResults.remove(key);
-            if (selection.schema().columns().isEmpty()) {
+            if (stream.schema().columns().isEmpty()) {
                 deactivate(connectionId, statementId);
             } else {
                 activate(connectionId, statementId);
@@ -751,7 +849,7 @@ abstract class WireBackend implements SessionBackend {
         // row matched; the prepared query is kept for re-execution.
         if (selected.kind() == QueryCatalog.Kind.AFFECTED_ROWS) {
             batchResults.remove(key);
-            cursors.remove(key);
+            closeCursor(key);
             deactivate(connectionId, statementId);
             return ParameterSubstitution.attachOutputParameters(
                 nocount.contains(connectionId)
@@ -763,7 +861,7 @@ abstract class WireBackend implements SessionBackend {
         }
         if (selected.kind() == QueryCatalog.Kind.NO_ROWS_AFFECTED) {
             batchResults.remove(key);
-            cursors.remove(key);
+            closeCursor(key);
             deactivate(connectionId, statementId);
             return ResponseFactory.noData(connectionId);
         }
@@ -772,7 +870,7 @@ abstract class WireBackend implements SessionBackend {
         if (selected.kind() == QueryCatalog.Kind.NON_QUERY
             || selected.kind() == QueryCatalog.Kind.EMPTY) {
             batchResults.remove(key);
-            cursors.remove(key);
+            closeCursor(key);
             deactivate(connectionId, statementId);
             if (normalized.equals("set nocount on")) {
                 nocount.add(connectionId);
@@ -783,35 +881,41 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        // Scan and build the page before replacing the cursor, so a cancel
-        // leaves the prior cursor and prepared text untouched.
-        QuerySelection selection;
+        // Build the page before replacing the cursor, so a cancel leaves the
+        // prior cursor and prepared text untouched.
+        QueryStream stream;
         try {
-            selection = evaluate(selected, substituted, cancel);
+            stream = openQuery(substituted, maxRows, staticCursor, rowLimit, cancel);
         } catch (BackendException error) {
             return ResponseFactory.failure(error.sqlState(), error.getMessage());
         }
-        if (selection == null) {
+        if (stream == null) {
             return ResponseFactory.cancelled();
         }
-        RowCursor cursor = new RowCursor(selection.rows());
+        RowCursor cursor = new RowCursor(stream.provider());
         if (staticCursor) {
             cursor.truncate(rowLimit);
         }
-        DataPage page = staticCursor
-            ? cursor.tryTakeStaticPage(maxRows, 0, cursor.rowCount(), cancel)
-            : cursor.tryTakePage(maxRows, cancel);
+        DataPage page;
+        try {
+            page = staticCursor
+                ? cursor.tryTakeStaticPage(maxRows, 0, cursor.rowCount(), cancel)
+                : cursor.tryTakePage(maxRows, cancel);
+        } catch (PageProviderException error) {
+            cursor.close();
+            return ResponseFactory.failure(error.sqlState(), error.getMessage());
+        }
         if (page == null) {
+            cursor.close();
             return ResponseFactory.cancelled();
         }
         batchResults.remove(key);
-        cursors.remove(key);
         activate(connectionId, statementId);
-        cursors.put(key, cursor);
+        putCursor(key, cursor);
         return ParameterSubstitution.attachOutputParameters(
             ResponseFactory.success(
                 connectionId,
-                ResultProjection.toResult(selection.schema()),
+                ResultProjection.toResult(stream.schema()),
                 ResultProjection.toPage(page)),
             query,
             parameters);
@@ -830,35 +934,39 @@ abstract class WireBackend implements SessionBackend {
         }
         RowCursor cursor = cursors.get(new Key(connectionId, statementId));
         DataPage page;
-        if (cursor == null) {
-            page = DataPage.EMPTY;
-        } else {
-            long total = cursor.rowCount();
-            if (bookmark != 0 && (bookmark < 0 || bookmark > total)) {
-                // The native error mirrors the SQLSTATE's numeric part, and the
-                // record names the row the invalid bookmark targeted.
-                return ResponseFactory.failureWithRecord(
-                    "HY111", "invalid bookmark value", 111, bookmark, 0, "");
-            }
-            if (bookmark != 0) {
-                long target;
-                try {
-                    target = Math.addExact(bookmark, bookmarkOffset);
-                } catch (ArithmeticException overflow) {
-                    target = bookmarkOffset > 0 ? Long.MAX_VALUE : Long.MIN_VALUE;
-                }
-                if (target < 1) {
-                    page = new DataPage(List.of(), false, 0, total);
-                } else if (target > total) {
-                    page = new DataPage(List.of(), false, target, total);
-                } else {
-                    page = cursor.tryTakeStaticPage(maxRows, target, total, cancel);
-                }
-            } else if (startRow > 0) {
-                page = cursor.tryTakeStaticPage(maxRows, startRow, total, cancel);
+        try {
+            if (cursor == null) {
+                page = DataPage.EMPTY;
             } else {
-                page = cursor.tryTakePage(maxRows, cancel);
+                long total = cursor.rowCount();
+                if (bookmark != 0 && (bookmark < 0 || bookmark > total)) {
+                    // The native error mirrors the SQLSTATE's numeric part, and
+                    // the record names the row the invalid bookmark targeted.
+                    return ResponseFactory.failureWithRecord(
+                        "HY111", "invalid bookmark value", 111, bookmark, 0, "");
+                }
+                if (bookmark != 0) {
+                    long target;
+                    try {
+                        target = Math.addExact(bookmark, bookmarkOffset);
+                    } catch (ArithmeticException overflow) {
+                        target = bookmarkOffset > 0 ? Long.MAX_VALUE : Long.MIN_VALUE;
+                    }
+                    if (target < 1) {
+                        page = new DataPage(List.of(), false, 0, total);
+                    } else if (target > total) {
+                        page = new DataPage(List.of(), false, target, total);
+                    } else {
+                        page = cursor.tryTakeStaticPage(maxRows, target, total, cancel);
+                    }
+                } else if (startRow > 0) {
+                    page = cursor.tryTakeStaticPage(maxRows, startRow, total, cancel);
+                } else {
+                    page = cursor.tryTakePage(maxRows, cancel);
+                }
             }
+        } catch (PageProviderException error) {
+            return ResponseFactory.failure(error.sqlState(), error.getMessage());
         }
         if (page == null) {
             return ResponseFactory.cancelled();
@@ -876,42 +984,47 @@ abstract class WireBackend implements SessionBackend {
         if (cursor == null) {
             return ResponseFactory.failure("HY010", "statement has no cursor");
         }
-        if (request.getRowNumber() == 0) {
-            return ResponseFactory.failure("HY109", "row number 0 is not a positioned row");
-        }
-        if (cursor.row(request.getRowNumber()) == null) {
-            return ResponseFactory.failure("HY109", "row number is beyond the snapshot");
-        }
-        if (cursor.isDeleted(request.getRowNumber())) {
-            return ResponseFactory.failure("HY109", "the target row was deleted");
-        }
-        SetPosOperation operation = request.getOperation();
-        if (operation == SetPosOperation.SET_POS_OPERATION_REFRESH) {
-            DataRow row = cursor.row(request.getRowNumber());
-            DataPage page = new DataPage(
-                List.of(row), false, request.getRowNumber(), cursor.rowCount());
-            return ResponseFactory.successWithPage(connectionId, ResultProjection.toPage(page));
-        }
-        if (operation == SetPosOperation.SET_POS_OPERATION_UPDATE) {
-            for (SetPosValue value : request.getValuesList()) {
-                if (value.getColumn() == 0) {
-                    return ResponseFactory.failure("HY090", "invalid column number");
-                }
-                DataCell cell = value.hasValue()
-                    ? ResultProjection.toDataCell(value.getValue())
-                    : new DataCell.NullCell();
-                if (!cursor.setCell(
-                        request.getRowNumber(), (int) value.getColumn() - 1, cell)) {
-                    return ResponseFactory.failure("HY090", "invalid column number");
-                }
+        try {
+            if (request.getRowNumber() == 0) {
+                return ResponseFactory.failure("HY109", "row number 0 is not a positioned row");
             }
-            return ResponseFactory.success(connectionId);
+            if (cursor.row(request.getRowNumber()) == null) {
+                return ResponseFactory.failure("HY109", "row number is beyond the snapshot");
+            }
+            if (cursor.isDeleted(request.getRowNumber())) {
+                return ResponseFactory.failure("HY109", "the target row was deleted");
+            }
+            SetPosOperation operation = request.getOperation();
+            if (operation == SetPosOperation.SET_POS_OPERATION_REFRESH) {
+                DataRow row = cursor.row(request.getRowNumber());
+                DataPage page = new DataPage(
+                    List.of(row), false, request.getRowNumber(), cursor.rowCount());
+                return ResponseFactory.successWithPage(
+                    connectionId, ResultProjection.toPage(page));
+            }
+            if (operation == SetPosOperation.SET_POS_OPERATION_UPDATE) {
+                for (SetPosValue value : request.getValuesList()) {
+                    if (value.getColumn() == 0) {
+                        return ResponseFactory.failure("HY090", "invalid column number");
+                    }
+                    DataCell cell = value.hasValue()
+                        ? ResultProjection.toDataCell(value.getValue())
+                        : new DataCell.NullCell();
+                    if (!cursor.setCell(
+                            request.getRowNumber(), (int) value.getColumn() - 1, cell)) {
+                        return ResponseFactory.failure("HY090", "invalid column number");
+                    }
+                }
+                return ResponseFactory.success(connectionId);
+            }
+            if (operation == SetPosOperation.SET_POS_OPERATION_DELETE) {
+                cursor.markDeleted(request.getRowNumber());
+                return ResponseFactory.success(connectionId);
+            }
+            return ResponseFactory.failure("HY092", "invalid SQLSetPos operation");
+        } catch (PageProviderException error) {
+            return ResponseFactory.failure(error.sqlState(), error.getMessage());
         }
-        if (operation == SetPosOperation.SET_POS_OPERATION_DELETE) {
-            cursor.markDeleted(request.getRowNumber());
-            return ResponseFactory.success(connectionId);
-        }
-        return ResponseFactory.failure("HY092", "invalid SQLSetPos operation");
     }
 
     @Override
@@ -925,7 +1038,7 @@ abstract class WireBackend implements SessionBackend {
             // No batch remains (a single-statement execute or an exhausted
             // batch). The statement releases the connection's slot.
             batchResults.remove(key);
-            cursors.remove(key);
+            closeCursor(key);
             deactivate(connectionId, statementId);
             return ResponseFactory.noData(connectionId);
         }
@@ -935,7 +1048,7 @@ abstract class WireBackend implements SessionBackend {
         if (item.isCount()) {
             items.remove(0);
             // Advancing discards the current result set and its fetch state.
-            cursors.remove(key);
+            closeCursor(key);
             reply = nocount.contains(connectionId)
                 ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
                 : ResponseFactory.successWithAffectedRows(connectionId, item.affectedRows());
@@ -943,37 +1056,47 @@ abstract class WireBackend implements SessionBackend {
             QueryCatalog.Spec spec = QueryCatalog.lookup(QueryNormalizer.normalize(item.query()));
             // Build the next result before consuming the batch item, so a
             // cancel leaves the prior result and the batch untouched.
-            QuerySelection selection;
+            QueryStream stream;
             try {
-                selection = evaluate(spec, item.query(), cancel);
+                stream = openQuery(item.query(), maxRows, false, 0, cancel);
             } catch (BackendException error) {
                 return ResponseFactory.failure(error.sqlState(), error.getMessage());
             }
-            if (selection == null) {
+            if (stream == null) {
                 return ResponseFactory.cancelled();
             }
             if (spec == null) {
-                reply = arbitraryReply(connectionId, key, selection, maxRows, false, 0);
+                try {
+                    reply = arbitraryReply(connectionId, key, stream, maxRows, false, 0);
+                } catch (PageProviderException error) {
+                    return ResponseFactory.failure(error.sqlState(), error.getMessage());
+                }
                 if (reply == null) {
                     return ResponseFactory.cancelled();
                 }
                 items.remove(0);
-                if (!selection.schema().columns().isEmpty()) {
+                if (!stream.schema().columns().isEmpty()) {
                     activate(connectionId, statementId);
                 }
             } else {
-                RowCursor cursor = new RowCursor(selection.rows());
-                DataPage page = cursor.tryTakePage(maxRows, cancel);
+                RowCursor cursor = new RowCursor(stream.provider());
+                DataPage page;
+                try {
+                    page = cursor.tryTakePage(maxRows, cancel);
+                } catch (PageProviderException error) {
+                    cursor.close();
+                    return ResponseFactory.failure(error.sqlState(), error.getMessage());
+                }
                 if (page == null) {
+                    cursor.close();
                     return ResponseFactory.cancelled();
                 }
                 items.remove(0);
                 // Advancing discards the current result set and its fetch state.
-                cursors.remove(key);
-                cursors.put(key, cursor);
+                putCursor(key, cursor);
                 reply = ResponseFactory.success(
                     connectionId,
-                    ResultProjection.toResult(selection.schema()),
+                    ResultProjection.toResult(stream.schema()),
                     ResultProjection.toPage(page));
             }
         }
@@ -999,16 +1122,17 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        RowCursor cursor = new RowCursor(
-            TableCatalog.rows(new TableFilters(catalog, schema, table, tableType)));
+        RowCursor cursor = new RowCursor(new CatalogPageProvider(
+            () -> TableCatalog.rows(new TableFilters(catalog, schema, table, tableType))));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
+            cursor.close();
             return ResponseFactory.cancelled();
         }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        cursors.put(new Key(connectionId, statementId), cursor);
+        putCursor(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(TableCatalog.schema()),
@@ -1030,16 +1154,17 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        RowCursor cursor = new RowCursor(
-            ColumnCatalog.rows(new ColumnFilters(catalog, schema, table, column)));
+        RowCursor cursor = new RowCursor(new CatalogPageProvider(
+            () -> ColumnCatalog.rows(new ColumnFilters(catalog, schema, table, column))));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
+            cursor.close();
             return ResponseFactory.cancelled();
         }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        cursors.put(new Key(connectionId, statementId), cursor);
+        putCursor(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(ColumnCatalog.schema()),
@@ -1060,16 +1185,17 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        RowCursor cursor = new RowCursor(
-            PrimaryKeyCatalog.rows(new PrimaryKeyFilters(catalog, schema, table)));
+        RowCursor cursor = new RowCursor(new CatalogPageProvider(
+            () -> PrimaryKeyCatalog.rows(new PrimaryKeyFilters(catalog, schema, table))));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
+            cursor.close();
             return ResponseFactory.cancelled();
         }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        cursors.put(new Key(connectionId, statementId), cursor);
+        putCursor(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(PrimaryKeyCatalog.schema()),
@@ -1092,16 +1218,18 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        RowCursor cursor = new RowCursor(
-            StatisticsCatalog.rows(new StatisticsFilters(catalog, schema, table, unique, reserved)));
+        RowCursor cursor = new RowCursor(new CatalogPageProvider(
+            () -> StatisticsCatalog.rows(
+                new StatisticsFilters(catalog, schema, table, unique, reserved))));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
+            cursor.close();
             return ResponseFactory.cancelled();
         }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        cursors.put(new Key(connectionId, statementId), cursor);
+        putCursor(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(StatisticsCatalog.schema()),
@@ -1125,17 +1253,18 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        RowCursor cursor = new RowCursor(
-            SpecialColumnsCatalog.rows(new SpecialColumnFilters(
-                catalog, schema, table, identifierType, scope, nullable)));
+        RowCursor cursor = new RowCursor(new CatalogPageProvider(
+            () -> SpecialColumnsCatalog.rows(new SpecialColumnFilters(
+                catalog, schema, table, identifierType, scope, nullable))));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
+            cursor.close();
             return ResponseFactory.cancelled();
         }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        cursors.put(new Key(connectionId, statementId), cursor);
+        putCursor(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(SpecialColumnsCatalog.schema()),
@@ -1156,16 +1285,17 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        RowCursor cursor =
-            new RowCursor(ProceduresCatalog.rows(new ProceduresFilters(catalog, schema, proc)));
+        RowCursor cursor = new RowCursor(new CatalogPageProvider(
+            () -> ProceduresCatalog.rows(new ProceduresFilters(catalog, schema, proc))));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
+            cursor.close();
             return ResponseFactory.cancelled();
         }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        cursors.put(new Key(connectionId, statementId), cursor);
+        putCursor(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(ProceduresCatalog.schema()),
@@ -1186,16 +1316,18 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        RowCursor cursor = new RowCursor(
-            TablePrivilegesCatalog.rows(new TablePrivilegeFilters(catalog, schema, table)));
+        RowCursor cursor = new RowCursor(new CatalogPageProvider(
+            () -> TablePrivilegesCatalog.rows(
+                new TablePrivilegeFilters(catalog, schema, table))));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
+            cursor.close();
             return ResponseFactory.cancelled();
         }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        cursors.put(new Key(connectionId, statementId), cursor);
+        putCursor(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(TablePrivilegesCatalog.schema()),
@@ -1217,17 +1349,18 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        RowCursor cursor = new RowCursor(
-            ColumnPrivilegesCatalog.rows(
-                new ColumnPrivilegeFilters(catalog, schema, table, column)));
+        RowCursor cursor = new RowCursor(new CatalogPageProvider(
+            () -> ColumnPrivilegesCatalog.rows(
+                new ColumnPrivilegeFilters(catalog, schema, table, column))));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
+            cursor.close();
             return ResponseFactory.cancelled();
         }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        cursors.put(new Key(connectionId, statementId), cursor);
+        putCursor(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(ColumnPrivilegesCatalog.schema()),
@@ -1249,17 +1382,18 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        RowCursor cursor = new RowCursor(
-            ProcedureColumnsCatalog.rows(
-                new ProcedureColumnsFilters(catalog, schema, proc, column)));
+        RowCursor cursor = new RowCursor(new CatalogPageProvider(
+            () -> ProcedureColumnsCatalog.rows(
+                new ProcedureColumnsFilters(catalog, schema, proc, column))));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
+            cursor.close();
             return ResponseFactory.cancelled();
         }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        cursors.put(new Key(connectionId, statementId), cursor);
+        putCursor(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(ProcedureColumnsCatalog.schema()),
@@ -1283,16 +1417,18 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        RowCursor cursor = new RowCursor(ForeignKeyCatalog.rows(
-            new ForeignKeyFilters(pkCatalog, pkSchema, pkTable, fkCatalog, fkSchema, fkTable)));
+        RowCursor cursor = new RowCursor(new CatalogPageProvider(
+            () -> ForeignKeyCatalog.rows(new ForeignKeyFilters(
+                pkCatalog, pkSchema, pkTable, fkCatalog, fkSchema, fkTable))));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
+            cursor.close();
             return ResponseFactory.cancelled();
         }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        cursors.put(new Key(connectionId, statementId), cursor);
+        putCursor(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(ForeignKeyCatalog.schema()),
@@ -1506,17 +1642,21 @@ abstract class WireBackend implements SessionBackend {
         if (spec == null) {
             // The first statement has no catalog entry: evaluate it literally,
             // then serve the retained statements on advance.
-            QuerySelection selection;
+            QueryStream stream;
             try {
-                selection = evaluate(null, statements.get(0), cancel);
+                stream = openQuery(statements.get(0), maxRows, false, 0, cancel);
             } catch (BackendException error) {
                 return ResponseFactory.failure(error.sqlState(), error.getMessage());
             }
-            if (selection == null) {
+            if (stream == null) {
                 return ResponseFactory.cancelled();
             }
-            OperationResponse reply =
-                arbitraryReply(connectionId, key, selection, maxRows, false, 0);
+            OperationResponse reply;
+            try {
+                reply = arbitraryReply(connectionId, key, stream, maxRows, false, 0);
+            } catch (PageProviderException error) {
+                return ResponseFactory.failure(error.sqlState(), error.getMessage());
+            }
             if (reply == null) {
                 return ResponseFactory.cancelled();
             }
@@ -1528,7 +1668,7 @@ abstract class WireBackend implements SessionBackend {
         }
         switch (spec.kind()) {
             case AFFECTED_ROWS:
-                cursors.remove(key);
+                closeCursor(key);
                 batchResults.put(key, items);
                 activate(connectionId, statementId);
                 return nocount.contains(connectionId)
@@ -1536,42 +1676,49 @@ abstract class WireBackend implements SessionBackend {
                     : ResponseFactory.successWithAffectedRows(
                         connectionId, spec.affectedRows() == null ? 0 : spec.affectedRows());
             case NO_ROWS_AFFECTED:
-                cursors.remove(key);
+                closeCursor(key);
                 batchResults.put(key, items);
                 activate(connectionId, statementId);
                 return ResponseFactory.noData(connectionId);
             case NON_QUERY:
             case EMPTY:
-                cursors.remove(key);
+                closeCursor(key);
                 batchResults.put(key, items);
                 activate(connectionId, statementId);
                 return ResponseFactory.success(connectionId);
             default:
                 break;
         }
-        // Scan and build the first page before opening the batch, so a cancel
-        // leaves the prior cursor and batch state untouched.
-        QuerySelection selection;
+        // Build the first page before opening the batch, so a cancel leaves the
+        // prior cursor and batch state untouched.
+        QueryStream stream;
         try {
-            selection = evaluate(spec, statements.get(0), cancel);
+            stream = openQuery(statements.get(0), maxRows, false, 0, cancel);
         } catch (BackendException error) {
             return ResponseFactory.failure(error.sqlState(), error.getMessage());
         }
-        if (selection == null) {
+        if (stream == null) {
             return ResponseFactory.cancelled();
         }
-        RowCursor cursor = new RowCursor(selection.rows());
-        DataPage page = cursor.tryTakePage(maxRows, cancel);
+        RowCursor cursor = new RowCursor(stream.provider());
+        DataPage page;
+        try {
+            page = cursor.tryTakePage(maxRows, cancel);
+        } catch (PageProviderException error) {
+            cursor.close();
+            return ResponseFactory.failure(error.sqlState(), error.getMessage());
+        }
         if (page == null) {
+            cursor.close();
             return ResponseFactory.cancelled();
         }
-        cursors.remove(key);
+        closeCursor(key);
         batchResults.put(key, items);
         activate(connectionId, statementId);
-        cursors.put(key, cursor);
+        putCursor(key, cursor);
         return ResponseFactory.success(
             connectionId,
-            ResultProjection.toResult(selection.schema()),
+            ResultProjection.toResult(stream.schema()),
             ResultProjection.toPage(page));
     }
 
@@ -1585,30 +1732,36 @@ abstract class WireBackend implements SessionBackend {
     private OperationResponse arbitraryReply(
             long connectionId,
             Key key,
-            QuerySelection selection,
+            QueryStream stream,
             int maxRows,
             boolean staticCursor,
             long rowLimit) {
-        if (!selection.schema().columns().isEmpty()) {
-            RowCursor cursor = new RowCursor(selection.rows());
+        if (!stream.schema().columns().isEmpty()) {
+            RowCursor cursor = new RowCursor(stream.provider());
             if (staticCursor) {
                 cursor.truncate(rowLimit);
             }
-            DataPage page = staticCursor
-                ? cursor.tryTakeStaticPage(maxRows, 0, cursor.rowCount(), cancel)
-                : cursor.tryTakePage(maxRows, cancel);
+            DataPage page;
+            try {
+                page = staticCursor
+                    ? cursor.tryTakeStaticPage(maxRows, 0, cursor.rowCount(), cancel)
+                    : cursor.tryTakePage(maxRows, cancel);
+            } catch (PageProviderException error) {
+                cursor.close();
+                throw error;
+            }
             if (page == null) {
+                cursor.close();
                 return null;
             }
-            cursors.remove(key);
-            cursors.put(key, cursor);
+            putCursor(key, cursor);
             return ResponseFactory.success(
                 connectionId,
-                ResultProjection.toResult(selection.schema()),
+                ResultProjection.toResult(stream.schema()),
                 ResultProjection.toPage(page));
         }
-        cursors.remove(key);
-        Long count = selection.updateCount();
+        closeCursor(key);
+        Long count = stream.updateCount();
         if (count == null) {
             return ResponseFactory.success(connectionId);
         }
@@ -1618,7 +1771,15 @@ abstract class WireBackend implements SessionBackend {
     }
 
     private void dropCursors(long connectionId) {
-        cursors.keySet().removeIf(key -> key.connection() == connectionId);
+        List<Key> keys = new ArrayList<>();
+        for (Key key : cursors.keySet()) {
+            if (key.connection() == connectionId) {
+                keys.add(key);
+            }
+        }
+        for (Key key : keys) {
+            closeCursor(key);
+        }
     }
 
     /** Whether another statement on the connection has results pending. */

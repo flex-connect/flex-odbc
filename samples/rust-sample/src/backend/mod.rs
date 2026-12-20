@@ -2,6 +2,7 @@
 //! state and answers each protocol operation.
 
 mod csv_backend;
+mod customer_types_provider;
 mod held_token;
 
 use flex_odbc_proto::{

@@ -34,7 +34,7 @@ pub use order::Order;
 pub use page_policy::PagePolicy;
 pub use query_normalizer::QueryNormalizer;
 pub use result_schema::ResultSchema;
-pub use row_cursor::RowCursor;
+pub use row_cursor::{PageProvider, RowCursor};
 pub use sample_data::SampleData;
 pub use timestamp::Timestamp;
 pub use value::{DataCell, DataPage, DataRow};
