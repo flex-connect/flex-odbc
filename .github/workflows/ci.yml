@@ -311,11 +311,18 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.100.1
+          components: rustfmt, clippy
 
       - name: Install .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: 10.0.x
+
+      - name: Check custom action formatting
+        run: cargo fmt --manifest-path installer\custom-action\Cargo.toml -- --check
+
+      - name: Lint custom action
+        run: cargo clippy --manifest-path installer\custom-action\Cargo.toml -- -D warnings
 
       - name: Stage release binaries
         shell: pwsh

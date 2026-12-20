@@ -14,8 +14,11 @@ const ERROR_MORE_DATA: u32 = 234;
 const ERROR_INSTALL_FAILURE: u32 = 1603;
 const INSTALLMESSAGE_ERROR: u32 = 0x0100_0000;
 const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as i32 as isize;
-const KEY_SET_VALUE: u32 = 0x0002;
+const KEY_QUERY_VALUE: u32 = 0x0001;
 const KEY_WOW64_64KEY: u32 = 0x0100;
+const REG_SZ: u32 = 1;
+const INSTALLER_STATE_KEY: &str = "SOFTWARE\\flex-odbc\\Installer";
+const INSTALLER_STATE_VALUE: &str = "DriverName";
 
 #[link(name = "msi")]
 unsafe extern "system" {
@@ -41,7 +44,14 @@ unsafe extern "system" {
         desired_access: u32,
         result: *mut *mut c_void,
     ) -> i32;
-    fn RegDeleteValueW(key: *mut c_void, value_name: *const u16) -> i32;
+    fn RegQueryValueExW(
+        key: *mut c_void,
+        value_name: *const u16,
+        reserved: *mut u32,
+        value_type: *mut u32,
+        data: *mut u8,
+        data_size: *mut u32,
+    ) -> i32;
     fn RegCloseKey(key: *mut c_void) -> i32;
 }
 
@@ -188,6 +198,7 @@ fn validate_endpoint(endpoint: &str) -> Result<(), String> {
         if !bracketed && is_v6 {
             return Err("an IPv6 literal must be bracketed".to_string());
         }
+        reject_unspecified_or_multicast(address)?;
     } else {
         if bracketed {
             return Err("a bracketed host must be an IPv6 literal".to_string());
@@ -212,6 +223,26 @@ fn validate_endpoint(endpoint: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Reject addresses that cannot name a server, mirroring
+/// `reject_unspecified_or_multicast` in `sdk/src/transport.rs`.
+fn reject_unspecified_or_multicast(address: IpAddr) -> Result<(), String> {
+    match address {
+        IpAddr::V4(ip) if ip.is_unspecified() => {
+            Err("the unspecified address is not accepted".to_string())
+        }
+        IpAddr::V4(ip) if ip.is_multicast() => {
+            Err("a multicast address is not accepted".to_string())
+        }
+        IpAddr::V6(ip) if ip.is_unspecified() => {
+            Err("the unspecified address is not accepted".to_string())
+        }
+        IpAddr::V6(ip) if ip.is_multicast() => {
+            Err("a multicast address is not accepted".to_string())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn validate_timeout(name: &str, value: &str) -> Result<(), String> {
@@ -242,8 +273,19 @@ fn validate(h_install: MsiHandle) -> Result<(), String> {
     validate_driver_name(&driver_name)?;
 
     let install_dir = get_property(h_install, "INSTALLDIR");
-    if install_dir.trim().is_empty() {
+    let trimmed_install_dir = install_dir.trim();
+    if trimmed_install_dir.is_empty() {
         return Err("INSTALLDIR must not be empty.".to_string());
+    }
+    // The registry values concatenate `[INSTALLDIR]` with a file name, so the
+    // property must end with a separator.
+    let install_dir = if trimmed_install_dir.ends_with('\\') || trimmed_install_dir.ends_with('/') {
+        trimmed_install_dir.to_string()
+    } else {
+        format!("{trimmed_install_dir}\\")
+    };
+    if install_dir != get_property(h_install, "INSTALLDIR") {
+        set_property(h_install, "INSTALLDIR", &install_dir);
     }
 
     let sidecar_launch = get_property(h_install, "SIDECARLAUNCH");
@@ -252,8 +294,24 @@ fn validate(h_install: MsiHandle) -> Result<(), String> {
     let tls_cert = get_property(h_install, "TRANSPORTTLSCERT");
     let tls_key = get_property(h_install, "TRANSPORTTLSKEY");
 
-    let launch_mode = !sidecar_launch.trim().is_empty();
-    let remote_mode = !transport_endpoint.trim().is_empty();
+    for (name, value) in [
+        ("SIDECARLAUNCH", sidecar_launch.as_str()),
+        ("TRANSPORTTOKENFILE", token_file.as_str()),
+        ("TRANSPORTTLSCERT", tls_cert.as_str()),
+        ("TRANSPORTTLSKEY", tls_key.as_str()),
+    ] {
+        if !value.is_empty() && value != value.trim() {
+            return Err(format!(
+                "{name} must not have leading or trailing whitespace."
+            ));
+        }
+    }
+    if !transport_endpoint.is_empty() && transport_endpoint != transport_endpoint.trim() {
+        return Err("TRANSPORTENDPOINT must not have leading or trailing whitespace.".to_string());
+    }
+
+    let launch_mode = !sidecar_launch.is_empty();
+    let remote_mode = !transport_endpoint.is_empty();
     if launch_mode && remote_mode {
         return Err(
             "SIDECARLAUNCH and TRANSPORTENDPOINT are mutually exclusive; set exactly one mode."
@@ -268,13 +326,12 @@ fn validate(h_install: MsiHandle) -> Result<(), String> {
     }
 
     if remote_mode {
-        let endpoint = transport_endpoint.trim();
-        validate_endpoint(endpoint)
+        validate_endpoint(&transport_endpoint)
             .map_err(|reason| format!("TRANSPORTENDPOINT is invalid: {reason}."))?;
 
-        let has_token = !token_file.trim().is_empty();
-        let has_cert = !tls_cert.trim().is_empty();
-        let has_key = !tls_key.trim().is_empty();
+        let has_token = !token_file.is_empty();
+        let has_cert = !tls_cert.is_empty();
+        let has_key = !tls_key.is_empty();
         if has_cert && !has_key {
             return Err(
                 "TRANSPORTTLSKEY is required when TRANSPORTTLSCERT is supplied.".to_string(),
@@ -328,11 +385,10 @@ fn validate(h_install: MsiHandle) -> Result<(), String> {
         ("TRANSPORTTLSCERT", tls_cert.as_str()),
         ("TRANSPORTTLSKEY", tls_key.as_str()),
     ] {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
+        if value.is_empty() {
             continue;
         }
-        let path = resolve_path(&install_dir, trimmed);
+        let path = resolve_path(&install_dir, value);
         match std::fs::metadata(&path) {
             Ok(metadata) if metadata.is_file() => {}
             Ok(_) => {
@@ -353,68 +409,96 @@ fn validate(h_install: MsiHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Removes the stale pre-gRPC values and the other mode's values before the
-/// MSI writes the new driver key. Mirrors `Get-DriverValueRemovals` in
-/// `scripts/build-sdk.ps1`.
-fn remove_stale_values(driver_name: &str, launch_mode: bool) {
-    let key_path = format!("SOFTWARE\\ODBC\\ODBCINST.INI\\{driver_name}");
-    let key_wide = to_wide(&key_path);
+/// Reads the driver name persisted by the install so uninstall and maintenance
+/// target the same driver key even when `DRIVERNAME` was not passed again.
+fn read_persisted_driver_name() -> Option<String> {
+    let key_path = to_wide(INSTALLER_STATE_KEY);
+    let value_name = to_wide(INSTALLER_STATE_VALUE);
     let mut key: *mut c_void = std::ptr::null_mut();
     let opened = unsafe {
         RegOpenKeyExW(
             HKEY_LOCAL_MACHINE as *mut c_void,
-            key_wide.as_ptr(),
+            key_path.as_ptr(),
             0,
-            KEY_SET_VALUE | KEY_WOW64_64KEY,
+            KEY_QUERY_VALUE | KEY_WOW64_64KEY,
             &mut key,
         )
     };
     if opened != 0 || key.is_null() {
-        return;
+        return None;
     }
 
-    let mut names = vec![
-        "SidecarCommand",
-        "TransportType",
-        "IpcTimeoutMs",
-        "TransportTlsCa",
-    ];
-    if launch_mode {
-        names.extend_from_slice(&[
-            "TransportEndpoint",
-            "TransportTlsServerName",
-            "TransportTokenFile",
-        ]);
-    } else {
-        names.extend_from_slice(&[
-            "SidecarLaunch",
-            "SidecarLaunchArgs",
-            "SidecarLaunchTimeoutMs",
-            "SidecarIdleTimeoutMs",
-        ]);
-    }
-    for name in names {
-        let name_wide = to_wide(name);
-        unsafe {
-            RegDeleteValueW(key, name_wide.as_ptr());
+    let mut capacity: u32 = 256;
+    let result = loop {
+        let mut buffer = vec![0u16; capacity as usize];
+        let mut size = capacity * 2;
+        let mut value_type: u32 = 0;
+        let status = unsafe {
+            RegQueryValueExW(
+                key,
+                value_name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut value_type,
+                buffer.as_mut_ptr().cast::<u8>(),
+                &mut size,
+            )
+        };
+        if status == ERROR_MORE_DATA as i32 {
+            capacity = (size / 2).saturating_add(1);
+            if capacity > 1_048_576 {
+                break None;
+            }
+            continue;
         }
-    }
+        if status != 0 || value_type != REG_SZ {
+            break None;
+        }
+        let units = (size as usize / 2).min(buffer.len());
+        let slice = &buffer[..units];
+        let end = slice
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(slice.len());
+        break Some(String::from_utf16_lossy(&slice[..end]));
+    };
     unsafe {
         RegCloseKey(key);
     }
+    result
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn CustomAction(h_install: MsiHandle) -> u32 {
-    match validate(h_install) {
-        Ok(()) => {
-            let driver_name = get_property(h_install, "DRIVERNAME");
-            let launch_mode = !get_property(h_install, "SIDECARLAUNCH").trim().is_empty();
-            remove_stale_values(&driver_name, launch_mode);
-            ERROR_SUCCESS
-        }
-        Err(message) => {
+    match std::panic::catch_unwind(|| validate(h_install)) {
+        Ok(Ok(())) => ERROR_SUCCESS,
+        Ok(Err(message)) => {
             report_error(h_install, &format!("flex-odbc installer: {message}"));
+            ERROR_INSTALL_FAILURE
+        }
+        Err(_) => {
+            report_error(h_install, "flex-odbc installer: internal validation error.");
+            ERROR_INSTALL_FAILURE
+        }
+    }
+}
+
+/// Restores `DRIVERNAME` from the persisted installer state on uninstall and
+/// maintenance, before the registry components are processed.
+#[unsafe(no_mangle)]
+pub extern "system" fn RestoreDriverName(h_install: MsiHandle) -> u32 {
+    match std::panic::catch_unwind(|| {
+        if let Some(driver_name) = read_persisted_driver_name()
+            && !driver_name.is_empty()
+        {
+            set_property(h_install, "DRIVERNAME", &driver_name);
+        }
+    }) {
+        Ok(()) => ERROR_SUCCESS,
+        Err(_) => {
+            report_error(
+                h_install,
+                "flex-odbc installer: internal error restoring the driver name.",
+            );
             ERROR_INSTALL_FAILURE
         }
     }

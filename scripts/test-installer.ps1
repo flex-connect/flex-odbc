@@ -302,6 +302,10 @@ function Test-ValueMapParity {
         '[TRANSPORTENDPOINT]'      = 'https://127.0.0.1:8443'
         '[TRANSPORTTLSSERVERNAME]' = 'localhost'
         '[TRANSPORTTOKENFILE]'     = 'C:\token.txt'
+        '[TRANSPORTTLSCERT]'       = 'C:\cert.pem'
+        '[TRANSPORTTLSKEY]'        = 'C:\key.pem'
+        '[TRANSPORTIDLETIMEOUTMS]' = '12345'
+        '[TRANSPORTMAXCALLMS]'     = '23456'
     }
     $launchSamples = @{
         '[SIDECARLAUNCH]'          = 'C:\sidecar.exe'
@@ -327,15 +331,33 @@ function Test-ValueMapParity {
         -SetupSchema '[INSTALLDIR]config\setup-schema.json' `
         -TlsServerName 'localhost' -TokenFile 'C:\token.txt' `
         -TransportEndpoint 'https://127.0.0.1:8443'
-    foreach ($entry in $expectedRemote.GetEnumerator()) {
-        Assert-True -Condition ($normalizedRemote.ContainsKey($entry.Key)) -Message "installer remote map lacks $($entry.Key)."
-        Assert-Equal -Actual ([string]$normalizedRemote[$entry.Key]) -Expected ([string]$entry.Value) -Label "remote value $($entry.Key)"
-    }
+    $expectedRemote['TransportTlsCert'] = 'C:\cert.pem'
+    $expectedRemote['TransportTlsKey'] = 'C:\key.pem'
+    $expectedRemote['TransportIdleTimeoutMs'] = '12345'
+    $expectedRemote['TransportMaxCallMs'] = '23456'
     $expectedLaunch = New-DriverValueMap -DriverDll '[INSTALLDIR]flex_odbc.dll' `
         -SetupDll '[INSTALLDIR]flex_odbc_setup.dll' `
         -SetupSchema '[INSTALLDIR]config\setup-schema.json' `
         -SidecarLaunch 'C:\sidecar.exe' -SidecarLaunchArgs '--bind 127.0.0.1:{port}' `
         -SidecarLaunchTimeoutMs 15000 -SidecarIdleTimeoutMs 250000
+
+    $launchKeys = @('SidecarLaunch', 'SidecarLaunchArgs', 'SidecarLaunchTimeoutMs', 'SidecarIdleTimeoutMs')
+    $remoteKeys = @('TransportEndpoint', 'TransportTlsServerName', 'TransportTokenFile',
+        'TransportTlsCert', 'TransportTlsKey', 'TransportIdleTimeoutMs', 'TransportMaxCallMs')
+    foreach ($name in $launchKeys) {
+        Assert-True -Condition (-not $normalizedRemote.ContainsKey($name)) -Message "installer remote map contains launch key $name."
+    }
+    foreach ($name in $remoteKeys) {
+        Assert-True -Condition (-not $normalizedLaunch.ContainsKey($name)) -Message "installer launch map contains remote key $name."
+    }
+    Assert-Equal -Actual ((@($normalizedRemote.Keys) | Sort-Object) -join '|') `
+        -Expected ((@($expectedRemote.Keys) | Sort-Object) -join '|') -Label 'remote key set'
+    Assert-Equal -Actual ((@($normalizedLaunch.Keys) | Sort-Object) -join '|') `
+        -Expected ((@($expectedLaunch.Keys) | Sort-Object) -join '|') -Label 'launch key set'
+    foreach ($entry in $expectedRemote.GetEnumerator()) {
+        Assert-True -Condition ($normalizedRemote.ContainsKey($entry.Key)) -Message "installer remote map lacks $($entry.Key)."
+        Assert-Equal -Actual ([string]$normalizedRemote[$entry.Key]) -Expected ([string]$entry.Value) -Label "remote value $($entry.Key)"
+    }
     foreach ($entry in $expectedLaunch.GetEnumerator()) {
         Assert-True -Condition ($normalizedLaunch.ContainsKey($entry.Key)) -Message "installer launch map lacks $($entry.Key)."
         Assert-Equal -Actual ([string]$normalizedLaunch[$entry.Key]) -Expected ([string]$entry.Value) -Label "launch value $($entry.Key)"
@@ -396,6 +418,7 @@ function Test-RemoteInstall {
         Assert-RegistryValue -Path $keyPathReg -Name 'TransportTlsKey' -Expected $keyPath
         Assert-RegistryValue -Path $keyPathReg -Name 'TransportIdleTimeoutMs' -Expected '12345'
         Assert-RegistryValue -Path $keyPathReg -Name 'TransportMaxCallMs' -Expected '23456'
+        Assert-RegistryValue -Path 'HKLM:\SOFTWARE\flex-odbc\Installer' -Name 'DriverName' -Expected $driverName
         foreach ($name in @('SidecarLaunch', 'SidecarLaunchArgs', 'SidecarLaunchTimeoutMs', 'SidecarIdleTimeoutMs')) {
             Assert-RegistryValueAbsent -Path $keyPathReg -Name $name
         }
@@ -407,6 +430,7 @@ function Test-RemoteInstall {
         Assert-FileAbsent -Path (Join-Path $InstallDir 'config\setup-schema.json')
         Assert-FileAbsent -Path (Join-Path $InstallDir 'LICENSE')
         Assert-DriverKeyAbsent -DriverName $driverName
+        Assert-True -Condition (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\flex-odbc\Installer')) -Message 'installer state key survived uninstall.'
         Write-Host 'PASS: remote install and uninstall'
     }
     finally {
@@ -429,7 +453,8 @@ function Test-LaunchInstall {
         Assert-DriverKeyAbsent -DriverName $driverName
         New-Item -Path $keyPathReg -Force | Out-Null
         foreach ($name in @('SidecarCommand', 'TransportType', 'IpcTimeoutMs', 'TransportTlsCa',
-                'TransportEndpoint', 'TransportTlsServerName', 'TransportTokenFile')) {
+                'TransportEndpoint', 'TransportTlsServerName', 'TransportTokenFile',
+                'TransportTlsCert', 'TransportTlsKey', 'TransportIdleTimeoutMs', 'TransportMaxCallMs')) {
             New-ItemProperty -Path $keyPathReg -Name $name -Value 'stale' -PropertyType String -Force | Out-Null
         }
         $properties = @{
@@ -449,6 +474,7 @@ function Test-LaunchInstall {
         Assert-RegistryValue -Path $keyPathReg -Name 'SidecarLaunchArgs' -Expected '--bind 127.0.0.1:{port}'
         Assert-RegistryValue -Path $keyPathReg -Name 'SidecarLaunchTimeoutMs' -Expected '15000'
         Assert-RegistryValue -Path $keyPathReg -Name 'SidecarIdleTimeoutMs' -Expected '250000'
+        Assert-RegistryValue -Path 'HKLM:\SOFTWARE\flex-odbc\Installer' -Name 'DriverName' -Expected $driverName
         foreach ($name in @('TransportEndpoint', 'TransportTlsServerName', 'TransportTokenFile',
                 'TransportTlsCert', 'TransportTlsKey', 'TransportIdleTimeoutMs', 'TransportMaxCallMs')) {
             Assert-RegistryValueAbsent -Path $keyPathReg -Name $name
@@ -458,6 +484,7 @@ function Test-LaunchInstall {
         $installed = $false
         Assert-FileAbsent -Path (Join-Path $InstallDir 'flex_odbc.dll')
         Assert-DriverKeyAbsent -DriverName $driverName
+        Assert-True -Condition (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\flex-odbc\Installer')) -Message 'installer state key survived uninstall.'
         Write-Host 'PASS: launch install and uninstall'
     }
     finally {
@@ -471,9 +498,11 @@ function Test-LaunchInstall {
 function Test-ValidationFailures {
     $tokenPath = Join-Path $ScratchRoot 'validation-token.txt'
     $certPath = Join-Path $ScratchRoot 'validation-cert.pem'
+    $keyPath = Join-Path $ScratchRoot 'validation-key.pem'
     $sidecarPath = Join-Path $ScratchRoot 'validation-sidecar.exe'
     [IO.File]::WriteAllText($tokenPath, 'token')
     [IO.File]::WriteAllText($certPath, 'cert')
+    [IO.File]::WriteAllText($keyPath, 'key')
     [IO.File]::WriteAllText($sidecarPath, 'exe')
     $missingPath = Join-Path $ScratchRoot 'does-not-exist.bin'
     $badRootName = 'bad-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -482,13 +511,37 @@ function Test-ValidationFailures {
         @{ Name = 'neither mode'; Expected = 'SIDECARLAUNCH'; Properties = @{} },
         @{ Name = 'bad endpoint scheme'; Expected = 'TRANSPORTENDPOINT'; Properties = @{ TRANSPORTENDPOINT = 'http://host'; TRANSPORTTOKENFILE = $tokenPath } },
         @{ Name = 'bad endpoint path'; Expected = 'TRANSPORTENDPOINT'; Properties = @{ TRANSPORTENDPOINT = 'https://host/path'; TRANSPORTTOKENFILE = $tokenPath } },
+        @{ Name = 'endpoint userinfo'; Expected = 'TRANSPORTENDPOINT'; Properties = @{ TRANSPORTENDPOINT = 'https://user@127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath } },
+        @{ Name = 'endpoint query'; Expected = 'TRANSPORTENDPOINT'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443?x=1'; TRANSPORTTOKENFILE = $tokenPath } },
+        @{ Name = 'endpoint fragment'; Expected = 'TRANSPORTENDPOINT'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443#frag'; TRANSPORTTOKENFILE = $tokenPath } },
+        @{ Name = 'endpoint no scheme'; Expected = 'TRANSPORTENDPOINT'; Properties = @{ TRANSPORTENDPOINT = '127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath } },
+        @{ Name = 'endpoint bad port'; Expected = 'TRANSPORTENDPOINT'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:0'; TRANSPORTTOKENFILE = $tokenPath } },
+        @{ Name = 'endpoint unbracketed IPv6'; Expected = 'TRANSPORTENDPOINT'; Properties = @{ TRANSPORTENDPOINT = 'https://::1'; TRANSPORTTOKENFILE = $tokenPath } },
+        @{ Name = 'endpoint bracketed non-IPv6'; Expected = 'TRANSPORTENDPOINT'; Properties = @{ TRANSPORTENDPOINT = 'https://[127.0.0.1]'; TRANSPORTTOKENFILE = $tokenPath } },
+        @{ Name = 'endpoint unspecified IPv4'; Expected = 'TRANSPORTENDPOINT'; Properties = @{ TRANSPORTENDPOINT = 'https://0.0.0.0'; TRANSPORTTOKENFILE = $tokenPath } },
+        @{ Name = 'endpoint unspecified IPv6'; Expected = 'TRANSPORTENDPOINT'; Properties = @{ TRANSPORTENDPOINT = 'https://[::]'; TRANSPORTTOKENFILE = $tokenPath } },
+        @{ Name = 'endpoint multicast IPv4'; Expected = 'TRANSPORTENDPOINT'; Properties = @{ TRANSPORTENDPOINT = 'https://224.0.0.1'; TRANSPORTTOKENFILE = $tokenPath } },
+        @{ Name = 'endpoint multicast IPv6'; Expected = 'TRANSPORTENDPOINT'; Properties = @{ TRANSPORTENDPOINT = 'https://[ff02::1]'; TRANSPORTTOKENFILE = $tokenPath } },
+        @{ Name = 'whitespace-padded endpoint'; Expected = 'TRANSPORTENDPOINT'; Properties = @{ TRANSPORTENDPOINT = ' https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath } },
         @{ Name = 'missing credential'; Expected = 'TRANSPORTTOKENFILE'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443' } },
         @{ Name = 'half cert pair'; Expected = 'TRANSPORTTLSKEY'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTLSCERT = $certPath } },
+        @{ Name = 'key without cert'; Expected = 'TRANSPORTTLSCERT'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTLSKEY = $keyPath } },
+        @{ Name = 'missing cert file'; Expected = 'TRANSPORTTLSCERT'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTLSCERT = $missingPath; TRANSPORTTLSKEY = $keyPath } },
+        @{ Name = 'missing key file'; Expected = 'TRANSPORTTLSKEY'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTLSCERT = $certPath; TRANSPORTTLSKEY = $missingPath } },
+        @{ Name = 'whitespace-padded cert path'; Expected = 'TRANSPORTTLSCERT'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTLSCERT = " $certPath"; TRANSPORTTLSKEY = $keyPath } },
+        @{ Name = 'whitespace-padded key path'; Expected = 'TRANSPORTTLSKEY'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTLSCERT = $certPath; TRANSPORTTLSKEY = " $keyPath" } },
+        @{ Name = 'missing launch args'; Expected = 'SIDECARLAUNCHARGS'; Properties = @{ SIDECARLAUNCH = $sidecarPath } },
         @{ Name = 'missing port token'; Expected = 'SIDECARLAUNCHARGS'; Properties = @{ SIDECARLAUNCH = $sidecarPath; SIDECARLAUNCHARGS = '--bind 127.0.0.1' } },
         @{ Name = 'missing sidecar file'; Expected = 'SIDECARLAUNCH'; Properties = @{ SIDECARLAUNCH = $missingPath; SIDECARLAUNCHARGS = '--bind 127.0.0.1:{port}' } },
+        @{ Name = 'sidecar is directory'; Expected = 'SIDECARLAUNCH'; Properties = @{ SIDECARLAUNCH = $ScratchRoot; SIDECARLAUNCHARGS = '--bind 127.0.0.1:{port}' } },
+        @{ Name = 'whitespace-padded sidecar path'; Expected = 'SIDECARLAUNCH'; Properties = @{ SIDECARLAUNCH = " $sidecarPath"; SIDECARLAUNCHARGS = '--bind 127.0.0.1:{port}' } },
         @{ Name = 'missing token file'; Expected = 'TRANSPORTTOKENFILE'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $missingPath } },
+        @{ Name = 'whitespace-padded token path'; Expected = 'TRANSPORTTOKENFILE'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = " $tokenPath" } },
         @{ Name = 'bad driver name'; Expected = 'DRIVERNAME'; Properties = @{ DRIVERNAME = "$badRootName\child"; TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath } },
-        @{ Name = 'bad timeout'; Expected = 'TRANSPORTIDLETIMEOUTMS'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath; TRANSPORTIDLETIMEOUTMS = 'abc' } }
+        @{ Name = 'empty driver name'; Expected = 'DRIVERNAME'; Properties = @{ DRIVERNAME = ''; TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath } },
+        @{ Name = 'bad idle timeout'; Expected = 'TRANSPORTIDLETIMEOUTMS'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath; TRANSPORTIDLETIMEOUTMS = 'abc' } },
+        @{ Name = 'bad max-call timeout'; Expected = 'TRANSPORTMAXCALLMS'; Properties = @{ TRANSPORTENDPOINT = 'https://127.0.0.1:8443'; TRANSPORTTOKENFILE = $tokenPath; TRANSPORTMAXCALLMS = 'abc' } },
+        @{ Name = 'bad launch timeout'; Expected = 'SIDECARLAUNCHTIMEOUTMS'; Properties = @{ SIDECARLAUNCH = $sidecarPath; SIDECARLAUNCHARGS = '--bind 127.0.0.1:{port}'; SIDECARLAUNCHTIMEOUTMS = 'abc' } }
     )
     $index = 0
     foreach ($case in $cases) {
@@ -568,11 +621,13 @@ function Test-Upgrade {
         Assert-InstalledPayload
         Assert-CommonDriverValues -DriverName $driverName
         Assert-RegistryValue -Path (Join-Path $OdbcInstRoot $driverName) -Name 'TransportEndpoint' -Expected 'https://127.0.0.1:8444'
+        Assert-RegistryValue -Path 'HKLM:\SOFTWARE\flex-odbc\Installer' -Name 'DriverName' -Expected $driverName
         $code = Uninstall-Msi -MsiPath $v2Path -LogPath (Join-Path $ScratchRoot 'upgrade-uninstall.log')
         Assert-Equal -Actual ([string]$code) -Expected '0' -Label 'v2 uninstall exit code'
         $installed = $false
         Assert-DriverKeyAbsent -DriverName $driverName
         Assert-FileAbsent -Path (Join-Path $InstallDir 'flex_odbc.dll')
+        Assert-True -Condition (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\flex-odbc\Installer')) -Message 'installer state key survived uninstall.'
         Write-Host "PASS: major upgrade ($v1Version -> $v2Version)"
     }
     finally {

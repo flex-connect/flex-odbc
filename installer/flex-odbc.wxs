@@ -35,8 +35,14 @@
                   DllEntry="CustomAction"
                   Execute="immediate"
                   Return="check" />
+    <CustomAction Id="RestoreDriverName"
+                  BinaryRef="ValidationCA"
+                  DllEntry="RestoreDriverName"
+                  Execute="immediate"
+                  Return="check" />
     <InstallExecuteSequence>
-      <Custom Action="ValidateConfiguration" Before="InstallInitialize" />
+      <Custom Action="RestoreDriverName" Before="InstallInitialize" Condition="Installed" />
+      <Custom Action="ValidateConfiguration" Before="InstallInitialize" Condition="NOT Installed" />
     </InstallExecuteSequence>
 
     <StandardDirectory Id="ProgramFiles64Folder">
@@ -177,26 +183,26 @@
       </Dialog>
 
       <Dialog Id="ErrorDlg" Width="270" Height="105" ErrorDialog="yes" Title="flex-odbc Setup">
-        <Control Id="ErrorText" Type="Text" X="48" Y="15" Width="205" Height="60" Text="Information text" NoPrefix="yes" TabSkip="no" />
-        <Control Id="Y" Type="PushButton" X="100" Y="80" Width="56" Height="17" Text="Yes" TabSkip="yes">
+        <Control Id="ErrorText" Type="Text" X="48" Y="15" Width="205" Height="40" Text="Information text" NoPrefix="yes" TabSkip="no" />
+        <Control Id="Y" Type="PushButton" X="5" Y="62" Width="56" Height="17" Text="Yes" TabSkip="yes">
           <Publish Event="EndDialog" Value="ErrorYes" />
         </Control>
-        <Control Id="A" Type="PushButton" X="100" Y="80" Width="56" Height="17" Text="Cancel" TabSkip="yes">
+        <Control Id="A" Type="PushButton" X="65" Y="62" Width="56" Height="17" Text="Cancel" TabSkip="yes">
           <Publish Event="EndDialog" Value="ErrorAbort" />
         </Control>
-        <Control Id="C" Type="PushButton" X="100" Y="80" Width="56" Height="17" Text="Cancel" TabSkip="yes">
+        <Control Id="C" Type="PushButton" X="125" Y="62" Width="56" Height="17" Text="Cancel" TabSkip="yes">
           <Publish Event="EndDialog" Value="ErrorCancel" />
         </Control>
-        <Control Id="I" Type="PushButton" X="100" Y="80" Width="56" Height="17" Text="Ignore" TabSkip="yes">
+        <Control Id="I" Type="PushButton" X="185" Y="62" Width="56" Height="17" Text="Ignore" TabSkip="yes">
           <Publish Event="EndDialog" Value="ErrorIgnore" />
         </Control>
-        <Control Id="N" Type="PushButton" X="100" Y="80" Width="56" Height="17" Text="No" TabSkip="yes">
+        <Control Id="N" Type="PushButton" X="5" Y="82" Width="56" Height="17" Text="No" TabSkip="yes">
           <Publish Event="EndDialog" Value="ErrorNo" />
         </Control>
-        <Control Id="O" Type="PushButton" X="100" Y="80" Width="56" Height="17" Text="OK" TabSkip="yes">
+        <Control Id="O" Type="PushButton" X="65" Y="82" Width="56" Height="17" Text="OK" TabSkip="yes">
           <Publish Event="EndDialog" Value="ErrorOk" />
         </Control>
-        <Control Id="R" Type="PushButton" X="100" Y="80" Width="56" Height="17" Text="Retry" TabSkip="yes">
+        <Control Id="R" Type="PushButton" X="125" Y="82" Width="56" Height="17" Text="Retry" TabSkip="yes">
           <Publish Event="EndDialog" Value="ErrorRetry" />
         </Control>
       </Dialog>
@@ -300,19 +306,19 @@
         <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportEndpoint" Type="string" Value="[TRANSPORTENDPOINT]" KeyPath="yes" />
         <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTlsServerName" Type="string" Value="[TRANSPORTTLSSERVERNAME]" />
       </Component>
-      <Component Id="RemoteTokenFile" Guid="*" Bitness="always64" Condition="TRANSPORTTOKENFILE">
+      <Component Id="RemoteTokenFile" Guid="*" Bitness="always64" Condition="TRANSPORTENDPOINT AND TRANSPORTTOKENFILE">
         <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTokenFile" Type="string" Value="[TRANSPORTTOKENFILE]" KeyPath="yes" />
       </Component>
-      <Component Id="RemoteTlsCert" Guid="*" Bitness="always64" Condition="TRANSPORTTLSCERT">
+      <Component Id="RemoteTlsCert" Guid="*" Bitness="always64" Condition="TRANSPORTENDPOINT AND TRANSPORTTLSCERT">
         <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTlsCert" Type="string" Value="[TRANSPORTTLSCERT]" KeyPath="yes" />
       </Component>
-      <Component Id="RemoteTlsKey" Guid="*" Bitness="always64" Condition="TRANSPORTTLSKEY">
+      <Component Id="RemoteTlsKey" Guid="*" Bitness="always64" Condition="TRANSPORTENDPOINT AND TRANSPORTTLSKEY">
         <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTlsKey" Type="string" Value="[TRANSPORTTLSKEY]" KeyPath="yes" />
       </Component>
-      <Component Id="RemoteIdleTimeout" Guid="*" Bitness="always64" Condition="TRANSPORTIDLETIMEOUTMS">
+      <Component Id="RemoteIdleTimeout" Guid="*" Bitness="always64" Condition="TRANSPORTENDPOINT AND TRANSPORTIDLETIMEOUTMS">
         <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportIdleTimeoutMs" Type="string" Value="[TRANSPORTIDLETIMEOUTMS]" KeyPath="yes" />
       </Component>
-      <Component Id="RemoteMaxCall" Guid="*" Bitness="always64" Condition="TRANSPORTMAXCALLMS">
+      <Component Id="RemoteMaxCall" Guid="*" Bitness="always64" Condition="TRANSPORTENDPOINT AND TRANSPORTMAXCALLMS">
         <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportMaxCallMs" Type="string" Value="[TRANSPORTMAXCALLMS]" KeyPath="yes" />
       </Component>
 
@@ -320,10 +326,10 @@
         <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarLaunch" Type="string" Value="[SIDECARLAUNCH]" KeyPath="yes" />
         <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarLaunchArgs" Type="string" Value="[SIDECARLAUNCHARGS]" />
       </Component>
-      <Component Id="LaunchTimeout" Guid="*" Bitness="always64" Condition="SIDECARLAUNCHTIMEOUTMS">
+      <Component Id="LaunchTimeout" Guid="*" Bitness="always64" Condition="SIDECARLAUNCH AND SIDECARLAUNCHTIMEOUTMS">
         <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarLaunchTimeoutMs" Type="string" Value="[SIDECARLAUNCHTIMEOUTMS]" KeyPath="yes" />
       </Component>
-      <Component Id="LaunchIdleTimeout" Guid="*" Bitness="always64" Condition="SIDECARIDLETIMEOUTMS">
+      <Component Id="LaunchIdleTimeout" Guid="*" Bitness="always64" Condition="SIDECARLAUNCH AND SIDECARIDLETIMEOUTMS">
         <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarIdleTimeoutMs" Type="string" Value="[SIDECARIDLETIMEOUTMS]" KeyPath="yes" />
       </Component>
 
@@ -337,6 +343,10 @@
         <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportEndpoint" />
         <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTlsServerName" />
         <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTokenFile" />
+        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTlsCert" />
+        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTlsKey" />
+        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportIdleTimeoutMs" />
+        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportMaxCallMs" />
       </Component>
 
       <Component Id="DriverList" Guid="*" Bitness="always64">
@@ -344,6 +354,15 @@
                      Key="SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers"
                      ForceCreateOnInstall="yes">
           <RegistryValue Name="[DRIVERNAME]" Type="string" Value="Installed" KeyPath="yes" />
+        </RegistryKey>
+      </Component>
+
+      <Component Id="InstallerState" Guid="*" Bitness="always64">
+        <RegistryKey Root="HKLM"
+                     Key="SOFTWARE\flex-odbc\Installer"
+                     ForceCreateOnInstall="yes"
+                     ForceDeleteOnUninstall="yes">
+          <RegistryValue Name="DriverName" Type="string" Value="[DRIVERNAME]" KeyPath="yes" />
         </RegistryKey>
       </Component>
     </ComponentGroup>

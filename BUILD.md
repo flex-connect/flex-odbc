@@ -214,9 +214,11 @@ The script builds the release driver and setup DLLs unless `-SkipBuild` is
 passed, stages the payload, builds the Rust validation custom action in
 `installer/custom-action`, runs `wix build`, and writes the MSI and its SHA-256
 file. The version is the workspace `Cargo.toml` version unless `-Version`
-overrides it. `-SignThumbprint <thumbprint>` or `-SignPfx <pfx>` (with optional
-`-SignPfxPassword`) signs the MSI with `signtool`; the MSI is unsigned
-otherwise.
+overrides it. `-SignThumbprint <thumbprint>` or `-SignPfx <pfx>` signs the MSI
+with `signtool`; the MSI is unsigned otherwise. A password-protected PFX should
+be imported into the certificate store and signed with `-SignThumbprint`; a
+password on the `signtool` command line would be visible to other processes, so
+`-SignPfx` accepts only an unprotected PFX.
 
 The installer writes the same driver key as `.\scripts\build-sdk.ps1 -Register`
 under `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<DRIVERNAME>` (default `flex-odbc`) and

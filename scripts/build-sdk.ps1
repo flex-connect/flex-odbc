@@ -624,7 +624,10 @@ function Get-DriverValueRemovals {
     param([switch]$LaunchMode)
     $common = @('SidecarCommand', 'TransportType', 'IpcTimeoutMs', 'TransportTlsCa')
     if ($LaunchMode) {
-        return @($common + @('TransportEndpoint', 'TransportTlsServerName', 'TransportTokenFile'))
+        return @($common + @(
+                'TransportEndpoint', 'TransportTlsServerName', 'TransportTokenFile',
+                'TransportTlsCert', 'TransportTlsKey', 'TransportIdleTimeoutMs', 'TransportMaxCallMs'
+            ))
     }
     return @($common + @('SidecarLaunch', 'SidecarLaunchArgs', 'SidecarLaunchTimeoutMs', 'SidecarIdleTimeoutMs'))
 }
@@ -1098,6 +1101,12 @@ function Invoke-BuildSdkSelfTest {
                 }
                 if (-not $detail -and $launchRemovals -notcontains 'TransportTokenFile') {
                     $detail = 'launch mode does not remove a stale TransportTokenFile'
+                }
+                foreach ($name in @('TransportTlsCert', 'TransportTlsKey', 'TransportIdleTimeoutMs', 'TransportMaxCallMs')) {
+                    if ($detail) { break }
+                    if ($launchRemovals -notcontains $name) {
+                        $detail = "launch mode does not remove a stale $name"
+                    }
                 }
             }
             if ($detail) {

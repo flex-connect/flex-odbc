@@ -12,10 +12,11 @@ param(
     [string]$Version = '',
     # Certificate thumbprint in the current user's certificate store.
     [string]$SignThumbprint = '',
-    # PFX file used to sign the MSI.
+    # Unprotected PFX file used to sign the MSI. A password-protected PFX
+    # should be imported into the certificate store and signed with
+    # -SignThumbprint; a password on the signtool command line is visible to
+    # other processes.
     [string]$SignPfx = '',
-    # Password for -SignPfx; omit for an unprotected PFX.
-    [string]$SignPfxPassword = '',
     # RFC 3161 timestamp server used when signing.
     [string]$TimestampUrl = 'http://timestamp.digicert.com'
 )
@@ -71,7 +72,6 @@ function Invoke-SignMsi {
         [string]$MsiPath,
         [string]$Thumbprint,
         [string]$Pfx,
-        [string]$PfxPassword,
         [string]$Timestamp
     )
     if ($Thumbprint -and $Pfx) {
@@ -85,9 +85,6 @@ function Invoke-SignMsi {
     else {
         $resolvedPfx = (Resolve-Path -LiteralPath $Pfx).Path
         $arguments += @('/f', $resolvedPfx)
-        if ($PfxPassword) {
-            $arguments += @('/p', $PfxPassword)
-        }
     }
     $arguments += $MsiPath
     & $signTool @arguments
@@ -191,7 +188,7 @@ try {
     if ($SignThumbprint -or $SignPfx) {
         Write-Host 'Signing the MSI...' -ForegroundColor Cyan
         Invoke-SignMsi -MsiPath $msiPath -Thumbprint $SignThumbprint -Pfx $SignPfx `
-            -PfxPassword $SignPfxPassword -Timestamp $TimestampUrl
+            -Timestamp $TimestampUrl
     }
 
     $hash = (Get-FileHash -LiteralPath $msiPath -Algorithm SHA256).Hash.ToLowerInvariant()
