@@ -194,8 +194,9 @@
   .seg {
     height: 28px; border-radius: 4px; min-width: 0; display: flex; align-items: center;
     padding-left: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
-    overflow: visible; white-space: nowrap;
+    overflow: visible; white-space: nowrap; transition: opacity 0.12s ease;
   }
+  .dim { opacity: 0.3; transition: opacity 0.12s ease; }
   .seg:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--text); }
   .legend-item { display: inline-flex; align-items: center; gap: 6px; }
@@ -794,8 +795,11 @@
 
     const band = plotW / PRIORITIES.length;
     const barW = Math.min(24, band * 0.5);
+    const anyActive = PRIORITIES.some((p) => state.filters.priorities.has(p));
     PRIORITIES.forEach((p, i) => {
       const count = counts[p];
+      const active = state.filters.priorities.has(p);
+      const dimmed = anyActive && !active;
       const bx = left + i * band + (band - barW) / 2;
       const by = y(count);
       const bh = top + plotH - by;
@@ -813,21 +817,27 @@
         svg.append(s('path', {
           d: barPathTop(bx, by, barW, bh, 4),
           fill: PRIORITY_COLORS[p],
+          class: dimmed ? 'dim' : '',
           'pointer-events': 'none',
         }));
       }
       svg.append(s('text', {
         x: bx + barW / 2, y: by - 6, 'text-anchor': 'middle',
         fill: 'var(--text)', 'font-size': 12, 'font-weight': 600,
+        class: dimmed ? 'dim' : '',
         'pointer-events': 'none',
       }, String(count)));
       svg.append(s('text', {
         x: left + i * band + band / 2, y: top + plotH + 16, 'text-anchor': 'middle',
-        fill: 'var(--text)', 'font-size': 12, 'font-weight': 600, 'pointer-events': 'none',
+        fill: 'var(--text)', 'font-size': 12, 'font-weight': 600,
+        class: dimmed ? 'dim' : '',
+        'pointer-events': 'none',
       }, p));
       svg.append(s('text', {
         x: left + i * band + band / 2, y: top + plotH + 29, 'text-anchor': 'middle',
-        fill: 'var(--text-2)', 'font-size': 10, 'pointer-events': 'none',
+        fill: 'var(--text-2)', 'font-size': 10,
+        class: dimmed ? 'dim' : '',
+        'pointer-events': 'none',
       }, PRIORITY_LABELS[p]));
     });
 
@@ -876,12 +886,14 @@
       'aria-label': 'Open items by category: ' + rows.map((r) => `${r.name} ${r.n}`).join(', '),
     });
 
+    const anyActive = state.filters.categories.size > 0;
     rows.forEach((row, i) => {
       const rowY = 3 + i * rowH;
       const barH = 16;
       const barY = rowY + (rowH - barH) / 2;
       const barW = Math.max(row.n > 0 ? 2 : 0, (row.n / maxVal) * (x1 - x0));
       const active = !row.other && state.filters.categories.has(row.name);
+      const dimmed = anyActive && !active;
       const hit = s('rect', { x: 0, y: rowY, width: W, height: rowH, fill: 'transparent' });
       bindMark(hit, {
         value: `${row.n} item${row.n === 1 ? '' : 's'}`,
@@ -891,18 +903,23 @@
       svg.append(hit);
       svg.append(s('text', {
         x: labelX, y: barY + barH / 2, 'text-anchor': 'end', 'dominant-baseline': 'middle',
-        fill: 'var(--text)', 'font-size': 12, 'pointer-events': 'none',
+        fill: 'var(--text)', 'font-size': 12,
+        class: dimmed ? 'dim' : '',
+        'pointer-events': 'none',
       }, truncate(row.name, 26)));
       if (barW > 0) {
         svg.append(s('path', {
           d: barPathRight(x0, barY, barW, barH, 4),
           fill: 'var(--series-1)',
+          class: dimmed ? 'dim' : '',
           'pointer-events': 'none',
         }));
       }
       svg.append(s('text', {
         x: x0 + barW + 6, y: barY + barH / 2, 'dominant-baseline': 'middle',
-        fill: 'var(--text)', 'font-size': 12, 'font-weight': 600, 'pointer-events': 'none',
+        fill: 'var(--text)', 'font-size': 12, 'font-weight': 600,
+        class: dimmed ? 'dim' : '',
+        'pointer-events': 'none',
       }, String(row.n)));
     });
 
@@ -939,14 +956,16 @@
     });
     const legend = h('div', { class: 'legend' });
     const printed = {};
+    const anyActive = state.filters.sources.size > 0;
 
     for (const src of SOURCE_ORDER) {
       const n = counts[src];
       if (!n) continue;
       const meta = SOURCE_META[src];
       const active = state.filters.sources.has(src);
+      const dimmed = anyActive && !active;
       const seg = h('div', {
-        class: 'seg',
+        class: 'seg' + (dimmed ? ' dim' : ''),
         style: { flex: `${n} 1 0`, background: meta.color },
         tabindex: '0',
         role: 'button',
@@ -981,7 +1000,8 @@
       const n = counts[src];
       if (!n) continue;
       const meta = SOURCE_META[src];
-      const item = h('span', { class: 'legend-item' },
+      const dimmed = anyActive && !state.filters.sources.has(src);
+      const item = h('span', { class: 'legend-item' + (dimmed ? ' dim' : '') },
         h('span', { class: 'swatch', style: { background: meta.color } }),
         h('span', {}, meta.label),
         printed[src] ? null : h('span', { class: 'legend-count' }, `· ${n}`)
