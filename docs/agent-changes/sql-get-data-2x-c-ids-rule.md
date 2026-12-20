@@ -2,8 +2,7 @@
 
 - Target: `.claude/rules/odbc-behavior.md`, the `SQLGetData` supported-target
   sentence.
-- Status: proposal only; not applied. The task brief forbids writes under
-  `.claude/`, so a main session applies this file.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`).
 - Contract: the SQL-to-C Date/Time/Timestamp appendix tables and the C Data
   Types footnote that names the ODBC 2.x C types. Spec:
   `docs/test-specs/phase-2/sql-get-data-c-data-types.md`, section "ODBC 2.x

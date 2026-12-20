@@ -1,7 +1,7 @@
 # wire-protocol proto guard command — applyable proposal
 
 - Target: `.claude/rules/wire-protocol.md`
-- Status: open (operator-applied).
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`).
 - Contract: `crates/flex-odbc-proto/tests/schema_compat.rs`,
   `scripts/gate.ps1`, `.github/workflows/ci.yml`.
 - Why: the schema compatibility guard is skipped unless `PROTO_COMPAT_BASE` is

@@ -1,8 +1,7 @@
 # Wire-protocol enumeration rule — applyable proposal
 
 - Target: `.claude/rules/wire-protocol.md` (the path-scoped wire-protocol rule)
-- Status: proposal only; not applied. The queue brief forbids writes under
-  `.claude/`, so a main session applies it.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`).
 - Scope: one envelope-list edit, one sentence edit in the same bullet, and one
   new capability bullet. No other rule text changes; do not reflow or renumber
   the surrounding text. Enumeration adds no transport and no protocol version

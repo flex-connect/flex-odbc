@@ -1,9 +1,7 @@
 # Host page size wire rule — applyable proposal
 
 - Target: `.claude/rules/wire-protocol.md` (the path-scoped wire-protocol rule)
-- Status: proposed 2026-12-16 by the `perf-p6-page-size` coder. A lane may not
-  write `.claude/` (`.claude/settings.json` denies it), so the main session
-  applies this file.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`).
 - Scope: one word in one sentence. No other rule text changes; do not reflow or
   renumber the surrounding bullets.
 - Provenance: `docs/test-specs/phase-0/perf-page-size.md` (perf finding P6) raises

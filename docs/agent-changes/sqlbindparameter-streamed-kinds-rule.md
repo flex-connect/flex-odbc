@@ -3,8 +3,7 @@
 - Target: `.claude/rules/odbc-behavior.md`, the `SQLBindParameter` bullet, the
   sentence that says the ODBC 3.8 streamed kinds are "defined but unsupported
   (`HYC00`)".
-- Status: proposal only; not applied. The task brief forbids writes under
-  `.claude/`, so a main session applies this file.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`).
 - Contract: the `SQLBindParameter` reference
   (https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
   defines `SQL_PARAM_INPUT_OUTPUT_STREAM` (8) and `SQL_PARAM_OUTPUT_STREAM`

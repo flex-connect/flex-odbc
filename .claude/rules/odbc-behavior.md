@@ -56,20 +56,27 @@ defines no wide form (`SQLSetDescRec`).
   freed or unknown token, a null handle, or a handle that does not match
   `HandleType` is `SQL_INVALID_HANDLE`. With no matching operation in
   flight (idle, or a different connection/statement) the call is `SQL_SUCCESS`
-  and sends no request. A matching operation in flight when the sidecar did not
-  advertise `HelloResponse.supports_cancel` is `SQL_ERROR`/`HYC00`, also with no
-  request. With support, a matching cancel sends `CancelRequest` out of band
-  (not behind the data round-trip slot), waits for `CancelResponse` under the
-  target operation's deadline, and reports `SQL_SUCCESS` when the reply's
-  `success` is true; a transport failure or missed acknowledgement is
-  `SQL_ERROR`/`08001`, and the transport abandons the in-flight calls while the
-  session stays usable. At most one cancel is outstanding: a concurrent cancel
-  that cannot take the control slot is an advisory `SQL_SUCCESS` with no
-  request. A statement cancel sends the request when support is advertised; the
-  server answers the in-flight call with `HY008`, and a backend that cannot
-  interrupt keeps running and its late result is discarded (ADR 0002 §5). It
-  still returns `HYC00` when the sidecar lacks support and a statement
-  operation is in flight.
+  and sends no request; a request that already finished is no longer in flight,
+  so a cancel that loses the race is `SQL_SUCCESS`. A matching operation in
+  flight when the sidecar did not advertise `HelloResponse.supports_cancel` is
+  `SQL_ERROR`/`HYC00`, also with no request. With support, a matching cancel
+  sends `CancelRequest` out of band (not behind the data round-trip slot), waits
+  for `CancelResponse` under the target operation's deadline, and reports
+  `SQL_SUCCESS` when the reply's `success` is true; a transport failure or
+  missed acknowledgement is `SQL_ERROR`/`08001`, and the transport abandons the
+  in-flight calls while the session stays usable. At most one cancel is
+  outstanding: a concurrent cancel that cannot take the control slot is an
+  advisory `SQL_SUCCESS` with no request. A request still queued for the data
+  slot is tripped in place, so the original call returns `SQL_ERROR`/`HY008`
+  without writing its frame. A statement cancel sends the request when support
+  is advertised; the server answers the in-flight call with `HY008`, and a
+  backend that cannot interrupt keeps running and its late result is discarded
+  (ADR 0002 §5). It still returns `HYC00` when the sidecar lacks support and a
+  statement operation is in flight. A statement cancel with no request in
+  flight ends an open `SQL_NEED_DATA` sequence in the host and returns
+  `SQL_SUCCESS`; the cancel leaves the original operation's diagnostic records
+  in place (it resets only the `SQL_DIAG_ROW_COUNT` header), and the original
+  operation owns any `HY008` record.
 - Connection: `SQLAllocHandle(ENV)` (`SQLAllocEnv` through the Driver Manager)
   opens the TLS gRPC channel and runs the `hello`/`alloc_env` handshake. A
   configuration discovery failure does not fail allocation: the environment is
@@ -92,16 +99,24 @@ defines no wide form (`SQLSetDescRec`).
   require an open connection (`SQL_ERROR`/`08003` otherwise).
 - `SQLDisconnect` invalidates a connection's live statement and explicit
   descriptor handles (D1); a statement or descriptor call on one afterwards
-  returns `SQL_INVALID_HANDLE`.
+  returns `SQL_INVALID_HANDLE`. A statement in `SQL_NEED_DATA` on the
+  connection is `SQL_ERROR`/`HY010` before any request. The `disconnect` notice
+  is notification-only and never decides the host state: a sent or deferred
+  notice tears the connection down locally and returns `SQL_SUCCESS`; a failed
+  notice also tears down locally and returns `SQL_SUCCESS_WITH_INFO` with
+  `01002` (the sidecar's own SQLSTATE is superseded by the warning); a missed
+  `SQL_ATTR_CONNECTION_TIMEOUT` deadline is `SQL_ERROR`/`HYT01` and keeps the
+  connection active with its children for a retry.
 - `SQLExecDirect` validates the text pointer and length before the round trip:
   a null `StatementText` is `HY009`, and a `TextLength` that is zero or negative
   other than `SQL_NTS` is `HY090` (the length is `SQLINTEGER`, so lengths above
   `i16::MAX` are valid). The request carries the query, `max_rows =
   PAGE_SIZE`, and the current APD bindings as `repeated Parameter`; a bound C
   value that cannot be converted to its SQL type fails before the round trip:
-  `HYC00` for a conversion this driver does not implement yet (data-at-execution,
-  the date/time SQL targets, approximate-to-decimal, and binary values), `07006`
-  for a pair with no defined conversion, `22018` for a non-numeric literal, `22001` for
+  `HYC00` for a defined conversion this driver does not implement yet
+  (`SQL_C_DEFAULT` to any target, and a character, exact-numeric, or
+  `SQL_C_NUMERIC` source to an interval target), `07006` for a pair with no
+  defined conversion, `22018` for a non-numeric literal, `22001` for
   fractional or whole-digit truncation of character data (including data longer
   than the bound `ColumnSize`), `22003` for an out-of-range numeric value, `07S01`
   for `SQL_DEFAULT_PARAM`, and `HY090` for an invalid length. An approximate
@@ -182,7 +197,10 @@ defines no wide form (`SQLSetDescRec`).
   can still execute and open a new cursor.
 - `SQLFreeHandle(SQL_HANDLE_STMT)` sends the same best-effort `free_stmt` with
   the connection and statement ids before the local free; the reply and any IPC
-  error are ignored.
+  error are ignored for the return code, but a failed notice records `08S01` on
+  the environment handle (and logs to stderr). A statement in `SQL_NEED_DATA`
+  is `SQL_ERROR`/`HY010` and stays valid so the sequence can continue or be
+  cancelled.
 - Descriptors: `SQLAllocHandle(SQL_HANDLE_DESC, dbc, &desc)` allocates an
   explicit connection-scoped descriptor and `SQLFreeHandle(SQL_HANDLE_DESC,
   desc)` frees it; the operations are host-local. Descriptors are connection
@@ -212,20 +230,73 @@ defines no wide form (`SQLSetDescRec`).
 - `SQLFetchScroll` positions and fetches a rowset over the static snapshot or
   the forward-only buffer. `SQL_FETCH_NEXT` is always available; `FIRST`,
   `LAST`, `PRIOR`, `ABSOLUTE`, and `RELATIVE` require the sidecar's static
-  cursor. An invalid orientation, a non-NEXT orientation on a forward-only or
-  non-scrollable cursor, `SQL_FETCH_BOOKMARK` with bookmarks off, and
-  `SQL_FETCH_RESUME` are `HY106`; an executed statement with no result set is
-  `24000`; an overlap with the start of the result is `01S06`; `SQL_NO_DATA`
+  cursor. `SQL_FETCH_BOOKMARK` is supported on a static cursor with
+  `SQL_ATTR_USE_BOOKMARKS` on and starts the rowset at the bookmark read from
+  `SQL_ATTR_FETCH_BOOKMARK_PTR` plus the call's offset; a null pointer, a zero
+  bookmark, or one outside the snapshot is `HY111`, while bookmarks off, or a
+  forward-only/non-scrollable cursor, is `HY106`. An invalid orientation,
+  `SQL_FETCH_RESUME`, and any other non-NEXT orientation on a forward-only or
+  non-scrollable cursor are `HY106`; an executed statement with no result set
+  is `24000`; an overlap with the start of the result is `01S06`; `SQL_NO_DATA`
   writes rows-fetched 0 and leaves the row statuses untouched. Bound-row and
   transport SQLSTATEs are `SQLFetch`'s.
 - `SQLExtendedFetch` is the ODBC 2.x rowset entrypoint over the same
   positioning engine (ADR 0010 decision 7). `SQL_ROWSET_SIZE` and
   `SQL_ATTR_ROW_ARRAY_SIZE` both set the rowset size; the call's `RowCountPtr`
   and per-row status array replace the 3.x attribute outputs, which are left
-  untouched. `SQL_ATTR_ROW_BIND_OFFSET_PTR` is ignored. A per-row warning is
-  `SQL_ROW_SUCCESS` and an all-error rowset is `SQL_SUCCESS_WITH_INFO`, each
-  opening its diagnostic group with `01S01`. Mixing with `SQLFetch` or
-  `SQLFetchScroll` on one cursor is `HY010`.
+  untouched. `SQL_ATTR_ROW_BIND_OFFSET_PTR` is ignored. `SQL_FETCH_BOOKMARK`
+  takes `FetchOffset` itself as the 4-byte fixed bookmark and ignores
+  `SQL_ATTR_FETCH_BOOKMARK_PTR`; a zero or out-of-range bookmark is `HY111`.
+  A per-row warning is `SQL_ROW_SUCCESS` and an all-error rowset is
+  `SQL_SUCCESS_WITH_INFO`, each opening its diagnostic group with `01S01`.
+  Mixing with `SQLFetch` or `SQLFetchScroll` on one cursor is `HY010`.
+- `SQLSetPos` is ANSI only (the reference defines no wide form) and operates
+  on the open static snapshot: `SQL_POSITION` is host-local, while
+  `SQL_REFRESH`, `SQL_UPDATE`, and `SQL_DELETE` send
+  `SetPosRequest { connection_id, statement_id, row_number (1-based absolute
+  row), operation, lock_type, repeated SetPosValue { column, value } }` only
+  when the sidecar advertised `supports_set_pos`; `SQL_POSITION` never crosses
+  the wire. It is exported and reported by `SQLGetFunctions` regardless of the
+  capability. Validation order: an unexecuted statement is `HY010` and an
+  executed statement with no open cursor is `24000`; an unknown
+  `Operation`/`LockType` is `HY092`; `SQL_ADD` and
+  `SQL_LOCK_EXCLUSIVE`/`SQL_LOCK_UNLOCK` are `HYC00`; a forward-only cursor is
+  `HY109`; a static cursor with no positioned rowset is `24000`; `RowNumber` 0
+  with `SQL_POSITION` is `HY109` and with the other operations is `HYC00`;
+  `RowNumber` past the rowset is `HY107`; a target row that was not fetched,
+  was deleted, or lies past the snapshot is `HY109` and its status element
+  becomes `SQL_ROW_ERROR`; UPDATE/DELETE at the effective
+  `SQL_CONCUR_READ_ONLY` is `HY092`; and REFRESH/UPDATE/DELETE without the
+  capability is `HYC00`. An UPDATE cell follows the reference: `SQL_NULL_DATA`
+  sends a null cell, `SQL_COLUMN_IGNORE` omits the column, a
+  data-at-execution length is `HYC00`, any other negative length is `HY090`, a
+  null data pointer on a column that is neither NULL nor ignored is `HY009`,
+  and no updatable column is `21S02`. The status array is updated
+  (`SQL_POSITION` unchanged; `SQL_REFRESH` `SQL_ROW_SUCCESS`; `SQL_UPDATE`
+  `SQL_ROW_UPDATED`; `SQL_DELETE` `SQL_ROW_DELETED`; failure
+  `SQL_ROW_ERROR`); a REFRESH reply installs its one-row `Page` and makes it
+  the current row, and UPDATE/DELETE reply `affected_rows = 1`. Every operation
+  positions the cursor on `RowNumber` (ADR 0010 decision 13); UPDATE/DELETE
+  positioning is currently open in `docs/deferred/open.md`
+  (`DEF-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row`). A
+  sidecar rejection is mapped through the reply, an unexpected reply is
+  `HY000`, and a transport failure is `08S01` with the sidecar shut down.
+- Bookmarks are supported on a static (scrollable) cursor only, gated by the
+  sidecar's `supports_bookmarks` hello bit (with `supports_static_cursor`;
+  ADR 0010 decision 12). A bookmark is the row's 1-based position in the
+  static snapshot; the variable form is 8 bytes little-endian and the fixed
+  form the low 4 bytes, and both are driver-defined protocol values.
+  `SQL_ATTR_USE_BOOKMARKS` and `SQL_ATTR_FETCH_BOOKMARK_PTR` are host-owned;
+  column 0 is bindable and readable only with bookmarks on
+  (`SQL_C_VARBOOKMARK`/`SQL_C_BINARY` in VARIABLE mode,
+  `SQL_C_BOOKMARK`/`SQL_C_ULONG` in FIXED mode), and with bookmarks on the
+  column-0 descriptor record is describeable once a result set exists
+  (`SQLDescribeCol(0)`/`SQLColAttribute(0)`; ADR 0010 decision 14), `07009`
+  only while bookmarks are off. `SQLGetInfo` adds the bookmark bits (see the
+  `SQLGetInfo` bullet), and a bookmark is valid only while the snapshot cursor
+  is open (`SQL_BOOKMARK_PERSISTENCE` 0). `SQLCloseCursor` and
+  `SQLFreeStmt(SQL_CLOSE)` end the snapshot; a later fetch is `HY010` (no
+  open cursor) before any bookmark read.
 - `SQLNumResultCols` is host-local and reads the statement's IRD record count; it
   sends nothing to the sidecar. A successful prepare or execute reports the IRD
   count (0 for a prepared or successfully executed non-query); a statement that
@@ -240,14 +311,18 @@ defines no wide form (`SQLSetDescRec`).
   undefined/reference-only).
 - `SQLDescribeCol` is host-local and reads the statement's IRD record; it sends
   nothing to the sidecar. It maps `name`/`type_code`/`column_size`/
-  `decimal_digits`/`nullable` to `ColumnName`/`NameLengthPtr`, `DataTypePtr`,
-  `ColumnSizePtr`, `DecimalDigitsPtr`, and `NullablePtr` (`SQL_NO_NULLS` 0 /
-  `SQL_NULLABLE` 1). A statement that is neither prepared nor executed, or
+  `decimal_digits`/`nullability` to `ColumnName`/`NameLengthPtr`, `DataTypePtr`,
+  `ColumnSizePtr`, `DecimalDigitsPtr`, and `NullablePtr` (the IRD tri-state:
+  `SQL_NO_NULLS` 0, `SQL_NULLABLE` 1, or `SQL_NULLABLE_UNKNOWN` 2; an absent
+  wire `Column.nullability` derives 0/1 from the legacy `nullable` bool). A
+  statement that is neither prepared nor executed, or
   whose directly executed cursor was closed, is `HY010`; closing an executed
   prepared statement's cursor restores the prepared IRD, so the described
   columns are available again. A prepared or executed non-query is
-  `07005` (checked before the column index); column 0
-  (bookmarks off) and a number past the result columns are `07009`; a negative
+  `07005` (checked before the column index); column 0 is the bookmark column
+  (ADR 0010 decision 14), describeable once the statement has a result set and
+  `07009` only while bookmarks are off; a number past the result columns is
+  `07009`; a negative
   `BufferLength` is `HY090`; a stale handle or disconnected connection is
   `SQL_INVALID_HANDLE`. The ANSI name is encoded in the active code page, at
   most `BufferLength` bytes including the NUL, and `NameLengthPtr` is the
@@ -263,10 +338,12 @@ defines no wide form (`SQLSetDescRec`).
   count and `07005` for every other field. A statement that is neither prepared
   nor executed, or whose directly executed cursor was closed, is `HY010`;
   closing an executed prepared statement's cursor restores the prepared IRD,
-  so its fields are available again. Column 0 (bookmarks off) and a number past
-  the result columns are
-  `07009`; an unknown field identifier is `HY091`; a negative `BufferLength` is
-  `HY090`; a stale handle or disconnected connection is `SQL_INVALID_HANDLE`.
+  so its fields are available again. Column 0 is the bookmark column (ADR 0010
+  decision 14), describeable once the statement has a result set and `07009`
+  only while bookmarks are off; a number past the result columns is `07009`;
+  an unknown field identifier is `HY091`; a negative `BufferLength` on a
+  character field is `HY090` and a numeric field ignores it; a stale handle or
+  disconnected connection is `SQL_INVALID_HANDLE`.
   Character fields use `CharacterAttributePtr`/`BufferLength`/`StringLengthPtr`
   and numeric fields use `NumericAttributePtr`; the unused arguments are
   ignored. ANSI text is encoded in the active code page at most
@@ -306,25 +383,47 @@ defines no wide form (`SQLSetDescRec`).
   dereferenced.
 - `SQLBindCol` is host-local ARD state and sends nothing to the sidecar; the
   next `SQLFetch` writes the binding (column-wise, single-row only). A null
-  `TargetValuePtr` unbinds and succeeds even when the column was not bound;
-  column 0 (bookmarks off) and a column past an executed or prepared result
-  are `07009`;
+  `TargetValuePtr` with a null `StrLen_or_IndPtr` unbinds and succeeds even
+  when the column was not bound; a null `TargetValuePtr` with a non-null
+  `StrLen_or_IndPtr` is an indicator-only binding that keeps the
+  length/indicator pointer and writes the converted length or `SQL_NULL_DATA`
+  with no data buffer (no `01004`); column 0 with a null `TargetValuePtr`
+  releases the bookmark binding regardless of `StrLen_or_IndPtr`; column 0
+  (bookmarks off) and a column past an executed or prepared result are
+  `07009`;
   an unknown C target is `HY003`; a negative `BufferLength` is `HY090`; a stale
   handle or disconnected connection is `SQL_INVALID_HANDLE`. Before an execute
-  the column check is deferred. `SQL_C_DEFAULT`, `SQL_C_NUMERIC`,
+  the column check is deferred. Column 0 is the bookmark column (ADR 0010
+  decision 12): with bookmarks off it is `07009` (after the C-type `HY003` and
+  negative-buffer `HY090` checks); `SQL_UB_VARIABLE` requires
+  `SQL_C_VARBOOKMARK` (else `07006`) and `BufferLength` 8 (else `HY090`);
+  `SQL_UB_FIXED` requires `SQL_C_BOOKMARK` (else `07006`). A bound bookmark
+  fetch writes the 1-based snapshot position at the mode's width (8-byte
+  little-endian for variable, 4-byte for fixed) and reports `SQL_NULL_DATA`
+  for a forward-only row. `SQL_C_DEFAULT`, `SQL_C_NUMERIC`,
   `SQL_C_BINARY`, `SQL_C_GUID`, and the interval C targets bind successfully
-  and their fetch conversion is implemented; `SQL_C_BINARY` accepts a binary
-  source only and reports `HYC00` for another source family. A failed bind
+  and their fetch conversion is implemented; `SQL_C_BINARY` converts every
+  representable source family to the canonical little-endian image (character
+  text bytes with the entrypoint's `01004` part read, exact numeric at its
+  natural width or exact decimal text, approximate IEEE-754 LE, one bit byte,
+  and the temporal `SQL_C_TYPE_*` struct bytes), and the non-character
+  families reject an undersized buffer with `22003`. A failed bind
   leaves the earlier binding
   unchanged and does not grow `SQL_DESC_COUNT`. `SQL_DESC_COUNT` is the highest
-  bound column; unbinding that column lowers the count to the highest remaining
-  binding. Bindings survive `SQLPrepare`, `SQLExecDirect`, `SQLCloseCursor`, and
-  `SQLFreeStmt(SQL_CLOSE)`; `SQLFreeStmt(SQL_UNBIND)` clears them and resets
-  `SQL_DESC_COUNT` to 0, and statement free drops them. A
+  bound column, including an indicator-only column; unbinding that column
+  lowers the count to the highest remaining binding. Bindings survive
+  `SQLPrepare`, `SQLExecDirect`, `SQLCloseCursor`, and
+  `SQLFreeStmt(SQL_CLOSE)`; `SQLFreeStmt(SQL_UNBIND)` clears the ordinary
+  column bindings and resets `SQL_DESC_COUNT` to 0 while keeping the bookmark
+  record and its binding, and statement free drops them. A
   bound fetch writes fixed targets at the C type's size (ignoring
   `BufferLength`) and character targets at `BufferLength` bytes with the
   converted length in the indicator; a NULL cell leaves the data buffer
-  untouched and sets `SQL_NULL_DATA`. Row-wise and array binding are
+  untouched and sets `SQL_NULL_DATA`. An indicator-only binding writes only
+  the indicator/octet-length cells (the converted length or `SQL_NULL_DATA`)
+  and no data buffer; conversion still runs, and a too-small `BufferLength`
+  reports the full converted length with `SQL_SUCCESS` (no `01004`). Row-wise
+  and array binding are
   implemented: `SQL_ATTR_ROW_BIND_TYPE` stores a positive row size in the ARD
   header, and `SQL_ATTR_ROW_ARRAY_SIZE`, `SQL_ATTR_ROW_STATUS_PTR`,
   `SQL_ATTR_ROWS_FETCHED_PTR`, and `SQL_ATTR_ROW_BIND_OFFSET_PTR` are honored
@@ -332,14 +431,30 @@ defines no wide form (`SQLSetDescRec`).
 - `SQLBindParameter` is host-local APD state and sends nothing to the sidecar
   at bind time. A `ParameterNumber` below
   1 is `07009`. `SQL_PARAM_INPUT`, `SQL_PARAM_INPUT_OUTPUT`, and
-  `SQL_PARAM_OUTPUT` are implemented (ADR 0004); only the ODBC 3.8 streamed
-  kinds (the Windows SDK values 8 and 16) are defined but unsupported
-  (`HYC00`), and any other value is `HY105`. An unknown `ValueType` is `HY003`
-  (the C targets above bind successfully) and an invalid `ParameterType` is
-  `HY004`; a null
-  `StrLen_or_IndPtr` is `HY009`; a negative `BufferLength` is `HY090`; a
-  `ColumnSize` that does not fit the descriptor's `SQLLEN`, or a negative
-  `DecimalDigits`, is `HY104`. A null
+  `SQL_PARAM_OUTPUT` are implemented (ADR 0004); the ODBC 3.8 streamed kinds
+  (the Windows SDK values 8 and 16) bind (`SQL_SUCCESS`), a kind-8 input bound
+  buffer is `07007` at execute, and the unimplemented streaming slice is
+  `HYC00` at execute before any request; any other value is `HY105`. An unknown
+  `ValueType` is `HY003` (the C targets above, and the date/time C targets
+  including the ODBC 2.x `SQL_C_DATE`/`SQL_C_TIME`/`SQL_C_TIMESTAMP`
+  identifiers 9/10/11, bind successfully) and an invalid `ParameterType` is
+  `HY004`; a null `StrLen_or_IndPtr` with a non-null
+  `ParameterValuePtr` is accepted for input, input/output, and output (the
+  reference assumes a non-NULL input value; character data is read
+  NUL-terminated and a fixed C type at its C size, and an output parameter
+  ignores the indicator at input); `SQL_PARAM_OUTPUT` with both
+  `ParameterValuePtr` and `StrLen_or_IndPtr` null discards the output value,
+  and a null value with an ordinary indicator (not `SQL_NULL_DATA` or a
+  data-at-execution marker) stays host-defined `HY009`; a negative
+  `BufferLength` is `HY090`; the `ColumnSize` and `DecimalDigits` arguments are
+  validated only for the SQL types the reference maps: `ColumnSize` as the
+  character/binary/datetime/interval length or the exact/approximate numeric
+  precision, and `DecimalDigits` as the
+  `SQL_TYPE_TIME`/`SQL_TYPE_TIMESTAMP`/interval-second precision or the
+  `SQL_NUMERIC`/`SQL_DECIMAL` scale. A mapped value outside the descriptor's
+  range is `HY104`; for every other type both arguments are ignored and do not
+  fail the bind, and an unrepresentable ignored `ColumnSize` records a
+  representable APD placeholder (the value is unused). A null
   `ParameterValuePtr` is not an unbind: it is a NULL parameter when the
   indicator is `SQL_NULL_DATA` or a data-at-execution marker, and any other
   indicator is `HY009`. A successful bind replaces an earlier binding for that
@@ -347,9 +462,37 @@ defines no wide form (`SQLSetDescRec`).
   records the C and SQL types, kind, value/indicator pointers, buffer length,
   `ColumnSize`, and `DecimalDigits`; a failed bind leaves the earlier binding
   unchanged. Each `SQLExecDirect`/`SQLExecute` snapshots the bindings and sends
-  them as `repeated Parameter { number, sql_type, value }`, converting the C
-  value to the bound SQL type (ADR 0004); bindings persist across executes until
-  `SQL_RESET_PARAMS` clears the APD (`SQL_UNBIND` resets the ARD instead).
+  them as `repeated Parameter { number, sql_type, value, input_output_type }`,
+  converting the C value to the bound SQL type (ADR 0004); `input_output_type`
+  is 0 for input, 2 for input/output, and 4 for output, and an output-only
+  parameter carries its direction with no input value. An output-capable
+  binding requires `HelloResponse.supports_output_parameters` (else `HYC00`
+  before any request); a successful reply writes
+  `OperationResponse.output_parameters` back into the bound buffers with the
+  SQL-to-C matrix (a NULL or absent value sets `SQL_NULL_DATA` and leaves the
+  data buffer untouched; a warning is `SQL_SUCCESS_WITH_INFO`). Bindings
+  persist across executes until `SQL_RESET_PARAMS` clears the APD
+  (`SQL_UNBIND` resets the ARD instead).
+- `SQLParamData` and `SQLPutData` drive data-at-execution (ANSI only). When a
+  binding's indicator is `SQL_DATA_AT_EXEC` or `SQL_LEN_DATA_AT_EXEC(length)`,
+  `SQLExecDirect`/`SQLExecute` validates the other bindings, checks the output
+  capability, enters the need-data state without sending a request, and
+  returns `SQL_NEED_DATA` (99). `SQLParamData` reports the bound
+  `ParameterValuePtr` token in ascending parameter order; a null `ValuePtrPtr`
+  while the sequence is active is `HY009`, a second `SQLParamData` without an
+  intervening `SQLPutData` is `HY010`, and a call with no active sequence is
+  `HY010`. `SQLPutData` supplies one chunk: `SQL_NULL_DATA` supplies NULL
+  (`HY020` for data after NULL or NULL after data), `SQL_DEFAULT_PARAM` is
+  `07S01`, a null `DataPtr` with a non-zero length is `HY009`, and any other
+  negative length except `SQL_NTS` is `HY090`; only character C data to a
+  character or binary SQL target may be chunked, and every other repeat is
+  `HY019`. `SQLPutData` outside the sequence or before the parameter's token
+  is reported is `HY010`. The final `SQLParamData` assembles the chunks and
+  executes once, returning the execute code (`SQL_NO_DATA` for a zero-row
+  searched DML); the sequence is cleared whether that execution succeeds or
+  fails. While a statement is in `SQL_NEED_DATA`, every other statement,
+  catalog, and descriptor entrypoint, `SQLSetConnectAttr`/`SQLSetConnectAttrW`,
+  `SQLDisconnect`, and `SQLFreeHandle(SQL_HANDLE_STMT)` are `HY010`.
 - `SQLSetStmtAttr` and `SQLGetStmtAttr` answer the attributes the host's own
   machinery needs and forward every other identifier by raw `SQL_ATTR_*` id and
   value to the sidecar as `set_attribute`/`get_attribute`, which owns the
@@ -359,14 +502,30 @@ defines no wide form (`SQLSetDescRec`).
   boundaries and reported as `SQL_NO_DATA` once reached);
   `SQL_ATTR_QUERY_TIMEOUT` stores any non-negative value (0 means no deadline)
   and bounds the statement's query requests; `SQL_ATTR_RETRIEVE_DATA` accepts
-  `SQL_RD_OFF`/`SQL_RD_ON`; the cursor family follows ADR 0010 decision 2 (a
-  static request the sidecar does not support, and a keyset/dynamic or
-  non-read-only concurrency request, are substituted with
-  `SQL_SUCCESS_WITH_INFO`/`01S02` and read back as forward-only and read-only,
-  and a substituted cursor value is restored on cursor close);
+  `SQL_RD_OFF`/`SQL_RD_ON`; the cursor family follows ADR 0010 decisions 2 and
+  13: a static request the sidecar does not support, and a keyset/dynamic
+  request, substitute static when the sidecar supports it and forward-only
+  otherwise, with `SQL_SUCCESS_WITH_INFO`/`01S02`; `SQL_CONCUR_LOCK` is
+  accepted when the sidecar supports both static cursors and positioned
+  updates, `SQL_CONCUR_VALUES`/`SQL_CONCUR_ROWVER` substitute
+  `SQL_CONCUR_LOCK` with `01S02` under that capability and
+  `SQL_CONCUR_READ_ONLY` otherwise, and a substituted cursor or concurrency
+  value is restored on cursor close; `SQL_ATTR_CURSOR_SCROLLABLE` accepts
+  `SQL_NONSCROLLABLE` and, with static support, `SQL_SCROLLABLE` (else
+  `HYC00`); `SQL_ATTR_CURSOR_SENSITIVITY` accepts `SQL_SENSITIVITY_UNSPECIFIED`
+  and, with static support, `SQL_SENSITIVITY_INSENSITIVE` (else `HYC00`);
+  `SQL_ATTR_KEYSET_SIZE` is host-owned (0 is accepted, a positive value stores
+  the request and substitutes the effective 0 with `01S02`, and a negative
+  value is `HY024`); `SQL_ATTR_USE_BOOKMARKS` accepts `SQL_UB_OFF`,
+  `SQL_UB_ON`/`SQL_UB_FIXED` (both 1, fixed mode), and `SQL_UB_VARIABLE`, with
+  a non-OFF value `HYC00` when the sidecar does not advertise
+  `supports_bookmarks` and any other value `HY024`;
+  `SQL_ATTR_FETCH_BOOKMARK_PTR` stores the address;
   `SQL_ATTR_ROW_BIND_TYPE` accepts `SQL_BIND_BY_COLUMN` or a non-negative row
-  size; `SQL_ATTR_ROW_ARRAY_SIZE` (with the `SQL_ROWSET_SIZE` alias) accepts any
-  value at or above 1; the row binding offset, row status, and rows-fetched
+  size; `SQL_ATTR_ROW_ARRAY_SIZE` (with the `SQL_ROWSET_SIZE` alias) accepts
+  `1..=65535` and rejects a larger value with `HY024`, leaving the stored value
+  unchanged; the ARD header `SQL_DESC_ARRAY_SIZE` shares the cap (`HY092` on
+  `SQLSetDescField`); the row binding offset, row status, and rows-fetched
   pointers are stored in the descriptor headers.
   `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC` accept an explicitly
   allocated descriptor on the statement's connection (a null handle or the
@@ -378,18 +537,17 @@ defines no wide form (`SQLSetDescRec`).
   row or past the end, it is `SQL_ERROR`/`24000`. Setting `SQL_ATTR_CONCURRENCY`,
   `SQL_ATTR_CURSOR_TYPE`, `SQL_ATTR_SIMULATE_CURSOR`, or `SQL_ATTR_USE_BOOKMARKS`
   while a cursor is open is `24000`, and on a prepared statement is `HY011`,
-  both before the value check (the last two are forwarded after that gate).
-  Setting `SQL_ATTR_MAX_ROWS` while a cursor is open is
+  both before the value check (only `SQL_ATTR_SIMULATE_CURSOR` is forwarded
+  after that gate). Setting `SQL_ATTR_MAX_ROWS` while a cursor is open is
   `SQL_SUCCESS_WITH_INFO`/`01S02`: the open cursor keeps its limit and the new
   value applies to later result sets. The sidecar owns the forwarded policy:
-  `SQL_ATTR_NOSCAN` stores off/on, bookmarks on and async on are `HYC00`, a
-  positive `SQL_ATTR_KEYSET_SIZE` substitutes 0 with `01S02` and a negative one
-  is `HY024`, `SQL_ATTR_AUTO_IPD`, `SQL_ATTR_METADATA_ID`,
-  `SQL_ATTR_MAX_LENGTH`, `SQL_ATTR_SIMULATE_CURSOR`, and the
-  parameter-array/bookmark-pointer group are `HYC00`, an out-of-set discrete
-  value is `HY024`, and an unknown identifier is `HY092`. A forward rejection is
-  mapped from the reply, a transport failure is `08S01` with the sidecar shut
-  down, a missed deadline is `HYT01`, and an unexpected reply is `HY000`.
+  `SQL_ATTR_NOSCAN` stores off/on, async on is `HYC00`, `SQL_ATTR_AUTO_IPD`,
+  `SQL_ATTR_METADATA_ID`, `SQL_ATTR_MAX_LENGTH`, `SQL_ATTR_SIMULATE_CURSOR`,
+  and the parameter-array/bookmark-pointer group are `HYC00`, an out-of-set
+  discrete value is `HY024`, and an unknown identifier is `HY092`. A forward
+  rejection is mapped from the reply, a transport failure is `08S01` with the
+  sidecar shut down, a missed deadline is `HYT01`, and an unexpected reply is
+  `HY000`.
   Integer output uses `SQLULEN`
   for `MAX_ROWS`/`ROW_ARRAY_SIZE`/`ROW_NUMBER` and `SQLUINTEGER` otherwise; a
   null output pointer writes nothing and succeeds. A stale or disconnected
@@ -450,16 +608,23 @@ defines no wide form (`SQLSetDescRec`).
   not exist (no wide form is needed for this function).
 - `SQLGetInfo` is connection-scoped. `SQL_DRIVER_NAME` (`"flex_odbc.dll"`),
   `SQL_DRIVER_VER` (the crate version in `##.##.####` form),
-  `SQL_DRIVER_ODBC_VER` (`"03.50"`), `SQL_MAX_CONCURRENT_ACTIVITIES` and its
+  `SQL_DRIVER_ODBC_VER` (`"03.50"`), `SQL_ODBC_VER` (the empty string, the
+  reference default for a driver), `SQL_MAX_CONCURRENT_ACTIVITIES` and its
   ODBC 2.0 alias `SQL_ACTIVE_STATEMENTS` (both InfoType 1, `SQLUSMALLINT` 1),
-  and `SQL_GETDATA_EXTENSIONS` (`SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER`,
-  `SQLUINTEGER` 3) are host-local; `SQL_DBMS_NAME` and `SQL_DBMS_VER` are
-  forwarded to the sidecar through the `get_info` request. The ADR 0010 §8
-  cursor values are host-local but connection-scoped because they depend on
-  the sidecar's `supports_static_cursor` bit: `SQL_SCROLL_OPTIONS`,
-  `SQL_SCROLL_CONCURRENCY`, `SQL_FETCH_DIRECTION`, `SQL_STATIC_SENSITIVITY`,
-  `SQL_ROW_UPDATES`, the forward-only and static cursor attribute pairs, the
-  keyset/dynamic attribute pairs, and
+  and `SQL_GETDATA_EXTENSIONS` (`SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER |
+  SQL_GD_BLOCK`, `SQLUINTEGER` 7) are host-local; `SQL_DBMS_NAME` and
+  `SQL_DBMS_VER` are forwarded to the sidecar through the `get_info` request.
+  The ADR 0010 §8 cursor values are host-local but connection-scoped because
+  they depend on the sidecar's `supports_static_cursor`, `supports_bookmarks`,
+  and `supports_set_pos` bits: `SQL_SCROLL_OPTIONS`, `SQL_SCROLL_CONCURRENCY`
+  (adds `SQL_SCCO_LOCK` with positioned updates), `SQL_FETCH_DIRECTION` (adds
+  `SQL_FD_FETCH_BOOKMARK` with bookmarks), `SQL_STATIC_SENSITIVITY`,
+  `SQL_ROW_UPDATES`, the forward-only and static cursor attribute pairs
+  (`SQL_STATIC_CURSOR_ATTRIBUTES1` adds `SQL_CA1_BOOKMARK` with bookmarks and
+  `SQL_CA1_POS_POSITION`/`_POS_UPDATE`/`_POS_DELETE`/`_POS_REFRESH`/
+  `_LOCK_NO_CHANGE` with positioned updates; `SQL_STATIC_CURSOR_ATTRIBUTES2`
+  adds `SQL_CA2_LOCK_CONCURRENCY` with positioned updates), the
+  keyset/dynamic attribute pairs, `SQL_BOOKMARK_PERSISTENCE` (0), and
   `SQL_CURSOR_COMMIT_BEHAVIOR`/`SQL_CURSOR_ROLLBACK_BEHAVIOR`
   (`SQL_CB_PRESERVE`). Every other ODBC 3.5-defined InfoType returns the
   reference default at its named width; ODBC-reserved-undefined values
@@ -470,7 +635,8 @@ defines no wide form (`SQLSetDescRec`).
   host-owned values are available on an
   allocated-but-never-connected DBC because the Windows DM probes
   `SQL_DRIVER_ODBC_VER` before connect to classify the driver as ODBC 3.x, and
-  are `08003` after a later disconnect.
+  are `08003` after a later disconnect except `SQL_ODBC_VER`, which stays
+  answerable.
   Character output always reports the untruncated ANSI byte count in
   `StringLengthPtr` (even for a null `InfoValuePtr`), copies at most
   `BufferLength - 1` bytes plus a terminator, and is
@@ -595,17 +761,27 @@ defines no wide form (`SQLSetDescRec`).
   `(connection_id, statement_id)`. A sidecar rejection is mapped from the
   operation reply, an unexpected response is `HY000`, and a transport failure
   is `08S01` with the sidecar shut down. Each function's ANSI and wide forms
-  install the same result set; see `docs/conformance-matrix.md` for the
-  per-function column lists.
+  install the same result set; see `docs/developer/conformance-matrix.md` for
+  the per-function column lists.
 - `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
   statement, including a prepared but not executed statement, is `HY010`; an
   executed statement without a fetched row (nothing
   fetched, or the cursor ran past the end) is `24000`; a column outside
-  `1..=result.columns.len()` is `07009`. The ANSI entrypoint supports the C
-  targets in `docs/test-specs/phase-2/sql-get-data-c-data-types.md`:
-  `SQL_C_CHAR`, `SQL_C_WCHAR`, the integer family (`STINYINT` through
-  `UBIGINT`), `SQL_C_FLOAT`, `SQL_C_DOUBLE`, `SQL_C_BIT`, and
-  `SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP`. Fixed targets ignore `BufferLength`,
+  `1..=result.columns.len()` is `07009`. A forward-only cursor with a rowset
+  size greater than 1 is `HY109`; a scrollable block rowset reads the
+  positioned row (the first row of the rowset after a fetch, or the row named
+  by `SQLSetPos(SQL_POSITION)`), and a positioned row that was deleted or
+  could not be fetched is `HY109` (ADR 0010 decision 15). The ANSI entrypoint
+  supports the C targets in
+  `docs/test-specs/phase-2/sql-get-data-c-data-types.md`: `SQL_C_CHAR`,
+  `SQL_C_WCHAR`, the integer family (`STINYINT` through `UBIGINT`),
+  `SQL_C_FLOAT`, `SQL_C_DOUBLE`, `SQL_C_BIT`, `SQL_C_TYPE_DATE`/`TIME`/
+  `TIMESTAMP` (with the ODBC 2.x `SQL_C_DATE`/`SQL_C_TIME`/`SQL_C_TIMESTAMP`
+  identifiers 9/10/11 selecting the same structures), `SQL_C_NUMERIC`,
+  `SQL_C_BINARY`, `SQL_C_GUID`, and every `SQL_C_INTERVAL_*`; `SQL_C_DEFAULT`
+  resolves to the column's default C type (`HYC00` when the SQL type has no
+  default). Character-to-numeric/temporal parsing and binary/GUID-to-character
+  rendering follow the appendix tables. Fixed targets ignore `BufferLength`,
   write exactly the C type's size, and report that size as the indicator.
   Character targets use `BufferLength` bytes, NUL-terminate, and report the
   converted byte length available before this call's truncation (the remaining
@@ -618,18 +794,43 @@ defines no wide form (`SQLSetDescRec`).
   canonical ODBC: bit `0`/`1`, decimals at their exact scale, doubles in
   shortest round-trip form, and timestamps `YYYY-MM-DD HH:MM:SS[.f...]` using
   the column's fractional digits. Error precedence: an unknown C identifier is
-  `HY003`; `SQL_C_BINARY` on a non-binary source is `HYC00` (the appendix
-  defines the pair but this driver implements no byte layout); a source/target
+  `HY003`; `SQL_C_BINARY` converts every representable source family to the
+  canonical little-endian image (character ANSI/UTF-16LE text bytes with the
+  entrypoint's `01004` part read, exact numeric at its natural width or exact
+  decimal text, approximate IEEE-754 LE, one bit byte, and the temporal
+  `SQL_C_TYPE_*` struct bytes), and the non-character families reject an
+  undersized buffer with `22003`; a source/target
   pair the appendix does not define is `07006`;
   whole-part loss is `22003`; fractional truncation is `01S07`; right
   truncation is `01004`. A negative buffer length is `HY090` and a null target
-  is `HY009`. Read state is keyed by `(column, target type)`: fixed targets are
-  consumed after one successful read, character part reads continue, and
-  fetch/execute/page replacement reset the read. A consumed column — including
-  a NULL cell — answers `SQL_NO_DATA` for every target. `SQLGetData` still reads a
-  cell for a column that is also bound (the captured bound-column `07009` is
-  Driver-Manager-only). There is no `SQLGetDataW`; `SQL_C_WCHAR` is the wide
-  result target.
+  is `HY009`. Column 0 is the bookmark column (ADR 0010 decision 12): with
+  bookmarks off it is `07009`; a non-bookmark C target is `HY003`; a variable
+  bookmark is 8 little-endian bytes and a fixed bookmark 4 bytes; a
+  forward-only row has no bookmark and sets `SQL_NULL_DATA` (a null indicator
+  is `22002`). Read state is keyed by `(column, target type)`: fixed targets are
+  consumed after one successful read, character and binary part reads continue,
+  and fetch/execute/page replacement reset the read. A consumed column —
+  including a NULL cell — answers `SQL_NO_DATA` for every target. `SQLGetData`
+  still reads a cell for a column that is also bound (the captured
+  bound-column `07009` is Driver-Manager-only). There is no `SQLGetDataW`;
+  `SQL_C_WCHAR` is the wide result target.
+- `SQLNativeSql` and `SQLNativeSqlW` are host-local: they return the normalized
+  ANSI text the host would put on the wire (ADR 0017 §2, §7), not the input
+  unchanged. Validation order: handle (`SQL_INVALID_HANDLE`), open connection
+  (`08003`), then arguments (null input `HY009`, negative `TextLength1` other
+  than `SQL_NTS` `HY090`, negative `BufferLength` only with a non-null
+  `OutStatementText` `HY090`). `SQL_NTS` uses the NUL-terminated length and an
+  explicit non-negative `TextLength1` selects that prefix. ANSI input is
+  decoded strictly from the active code page (`MB_ERR_INVALID_CHARS`); invalid
+  input is `SQL_ERROR`/`22018` and writes neither `OutStatementText` nor
+  `TextLength2Ptr`; the normalized text is re-encoded to the active code page.
+  `SQLNativeSqlW` normalizes the `SQLWCHAR` units directly and preserves lone
+  surrogates. A null `OutStatementText` writes no text and succeeds; otherwise
+  at most `BufferLength - 1` bytes (ANSI) or units (wide) plus a NUL are
+  copied, `TextLength2Ptr` is the untruncated byte/unit count (reported even
+  for a null output or zero `BufferLength`), and a buffer too small for the
+  text plus terminator warns `01004`. The wide form truncates at a unit
+  boundary and can split a surrogate pair.
 - `SQLEndTran` is the autocommit-only no-op: a connected DBC returns
   `SQL_SUCCESS` for `SQL_COMMIT` or `SQL_ROLLBACK`, and an ENV always returns
   `SQL_SUCCESS` for a valid completion type. An unconnected or disconnected DBC
@@ -651,12 +852,24 @@ defines no wide form (`SQLSetDescRec`).
 - Diagnostics are per handle: record numbers start at 1 (`SQLGetDiagRec` with
   `rec < 1` is `SQL_ERROR`), SQLSTATE is 5 bytes, truncation returns
   `SQL_SUCCESS_WITH_INFO` (with `01004` where a diagnostic is expected), and
-  negative buffer lengths are `SQL_ERROR`. `SQLGetDiagFieldW` mirrors the ANSI
-  form for the implemented fields (`NUMBER`, `RETURNCODE`, `SQLSTATE`, `NATIVE`,
-  `MESSAGE_TEXT`): `SQLSTATE` and `MESSAGE_TEXT` are UTF-16LE, its
-  `BufferLength` is a **byte** length that must be even and its
-  `StringLengthPtr` is a byte count (10 for `SQLSTATE`, 2 x units for a
-  message), unlike `SQLGetDiagRecW`'s unit counts; truncation is pair-safe
+  negative buffer lengths are `SQL_ERROR`. `SQLGetDiagField` answers the header
+  fields (`NUMBER`, `RETURNCODE`, `CURSOR_ROW_COUNT`, `ROW_COUNT`) without a
+  record number, and the record fields `SQLSTATE`, `NATIVE`, `MESSAGE_TEXT`,
+  `SQL_DIAG_CLASS_ORIGIN`, `SQL_DIAG_ROW_NUMBER`, and
+  `SQL_DIAG_COLUMN_NUMBER`. `SQL_DIAG_CLASS_ORIGIN` is the sidecar's value or
+  the derived default: `"ODBC 3.0"` for class `IM` or `HY` (including `HYTxx`;
+  the reference is ambiguous for `HY`, a documented deviation) and `"ISO 9075"`
+  for every other class. `SQL_DIAG_ROW_NUMBER` (`SQLLEN`) and
+  `SQL_DIAG_COLUMN_NUMBER` (`SQLINTEGER`) report the record's row/column or
+  `SQL_NO_ROW_NUMBER`/`SQL_NO_COLUMN_NUMBER` (-1) when unset.
+  `SQLGetDiagFieldW` mirrors the ANSI form for the implemented fields
+  (`NUMBER`, `RETURNCODE`, `CURSOR_ROW_COUNT`, `ROW_COUNT`, `SQLSTATE`,
+  `NATIVE`, `MESSAGE_TEXT`, `SQL_DIAG_CLASS_ORIGIN`, `SQL_DIAG_ROW_NUMBER`,
+  `SQL_DIAG_COLUMN_NUMBER`): `SQLSTATE`, `MESSAGE_TEXT`, and
+  `SQL_DIAG_CLASS_ORIGIN` are UTF-16LE, its `BufferLength` is a **byte** length
+  that must be even and its `StringLengthPtr` is a byte count (10 for
+  `SQLSTATE`, 2 x units for a message or class origin), unlike
+  `SQLGetDiagRecW`'s unit counts; truncation is pair-safe
   `SQL_SUCCESS_WITH_INFO`, header fields ignore `RecNumber`, record below 1 and
   an unknown identifier are `SQL_ERROR`, past the end is `SQL_NO_DATA`, and it
   posts no diagnostic for itself.

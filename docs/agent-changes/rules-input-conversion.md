@@ -2,9 +2,11 @@
 
 - Target: `.claude/rules/odbc-behavior.md`, the `SQLExecDirect` conversion
   sentence and the `SQLBindParameter` C-target sentence.
-- Status: proposal only; not applied. The task brief forbids writes under
-  `.claude/`, so a main session applies this file. Both **Before** fragments
-  were checked verbatim against the current rule file on 2026-12-15.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`), with
+  the `SQLExecDirect` fragment reconciled: `SQL_C_NUMERIC`, the date/time SQL
+  targets, binary values, and character-to-binary are now implemented, so the
+  rule lists only the conversions still unimplemented. The `SQLBindParameter`
+  date/time C-target addition was applied as written.
 - Contract: the `SQLBindParameter` reference
   (https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
   and its C-to-SQL conversion tables. Spec:

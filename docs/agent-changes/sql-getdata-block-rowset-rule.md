@@ -2,8 +2,7 @@
 
 - Target: `.claude/rules/odbc-behavior.md`, the `SQLGetInfo` and `SQLGetData`
   bullets.
-- Status: proposal only; not applied. The task brief forbids writes under
-  `.claude/`, so a main session applies this file.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`).
 - Contract: ADR 0010 decision 15 and the SQLGetData reference. Spec:
   `docs/test-specs/phase-2/sql-get-data-c-data-types.md`, section "Block rowset
   SQLGetData (Phase 9, host-local)". Host change: `sdk/src/odbc/info.rs`,

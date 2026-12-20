@@ -2,8 +2,9 @@
 
 - Target: `.claude/rules/odbc-behavior.md`, the `SQLExecDirect` bullet's list of
   conversions the driver does not implement yet.
-- Status: proposal only; not applied. The task brief forbids writes under
-  `.claude/`, so a main session applies this file.
+- Status: superseded and applied 2026-12-20 by the main session
+  (`docs/rules-sweep`): the `SQLExecDirect` conversion sentence now lists only
+  the conversions still unimplemented, and character-to-binary is implemented.
 - Contract: character C data (`SQL_C_CHAR`/`SQL_C_WCHAR`) to `SQL_BINARY`,
   `SQL_VARBINARY`, and `SQL_LONGVARBINARY` is now implemented. Spec:
   `docs/test-specs/phase-3/sql-bind-parameter-character-binary.md`. Host change:

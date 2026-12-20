@@ -3,7 +3,7 @@
 - Targets: `.claude/agents/architecture-evaluator.md`,
   `.claude/agents/document-cartographer.md`,
   `.claude/rules/odbc-behavior.md`, `.claude/rules/wire-protocol.md`
-- Status: open; apply after this PR merges. The lane cannot edit `.claude/`.
+- Status: applied 2026-12-20 by the main session (`docs/rules-sweep`).
 - Contract: `docs/README.md` (the docs index) and the pointer stubs at the old
   top-level paths.
 - Why: the user-facing guides moved into `docs/user/` (end-user docs) and
