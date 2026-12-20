@@ -1650,7 +1650,8 @@ mod tests {
     use crate::odbc::convert::types::{
         SQL_BINARY, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_NUMERIC, SQL_C_SLONG,
         SQL_C_TYPE_TIMESTAMP, SQL_C_ULONG, SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP,
-        SQL_DATE, SQL_DATETIME, SQL_INTEGER, SQL_NUMERIC, SQL_TIME, SQL_TIMESTAMP,
+        SQL_DATE, SQL_DATETIME, SQL_INTEGER, SQL_NUMERIC, SQL_TIME, SQL_TIMESTAMP, SQL_TYPE_DATE,
+        SQL_TYPE_TIME,
     };
     use crate::odbc::handles::{DbcId, DescriptorParent, StmtId};
     use crate::odbc::result_set::BookmarkMode;
@@ -5007,6 +5008,135 @@ mod tests {
         }
         assert_eq!(
             explicit.set_field(-1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(8)),
+            Err(DescriptorSetError::InvalidIndex)
+        );
+    }
+
+    #[test]
+    fn set_field_type_rejects_concise_datetime_and_interval_types() {
+        // The SQLSetDescField reference: trying to set SQL_DESC_TYPE to one of
+        // the concise datetime or interval types returns HY021. The verbose
+        // SQL_DATETIME (9) and SQL_INTERVAL (10) stay accepted in the
+        // SQL_DESC_TYPE argument position, and non-datetime concise types stay
+        // accepted.
+        let mut concise = vec![
+            SQL_TIMESTAMP,
+            SQL_TYPE_DATE,
+            SQL_TYPE_TIME,
+            SQL_TYPE_TIMESTAMP,
+        ];
+        concise.extend(101..=113);
+
+        // The ordinary record path is shared by every writable descriptor kind.
+        for descriptor in [
+            Descriptor::explicit(DbcId::from(1)),
+            Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1)),
+            Descriptor::implicit(DescriptorKind::Apd, StmtId::from(1)),
+            Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1)),
+        ] {
+            for type_code in &concise {
+                assert_eq!(
+                    descriptor.set_field(
+                        1,
+                        SQL_DESC_TYPE,
+                        DescriptorFieldValue::Integer(SQLLEN::from(*type_code)),
+                    ),
+                    Err(DescriptorSetError::InconsistentData),
+                    "record SQL_DESC_TYPE {type_code}"
+                );
+            }
+        }
+
+        // The bookmark record 0 path exists on an ARD and an explicit
+        // application descriptor.
+        for descriptor in [
+            Descriptor::explicit(DbcId::from(2)),
+            Descriptor::implicit(DescriptorKind::Ard, StmtId::from(2)),
+        ] {
+            for type_code in &concise {
+                assert_eq!(
+                    descriptor.set_field(
+                        0,
+                        SQL_DESC_TYPE,
+                        DescriptorFieldValue::Integer(SQLLEN::from(*type_code)),
+                    ),
+                    Err(DescriptorSetError::InconsistentData),
+                    "bookmark SQL_DESC_TYPE {type_code}"
+                );
+            }
+        }
+
+        // Verbose SQL_DATETIME (9) and SQL_INTERVAL (10) remain accepted in
+        // the SQL_DESC_TYPE argument position; 10 is verbose SQL_INTERVAL
+        // here, not concise SQL_TIME.
+        for descriptor in [
+            Descriptor::explicit(DbcId::from(3)),
+            Descriptor::implicit(DescriptorKind::Ard, StmtId::from(3)),
+        ] {
+            for rec in [0, 1] {
+                for type_code in [SQL_DATETIME, SQL_INTERVAL_TYPE_CODE] {
+                    assert_eq!(
+                        descriptor.set_field(
+                            rec,
+                            SQL_DESC_TYPE,
+                            DescriptorFieldValue::Integer(SQLLEN::from(type_code)),
+                        ),
+                        Ok(()),
+                        "verbose SQL_DESC_TYPE {type_code} at record {rec}"
+                    );
+                }
+            }
+        }
+
+        // Non-datetime concise types remain accepted on both paths.
+        for type_code in [SQL_C_SLONG, SQL_INTEGER, SQL_C_CHAR, SQL_C_BINARY] {
+            let descriptor = Descriptor::explicit(DbcId::from(4));
+            for rec in [0, 1] {
+                assert_eq!(
+                    descriptor.set_field(
+                        rec,
+                        SQL_DESC_TYPE,
+                        DescriptorFieldValue::Integer(SQLLEN::from(type_code)),
+                    ),
+                    Ok(()),
+                    "non-datetime SQL_DESC_TYPE {type_code} at record {rec}"
+                );
+            }
+        }
+
+        // Error precedence: the IRD rule (HY016) and the record-index rule
+        // (07009) outrank the value rule.
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(4));
+        for rec in [0, 1] {
+            assert_eq!(
+                ird.set_field(
+                    rec,
+                    SQL_DESC_TYPE,
+                    DescriptorFieldValue::Integer(SQLLEN::from(SQL_TYPE_DATE)),
+                ),
+                Err(DescriptorSetError::ImplementationRow)
+            );
+        }
+        for descriptor in [
+            Descriptor::implicit(DescriptorKind::Apd, StmtId::from(4)),
+            Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(4)),
+        ] {
+            assert_eq!(
+                descriptor.set_field(
+                    0,
+                    SQL_DESC_TYPE,
+                    DescriptorFieldValue::Integer(SQLLEN::from(SQL_TYPE_DATE)),
+                ),
+                Err(DescriptorSetError::InvalidIndex)
+            );
+        }
+        let explicit = Descriptor::explicit(DbcId::from(5));
+        assert_eq!(
+            explicit.set_field(
+                -1,
+                SQL_DESC_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_TYPE_DATE)),
+            ),
             Err(DescriptorSetError::InvalidIndex)
         );
     }

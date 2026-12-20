@@ -1902,6 +1902,8 @@ fn set_desc_rec_through_the_dll() {
         unsafe { library.get(b"SQLSetDescRec\0") }.expect("SQLSetDescRec");
     let set_desc_field: Symbol<'_, SetDescFieldFn> =
         unsafe { library.get(b"SQLSetDescField\0") }.expect("SQLSetDescField");
+    let set_desc_field_w: Symbol<'_, SetDescFieldWFn> =
+        unsafe { library.get(b"SQLSetDescFieldW\0") }.expect("SQLSetDescFieldW");
     let get_desc_field: Symbol<'_, GetDescFieldFn> =
         unsafe { library.get(b"SQLGetDescField\0") }.expect("SQLGetDescField");
     let get_desc_rec: Symbol<'_, GetDescRecFn> =
@@ -2225,6 +2227,155 @@ fn set_desc_rec_through_the_dll() {
             numeric(desc, 1, SQL_DESC_DATETIME_INTERVAL_CODE),
             (SQL_SUCCESS, 2)
         );
+
+        // SQL_DESC_TYPE rejects the concise datetime and interval types with
+        // HY021 (the reference's SQL_DESC_TYPE rule). The verbose SQL_DATETIME
+        // (9) and SQL_INTERVAL (10) stay accepted in this argument position,
+        // and non-datetime concise types stay accepted.
+        let state = |handle: SqlHandle| diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, handle);
+        let mut ard: SqlHandle = std::ptr::null_mut();
+        let mut apd: SqlHandle = std::ptr::null_mut();
+        let mut ird: SqlHandle = std::ptr::null_mut();
+        for (attribute, slot) in [
+            (SQL_ATTR_APP_ROW_DESC, &mut ard as *mut SqlHandle),
+            (SQL_ATTR_APP_PARAM_DESC, &mut apd as *mut SqlHandle),
+            (SQL_ATTR_IMP_ROW_DESC, &mut ird as *mut SqlHandle),
+        ] {
+            assert_eq!(
+                get_stmt_attr(stmt, attribute, slot.cast(), 0, std::ptr::null_mut()),
+                SQL_SUCCESS
+            );
+            assert!(!(*slot).is_null(), "attribute {attribute} handle");
+        }
+        let concise_datetime_and_interval = [
+            SQL_TIMESTAMP,
+            SQL_TYPE_DATE,
+            SQL_TYPE_TIME,
+            SQL_TYPE_TIMESTAMP,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+        ];
+        for handle in [desc, ard, apd, ipd] {
+            for type_code in concise_datetime_and_interval {
+                assert_eq!(
+                    set_desc_field(
+                        handle,
+                        1,
+                        SQL_DESC_TYPE,
+                        descriptor_integer(isize::from(type_code)),
+                        0,
+                    ),
+                    SQL_ERROR,
+                    "record SQL_DESC_TYPE {type_code}"
+                );
+                assert_eq!(
+                    state(handle),
+                    *b"HY021",
+                    "record SQL_DESC_TYPE {type_code}"
+                );
+            }
+        }
+        // The bookmark record 0 path on the explicit descriptor and the ARD.
+        for handle in [desc, ard] {
+            for type_code in concise_datetime_and_interval {
+                assert_eq!(
+                    set_desc_field(
+                        handle,
+                        0,
+                        SQL_DESC_TYPE,
+                        descriptor_integer(isize::from(type_code)),
+                        0,
+                    ),
+                    SQL_ERROR,
+                    "bookmark SQL_DESC_TYPE {type_code}"
+                );
+                assert_eq!(
+                    state(handle),
+                    *b"HY021",
+                    "bookmark SQL_DESC_TYPE {type_code}"
+                );
+            }
+        }
+        // Verbose SQL_DATETIME (9) and SQL_INTERVAL (10) stay accepted.
+        for handle in [desc, ard] {
+            for rec in [0, 1] {
+                for type_code in [SQL_DATETIME, SQL_INTERVAL] {
+                    assert_eq!(
+                        set_desc_field(
+                            handle,
+                            rec,
+                            SQL_DESC_TYPE,
+                            descriptor_integer(isize::from(type_code)),
+                            0,
+                        ),
+                        SQL_SUCCESS,
+                        "verbose SQL_DESC_TYPE {type_code} at record {rec}"
+                    );
+                }
+            }
+        }
+        // Non-datetime concise types stay accepted.
+        for rec in [0, 1] {
+            assert_eq!(
+                set_desc_field(
+                    desc,
+                    rec,
+                    SQL_DESC_TYPE,
+                    descriptor_integer(isize::from(SQL_C_SLONG)),
+                    0,
+                ),
+                SQL_SUCCESS,
+                "non-datetime SQL_DESC_TYPE at record {rec}"
+            );
+        }
+        // The wide entrypoint shares the set path.
+        assert_eq!(
+            set_desc_field_w(
+                desc,
+                1,
+                SQL_DESC_TYPE,
+                descriptor_integer(isize::from(SQL_TYPE_DATE)),
+                0,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(state(desc), *b"HY021");
+        // Error precedence: IRD is HY016; APD/IPD record 0 is 07009.
+        assert_eq!(
+            set_desc_field(
+                ird,
+                1,
+                SQL_DESC_TYPE,
+                descriptor_integer(isize::from(SQL_TYPE_DATE)),
+                0,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(state(ird), *b"HY016");
+        for handle in [apd, ipd] {
+            assert_eq!(
+                set_desc_field(
+                    handle,
+                    0,
+                    SQL_DESC_TYPE,
+                    descriptor_integer(isize::from(SQL_TYPE_DATE)),
+                    0,
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(state(handle), *b"07009");
+        }
 
         // A null DataPtr releases the record and shrinks the count.
         assert_eq!(

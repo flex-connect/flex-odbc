@@ -226,6 +226,16 @@ The values in the SQL\_DESC\_CONCISE\_TYPE, SQL\_DESC\_TYPE, and SQL\_DESC\_DATE
 
 If SQL\_DESC\_CONCISE\_TYPE is set to a concise data type other than an interval or datetime data type, the SQL\_DESC\_TYPE field is set to the same value and the SQL\_DESC\_DATETIME\_INTERVAL\_CODE field is set to 0.
 
+**SQL\_DESC\_TYPE [All]** This SQLSMALLINT record field specifies the concise SQL or C data type for all data types except datetime and interval data types. For the datetime and interval data types, this field specifies the verbose data type, which is SQL\_DATETIME or SQL\_INTERVAL.
+
+Whenever this field contains SQL\_DATETIME or SQL\_INTERVAL, the SQL\_DESC\_DATETIME\_INTERVAL\_CODE field must contain the appropriate subcode for the concise type. For datetime data types, SQL\_DESC\_TYPE contains SQL\_DATETIME, and the SQL\_DESC\_DATETIME\_INTERVAL\_CODE field contains a subcode for the specific datetime data type. For interval data types, SQL\_DESC\_TYPE contains SQL\_INTERVAL and the SQL\_DESC\_DATETIME\_INTERVAL\_CODE field contains a subcode for the specific interval data type.
+
+The values in the SQL\_DESC\_TYPE and SQL\_DESC\_CONCISE\_TYPE fields are interdependent. Each time one of the fields is set, the other must also be set. SQL\_DESC\_TYPE can be set by a call to **SQLSetDescField** or **SQLSetDescRec**. SQL\_DESC\_CONCISE\_TYPE can be set by a call to **SQLBindCol** or **SQLBindParameter**, or **SQLSetDescField**.
+
+If SQL\_DESC\_TYPE is set to a concise data type other than an interval or datetime data type, the SQL\_DESC\_CONCISE\_TYPE field is set to the same value and the SQL\_DESC\_DATETIME\_INTERVAL\_CODE field is set to 0.
+
+If SQL\_DESC\_TYPE is set to the verbose datetime or interval data type (SQL\_DATETIME or SQL\_INTERVAL) and the SQL\_DESC\_DATETIME\_INTERVAL\_CODE field is set to the appropriate subcode, the SQL\_DESC\_CONCISE TYPE field is set to the corresponding concise type. Trying to set SQL\_DESC\_TYPE to one of the concise datetime or interval types will return SQLSTATE HY021 (Inconsistent descriptor information).
+
 **SQL\_DESC\_DATA\_PTR [Application descriptors and IPDs]** This SQLPOINTER record field points to a variable that will contain the parameter value (for APDs) or the column value (for ARDs). This field is a *deferred field*. It is not used at the time it is set but is used at a later time by the driver to retrieve data.
 
 The column specified by the SQL\_DESC\_DATA\_PTR field of the ARD is unbound if the *TargetValuePtr* argument in a call to **SQLBindCol** is a null pointer or if the SQL\_DESC\_DATA\_PTR field in the ARD is set by a call to **SQLSetDescField** or **SQLSetDescRec** to a null pointer. Other fields are not affected if the SQL\_DESC\_DATA\_PTR field is set to a null pointer.
@@ -635,15 +645,19 @@ ADR 0010 decision-12 single-cell bookmark binding.
   documented deviation. The two scenarios replay green now only because the
   host also rejects the not-yet-implemented field; the implementation commit
   moves them to `PENDING_REPLAY` (conflict 13).
-- **Type propagation is limited to the verbose `SQL_DESC_TYPE` family.** The
-  reference's TYPE/CONCISE_TYPE defaulting and the
-  TYPE↔DATETIME_INTERVAL_CODE interdependency are a separate model
-  (`docs/deferred.md`); this slice only stores and reads each field. The
+- **Type propagation is limited to the verbose `SQL_DESC_TYPE` family; concise
+  datetime/interval `SQL_DESC_TYPE` writes are rejected.** The reference's
+  TYPE/CONCISE_TYPE defaulting and the TYPE↔DATETIME_INTERVAL_CODE
+  interdependency are a separate model (`docs/deferred.md`); this slice stores
+  and reads each field, except that a `SQL_DESC_TYPE` write of a concise
+  datetime or interval type is `SQL_ERROR`/`HY021` (the host rule below). The
   phase-3 datetime descriptor slice (`3-sql-bind-parameter-apd-datetime-fields`)
   added the verbose `SQL_DESC_TYPE` (`SQL_DATETIME`/`SQL_INTERVAL`) → concise
   derivation and the subcode re-derivation for a verbose type; a
   `DATETIME_INTERVAL_CODE` write on a concise record still only overrides the
-  code, and no scenario asserts a propagation change.
+  code (deferred
+  `DEF-2026-12-19-datetime-interval-code-write-does-not-rederive-the-concise-type`),
+  and no scenario asserts a propagation change.
 - **Record unbinding is out of scope.** The page's rule that setting any field
   other than `SQL_DESC_COUNT` or the deferred pointers makes the record
   unbound is not implemented or asserted by these scenarios. No scenario reads
@@ -655,6 +669,62 @@ ADR 0010 decision-12 single-cell bookmark binding.
 - **Wide entrypoint.** `SQLSetDescFieldW` pointer and integer writes reach the
   same set path, so the field extension applies there too. Its character rules
   are unchanged; no new wide scenario is added.
+
+## Host rule: `SQL_DESC_TYPE` concise datetime/interval rejection (`HY021`)
+
+The reference's `SQL_DESC_TYPE` paragraph (verbatim in the digest) says:
+"Trying to set SQL_DESC_TYPE to one of the concise datetime or interval types
+will return SQLSTATE HY021 (Inconsistent descriptor information)." The host
+enforces that rule on the `SQL_DESC_TYPE` write itself.
+
+- **Rejected set.** A `SQL_DESC_TYPE` write whose value is a concise datetime
+  or interval type is `SQL_ERROR`/`HY021`
+  (`DescriptorSetError::InconsistentData`): `SQL_TIMESTAMP` (11, the ODBC 2.x
+  concise timestamp), `SQL_TYPE_DATE` (91), `SQL_TYPE_TIME` (92),
+  `SQL_TYPE_TIMESTAMP` (93), and the thirteen interval types
+  `SQL_INTERVAL_YEAR` through `SQL_INTERVAL_MINUTE_TO_SECOND` (101..=113). The
+  C identifiers `SQL_C_TYPE_DATE`/`SQL_C_TYPE_TIME`/`SQL_C_TYPE_TIMESTAMP`
+  share the 91/92/93 values and are rejected the same way.
+- **Verbose exception.** `SQL_DATETIME` (9) and `SQL_INTERVAL` (10) remain
+  accepted in the `SQL_DESC_TYPE` argument position. The value 10 is verbose
+  `SQL_INTERVAL` here, not concise `SQL_TIME`; the verbose family keeps its
+  existing concise-type derivation from `SQL_DESC_DATETIME_INTERVAL_CODE`
+  (subcode 0 on the bookmark record). `SQL_DESC_CONCISE_TYPE` is unchanged: it
+  still accepts the concise datetime and interval types (including 10 as
+  concise `SQL_TIME`).
+- **Non-datetime concise types.** Every other concise type (for example
+  `SQL_C_SLONG`, `SQL_INTEGER`, `SQL_C_CHAR`, `SQL_C_BINARY`) remains accepted
+  and stored as before.
+- **Descriptor-kind applicability.** The rule lives in the shared record set
+  path, so it is field-wide: the ordinary record path (`set_record_numeric`)
+  rejects the concise datetime/interval value on an ARD, APD, IPD, and an
+  explicitly allocated application descriptor; the bookmark record 0 path
+  (`set_bookmark_field`) rejects it on an ARD and an explicitly allocated
+  application descriptor. On the IRD the write is still `SQL_ERROR`/`HY016`
+  (the IRD rule outranks the value rule); on an APD or IPD record 0 it is
+  still `SQL_ERROR`/`07009` (the record-index rule outranks the value rule).
+  A negative `RecNumber` is still `07009`.
+- **Error precedence.** `HY016` for an IRD write and `07009` for a negative
+  record or an APD/IPD record 0 are checked before the value rule; the `HY021`
+  value rule applies only when the write reaches the record's `SQL_DESC_TYPE`
+  arm. A failed write leaves the record undefined (page note); no test reads
+  the record after the failure.
+- **Wide entrypoint.** `SQLSetDescFieldW` shares the set path, so the same
+  rejection applies there; no new wide scenario is added.
+- **`SQLSetDescRec` is out of scope.** This fix changes only the
+  `SQLSetDescField`/`SQLSetDescFieldW` `SQL_DESC_TYPE` write. `SQLSetDescRec`
+  keeps its existing behavior (it accepts the verbose `SQL_DATETIME`/
+  `SQL_INTERVAL` `Type` and derives the concise type from `SubType`; its
+  consistency check is unchanged).
+- **No capture.** No scenario sets `SQL_DESC_TYPE` (the existing scenarios
+  only read it), so this rule adds no `ScenarioDefinition`, no
+  `REQUIRED_SCENARIOS` entry, no `replay`/`portability` value, and no
+  `test-data/expected/*` or baseline change. The reference decides the
+  behavior; the executable oracles are the unit test
+  `descriptor.rs::set_field_type_rejects_concise_datetime_and_interval_types`
+  and the folded ABI assertions in
+  `sdk/abi-tests/tests/statement_descriptor.rs::set_desc_rec_through_the_dll`
+  (the existing `SQLSetDescField` section).
 
 ## Host rule: `SQL_DESC_ARRAY_SIZE` host cap (`HY092`)
 
@@ -720,6 +790,7 @@ reference header table marks it ARD: R/W, APD: R/W). The host caps it at
 - `set_desc_field_ird_numeric_field_read_only` - a new writable record field (PRECISION) is read-only on the IRD: HY016.
 - `set_desc_field_application_descriptor_implementation_fields_rejected` - `SQL_DESC_UNNAMED` on the ARD and `SQL_DESC_PARAMETER_TYPE` on the APD are HY091 (the table's "Unused").
 - `set_desc_field_array_size_above_cap` - **host-only, no capture:** a `SQL_DESC_ARRAY_SIZE` header write above the host cap `65535` on an application descriptor is `SQL_ERROR`/`HY092` and leaves the previous value unchanged; `1..=65535` store. Planned unit `descriptor.rs::array_size_rejects_values_above_the_host_cap`; no `ScenarioDefinition` and no `REQUIRED_SCENARIOS` change.
+- `SQL_DESC_TYPE` concise datetime/interval rejection - **host-only, no capture:** a `SQL_DESC_TYPE` write of 11, 91/92/93, or 101..=113 is `SQL_ERROR`/`HY021` on the ordinary record path and the bookmark record 0 path; verbose 9/10 and non-datetime concise types stay accepted; IRD stays `HY016` and APD/IPD record 0 stays `07009`. Unit `descriptor.rs::set_field_type_rejects_concise_datetime_and_interval_types`; folded ABI assertions in `set_desc_rec_through_the_dll`; no `ScenarioDefinition` and no `REQUIRED_SCENARIOS` change.
 - `SQL_DESC_DATETIME_INTERVAL_PRECISION` is not captured; it is deferred (conflict 18).
 
 ## Expected outcomes
@@ -732,6 +803,7 @@ reference header table marks it ARD: R/W, APD: R/W). The host caps it at
 | `set_desc_field_explicit_header_round_trip`: GET ARRAY_STATUS_PTR, BIND_OFFSET_PTR | SQL_SUCCESS | - | return, result; set true (x2) |
 | `set_desc_field_explicit_header_round_trip`: SET ARRAY_STATUS_PTR null, BIND_OFFSET_PTR null; GET both | SQL_SUCCESS | - | return; SET return; GET set false (x2) |
 | `set_desc_field_array_size_above_cap` (host-only, no capture): SET ARRAY_SIZE 65535, then 65536, on an application descriptor | SQL_SUCCESS / SQL_ERROR | - / HY092 | 65535 stores and reads back; 65536 leaves 65535 unchanged; planned unit `descriptor.rs::array_size_rejects_values_above_the_host_cap` |
+| `SQL_DESC_TYPE` concise datetime/interval rejection (host-only, no capture): SET `SQL_DESC_TYPE` 11, 91/92/93, 101..=113 on a record or bookmark record | SQL_ERROR | HY021 | return, sql_state; verbose 9/10 and non-datetime concise types SQL_SUCCESS; IRD HY016; APD/IPD record 0 07009; unit `descriptor.rs::set_field_type_rejects_concise_datetime_and_interval_types` and folded ABI assertions in `set_desc_rec_through_the_dll` |
 | `set_desc_field_explicit_record_round_trip`: SET CONCISE_TYPE 1, OCTET_LENGTH 32, DATA_PTR, INDICATOR_PTR, OCTET_LENGTH_PTR | SQL_SUCCESS | - | return (x5) |
 | `set_desc_field_explicit_record_round_trip`: GET CONCISE_TYPE, TYPE, OCTET_LENGTH | SQL_SUCCESS | - | return, result; 1, 1, 32 |
 | `set_desc_field_explicit_record_round_trip`: GET DATA_PTR, INDICATOR_PTR, OCTET_LENGTH_PTR | SQL_SUCCESS | - | return, result; set true (x3) |
@@ -862,6 +934,45 @@ scenarios on purpose: the ABI test is the executable oracle for the
 reference-derived rule, while the captured rows are `PENDING_REPLAY` because
 SQLSRV32 accepts the write.
 
+## Host-only ABI cases: `SQL_DESC_TYPE` concise datetime/interval rejection (`HY021`)
+
+No `ScenarioDefinition` is added: no scenario sets `SQL_DESC_TYPE` (the
+existing scenarios only read it), and the reference decides the behavior.
+These rows are host-defined (`replay` none, `portability` portable) and do not
+enter the captured replay set. They are exercised in the folded assertions in
+`sdk/abi-tests/tests/statement_descriptor.rs::set_desc_rec_through_the_dll`
+(the existing `SQLSetDescField` section) plus the unit test
+`descriptor.rs::set_field_type_rejects_concise_datetime_and_interval_types`.
+
+Setup: mock-sidecar config; allocate ENV/DBC/STM; `SQLDriverConnect` with
+`DSN=mock;` (`SQL_NTS`); read the implicit descriptors through `SQLGetStmtAttr`
+(`SQL_ATTR_APP_ROW_DESC` 10010, `SQL_ATTR_APP_PARAM_DESC` 10011,
+`SQL_ATTR_IMP_ROW_DESC` 10012, `SQL_ATTR_IMP_PARAM_DESC` 10013); allocate one
+explicit descriptor where a row names `desc`. A failed call is checked with
+`SQLGetDiagRec(SQL_HANDLE_DESC, handle, 1, ...)` and the SQLSTATE must match
+exactly.
+
+| Case | Call | Return | SQLSTATE |
+| --- | --- | --- | --- |
+| `desc_type_concise_timestamp_2x` | explicit record 1, `SQL_DESC_TYPE` 11 | SQL_ERROR | HY021 |
+| `desc_type_concise_date` | explicit record 1, `SQL_DESC_TYPE` 91 | SQL_ERROR | HY021 |
+| `desc_type_concise_time` | explicit record 1, `SQL_DESC_TYPE` 92 | SQL_ERROR | HY021 |
+| `desc_type_concise_timestamp` | explicit record 1, `SQL_DESC_TYPE` 93 | SQL_ERROR | HY021 |
+| `desc_type_concise_interval` | explicit record 1, `SQL_DESC_TYPE` 101..=113 | SQL_ERROR | HY021 |
+| `desc_type_concise_on_ard_apd_ipd` | ARD/APD/IPD record 1, `SQL_DESC_TYPE` 91 | SQL_ERROR | HY021 |
+| `desc_type_concise_bookmark` | explicit/ARD record 0, `SQL_DESC_TYPE` 91 | SQL_ERROR | HY021 |
+| `desc_type_verbose_datetime` | explicit/ARD record 1 and 0, `SQL_DESC_TYPE` 9 | SQL_SUCCESS | - |
+| `desc_type_verbose_interval` | explicit/ARD record 1 and 0, `SQL_DESC_TYPE` 10 | SQL_SUCCESS | - |
+| `desc_type_non_datetime` | explicit record 1 and 0, `SQL_DESC_TYPE` `SQL_C_SLONG` | SQL_SUCCESS | - |
+| `desc_type_concise_on_ird` | IRD record 1, `SQL_DESC_TYPE` 91 | SQL_ERROR | HY016 |
+| `desc_type_concise_apd_ipd_record_zero` | APD/IPD record 0, `SQL_DESC_TYPE` 91 | SQL_ERROR | 07009 |
+| `desc_type_concise_wide` | wide `SQLSetDescFieldW` explicit record 1, `SQL_DESC_TYPE` 91 | SQL_ERROR | HY021 |
+
+The `desc_type_concise_*` rows pin the rejected set and the shared record and
+bookmark paths; the verbose and non-datetime rows pin the exception; the IRD
+and record-zero rows pin error precedence. `SQLSetDescRec` is out of scope and
+has no row.
+
 ## Replay plan
 - `DriverApi` methods needed in `test-harness/src/lib.rs` (matching the capture helpers in `ScenarioContext.cs`):
   - `set_desc_field_numeric(&self, desc: SQLHDESC, rec: SQLSMALLINT, field: SQLSMALLINT, value: SQLLEN, buffer_length: SQLINTEGER) -> SQLRETURN` - passes `value` in `ValuePtr` (not a pointer to it) and the recorded `buffer_length`.
@@ -882,6 +993,7 @@ SQLSRV32 accepts the write.
 - This `22001` rule adds no `ScenarioDefinition` and no `REQUIRED_SCENARIOS` entry, and no baseline is re-captured. The pre-existing 19 scenarios keep their classification. The over-long `SQL_DESC_NAME` case is uncapturable (SQLSRV32 `HY092`, conflict 1); its executable oracle is the host-only ABI test `set_desc_field_identifier_length_through_the_dll` listed above. Those rows have replay `none` and do not change the golden or `PENDING_REPLAY` sets.
 - The `SQL_DESC_ARRAY_SIZE` host cap (`set_desc_field_array_size_above_cap`) is **host-only, reference-derived, no capture**: it adds no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no `replay`/`portability` value, and no `PENDING_REPLAY` entry, and no baseline is re-captured. The executable oracle is the planned unit test `descriptor.rs`; the `65535` constant is shared with the array-binding spec's `SQL_ATTR_ROW_ARRAY_SIZE`/`SQL_ROWSET_SIZE` path, but the rejection SQLSTATE differs by function — `HY092` here and `HY024` there — because each function's own SQLSTATE table governs its call.
 - The DATA_PTR type/negative-length rows add no scenario: SQLSRV32 rejects the invalid type at the type write, so a record with an invalid declared type is unreachable after that failure. The executable oracle is the host-only ABI test `set_desc_field_data_ptr_check_through_the_dll` and a unit test on the shared helper (conflict 12). The shared check applies to pointer writes through `SQLSetDescFieldW`; no new wide scenario is added.
+- The `SQL_DESC_TYPE` concise datetime/interval rejection is **host-only, reference-derived, no capture**: it adds no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no `replay`/`portability` value, and no `PENDING_REPLAY` entry, and no baseline is re-captured. No scenario sets `SQL_DESC_TYPE` (the existing scenarios only read it). The executable oracles are the unit test `descriptor.rs::set_field_type_rejects_concise_datetime_and_interval_types` and the folded ABI assertions in `sdk/abi-tests/tests/statement_descriptor.rs::set_desc_rec_through_the_dll`. `SQLSetDescRec` is out of scope.
 - Phase-5 writable record fields: the 10 scenarios are appended to `REQUIRED_SCENARIOS`; no new `DriverApi` method is needed (`set_desc_field_numeric` already passes the integer in `ValuePtr`).
   - The replay field map gains `SQL_DESC_DATETIME_INTERVAL_CODE`. `SQL_DESC_DATETIME_INTERVAL_PRECISION` is deferred (conflict 18), so its identifier 26 stays mapped to the `SQL_DESC_ROWS_PROCESSED_PTR` header only and no `fieldName` override is kept.
   - golden/green now (3): `set_desc_field_num_prec_radix_application_descriptors`, `set_desc_field_num_prec_radix_ipd`, `set_desc_field_application_descriptor_implementation_fields_rejected`. They pass because the current host rejects the unimplemented fields exactly as the capture does.
@@ -896,7 +1008,7 @@ SQLSRV32 accepts the write.
   - never replayed (`portability: dm`, reference-only) (3): `set_desc_field_invalid_handle`, `set_desc_field_wrong_handle_type`, `set_desc_field_ipd_parameter_type_invalid`.
 
 ## Conflicts / pending
-User decision (2026-12-06): follow the ODBC 3.5 reference for conflicts 1-3; the SQL Server capture is the documented deviation. The DATA_PTR consistency-check rules (items 9-12) follow the reference the same way. The writable-record-field extension (items 13-18) follows the reference for R/W status and values; the SQLSRV32 `HY091` capture is the deviation in item 13. No capture was changed by hand, `test-data/expected/*` was regenerated only for the new captures, and the expected-outcome table above remains the captured contract. The `22001` identifier-length rule (item 7), the IRD `SQL_DESC_NAME` SQLSTATE choice (item 8), and the type/negative-length half of the DATA_PTR rule (item 12) are reference-derived and have no capture.
+User decision (2026-12-06): follow the ODBC 3.5 reference for conflicts 1-3; the SQL Server capture is the documented deviation. The DATA_PTR consistency-check rules (items 9-12) follow the reference the same way. The writable-record-field extension (items 13-18) follows the reference for R/W status and values; the SQLSRV32 `HY091` capture is the deviation in item 13. No capture was changed by hand, `test-data/expected/*` was regenerated only for the new captures, and the expected-outcome table above remains the captured contract. The `22001` identifier-length rule (item 7), the IRD `SQL_DESC_NAME` SQLSTATE choice (item 8), the type/negative-length half of the DATA_PTR rule (item 12), and the `SQL_DESC_TYPE` concise datetime/interval rejection (item 19) are reference-derived and have no capture.
 
 1. `set_desc_field_ipd_name_character` (IPD SQL_DESC_NAME) - **resolved, follow the reference.** The reference classifies SQL_DESC_NAME as IPD R/W and says it is undefined if the driver does not support named parameters; SQLSRV32 returns `SQL_ERROR`/`HY092` ("Invalid attribute/option identifier") for "param" with BufferLength 5, 6, and SQL_NTS, before and after prepare and bind. The host will accept and store the name, applying the reference character `BufferLength` rules. The scenario keeps its captured `SQL_ERROR`/`HY092` and is an explicit `PENDING_REPLAY` entry whose reason records the HY092 capture as the documented deviation.
 2. `set_desc_field_rows_processed_ptr_ird` (IRD SQL_DESC_ROWS_PROCESSED_PTR) - **resolved, follow the reference.** The reference classifies it IRD R/W and HY016 expressly excludes SQL_DESC_ROWS_PROCESSED_PTR from the IRD reject list; SQLSRV32 returns `SQL_ERROR`/`HY016` at RecNumber 0 and 1. The host will accept the write. The scenario keeps its captured `SQL_ERROR`/`HY016` and is an explicit `PENDING_REPLAY` entry whose reason records the HY016 capture as the documented deviation.
@@ -914,5 +1026,6 @@ User decision (2026-12-06): follow the ODBC 3.5 reference for conflicts 1-3; the
 14. `set_desc_field_ipd_unnamed_named_rejected` (`SQL_DESC_UNNAMED` SQLSTATE) - **resolved, follow the SQLSTATE table.** The page's `SQL_DESC_UNNAMED` paragraph says a value other than `SQL_UNNAMED` returns `HY091`, while the `HY092` SQLSTATE row returns `HY092` when the field is `SQL_DESC_UNNAMED` and `ValuePtr` is `SQL_NAMED`. The page is internally inconsistent; SQLSRV32 returns `HY092`, matching the table. The host returns `HY092`. The scenario carries the captured `HY092` and is `PENDING_REPLAY` only until the field is writable.
 15. `SQL_DESC_NULLABLE` is read-only - **correction to the earlier field list.** The reference marks `SQL_DESC_NULLABLE` IRD: R, IPD: R, and the IPD paragraph says it "is always set to SQL_NULLABLE ... and cannot be set by an application". It is therefore not part of this writable set. No scenario writes it; the host keeps it read-only. The earlier queue note that listed it among writable fields is corrected here and in `docs/deferred.md`.
 16. `set_desc_field_ipd_parameter_type_invalid` (`SQL_DESC_PARAMETER_TYPE` `HY105`) - **resolved, Driver-Manager-screened; no host contract.** The reference marks the `HY105` row (DM); SQLSRV32 surfaces `HY105` through the Driver Manager (the diagnostic message names the DM). The scenario records the captured return and SQLSTATE but is classified `replay: flex`, `portability: dm`, so it is never replayed against the host. Valid `PARAMETER_TYPE` writes are covered by the IPD round-trip.
-17. Unbinding on a field write and type propagation - **out of scope, no scenario.** The reference says setting any field other than `SQL_DESC_COUNT` or the deferred pointer fields makes the record unbound, and says a writer may leave a dependent field such as `DATETIME_INTERVAL_CODE` to be set. This task did not add a probe for unbinding and no scenario asserts it, so the capture is silent; the host stores each field independently. The phase-3 datetime descriptor slice (`3-sql-bind-parameter-apd-datetime-fields`) added the verbose `SQL_DESC_TYPE` → concise derivation and the subcode re-derivation for a verbose type, while a `DATETIME_INTERVAL_CODE` write on a concise record still only overrides the code. If a later probe shows SQLSRV32 unbinding, it becomes a new conflict; no row is added here.
+17. Unbinding on a field write and type propagation - **out of scope, no scenario.** The reference says setting any field other than `SQL_DESC_COUNT` or the deferred pointer fields makes the record unbound, and says a writer may leave a dependent field such as `DATETIME_INTERVAL_CODE` to be set. This task did not add a probe for unbinding and no scenario asserts it, so the capture is silent; the host stores each field independently, except for the verbose `SQL_DESC_TYPE` family and the `SQL_DESC_TYPE` concise datetime/interval rejection (conflict 19). The phase-3 datetime descriptor slice (`3-sql-bind-parameter-apd-datetime-fields`) added the verbose `SQL_DESC_TYPE` → concise derivation and the subcode re-derivation for a verbose type, while a `DATETIME_INTERVAL_CODE` write on a concise record still only overrides the code (deferred `DEF-2026-12-19-datetime-interval-code-write-does-not-rederive-the-concise-type`). If a later probe shows SQLSRV32 unbinding, it becomes a new conflict; no row is added here.
 18. `SQL_DESC_DATETIME_INTERVAL_PRECISION` - **deferred, no scenario.** The record field's numeric identifier is 26, the same identifier the header field `SQL_DESC_ROWS_PROCESSED_PTR` uses. The host classifies 26 as the header everywhere, and the header rules are unchanged by this slice; making 26 a record field on the ARD, APD, or an explicit descriptor would change them. On the IPD the reference marks both names R/W, so the record interpretation is unresolvable without a kind-aware header rule. The field is therefore removed from this field set and recorded in `docs/deferred.md`. The reference rule, kept for that work: "This SQLINTEGER record field contains the interval leading precision if the SQL_DESC_TYPE field is SQL_INTERVAL. When the SQL_DESC_DATETIME_INTERVAL_CODE field is set to an interval data type, this field is set to the default interval leading precision." No capture step and no replay assertion exists for it; identifier 26 stays mapped to the header in the recorder and the harness.
+19. `SQL_DESC_TYPE` concise datetime/interval rejection (`HY021`) - **resolved, follow the reference; no capture.** The reference's `SQL_DESC_TYPE` paragraph says trying to set `SQL_DESC_TYPE` to one of the concise datetime or interval types returns `SQL_ERROR`/`HY021`. The host rejects 11, 91/92/93, and 101..=113 on the ordinary record path and the bookmark record 0 path; verbose `SQL_DATETIME` (9) and `SQL_INTERVAL` (10) stay accepted in the `SQL_DESC_TYPE` argument position, and non-datetime concise types stay accepted. `HY016` (IRD) and `07009` (negative record, APD/IPD record 0) outrank the value rule. No scenario sets `SQL_DESC_TYPE`, so this is host-only and reference-derived; the executable oracles are the unit test `descriptor.rs::set_field_type_rejects_concise_datetime_and_interval_types` and the folded ABI assertions in `set_desc_rec_through_the_dll`. `SQLSetDescRec` is out of scope. This closes `DEF-2026-12-19-sql-desc-type-accepts-concise-datetime-types` in the implementation commit.
