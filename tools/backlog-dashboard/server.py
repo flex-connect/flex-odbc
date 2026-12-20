@@ -153,6 +153,45 @@ def load_tasks():
     return result
 
 
+def _github_heading_slug(heading: str) -> str:
+    """Return the anchor GitHub generates for a Markdown heading."""
+    text = re.sub(r"<[^>]+>", "", heading.strip().lower())
+    text = re.sub(r"[^\w\- ]", "", text, flags=re.UNICODE)
+    return text.replace(" ", "-")
+
+
+def _resolve_detail_anchors(items: list[dict]) -> None:
+    """Point each Detail anchor at the archive heading's GitHub slug.
+
+    The deferred log stores the truncated item ID as the anchor, but GitHub
+    derives the anchor from the full heading text (title and state included).
+    """
+    headings_by_path: dict[str, dict[str, str]] = {}
+    for item in items:
+        detail = (item["fields"].get("detail") or "").strip().strip("`").strip()
+        if not detail:
+            continue
+        path_part, _, anchor = detail.partition("#")
+        if not anchor or "://" in path_part:
+            continue
+        headings = headings_by_path.get(path_part)
+        if headings is None:
+            headings = {}
+            try:
+                target = ROOT / path_part
+                for line in target.read_text(encoding="utf-8").splitlines():
+                    if line.startswith("### "):
+                        heading = line[4:].strip()
+                        item_id = heading.split(" — ")[0].strip()
+                        headings[item_id] = _github_heading_slug(heading)
+            except OSError:
+                pass
+            headings_by_path[path_part] = headings
+        resolved = headings.get(item["id"])
+        if resolved:
+            item["fields"]["detail"] = f"{path_part}#{resolved}"
+
+
 def load_deferred():
     stamp = _stamp(DEFERRED_PATH)
     if stamp is None:
@@ -185,6 +224,7 @@ def load_deferred():
             if match:
                 fields[match.group(1).strip().lower()] = match.group(2).strip()
         items.append({"id": item_id, "title": title, "state": state, "fields": fields})
+    _resolve_detail_anchors(items)
     result = {"items": items, "error": None}
     _cache_put("deferred", stamp, result)
     return result
@@ -552,7 +592,7 @@ def build_backlog() -> dict:
                 age_days = float((now.date() - found).days)
             except ValueError:
                 age_days = None
-        detail_path = fields.get("detail")
+        detail_path = (fields.get("detail") or "").strip().strip("`").strip()
         url = GITHUB_BLOB + detail_path if detail_path else GITHUB_BLOB + "docs/deferred/open.md"
         lowered = state.lower()
         if "accepted" in lowered:

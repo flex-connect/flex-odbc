@@ -104,8 +104,7 @@ Each chart has a **Table** toggle for the same values in tabular form.
 
 ## Filters
 
-Search, source, category, status, and show dismissed scope the KPIs, charts,
-and table together.
+Search and show dismissed scope the KPIs, charts, and table together.
 
 Source, priority, category, and status are multi-select dropdowns: open one and
 tick any number of values (for example Queue + Deferred, P0 + P1, or Open +
@@ -115,7 +114,8 @@ selected". The **All** row clears that dimension. Clicking a priority column,
 KPI tile, category bar, or source segment toggles that value in the matching
 dropdown.
 
-The priority selection is a lens on the **Items list only** — the KPI row and
-charts keep showing the full distribution, so the priority counts (and the
-priority dropdown's counts) stay stable while you toggle. The Items subtitle
-shows the active priority selection.
+The priority, status, source, and category selections are lenses on the
+**Items list only** — the KPI row and charts keep showing the full
+distribution, so the counts stay stable and the charts do not cross-filter
+each other while you toggle. The selections combine to filter the Items list,
+and its subtitle shows the active selections.
