@@ -156,21 +156,21 @@ enum TextKind {
 /// different temporal kind is `22018`.
 pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError> {
     let (kind, mut timestamp) = parse_timestamp_text(text.trim()).ok_or_else(|| {
-        ConvertError::invalid_datetime(format!(
-            "Invalid datetime value: {text:?} is not a valid date/time/timestamp literal"
-        ))
+        ConvertError::invalid_datetime(
+            "Invalid datetime value: not a valid date/time/timestamp literal",
+        )
     })?;
     match target {
         SQL_C_TYPE_DATE => match kind {
-            TextKind::Time => Err(ConvertError::invalid_character(format!(
-                "Time value {text:?} is not a valid date or timestamp value"
-            ))),
+            TextKind::Time => Err(ConvertError::invalid_character(
+                "Time value is not a valid date or timestamp value",
+            )),
             TextKind::Date | TextKind::Timestamp => timestamp_to_fixed(&timestamp, target),
         },
         SQL_C_TYPE_TIME => match kind {
-            TextKind::Date => Err(ConvertError::invalid_character(format!(
-                "Date value {text:?} is not a valid time or timestamp value"
-            ))),
+            TextKind::Date => Err(ConvertError::invalid_character(
+                "Date value is not a valid time or timestamp value",
+            )),
             TextKind::Time | TextKind::Timestamp => timestamp_to_fixed(&timestamp, target),
         },
         SQL_C_TYPE_TIMESTAMP => {
@@ -537,6 +537,27 @@ mod tests {
                 text_to_fixed(text, target).unwrap_err().sql_state,
                 "22007",
                 "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn conversion_diagnostics_do_not_echo_the_source_temporal() {
+        const SENTINEL: &str = "s3cr3t-value";
+        let error = text_to_fixed(SENTINEL, SQL_C_TYPE_TIMESTAMP).expect_err("invalid datetime");
+        assert_eq!(error.sql_state, "22007");
+        assert!(!error.message.contains(SENTINEL), "{}", error.message);
+
+        for (text, target) in [
+            ("10:30:00", SQL_C_TYPE_DATE),
+            ("2023-01-15", SQL_C_TYPE_TIME),
+        ] {
+            let error = text_to_fixed(text, target).expect_err("mismatched temporal kind");
+            assert_eq!(error.sql_state, "22018", "text {text}");
+            assert!(
+                !error.message.contains(text),
+                "text {text}: {}",
+                error.message
             );
         }
     }
