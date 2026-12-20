@@ -962,17 +962,20 @@ mod tests {
     }
 
     /// A host-only environment with one statement, so cancellation reads a
-    /// live handle without a sidecar.
-    fn host_only_statement() -> (SQLHANDLE, SQLHANDLE, SQLHANDLE) {
+    /// live handle without a sidecar. The returned key points configuration
+    /// discovery at an empty HKCU root, so a real installed driver key never
+    /// launches a sidecar; it must outlive the handles.
+    fn host_only_statement() -> (TestDriverKey, SQLHANDLE, SQLHANDLE, SQLHANDLE) {
+        let key = TestDriverKey::empty();
         let (env, dbc) = allocate();
         let dbc_id = handles::from_handle(dbc).expect("dbc handle");
         let stmt_id = handles::alloc_stmt(handles::DbcId::from(dbc_id)).expect("statement");
-        (env, dbc, handles::to_handle(stmt_id.get()))
+        (key, env, dbc, handles::to_handle(stmt_id.get()))
     }
 
     #[test]
     fn cancel_handle_stmt_ends_a_need_data_sequence() {
-        let (env, dbc, statement_handle) = host_only_statement();
+        let (_key, env, dbc, statement_handle) = host_only_statement();
         let stmt_id = handles::from_handle(statement_handle).expect("statement handle");
         let stmt = handles::get_stmt(handles::StmtId::from(stmt_id)).expect("statement");
         stmt.begin_data_at_execution(handles::DataAtExecutionState::new(
@@ -1004,7 +1007,7 @@ mod tests {
     fn cancel_leaves_the_original_operation_diagnostics_in_place() {
         // Both the statement and the connection branch must leave the record
         // the original operation owns untouched.
-        let (env, dbc, statement_handle) = host_only_statement();
+        let (_key, env, dbc, statement_handle) = host_only_statement();
         let stmt_id = handles::from_handle(statement_handle).expect("statement handle");
         let stmt = handles::get_stmt(handles::StmtId::from(stmt_id)).expect("statement");
         stmt.diags().set("HY008", 0, "Operation canceled");
