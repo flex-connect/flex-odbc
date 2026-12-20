@@ -693,4 +693,54 @@ mod tests {
             Err("the file could not be opened for a write-sharing check")
         );
     }
+
+    fn abc_digest() -> [u8; 32] {
+        [
+            0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
+            0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
+            0xf2, 0x00, 0x15, 0xad,
+        ]
+    }
+
+    #[test]
+    fn check_launch_path_sha256_accepts_the_matching_file() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("sidecar.exe");
+        std::fs::write(&path, b"abc").expect("write");
+        assert_eq!(check_launch_path_sha256(&path, abc_digest()), Ok(()));
+    }
+
+    #[test]
+    fn check_launch_path_sha256_rejects_another_digest() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("sidecar.exe");
+        std::fs::write(&path, b"abc").expect("write");
+        assert_eq!(
+            check_launch_path_sha256(&path, [0_u8; 32]),
+            Err("the file's SHA-256 does not match SidecarLaunchSha256")
+        );
+    }
+
+    #[test]
+    fn check_launch_path_sha256_reports_a_missing_or_unreadable_file() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let missing = temp.path().join("missing.exe");
+        assert_eq!(
+            check_launch_path_sha256(&missing, abc_digest()),
+            Err("the file could not be read for the SHA-256 check")
+        );
+
+        let path = temp.path().join("sidecar.exe");
+        std::fs::write(&path, b"abc").expect("write");
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&path)
+            .expect("hold the file without sharing");
+        assert_eq!(
+            check_launch_path_sha256(&path, abc_digest()),
+            Err("the file could not be read for the SHA-256 check")
+        );
+    }
 }

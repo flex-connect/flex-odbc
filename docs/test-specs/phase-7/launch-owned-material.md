@@ -34,6 +34,8 @@ no replay. The normative sources are:
   (`docs/adr/0008-grpc-auth.md`).
 - `docs/test-specs/phase-7/launch-material-channel.md`, the frozen three-block
   stdin contract the host must produce.
+- `docs/test-specs/phase-7/launch-executable-pin.md`, the optional
+  `SidecarLaunchSha256` executable pin.
 
 ## Reference digest
 
@@ -230,9 +232,13 @@ no replay. The normative sources are:
 6. **Launch mode reads only the launch set.** `read_registry` does not read the
    six transport values while `SidecarLaunchExecutable` is present (so even a non-string
    or malformed value cannot fail the load), and `resolve` neither parses
-   `TransportIdleTimeoutMs` nor validates credentials in launch mode. The
-   resulting `DriverConfig.transport_idle_timeout` is `None` and `grpc_auth` is
-   empty; the launch plan carries no operator material and no idle timeout.
+   `TransportIdleTimeoutMs` nor validates credentials in launch mode. The launch
+   read set is `ProtocolType`, `SidecarLaunchExecutable`, `SidecarLaunchArgs`,
+   `SidecarLaunchTimeoutMs`, `SidecarIdleTimeoutMs`, and `SidecarLaunchSha256`;
+   the optional executable SHA-256 pin and its check are specified in
+   [`launch-executable-pin.md`](launch-executable-pin.md). The resulting
+   `DriverConfig.transport_idle_timeout` is `None` and `grpc_auth` is empty; the
+   launch plan carries no operator material and no idle timeout.
 7. **Every endpoint requires one credential.** `ConfigError::RemoteMutualTlsRequired`
    is removed and `ConfigError::LoopbackCredentialRequired` is renamed to
    `ConfigError::CredentialRequired { endpoint: String }`, message "the
@@ -350,6 +356,11 @@ impl GrpcClientPlan {
   builds a launch configuration with `transport_endpoint: None`,
   `transport_idle_timeout: Some(7 s)`, and the given (deliberately unread)
   auth values.
+- `SidecarLaunchSha256` (property `sidecar.launch_sha256`) is an optional
+  executable-file SHA-256 pin; see
+  [`launch-executable-pin.md`](launch-executable-pin.md) for the constants,
+  `DriverConfig.sidecar_launch_sha256`, `ConfigError::InvalidLaunchSha256`, and
+  `recheck_launch_path(path, sha256)`.
 
 ### `sdk/Cargo.toml`
 
@@ -382,6 +393,8 @@ impl GrpcClientPlan {
 writes no `TransportEndpoint`, no `TransportTokenFile`, and no `TransportTls*`
 value, mints no certificate/key/token file, imports nothing into
 `Cert:\CurrentUser\Root`, and performs no `{cert}`/`{key}`/`{token}` expansion.
+`SidecarLaunchSha256` is an optional driver-key value set directly; the script
+does not write it.
 `-NoTrustStore` has no effect in launch mode. The executable and `{port}`
 validation is unchanged, and the launch-mode conflicts (`-TransportEndpoint`,
 `-Port`, `-TokenFile`) stay errors. Required self-tests (names are fixed):
@@ -396,6 +409,9 @@ validation is unchanged, and the launch-mode conflicts (`-TransportEndpoint`,
 - `material-mint` stays for local mode only.
 
 ## Test list
+
+The optional `SidecarLaunchSha256` executable pin and its tests are specified
+in [`launch-executable-pin.md`](launch-executable-pin.md).
 
 ### Tier 1: `sdk/src/config.rs` unit tests (`mod launch`)
 

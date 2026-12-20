@@ -2441,5 +2441,198 @@ mod tests {
             assert!(matches!(error, ConfigError::NotFound { .. }), "{error}");
             assert_eq!(error.sql_state(), "IM002");
         }
+
+        fn executable_digest() -> [u8; 32] {
+            use sha2::{Digest, Sha256};
+            let bytes = std::fs::read(executable()).expect("read the executable");
+            let digest = Sha256::digest(&bytes);
+            let mut out = [0_u8; 32];
+            out.copy_from_slice(&digest);
+            out
+        }
+
+        fn hex(bytes: &[u8]) -> String {
+            bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+        }
+
+        #[test]
+        fn launch_sha256_constants_match_the_driver_key_names() {
+            assert_eq!(REGISTRY_SIDECAR_LAUNCH_SHA256, "SidecarLaunchSha256");
+            assert_eq!(PROPERTY_SIDECAR_LAUNCH_SHA256, "sidecar.launch_sha256");
+        }
+
+        #[test]
+        fn launch_sha256_absent_or_empty_is_no_pin() {
+            for raw in [None, Some(""), Some("   "), Some("\t\n")] {
+                let key = launch_key();
+                if let Some(raw) = raw {
+                    key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, raw);
+                }
+                let loaded = load(&key).expect("load");
+                assert!(loaded.config.sidecar_launch_sha256.is_none(), "{raw:?}");
+                let plan = loaded
+                    .config
+                    .grpc_client_plan(&loaded.base)
+                    .expect("launch plan");
+                assert!(
+                    plan.launch.as_ref().expect("launch").sha256.is_none(),
+                    "{raw:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn launch_sha256_accepts_upper_and_lower_hex() {
+            let digest = executable_digest();
+            let lower = hex(&digest);
+            let upper = lower.to_ascii_uppercase();
+            for raw in [
+                lower.clone(),
+                upper.clone(),
+                format!("  {lower}  "),
+                format!("\t{upper}\n"),
+            ] {
+                let key = launch_key();
+                key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, &raw);
+                let loaded = load(&key).expect("load");
+                assert_eq!(loaded.config.sidecar_launch_sha256, Some(digest), "{raw:?}");
+            }
+        }
+
+        #[test]
+        fn launch_sha256_matching_digest_loads_and_stores_the_pin() {
+            let digest = executable_digest();
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, &hex(&digest));
+            let loaded = load(&key).expect("load");
+            assert_eq!(loaded.config.sidecar_launch_sha256, Some(digest));
+        }
+
+        #[test]
+        fn launch_sha256_malformed_is_im001() {
+            let valid = hex(&executable_digest());
+            let malformed = [
+                "abc".to_owned(),
+                valid[..63].to_owned(),
+                format!("{valid}0"),
+                "g".repeat(64),
+                format!("{} {}", &valid[..32], &valid[32..]),
+                format!("0x{}", &valid[..62]),
+            ];
+            for raw in malformed {
+                let key = launch_key();
+                key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, &raw);
+                let error = load(&key).expect_err("malformed pin");
+                assert!(
+                    matches!(error, ConfigError::InvalidLaunchSha256 { .. }),
+                    "{raw:?}: {error}"
+                );
+                assert_im001(&error);
+            }
+
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, "abc");
+            let error = load(&key).expect_err("malformed pin");
+            assert_eq!(
+                error.to_string(),
+                "invalid SidecarLaunchSha256 'abc': expected 64 hexadecimal characters"
+            );
+        }
+
+        #[test]
+        fn launch_sha256_mismatch_is_invalid_launch_path_im001() {
+            let path = executable();
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, &"0".repeat(64));
+            let error = load(&key).expect_err("mismatched pin");
+            assert!(
+                matches!(
+                    &error,
+                    ConfigError::InvalidLaunchPath { value, reason }
+                        if value == &path
+                            && *reason == "the file's SHA-256 does not match SidecarLaunchSha256"
+                ),
+                "{error}"
+            );
+            assert_im001(&error);
+        }
+
+        #[test]
+        fn launch_sha256_path_checks_precede_pin_parse() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let missing = temp.path().join("missing.exe").display().to_string();
+            let key = grpc_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, &missing);
+            key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, "not-a-digest");
+            let error = load(&key).expect_err("missing executable");
+            assert!(
+                matches!(
+                    &error,
+                    ConfigError::InvalidLaunchPath { reason, .. }
+                        if *reason == "the file does not exist"
+                ),
+                "{error}"
+            );
+            assert_im001(&error);
+        }
+
+        #[test]
+        fn launch_sha256_without_launch_is_inert() {
+            let valid = "0".repeat(64);
+            for raw in ["abc", valid.as_str()] {
+                let key = grpc_key();
+                key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, raw);
+                let loaded = load(&key).expect("inert pin");
+                assert!(loaded.config.sidecar_launch_sha256.is_none(), "{raw:?}");
+            }
+        }
+
+        #[test]
+        fn launch_sha256_pin_only_key_is_not_found_im002() {
+            let valid = "0".repeat(64);
+            for raw in ["abc", valid.as_str()] {
+                let key = TestDriverKey::new();
+                key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, raw);
+                let error = load(&key).expect_err("pin-only key");
+                assert!(
+                    matches!(error, ConfigError::NotFound { .. }),
+                    "{raw:?}: {error}"
+                );
+                assert_eq!(error.sql_state(), "IM002");
+            }
+        }
+
+        #[test]
+        fn launch_sha256_non_string_in_launch_mode_is_registry_type_im001() {
+            let key = launch_key();
+            key.set_u32(REGISTRY_SIDECAR_LAUNCH_SHA256, 7);
+            let error = load(&key).expect_err("non-string pin");
+            assert!(matches!(error, ConfigError::RegistryType { .. }), "{error}");
+            assert_im001(&error);
+        }
+
+        #[test]
+        fn launch_plan_carries_the_pin_and_for_launch_dial_preserves_it() {
+            let digest = executable_digest();
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, &hex(&digest));
+            let loaded = load(&key).expect("load");
+            let plan = loaded
+                .config
+                .grpc_client_plan(&loaded.base)
+                .expect("launch plan");
+            assert_eq!(plan.launch.as_ref().expect("launch").sha256, Some(digest));
+            let pin = crate::transport::LaunchPin::new([7_u8; 32]);
+            let dial = plan.for_launch_dial(
+                4567,
+                crate::secret::Secret::new("minted-token".to_owned()),
+                pin,
+            );
+            assert_eq!(
+                dial.launch.as_ref().expect("launch").sha256,
+                Some(digest),
+                "for_launch_dial preserves the executable pin"
+            );
+        }
     }
 }

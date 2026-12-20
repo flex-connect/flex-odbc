@@ -101,6 +101,87 @@ fn state(library: &Library, handle_type: i16, handle: SqlHandle) -> String {
     diag_state(library, handle_type, handle)
 }
 
+fn sha256_hex(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path).expect("read the file to hash");
+    let digest = Sha256::digest(&bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn launch_sha256_pin_matches_the_mock_and_connects() {
+    let fixture = launch_fixture();
+    fixture.set("SidecarLaunchSha256", &sha256_hex(&mock()));
+    let library = open_library();
+
+    let handles = alloc_pair(&library);
+    assert_eq!(
+        sql_connect(&library, handles.dbc, "user", "password"),
+        SQL_SUCCESS,
+        "a matching executable SHA-256 pin connects"
+    );
+    let ports = wait_for_bound_ports(fixture.bind_port_file(), 1, Duration::from_secs(15))
+        .expect("the launched sidecar reports its port");
+    assert!(port_is_open(ports[0]), "the launched endpoint is listening");
+    free_pair(&library, &handles);
+}
+
+#[test]
+fn launch_sha256_mismatch_is_host_only_im001_without_a_child() {
+    let fixture = launch_fixture();
+    fixture.set("SidecarLaunchSha256", &"0".repeat(64));
+    let library = open_library();
+    let handles = alloc_pair(&library);
+
+    assert_eq!(
+        sql_connect(&library, handles.dbc, "user", "password"),
+        SQL_ERROR
+    );
+    assert_eq!(state(&library, SQL_HANDLE_DBC, handles.dbc), "IM001");
+    assert_eq!(
+        driver_connect(&library, handles.dbc, "DSN=mock;"),
+        SQL_ERROR
+    );
+    assert_eq!(state(&library, SQL_HANDLE_DBC, handles.dbc), "IM001");
+    assert!(
+        bound_ports(fixture.bind_port_file()).is_empty(),
+        "no child is launched"
+    );
+    free_pair(&library, &handles);
+}
+
+#[test]
+fn launch_sha256_malformed_is_host_only_im001_without_a_child() {
+    let library = open_library();
+    let malformed = [
+        "not-a-sha256".to_owned(),
+        "0".repeat(63),
+        "0".repeat(65),
+        "g".repeat(64),
+    ];
+    for raw in &malformed {
+        let fixture = launch_fixture();
+        fixture.set("SidecarLaunchSha256", raw);
+        let handles = alloc_pair(&library);
+
+        assert_eq!(
+            sql_connect(&library, handles.dbc, "user", "password"),
+            SQL_ERROR,
+            "{raw:?}"
+        );
+        assert_eq!(
+            state(&library, SQL_HANDLE_DBC, handles.dbc),
+            "IM001",
+            "{raw:?}"
+        );
+        assert!(
+            bound_ports(fixture.bind_port_file()).is_empty(),
+            "no child is launched for {raw:?}"
+        );
+        free_pair(&library, &handles);
+    }
+}
+
 #[test]
 fn launch_success_allocates_and_connects() {
     let fixture = launch_fixture();
