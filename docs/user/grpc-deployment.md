@@ -70,11 +70,11 @@ its `%VAR%` references expanded by the host.
 | `ProtocolType` | yes | `protobuf` (case-insensitive) |
 | `TransportTlsCert` | outside launch mode | PEM file, client certificate chain, leaf first; not read in launch mode |
 | `TransportTlsKey` | outside launch mode | unencrypted PEM private key (PKCS#8, PKCS#1, or SEC1); not read in launch mode |
-| `TransportTlsServerName` | no | DNS name used for verification and SNI; not read in launch mode (the launch dial uses `127.0.0.1`) |
+| `TransportTlsServerName` | no | DNS name used for verification and SNI; absent or empty uses the endpoint host; not read in launch mode (the launch dial uses `127.0.0.1`) |
 | `TransportTokenFile` | no | path; first line, ASCII-trimmed, is the token; not read in launch mode |
 | `TransportIdleTimeoutMs` | no | decimal milliseconds; absent or empty is 300000, `0` disables the host idle close; not read in launch mode |
-| `SidecarLaunch` | no | absolute path to a sidecar executable; present and non-empty enables host launch mode |
-| `SidecarLaunchArgs` | launch mode | argument text appended to the executable verbatim (no shell, no expansion, no split); required in launch mode and must contain `{port}` |
+| `SidecarLaunchExecutable` | no | absolute path to a sidecar executable; present and non-empty enables host launch mode |
+| `SidecarLaunchArgs` | no | argument text appended to the executable verbatim (no shell, no expansion, no split); must not set `--bind`/`-bind` or contain `{port}` |
 | `SidecarLaunchTimeoutMs` | no | decimal milliseconds; absent or empty is 10000, `0` disables the readiness deadline |
 | `SidecarIdleTimeoutMs` | no | decimal milliseconds; absent or empty is 300000, `0` disables the idle stop; read only in launch mode |
 
@@ -84,8 +84,9 @@ value has its `%VAR%` references expanded as stated above. Outside launch mode,
 `TransportTokenFile` is the only token source; a driver key carrying
 `transport.token` or `transport.token.env` is ignored.
 
-Launch mode reads only `ProtocolType`, `SidecarLaunch`, `SidecarLaunchArgs`,
-`SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`. A present value of any
+Launch mode reads only `ProtocolType`, `SidecarLaunchExecutable`,
+`SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`. A
+present value of any
 other transport key is ignored there, even when it is malformed, so a key
 switched to launch mode does not need its old endpoint or material values
 removed.
@@ -98,20 +99,23 @@ connect entrypoint reports `IM001`.
 
 The `SidecarLaunch*` values enable a host-launched sidecar (see
 [Host-launched sidecar](#host-launched-sidecar) below). They are not aliases
-for the retired `SidecarCommand`, `TransportType`, or `IpcTimeoutMs`, which stay
-unknown and ignored. A key with no launch value behaves exactly as before.
+for the retired `SidecarCommand`, `TransportType`, `IpcTimeoutMs`, or
+`SidecarLaunch`, which stay unknown and ignored. A key with no launch value
+behaves exactly as before.
 
 The Windows installer (`.\scripts\build-installer.ps1`, see
 [BUILD.md](../../BUILD.md#windows-installer)) writes the same driver key and
 `ODBC Drivers` entry as `.\scripts\build-sdk.ps1 -Register`. Remote mode takes
-`TRANSPORTENDPOINT`, `TRANSPORTTLSSERVERNAME` (default `localhost`),
-`TRANSPORTTOKENFILE`, `TRANSPORTTLSCERT`, `TRANSPORTTLSKEY`,
-`TRANSPORTIDLETIMEOUTMS`, and `TRANSPORTMAXCALLMS`; launch mode takes
-`SIDECARLAUNCH`, `SIDECARLAUNCHARGS`, `SIDECARLAUNCHTIMEOUTMS`, and
-`SIDECARIDLETIMEOUTMS`. The installer validates the mode, endpoint, credential
-pair, `{port}` token, file paths, and driver name before writing the registry,
-and removes the stale pre-gRPC values and the other mode's values. It installs
-no sidecar, DSN, or 32-bit binary.
+`TRANSPORTENDPOINT`, `TRANSPORTTOKENFILE`, `TRANSPORTTLSCERT`,
+`TRANSPORTTLSKEY`, and `TRANSPORTMAXCALLMS`; the host verifies the server
+certificate against the endpoint host, so the installer writes no
+`TransportTlsServerName` and no `TransportIdleTimeoutMs` (the driver defaults
+apply). Launch mode takes `SIDECARLAUNCEXECUTABLE`, optional
+`SIDECARLAUNCHARGS`, `SIDECARLAUNCHTIMEOUTMS`, and `SIDECARIDLETIMEOUTMS`. The
+installer validates the mode, endpoint, credential pair, launch arguments (no
+`--bind`/`-bind`, no `{port}`), file paths, and driver name before writing the
+registry, and removes the stale pre-gRPC values, the retired `SidecarLaunch`,
+and the other mode's values. It installs no sidecar, DSN, or 32-bit binary.
 
 ### Trust roots and private CAs
 
@@ -189,33 +193,35 @@ token and server certificate itself. No `TransportEndpoint`, `TransportTls*`,
 value is ignored.
 
 ```text
-ProtocolType            = protobuf
-SidecarLaunch           = C:\Program Files\flex-odbc\flex-odbc-mock-sidecar.exe
-SidecarLaunchArgs       = --bind 127.0.0.1:{port}
-SidecarLaunchTimeoutMs  = 10000
-SidecarIdleTimeoutMs    = 300000
+ProtocolType              = protobuf
+SidecarLaunchExecutable   = C:\Program Files\flex-odbc\flex-odbc-mock-sidecar.exe
+SidecarLaunchArgs         = --flag value
+SidecarLaunchTimeoutMs    = 10000
+SidecarIdleTimeoutMs      = 300000
 ```
 
-- **Present but unusable is `IM001`.** `SidecarLaunch` must be an absolute,
-  existing file, `SidecarLaunchArgs` must be present and contain `{port}`, and
-  both timeouts must parse. A launch-only key is *present* configuration, so
-  its missing `ProtocolType` is `IM001`, never `IM002`. Launch mode reads no
-  credential value, so it does not fail for a missing or malformed one.
+- **Present but unusable is `IM001`.** `SidecarLaunchExecutable` must be an
+  absolute, existing file, `SidecarLaunchArgs` (optional) must not set
+  `--bind`/`-bind` or contain `{port}`, and both timeouts must parse. A
+  launch-only key is *present* configuration, so its missing `ProtocolType` is
+  `IM001`, never `IM002`. Launch mode reads no credential value, so it does not
+  fail for a missing or malformed one.
 - **The host owns the material.** At each spawn the host mints a random
   32-byte bearer token, an ephemeral self-signed server certificate (SAN
-  `127.0.0.1`) and its key. It appends the bare flag
-  `--launch-material-stdin` to the substituted `SidecarLaunchArgs`, writes the
-  three length-prefixed blocks (certificate PEM, key PEM, token) to the child's
+  `127.0.0.1`) and its key. It appends `--bind 127.0.0.1:<port>` and the bare
+  flag `--launch-material-stdin` to `SidecarLaunchArgs`, writes the three
+  length-prefixed blocks (certificate PEM, key PEM, token) to the child's
   stdin, and closes the write end. No secret is written to disk, placed on the
   command line, or put in the environment; the material is held in zeroizing
   buffers and the private key is dropped after the write. The launcher keeps
   only the token and the certificate pin for that child. A relaunch mints
   fresh material.
-- **The arguments stay verbatim.** The host appends the flag but never invokes
-  a shell, expands `%VAR%`, splits the text, or expands `{cert}`, `{key}`, or
-  `{token}`: those are not material placeholders. `SidecarLaunchArgs` carries
-  no material path. The child must accept the bare `--launch-material-stdin`
-  flag and read its stdin to EOF before it binds.
+- **The arguments stay verbatim.** The host appends the bind option and the
+  flag but never invokes a shell, expands `%VAR%`, splits the text, or expands
+  `{cert}`, `{key}`, or `{token}`: those are not material placeholders.
+  `SidecarLaunchArgs` carries no material path and no bind address. The child
+  must accept `--bind <ADDR>` and the bare `--launch-material-stdin` flag and
+  read its stdin to EOF before it binds.
 - **Authentication is pinned to the child.** The host authenticates the server
   certificate with an SPKI pin minted for that child, in place of the system
   store, and presents the minted bearer token; it presents no client
@@ -223,14 +229,15 @@ SidecarIdleTimeoutMs    = 300000
   stdin. There is no anonymous path, no store fallback, and no store import.
 - **The host chooses the port.** At each spawn the host binds a loopback
   listener on port 0, reads the assigned port, releases the listener, and
-  replaces every `{port}` in `SidecarLaunchArgs` with the decimal port; it then
-  dials `https://127.0.0.1:<port>`. The substitution is literal. Because the
-  listener is released before the child binds, another process can take the
-  port; if the child exits before it is ready the host chooses a new port and
-  retries, up to 3 spawn attempts within `SidecarLaunchTimeoutMs`, and the
-  failed attempt is invisible to the application.
+  appends `--bind 127.0.0.1:<port>` to `SidecarLaunchArgs`; it then dials
+  `https://127.0.0.1:<port>`. Because the listener is released before the
+  child binds, another process can take the port; if the child exits before it
+  is ready the host chooses a new port and retries, up to 3 spawn attempts
+  within `SidecarLaunchTimeoutMs`, and the failed attempt is invisible to the
+  application.
 - **Spawn and readiness.** The executable is quoted as the first command-line
-  token and the substituted args are appended; the host environment is
+  token and the configured args plus the host's bind and material flags are
+  appended; the host environment is
   inherited, the child's current directory is the executable's directory,
   stdin is the launch-material pipe (stdout and stderr are inherited), and the
   child joins the process-wide kill-on-close Job Object so it dies with the
@@ -536,7 +543,7 @@ connection disconnects. `--idle-timeout-ms 0` disables the idle close.
 | Condition | SQLSTATE |
 |---|---|
 | Missing or invalid key, unreadable or malformed PEM, cert/key pair mismatch, unreadable or empty token source, invalid token value, invalid endpoint syntax, an endpoint with neither a client certificate nor a token | `IM001` |
-| `SidecarLaunch` relative, missing, or a directory; `SidecarLaunchArgs` absent or without `{port}`; a launch-material mint, frame, or stdin-write failure; a loopback port that cannot be chosen | `IM001` |
+| `SidecarLaunchExecutable` relative, missing, or a directory; `SidecarLaunchArgs` setting `--bind`/`-bind` or containing `{port}`; a launch-material mint, frame, or stdin-write failure; a loopback port that cannot be chosen | `IM001` |
 | TLS handshake failure, untrusted/expired/hostname-mismatched server certificate, a launched child's pinned-certificate mismatch that exhausts the attempt cap, rejected client certificate, required token rejected on the first call, unreachable endpoint | `08001` |
 | A later call rejected as `UNAUTHENTICATED`/`PERMISSION_DENIED`, expired or revoked token, closed channel, transport failure mid-operation | `08S01` |
 | A chosen port taken before the launched child binds, or a launched child that presents a certificate the pin rejects | No SQLSTATE: the host chooses another port, mints fresh material, and retries (up to 3 spawn attempts within `SidecarLaunchTimeoutMs`); exhausting them fails the allocation as `08001` |

@@ -50,7 +50,7 @@ pub enum ConfigError {
     #[error("invalid TransportMaxCallMs '{value}': expected decimal milliseconds")]
     InvalidMaxCall { value: String },
 
-    #[error("invalid SidecarLaunch path '{value}': {reason}")]
+    #[error("invalid SidecarLaunchExecutable path '{value}': {reason}")]
     InvalidLaunchPath { value: String, reason: &'static str },
 
     #[error("invalid {property} '{value}': expected decimal milliseconds")]
@@ -709,7 +709,7 @@ mod tests {
     fn invalid_launch_args_diagnostic_omits_the_value() {
         let error = ConfigError::InvalidLaunchArgs {
             value: "launch-args-sentinel".to_owned(),
-            reason: "the bind address must be loopback",
+            reason: "the host supplies --bind 127.0.0.1:<port>; remove the bind option",
         };
         let rendered = error.to_string();
         assert!(
@@ -718,7 +718,7 @@ mod tests {
         );
         assert_eq!(
             rendered,
-            "invalid SidecarLaunchArgs: the bind address must be loopback"
+            "invalid SidecarLaunchArgs: the host supplies --bind 127.0.0.1:<port>; remove the bind option"
         );
 
         let path = ConfigError::InvalidLaunchPath {
@@ -735,7 +735,7 @@ mod tests {
     fn invalid_launch_values_are_redacted_in_debug() {
         let args = ConfigError::InvalidLaunchArgs {
             value: "launch-args-sentinel".to_owned(),
-            reason: "the bind address must be loopback",
+            reason: "the host supplies --bind 127.0.0.1:<port>; remove the bind option",
         };
         let rendered = format!("{args:?}");
         assert!(
@@ -744,7 +744,7 @@ mod tests {
         );
         assert!(rendered.contains("InvalidLaunchArgs"), "{rendered}");
         assert!(
-            rendered.contains("the bind address must be loopback"),
+            rendered.contains("the host supplies --bind 127.0.0.1:<port>"),
             "{rendered}"
         );
 

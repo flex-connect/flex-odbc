@@ -76,8 +76,11 @@ unencrypted PKCS#8 key, and a random bearer token under
 `%LOCALAPPDATA%\flex-odbc\local\<DriverName>\`, imports the public certificate
 into `Cert:\CurrentUser\Root` (the Windows store that provides the trust roots
 of ADR 0008 decisions 1-2), and registers `ProtocolType=protobuf`,
-`TransportEndpoint=https://127.0.0.1:<Port>`,
-`TransportTlsServerName=localhost`, and `TransportTokenFile`. `-Port` selects
+`TransportEndpoint=https://127.0.0.1:<Port>`, and `TransportTokenFile`. The
+host verifies the server certificate against the endpoint host (`127.0.0.1`,
+which the minted certificate carries as an IP SAN); `-TlsServerName` overrides
+that name only when the endpoint is reached by IP or through an alias.
+`-Port` selects
 the loopback port (default 8443). `-NoTrustStore` skips the import and prints
 the manual command; the sidecar is not trusted until the certificate is
 imported. Remove a trusted certificate with
@@ -92,31 +95,27 @@ trust store, and registers the supplied endpoint, server name, and token file.
 A client certificate pair is configured by writing `TransportTlsCert` and
 `TransportTlsKey` into the driver key directly.
 
-To register **launch mode**, pass `-SidecarLaunch` (an absolute path to the
-sidecar executable) and `-SidecarLaunchArgs`. The host mints the token and an
-ephemeral self-signed certificate per spawn, writes them to the child's stdin,
-and pins the certificate, so the script mints no material, imports no
-certificate into `Cert:\CurrentUser\Root`, and expands no argument token. It
-writes `ProtocolType`, `SidecarLaunch`, `SidecarLaunchArgs`, both timeouts, and
-no `TransportEndpoint`, no `TransportTokenFile`, and no `TransportTls*` value;
-it removes a stale `TransportEndpoint`. `-NoTrustStore` has no effect in launch
-mode. The host starts the sidecar at the first environment allocation and
-chooses a free loopback port at each spawn.
+To register **launch mode**, pass `-SidecarLaunchExecutable` (an absolute path
+to the sidecar executable) and optionally `-SidecarLaunchArgs`. The host mints
+the token and an ephemeral self-signed certificate per spawn, writes them to
+the child's stdin, and pins the certificate, so the script mints no material,
+imports no certificate into `Cert:\CurrentUser\Root`, and expands no argument
+token. It writes `ProtocolType`, `SidecarLaunchExecutable`, `SidecarLaunchArgs`
+(when non-empty), both timeouts, and no `TransportEndpoint`, no
+`TransportTokenFile`, and no `TransportTls*` value; it removes a stale
+`TransportEndpoint` and the retired `SidecarLaunch` value. `-NoTrustStore` has
+no effect in launch mode. The host starts the sidecar at the first environment
+allocation and chooses a free loopback port at each spawn.
 
 ```powershell
-.\scripts\build-sdk.ps1 -Register -SidecarLaunch "$PWD\target\debug\rust-sidecar.exe" `
-    -SidecarLaunchArgs '--bind 127.0.0.1:{port}'
+.\scripts\build-sdk.ps1 -Register -SidecarLaunchExecutable "$PWD\target\debug\rust-sidecar.exe"
 ```
 
-The argument string is one verbatim template. The host appends the bare
-`--launch-material-stdin` flag and resolves the one token it owns:
-
-| Token | Resolved by | Value |
-|---|---|---|
-| `{port}` | the host | the free loopback port chosen for each spawn |
-
-`{cert}`, `{key}`, and `{token}` are not placeholders: a literal one survives
-unchanged. The launch values are driver-key only: they are read from
+The argument string is optional and verbatim. The host appends
+`--bind 127.0.0.1:<port>` and `--launch-material-stdin` at each spawn, so the
+configured arguments must not set `--bind`/`-bind` or contain `{port}`; both
+are rejected. `{cert}`, `{key}`, and `{token}` are not placeholders: a literal
+one survives unchanged. The launch values are driver-key only: they are read from
 `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` and never from a DSN, a connection
 string, or an environment variable.
 
@@ -154,10 +153,10 @@ present-but-unusable (`IM001`):
 |---|---|
 | `ProtocolType` | Required; `protobuf`, case-insensitive. |
 | `TransportEndpoint` | Required outside launch mode; `https://host[:port]`. Not read in launch mode. |
-| `TransportTlsCert`, `TransportTlsKey`, `TransportTlsServerName` | TLS client identity and verification name; paths are absolute or relative to the DLL directory. Not read in launch mode. |
+| `TransportTlsCert`, `TransportTlsKey`, `TransportTlsServerName` | TLS client identity and verification name; paths are absolute or relative to the DLL directory. `TransportTlsServerName` is optional and defaults to the endpoint host. Not read in launch mode. |
 | `TransportTokenFile` | Bearer token file; the only token source outside launch mode. Not read in launch mode. |
-| `SidecarLaunch` | Optional; absolute path to a sidecar executable the host starts on demand (launch mode). |
-| `SidecarLaunchArgs` | Required in launch mode; one verbatim argument string appended after the executable, containing `{port}`. It carries no material path; the host appends `--launch-material-stdin`. |
+| `SidecarLaunchExecutable` | Optional; absolute path to a sidecar executable the host starts on demand (launch mode). |
+| `SidecarLaunchArgs` | Optional in launch mode; one verbatim argument string appended after the executable. It must not set `--bind`/`-bind` or contain `{port}`; the host appends `--bind 127.0.0.1:<port>` and `--launch-material-stdin`. |
 | `SidecarLaunchTimeoutMs` | Optional; readiness deadline in ms (default 10000, `0` disables). |
 | `SidecarIdleTimeoutMs` | Optional; idle-stop grace in ms (default 300000, `0` disables); read only in launch mode. |
 | `SetupSchema`, `SetupProvider` | Setup-only; never satisfy the connection configuration. |
@@ -180,19 +179,19 @@ host-only `IM001` at environment allocation. Unknown values, including a stale
 count as configuration. TLS and token material paths resolve against the DLL
 directory. The process CWD is never used.
 
-To enable **launch mode**, add `SidecarLaunch` (an absolute, existing
-executable) and `SidecarLaunchArgs` containing `{port}`. The host then
+To enable **launch mode**, add `SidecarLaunchExecutable` (an absolute, existing
+executable); `SidecarLaunchArgs` is optional. The host then
 starts the sidecar at the first environment allocation instead of requiring an
 operator-started server; `SidecarLaunchArgs` carries the server flags verbatim,
 and `SidecarLaunchTimeoutMs`/`SidecarIdleTimeoutMs` bound startup and the idle
 stop. Launch mode is loopback-only and provisions no credential: the host mints
 the token and an ephemeral certificate per spawn, writes them to the child's
 stdin, and pins the certificate. No `TransportEndpoint` is needed: the host
-chooses a free loopback port at each
-spawn, replaces every `{port}` in `SidecarLaunchArgs` with it, and dials
+chooses a free loopback port at each spawn, appends `--bind 127.0.0.1:<port>`
+and `--launch-material-stdin` to the arguments, and dials
 `https://127.0.0.1:<port>`; a configured `TransportEndpoint` is ignored, so an
-operator cannot pin a port. A relative/missing executable, args absent or
-without `{port}`, or an unparseable timeout is `IM001`. See
+operator cannot pin a port. A relative/missing executable, arguments that set
+`--bind`/`-bind` or contain `{port}`, or an unparseable timeout is `IM001`. See
 [docs/user/grpc-deployment.md](docs/user/grpc-deployment.md#host-launched-sidecar).
 
 ### Windows installer
@@ -223,17 +222,20 @@ password on the `signtool` command line would be visible to other processes, so
 The installer writes the same driver key as `.\scripts\build-sdk.ps1 -Register`
 under `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<DRIVERNAME>` (default `flex-odbc`) and
 the `ODBC Drivers` entry. Remote mode uses `TRANSPORTENDPOINT`,
-`TRANSPORTTLSSERVERNAME` (default `localhost`), `TRANSPORTTOKENFILE`,
-`TRANSPORTTLSCERT`, `TRANSPORTTLSKEY`, `TRANSPORTIDLETIMEOUTMS`, and
-`TRANSPORTMAXCALLMS`; launch mode uses `SIDECARLAUNCH`, `SIDECARLAUNCHARGS`,
+`TRANSPORTTOKENFILE`, `TRANSPORTTLSCERT`, `TRANSPORTTLSKEY`, and
+`TRANSPORTMAXCALLMS`; the host verifies the server certificate against the
+endpoint host, so the installer writes no `TransportTlsServerName` and no
+`TransportIdleTimeoutMs` (the driver defaults apply). Launch mode uses
+`SIDECARLAUNCEXECUTABLE`, optional `SIDECARLAUNCHARGS`,
 `SIDECARLAUNCHTIMEOUTMS`, and `SIDECARIDLETIMEOUTMS`. The installer removes the
 stale pre-gRPC values (`SidecarCommand`, `TransportType`, `IpcTimeoutMs`,
-`TransportTlsCa`) and the other mode's values, matching
-`Get-DriverValueRemovals` in `scripts/build-sdk.ps1`. Validation runs before
-any registry write and aborts with a message naming the offending property when
-the mode is missing or ambiguous, the endpoint is invalid, a credential is
-missing or half a certificate pair, launch arguments lack `{port}`, a named
-file does not exist, or `DRIVERNAME` is invalid.
+`TransportTlsCa`), the retired `SidecarLaunch`, and the other mode's values,
+matching `Get-DriverValueRemovals` in `scripts/build-sdk.ps1`. Validation runs
+before any registry write and aborts with a message naming the offending
+property when the mode is missing or ambiguous, the endpoint is invalid, a
+credential is missing or half a certificate pair, launch arguments set
+`--bind`/`-bind` or contain `{port}`, a named file does not exist, or
+`DRIVERNAME` is invalid.
 
 ```powershell
 msiexec /i target\installer\flex-odbc-0.1.0-x64.msi /qn `
@@ -241,10 +243,16 @@ msiexec /i target\installer\flex-odbc-0.1.0-x64.msi /qn `
   TRANSPORTTOKENFILE=C:\path\to\token.txt
 ```
 
-The MSI has a minimal UI (welcome/license, configuration, install directory,
-finish) and a stable `UpgradeCode`; a major upgrade replaces an older installed
-version, and uninstall removes the files, driver-key values, and `ODBC Drivers`
-entry. `.\scripts\test-installer.ps1 -Msi <msi>` requires an elevated 64-bit
+The MSI has a WiX UI with a small logo in the title area: welcome ("This
+wizard installs the flex ODBC driver."), license (Apache-2.0; Next disabled
+until the accept checkbox is checked), destination folder (validated), driver
+configuration (local mode by default, remote mode when the checkbox is
+unchecked; inactive fields disabled and cleared; Next disabled until the
+active mode's required fields are valid), ready-to-install, and finish. The
+logo icon is `installer/assets/flex-connect-icon.png` (derived from
+`installer/assets/flex-connect.png`). The MSI has a stable `UpgradeCode`; a
+major upgrade replaces an older installed version, and uninstall removes the
+files, driver-key values, and `ODBC Drivers` entry. `.\scripts\test-installer.ps1 -Msi <msi>` requires an elevated 64-bit
 PowerShell for the HKLM registration and uninstall assertions; it skips with a
 clear message when not elevated, and `-RequireRun` turns the skip into a
 failure. It checks the build artifact, value-map parity with

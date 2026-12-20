@@ -259,6 +259,34 @@ fn validate_timeout(name: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Validate the optional launch arguments, mirroring `validate_launch_args` in
+/// `sdk/src/config.rs`: the host owns the loopback bind address and the
+/// per-spawn port, so the configured arguments must not name either.
+fn validate_launch_args(args: &str) -> Result<(), String> {
+    if args.trim().is_empty() {
+        return Ok(());
+    }
+    if args.contains("{port}") {
+        return Err(
+            "SIDECARLAUNCHARGS must not contain the {port} placeholder; the host supplies the port."
+                .to_string(),
+        );
+    }
+    for token in args.split_ascii_whitespace() {
+        if token == "--bind"
+            || token == "-bind"
+            || token.starts_with("--bind=")
+            || token.starts_with("-bind=")
+        {
+            return Err(
+                "SIDECARLAUNCHARGS must not set --bind; the host supplies --bind 127.0.0.1:<port>."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn resolve_path(install_dir: &str, value: &str) -> PathBuf {
     let path = Path::new(value);
     if path.is_absolute() || path.has_root() {
@@ -268,10 +296,7 @@ fn resolve_path(install_dir: &str, value: &str) -> PathBuf {
     }
 }
 
-fn validate(h_install: MsiHandle) -> Result<(), String> {
-    let driver_name = get_property(h_install, "DRIVERNAME");
-    validate_driver_name(&driver_name)?;
-
+fn validate_install_dir(h_install: MsiHandle) -> Result<(), String> {
     let install_dir = get_property(h_install, "INSTALLDIR");
     if install_dir.is_empty() {
         return Err("INSTALLDIR must not be empty.".to_string());
@@ -282,6 +307,15 @@ fn validate(h_install: MsiHandle) -> Result<(), String> {
     if install_dir != install_dir.trim() {
         return Err("INSTALLDIR must not have leading or trailing whitespace.".to_string());
     }
+    Ok(())
+}
+
+fn validate(h_install: MsiHandle) -> Result<(), String> {
+    let driver_name = get_property(h_install, "DRIVERNAME");
+    validate_driver_name(&driver_name)?;
+
+    validate_install_dir(h_install)?;
+    let install_dir = get_property(h_install, "INSTALLDIR");
     // The registry values concatenate `[INSTALLDIR]` with a file name, so the
     // property must end with a separator.
     let install_dir = if install_dir.ends_with('\\') || install_dir.ends_with('/') {
@@ -293,14 +327,14 @@ fn validate(h_install: MsiHandle) -> Result<(), String> {
         set_property(h_install, "INSTALLDIR", &install_dir);
     }
 
-    let sidecar_launch = get_property(h_install, "SIDECARLAUNCH");
+    let sidecar_launch = get_property(h_install, "SIDECARLAUNCEXECUTABLE");
     let transport_endpoint = get_property(h_install, "TRANSPORTENDPOINT");
     let token_file = get_property(h_install, "TRANSPORTTOKENFILE");
     let tls_cert = get_property(h_install, "TRANSPORTTLSCERT");
     let tls_key = get_property(h_install, "TRANSPORTTLSKEY");
 
     for (name, value) in [
-        ("SIDECARLAUNCH", sidecar_launch.as_str()),
+        ("SIDECARLAUNCEXECUTABLE", sidecar_launch.as_str()),
         ("TRANSPORTTOKENFILE", token_file.as_str()),
         ("TRANSPORTTLSCERT", tls_cert.as_str()),
         ("TRANSPORTTLSKEY", tls_key.as_str()),
@@ -319,13 +353,13 @@ fn validate(h_install: MsiHandle) -> Result<(), String> {
     let remote_mode = !transport_endpoint.is_empty();
     if launch_mode && remote_mode {
         return Err(
-            "SIDECARLAUNCH and TRANSPORTENDPOINT are mutually exclusive; set exactly one mode."
+            "SIDECARLAUNCEXECUTABLE and TRANSPORTENDPOINT are mutually exclusive; set exactly one mode."
                 .to_string(),
         );
     }
     if !launch_mode && !remote_mode {
         return Err(
-            "Either SIDECARLAUNCH (launch mode) or TRANSPORTENDPOINT (remote mode) is required."
+            "Either SIDECARLAUNCEXECUTABLE (launch mode) or TRANSPORTENDPOINT (remote mode) is required."
                 .to_string(),
         );
     }
@@ -354,26 +388,13 @@ fn validate(h_install: MsiHandle) -> Result<(), String> {
             );
         }
 
-        let server_name = get_property(h_install, "TRANSPORTTLSSERVERNAME");
-        if server_name.trim().is_empty() {
-            set_property(h_install, "TRANSPORTTLSSERVERNAME", "localhost");
-        }
-        validate_timeout(
-            "TRANSPORTIDLETIMEOUTMS",
-            &get_property(h_install, "TRANSPORTIDLETIMEOUTMS"),
-        )?;
         validate_timeout(
             "TRANSPORTMAXCALLMS",
             &get_property(h_install, "TRANSPORTMAXCALLMS"),
         )?;
     } else {
         let launch_args = get_property(h_install, "SIDECARLAUNCHARGS");
-        if launch_args.trim().is_empty() {
-            return Err("SIDECARLAUNCHARGS is required in launch mode.".to_string());
-        }
-        if !launch_args.contains("{port}") {
-            return Err("SIDECARLAUNCHARGS must contain the literal {port} token.".to_string());
-        }
+        validate_launch_args(&launch_args)?;
         validate_timeout(
             "SIDECARLAUNCHTIMEOUTMS",
             &get_property(h_install, "SIDECARLAUNCHTIMEOUTMS"),
@@ -385,7 +406,7 @@ fn validate(h_install: MsiHandle) -> Result<(), String> {
     }
 
     for (name, value) in [
-        ("SIDECARLAUNCH", sidecar_launch.as_str()),
+        ("SIDECARLAUNCEXECUTABLE", sidecar_launch.as_str()),
         ("TRANSPORTTOKENFILE", token_file.as_str()),
         ("TRANSPORTTLSCERT", tls_cert.as_str()),
         ("TRANSPORTTLSKEY", tls_key.as_str()),
@@ -483,6 +504,108 @@ pub extern "system" fn CustomAction(h_install: MsiHandle) -> u32 {
         Err(_) => {
             report_error(h_install, "flex-odbc installer: internal validation error.");
             ERROR_INSTALL_FAILURE
+        }
+    }
+}
+
+/// UI validator for the configuration page. It clears the inactive mode's
+/// properties, runs the same validation as the install-time action, and sets
+/// `CONFIGVALID` to `1` on success. A failure is reported to the user and
+/// leaves `CONFIGVALID` empty so the Next button's `NewDialog` event does not
+/// fire; the action itself returns success so the dialog stays open.
+#[unsafe(no_mangle)]
+pub extern "system" fn ValidateConfigUI(h_install: MsiHandle) -> u32 {
+    let result = std::panic::catch_unwind(|| -> Result<(), String> {
+        let launch_mode = !get_property(h_install, "LAUNCHMODE").is_empty();
+        if launch_mode {
+            for name in [
+                "TRANSPORTENDPOINT",
+                "TRANSPORTTOKENFILE",
+                "TRANSPORTTLSCERT",
+                "TRANSPORTTLSKEY",
+                "TRANSPORTMAXCALLMS",
+            ] {
+                set_property(h_install, name, "");
+            }
+        } else {
+            for name in [
+                "SIDECARLAUNCEXECUTABLE",
+                "SIDECARLAUNCHARGS",
+                "SIDECARLAUNCHTIMEOUTMS",
+                "SIDECARIDLETIMEOUTMS",
+            ] {
+                set_property(h_install, name, "");
+            }
+        }
+        // Trim accidental leading/trailing whitespace from the UI fields so a
+        // pasted path or argument string does not fail validation. INSTALLDIR
+        // is not trimmed here: the directory table is already resolved.
+        for name in [
+            "SIDECARLAUNCEXECUTABLE",
+            "SIDECARLAUNCHARGS",
+            "SIDECARLAUNCHTIMEOUTMS",
+            "SIDECARIDLETIMEOUTMS",
+            "TRANSPORTENDPOINT",
+            "TRANSPORTTOKENFILE",
+            "TRANSPORTTLSCERT",
+            "TRANSPORTTLSKEY",
+            "TRANSPORTMAXCALLMS",
+        ] {
+            let value = get_property(h_install, name);
+            let trimmed = value.trim();
+            if trimmed != value {
+                set_property(h_install, name, trimmed);
+            }
+        }
+        validate(h_install)
+    });
+    match result {
+        Ok(Ok(())) => {
+            set_property(h_install, "UIERROR", "");
+            set_property(h_install, "CONFIGVALID", "1");
+            ERROR_SUCCESS
+        }
+        Ok(Err(message)) => {
+            let message = format!("flex-odbc installer: {message}");
+            set_property(h_install, "UIERROR", &message);
+            set_property(h_install, "CONFIGVALID", "");
+            report_error(h_install, &message);
+            ERROR_SUCCESS
+        }
+        Err(_) => {
+            let message = "flex-odbc installer: internal validation error.";
+            set_property(h_install, "UIERROR", message);
+            set_property(h_install, "CONFIGVALID", "");
+            report_error(h_install, message);
+            ERROR_SUCCESS
+        }
+    }
+}
+
+/// UI validator for the destination folder page. It rejects an empty or
+/// whitespace-padded `INSTALLDIR` and sets `INSTALLDIRVALID` to `1` on success.
+#[unsafe(no_mangle)]
+pub extern "system" fn ValidateInstallDirUI(h_install: MsiHandle) -> u32 {
+    let result = std::panic::catch_unwind(|| validate_install_dir(h_install));
+    match result {
+        Ok(Ok(())) => {
+            set_property(h_install, "UIERROR", "");
+            set_property(h_install, "INSTALLDIRVALID", "1");
+            ERROR_SUCCESS
+        }
+        Ok(Err(message)) => {
+            let message = format!("flex-odbc installer: {message}");
+            set_property(h_install, "UIERROR", &message);
+            set_property(h_install, "INSTALLDIRVALID", "");
+            report_error(h_install, &message);
+            ERROR_SUCCESS
+        }
+        Err(_) => {
+            let message = "flex-odbc installer: internal validation error.";
+            set_property(h_install, "UIERROR", message);
+            set_property(h_install, "INSTALLDIRVALID", "");
+            report_error(h_install, message);
+            ERROR_SUCCESS
         }
     }
 }

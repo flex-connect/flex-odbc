@@ -61,8 +61,9 @@ deployment mode (ADR 0021):
   operator, a service manager, or the test harness starts the sidecar first and
   keeps it running for the session; `TransportEndpoint` names it.
   `SidecarCommand` is a retired pipe-era name and is ignored.
-- **Host-launched (opt-in).** `SidecarLaunch` names a sidecar executable and
-  `SidecarLaunchArgs` its arguments (section 10). The host starts the process
+- **Host-launched (opt-in).** `SidecarLaunchExecutable` names a sidecar
+  executable and `SidecarLaunchArgs` its optional arguments (section 10). The
+  host starts the process
   at the first environment allocation that needs it, choosing a free loopback
   port and dialing `https://127.0.0.1:<port>`. One launched process serves
   every environment and connection of that driver key in the host process;
@@ -953,31 +954,32 @@ In launch mode (ADR 0021) the host owns the address, so no endpoint is
 configured:
 
 ```text
-ProtocolType      = protobuf
-SidecarLaunch     = C:\Program Files\flex-odbc\flex-odbc-mock-sidecar.exe
-SidecarLaunchArgs = --bind 127.0.0.1:{port}
+ProtocolType            = protobuf
+SidecarLaunchExecutable = C:\Program Files\flex-odbc\flex-odbc-mock-sidecar.exe
+SidecarLaunchArgs       = --flag value
 ```
 
-- `SidecarLaunch` is an absolute path to an existing file. Present and
-  non-empty enables launch mode; it is process lifecycle, not a transport, and
-  is not an alias for the retired `SidecarCommand`.
-- `SidecarLaunchArgs` is required in launch mode and must contain the literal
-  `{port}` token. The host substitutes the decimal port it chose for every
-  occurrence and passes the rest verbatim: no shell, no `%VAR%` expansion, and
-  no split by the host. It carries no material path.
+- `SidecarLaunchExecutable` is an absolute path to an existing file. Present
+  and non-empty enables launch mode; it is process lifecycle, not a transport,
+  and is not an alias for the retired `SidecarCommand` or `SidecarLaunch`.
+- `SidecarLaunchArgs` is optional and passed verbatim: no shell, no `%VAR%`
+  expansion, and no split by the host. It carries no material path and must not
+  set `--bind`/`-bind` or contain `{port}`; the host owns the bind address and
+  the per-spawn port.
 - The host owns the material: at each spawn it mints a random bearer token and
   an ephemeral self-signed server certificate (SAN `127.0.0.1`) with its key,
-  appends the bare `--launch-material-stdin` flag to the substituted args,
-  writes the three-block payload to the child's stdin, and closes it. No secret
-  is written to disk, argv, or the environment, and the buffers are zeroized.
-  The host pins that child's certificate and presents the minted token; it
-  presents no client certificate and never falls back to the system store.
+  appends `--bind 127.0.0.1:<port>` and the bare `--launch-material-stdin` flag
+  to the configured args, writes the three-block payload to the child's stdin,
+  and closes it. No secret is written to disk, argv, or the environment, and
+  the buffers are zeroized. The host pins that child's certificate and presents
+  the minted token; it presents no client certificate and never falls back to
+  the system store.
 - In launch mode `TransportEndpoint` is optional and unread: the host chooses a
   free loopback port at each spawn and dials `https://127.0.0.1:<port>`. The
   other transport keys, including `TransportTlsCert`, `TransportTlsKey`,
   `TransportTlsServerName`, `TransportTokenFile`, and `TransportIdleTimeoutMs`,
   are unread too; a present value is ignored even when malformed. Launch mode
-  reads only `ProtocolType`, `SidecarLaunch`, `SidecarLaunchArgs`,
+  reads only `ProtocolType`, `SidecarLaunchExecutable`, `SidecarLaunchArgs`,
   `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`.
 - A launch-only key is *present* configuration, so a missing `ProtocolType` or
   other unusable launch value is `IM001` at the connect entrypoints, never
@@ -1023,7 +1025,8 @@ present-but-unusable configuration.
 decimal milliseconds; absent or empty is 10000 and `0` disables the deadline.
 `SidecarIdleTimeoutMs` is the idle-stop grace in decimal milliseconds; absent
 or empty is 300000 and `0` disables the idle stop. It is read only in launch
-mode; without `SidecarLaunch` it has no effect. A negative or non-numeric value
+mode; without `SidecarLaunchExecutable` it has no effect. A negative or
+non-numeric value
 for either timeout is present-but-unusable configuration.
 
 There is no `TransportTlsCa` value; a stale one is ignored. Outside launch
@@ -1068,17 +1071,16 @@ Launch mode is registered with the same script:
 
 ```powershell
 .\scripts\build-sdk.ps1 -Register `
-  -SidecarLaunch "$PWD\target\debug\rust-sidecar.exe" `
-  -SidecarLaunchArgs '--bind 127.0.0.1:{port}'
+  -SidecarLaunchExecutable "$PWD\target\debug\rust-sidecar.exe"
 ```
 
-`-Register -SidecarLaunch` writes only `ProtocolType`, `SidecarLaunch`,
-`SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`. It
-mints no certificate, key, or token file, imports nothing into
-`Cert:\CurrentUser\Root`, and expands no `{cert}`, `{key}`, or `{token}`; it
-leaves `{port}` for the host and removes a stale `TransportEndpoint`. It
-rejects `-TransportEndpoint`, `-Port`, and `-TokenFile` in launch mode, and
-`-NoTrustStore` has no effect there.
+`-Register -SidecarLaunchExecutable` writes only `ProtocolType`,
+`SidecarLaunchExecutable`, `SidecarLaunchArgs` (when non-empty),
+`SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`. It mints no certificate,
+key, or token file, imports nothing into `Cert:\CurrentUser\Root`, and expands
+no `{cert}`, `{key}`, or `{token}`; it removes a stale `TransportEndpoint` and
+the retired `SidecarLaunch`. It rejects `-TransportEndpoint`, `-Port`, and
+`-TokenFile` in launch mode, and `-NoTrustStore` has no effect there.
 
 `scripts\build-sdk.ps1 -Register` without launch values takes the endpoint and
 credential without `-TlsCa`; the driver reads no `TransportTlsCa` value (server

@@ -25,7 +25,7 @@ Verbatim from ADR 0021 decision 1 (the configuration contract):
 
 | Value | Meaning |
 |---|---|
-| `SidecarLaunch` | Absolute path to the sidecar executable. Present and non-empty enables launch mode. |
+| `SidecarLaunchExecutable` | Absolute path to the sidecar executable. Present and non-empty enables launch mode. |
 | `SidecarLaunchArgs` | Optional argument text appended after the executable. Passed to the child verbatim; no shell, no expansion, no split by the host. |
 | `SidecarLaunchTimeoutMs` | Optional readiness deadline in milliseconds. Absent or empty is `10000`; `0` disables the deadline; a negative or non-numeric value is unusable. |
 | `SidecarIdleTimeoutMs` | Optional idle-stop grace in milliseconds. Absent or empty is `300000`; `0` disables the idle stop; a negative or non-numeric value is unusable. It does not enable launch mode by itself. |
@@ -33,7 +33,7 @@ Verbatim from ADR 0021 decision 1 (the configuration contract):
 Verbatim from ADR 0021 decision 1 (present-but-unusable, `IM001` on the connect
 entrypoints, host-only environment):
 
-- `SidecarLaunch` is absolute, exists, and is a file;
+- `SidecarLaunchExecutable` is absolute, exists, and is a file;
 - `TransportEndpoint` is loopback (`localhost`, `127.0.0.1`, or `::1`);
 - `SidecarLaunchTimeoutMs` parses if present;
 - `SidecarIdleTimeoutMs` parses if present;
@@ -54,17 +54,17 @@ Verbatim from ADR 0021 decision 4 (failure mapping; no new SQLSTATE):
 
 ## Behavior rule
 
-**Launch mode.** Enabled only by a present, non-empty `SidecarLaunch` naming an
+**Launch mode.** Enabled only by a present, non-empty `SidecarLaunchExecutable` naming an
 absolute existing file. `SidecarLaunchArgs` is one verbatim string: the host
 never invokes a shell, never expands `%VAR%`, and never splits it.
 `SidecarLaunchTimeoutMs` is the readiness deadline (absent/empty `10000`, `0`
 disables). `SidecarIdleTimeoutMs` is the idle-stop grace (absent/empty
 `300000`, `0` disables) and is read only in launch mode: without
-`SidecarLaunch` it has no effect and cannot make a key unusable. A key with
-`SidecarLaunch` must also have a loopback `TransportEndpoint` and parse both
+`SidecarLaunchExecutable` it has no effect and cannot make a key unusable. A key with
+`SidecarLaunchExecutable` must also have a loopback `TransportEndpoint` and parse both
 timeouts (and `SidecarLaunchArgs` must be a string), or it is
 present-but-unusable: the environment is host-only and the connect entrypoints
-report `IM001`. A key with only `SidecarLaunch` is *present* configuration, so its
+report `IM001`. A key with only `SidecarLaunchExecutable` is *present* configuration, so its
 missing required values (`ProtocolType`, `TransportEndpoint`) report
 `IM001`, never `IM002`.
 `SidecarCommand`, `TransportType`, and `IpcTimeoutMs` stay unread and inert; a
@@ -125,7 +125,7 @@ configuration defect (`IM001`) is never `08001`.
 
 ### `sdk/src/config.rs`
 
-- New constants: `REGISTRY_SIDECAR_LAUNCH` (`"SidecarLaunch"`),
+- New constants: `REGISTRY_SIDECAR_LAUNCH` (`"SidecarLaunchExecutable"`),
   `REGISTRY_SIDECAR_LAUNCH_ARGS` (`"SidecarLaunchArgs"`),
   `REGISTRY_SIDECAR_LAUNCH_TIMEOUT` (`"SidecarLaunchTimeoutMs"`),
   `REGISTRY_SIDECAR_IDLE_TIMEOUT` (`"SidecarIdleTimeoutMs"`),
@@ -244,9 +244,9 @@ writes these tests against this spec. Everything is `#[cfg(windows)]`.
 
 ### Config unit tests (`sdk/src/config.rs`, `tests` module)
 
-- `launch_absent_is_off` — no `SidecarLaunch`: all four launch fields `None`;
+- `launch_absent_is_off` — no `SidecarLaunchExecutable`: all four launch fields `None`;
   the key loads.
-- `launch_empty_is_off` — `SidecarLaunch=""` (and `"   "`): launch off; args and
+- `launch_empty_is_off` — `SidecarLaunchExecutable=""` (and `"   "`): launch off; args and
   both timeouts inert.
 - `launch_relative_path_is_im001` — `sidecar.exe`, `.\sidecar.exe`,
   `C:relative\sidecar.exe`: `InvalidLaunchPath`, `IM001`.
@@ -267,15 +267,15 @@ writes these tests against this spec. Everything is `#[cfg(windows)]`.
 - `idle_timeout_negative_or_non_numeric_is_im001` — same shapes as the launch
   timeout.
 - `idle_timeout_without_launch_is_inert` — `SidecarIdleTimeoutMs=abc` and no
-  `SidecarLaunch`: loads, field `None`.
+  `SidecarLaunchExecutable`: loads, field `None`.
 - `launch_timeout_without_launch_is_inert` — `SidecarLaunchTimeoutMs=abc` and no
-  `SidecarLaunch`: loads, field `None`.
+  `SidecarLaunchExecutable`: loads, field `None`.
 - `launch_requires_a_loopback_endpoint` — `https://203.0.113.10:443` with mTLS:
   `LaunchRequiresLoopback`, `IM001`; `https://127.0.0.1:8443` and
   `https://[::1]:8443` are accepted.
 - `retired_names_do_not_enable_launch` — `SidecarCommand` naming an existing
   executable, plus `TransportType` and `IpcTimeoutMs`: launch `None`, key loads.
-- `launch_only_key_is_im001_not_im002` — only `SidecarLaunch`: present
+- `launch_only_key_is_im001_not_im002` — only `SidecarLaunchExecutable`: present
   configuration, so the missing required value (`ProtocolType`/`TransportEndpoint`)
   is `MissingRegistryValue`, `IM001`.
 - `launch_loopback_still_requires_a_credential` — loopback launch with no token
@@ -310,7 +310,7 @@ Fixture and mock changes the coder must make:
     listener; retry the whole fixture up to three times on a port race), write
     `ProtocolType=protobuf`, `TransportEndpoint=https://127.0.0.1:<port>`,
     `TransportTlsServerName=localhost`, `TransportTokenFile=<token>`,
-    `SidecarLaunch=<executable>`, `SidecarLaunchArgs=<launch_args>`, and
+    `SidecarLaunchExecutable=<executable>`, `SidecarLaunchArgs=<launch_args>`, and
     install `DllTrustRootsGuard` exactly as `start_forwarder` does when
     `FLEX_ODBC_DLL` is set. It starts **no** child. It exposes `port()`,
     `token_path()`, `server_certificate()`, and `set_timeouts(launch_ms,
@@ -335,7 +335,7 @@ Tests:
 - `launch_missing_executable_is_host_only_im001` — env allocates, DBC
   allocates; `SQLConnect` and `SQLDriverConnect` return `SQL_ERROR` with
   `IM001`.
-- `launch_spawn_failure_is_host_only_im001` — `SidecarLaunch` names an existing
+- `launch_spawn_failure_is_host_only_im001` — `SidecarLaunchExecutable` names an existing
   non-executable file: same result, OS error on stderr.
 - `launch_readiness_timeout_fails_allocation` — the child runs but binds another
   port; `SidecarLaunchTimeoutMs=1000`: `SQLAllocHandle(ENV)` is `SQL_ERROR` with

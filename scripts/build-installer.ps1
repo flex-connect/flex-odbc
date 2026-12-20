@@ -139,6 +139,10 @@ try {
     if (-not (Test-Path -LiteralPath $schemaPath -PathType Leaf)) {
         throw "config\setup-schema.json was not found at $schemaPath."
     }
+    $logoPath = Join-Path $installerDir 'assets\flex-connect-icon.png'
+    if (-not (Test-Path -LiteralPath $logoPath -PathType Leaf)) {
+        throw "The installer logo icon was not found at $logoPath."
+    }
 
     Write-Host 'Building the installer validation custom action...' -ForegroundColor Cyan
     & cargo build --manifest-path (Join-Path $installerDir 'custom-action\Cargo.toml') `
@@ -177,6 +181,7 @@ try {
         -d "Version=$Version" `
         -d "PayloadDir=$payloadDir" `
         -d "CustomActionDll=$customActionDll" `
+        -d "LogoFile=$logoPath" `
         -o $msiPath
     if ($LASTEXITCODE -ne 0) {
         throw "wix build failed with exit code $LASTEXITCODE."

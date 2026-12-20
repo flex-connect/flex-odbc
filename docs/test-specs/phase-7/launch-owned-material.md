@@ -14,7 +14,7 @@ This spec supersedes:
   [`sidecar-launch-random-port.md`](sidecar-launch-random-port.md): the launch
   key no longer carries `TransportTokenFile` or `TransportTls*`, and launch mode
   needs no credential of its own;
-- the `-Register -SidecarLaunch` material provisioning of
+- the `-Register -SidecarLaunchExecutable` material provisioning of
   [`build-sdk-register-launch-mode.md`](build-sdk-register-launch-mode.md);
 - the sentence "The mock sidecar does not gain the flag" in
   [`launch-material-channel.md`](launch-material-channel.md). The mock now
@@ -50,7 +50,7 @@ no replay. The normative sources are:
 > fallback). A pin mismatch is a failed attempt: new port, fresh material,
 > respawn, bounded by `SidecarLaunchTimeoutMs` and the attempt cap; exhaustion
 > fails allocation as an establish-time `08001`. Launch mode reads ONLY
-> `ProtocolType`, `SidecarLaunch`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`,
+> `ProtocolType`, `SidecarLaunchExecutable`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`,
 > `SidecarIdleTimeoutMs`; `TransportEndpoint`, `TransportTlsCert`,
 > `TransportTlsKey`, `TransportTlsServerName`, `TransportTokenFile`, and
 > `TransportIdleTimeoutMs` are not read (a present value is ignored, even if
@@ -60,9 +60,9 @@ no replay. The normative sources are:
 > name in the spec: rename `LoopbackCredentialRequired` to
 > `CredentialRequired { endpoint: String }` (message "the endpoint {endpoint}
 > requires a client certificate or a TransportTokenFile token").
-> `scripts/build-sdk.ps1 -Register -SidecarLaunch` stops minting cert/key/token
+> `scripts/build-sdk.ps1 -Register -SidecarLaunchExecutable` stops minting cert/key/token
 > files, stops importing into the Root store, stops expanding
-> `{cert}`/`{key}`/`{token}`, and writes only `ProtocolType`, `SidecarLaunch`,
+> `{cert}`/`{key}`/`{token}`, and writes only `ProtocolType`, `SidecarLaunchExecutable`,
 > `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, `SidecarIdleTimeoutMs` (no
 > `TransportTokenFile`, no TLS value); `-NoTrustStore` no longer affects launch
 > mode.
@@ -146,7 +146,7 @@ no replay. The normative sources are:
 
 ### ADR 0021 decision 1 launch read set (verbatim)
 
-> Launch mode reads only `ProtocolType`, `SidecarLaunch`,
+> Launch mode reads only `ProtocolType`, `SidecarLaunchExecutable`,
 > `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`:
 > `TransportEndpoint`, `TransportTlsCert`, `TransportTlsKey`,
 > `TransportTlsServerName`, `TransportTokenFile`, and `TransportIdleTimeoutMs`
@@ -228,7 +228,7 @@ no replay. The normative sources are:
    failure with no recorded mismatch keeps today's rule: fatal, never a
    respawn, and never a system-store fallback.
 6. **Launch mode reads only the launch set.** `read_registry` does not read the
-   six transport values while `SidecarLaunch` is present (so even a non-string
+   six transport values while `SidecarLaunchExecutable` is present (so even a non-string
    or malformed value cannot fail the load), and `resolve` neither parses
    `TransportIdleTimeoutMs` nor validates credentials in launch mode. The
    resulting `DriverConfig.transport_idle_timeout` is `None` and `grpc_auth` is
@@ -377,7 +377,7 @@ impl GrpcClientPlan {
 
 ## Script contract (`scripts/build-sdk.ps1`, coder)
 
-`-Register -SidecarLaunch` writes only `ProtocolType`, `SidecarLaunch`,
+`-Register -SidecarLaunchExecutable` writes only `ProtocolType`, `SidecarLaunchExecutable`,
 `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`; it
 writes no `TransportEndpoint`, no `TransportTokenFile`, and no `TransportTls*`
 value, mints no certificate/key/token file, imports nothing into
@@ -500,7 +500,7 @@ validation is unchanged, and the launch-mode conflicts (`-TransportEndpoint`,
 | Case | Input | Result |
 |---|---|---|
 | Launch key with transport material/idle values | malformed/unreadable values | load and plan succeed; values ignored |
-| Launch key with no credential | `SidecarLaunch` + args only | load and plan succeed |
+| Launch key with no credential | `SidecarLaunchExecutable` + args only | load and plan succeed |
 | Launch with a half client identity | lone cert or key | ignored; plan succeeds |
 | Launch with a server-name override | `TransportTlsServerName` | plan server name stays `127.0.0.1` |
 | Launch dial plan | port, token, pin | carries all three; no client identity |

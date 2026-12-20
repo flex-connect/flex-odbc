@@ -66,7 +66,7 @@ no replay. The normative sources are:
 
 | Value | Meaning |
 |---|---|
-| `SidecarLaunch` | Absolute path to the sidecar executable. Present and non-empty enables launch mode. |
+| `SidecarLaunchExecutable` | Absolute path to the sidecar executable. Present and non-empty enables launch mode. |
 | `SidecarLaunchArgs` | Argument text appended after the executable. Must contain `{port}` in launch mode; the host substitutes the decimal port it chose. Otherwise passed verbatim; no shell, no variable expansion, no split by the host. |
 | `SidecarLaunchTimeoutMs` | Optional readiness deadline in milliseconds. Absent or empty is `10000`; `0` disables the deadline; a negative or non-numeric value is unusable. |
 | `SidecarIdleTimeoutMs` | Optional idle-stop grace in milliseconds. Absent or empty is `300000`; `0` disables the idle stop; a negative or non-numeric value is unusable. It does not enable launch mode by itself. |
@@ -76,11 +76,11 @@ no replay. The normative sources are:
 > `https://127.0.0.1:<port>`, so a configured `TransportEndpoint` is not read
 > (decision 8).
 
-A key with `SidecarLaunch` present must satisfy all of the following or it is
+A key with `SidecarLaunchExecutable` present must satisfy all of the following or it is
 present-but-unusable (`IM001` on the connect entrypoints, host-only
 environment):
 
-- `SidecarLaunch` is absolute, exists, and is a file;
+- `SidecarLaunchExecutable` is absolute, exists, and is a file;
 - `SidecarLaunchArgs` is present and contains `{port}`;
 - `SidecarLaunchTimeoutMs` parses if present;
 - `SidecarIdleTimeoutMs` parses if present;
@@ -89,7 +89,7 @@ environment):
 
 ## Behavior rule
 
-**Launch mode.** Enabled only by a present, non-empty `SidecarLaunch` naming an
+**Launch mode.** Enabled only by a present, non-empty `SidecarLaunchExecutable` naming an
 absolute existing file. Without it the key behaves exactly as today:
 `TransportEndpoint` is required, parsed, and classified, and the launch values
 are inert. `SidecarCommand`, `TransportType`, and `IpcTimeoutMs` stay unread.
@@ -155,7 +155,7 @@ match arm, because the endpoint is never classified in launch mode.
   adapt with `.expect(...)`; the `setup_engine` test constructor sets `Some`.
 - `RegistryValues.transport_endpoint` stays `Option<String>`, but
   `read_registry` reads it **only when launch mode is off**. Determine launch
-  mode first from the raw `SidecarLaunch` (trimmed, non-empty), then:
+  mode first from the raw `SidecarLaunchExecutable` (trimmed, non-empty), then:
   `let transport_endpoint = if launch_on { None } else { read(...)? };`.
   A wrong registry type for `TransportEndpoint` is therefore ignored in launch
   mode and remains `RegistryType`/`IM001` outside it.
@@ -182,7 +182,7 @@ match arm, because the endpoint is never classified in launch mode.
   and no full pair is `LoopbackCredentialRequired { endpoint: "127.0.0.1" }`
   (the dial host, because no port exists yet). The existing
   `validate_credentials` keeps its non-launch behavior.
-- `has_any_connection_value` still counts `SidecarLaunch`; a whitespace-only
+- `has_any_connection_value` still counts `SidecarLaunchExecutable`; a whitespace-only
   launch is absent (unchanged).
 
 ### `sdk/src/transport.rs`
@@ -303,7 +303,7 @@ or a `pub(crate)` re-export in `handles`) so the setup path below shares it.
 - `DriverConfigFixture::launch_mode(executable, launch_args_template)`: mint
   material, write it, create `<dir>/bound-ports.txt`, substitute the four
   tokens, and write `ProtocolType=protobuf`, `TransportTlsServerName=localhost`,
-  `TransportTokenFile`, `SidecarLaunch`, `SidecarLaunchArgs`. It writes **no**
+  `TransportTokenFile`, `SidecarLaunchExecutable`, `SidecarLaunchArgs`. It writes **no**
   `TransportEndpoint` and starts no child. Remove the port pick and the
   3-attempt port-race loop.
 - Remove `port()`; add `bind_port_file(&self) -> &Path`. Keep

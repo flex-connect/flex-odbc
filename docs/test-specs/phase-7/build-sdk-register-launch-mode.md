@@ -26,7 +26,7 @@ reference page to fetch, no SQL Server scenario, no baseline capture, no
 
 | Value | Meaning |
 |---|---|
-| `SidecarLaunch` | Absolute path to the sidecar executable. Present and non-empty enables launch mode. |
+| `SidecarLaunchExecutable` | Absolute path to the sidecar executable. Present and non-empty enables launch mode. |
 | `SidecarLaunchArgs` | Argument text appended after the executable. Must contain `{port}` in launch mode; the host substitutes the decimal port it chose. Otherwise passed verbatim; no shell, no variable expansion, no split by the host. |
 | `SidecarLaunchTimeoutMs` | Optional readiness deadline in milliseconds. Absent or empty is `10000`; `0` disables the deadline; a negative or non-numeric value is unusable. |
 | `SidecarIdleTimeoutMs` | Optional idle-stop grace in milliseconds. Absent or empty is `300000`; `0` disables the idle stop; a negative or non-numeric value is unusable. It does not enable launch mode by itself. |
@@ -36,11 +36,11 @@ reference page to fetch, no SQL Server scenario, no baseline capture, no
 > `https://127.0.0.1:<port>`, so a configured `TransportEndpoint` is not read
 > (decision 8).
 
-A key with `SidecarLaunch` present must satisfy all of the following or it is
+A key with `SidecarLaunchExecutable` present must satisfy all of the following or it is
 present-but-unusable (`IM001` on the connect entrypoints, host-only
 environment):
 
-- `SidecarLaunch` is absolute, exists, and is a file;
+- `SidecarLaunchExecutable` is absolute, exists, and is a file;
 - `SidecarLaunchArgs` is present and contains `{port}`;
 - `SidecarLaunchTimeoutMs` parses if present;
 - `SidecarIdleTimeoutMs` parses if present;
@@ -69,7 +69,7 @@ environment):
 ### `sdk/src/config.rs` host rules (verbatim)
 
 ```rust
-/// Validate a `SidecarLaunch` executable: absolute, existing, and a file.
+/// Validate a `SidecarLaunchExecutable` executable: absolute, existing, and a file.
 fn validate_launch_path(raw: &str) -> Result<PathBuf, ConfigError> {
     let path = PathBuf::from(raw);
     let invalid = |reason: &'static str| ConfigError::InvalidLaunchPath {
@@ -131,7 +131,7 @@ fn parse_launch_timeout(
 
 | Parameter | Type | Default | Rule |
 |---|---|---|---|
-| `-SidecarLaunch` | `[string]` | `''` | Absolute path to an existing executable file. Trimmed; present and non-empty selects launch mode. |
+| `-SidecarLaunchExecutable` | `[string]` | `''` | Absolute path to an existing executable file. Trimmed; present and non-empty selects launch mode. |
 | `-SidecarLaunchArgs` | `[string]` | `''` | One verbatim argument string. Required in launch mode and must contain the literal token `{port}`. |
 | `-SidecarLaunchTimeoutMs` | `[string]` | `'10000'` | Decimal milliseconds, digits only. Empty or whitespace is `10000`; `0` is accepted. |
 | `-SidecarIdleTimeoutMs` | `[string]` | `'300000'` | Decimal milliseconds, digits only. Empty or whitespace is `300000`; `0` is accepted. |
@@ -150,10 +150,10 @@ without either, the parameters are inert and unvalidated, like
 
 ## Mode selection
 
-`$launchMode` is `-not [string]::IsNullOrWhiteSpace($SidecarLaunch)`; the value
+`$launchMode` is `-not [string]::IsNullOrWhiteSpace($SidecarLaunchExecutable)`; the value
 is trimmed before every check and before it is written.
 
-| `-SidecarLaunch` (trimmed) | `-TransportEndpoint` | Mode |
+| `-SidecarLaunchExecutable` (trimmed) | `-TransportEndpoint` | Mode |
 |---|---|---|
 | empty | empty | local (existing behavior) |
 | empty | non-empty | explicit remote (existing behavior) |
@@ -162,7 +162,7 @@ is trimmed before every check and before it is written.
 
 Launch mode is a third mode beside local and explicit remote. It rejects:
 
-- `-TransportEndpoint` when non-empty: `-SidecarLaunch and -TransportEndpoint
+- `-TransportEndpoint` when non-empty: `-SidecarLaunchExecutable and -TransportEndpoint
   are mutually exclusive; launch mode derives the endpoint from a host-chosen
   loopback port.`
 - `-Port` when the caller supplied it (test `$PSBoundParameters`, as the
@@ -237,7 +237,7 @@ Launch mode writes (in addition to the unchanged `Driver`, `Setup`,
 | `ProtocolType` | `protobuf` (unchanged) |
 | `TransportTlsServerName` | `-TlsServerName` (default `localhost`) |
 | `TransportTokenFile` | the minted/reused absolute `token.txt` path |
-| `SidecarLaunch` | the resolved absolute executable path |
+| `SidecarLaunchExecutable` | the resolved absolute executable path |
 | `SidecarLaunchArgs` | the substituted template |
 | `SidecarLaunchTimeoutMs` | the normalized decimal text |
 | `SidecarIdleTimeoutMs` | the normalized decimal text |
@@ -251,7 +251,7 @@ Removals:
   states exactly one mode and a leftover local endpoint cannot mislead an
   operator (the host ignores it in launch mode);
 - local and explicit modes (unchanged set): `SidecarCommand`, `TransportType`,
-  `IpcTimeoutMs`, `TransportTlsCa`, plus `SidecarLaunch`, `SidecarLaunchArgs`,
+  `IpcTimeoutMs`, `TransportTlsCa`, plus `SidecarLaunchExecutable`, `SidecarLaunchArgs`,
   `SidecarLaunchTimeoutMs`, `SidecarIdleTimeoutMs`.
 
 `TransportTlsCert`/`TransportTlsKey` stay untouched in every mode, as today.
@@ -266,9 +266,9 @@ and before any build output) and again on the elevated `-RegisterOnly` half:
    plus the unchanged local `-TokenFile` rejection.
 3. Launch mode, in this order:
    1. `Assert-LaunchExecutable`:
-      - not rooted: `-SidecarLaunch must be an absolute path; got '<value>'.`
-      - missing: `-SidecarLaunch was not found: <value>`
-      - directory: `-SidecarLaunch must be a file, not a directory: <value>`
+      - not rooted: `-SidecarLaunchExecutable must be an absolute path; got '<value>'.`
+      - missing: `-SidecarLaunchExecutable was not found: <value>`
+      - directory: `-SidecarLaunchExecutable must be a file, not a directory: <value>`
    2. `Test-LaunchArguments`; a reason throws
       `-SidecarLaunchArgs is unusable: <reason>.` with the reasons
       `the arguments are empty` and
@@ -284,7 +284,7 @@ and before any build output) and again on the elevated `-RegisterOnly` half:
 
 `-Register` (non-only) runs this block before the build; `-RegisterOnly` runs
 it before the elevated registry write. The elevated re-launch passes the
-resolved `-SidecarLaunch`, the expanded `-SidecarLaunchArgs`, the normalized
+resolved `-SidecarLaunchExecutable`, the expanded `-SidecarLaunchArgs`, the normalized
 decimal timeouts, and the caller's token path (`-LaunchTokenFile`); it
 re-validates them and writes the supplied values without minting or importing
 the trust root. The already-elevated `-Register` path writes the same expanded
@@ -298,25 +298,25 @@ can call them.
 
 | Helper | Inputs | Output | Throws |
 |---|---|---|---|
-| `Resolve-RegistrationMode` | `[string]$SidecarLaunch, [string]$TransportEndpoint, [string]$TokenFile, [switch]$PortSupplied` | `[pscustomobject]@{ Mode = 'launch'\|'local'\|'explicit' }` | the four conflict messages |
+| `Resolve-RegistrationMode` | `[string]$SidecarLaunchExecutable, [string]$TransportEndpoint, [string]$TokenFile, [switch]$PortSupplied` | `[pscustomobject]@{ Mode = 'launch'\|'local'\|'explicit' }` | the four conflict messages |
 | `Assert-LaunchExecutable` | `[string]$Path` | the resolved absolute path (`(Resolve-Path -LiteralPath).Path`) | relative, missing, directory |
 | `Test-LaunchArguments` | `[string]$Arguments` | `$null` when usable, else a reason string | never |
 | `ConvertTo-LaunchTimeoutMilliseconds` | `[string]$Text, [string]$Property, [uint64]$Default` | `[uint64]` milliseconds (`0` allowed) | non-numeric, negative, overflow |
 | `Expand-LaunchArguments` | `[string]$Arguments, [string]$TokenPath, [string]$CertPath, [string]$KeyPath` | `[string]` with the three material tokens substituted, `{port}` literal | never |
-| `Assert-LaunchConfiguration` | `[string]$SidecarLaunch, [string]$SidecarLaunchArgs, [string]$SidecarLaunchTimeoutMs, [string]$SidecarIdleTimeoutMs` | `[pscustomobject]@{ Executable; Args; LaunchTimeoutMs; IdleTimeoutMs }` | composes the three assertions above, in order |
+| `Assert-LaunchConfiguration` | `[string]$SidecarLaunchExecutable, [string]$SidecarLaunchArgs, [string]$SidecarLaunchTimeoutMs, [string]$SidecarIdleTimeoutMs` | `[pscustomobject]@{ Executable; Args; LaunchTimeoutMs; IdleTimeoutMs }` | composes the three assertions above, in order |
 | `Initialize-LaunchDeployment` | `[string]$DriverName, [string]$SidecarLaunchArgs, [switch]$NoTrustStore` | `[pscustomobject]@{ StateDirectory; CertPath; KeyPath; TokenPath; Args; TlsServerName }` | `LOCALAPPDATA` absent |
-| `New-DriverValueMap` | `[string]$DriverDll, [string]$SetupDll, [string]$SetupSchema, [string]$TlsServerName, [string]$TokenFile, [string]$TransportEndpoint, [string]$SidecarLaunch, [string]$SidecarLaunchArgs, [uint64]$SidecarLaunchTimeoutMs, [uint64]$SidecarIdleTimeoutMs` | `[ordered]` dictionary, name → string | never |
+| `New-DriverValueMap` | `[string]$DriverDll, [string]$SetupDll, [string]$SetupSchema, [string]$TlsServerName, [string]$TokenFile, [string]$TransportEndpoint, [string]$SidecarLaunchExecutable, [string]$SidecarLaunchArgs, [uint64]$SidecarLaunchTimeoutMs, [uint64]$SidecarIdleTimeoutMs` | `[ordered]` dictionary, name → string | never |
 | `Get-DriverValueRemovals` | `[switch]$LaunchMode` | `[string[]]` | never |
 
 `New-DriverValueMap` selects launch mode by `-not
-[string]::IsNullOrWhiteSpace($SidecarLaunch)`; in launch mode it omits
+[string]::IsNullOrWhiteSpace($SidecarLaunchExecutable)`; in launch mode it omits
 `TransportEndpoint` and writes the four `Sidecar*` values, in non-launch mode
 it does the reverse. `Resolve-Registration` gains `[switch]$LaunchMode`, the
 four launch values, and `[string]$LaunchTokenFile` (internal: the elevated
 half's caller-provisioned token, which suppresses provisioning) and returns the
 launch fields alongside the existing
 `TransportEndpoint`/`TlsServerName`/`TokenFile`/`SampleData`; `Register-Driver`
-gains `-SidecarLaunch`, `-SidecarLaunchArgs`, `-SidecarLaunchTimeoutMs`,
+gains `-SidecarLaunchExecutable`, `-SidecarLaunchArgs`, `-SidecarLaunchTimeoutMs`,
 `-SidecarIdleTimeoutMs`, uses the two helpers, and prints the launch summary
 (the state directory, minted/reused status, the expanded arguments, and a line
 saying the host starts the sidecar at the first environment allocation) in
@@ -332,7 +332,7 @@ under the existing `$tempRoot`, which the function already deletes.
 | Case name | Assertions |
 |---|---|
 | `launch-inputs` | `Test-LaunchArguments` rejects `''`, `'   '`, and `'--bind 127.0.0.1:8443'`; accepts `'--bind 127.0.0.1:{port}'` and `'--a {port} --b {port}'`. `Assert-LaunchExecutable` returns the resolved path for a file created under `$tempRoot`, and throws for `'relative\sidecar.exe'`, a missing absolute path, and `$tempRoot` itself (a directory). |
-| `launch-mode-conflicts` | `Resolve-RegistrationMode` throws for `-SidecarLaunch` + `-TransportEndpoint`, `-SidecarLaunch` + `-PortSupplied`, `-SidecarLaunch` + `-TokenFile`, and local + `-TokenFile`; returns `launch` for `-SidecarLaunch` alone, `local` for neither, `explicit` for `-TransportEndpoint` + `-TokenFile`. |
+| `launch-mode-conflicts` | `Resolve-RegistrationMode` throws for `-SidecarLaunchExecutable` + `-TransportEndpoint`, `-SidecarLaunchExecutable` + `-PortSupplied`, `-SidecarLaunchExecutable` + `-TokenFile`, and local + `-TokenFile`; returns `launch` for `-SidecarLaunchExecutable` alone, `local` for neither, `explicit` for `-TransportEndpoint` + `-TokenFile`. |
 | `launch-timeout-parse` | `'10000'` → 10000, `'0'` → 0, `''` → the default, `' 250 '` → 250, `'300000'` → 300000; `'abc'`, `'-1'`, `'1.5'`, `'0x10'`, and `'18446744073709551616'` (u64 overflow) all throw; the thrown message names the `-Property` passed. |
 | `launch-arg-substitution` | For material minted under `$tempRoot\launch`, `Expand-LaunchArguments` on `--tls-cert "{cert}" --tls-key "{key}" --token-file "{token}" --bind 127.0.0.1:{port}` equals the literal expected string with the three absolute paths, still contains `{port}`, and contains none of `{cert}`, `{key}`, `{token}`; `--bind 127.0.0.1:{port}` (no material token) is unchanged; `{CERT}` is unchanged (case-sensitive). |
 | `launch-value-map` | Non-launch `New-DriverValueMap` has `TransportEndpoint` and none of the four `Sidecar*` names, and `Get-DriverValueRemovals` (non-launch) contains all four; launch `New-DriverValueMap` has the four `Sidecar*` names and `ProtocolType=protobuf`, no `TransportEndpoint`, and decimal timeout text (`'0'`, `'300000'`), and `Get-DriverValueRemovals -LaunchMode` contains `TransportEndpoint` and none of the four. |
