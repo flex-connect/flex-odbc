@@ -154,7 +154,7 @@ function Get-MsiProperty {
     $installer = New-Object -ComObject WindowsInstaller.Installer
     $database = $installer.OpenDatabase($Path, 0)
     $view = $database.OpenView("SELECT Value FROM Property WHERE Property='$Name'")
-    $view.Execute()
+    [void]$view.Execute()
     $record = $view.Fetch()
     $value = if ($record) { [string]$record.StringData(1) } else { $null }
     if ($record) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($record) }
@@ -169,7 +169,7 @@ function Get-MsiUpgradeCode {
     $installer = New-Object -ComObject WindowsInstaller.Installer
     $database = $installer.OpenDatabase($Path, 0)
     $view = $database.OpenView('SELECT UpgradeCode FROM Upgrade')
-    $view.Execute()
+    [void]$view.Execute()
     $record = $view.Fetch()
     $value = if ($record) { [string]$record.StringData(1) } else { $null }
     if ($record) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($record) }
