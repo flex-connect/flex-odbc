@@ -1099,6 +1099,227 @@ host-local descriptor reporting: no wire change, no SQL Server capture, no
   `test-harness/tests/statement_descriptor.rs`; the coder adds the matching
   unit/ABI tests and the implementation in `sdk/`.
 
+### Reference digest — IPD descriptor mapping
+
+Verbatim from
+https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17.
+
+**ValueType Argument** (interval and `SQL_C_NUMERIC` paragraphs):
+
+> If the *ValueType* argument is one of the interval data types, the
+> SQL_DESC_TYPE field of the *ParameterNumber* record of the APD is set to
+> SQL_INTERVAL, the SQL_DESC_CONCISE_TYPE field of the APD is set to the
+> concise interval data type, and the SQL_DESC_DATETIME_INTERVAL_CODE field of
+> the *ParameterNumber* record is set to a subcode for the specific interval
+> data type. (See Appendix D: Data Types.) The default interval leading
+> precision (2) and default interval seconds precision (6), as set in the
+> SQL_DESC_DATETIME_INTERVAL_PRECISION and SQL_DESC_PRECISION fields of the
+> APD, respectively, are used for the data. If either default precision is not
+> appropriate, the application should explicitly set the descriptor field by a
+> call to **SQLSetDescField** or **SQLSetDescRec**.
+>
+> If the *ValueType* argument is an SQL_C_NUMERIC data type, the default
+> precision (which is driver-defined) and the default scale (0), as set in the
+> SQL_DESC_PRECISION and SQL_DESC_SCALE fields of the APD, are used for the
+> data. If the default precision or scale is not appropriate, the application
+> should explicitly set the descriptor field by a call to **SQLSetDescField**
+> or **SQLSetDescRec**.
+
+**ParameterType Argument** (interval and `SQL_NUMERIC` paragraphs):
+
+> If *ParameterType* is one of the interval identifiers, the SQL_DESC_TYPE
+> field of the IPD is set to SQL_INTERVAL, the SQL_DESC_CONCISE_TYPE field of
+> the IPD is set to the concise SQL interval data type, and the
+> SQL_DESC_DATETIME_INTERVAL_CODE field of the IPD is set to the appropriate
+> interval subcode. The SQL_DESC_DATETIME_INTERVAL_PRECISION field of the IPD
+> is set to the interval leading precision, and the SQL_DESC_PRECISION field
+> is set to the interval seconds precision, if applicable. If the default
+> value of SQL_DESC_DATETIME_INTERVAL_PRECISION or SQL_DESC_PRECISION is not
+> appropriate, the application should explicitly set it by calling
+> **SQLSetDescField**. For more information about any of these fields, see
+> SQLSetDescField.
+>
+> If the *ValueType* argument is a SQL_NUMERIC data type, the default
+> precision (which is driver-defined) and the default scale (0), as set in the
+> SQL_DESC_PRECISION and SQL_DESC_SCALE fields of the IPD, are used for the
+> data. If the default precision or scale is not appropriate, the application
+> should explicitly set the descriptor field by a call to **SQLSetDescField**
+> or **SQLSetDescRec**.
+
+**ColumnSize Argument**:
+
+> The *ColumnSize* argument specifies the size of the column or expression
+> that corresponds to the parameter marker, the length of that data, or both.
+> This argument sets different fields of the IPD, depending on the SQL data
+> type (the *ParameterType* argument). The following rules apply to this
+> mapping:
+>
+> - If *ParameterType* is SQL_CHAR, SQL_VARCHAR, SQL_LONGVARCHAR, SQL_BINARY,
+>   SQL_VARBINARY, SQL_LONGVARBINARY, or one of the concise SQL datetime or
+>   interval data types, the SQL_DESC_LENGTH field of the IPD is set to the
+>   value of *ColumnSize*. (For more information, see the Column Size, Decimal
+>   Digits, Transfer Octet Length, and Display Size section in Appendix D: Data
+>   Types.)
+> - If *ParameterType* is SQL_DECIMAL, SQL_NUMERIC, SQL_FLOAT, SQL_REAL, or
+>   SQL_DOUBLE, the SQL_DESC_PRECISION field of the IPD is set to the value of
+>   *ColumnSize*.
+> - For other data types, the *ColumnSize* argument is ignored.
+
+**DecimalDigits Argument**:
+
+> If *ParameterType* is SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP,
+> SQL_INTERVAL_SECOND, SQL_INTERVAL_DAY_TO_SECOND,
+> SQL_INTERVAL_HOUR_TO_SECOND, or SQL_INTERVAL_MINUTE_TO_SECOND, the
+> SQL_DESC_PRECISION field of the IPD is set to *DecimalDigits*. If
+> *ParameterType* is SQL_NUMERIC or SQL_DECIMAL, the SQL_DESC_SCALE field of
+> the IPD is set to *DecimalDigits*. For all other data types, the
+> *DecimalDigits* argument is ignored.
+
+**BufferLength Argument**:
+
+> For character and binary C data, the *BufferLength* argument specifies the
+> length of the \**ParameterValuePtr* buffer (if it is a single element) or the
+> length of an element in the \**ParameterValuePtr* array (if the value in the
+> SQL_ATTR_PARAMSET_SIZE statement attribute is greater than 1). This argument
+> sets the SQL_DESC_OCTET_LENGTH record field of the APD. If the application
+> specifies multiple values, *BufferLength* is used to determine the location
+> of values in the \**ParameterValuePtr* array, both on input and on output.
+> For input/output and output parameters, it is used to determine whether to
+> truncate character and binary C data on output:
+>
+> - For character C data, if the number of bytes available to return is
+>   greater than or equal to *BufferLength*, the data in \**ParameterValuePtr*
+>   is truncated to *BufferLength* less the length of a null-termination
+>   character and is null-terminated by the driver.
+> - For binary C data, if the number of bytes available to return is greater
+>   than *BufferLength*, the data in \**ParameterValuePtr* is truncated to
+>   *BufferLength* bytes.
+>
+> For all other types of C data, the *BufferLength* argument is ignored. The
+> length of the \**ParameterValuePtr* buffer (if it is a single element) or the
+> length of an element in the \**ParameterValuePtr* array (if the application
+> calls **SQLSetStmtAttr** with an *Attribute* argument of
+> SQL_ATTR_PARAMSET_SIZE to specify multiple values for each parameter) is
+> assumed to be the length of the C data type.
+>
+> For streamed output or streamed input/output parameters, the *BufferLength*
+> argument is ignored because the buffer length is specified in
+> **SQLGetData**.
+
+**Descriptors** (steps 3 and 6, and the failed-bind paragraph):
+
+> Conceptually, **SQLBindParameter** performs the following steps in sequence:
+>
+> ...
+> 3. Calls **SQLSetDescField** multiple times to assign values to the
+>    following fields of the APD:
+>    - Sets SQL_DESC_TYPE and SQL_DESC_CONCISE_TYPE to the value of
+>      *ValueType*, except that if *ValueType* is one of the concise
+>      identifiers of a datetime or interval subtype, it sets SQL_DESC_TYPE to
+>      SQL_DATETIME or SQL_INTERVAL, respectively, sets SQL_DESC_CONCISE_TYPE
+>      to the concise identifier, and sets SQL_DESC_DATETIME_INTERVAL_CODE to
+>      the corresponding datetime or interval subcode.
+>    - Sets the SQL_DESC_OCTET_LENGTH field to the value of *BufferLength*.
+>    - Sets the SQL_DESC_DATA_PTR field to the value of *ParameterValue*.
+>    - Sets the SQL_DESC_OCTET_LENGTH_PTR field to the value of
+>      *StrLen_or_Ind*.
+>    - Sets the SQL_DESC_INDICATOR_PTR field also to the value of
+>      *StrLen_or_Ind*.
+>
+>    The *StrLen_or_Ind* parameter specifies both the indicator information and
+>    the length for the parameter value.
+> ...
+> 6. Calls **SQLSetDescField** multiple times to assign values to the
+>    following fields of the IPD:
+>    - Sets SQL_DESC_TYPE and SQL_DESC_CONCISE_TYPE to the value of
+>      *ParameterType*, except that if *ParameterType* is one of the concise
+>      identifiers of a datetime or interval subtype, it sets SQL_DESC_TYPE to
+>      SQL_DATETIME or SQL_INTERVAL, respectively, sets SQL_DESC_CONCISE_TYPE
+>      to the concise identifier, and sets SQL_DESC_DATETIME_INTERVAL_CODE to
+>      the corresponding datetime or interval subcode.
+>    - Sets one or more of SQL_DESC_LENGTH, SQL_DESC_PRECISION, and
+>      SQL_DESC_DATETIME_INTERVAL_PRECISION, as appropriate for
+>      *ParameterType*.
+>    - Sets SQL_DESC_SCALE to the value of *DecimalDigits*.
+>
+> If the call to **SQLBindParameter** fails, the content of the descriptor
+> fields that it would have set in the APD are undefined, and the
+> SQL_DESC_COUNT field of the APD is unchanged. In addition, the
+> SQL_DESC_LENGTH, SQL_DESC_PRECISION, SQL_DESC_SCALE, and SQL_DESC_TYPE
+> fields of the appropriate record in the IPD are undefined and the
+> SQL_DESC_COUNT field of the IPD is unchanged.
+
+### Resolved IPD `ColumnSize`/`DecimalDigits` reporting rules
+
+These rules follow the digest above and close
+`DEF-2026-12-19-ipd-does-not-report-column-size-and-decimal-digits`. The fix is
+host-local descriptor reporting: no wire change, no SQL Server capture, no
+`ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline change, and no
+`PENDING_REPLAY` entry. The reference decides every field; the capture is
+silent on descriptor fields.
+
+- **IPD `SQL_DESC_LENGTH` = `ColumnSize`** for the character SQL types
+  `SQL_CHAR` (1), `SQL_VARCHAR` (12), `SQL_LONGVARCHAR` (-1), `SQL_WCHAR` (-8),
+  `SQL_WVARCHAR` (-9), `SQL_WLONGVARCHAR` (-10); the binary SQL types
+  `SQL_BINARY` (-2), `SQL_VARBINARY` (-3), `SQL_LONGVARBINARY` (-4); and the
+  concise datetime/interval types `SQL_DATE`/`SQL_TIME`/`SQL_TIMESTAMP`
+  (9/10/11), `SQL_TYPE_DATE`/`SQL_TYPE_TIME`/`SQL_TYPE_TIMESTAMP` (91/92/93),
+  and `SQL_INTERVAL_YEAR` through `SQL_INTERVAL_MINUTE_TO_SECOND`
+  (101..=113).
+  - The reference bullet names only the narrow character SQL types; the wide
+    `SQL_WCHAR`/`SQL_WVARCHAR`/`SQL_WLONGVARCHAR` are the same character family
+    in Appendix D and the host's existing `column_size_is_mapped` already
+    includes them. The wide types follow the same rule.
+- **IPD `SQL_DESC_PRECISION` = `ColumnSize`** for `SQL_DECIMAL` (3),
+  `SQL_NUMERIC` (2), `SQL_FLOAT` (6), `SQL_REAL` (7), and `SQL_DOUBLE` (8).
+- **IPD `SQL_DESC_PRECISION` = `DecimalDigits`** for `SQL_TYPE_TIME` (92),
+  `SQL_TYPE_TIMESTAMP` (93), the ODBC 2.x aliases `SQL_TIME` (10) and
+  `SQL_TIMESTAMP` (11), and `SQL_INTERVAL_SECOND` (106),
+  `SQL_INTERVAL_DAY_TO_SECOND` (110), `SQL_INTERVAL_HOUR_TO_SECOND` (112), and
+  `SQL_INTERVAL_MINUTE_TO_SECOND` (113).
+  - The reference bullet names only the 3.x `SQL_TYPE_TIME`/`SQL_TYPE_TIMESTAMP`;
+    the 2.x concise `SQL_TIME`/`SQL_TIMESTAMP` are the same target types under
+    "Table selection and ODBC 2.x aliasing" and follow the same rule.
+    `SQL_DATE` (9) has no time-of-day precision and is not in this set.
+  - The separate validation gap
+    `DEF-2026-12-19-decimal-digits-validation-misses-2x-time-types`
+    (`decimal_digits_is_mapped` in `sdk/src/odbc/ffi/statement/exec.rs` omits
+    10/11) is not changed by this fix; the reporting rule still maps
+    `DecimalDigits` for 10/11.
+- **IPD `SQL_DESC_SCALE` = `DecimalDigits`** for `SQL_NUMERIC` (2) and
+  `SQL_DECIMAL` (3).
+- **All other `ParameterType`s ignore both arguments.** The IPD
+  `SQL_DESC_LENGTH`, `SQL_DESC_PRECISION`, and `SQL_DESC_SCALE` report the
+  host's unset default 0 (for example `SQL_INTEGER`, `SQL_SMALLINT`,
+  `SQL_TINYINT`, `SQL_BIGINT`, `SQL_BIT`).
+- **`SQL_DESC_DATETIME_INTERVAL_PRECISION` is not set.** The reference's
+  `ParameterType` interval paragraph and Descriptors step 6 name it for the
+  interval leading precision; in this host its identifier collides with
+  `SQL_DESC_ROWS_PROCESSED_PTR` (conflict 18) and is deferred (phase-5 spec
+  bullet (4)). The seconds precision (`SQL_DESC_PRECISION`) is set for the
+  seconds-bearing interval types above.
+- **APD fields are unchanged.** The reference assigns `SQL_DESC_TYPE`/
+  `SQL_DESC_CONCISE_TYPE`/`SQL_DESC_DATETIME_INTERVAL_CODE`,
+  `SQL_DESC_OCTET_LENGTH` (`BufferLength` for character/binary C data, the
+  fixed C type size otherwise), `SQL_DESC_DATA_PTR`, `SQL_DESC_OCTET_LENGTH_PTR`,
+  and `SQL_DESC_INDICATOR_PTR`; these are already implemented. `SQL_C_NUMERIC`
+  and interval APD precision/scale are read, not set, by `SQLBindParameter`
+  (the numeric-c-struct spec); no APD change is needed.
+- **Consistency check (`HY021`) declared precision/scale for an IPD binding.**
+  The effective `SQL_DESC_PRECISION` of an IPD binding is the mapped field
+  above (`DecimalDigits` for time/timestamp/seconds-bearing interval,
+  `ColumnSize` for the five numeric types, 0 otherwise), and the effective
+  `SQL_DESC_SCALE` is `DecimalDigits` for `SQL_NUMERIC`/`SQL_DECIMAL`, 0
+  otherwise. The phase-5 spec's consistency bullets (2) and (3) are updated
+  accordingly; the APD binding keeps `ColumnSize` as the declared precision
+  and `DecimalDigits` as the declared scale.
+- **No capture.** The reference decides every field; the capture is silent on
+  descriptor fields. The executable oracles are host-local: inline unit tests
+  in `sdk/src/odbc/descriptor/mod.rs` and ABI assertions in
+  `sdk/abi-tests/tests/statement_descriptor.rs` folded into
+  `datetime_descriptor_fields_through_the_dll` (no new `#[test]`, so
+  `STATEMENT_TEST_COUNT` stays 70).
+
 ## Frozen C-to-SQL input-conversion matrix
 
 This section freezes the reference contract for the `SQLBindParameter`
@@ -2271,6 +2492,36 @@ only on `return`.
   `derived_datetime_interval_code`, and `descriptor_numeric` in
   `sdk/src/odbc/descriptor/`; the coder closes
   `DEF-2026-12-15-the-apd-reports-the-concise-type-for-sql` in the
+  implementation commit. This is a host-versus-reference gap, not a capture
+  deviation, so no `PENDING_REPLAY` entry, capture, or baseline change applies.
+- **IPD `ColumnSize`/`DecimalDigits` reporting (resolved, 2026-12-19).** The
+  `SQLBindParameter` `ColumnSize` section says verbatim: "If *ParameterType*
+  is SQL_CHAR, SQL_VARCHAR, SQL_LONGVARCHAR, SQL_BINARY, SQL_VARBINARY,
+  SQL_LONGVARBINARY, or one of the concise SQL datetime or interval data
+  types, the SQL_DESC_LENGTH field of the IPD is set to the value of
+  *ColumnSize*." and "If *ParameterType* is SQL_DECIMAL, SQL_NUMERIC,
+  SQL_FLOAT, SQL_REAL, or SQL_DOUBLE, the SQL_DESC_PRECISION field of the IPD
+  is set to the value of *ColumnSize*." The `DecimalDigits` section says
+  verbatim: "If *ParameterType* is SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP,
+  SQL_INTERVAL_SECOND, SQL_INTERVAL_DAY_TO_SECOND,
+  SQL_INTERVAL_HOUR_TO_SECOND, or SQL_INTERVAL_MINUTE_TO_SECOND, the
+  SQL_DESC_PRECISION field of the IPD is set to *DecimalDigits*. If
+  *ParameterType* is SQL_NUMERIC or SQL_DECIMAL, the SQL_DESC_SCALE field of
+  the IPD is set to *DecimalDigits*. For all other data types, the
+  *DecimalDigits* argument is ignored." The host previously reported 0 for the
+  IPD `SQL_DESC_LENGTH`/`SQL_DESC_PRECISION`/`SQL_DESC_SCALE` of a
+  `SQLBindParameter` binding because `binding_numeric` returned only the type
+  fields for the IPD. The resolved rule is under "Resolved IPD
+  `ColumnSize`/`DecimalDigits` reporting rules": `SQL_DESC_LENGTH` =
+  `ColumnSize` for character/binary/concise datetime/interval,
+  `SQL_DESC_PRECISION` = `ColumnSize` for the five numeric types and
+  `DecimalDigits` for time/timestamp/seconds-bearing interval,
+  `SQL_DESC_SCALE` = `DecimalDigits` for `SQL_NUMERIC`/`SQL_DECIMAL`, and 0
+  for ignored types. The 2.x `SQL_TIME`/`SQL_TIMESTAMP` aliases follow the 3.x
+  rule; the separate validation gap
+  `DEF-2026-12-19-decimal-digits-validation-misses-2x-time-types` is not
+  changed. The coder closes
+  `DEF-2026-12-19-ipd-does-not-report-column-size-and-decimal-digits` in the
   implementation commit. This is a host-versus-reference gap, not a capture
   deviation, so no `PENDING_REPLAY` entry, capture, or baseline change applies.
 - **Bound-value execute mock modeling (resolved).** The mock sidecar and the

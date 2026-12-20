@@ -1216,16 +1216,30 @@ impl Descriptor {
     }
 
     /// The record's declared `SQL_DESC_PRECISION` for the consistency check:
-    /// an application field write, else the APD/IPD parameter binding's
-    /// `ColumnSize`, else `None`. The column-derived metadata is not a declared
-    /// value here.
+    /// an application field write, else the binding's effective precision. An
+    /// APD binding declares `ColumnSize`; an IPD binding declares the mapped
+    /// IPD field (`ColumnSize` for the five numeric types, `DecimalDigits` for
+    /// time/timestamp and seconds-bearing interval types, 0 otherwise). The
+    /// column-derived metadata is not a declared value here.
     fn declared_precision(&self, record: &DescriptorRecord) -> Option<SQLLEN> {
         if let Some(precision) = record.overrides.precision {
             return Some(precision);
         }
         match self.kind() {
-            Some(DescriptorKind::Apd) | Some(DescriptorKind::Ipd) => match record.binding {
+            Some(DescriptorKind::Apd) => match record.binding {
                 RecordBinding::Parameter(parameter) => Some(parameter.column_size),
+                _ => None,
+            },
+            Some(DescriptorKind::Ipd) => match record.binding {
+                RecordBinding::Parameter(parameter) => Some(
+                    if ipd_precision_from_column_size(parameter.parameter_type) {
+                        parameter.column_size
+                    } else if ipd_precision_from_decimal_digits(parameter.parameter_type) {
+                        parameter.decimal_digits
+                    } else {
+                        0
+                    },
+                ),
                 _ => None,
             },
             Some(DescriptorKind::Ard) | Some(DescriptorKind::Ird) | None => None,
@@ -1233,15 +1247,26 @@ impl Descriptor {
     }
 
     /// The record's declared `SQL_DESC_SCALE` for the consistency check: an
-    /// application field write, else the APD/IPD parameter binding's
-    /// `DecimalDigits`, else `None`.
+    /// application field write, else the binding's effective scale. An APD
+    /// binding declares `DecimalDigits`; an IPD binding declares
+    /// `DecimalDigits` for `SQL_NUMERIC`/`SQL_DECIMAL` and 0 otherwise.
     fn declared_scale(&self, record: &DescriptorRecord) -> Option<SQLLEN> {
         if let Some(scale) = record.overrides.scale {
             return Some(scale);
         }
         match self.kind() {
-            Some(DescriptorKind::Apd) | Some(DescriptorKind::Ipd) => match record.binding {
+            Some(DescriptorKind::Apd) => match record.binding {
                 RecordBinding::Parameter(parameter) => Some(parameter.decimal_digits),
+                _ => None,
+            },
+            Some(DescriptorKind::Ipd) => match record.binding {
+                RecordBinding::Parameter(parameter) => {
+                    Some(if ipd_scale_is_mapped(parameter.parameter_type) {
+                        parameter.decimal_digits
+                    } else {
+                        0
+                    })
+                }
                 _ => None,
             },
             Some(DescriptorKind::Ard) | Some(DescriptorKind::Ird) | None => None,
@@ -1654,10 +1679,13 @@ mod tests {
         SQL_TYPE_TIMESTAMP, set_field_value_kind,
     };
     use crate::odbc::convert::types::{
-        SQL_BINARY, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_NUMERIC, SQL_C_SLONG,
-        SQL_C_TYPE_TIMESTAMP, SQL_C_ULONG, SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP,
-        SQL_DATE, SQL_DATETIME, SQL_INTEGER, SQL_NUMERIC, SQL_TIME, SQL_TIMESTAMP, SQL_TYPE_DATE,
-        SQL_TYPE_TIME,
+        SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT,
+        SQL_C_NUMERIC, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_ULONG, SQL_CHAR, SQL_CODE_DATE,
+        SQL_CODE_TIME, SQL_CODE_TIMESTAMP, SQL_DATE, SQL_DATETIME, SQL_DECIMAL, SQL_DOUBLE,
+        SQL_FLOAT, SQL_INTEGER, SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_HOUR_TO_SECOND,
+        SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_SECOND, SQL_LONGVARBINARY, SQL_LONGVARCHAR,
+        SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE,
+        SQL_TYPE_TIME, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
     };
     use crate::odbc::handles::{DbcId, DescriptorParent, StmtId};
     use crate::odbc::result_set::BookmarkMode;
@@ -4215,6 +4243,293 @@ mod tests {
                 Err(DescriptorSetError::InconsistentData)
             );
         }
+    }
+
+    fn parameter_binding(
+        parameter_type: SQLSMALLINT,
+        column_size: SQLLEN,
+        decimal_digits: SQLLEN,
+    ) -> ParameterBinding {
+        ParameterBinding {
+            value_type: SQL_C_CHAR,
+            parameter_type,
+            parameter_kind: SQL_PARAM_INPUT,
+            value: 0x1000,
+            buffer_length: 64,
+            indicator: 0,
+            column_size,
+            decimal_digits,
+            source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+            source_scale: 0,
+        }
+    }
+
+    #[test]
+    fn ipd_reports_column_size_and_decimal_digits_for_mapped_types() {
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1));
+        let read = |field: SQLUSMALLINT| -> SQLLEN {
+            let record = ipd.record(1).expect("IPD record 1");
+            record
+                .descriptor_numeric(Some(DescriptorKind::Ipd), field)
+                .expect("numeric field")
+        };
+        let bind = |parameter_type: SQLSMALLINT, column_size: SQLLEN, decimal_digits: SQLLEN| {
+            ipd.bind_parameter(
+                1,
+                parameter_binding(parameter_type, column_size, decimal_digits),
+            )
+            .expect("bind parameter");
+        };
+
+        // Character (narrow and wide) and binary: LENGTH = ColumnSize.
+        for parameter_type in [
+            SQL_CHAR,
+            SQL_VARCHAR,
+            SQL_LONGVARCHAR,
+            SQL_WCHAR,
+            SQL_WVARCHAR,
+            SQL_WLONGVARCHAR,
+            SQL_BINARY,
+            SQL_VARBINARY,
+            SQL_LONGVARBINARY,
+        ] {
+            bind(parameter_type, 20, 5);
+            assert_eq!(read(SQL_DESC_LENGTH), 20, "type {parameter_type} LENGTH");
+            assert_eq!(
+                read(SQL_DESC_PRECISION),
+                0,
+                "type {parameter_type} PRECISION"
+            );
+            assert_eq!(read(SQL_DESC_SCALE), 0, "type {parameter_type} SCALE");
+        }
+
+        // Datetime, both identifier families: LENGTH = ColumnSize; PRECISION =
+        // DecimalDigits for time and timestamp, 0 for date.
+        for (parameter_type, column_size, decimal_digits, precision) in [
+            (SQL_DATE, 10, 0, 0),
+            (SQL_TIME, 8, 3, 3),
+            (SQL_TIMESTAMP, 23, 3, 3),
+            (SQL_TYPE_DATE, 10, 0, 0),
+            (SQL_TYPE_TIME, 8, 3, 3),
+            (SQL_TYPE_TIMESTAMP, 23, 3, 3),
+        ] {
+            bind(parameter_type, column_size, decimal_digits);
+            assert_eq!(
+                read(SQL_DESC_LENGTH),
+                column_size,
+                "type {parameter_type} LENGTH"
+            );
+            assert_eq!(
+                read(SQL_DESC_PRECISION),
+                precision,
+                "type {parameter_type} PRECISION"
+            );
+            assert_eq!(read(SQL_DESC_SCALE), 0, "type {parameter_type} SCALE");
+        }
+
+        // Intervals: LENGTH = ColumnSize; PRECISION = DecimalDigits only for
+        // the seconds-bearing types.
+        for parameter_type in SQL_INTERVAL_YEAR..=SQL_INTERVAL_MINUTE_TO_SECOND {
+            bind(parameter_type, 10, 4);
+            let seconds = matches!(
+                parameter_type,
+                SQL_INTERVAL_SECOND
+                    | SQL_INTERVAL_DAY_TO_SECOND
+                    | SQL_INTERVAL_HOUR_TO_SECOND
+                    | SQL_INTERVAL_MINUTE_TO_SECOND
+            );
+            assert_eq!(
+                read(SQL_DESC_LENGTH),
+                10,
+                "interval {parameter_type} LENGTH"
+            );
+            assert_eq!(
+                read(SQL_DESC_PRECISION),
+                if seconds { 4 } else { 0 },
+                "interval {parameter_type} PRECISION"
+            );
+            assert_eq!(read(SQL_DESC_SCALE), 0, "interval {parameter_type} SCALE");
+        }
+
+        // Exact and approximate numeric: PRECISION = ColumnSize; SCALE =
+        // DecimalDigits for DECIMAL/NUMERIC only.
+        for (parameter_type, column_size, decimal_digits, scale) in [
+            (SQL_DECIMAL, 12, 4, 4),
+            (SQL_NUMERIC, 12, 4, 4),
+            (SQL_FLOAT, 24, 4, 0),
+            (SQL_REAL, 24, 4, 0),
+            (SQL_DOUBLE, 24, 4, 0),
+        ] {
+            bind(parameter_type, column_size, decimal_digits);
+            assert_eq!(read(SQL_DESC_LENGTH), 0, "type {parameter_type} LENGTH");
+            assert_eq!(
+                read(SQL_DESC_PRECISION),
+                column_size,
+                "type {parameter_type} PRECISION"
+            );
+            assert_eq!(read(SQL_DESC_SCALE), scale, "type {parameter_type} SCALE");
+        }
+
+        // Ignored types report the unset default 0.
+        for parameter_type in [SQL_INTEGER, SQL_SMALLINT, SQL_TINYINT, SQL_BIGINT, SQL_BIT] {
+            bind(parameter_type, 10, 4);
+            assert_eq!(read(SQL_DESC_LENGTH), 0, "type {parameter_type} LENGTH");
+            assert_eq!(
+                read(SQL_DESC_PRECISION),
+                0,
+                "type {parameter_type} PRECISION"
+            );
+            assert_eq!(read(SQL_DESC_SCALE), 0, "type {parameter_type} SCALE");
+        }
+
+        // SQLGetDescRec reads the same precision and scale through
+        // desc_rec_numeric.
+        bind(SQL_TYPE_TIMESTAMP, 23, 3);
+        let record = ipd.record(1).expect("IPD record 1");
+        assert_eq!(ipd.desc_rec_numeric(&record, SQL_DESC_PRECISION), Some(3));
+        assert_eq!(ipd.desc_rec_numeric(&record, SQL_DESC_SCALE), Some(0));
+        bind(SQL_NUMERIC, 12, 4);
+        let record = ipd.record(1).expect("IPD record 1");
+        assert_eq!(ipd.desc_rec_numeric(&record, SQL_DESC_PRECISION), Some(12));
+        assert_eq!(ipd.desc_rec_numeric(&record, SQL_DESC_SCALE), Some(4));
+    }
+
+    #[test]
+    fn apd_binding_does_not_map_column_size_or_decimal_digits() {
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(2));
+        for (value_type, parameter_type, column_size, decimal_digits) in [
+            (SQL_C_CHAR, SQL_VARCHAR, 20, 5),
+            (SQL_C_NUMERIC, SQL_NUMERIC, 12, 4),
+            (SQL_C_TYPE_TIMESTAMP, SQL_TYPE_TIMESTAMP, 23, 3),
+        ] {
+            apd.bind_parameter(
+                1,
+                ParameterBinding {
+                    value_type,
+                    parameter_type,
+                    parameter_kind: SQL_PARAM_INPUT,
+                    value: 0x1000,
+                    buffer_length: 64,
+                    indicator: 0,
+                    column_size,
+                    decimal_digits,
+                    source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+                    source_scale: 0,
+                },
+            )
+            .expect("bind parameter");
+            let record = apd.record(1).expect("APD record 1");
+            assert_eq!(
+                record.descriptor_numeric(Some(DescriptorKind::Apd), SQL_DESC_LENGTH),
+                Some(0),
+                "APD type {parameter_type} LENGTH"
+            );
+            assert_eq!(
+                record.descriptor_numeric(Some(DescriptorKind::Apd), SQL_DESC_PRECISION),
+                Some(0),
+                "APD type {parameter_type} PRECISION"
+            );
+            assert_eq!(
+                record.descriptor_numeric(Some(DescriptorKind::Apd), SQL_DESC_SCALE),
+                Some(0),
+                "APD type {parameter_type} SCALE"
+            );
+        }
+    }
+
+    #[test]
+    fn ipd_binding_consistency_check_uses_the_mapped_precision_and_scale() {
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(3));
+        let bind = |parameter_type: SQLSMALLINT, column_size: SQLLEN, decimal_digits: SQLLEN| {
+            ipd.bind_parameter(
+                1,
+                parameter_binding(parameter_type, column_size, decimal_digits),
+            )
+            .expect("bind parameter");
+        };
+
+        // Timestamp: DecimalDigits is the declared precision, so 3 passes and
+        // 10 fails the seconds-precision bound.
+        bind(SQL_TYPE_TIMESTAMP, 23, 3);
+        assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
+        bind(SQL_TYPE_TIMESTAMP, 23, 10);
+        assert_eq!(
+            ipd.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+        // The ODBC 2.x aliases follow the same rule.
+        bind(SQL_TIMESTAMP, 23, 3);
+        assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
+        bind(SQL_TIMESTAMP, 23, 10);
+        assert_eq!(
+            ipd.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+        bind(SQL_TIME, 8, 3);
+        assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
+        bind(SQL_TIME, 8, 10);
+        assert_eq!(
+            ipd.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+
+        // Numeric: ColumnSize is the declared precision and DecimalDigits the
+        // declared scale.
+        bind(SQL_NUMERIC, 10, 2);
+        assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
+        bind(SQL_NUMERIC, 10, 11);
+        assert_eq!(
+            ipd.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+        bind(SQL_DECIMAL, 10, 2);
+        assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
+        bind(SQL_DECIMAL, 39, 2);
+        assert_eq!(
+            ipd.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+        bind(SQL_FLOAT, 24, 4);
+        assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
+        bind(SQL_FLOAT, 54, 4);
+        assert_eq!(
+            ipd.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+        bind(SQL_REAL, 24, 4);
+        assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
+        bind(SQL_REAL, 25, 4);
+        assert_eq!(
+            ipd.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+        bind(SQL_DOUBLE, 53, 4);
+        assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
+        bind(SQL_DOUBLE, 54, 4);
+        assert_eq!(
+            ipd.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+
+        // Ignored arguments do not fail the check: an integer's DecimalDigits
+        // is not its scale, and a character type has no numeric rule.
+        bind(SQL_INTEGER, 10, 4);
+        assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
+        bind(SQL_INTEGER, 10, 11);
+        assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
+        bind(SQL_VARCHAR, 20, 5);
+        assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
+        bind(SQL_INTERVAL_YEAR, 10, 10);
+        assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
+        bind(SQL_INTERVAL_SECOND, 10, 3);
+        assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
+        bind(SQL_INTERVAL_SECOND, 10, 10);
+        assert_eq!(
+            ipd.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+        bind(SQL_BIT, 1, 4);
+        assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
     }
 
     #[test]

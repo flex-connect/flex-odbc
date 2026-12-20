@@ -110,6 +110,36 @@ pub(super) fn has_seconds_precision(type_code: SQLSMALLINT) -> bool {
             | SQL_INTERVAL_MINUTE_TO_SECOND
     )
 }
+/// Whether `ParameterType` maps `ColumnSize` to the IPD `SQL_DESC_LENGTH`: the
+/// character, binary, and concise datetime/interval SQL types.
+pub(super) fn ipd_length_is_mapped(type_code: SQLSMALLINT) -> bool {
+    matches!(
+        ColumnFamily::of(type_code),
+        ColumnFamily::NarrowCharacter
+            | ColumnFamily::WideCharacter
+            | ColumnFamily::Binary
+            | ColumnFamily::DateTime
+    ) || is_interval_type(type_code)
+}
+/// Whether `ParameterType` maps `ColumnSize` to the IPD `SQL_DESC_PRECISION`:
+/// the exact and approximate numeric types.
+pub(super) fn ipd_precision_from_column_size(type_code: SQLSMALLINT) -> bool {
+    matches!(
+        type_code,
+        SQL_DECIMAL | SQL_NUMERIC | SQL_FLOAT | SQL_REAL | SQL_DOUBLE
+    )
+}
+/// Whether `ParameterType` maps `DecimalDigits` to the IPD
+/// `SQL_DESC_PRECISION`: the time and timestamp types (both identifier
+/// families) and the seconds-bearing interval types.
+pub(super) fn ipd_precision_from_decimal_digits(type_code: SQLSMALLINT) -> bool {
+    has_seconds_precision(type_code)
+}
+/// Whether `ParameterType` maps `DecimalDigits` to the IPD `SQL_DESC_SCALE`:
+/// `SQL_NUMERIC` and `SQL_DECIMAL`.
+pub(super) fn ipd_scale_is_mapped(type_code: SQLSMALLINT) -> bool {
+    matches!(type_code, SQL_NUMERIC | SQL_DECIMAL)
+}
 /// `SQL_NAMED`: the `SQL_DESC_UNNAMED` value that says the field has a name.
 /// An IPD record accepts only `SQL_UNNAMED` (1) from an application.
 pub(super) const SQL_NAMED: SQLLEN = 0;

@@ -478,11 +478,17 @@ Shared-helper contract (`Descriptor` method, e.g. `check_data_ptr_record`):
   declared type (the effective concise type on the record path, the incoming
   `Type` for `SQLSetDescRec`) is an exact or approximate numeric type. The
   declared precision is the record's `SQL_DESC_PRECISION` override, else the
-  APD/IPD parameter binding's `ColumnSize`, else absent; for `SQLSetDescRec`,
-  the incoming `Precision` is the declared value. The declared scale is the
-  record's `SQL_DESC_SCALE` override, else the APD/IPD parameter binding's
-  `DecimalDigits`, else absent; for `SQLSetDescRec`, the incoming `Scale` is
-  the declared value. A declared precision of 0 is the C API's unset/default
+  binding's effective precision: for an APD binding, `ColumnSize`; for an IPD
+  binding, the mapped IPD field (`ColumnSize` for
+  `SQL_DECIMAL`/`SQL_NUMERIC`/`SQL_FLOAT`/`SQL_REAL`/`SQL_DOUBLE`,
+  `DecimalDigits` for `SQL_TYPE_TIME`/`SQL_TYPE_TIMESTAMP`/`SQL_TIME`/
+  `SQL_TIMESTAMP` and the seconds-bearing interval types, 0 otherwise); else
+  absent. For `SQLSetDescRec`, the incoming `Precision` is the declared value.
+  The declared scale is the record's `SQL_DESC_SCALE` override, else the
+  binding's effective scale: for an APD binding, `DecimalDigits`; for an IPD
+  binding, `DecimalDigits` for `SQL_NUMERIC`/`SQL_DECIMAL` and 0 otherwise;
+  else absent. For `SQLSetDescRec`, the incoming `Scale` is the declared
+  value. A declared precision of 0 is the C API's unset/default
   value (the host's records and bindings use it when the application names no
   precision), so it is accepted for every numeric type and makes no range
   comparison; a negative precision is `HY021`. An absent value is skipped,
@@ -519,10 +525,12 @@ Shared-helper contract (`Descriptor` method, e.g. `check_data_ptr_record`):
 - **Consistency bullet (3): seconds precision.** Applies when the effective
   concise type is a time or timestamp type, or an interval type with a
   seconds component: `SQL_TYPE_TIME`/`SQL_C_TYPE_TIME` (92),
-  `SQL_TYPE_TIMESTAMP`/`SQL_C_TYPE_TIMESTAMP` (93), `SQL_INTERVAL_SECOND`
-  (106), `SQL_INTERVAL_DAY_TO_SECOND` (110), `SQL_INTERVAL_HOUR_TO_SECOND`
-  (112), and `SQL_INTERVAL_MINUTE_TO_SECOND` (113). The declared value is the
-  same effective `SQL_DESC_PRECISION` source as bullet (2) (the incoming
+  `SQL_TYPE_TIMESTAMP`/`SQL_C_TYPE_TIMESTAMP` (93), the ODBC 2.x concise
+  `SQL_TIME`/`SQL_TIMESTAMP` (10/11), `SQL_INTERVAL_SECOND` (106),
+  `SQL_INTERVAL_DAY_TO_SECOND` (110), `SQL_INTERVAL_HOUR_TO_SECOND` (112), and
+  `SQL_INTERVAL_MINUTE_TO_SECOND` (113). The declared value is the
+  same effective `SQL_DESC_PRECISION` source as bullet (2) (the mapped IPD
+  precision for an IPD binding, `ColumnSize` for an APD binding, the incoming
   `Precision` for `SQLSetDescRec`); an absent value is skipped. The valid
   seconds precision is 0..=9; any value outside it is `HY021`. The reference
   gives a default of 6 but no explicit maximum, and the C

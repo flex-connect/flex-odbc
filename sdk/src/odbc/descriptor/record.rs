@@ -416,6 +416,25 @@ impl DescriptorRecord {
                     SQL_DESC_DATETIME_INTERVAL_CODE => Some(SQLLEN::from(
                         derived_datetime_interval_code(parameter.parameter_type),
                     )),
+                    SQL_DESC_LENGTH => Some(if ipd_length_is_mapped(parameter.parameter_type) {
+                        parameter.column_size
+                    } else {
+                        0
+                    }),
+                    SQL_DESC_PRECISION => Some(
+                        if ipd_precision_from_column_size(parameter.parameter_type) {
+                            parameter.column_size
+                        } else if ipd_precision_from_decimal_digits(parameter.parameter_type) {
+                            parameter.decimal_digits
+                        } else {
+                            0
+                        },
+                    ),
+                    SQL_DESC_SCALE => Some(if ipd_scale_is_mapped(parameter.parameter_type) {
+                        parameter.decimal_digits
+                    } else {
+                        0
+                    }),
                     _ => None,
                 }
             }
