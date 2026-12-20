@@ -142,6 +142,7 @@ mod tests {
             &mut stdin_bytes,
         ));
         output.push_str(&format!("stdin_bytes={}\n", stdin_bytes.len()));
+        output.push_str(&format!("console_window={}\n", console_window() as isize));
         for arg in std::env::args_os() {
             output.push_str(&format!("arg={}\n", arg.to_string_lossy()));
         }
@@ -196,6 +197,16 @@ mod tests {
 
         // SAFETY: `handle` is live; GetFileType only inspects it.
         unsafe { GetFileType(handle as HANDLE) }
+    }
+
+    /// The console window attached to this process, or null when it has none.
+    #[cfg(windows)]
+    fn console_window() -> *mut core::ffi::c_void {
+        unsafe extern "system" {
+            fn GetConsoleWindow() -> *mut core::ffi::c_void;
+        }
+        // SAFETY: GetConsoleWindow has no preconditions.
+        unsafe { GetConsoleWindow() }
     }
 
     /// The recorded probe output.
@@ -470,6 +481,24 @@ mod tests {
                 "{name} must reference the parent's file"
             );
         }
+    }
+
+    /// A spawned console child has no console window, so a GUI host launching
+    /// a console sidecar creates no console window.
+    #[cfg(windows)]
+    #[test]
+    fn spawn_child_creates_no_console_window() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("sidecar dir with spaces");
+        std::fs::create_dir_all(&dir).expect("create the spaced directory");
+
+        let probe = run_probe(&dir, "--ignored --exact platform::tests::spawn_child_probe");
+
+        assert_eq!(
+            probe.value("console_window"),
+            Some("0"),
+            "the spawned child must have no console window"
+        );
     }
 
     /// The stdin write end accepts the framed launch payload and, once closed,
