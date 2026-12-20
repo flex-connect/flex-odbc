@@ -10,7 +10,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-19-sql-desc-type-accepts-concise-datetime-types — `SQL_DESC_TYPE` accepts concise datetime/interval types instead of `HY021` — open
 - Function: SQLSetDescField
-- Needed: reject a `SQL_DESC_TYPE` write of a concise datetime/interval type (91/92/93/101-113) with `HY021` per the reference, and add a test; separate fix PR per D4.
+- Needed: reject a `SQL_DESC_TYPE` write of a concise datetime/interval type (11, 91/92/93, 101-113) with `HY021` per the reference, and add a test; separate fix PR per D4.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-sql-desc-type-accepts-concise-datetime-types`
 
 ### DEF-2026-12-19-ipd-does-not-report-column-size-and-decimal-digits — The IPD does not report `ColumnSize`/`DecimalDigits` as `SQL_DESC_LENGTH`/`SQL_DESC_PRECISION` — open
