@@ -4,6 +4,14 @@
 
 - SQLBindParameter:
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17
+- SQLBindCol:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17
+- SQLGetDescField:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdescfield-function?view=sql-server-ver17
+- SQLGetDescRec:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdescrec-function?view=sql-server-ver17
+- SQLSetDescField:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetdescfield-function?view=sql-server-ver17
 - SQLExecute:
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecute-function?view=sql-server-ver17
 - Converting Data from SQL to C Data Types:
@@ -879,6 +887,104 @@ Verbatim excerpts from https://learn.microsoft.com/en-us/sql/odbc/reference/appe
 
 [6] "In ODBC *3.x*, the SQL date, time, and timestamp data types are SQL\_TYPE\_DATE, SQL\_TYPE\_TIME, and SQL\_TYPE\_TIMESTAMP, respectively; in ODBC *2.x*, the data types are SQL\_DATE, SQL\_TIME, and SQL\_TIMESTAMP."
 
+### Descriptor datetime reporting — SQLBindParameter, SQLBindCol, SQLGetDescField, SQLGetDescRec, SQLSetDescField
+
+Verbatim excerpts from the pages above.
+
+**SQLBindParameter — ValueType Argument:**
+
+"The *ValueType* argument specifies the C data type of the parameter. This argument sets the SQL\_DESC\_TYPE, SQL\_DESC\_CONCISE\_TYPE, and SQL\_DESC\_DATETIME\_INTERVAL\_CODE fields of the APD. This must be one of the values in the [C Data Types](../appendixes/c-data-types) section of Appendix D: Data Types."
+
+"If the *ValueType* argument is one of the datetime data types, the SQL\_DESC\_TYPE field of the *ParameterNumber* record of the APD is set to SQL\_DATETIME, the SQL\_DESC\_CONCISE\_TYPE field of the *ParameterNumber* record of the APD is set to the concise datetime C data type, and the SQL\_DESC\_DATETIME\_INTERVAL\_CODE field of the *ParameterNumber* record is set to a subcode for the specific datetime data type. (See [Appendix D: Data Types](../appendixes/appendix-d-data-types).)"
+
+**SQLBindParameter — ParameterType Argument:**
+
+"This must be one of the values listed in the [SQL Data Types](../appendixes/sql-data-types) section of Appendix D: Data Types, or it must be a driver-specific value. This argument sets the SQL\_DESC\_TYPE, SQL\_DESC\_CONCISE\_TYPE, and SQL\_DESC\_DATETIME\_INTERVAL\_CODE fields of the IPD."
+
+"If the *ParameterType* argument is one of the datetime identifiers, the SQL\_DESC\_TYPE field of the IPD is set to SQL\_DATETIME, the SQL\_DESC\_CONCISE\_TYPE field of the IPD is set to the concise datetime SQL data type, and the SQL\_DESC\_DATETIME\_INTERVAL\_CODE field is set to the appropriate datetime subcode value."
+
+**SQLBindParameter — Argument Mappings (APD and IPD):**
+
+"Sets SQL\_DESC\_TYPE and SQL\_DESC\_CONCISE\_TYPE to the value of *ValueType*, except that if *ValueType* is one of the concise identifiers of a datetime or interval subtype, it sets SQL\_DESC\_TYPE to SQL\_DATETIME or SQL\_INTERVAL, respectively, sets SQL\_DESC\_CONCISE\_TYPE to the concise identifier, and sets SQL\_DESC\_DATETIME\_INTERVAL\_CODE to the corresponding datetime or interval subcode."
+
+"Sets SQL\_DESC\_TYPE and SQL\_DESC\_CONCISE\_TYPE to the value of *ParameterType*, except that if *ParameterType* is one of the concise identifiers of a datetime or interval subtype, it sets SQL\_DESC\_TYPE to SQL\_DATETIME or SQL\_INTERVAL, respectively, sets SQL\_DESC\_CONCISE\_TYPE to the concise identifier, and sets SQL\_DESC\_DATETIME\_INTERVAL\_CODE to the corresponding datetime or interval subcode."
+
+**SQLBindCol — Argument Mappings:**
+
+"Sets SQL\_DESC\_TYPE and SQL\_DESC\_CONCISE\_TYPE to the value of *TargetType*, except that if *TargetType* is one of the concise identifiers of a datetime or interval subtype, it sets SQL\_DESC\_TYPE to SQL\_DATETIME or SQL\_INTERVAL, respectively; sets SQL\_DESC\_CONCISE\_TYPE to the concise identifier; and sets SQL\_DESC\_DATETIME\_INTERVAL\_CODE to the corresponding datetime or interval subcode."
+
+**SQLSetDescField — SQL\_DESC\_CONCISE\_TYPE:**
+
+"This SQLSMALLINT header field specifies the concise data type for all data types, including the datetime and interval data types."
+
+"The values in the SQL\_DESC\_CONCISE\_TYPE, SQL\_DESC\_TYPE, and SQL\_DESC\_DATETIME\_INTERVAL\_CODE fields are interdependent. Each time one of the fields is set, the other must also be set. SQL\_DESC\_CONCISE\_TYPE can be set by a call to **SQLBindCol** or **SQLBindParameter**, or **SQLSetDescField**. SQL\_DESC\_TYPE can be set by a call to **SQLSetDescField** or **SQLSetDescRec**."
+
+"If SQL\_DESC\_CONCISE\_TYPE is set to a concise data type other than an interval or datetime data type, the SQL\_DESC\_TYPE field is set to the same value and the SQL\_DESC\_DATETIME\_INTERVAL\_CODE field is set to 0."
+
+"If SQL\_DESC\_CONCISE\_TYPE is set to the concise datetime or interval data type, the SQL\_DESC\_TYPE field is set to the corresponding verbose type (SQL\_DATETIME or SQL\_INTERVAL) and the SQL\_DESC\_DATETIME\_INTERVAL\_CODE field is set to the appropriate subcode."
+
+**SQLSetDescField — SQL\_DESC\_DATETIME\_INTERVAL\_CODE:**
+
+"This SQLSMALLINT record field contains the subcode for the specific datetime or interval data type when the SQL\_DESC\_TYPE field is SQL\_DATETIME or SQL\_INTERVAL. This is true for both SQL and C data types. The code consists of the data type name with "CODE" substituted for either "TYPE" or "C\_TYPE" (for datetime types), or "CODE" substituted for "INTERVAL" or "C\_INTERVAL" (for interval types)."
+
+| Datetime types | DATETIME\_INTERVAL\_CODE |
+| --- | --- |
+| SQL\_TYPE\_DATE/SQL\_C\_TYPE\_DATE | SQL\_CODE\_DATE |
+| SQL\_TYPE\_TIME/SQL\_C\_TYPE\_TIME | SQL\_CODE\_TIME |
+| SQL\_TYPE\_TIMESTAMP/ SQL\_C\_TYPE\_TIMESTAMP | SQL\_CODE\_TIMESTAMP |
+
+**SQLSetDescField — SQL\_DESC\_TYPE:**
+
+"This SQLSMALLINT record field specifies the concise SQL or C data type for all data types except datetime and interval data types. For the datetime and interval data types, this field specifies the verbose data type, which is SQL\_DATETIME or SQL\_INTERVAL."
+
+"Whenever this field contains SQL\_DATETIME or SQL\_INTERVAL, the SQL\_DESC\_DATETIME\_INTERVAL\_CODE field must contain the appropriate subcode for the concise type. For datetime data types, SQL\_DESC\_TYPE contains SQL\_DATETIME, and the SQL\_DESC\_DATETIME\_INTERVAL\_CODE field contains a subcode for the specific datetime data type. For interval data types, SQL\_DESC\_TYPE contains SQL\_INTERVAL and the SQL\_DESC\_DATETIME\_INTERVAL\_CODE field contains a subcode for the specific interval data type."
+
+"If SQL\_DESC\_TYPE is set to a concise data type other than an interval or datetime data type, the SQL\_DESC\_CONCISE\_TYPE field is set to the same value and the SQL\_DESC\_DATETIME\_INTERVAL\_CODE field is set to 0."
+
+**SQLGetDescField — Returns and applicable SQLSTATEs:**
+
+"SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, SQL\_NO\_DATA, or SQL\_INVALID\_HANDLE."
+
+"SQL\_NO\_DATA is returned if *RecNumber* is greater than the current number of descriptor records."
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 07009 | Invalid descriptor index | (DM) The *RecNumber* argument was equal to 0, the SQL\_ATTR\_USE\_BOOKMARK statement attribute was SQL\_UB\_OFF, and the *DescriptorHandle* argument was an IRD handle. (This error can be returned for an explicitly allocated descriptor only if the descriptor is associated with a statement handle.) The *FieldIdentifier* argument was a record field, the *RecNumber* argument was 0, and the *DescriptorHandle* argument was an IPD handle. The *RecNumber* argument was less than 0. |
+| HY007 | Associated statement is not prepared | *DescriptorHandle* was associated with a *StatementHandle* as an IRD, and the associated statement handle had not been prepared or executed. |
+| HY010 | Function sequence error | (DM) *DescriptorHandle* was associated with a *StatementHandle* for which an asynchronously executing function (not this one) was called and was still executing when this function was called. (DM) *DescriptorHandle* was associated with a *StatementHandle* for which **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called and returned SQL\_NEED\_DATA. This function was called before data was sent for all data-at-execution parameters or columns. (DM) An asynchronously executing function was called for the connection handle that is associated with the *DescriptorHandle*. This asynchronous function was still executing when the **SQLGetDescField** function was called. |
+| HY021 | Inconsistent descriptor information | The SQL\_DESC\_TYPE and SQL\_DESC\_DATETIME\_INTERVAL\_CODE fields do not form a valid ODBC SQL type, a valid driver-specific SQL type (for IPDs), or a valid ODBC C type (for APDs or ARDs). |
+| HY090 | Invalid string or buffer length | (DM) *\*ValuePtr* was a character string, and *BufferLength* was less than zero. |
+| HY091 | Invalid descriptor field identifier | *FieldIdentifier* was not an ODBC-defined field and was not an implementation-defined value.*FieldIdentifier* was undefined for the *DescriptorHandle*. |
+
+**SQLGetDescRec — Arguments, Returns, and applicable SQLSTATEs:**
+
+"*TypePtr* [Output] A pointer to a buffer in which to return the value of the SQL\_DESC\_TYPE field for the descriptor record."
+
+"*SubTypePtr* [Output] For records whose type is SQL\_DATETIME or SQL\_INTERVAL, this is a pointer to a buffer in which to return the value of the SQL\_DESC\_DATETIME\_INTERVAL\_CODE field."
+
+"*LengthPtr* [Output] A pointer to a buffer in which to return the value of the SQL\_DESC\_OCTET\_LENGTH field for the descriptor record."
+
+"SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, SQL\_NO\_DATA, or SQL\_INVALID\_HANDLE."
+
+"SQL\_NO\_DATA is returned if *RecNumber* is greater than the current number of descriptor records."
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 07009 | Invalid descriptor index | The *FieldIdentifier* argument was a record field, the *RecNumber* argument was set to 0, and the *DescriptorHandle* argument was an IPD handle. (DM) The *RecNumber* argument was set to 0, and the SQL\_ATTR\_USE\_BOOKMARKS statement attribute was set to SQL\_UB\_OFF, and the *DescriptorHandle* argument was an IRD handle. The *RecNumber* argument was less than 0. |
+| HY007 | Associated statement is not prepared | *DescriptorHandle* was associated with an IRD, and the associated statement handle was not in the prepared or executed state. |
+| HY010 | Function sequence error | (DM) *DescriptorHandle* was associated with a *StatementHandle* for which an asynchronously executing function (not this one) was called and was still executing when this function was called. (DM) *DescriptorHandle* was associated with a *StatementHandle* for which **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called and returned SQL\_NEED\_DATA. This function was called before data was sent for all data-at-execution parameters or columns. (DM) An asynchronously executing function was called for the connection handle that is associated with the *DescriptorHandle*. This asynchronous function was still executing when **SQLGetDescRec** was called. |
+
+**SQLBindCol — Returns and applicable SQLSTATEs:**
+
+"SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, or SQL\_INVALID\_HANDLE."
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 07006 | Restricted data type attribute violation | (DM) The *ColumnNumber* argument was 0, and the *TargetType* argument was not SQL\_C\_BOOKMARK or SQL\_C\_VARBOOKMARK. |
+| 07009 | Invalid descriptor index | The value specified for the argument *ColumnNumber* exceeded the maximum number of columns in the result set. |
+| HY003 | Invalid application buffer type | The argument *TargetType* was neither a valid data type nor SQL\_C\_DEFAULT. |
+| HY090 | Invalid string or buffer length | (DM) The value specified for the argument *BufferLength* was less than 0. (DM) The driver was an ODBC 2.*x* driver, the *ColumnNumber* argument was set to 0, and the value specified for the argument *BufferLength* was not equal to 4. |
+
 ## Scope of this slice
 
 `SQLBindParameter` is host-local APD state and sends nothing to the sidecar at
@@ -894,7 +1000,10 @@ input-conversion matrix", with the deferred pairs named there. A
 data-at-execution bind is accepted and executes through the exported
 `SQLParamData`/`SQLPutData` (`SQL_NEED_DATA`). The output-parameter
 write-back is described under "Output and input/output parameter write-back
-(this slice)". See "Conflicts / pending".
+(this slice)". The descriptor-reporting slice freezes the APD/ARD/IPD datetime
+fields under "Resolved descriptor-reporting rules" and closes
+`DEF-2026-12-15-the-apd-reports-the-concise-type-for-sql`; it is host-local and
+adds no capture. See "Conflicts / pending".
 
 The parameter-capture slice adds the `SQLBindParameter` wrapper constants and
 the `ScenarioContext.BindParameter` arguments the captured scenarios need, appends
@@ -939,6 +1048,56 @@ before the execute request is built, so a rejected parameter sends no frame.
   field, is `22018`: the character table gives no separate calendar SQLSTATE
   for a character source (the `22007` rows describe the
   `SQL_C_TYPE_TIMESTAMP` structure path).
+
+### Resolved descriptor-reporting rules
+
+These rules follow the descriptor digest above and close
+`DEF-2026-12-15-the-apd-reports-the-concise-type-for-sql`. The fix is
+host-local descriptor reporting: no wire change, no SQL Server capture, no
+`ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline change, and no
+`PENDING_REPLAY` entry.
+
+- **APD (`SQLBindParameter` `ValueType`).** For a datetime C type, record
+  `ParameterNumber` of the APD reports `SQL_DESC_TYPE` = `SQL_DATETIME` (9),
+  `SQL_DESC_CONCISE_TYPE` = the concise C type, and
+  `SQL_DESC_DATETIME_INTERVAL_CODE` = `SQL_CODE_DATE` (1), `SQL_CODE_TIME` (2),
+  or `SQL_CODE_TIMESTAMP` (3). This applies to both identifier families:
+  `SQL_C_TYPE_DATE`/`SQL_C_TYPE_TIME`/`SQL_C_TYPE_TIMESTAMP` (91/92/93) and
+  `SQL_C_DATE`/`SQL_C_TIME`/`SQL_C_TIMESTAMP` (9/10/11). The APD
+  `SQL_DESC_OCTET_LENGTH` stays 6/6/16 for the three C types.
+- **IPD (`SQLBindParameter` `ParameterType`).** For a datetime SQL type, record
+  `ParameterNumber` of the IPD reports the same three fields:
+  `SQL_DESC_TYPE` = `SQL_DATETIME` (9), `SQL_DESC_CONCISE_TYPE` = the concise
+  SQL type, and `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3. This applies to
+  `SQL_TYPE_DATE`/`SQL_TYPE_TIME`/`SQL_TYPE_TIMESTAMP` (91/92/93) and
+  `SQL_DATE`/`SQL_TIME`/`SQL_TIMESTAMP` (9/10/11).
+- **ARD (`SQLBindCol` `TargetType`).** For a datetime concise C target, record
+  `ColumnNumber` of the ARD reports the same three fields:
+  `SQL_DESC_TYPE` = `SQL_DATETIME` (9), `SQL_DESC_CONCISE_TYPE` = the concise C
+  type, and `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3, for both 91/92/93 and
+  9/10/11. The ARD `SQL_DESC_OCTET_LENGTH` stays 6/6/16.
+- **`SQLGetDescField`/`SQLGetDescFieldW` and `SQLGetDescRec`/`SQLGetDescRecW`.**
+  Both entrypoint widths report the fields above on the APD, ARD, and IPD.
+  `SQLGetDescRec`/`SQLGetDescRecW` report `TypePtr` = `SQL_DESC_TYPE` =
+  `SQL_DATETIME` (9) and `SubTypePtr` = `SQL_DESC_DATETIME_INTERVAL_CODE` =
+  1/2/3; `LengthPtr` is `SQL_DESC_OCTET_LENGTH` (6/6/16 on the APD and ARD).
+  The IPD `LengthPtr` is not asserted: the reference defines
+  `SQL_DESC_OCTET_LENGTH` for APDs only for output or input/output parameters,
+  and the host's IPD record carries no application buffer length.
+- **Non-datetime types are unchanged.** A non-datetime concise type keeps
+  `SQL_DESC_TYPE` equal to the concise type and
+  `SQL_DESC_DATETIME_INTERVAL_CODE` = 0.
+- **The value 10 is both `SQL_INTERVAL` (verbose) and `SQL_TIME`/`SQL_C_TIME`
+  (concise).** The rule is by argument position and concise type: a concise 10
+  is time with subcode 2, while the verbose `SQL_INTERVAL` (10) with a subcode
+  remains an interval. The implementation extends `ColumnFamily::of`,
+  `derived_datetime_interval_code`, and `descriptor_numeric` in
+  `sdk/src/odbc/descriptor/` to recognize both datetime identifier families
+  without changing the interval mapping.
+- **No capture.** The reference decides every field; the capture is silent on
+  descriptor fields. The harness tests are direct SDK conformance tests in
+  `test-harness/tests/statement_descriptor.rs`; the coder adds the matching
+  unit/ABI tests and the implementation in `sdk/`.
 
 ## Frozen C-to-SQL input-conversion matrix
 
@@ -1155,8 +1314,10 @@ matrix below is asserted in the direct SDK conformance test
 `test-harness/tests/statement_parameter_conversions.rs`, grouped by C-source
 family and state; every row is `host-local (SDK)` and mock-verified (a
 successful conversion reaches the mock, and a rejected one leaves the mock
-report file unchanged), except the APD/descriptor row, which is
-`host-local (SDK unit)` and reads the descriptor host-locally without a frame.
+report file unchanged), except the descriptor rows, which read the APD/ARD/IPD
+host-locally without a frame (`host-local (SDK)` in
+`test-harness/tests/statement_descriptor.rs` and `host-local (SDK unit)` in
+`sdk/src/odbc/ffi/statement/mod.rs`).
 
 The rows are covered by these grouped tests:
 
@@ -1170,11 +1331,14 @@ The rows are covered by these grouped tests:
   `bind_parameter_odbc2_temporal_c_identifiers_share_the_temporal_rows`,
   `bind_parameter_accepts_odbc2_temporal_c_types`,
   `bind_parameter_apd_reports_odbc2_temporal_c_type_fields`,
+  `bind_parameter_apd_reports_datetime_descriptor_fields`,
+  `bind_col_ard_reports_datetime_descriptor_fields`,
+  `bind_parameter_ipd_reports_datetime_descriptor_fields`,
   `bind_parameter_temporal_structures_with_invalid_values_are_22007`,
   `bind_parameter_temporal_structures_reject_datetime_overflow`,
   `bind_parameter_temporal_structures_to_character_reject_invalid_and_short_targets`,
   and `bind_parameter_temporal_structures_reject_undefined_targets`
-  (temporal sources);
+  (temporal sources and descriptor reporting);
 - `bind_parameter_approximate_values_convert_to_exact_numeric`,
   `bind_parameter_approximate_values_reject_whole_digit_loss_and_range`, and
   `bind_parameter_approximate_to_interval_is_undefined` (approximate numeric);
@@ -1193,22 +1357,28 @@ The rows are covered by these grouped tests:
   `bind_parameter_data_at_execution_pair_check_precedes_the_deferred_c_type`
   (deferred/undefined precedence and data-at-execution).
 
-The six ODBC 2.x success rows are already asserted by
+The six ODBC 2.x success rows are asserted by
 `bind_parameter_odbc2_temporal_c_identifiers_share_the_temporal_rows` in
-`test-harness/tests/statement_parameter_conversions.rs` (green today); the coder
-extends that test with the undefined `SQL_C_DATE -> SQL_TYPE_TIME` `07006` pair.
+`test-harness/tests/statement_parameter_conversions.rs`; the coder extends that
+test with the undefined `SQL_C_DATE -> SQL_TYPE_TIME` `07006` pair.
 `bind_parameter_accepts_odbc2_temporal_c_types` and
-`bind_parameter_apd_reports_odbc2_temporal_c_type_fields` are new host unit
-tests in `sdk/src/odbc/ffi/statement.rs`; the first binds 9/10/11 successfully
+`bind_parameter_apd_reports_odbc2_temporal_c_type_fields` are host unit tests
+in `sdk/src/odbc/ffi/statement/mod.rs`; the first binds 9/10/11 successfully
 and keeps `HY003` for an identifier outside the known set, and the second reads
-the APD's `SQL_DESC_CONCISE_TYPE` (9/10/11) and `SQL_DESC_OCTET_LENGTH` (6/6/16)
-through `SQLGetDescField`. The reference's separate `SQL_DESC_TYPE` rule
-(`SQL_DATETIME` for a datetime *ValueType*) is a real gap recorded under
-"Conflicts / pending"; the row does not freeze the current concise-value answer
-as the expectation. 9/10/11 are inside `is_known_c_type`, so the
-`HY003` gate for an identifier outside the known set is unchanged; as
-`ParameterType` the same three values remain the already-accepted ODBC 2.x
-concise SQL types (`SQL_DATE`/`SQL_TIME`/`SQL_TIMESTAMP`).
+the APD's `SQL_DESC_TYPE` (`SQL_DATETIME` 9), `SQL_DESC_CONCISE_TYPE`
+(9/10/11), `SQL_DESC_DATETIME_INTERVAL_CODE` (1/2/3), and
+`SQL_DESC_OCTET_LENGTH` (6/6/16) through `SQLGetDescField`. The reference's
+`SQL_DESC_TYPE`/`SQL_DESC_DATETIME_INTERVAL_CODE` rule is resolved under
+"Resolved descriptor-reporting rules" and asserted for both identifier families
+by the three new direct SDK tests in
+`test-harness/tests/statement_descriptor.rs`:
+`bind_parameter_apd_reports_datetime_descriptor_fields`,
+`bind_col_ard_reports_datetime_descriptor_fields`, and
+`bind_parameter_ipd_reports_datetime_descriptor_fields`. 9/10/11 are inside
+`is_known_c_type`, so the `HY003` gate for an identifier outside the known set
+is unchanged; as `ParameterType` the same three values remain the
+already-accepted ODBC 2.x concise SQL types
+(`SQL_DATE`/`SQL_TIME`/`SQL_TIMESTAMP`).
 
 Binary-to-binary success (`SQL_C_BINARY -> SQL_BINARY`/`SQL_VARBINARY`/
 `SQL_LONGVARBINARY`) is covered by a host unit test in
@@ -1260,7 +1430,10 @@ cell the mock substitutes) and the binary-to-fixed-target round trip.
 | `bind_parameter_input_time_structure_to_date_undefined` | `SQL_C_TYPE_TIME` | `SQL_TYPE_DATE` | 10 / 0 | 10:30:00 | `SQL_ERROR` / `07006` | host-local (SDK) |
 | `bind_parameter_input_date_structure_to_integer_undefined` | `SQL_C_TYPE_DATE` | `SQL_INTEGER` | 10 / 0 | 2024-02-29 | `SQL_ERROR` / `07006` | host-local (SDK) |
 | `bind_parameter_input_odbc2_date_structure_to_time_undefined` | `SQL_C_DATE` (9) | `SQL_TYPE_TIME` | 8 / 0 | 2024-02-29 | `SQL_ERROR` / `07006` | host-local (SDK) |
-| `bind_parameter_apd_odbc2_temporal_c_type_fields` | `SQL_C_DATE` (9) / `SQL_C_TIME` (10) / `SQL_C_TIMESTAMP` (11) | APD record 1 (no SQL target) | — | — | `SQL_SUCCESS`; APD `SQL_DESC_CONCISE_TYPE` = 9/10/11 and `SQL_DESC_OCTET_LENGTH` = 6/6/16 (`SQL_DESC_TYPE`/`SQL_DESC_DATETIME_INTERVAL_CODE` are the separate gap in "Conflicts / pending") | host-local (SDK unit) |
+| `bind_parameter_apd_odbc2_temporal_c_type_fields` | `SQL_C_DATE` (9) / `SQL_C_TIME` (10) / `SQL_C_TIMESTAMP` (11) | APD record 1 (no SQL target) | — | — | `SQL_SUCCESS`; APD `SQL_DESC_TYPE` = `SQL_DATETIME` (9), `SQL_DESC_CONCISE_TYPE` = 9/10/11, `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3, and `SQL_DESC_OCTET_LENGTH` = 6/6/16 | host-local (SDK unit) |
+| `bind_parameter_apd_reports_datetime_descriptor_fields` | `SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP` (91/92/93) and `SQL_C_DATE`/`TIME`/`TIMESTAMP` (9/10/11) | APD record 1 (no SQL target) | — | — | `SQL_SUCCESS`; APD `SQL_DESC_TYPE` = 9, `SQL_DESC_CONCISE_TYPE` = 91/92/93 or 9/10/11, `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3, `SQL_DESC_OCTET_LENGTH` = 6/6/16; `SQLGetDescRec`/`W` `TypePtr` = 9, `SubTypePtr` = 1/2/3, `LengthPtr` = 6/6/16 | host-local (SDK) |
+| `bind_col_ard_reports_datetime_descriptor_fields` | `SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP` (91/92/93) and `SQL_C_DATE`/`TIME`/`TIMESTAMP` (9/10/11) | ARD record 1 (no SQL target) | — | — | `SQL_SUCCESS`; ARD `SQL_DESC_TYPE` = 9, `SQL_DESC_CONCISE_TYPE` = 91/92/93 or 9/10/11, `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3, `SQL_DESC_OCTET_LENGTH` = 6/6/16; `SQLGetDescRec`/`W` `TypePtr` = 9, `SubTypePtr` = 1/2/3, `LengthPtr` = 6/6/16 | host-local (SDK) |
+| `bind_parameter_ipd_reports_datetime_descriptor_fields` | `SQL_C_TYPE_*`/`SQL_C_*` with `SQL_TYPE_*`/`SQL_*` (91/92/93 or 9/10/11) | IPD record 1 | — | — | `SQL_SUCCESS`; IPD `SQL_DESC_TYPE` = 9, `SQL_DESC_CONCISE_TYPE` = 91/92/93 or 9/10/11, `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3; `SQLGetDescRec`/`W` `TypePtr` = 9, `SubTypePtr` = 1/2/3 | host-local (SDK) |
 | `bind_parameter_input_double_decimal` | `SQL_C_DOUBLE` | `SQL_DECIMAL` | 6 / 2 | 1234.56 | `SQL_SUCCESS` | host-local (SDK) |
 | `bind_parameter_input_float_numeric` | `SQL_C_FLOAT` | `SQL_NUMERIC` | 6 / 2 | -1234.56 | `SQL_SUCCESS` | host-local (SDK) |
 | `bind_parameter_input_double_decimal_fraction_truncated` | `SQL_C_DOUBLE` | `SQL_DECIMAL` | 6 / 1 | 1234.56 | `SQL_SUCCESS_WITH_INFO` / `01S07` (or `SQL_SUCCESS`) | host-local (SDK) |
@@ -1605,6 +1778,18 @@ is observable; each error case checks that no frame reached the mock.
 | `bind_parameter_character_timestamp_text_with_an_invalid_format_or_calendar_is_22018` | host-local | Wrong separators, `T`, an impossible day/month/hour/minute, and a malformed prepared value are `22018`, no frame. |
 | `bind_parameter_wide_character_decimal_and_timestamp_text_converts_like_sql_c_char` | mock sidecar / host-local | `SQL_C_WCHAR` decimal and timestamp values convert and reach the mock; the wide `22001` and `22018` states match `SQL_C_CHAR`. |
 
+The datetime descriptor-reporting tests are in the new
+`test-harness/tests/statement_descriptor.rs` (the file did not exist before this
+slice). They are direct SDK conformance tests, not captured SQL Server
+scenarios; each reads the implicit APD, ARD, or IPD host-locally through both
+the ANSI and wide entrypoints.
+
+| Scenario | Portability | What it proves |
+|---|---|---|
+| `bind_parameter_apd_reports_datetime_descriptor_fields` | host-local | For `SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP` (91/92/93) and `SQL_C_DATE`/`TIME`/`TIMESTAMP` (9/10/11), the APD record 1 reports `SQL_DESC_TYPE` = `SQL_DATETIME` (9), `SQL_DESC_CONCISE_TYPE` = the concise C type, `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3, and `SQL_DESC_OCTET_LENGTH` = 6/6/16 through `SQLGetDescField`/`SQLGetDescFieldW`, and `TypePtr` = 9, `SubTypePtr` = 1/2/3, `LengthPtr` = 6/6/16 through `SQLGetDescRec`/`SQLGetDescRecW`. |
+| `bind_col_ard_reports_datetime_descriptor_fields` | host-local | For the same two identifier families as `SQLBindCol` `TargetType`, the ARD record 1 reports the same `SQL_DESC_TYPE`/`SQL_DESC_CONCISE_TYPE`/`SQL_DESC_DATETIME_INTERVAL_CODE`/`SQL_DESC_OCTET_LENGTH` fields and `SQLGetDescRec`/`W` `TypePtr`/`SubTypePtr`/`LengthPtr` values. |
+| `bind_parameter_ipd_reports_datetime_descriptor_fields` | host-local | For `SQL_TYPE_DATE`/`TIME`/`TIMESTAMP` (91/92/93) and `SQL_DATE`/`TIME`/`TIMESTAMP` (9/10/11) as `ParameterType`, the IPD record 1 reports `SQL_DESC_TYPE` = 9, `SQL_DESC_CONCISE_TYPE` = the concise SQL type, `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3, and `SQLGetDescRec`/`W` `TypePtr` = 9, `SubTypePtr` = 1/2/3. |
+
 ### Captured SQL Server scenarios (fixture commit)
 
 Appended to `Scenarios.Bind` in this order. Every row was captured against SQL
@@ -1726,6 +1911,11 @@ only on `return`.
 | `SQL_C_CHAR` invalid timestamp text (`"not-a-timestamp"`, `"2024/02/29 10:30:00"`, `"2024-02-29T10:30:00"`) | `SQL_ERROR` | `22018` | not a valid timestamp/date/time literal, before the round trip |
 | `SQL_C_CHAR` invalid calendar text (`"2024-02-30 10:30:00"`, `"2024-13-01 00:00:00"`, `"2024-02-29 24:00:00"`, `"2024-02-29 10:60:00"`) | `SQL_ERROR` | `22018` | not a valid literal; the character table has no separate calendar SQLSTATE |
 | `SQL_C_WCHAR` `"3"` / `"3.56"` / `"2024-02-29 10:30:00"` / `"2024/02/29 10:30:00"` | as `SQL_C_CHAR` | as `SQL_C_CHAR` | wide parity: success, `22001`, and `22018` |
+| `SQLBindParameter` with datetime `ValueType` (91/92/93 or 9/10/11) | `SQL_SUCCESS` | — | APD record 1: `SQL_DESC_TYPE` = `SQL_DATETIME` (9), `SQL_DESC_CONCISE_TYPE` = concise C type, `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3, `SQL_DESC_OCTET_LENGTH` = 6/6/16 |
+| `SQLBindParameter` with datetime `ParameterType` (91/92/93 or 9/10/11) | `SQL_SUCCESS` | — | IPD record 1: `SQL_DESC_TYPE` = 9, `SQL_DESC_CONCISE_TYPE` = concise SQL type, `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3 |
+| `SQLBindCol` with datetime `TargetType` (91/92/93 or 9/10/11) | `SQL_SUCCESS` | — | ARD record 1: `SQL_DESC_TYPE` = 9, `SQL_DESC_CONCISE_TYPE` = concise C type, `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3, `SQL_DESC_OCTET_LENGTH` = 6/6/16 |
+| `SQLGetDescField`/`SQLGetDescFieldW` on APD/ARD/IPD record 1 for a datetime binding | `SQL_SUCCESS` | — | `SQL_DESC_TYPE` = 9, `SQL_DESC_CONCISE_TYPE` = concise type, `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3; `SQL_DESC_OCTET_LENGTH` = 6/6/16 on APD/ARD |
+| `SQLGetDescRec`/`SQLGetDescRecW` on APD/ARD/IPD record 1 for a datetime binding | `SQL_SUCCESS` | — | `TypePtr` = 9, `SubTypePtr` = 1/2/3; `LengthPtr` = 6/6/16 on APD/ARD |
 | `SQL_C_CHAR` `"3"` bound as `SQL_INTEGER`, execute, fetch, `SQLGetData(SQL_C_CHAR)` | `SQL_SUCCESS`; text `Carol`, indicator 5 | — | bound-value execute lookup (captured) |
 | `SQL_C_CHAR` `"Alice"` bound as `SQL_VARCHAR(5)`, execute, fetch | `SQL_SUCCESS`; text `Alice`, indicator 5 | — | character target stays text (captured) |
 | `SQL_C_SLONG` 3 bound as `SQL_INTEGER`, execute, fetch | `SQL_SUCCESS`; text `Carol`, indicator 5 | — | integer input (captured) |
@@ -1931,16 +2121,35 @@ only on `return`.
   assertions: the six success rows already pass in
   `bind_parameter_odbc2_temporal_c_identifiers_share_the_temporal_rows`, the
   coder adds the undefined `SQL_C_DATE -> SQL_TYPE_TIME` `07006` assertion to
-  that test, and the APD row is asserted by the new
+  that test, and the APD row is asserted by the
   `bind_parameter_accepts_odbc2_temporal_c_types` and
   `bind_parameter_apd_reports_odbc2_temporal_c_type_fields` unit tests in
-  `sdk/src/odbc/ffi/statement.rs`. Outcome: every row is `host-local (SDK)` /
-  `host-local (SDK unit)` and green on the current tree once the test code is
-  added; replay classification does not apply because none is a captured
-  `ScenarioDefinition`. The APD row asserts only the two green reference-correct
-  fields; the `SQL_DESC_TYPE`/`SQL_DESC_DATETIME_INTERVAL_CODE` reference rule
-  is the separate real gap under "Conflicts / pending", not part of this
-  fixture.
+  `sdk/src/odbc/ffi/statement/mod.rs`. Outcome: every row is `host-local (SDK)` /
+  `host-local (SDK unit)`; replay classification does not apply because none is
+  a captured `ScenarioDefinition`. The APD row now freezes all three reference
+  fields (`SQL_DESC_TYPE` = `SQL_DATETIME`, `SQL_DESC_CONCISE_TYPE` = 9/10/11,
+  `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3) plus `SQL_DESC_OCTET_LENGTH` =
+  6/6/16; the descriptor fix is the separate slice below.
+- **APD/ARD/IPD datetime descriptor reporting (task
+  `3-sql-bind-parameter-apd-datetime-fields`, 2026-12-19).** This slice closes
+  `DEF-2026-12-15-the-apd-reports-the-concise-type-for-sql`. It is host-local
+  descriptor reporting: no wire change, no SQL Server capture, no
+  `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline change, no
+  golden-list entry, and no `PENDING_REPLAY` entry. The red-first contract is
+  the three direct SDK tests in `test-harness/tests/statement_descriptor.rs`:
+  `bind_parameter_apd_reports_datetime_descriptor_fields`,
+  `bind_col_ard_reports_datetime_descriptor_fields`, and
+  `bind_parameter_ipd_reports_datetime_descriptor_fields`. On the current tree
+  each fails at its first assertion because `SQL_DESC_TYPE` reports the concise
+  type (91/92/93 or 9/10/11) instead of `SQL_DATETIME` (9), and
+  `SQL_DESC_DATETIME_INTERVAL_CODE` is `HY091` on the field path and 0 on the
+  record path for the 2.x identifiers; they must pass once
+  `ColumnFamily::of`, `derived_datetime_interval_code`, and
+  `descriptor_numeric` in `sdk/src/odbc/descriptor/` recognize both identifier
+  families. The coder extends the unit tests in
+  `sdk/src/odbc/ffi/statement/mod.rs` and adds the ABI/unit coverage in the
+  implementation commit, and closes the deferred entry there. The reference
+  decides every field; the capture is silent on descriptor fields.
 - **`ParameterNumber` host cap (memory-audit M3).** The bind rejects a number
   above `SQLSMALLINT::MAX` (32767) with `SQL_ERROR`/`07009` instead of growing
   the APD/IPD record lists to the application's index. It is a host cap, not a
@@ -1988,27 +2197,31 @@ only on `return`.
   source does not support, so the rejection is SQLSRV32's limitation; the host
   implements both pairs. The scenarios stop at the failed
   bind and are `PENDING_REPLAY`; `docs/deferred.md` records the limitation.
-- **The ODBC 2.x temporal C identifiers are accepted, but the APD
-  `SQL_DESC_TYPE` rule is a real gap.** The `ValueType` section says verbatim:
-  "If the *ValueType* argument is one of the datetime data types, the
-  SQL_DESC_TYPE field of the *ParameterNumber* record of the APD is set to
-  SQL_DATETIME, the SQL_DESC_CONCISE_TYPE field of the *ParameterNumber* record
-  of the APD is set to the concise datetime C data type, and the
-  SQL_DESC_DATETIME_INTERVAL_CODE field of the *ParameterNumber* record is set to
-  a subcode for the specific datetime data type." The host currently reports the
-  concise value for `SQL_DESC_TYPE` on the APD through `SQLGetDescField` (so
-  9/10/11) and that path answers `HY091` for
-  `SQL_DESC_DATETIME_INTERVAL_CODE`; the same `SQLGetDescField` path already
-  returns 91/92/93 for the 3.x identifiers. `SQLGetDescRec` is closer but still
-  treats 9/10/11 as non-datetime (`ColumnFamily::of` and
-  `derived_datetime_interval_code` know only 91/92/93, so `TypePtr` is 9/10/11
-  and `SubTypePtr` is 0). This fixture therefore freezes only
-  `SQL_DESC_CONCISE_TYPE` = 9/10/11 and `SQL_DESC_OCTET_LENGTH` = 6/6/16 as the
-  green regression row; the `SQL_DESC_TYPE` = `SQL_DATETIME` +
-  `SQL_DESC_DATETIME_INTERVAL_CODE` rule is a separate decision (implement it,
-  which should reconcile the 3.x `SQLGetDescField` answer too, or defer it with
-  a `docs/deferred.md` entry). It is a host-versus-reference gap, not a capture
-  deviation, so no `PENDING_REPLAY` entry or baseline change applies.
+- **APD/ARD/IPD datetime descriptor reporting (resolved, 2026-12-19).** The
+  `SQLBindParameter` `ValueType` section says verbatim: "If the *ValueType*
+  argument is one of the datetime data types, the SQL_DESC_TYPE field of the
+  *ParameterNumber* record of the APD is set to SQL_DATETIME, the
+  SQL_DESC_CONCISE_TYPE field of the *ParameterNumber* record of the APD is set
+  to the concise datetime C data type, and the SQL_DESC_DATETIME_INTERVAL_CODE
+  field of the *ParameterNumber* record is set to a subcode for the specific
+  datetime data type." The `ParameterType` section and the `SQLBindCol`
+  argument mappings state the same rule for the IPD and ARD, and
+  `SQLSetDescField` defines `SQL_DESC_TYPE` as the verbose `SQL_DATETIME`/
+  `SQL_INTERVAL` with the subcode in `SQL_DESC_DATETIME_INTERVAL_CODE`. The
+  host previously reported the concise value for `SQL_DESC_TYPE` on the APD,
+  ARD, and IPD through `SQLGetDescField` (91/92/93 or 9/10/11), answered `HY091`
+  for `SQL_DESC_DATETIME_INTERVAL_CODE`, and treated 9/10/11 as non-datetime in
+  `SQLGetDescRec` (`TypePtr` 9/10/11, `SubTypePtr` 0). The resolved rule is
+  under "Resolved descriptor-reporting rules": both identifier families report
+  `SQL_DESC_TYPE` = `SQL_DATETIME` (9), `SQL_DESC_CONCISE_TYPE` = the concise
+  type, and `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3 on the APD, ARD, and IPD,
+  and `SQLGetDescRec`/`SQLGetDescRecW` report `TypePtr` = 9 and `SubTypePtr` =
+  1/2/3. The implementation extends `ColumnFamily::of`,
+  `derived_datetime_interval_code`, and `descriptor_numeric` in
+  `sdk/src/odbc/descriptor/`; the coder closes
+  `DEF-2026-12-15-the-apd-reports-the-concise-type-for-sql` in the
+  implementation commit. This is a host-versus-reference gap, not a capture
+  deviation, so no `PENDING_REPLAY` entry, capture, or baseline change applies.
 - **Bound-value execute captures the mock cannot model.** The mock sidecar
   models only the `customer_id = ?` literal lookup. A text-equality predicate,
   a temporal predicate, and the `{call}` procedure (whose output is the

@@ -635,11 +635,15 @@ ADR 0010 decision-12 single-cell bookmark binding.
   documented deviation. The two scenarios replay green now only because the
   host also rejects the not-yet-implemented field; the implementation commit
   moves them to `PENDING_REPLAY` (conflict 13).
-- **No type propagation.** The reference's TYPE/CONCISE_TYPE defaulting and
-  the TYPE↔DATETIME_INTERVAL_CODE interdependency are a separate model
-  (`docs/deferred.md`); this slice only stores and reads each field. A
-  `DATETIME_INTERVAL_CODE` write does not change `SQL_DESC_TYPE` or
-  `SQL_DESC_CONCISE_TYPE`, and no scenario asserts such a change.
+- **Type propagation is limited to the verbose `SQL_DESC_TYPE` family.** The
+  reference's TYPE/CONCISE_TYPE defaulting and the
+  TYPE↔DATETIME_INTERVAL_CODE interdependency are a separate model
+  (`docs/deferred.md`); this slice only stores and reads each field. The
+  phase-3 datetime descriptor slice (`3-sql-bind-parameter-apd-datetime-fields`)
+  added the verbose `SQL_DESC_TYPE` (`SQL_DATETIME`/`SQL_INTERVAL`) → concise
+  derivation and the subcode re-derivation for a verbose type; a
+  `DATETIME_INTERVAL_CODE` write on a concise record still only overrides the
+  code, and no scenario asserts a propagation change.
 - **Record unbinding is out of scope.** The page's rule that setting any field
   other than `SQL_DESC_COUNT` or the deferred pointers makes the record
   unbound is not implemented or asserted by these scenarios. No scenario reads
@@ -910,5 +914,5 @@ User decision (2026-12-06): follow the ODBC 3.5 reference for conflicts 1-3; the
 14. `set_desc_field_ipd_unnamed_named_rejected` (`SQL_DESC_UNNAMED` SQLSTATE) - **resolved, follow the SQLSTATE table.** The page's `SQL_DESC_UNNAMED` paragraph says a value other than `SQL_UNNAMED` returns `HY091`, while the `HY092` SQLSTATE row returns `HY092` when the field is `SQL_DESC_UNNAMED` and `ValuePtr` is `SQL_NAMED`. The page is internally inconsistent; SQLSRV32 returns `HY092`, matching the table. The host returns `HY092`. The scenario carries the captured `HY092` and is `PENDING_REPLAY` only until the field is writable.
 15. `SQL_DESC_NULLABLE` is read-only - **correction to the earlier field list.** The reference marks `SQL_DESC_NULLABLE` IRD: R, IPD: R, and the IPD paragraph says it "is always set to SQL_NULLABLE ... and cannot be set by an application". It is therefore not part of this writable set. No scenario writes it; the host keeps it read-only. The earlier queue note that listed it among writable fields is corrected here and in `docs/deferred.md`.
 16. `set_desc_field_ipd_parameter_type_invalid` (`SQL_DESC_PARAMETER_TYPE` `HY105`) - **resolved, Driver-Manager-screened; no host contract.** The reference marks the `HY105` row (DM); SQLSRV32 surfaces `HY105` through the Driver Manager (the diagnostic message names the DM). The scenario records the captured return and SQLSTATE but is classified `replay: flex`, `portability: dm`, so it is never replayed against the host. Valid `PARAMETER_TYPE` writes are covered by the IPD round-trip.
-17. Unbinding on a field write and type propagation - **out of scope, no scenario.** The reference says setting any field other than `SQL_DESC_COUNT` or the deferred pointer fields makes the record unbound, and says a writer may leave a dependent field such as `DATETIME_INTERVAL_CODE` to be set. This task did not add a probe for unbinding and no scenario asserts it, so the capture is silent; the host stores each field independently and does not propagate a type to `DATETIME_INTERVAL_CODE`. If a later probe shows SQLSRV32 unbinding, it becomes a new conflict; no row is added here.
+17. Unbinding on a field write and type propagation - **out of scope, no scenario.** The reference says setting any field other than `SQL_DESC_COUNT` or the deferred pointer fields makes the record unbound, and says a writer may leave a dependent field such as `DATETIME_INTERVAL_CODE` to be set. This task did not add a probe for unbinding and no scenario asserts it, so the capture is silent; the host stores each field independently. The phase-3 datetime descriptor slice (`3-sql-bind-parameter-apd-datetime-fields`) added the verbose `SQL_DESC_TYPE` → concise derivation and the subcode re-derivation for a verbose type, while a `DATETIME_INTERVAL_CODE` write on a concise record still only overrides the code. If a later probe shows SQLSRV32 unbinding, it becomes a new conflict; no row is added here.
 18. `SQL_DESC_DATETIME_INTERVAL_PRECISION` - **deferred, no scenario.** The record field's numeric identifier is 26, the same identifier the header field `SQL_DESC_ROWS_PROCESSED_PTR` uses. The host classifies 26 as the header everywhere, and the header rules are unchanged by this slice; making 26 a record field on the ARD, APD, or an explicit descriptor would change them. On the IPD the reference marks both names R/W, so the record interpretation is unresolvable without a kind-aware header rule. The field is therefore removed from this field set and recorded in `docs/deferred.md`. The reference rule, kept for that work: "This SQLINTEGER record field contains the interval leading precision if the SQL_DESC_TYPE field is SQL_INTERVAL. When the SQL_DESC_DATETIME_INTERVAL_CODE field is set to an interval data type, this field is set to the default interval leading precision." No capture step and no replay assertion exists for it; identifier 26 stays mapped to the header in the recorder and the harness.

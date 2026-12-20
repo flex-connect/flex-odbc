@@ -91,7 +91,8 @@ impl ColumnFamily {
             }
             SQL_FLOAT | SQL_REAL | SQL_DOUBLE => Self::ApproximateNumeric,
             SQL_BIT => Self::Bit,
-            SQL_TYPE_DATE | SQL_TYPE_TIME | SQL_TYPE_TIMESTAMP => Self::DateTime,
+            SQL_TYPE_DATE | SQL_TYPE_TIME | SQL_TYPE_TIMESTAMP | SQL_DATE | SQL_TIME
+            | SQL_TIMESTAMP => Self::DateTime,
             SQL_BINARY | SQL_VARBINARY | SQL_LONGVARBINARY => Self::Binary,
             _ => Self::Other,
         }
