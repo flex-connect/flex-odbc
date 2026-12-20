@@ -29,6 +29,17 @@ pub(super) fn concise_type_for_subtype(
 pub(super) fn is_interval_type(type_code: SQLSMALLINT) -> bool {
     (SQL_INTERVAL_YEAR..=SQL_INTERVAL_MINUTE_TO_SECOND).contains(&type_code)
 }
+/// Whether a `SQL_DESC_TYPE` value is one of the concise datetime or interval
+/// types the reference rejects with HY021: `SQL_TIMESTAMP` (11), the ODBC 3.x
+/// date/time/timestamp types (91/92/93), and the thirteen interval types
+/// (101..=113). The verbose `SQL_DATETIME` (9) and `SQL_INTERVAL` (10) are not
+/// concise datetime/interval values in the `SQL_DESC_TYPE` argument position.
+pub(super) fn is_concise_datetime_or_interval_type(type_code: SQLSMALLINT) -> bool {
+    matches!(
+        type_code,
+        SQL_TIMESTAMP | SQL_TYPE_DATE | SQL_TYPE_TIME | SQL_TYPE_TIMESTAMP
+    ) || is_interval_type(type_code)
+}
 /// The verbose `SQL_DESC_TYPE` a concise type reports: the datetime family reads
 /// as `SQL_DATETIME` and the interval types read as `SQL_INTERVAL`.
 pub(super) fn verbose_type(type_code: SQLSMALLINT) -> SQLSMALLINT {
@@ -98,6 +109,36 @@ pub(super) fn has_seconds_precision(type_code: SQLSMALLINT) -> bool {
             | SQL_INTERVAL_HOUR_TO_SECOND
             | SQL_INTERVAL_MINUTE_TO_SECOND
     )
+}
+/// Whether `ParameterType` maps `ColumnSize` to the IPD `SQL_DESC_LENGTH`: the
+/// character, binary, and concise datetime/interval SQL types.
+pub(super) fn ipd_length_is_mapped(type_code: SQLSMALLINT) -> bool {
+    matches!(
+        ColumnFamily::of(type_code),
+        ColumnFamily::NarrowCharacter
+            | ColumnFamily::WideCharacter
+            | ColumnFamily::Binary
+            | ColumnFamily::DateTime
+    ) || is_interval_type(type_code)
+}
+/// Whether `ParameterType` maps `ColumnSize` to the IPD `SQL_DESC_PRECISION`:
+/// the exact and approximate numeric types.
+pub(super) fn ipd_precision_from_column_size(type_code: SQLSMALLINT) -> bool {
+    matches!(
+        type_code,
+        SQL_DECIMAL | SQL_NUMERIC | SQL_FLOAT | SQL_REAL | SQL_DOUBLE
+    )
+}
+/// Whether `ParameterType` maps `DecimalDigits` to the IPD
+/// `SQL_DESC_PRECISION`: the time and timestamp types (both identifier
+/// families) and the seconds-bearing interval types.
+pub(super) fn ipd_precision_from_decimal_digits(type_code: SQLSMALLINT) -> bool {
+    has_seconds_precision(type_code)
+}
+/// Whether `ParameterType` maps `DecimalDigits` to the IPD `SQL_DESC_SCALE`:
+/// `SQL_NUMERIC` and `SQL_DECIMAL`.
+pub(super) fn ipd_scale_is_mapped(type_code: SQLSMALLINT) -> bool {
+    matches!(type_code, SQL_NUMERIC | SQL_DECIMAL)
 }
 /// `SQL_NAMED`: the `SQL_DESC_UNNAMED` value that says the field has a name.
 /// An IPD record accepts only `SQL_UNNAMED` (1) from an application.

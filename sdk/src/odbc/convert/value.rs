@@ -171,7 +171,7 @@ impl SqlValue {
         }
 
         let detail = match self {
-            Self::Integer(integer) => format!("integer {integer} is out of range"),
+            Self::Integer(_) => "an integer is out of range".to_owned(),
             Self::Decimal { scale, .. } => {
                 if matches!(type_code, SQL_NUMERIC | SQL_DECIMAL) {
                     format!("decimal scale {scale} does not match decimal_digits")
@@ -257,6 +257,7 @@ mod tests {
     };
 
     use super::{SqlValue, value_from_cell};
+    use crate::odbc::convert::types::{SQL_INTEGER, SQL_VARCHAR};
 
     fn column(type_code: i16, decimal_digits: i32) -> Column {
         Column {
@@ -673,5 +674,21 @@ mod tests {
             value: None,
         };
         assert_eq!(value_from_cell(&column(4, 0), &null), Ok(SqlValue::Null));
+    }
+
+    #[test]
+    fn conversion_diagnostics_do_not_echo_the_wire_integer() {
+        const SENTINEL: i64 = 9_007_199_254_740_993;
+        for type_code in [SQL_INTEGER, SQL_VARCHAR] {
+            let error =
+                value_from_cell(&column(type_code, 0), &cell(value::Kind::Integer(SENTINEL)))
+                    .expect_err("wire integer rejected");
+            assert_eq!(error.sql_state, "HY000", "type {type_code}");
+            assert!(
+                !error.message.contains("9007199254740993"),
+                "type {type_code}: {}",
+                error.message
+            );
+        }
     }
 }

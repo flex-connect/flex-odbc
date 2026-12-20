@@ -18,16 +18,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: derive `SQL_DESC_CONCISE_TYPE` from the subcode for any datetime/interval effective type (not only a verbose `SQL_DESC_TYPE` write), update the phase-5 spec's override rule, and add a test; separate fix PR per D4.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-datetime-interval-code-write-does-not-rederive-the-concise-type`
 
-### DEF-2026-12-19-sql-desc-type-accepts-concise-datetime-types — `SQL_DESC_TYPE` accepts concise datetime/interval types instead of `HY021` — open
-- Function: SQLSetDescField
-- Needed: reject a `SQL_DESC_TYPE` write of a concise datetime/interval type (11, 91/92/93, 101-113) with `HY021` per the reference, and add a test; separate fix PR per D4.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-sql-desc-type-accepts-concise-datetime-types`
-
-### DEF-2026-12-19-ipd-does-not-report-column-size-and-decimal-digits — The IPD does not report `ColumnSize`/`DecimalDigits` as `SQL_DESC_LENGTH`/`SQL_DESC_PRECISION` — open
-- Function: SQLBindParameter
-- Needed: add the IPD `SQL_DESC_LENGTH`/`SQL_DESC_PRECISION` arms from the binding's `ColumnSize`/`DecimalDigits` (and the APD equivalents the reference assigns), with tests; separate fix PR per D4.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-ipd-does-not-report-column-size-and-decimal-digits`
-
 ### DEF-2026-12-19-decimal-digits-validation-misses-2x-time-types — `DecimalDigits` validation misses the ODBC 2.x time/timestamp SQL types — open
 - Function: SQLBindParameter
 - Needed: add `SQL_TIME`/`SQL_TIMESTAMP` (10/11) to `decimal_digits_is_mapped` so a negative `DecimalDigits` is `HY104`, with a test; separate fix PR per D4.
@@ -173,11 +163,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLGetInfo
 - Needed: an ADR and a separately queued slice. Not started; this task changes no proto, …
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-sidecar-hello-capability-advertisement-f`
-
-### DEF-2026-12-15-conversion-error-messages-echo-the-bound — Conversion error messages echo the boun… — open
-- Function: SQLBindParameter
-- Needed: drop the value from the conversion messages (or redact it) in a separate fix PR…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-conversion-error-messages-echo-the-bound`
 
 ### DEF-2026-12-15-sqlsrv32-rejects-the-sql-type-date-sql-t — SQLSRV32 rejects the SQL_TYPE_DATE/SQL_… — open (capture limitation)
 - Function: SQLBindParameter

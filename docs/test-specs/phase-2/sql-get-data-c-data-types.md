@@ -2843,3 +2843,196 @@ image in native little-endian order, byte-identical to the 91/92/93 result.
   `3-sql-bind-parameter-2x-c-ids` slice. This section changes no input
   conversion.
 
+## Conversion diagnostics redaction on the result-set path (Phase 2, host-local)
+
+Resolves the result-set half of the `docs/deferred.md` item
+DEF-2026-12-15-conversion-error-messages-echo-the-bound (the parameter half
+landed in #707). This is a host-local diagnostic fix with a unit-test-only
+contract. No baseline scenario asserts a host diagnostic message, so a SQL
+Server capture is not the oracle and this task adds none; the reference defines
+the SQLSTATEs and leaves the message text driver-defined. No
+`tools/sqlserver-baseline` scenario, `REQUIRED_SCENARIOS` name, capture,
+`PENDING_REPLAY` entry, golden replay-set entry, `test-data/expected/*`, proto,
+wire, export, or sample changes.
+
+### Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+  (Returns, SQLSTATE, and argument rules are already digested above)
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-character?view=sql-server-ver17
+  (already digested above)
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-numeric?view=sql-server-ver17
+  (already digested above)
+
+### Reference digest
+
+No new page is fetched: this contract changes only the driver-defined
+diagnostic text on conversion paths whose SQLSTATEs are already digested above.
+The four SQLGetData SQLSTATE rows these paths return, verbatim from the table
+above:
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 22003 | Numeric value out of range | Returning the numeric value (as numeric or string) for the column would have caused the whole (as opposed to fractional) part of the number to be truncated. For more information, see Appendix D: Data Types. |
+| 22007 | Invalid datetime format | The character column in the result set was bound to a C date, time, or timestamp structure, and the value in the column was an invalid date, time, or timestamp, respectively. For more information, see Appendix D: Data Types. |
+| 22018 | Invalid character value for cast specification | A character column in the result set was returned to a character C buffer, and the column contained a character for which there was no representation in the character set of the buffer. The C type was an exact or approximate numeric, a datetime, or an interval data type; the SQL type of the column was a character data type; and the value in the column was not a valid literal of the bound C type. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *MessageText* buffer describes the error and its cause. |
+
+The reference does not prescribe the message wording, so the redaction rule
+below is a host-local contract layered on the unchanged SQLSTATEs.
+
+### Redaction contract (host-local, no replay scenario)
+
+This contract is implemented in the existing `mod tests` of
+`sdk/src/odbc/convert/interval.rs`, `sdk/src/odbc/convert/numeric.rs`,
+`sdk/src/odbc/convert/temporal.rs`, and `sdk/src/odbc/convert/value.rs`. It is
+the whole fixture: there is no `ScenarioDefinition`, no capture, and no
+`PENDING_REPLAY` entry.
+
+1. **No source value in the message.** A result-set conversion diagnostic
+   describes the failure without reproducing the source value. The source value
+   is the character text, the numeric value (integer, decimal unscaled/scale,
+   double, or magnitude), or the wire integer. The message may still name the
+   target type, the expected literal family, the column name, the column SQL
+   type, the decimal scale, or a buffer size.
+2. **Paths in scope.** The four result-set conversion modules that echo the
+   source value today:
+   - `interval.rs`: `invalid(text)` in `text_to_fixed` (unparsable literal,
+     mismatched qualifier, or unknown interval target) — SQL_ERROR/`22018`.
+   - `numeric.rs`: `invalid_number(text)` in `text_to_fixed` (invalid character
+     literal) — SQL_ERROR/`22018`; `range_error(value)` in `integer_to_fixed`,
+     `decimal_to_fixed`, `double_to_fixed`, `bit_from_number`,
+     `decimal_to_bit`, `to_numeric_struct`, and `text_to_fixed`'s
+     `DecimalParseError::Range` arm — SQL_ERROR/`22003`.
+   - `temporal.rs`: `text_to_fixed`'s invalid-literal message — SQL_ERROR/`22007`;
+     its mismatched-kind messages (time-only text to `SQL_C_TYPE_DATE`,
+     date-only text to `SQL_C_TYPE_TIME`) — SQL_ERROR/`22018`.
+   - `value.rs`: `validate_family`'s integer detail (`integer {integer} is out
+     of range`) for an integer outside its column type's range or an integer
+     for a non-integer column — SQL_ERROR/`HY000` (protocol error).
+3. **SQLSTATEs unchanged.** Redaction changes only the message text. Every path
+   keeps the SQLSTATE listed above.
+4. **Scope guard.** The parameter conversion path is already redacted (#707;
+   `conversion_diagnostics_do_not_echo_the_bound_text`, `_double`, and
+   `_bit_or_binary_text` in `sdk/src/odbc/convert/parameter/mod.rs`) and its
+   tests stay green. Messages that name only target types, buffer sizes, or
+   metadata (for example `to_c.rs`'s "the buffer cannot hold ..." messages and
+   the `07006`/`HYC00`/`HY003` messages) are unchanged. The `value.rs`
+   decimal-scale mismatch detail names the scale metadata, not the source
+   value, and is unchanged.
+5. **Assertion shape.** Each test asserts the SQLSTATE and that the diagnostic
+   message does not contain the sentinel value (or its decimal rendering). It
+   does not pin an exact new sentence, so the coder may keep the existing
+   wording with the interpolated value removed or replace it with a value-free
+   phrase.
+
+### Required unit tests
+
+One line per test, in the existing `mod tests` of the named module:
+
+- `conversion_diagnostics_do_not_echo_the_source_text` — in
+  `sdk/src/odbc/convert/numeric.rs`. Sentinel text `"s3cr3t-value"` to
+  `text_to_fixed(_, SQL_C_SLONG)` and `text_to_fixed(_, SQL_C_NUMERIC)` returns
+  SQL_ERROR/`22018` and the message does not contain `"s3cr3t-value"`. Sentinel
+  numeric text `"99999999999999999999"` (20 digits) to `SQL_C_SLONG` and
+  `"100000000000000000000000000000000000000"` (`10^38`, 39 digits) to
+  `SQL_C_NUMERIC` returns SQL_ERROR/`22003` and the message does not contain
+  the sentinel text (nor its unscaled digits).
+- `conversion_diagnostics_do_not_echo_the_source_double` — in `numeric.rs`.
+  Sentinel `1.0e19` to `double_to_fixed(_, SQL_C_SLONG)` returns
+  SQL_ERROR/`22003` and the message does not contain `1.0e19_f64.to_string()`
+  (`"10000000000000000000"`); sentinel `2.5` to `double_to_fixed(_, SQL_C_BIT)`
+  returns SQL_ERROR/`22003` and the message does not contain `"2.5"`; sentinel
+  `2.0e38` to `to_numeric_struct(&SqlValue::Double(2.0e38))` returns
+  SQL_ERROR/`22003` and the message does not contain
+  `(2.0e38_f64 as u128).to_string()`.
+- `conversion_diagnostics_do_not_echo_the_source_integer_or_decimal` — in
+  `numeric.rs`. Sentinel integer `40_000` to `integer_to_fixed(_, SQL_C_SSHORT)`
+  and `integer_to_fixed(_, SQL_C_BIT)` returns SQL_ERROR/`22003` and the message
+  does not contain `"40000"`; sentinel decimal `500_000` at scale 2 to
+  `decimal_to_fixed(_, 2, SQL_C_STINYINT)` and `decimal_to_fixed(_, 2,
+  SQL_C_BIT)` returns SQL_ERROR/`22003` and the message does not contain
+  `"500000"`; sentinel decimal `10^38` at scale 0 to `to_numeric_struct`
+  returns SQL_ERROR/`22003` and the message does not contain
+  `"100000000000000000000000000000000000000"`.
+- `conversion_diagnostics_do_not_echo_the_source_interval` — in `interval.rs`.
+  Sentinel `"s3cr3t-value"` to `text_to_fixed(_, SQL_C_INTERVAL_YEAR)` returns
+  SQL_ERROR/`22018` and the message does not contain `"s3cr3t-value"`; the
+  mismatched qualifier `"INTERVAL '11' MONTH"` to `SQL_C_INTERVAL_YEAR` returns
+  SQL_ERROR/`22018` and the message does not contain `"INTERVAL '11' MONTH"`;
+  an unknown target (for example `0`) with `"INTERVAL '63' YEAR"` returns
+  SQL_ERROR/`22018` and the message does not contain `"INTERVAL '63' YEAR"`.
+- `conversion_diagnostics_do_not_echo_the_source_temporal` — in `temporal.rs`.
+  Sentinel `"s3cr3t-value"` to `text_to_fixed(_, SQL_C_TYPE_TIMESTAMP)` returns
+  SQL_ERROR/`22007` and the message does not contain `"s3cr3t-value"`; the
+  mismatched kinds `"10:30:00"` to `SQL_C_TYPE_DATE` and `"2023-01-15"` to
+  `SQL_C_TYPE_TIME` return SQL_ERROR/`22018` and the message does not contain
+  the input text.
+- `conversion_diagnostics_do_not_echo_the_wire_integer` — in `value.rs`.
+  Sentinel integer `9_007_199_254_740_993` in a `SQL_INTEGER` column
+  (`value_from_cell(&column(SQL_INTEGER, 0), &cell(value::Kind::Integer(SENTINEL)))`)
+  returns SQL_ERROR/`HY000` and the message does not contain
+  `"9007199254740993"`; the same integer in a `SQL_VARCHAR` column returns
+  SQL_ERROR/`HY000` and the message does not contain `"9007199254740993"`.
+
+### Expected unit-test outcomes
+
+Not replay scenarios: these are Rust `#[test]` cases. The assertion is the
+SQLSTATE plus `!error.message.contains(sentinel)`; the message wording is not
+pinned.
+
+| Unit test | Module | Input / sentinel | Path | Expected |
+|---|---|---|---|---|
+| `conversion_diagnostics_do_not_echo_the_source_text` | `numeric.rs` | `"s3cr3t-value"` → `SQL_C_SLONG`, `SQL_C_NUMERIC` | invalid character literal | SQL_ERROR/`22018`; message lacks `"s3cr3t-value"` |
+| same | `numeric.rs` | `"99999999999999999999"` → `SQL_C_SLONG`; `"100000000000000000000000000000000000000"` → `SQL_C_NUMERIC` | out-of-range character text | SQL_ERROR/`22003`; message lacks the sentinel text |
+| `conversion_diagnostics_do_not_echo_the_source_double` | `numeric.rs` | `1.0e19` → `SQL_C_SLONG` | approximate out of integer range | SQL_ERROR/`22003`; message lacks `"10000000000000000000"` |
+| same | `numeric.rs` | `2.5` → `SQL_C_BIT` | approximate out of bit range | SQL_ERROR/`22003`; message lacks `"2.5"` |
+| same | `numeric.rs` | `SqlValue::Double(2.0e38)` → `to_numeric_struct` | magnitude above 38 digits | SQL_ERROR/`22003`; message lacks `(2.0e38_f64 as u128).to_string()` |
+| `conversion_diagnostics_do_not_echo_the_source_integer_or_decimal` | `numeric.rs` | `40_000` → `SQL_C_SSHORT`, `SQL_C_BIT` | integer out of range | SQL_ERROR/`22003`; message lacks `"40000"` |
+| same | `numeric.rs` | `500_000` scale 2 → `SQL_C_STINYINT`, `SQL_C_BIT` | decimal out of range | SQL_ERROR/`22003`; message lacks `"500000"` |
+| same | `numeric.rs` | `SqlValue::Decimal { unscaled: 10^38, scale: 0 }` → `to_numeric_struct` | magnitude above 38 digits | SQL_ERROR/`22003`; message lacks `"100000000000000000000000000000000000000"` |
+| `conversion_diagnostics_do_not_echo_the_source_interval` | `interval.rs` | `"s3cr3t-value"` → `SQL_C_INTERVAL_YEAR` | unparsable interval literal | SQL_ERROR/`22018`; message lacks `"s3cr3t-value"` |
+| same | `interval.rs` | `"INTERVAL '11' MONTH"` → `SQL_C_INTERVAL_YEAR` | mismatched qualifier | SQL_ERROR/`22018`; message lacks `"INTERVAL '11' MONTH"` |
+| same | `interval.rs` | `"INTERVAL '63' YEAR"` → target `0` | unknown interval target | SQL_ERROR/`22018`; message lacks `"INTERVAL '63' YEAR"` |
+| `conversion_diagnostics_do_not_echo_the_source_temporal` | `temporal.rs` | `"s3cr3t-value"` → `SQL_C_TYPE_TIMESTAMP` | invalid datetime literal | SQL_ERROR/`22007`; message lacks `"s3cr3t-value"` |
+| same | `temporal.rs` | `"10:30:00"` → `SQL_C_TYPE_DATE`; `"2023-01-15"` → `SQL_C_TYPE_TIME` | mismatched temporal kind | SQL_ERROR/`22018`; message lacks the input text |
+| `conversion_diagnostics_do_not_echo_the_wire_integer` | `value.rs` | `9_007_199_254_740_993` in `SQL_INTEGER` column | wire integer out of range | SQL_ERROR/`HY000`; message lacks `"9007199254740993"` |
+| same | `value.rs` | `9_007_199_254_740_993` in `SQL_VARCHAR` column | wire integer for non-integer column | SQL_ERROR/`HY000`; message lacks `"9007199254740993"` |
+
+### Replay plan
+
+- `DriverApi` methods needed: none new; this is a converter unit test.
+- Replay test location and scenario filter: none. The SQL Server baseline
+  replay (`cargo test -p flex-odbc-test-harness -- --test-threads=1` and
+  `--replay`), the golden set pin, `REQUIRED_SCENARIOS`, the baseline JSON, the
+  CSVs, and every scenario's `replay`/`portability` classification are
+  unaffected.
+- `PENDING_REPLAY` entries this spec adds or removes: none.
+- Classification: host-local unit-test-only; no `replay`/`portability` value is
+  added because no `ScenarioDefinition` exists for this contract.
+- Validation: `cargo test -q -p flex-odbc --lib -- odbc::convert` (PowerShell)
+  covers the `interval`, `numeric`, `temporal`, and `value` module tests.
+- Close-out: this resolves the result-set half of the dated `docs/deferred.md`
+  entry DEF-2026-12-15-conversion-error-messages-echo-the-bound; the architect
+  marks it resolved. The tester does not edit `docs/deferred.md`.
+
+### Conflicts / pending
+
+- **No existing spec pins the old message text.** The phase-2 spec records the
+  SQL Server driver's captured diagnostic text ("Numeric value out of range",
+  "Fractional truncation", "String data, right truncation", "Restricted data
+  type attribute violation") as recorded-but-never-matched, and quotes the
+  reference's SQLSTATE descriptions ("Invalid character value for cast
+  specification", "Numeric value out of range") in the Reference digest; none
+  is the host's message text. The phase-3 `sql-bind-parameter.md` mentions
+  "not a numeric literal" as the parameter-path message shape (already redacted
+  in #707) and `sql-bind-parameter-interval-scalar.md` quotes the reference's
+  "not a valid interval literal" SQLSTATE description; neither pins the old
+  result-set message text. `test-harness/tests/statement_parameter_conversions.rs`
+  passes `"text {what} is not a numeric literal"` only as an assertion context
+  label, not as a diagnostic assertion. No spec or test change is needed for
+  the old wording.
+- **No capture and no `PENDING_REPLAY` entry.** The reference defines the
+  SQLSTATEs and leaves the message text driver-defined; no SQL Server scenario
+  asserts a host diagnostic message.
+
