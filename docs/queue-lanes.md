@@ -1053,7 +1053,8 @@ detected conflicting paths.
   parent are excluded from the forbidden-path and `scripts/` checks, while the
   fix's own changes remain subject to them. A parent ahead of `origin/main` is
   not upstream, and a non-merge or fast-forward commit treats every path as its
-  own. Changed paths are read raw (`core.quotepath=false`, NUL-delimited) so
+  own. Changed paths are read raw (`core.quotepath=false`, NUL-delimited, with
+  git's stdout decoded as UTF-8 rather than the OEM console code page) so
   non-ASCII paths reach the checks, and a path is excluded only when its full
   tree entry (content and mode) is identical in the merged parent and the fix
   commit; a mode-only change, addition, or deletion is the fix's own.

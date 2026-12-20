@@ -2891,8 +2891,8 @@ Done.
     }
 
     function Get-OwnChangedPaths([string]$Path, [string]$From, [string]$To) {
-        $raw = @(& git -C $Path -c core.quotepath=false diff --name-only -z ("{0}..{1}" -f $From, $To) 2>$null)
-        return @((($raw | ForEach-Object { [string]$_ }) -join '') -split "`0" | Where-Object { $_ })
+        $raw = Get-GitUtf8Text $Path @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', ("{0}..{1}" -f $From, $To))
+        return @(([string]$raw) -split "`0" | Where-Object { $_ })
     }
 
     $ownRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-own-' + [guid]::NewGuid().ToString('N'))
@@ -3730,7 +3730,7 @@ function Invoke-SplitSelfTests {
             'Invoke-Delivery'
         )
         'triage.ps1' = @(
-            'Get-TriageFixOwnPaths', 'Get-TriageFixRefusal', 'Test-SubstantiveMarker', 'Get-ArchitectRepairFingerprints',
+            'Get-GitUtf8Text', 'Get-TriageFixOwnPaths', 'Get-TriageFixRefusal', 'Test-SubstantiveMarker', 'Get-ArchitectRepairFingerprints',
             'Get-ToolingRepairRefusal', 'Get-ToolingFixSlug', 'New-ToolingFixTask',
             'Test-ToolingFixDiff', 'Test-PendingArchitectRepair', 'Get-ArchitectBriefKind',
             'Get-ArchitectRepairRefusal', 'Invoke-ArchitectRepairRoute', 'Get-TriageGatePlan',
@@ -3799,7 +3799,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 220'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 221'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })

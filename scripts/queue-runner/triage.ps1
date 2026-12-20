@@ -25,6 +25,30 @@ function Get-ArchitectRepairFingerprints($Task) {
         Sort-Object -Unique)
 }
 
+# Run git and decode its stdout as UTF-8 explicitly. A hidden or redirected
+# child process has an OEM console code page, and PowerShell would otherwise
+# decode git's UTF-8 stdout with it, mangling non-ASCII paths. Returns the
+# stdout text, or $null when git exits non-zero.
+function Get-GitUtf8Text([string]$RepoRoot, [string[]]$Arguments) {
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = 'git'
+    foreach ($argument in @('-C', $RepoRoot) + @($Arguments)) {
+        $psi.ArgumentList.Add([string]$argument)
+    }
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $psi.CreateNoWindow = $true
+    $process = [System.Diagnostics.Process]::Start($psi)
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
+    $process.WaitForExit()
+    [void]$stderr.GetAwaiter().GetResult()
+    if ($process.ExitCode -ne 0) { return $null }
+    return $stdout.GetAwaiter().GetResult()
+}
+
 # Paths changed by the fix commit itself, excluding paths a merge of
 # origin/main brought in unchanged. A triage fix may merge-forward the base;
 # the upstream paths it carries are not the fix's own changes.
@@ -49,8 +73,8 @@ function Get-TriageFixOwnPaths([string]$OldTip, [string]$Commit, [string[]]$Chan
     $mergeBase = [string](& git -C $script:RepoRoot merge-base $OldTip $mainParent 2>$null | Select-Object -First 1)
     if (-not $mergeBase) { return $paths }
     $mergeBase = $mergeBase.Trim()
-    $rawUpstream = @(& git -C $script:RepoRoot -c core.quotepath=false diff --name-only -z ("{0}..{1}" -f $mergeBase, $mainParent) 2>$null)
-    $upstream = @((($rawUpstream | ForEach-Object { [string]$_ }) -join '') -split "`0" |
+    $rawUpstream = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', ("{0}..{1}" -f $mergeBase, $mainParent))
+    $upstream = @(([string]$rawUpstream) -split "`0" |
         ForEach-Object { ([string]$_) -replace '\\', '/' } | Where-Object { $_ })
     $upstreamSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($upstreamPath in $upstream) { [void]$upstreamSet.Add($upstreamPath) }
@@ -706,8 +730,8 @@ function Invoke-TriageFixVerdict([string]$TaskId, $Verdict, [string]$LogPath, [s
     $treeClean = ((@(& git -C $script:RepoRoot status --porcelain --untracked-files=no 2>$null) | Where-Object { $_ }).Count -eq 0)
     $changedPaths = @()
     if ($commitExists -and $TipBefore) {
-        $rawChanged = @(& git -C $script:RepoRoot -c core.quotepath=false diff --name-only -z ("{0}..{1}" -f $TipBefore, $commit) 2>$null)
-        $changedPaths = @((($rawChanged | ForEach-Object { [string]$_ }) -join '') -split "`0" |
+        $rawChanged = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', ("{0}..{1}" -f $TipBefore, $commit))
+        $changedPaths = @(([string]$rawChanged) -split "`0" |
             ForEach-Object { ([string]$_) -replace '\\', '/' } | Where-Object { $_ })
     }
     $oldTipIsAncestor = $false
