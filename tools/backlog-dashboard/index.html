@@ -1,0 +1,1554 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>flex-odbc backlog</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f9;
+    --surface: #ffffff;
+    --surface-2: #f3f3f3;
+    --text: #191919;
+    --text-2: #666666;
+    --grid: #e7e7e7;
+    --axis: #c2c2c2;
+    --border: rgba(11, 11, 11, 0.10);
+    --series-1: #257de0;
+    --series-2: #f47230;
+    --series-3: #00b894;
+    --series-4: #f2a600;
+    --prio-0: #0f4a96;
+    --prio-1: #257de0;
+    --prio-2: #519ced;
+    --prio-3: #84b9f3;
+    --good: #0aac23;
+    --warning: #fbb315;
+    --serious: #f18a59;
+    --critical: #dc3c3d;
+    --success-text: #006c10;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) {
+      color-scheme: dark;
+      --page: #0b0b0b;
+      --surface: #191919;
+      --surface-2: #222222;
+      --text: #efefef;
+      --text-2: #9c9c9c;
+      --grid: #303030;
+      --axis: #474747;
+      --border: rgba(255, 255, 255, 0.10);
+      --series-1: #338ced;
+      --series-2: #e76624;
+      --series-3: #00a888;
+      --series-4: #d28e05;
+      --prio-0: #b6d5f8;
+      --prio-1: #6aabf1;
+      --prio-2: #338ced;
+      --prio-3: #1757ac;
+      --success-text: #53c556;
+      --shadow: none;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface: #191919;
+    --surface-2: #222222;
+    --text: #efefef;
+    --text-2: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255, 255, 255, 0.10);
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --series-3: #00a888;
+    --series-4: #d28e05;
+    --prio-0: #b6d5f8;
+    --prio-1: #6aabf1;
+    --prio-2: #338ced;
+    --prio-3: #1757ac;
+    --success-text: #53c556;
+    --shadow: none;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--page);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .wrap { max-width: 1320px; margin: 0 auto; padding: 20px 20px 48px; }
+
+  header.top { margin-bottom: 16px; }
+  .top-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 22px; font-weight: 650; margin: 0 0 2px; letter-spacing: -0.01em; }
+  .sub { margin: 0; color: var(--text-2); font-size: 13px; }
+  .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .live { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); padding: 4px 8px; }
+  .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 0 rgba(10, 172, 35, 0.5); animation: pulse 2.4s infinite; }
+  .live.offline .live-dot { background: var(--critical); animation: none; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(10, 172, 35, 0.45); }
+    70% { box-shadow: 0 0 0 6px rgba(10, 172, 35, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(10, 172, 35, 0); }
+  }
+  @media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
+
+  .btn {
+    font: inherit; font-size: 13px; color: var(--text);
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 10px; cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .btn:hover { background: var(--surface-2); }
+  .btn:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
+  .btn-sm { font-size: 12px; padding: 4px 8px; border-radius: 6px; }
+  .btn.active { box-shadow: inset 0 0 0 2px var(--series-1); font-weight: 600; }
+
+  .banner {
+    background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--warning);
+    border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; font-size: 13px; color: var(--text);
+  }
+
+  .filters {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    margin-bottom: 14px;
+  }
+  .filters input[type="search"], .filters select {
+    font: inherit; font-size: 13px; color: var(--text);
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 10px; min-height: 32px;
+  }
+  .filters input[type="search"] { flex: 1 1 220px; min-width: 180px; }
+  .filters select { max-width: 220px; }
+  .filters input:focus-visible, .filters select:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
+  .ms { position: relative; }
+  .ms-btn {
+    font: inherit; font-size: 13px; color: var(--text); background: var(--surface);
+    border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; min-height: 32px;
+    display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
+    min-width: 130px; max-width: 240px; cursor: pointer;
+  }
+  .ms-btn:hover { background: var(--surface-2); }
+  .ms-btn:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
+  .ms-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ms-caret { font-size: 10px; color: var(--text-2); flex: none; }
+  .ms-panel {
+    position: absolute; top: calc(100% + 4px); left: 0; z-index: 50;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16); padding: 6px;
+    min-width: 220px; max-height: 320px; overflow-y: auto;
+  }
+  .ms-option {
+    display: flex; align-items: center; gap: 8px; padding: 5px 8px;
+    border-radius: 6px; cursor: pointer; font-size: 13px; white-space: nowrap;
+  }
+  .ms-option:hover { background: var(--surface-2); }
+  .ms-opt-label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+  .ms-count { color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); cursor: pointer; }
+
+  .kpis {
+    display: grid; grid-template-columns: minmax(220px, 1.5fr) repeat(6, minmax(0, 1fr));
+    gap: 12px; margin-bottom: 14px;
+  }
+  .hero, .tile {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 16px; box-shadow: var(--shadow);
+  }
+  .hero-label, .tile-label { font-size: 12px; color: var(--text-2); }
+  .hero-value { font-size: 48px; font-weight: 650; line-height: 1.05; margin: 4px 0 2px; letter-spacing: -0.02em; }
+  .hero-sub { font-size: 12px; color: var(--text-2); }
+  .tile { cursor: pointer; text-align: left; font: inherit; color: inherit; transition: border-color 0.12s ease; }
+  .tile:hover { border-color: var(--axis); }
+  .tile:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
+  .tile.active { box-shadow: inset 0 0 0 2px var(--series-1); }
+  .tile-value { font-size: 26px; font-weight: 650; line-height: 1.15; margin: 2px 0; }
+  .tile-sub { font-size: 11px; color: var(--text-2); }
+  .tile-prio { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+
+  .charts { display: grid; grid-template-columns: 1fr 1.35fr 1fr; gap: 12px; margin-bottom: 14px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 16px; box-shadow: var(--shadow); min-width: 0;
+  }
+  .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .card h2 { font-size: 14px; font-weight: 600; margin: 0; }
+  .card-sub { font-size: 12px; color: var(--text-2); margin: 2px 0 0; }
+  .chart svg { width: 100%; height: auto; display: block; }
+  .chart-table table, table.twin { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .chart-table th, table.twin th { text-align: left; color: var(--text-2); font-weight: 500; padding: 4px 6px; border-bottom: 1px solid var(--border); }
+  .chart-table td, table.twin td { padding: 4px 6px; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
+  .chart-table td:not(:first-child), table.twin td:not(:first-child) { text-align: right; }
+  .chart-table th:not(:first-child), table.twin th:not(:first-child) { text-align: right; }
+
+  .segbar { display: flex; gap: 2px; height: 28px; margin: 10px 0 12px; }
+  .seg {
+    height: 28px; border-radius: 4px; min-width: 0; display: flex; align-items: center;
+    padding-left: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
+    overflow: visible; white-space: nowrap;
+  }
+  .seg:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--text); }
+  .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+  .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: none; }
+  .legend-count { color: var(--text-2); }
+
+  .mark { cursor: pointer; }
+  .mark:hover, .mark:focus { filter: brightness(1.12); }
+  .mark:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+  .table-card { padding: 14px 0 0; }
+  .table-card .card-head { padding: 0 16px; }
+  .table-wrap { overflow-x: auto; }
+  table.items { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.items th {
+    text-align: left; font-size: 12px; font-weight: 500; color: var(--text-2);
+    padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap;
+    background: var(--surface); position: sticky; top: 0;
+  }
+  table.items th.sortable { cursor: pointer; user-select: none; }
+  table.items th.sortable:hover { color: var(--text); }
+  table.items th .arrow { font-size: 10px; margin-left: 3px; }
+  table.items td { padding: 9px 10px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  table.items tr.row { cursor: pointer; }
+  table.items tr.row:hover { background: var(--surface-2); }
+  table.items tr.row.expanded { background: var(--surface-2); }
+  table.items tr.detail-row td { background: var(--surface-2); padding: 0 10px 14px; border-bottom: 1px solid var(--border); }
+  .item-title { font-weight: 550; }
+  .item-id { font-size: 11px; color: var(--text-2); font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; word-break: break-all; }
+  .prio-badge { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12px; white-space: nowrap; }
+  .manual-tag { font-size: 10px; font-weight: 500; color: var(--text-2); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
+  .src-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
+  .age { font-variant-numeric: tabular-nums; color: var(--text-2); white-space: nowrap; }
+  .chev { color: var(--text-2); font-size: 11px; }
+
+  .detail { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(240px, 1fr); gap: 20px; padding-top: 12px; }
+  .detail-info { display: grid; gap: 10px; min-width: 0; }
+  .field-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-2); margin-bottom: 2px; }
+  .field-value { font-size: 13px; word-break: break-word; }
+  .field-value.pre { white-space: pre-wrap; }
+  .field-value.code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; word-break: break-all; }
+  .chip {
+    display: inline-block; font-size: 11px; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 4px;
+    padding: 1px 5px; margin: 0 4px 4px 0; word-break: break-all;
+  }
+  .chip.done { color: var(--success-text); }
+  .chip.unmet { color: var(--critical); }
+  .detail-controls { display: grid; gap: 10px; align-content: start; }
+  .ctrl-row { display: grid; gap: 4px; }
+  .ctrl-inline { display: flex; gap: 6px; align-items: flex-start; }
+  .ctrl-input {
+    font: inherit; font-size: 12px; color: var(--text); background: var(--surface);
+    border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; flex: 1 1 auto; min-width: 0;
+  }
+  textarea.ctrl-input { resize: vertical; min-height: 44px; }
+  .ctrl-input:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
+  .btn-group { display: flex; flex-wrap: wrap; gap: 4px; }
+  .ctrl-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); cursor: pointer; }
+  .warn-text { color: var(--text); font-size: 12px; border-left: 3px solid var(--warning); padding-left: 8px; }
+  .link { color: var(--series-1); text-decoration: none; font-size: 13px; }
+  .link:hover { text-decoration: underline; }
+  .empty { padding: 28px 16px; text-align: center; color: var(--text-2); font-size: 13px; }
+
+  details.help { margin-top: 14px; }
+  details.help summary { cursor: pointer; font-size: 13px; font-weight: 550; }
+  details.help .help-body { margin-top: 10px; font-size: 13px; color: var(--text); display: grid; gap: 8px; }
+  details.help ul { margin: 0; padding-left: 18px; }
+  details.help code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; }
+
+  .tooltip {
+    position: fixed; z-index: 100; pointer-events: none;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 10px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+    font-size: 12px; max-width: 300px;
+  }
+  .tip-value { font-weight: 650; font-size: 13px; color: var(--text); }
+  .tip-label { color: var(--text-2); }
+
+  body.refreshing .charts, body.refreshing .table-card, body.refreshing .kpis { opacity: 0.6; transition: opacity 0.15s ease; }
+
+  @media (max-width: 1100px) {
+    .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .hero { grid-column: span 3; }
+    .charts { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 760px) {
+    .wrap { padding: 14px 12px 40px; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .hero { grid-column: span 2; }
+    .detail { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="top-row">
+      <div>
+        <h1>flex-odbc backlog</h1>
+        <p class="sub">Queue tasks, deferred items, GitHub issues, and unapplied proposals in one view.</p>
+      </div>
+      <div class="top-actions">
+        <span id="live" class="live"><span class="live-dot"></span><span id="live-text">Connecting…</span></span>
+        <button id="refresh-btn" class="btn" type="button">Refresh</button>
+        <button id="theme-btn" class="btn" type="button" aria-label="Toggle color theme">Dark</button>
+      </div>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <section class="filters" aria-label="Filters">
+    <input id="f-q" type="search" placeholder="Search title, id, category, notes…" aria-label="Search">
+    <div class="ms" id="f-source">
+      <button type="button" class="ms-btn" aria-haspopup="true" aria-expanded="false" aria-label="Source">
+        <span class="ms-label">All sources</span><span class="ms-caret">▾</span>
+      </button>
+      <div class="ms-panel" hidden></div>
+    </div>
+    <div class="ms" id="f-priority">
+      <button type="button" class="ms-btn" aria-haspopup="true" aria-expanded="false" aria-label="Priority">
+        <span class="ms-label">All priorities</span><span class="ms-caret">▾</span>
+      </button>
+      <div class="ms-panel" hidden></div>
+    </div>
+    <div class="ms" id="f-category">
+      <button type="button" class="ms-btn" aria-haspopup="true" aria-expanded="false" aria-label="Category">
+        <span class="ms-label">All categories</span><span class="ms-caret">▾</span>
+      </button>
+      <div class="ms-panel" hidden></div>
+    </div>
+    <div class="ms" id="f-status">
+      <button type="button" class="ms-btn" aria-haspopup="true" aria-expanded="false" aria-label="Status">
+        <span class="ms-label">All statuses</span><span class="ms-caret">▾</span>
+      </button>
+      <div class="ms-panel" hidden></div>
+    </div>
+    <label class="check"><input id="f-dismissed" type="checkbox"> Show dismissed</label>
+    <button id="f-reset" class="btn" type="button">Reset</button>
+  </section>
+
+  <section class="kpis" id="kpis" aria-label="Summary"></section>
+
+  <section class="charts">
+    <article class="card">
+      <div class="card-head">
+        <div><h2>By priority</h2><p class="card-sub">Open items per priority level — click to filter the list</p></div>
+        <button class="btn btn-sm" type="button" data-table-toggle="priority" aria-pressed="false">Table</button>
+      </div>
+      <div class="chart" id="chart-priority"></div>
+      <div class="chart-table" id="table-priority" hidden></div>
+    </article>
+    <article class="card">
+      <div class="card-head">
+        <div><h2>By category</h2><p class="card-sub">Top categories across all sources</p></div>
+        <button class="btn btn-sm" type="button" data-table-toggle="category" aria-pressed="false">Table</button>
+      </div>
+      <div class="chart" id="chart-category"></div>
+      <div class="chart-table" id="table-category" hidden></div>
+    </article>
+    <article class="card">
+      <div class="card-head">
+        <div><h2>By source</h2><p class="card-sub">Where the open items live</p></div>
+        <button class="btn btn-sm" type="button" data-table-toggle="source" aria-pressed="false">Table</button>
+      </div>
+      <div class="chart" id="chart-source"></div>
+      <div class="chart-table" id="table-source" hidden></div>
+    </article>
+  </section>
+
+  <section class="card table-card">
+    <div class="card-head">
+      <div><h2>Items</h2><p class="card-sub" id="items-sub"></p></div>
+    </div>
+    <div class="table-wrap">
+      <table class="items" id="items-table">
+        <thead id="items-head"></thead>
+        <tbody id="items-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <details class="help card">
+    <summary>How priority is computed</summary>
+    <div class="help-body">
+      <div>Each item gets an automatic priority; a manual override always wins. Overrides and notes are stored in <code>.local/queue/backlog-meta.json</code> — source files are never modified.</div>
+      <ul>
+        <li><strong>Queue tasks:</strong> claimed → P0; pending with all dependencies done and lane 1 → P1; pending, ready, lane 2 → P2; pending with unmet dependencies → P3.</li>
+        <li><strong>Deferred items:</strong> operator action or lane documentation lock → P1; open → P2; accepted, deferred, deviation, scheduled, or by design → P3.</li>
+        <li><strong>GitHub issues:</strong> a <code>P0</code>–<code>P3</code> label if present, otherwise P2.</li>
+        <li><strong>New tasks:</strong> P2. <strong>Unapplied proposals:</strong> P3 (they may be superseded; dismiss the stale ones).</li>
+      </ul>
+      <div>Priority levels: <strong>P0</strong> Critical · <strong>P1</strong> High · <strong>P2</strong> Medium · <strong>P3</strong> Low.</div>
+    </div>
+  </details>
+</div>
+
+<div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const SOURCE_META = {
+    queue:    { label: 'Queue',     color: 'var(--series-1)' },
+    deferred: { label: 'Deferred',  color: 'var(--series-2)' },
+    issue:    { label: 'Issues',    color: 'var(--series-3)' },
+    proposal: { label: 'Proposals', color: 'var(--series-4)' },
+  };
+  const SOURCE_ORDER = ['queue', 'deferred', 'issue', 'proposal'];
+  const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
+  const PRIORITY_LABELS = { P0: 'Critical', P1: 'High', P2: 'Medium', P3: 'Low' };
+  const PRIORITY_COLORS = {
+    P0: 'var(--prio-0)', P1: 'var(--prio-1)', P2: 'var(--prio-2)', P3: 'var(--prio-3)',
+  };
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  const state = {
+    data: null,
+    revision: null,
+    filters: {
+      q: '',
+      sources: new Set(),
+      priorities: new Set(),
+      categories: new Set(),
+      statuses: new Set(),
+      showDismissed: false,
+    },
+    sort: { key: 'priority', dir: 1 },
+    expanded: new Set(),
+    chartTable: { priority: false, category: false, source: false },
+    pendingRender: false,
+    lastUpdate: null,
+    polling: false,
+  };
+
+  // ---------------------------------------------------------------- DOM helpers
+  function h(tag, attrs = {}, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'text') el.textContent = v;
+      else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+      else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+      else if (k === 'dataset') Object.assign(el.dataset, v);
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+    for (const c of children.flat()) {
+      if (c == null || c === false) continue;
+      el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return el;
+  }
+
+  function s(tag, attrs = {}, ...children) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'text') el.textContent = v;
+      else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, String(v));
+    }
+    for (const c of children.flat()) {
+      if (c == null || c === false) continue;
+      el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return el;
+  }
+
+  function truncate(text, max) {
+    const str = String(text);
+    return str.length > max ? str.slice(0, max - 1) + '…' : str;
+  }
+
+  function pct(part, whole) {
+    if (!whole) return '0%';
+    return Math.round((part / whole) * 100) + '%';
+  }
+
+  // ---------------------------------------------------------------- tooltip
+  const tipEl = document.getElementById('tooltip');
+
+  function placeTip(x, y) {
+    const pad = 12;
+    const rect = tipEl.getBoundingClientRect();
+    let left = x + pad;
+    let top = y + pad;
+    if (left + rect.width > window.innerWidth - 8) left = x - rect.width - pad;
+    if (top + rect.height > window.innerHeight - 8) top = y - rect.height - pad;
+    tipEl.style.left = Math.max(8, left) + 'px';
+    tipEl.style.top = Math.max(8, top) + 'px';
+  }
+
+  function showTip(evt, value, label) {
+    tipEl.replaceChildren(
+      h('div', { class: 'tip-value' }, value),
+      h('div', { class: 'tip-label' }, label)
+    );
+    tipEl.hidden = false;
+    placeTip(evt.clientX, evt.clientY);
+  }
+
+  function showTipAt(target, value, label) {
+    tipEl.replaceChildren(
+      h('div', { class: 'tip-value' }, value),
+      h('div', { class: 'tip-label' }, label)
+    );
+    tipEl.hidden = false;
+    const rect = target.getBoundingClientRect();
+    placeTip(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  }
+
+  function hideTip() { tipEl.hidden = true; }
+
+  function bindMark(el, { value, label, onClick }) {
+    el.classList.add('mark');
+    el.setAttribute('tabindex', '0');
+    if (onClick) {
+      el.setAttribute('role', 'button');
+      el.addEventListener('click', onClick);
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); }
+      });
+    }
+    el.addEventListener('pointerenter', (e) => showTip(e, value, label));
+    el.addEventListener('pointermove', (e) => placeTip(e.clientX, e.clientY));
+    el.addEventListener('pointerleave', hideTip);
+    el.addEventListener('focus', () => showTipAt(el, value, label));
+    el.addEventListener('blur', hideTip);
+  }
+
+  // ---------------------------------------------------------------- filtering
+  function filteredItems(options = {}) {
+    const items = state.data ? state.data.items : [];
+    const f = state.filters;
+    const q = f.q.trim().toLowerCase();
+    const ignore = options.ignore || null;
+    return items.filter((it) => {
+      if (it.dismissed && !f.showDismissed) return false;
+      if (ignore !== 'source' && f.sources.size && !f.sources.has(it.source)) return false;
+      if (ignore !== 'priority' && f.priorities.size && !f.priorities.has(it.priority)) return false;
+      if (ignore !== 'category' && f.categories.size && !f.categories.has(it.category)) return false;
+      if (ignore !== 'status' && f.statuses.size && !f.statuses.has(it.status_group)) return false;
+      if (q) {
+        const hay = [it.title, it.id, it.category, it.notes, it.status_label, it.source]
+          .join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function countBy(items, keyFn) {
+    const counts = new Map();
+    for (const it of items) {
+      const key = keyFn(it);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    return counts;
+  }
+
+  function sortItems(items) {
+    const { key, dir } = state.sort;
+    const srcIdx = (it) => SOURCE_ORDER.indexOf(it.source);
+    const prioIdx = (it) => PRIORITIES.indexOf(it.priority);
+    const cmp = (a, b) => {
+      let va, vb;
+      switch (key) {
+        case 'priority': va = prioIdx(a); vb = prioIdx(b); break;
+        case 'source': va = srcIdx(a); vb = srcIdx(b); break;
+        case 'category': va = a.category.toLowerCase(); vb = b.category.toLowerCase(); break;
+        case 'status': va = a.status_label.toLowerCase(); vb = b.status_label.toLowerCase(); break;
+        case 'age': {
+          const aa = a.age_days == null ? null : a.age_days;
+          const ab = b.age_days == null ? null : b.age_days;
+          if (aa == null && ab == null) return 0;
+          if (aa == null) return 1;
+          if (ab == null) return -1;
+          return (aa - ab) * dir;
+        }
+        default: va = 0; vb = 0;
+      }
+      if (va < vb) return -1 * dir;
+      if (va > vb) return 1 * dir;
+      if (prioIdx(a) !== prioIdx(b)) return prioIdx(a) - prioIdx(b);
+      if (srcIdx(a) !== srcIdx(b)) return srcIdx(a) - srcIdx(b);
+      const aa = a.age_days == null ? -1 : a.age_days;
+      const ab = b.age_days == null ? -1 : b.age_days;
+      if (aa !== ab) return ab - aa;
+      return a.title.localeCompare(b.title);
+    };
+    return items.slice().sort(cmp);
+  }
+
+  // ---------------------------------------------------------------- render: banner + live
+  function renderBanner() {
+    const banner = document.getElementById('banner');
+    const errs = [];
+    if (state.data && state.data.sources) {
+      for (const [name, info] of Object.entries(state.data.sources)) {
+        if (!info.ok) errs.push(`${name}: ${info.error || 'unavailable'}`);
+      }
+    }
+    if (errs.length) {
+      banner.textContent = 'Some sources are unavailable — ' + errs.join(' · ');
+      banner.hidden = false;
+    } else {
+      banner.hidden = true;
+    }
+  }
+
+  function renderLive() {
+    const live = document.getElementById('live');
+    const text = document.getElementById('live-text');
+    if (!state.lastUpdate) return;
+    const t = state.lastUpdate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    text.textContent = `Live · updated ${t}`;
+    live.classList.remove('offline');
+  }
+
+  function setOffline(message) {
+    const live = document.getElementById('live');
+    const text = document.getElementById('live-text');
+    live.classList.add('offline');
+    text.textContent = `Disconnected — retrying (${message})`;
+  }
+
+  // ---------------------------------------------------------------- render: KPIs
+  function renderKpis(items) {
+    const root = document.getElementById('kpis');
+    const total = items.length;
+    const byPrio = { P0: 0, P1: 0, P2: 0, P3: 0 };
+    let ready = 0, blocked = 0, claimed = 0;
+    for (const it of items) {
+      if (byPrio[it.priority] != null) byPrio[it.priority] += 1;
+      if (it.status_group === 'ready') ready += 1;
+      if (it.status_group === 'blocked') blocked += 1;
+      if (it.status_group === 'claimed') claimed += 1;
+    }
+    const f = state.filters;
+    const hero = h('div', { class: 'hero' },
+      h('div', { class: 'hero-label' }, 'Open items'),
+      h('div', { class: 'hero-value' }, String(total)),
+      h('div', { class: 'hero-sub' }, `${claimed} claimed · ${ready} ready · ${blocked} blocked`)
+    );
+    const tiles = [];
+    for (const p of PRIORITIES) {
+      const active = f.priorities.has(p);
+      const tile = h('button', {
+        class: 'tile' + (active ? ' active' : ''),
+        type: 'button',
+        'aria-pressed': active ? 'true' : 'false',
+        onclick: () => togglePriority(p),
+      },
+        h('div', { class: 'tile-label' },
+          h('span', { class: 'tile-prio' },
+            h('span', { class: 'dot', style: { background: PRIORITY_COLORS[p] } }),
+            `${p} · ${PRIORITY_LABELS[p]}`
+          )
+        ),
+        h('div', { class: 'tile-value' }, String(byPrio[p])),
+        h('div', { class: 'tile-sub' }, `${pct(byPrio[p], total)} of open`)
+      );
+      tiles.push(tile);
+    }
+    const readyActive = f.statuses.has('ready');
+    tiles.push(h('button', {
+      class: 'tile' + (readyActive ? ' active' : ''),
+      type: 'button',
+      'aria-pressed': readyActive ? 'true' : 'false',
+      onclick: () => toggleSet('statuses', 'ready'),
+    },
+      h('div', { class: 'tile-label' }, 'Ready now'),
+      h('div', { class: 'tile-value' }, String(ready)),
+      h('div', { class: 'tile-sub' }, 'queue tasks, deps done')
+    ));
+    const blockedActive = f.statuses.has('blocked');
+    tiles.push(h('button', {
+      class: 'tile' + (blockedActive ? ' active' : ''),
+      type: 'button',
+      'aria-pressed': blockedActive ? 'true' : 'false',
+      onclick: () => toggleSet('statuses', 'blocked'),
+    },
+      h('div', { class: 'tile-label' }, 'Blocked'),
+      h('div', { class: 'tile-value' }, String(blocked)),
+      h('div', { class: 'tile-sub' }, 'queue tasks, deps open')
+    ));
+    root.replaceChildren(hero, ...tiles);
+  }
+
+  // ---------------------------------------------------------------- render: charts
+  function niceScale(max) {
+    if (max <= 0) return { max: 1, ticks: [0, 1] };
+    const raw = max / 4;
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const norm = raw / mag;
+    let step;
+    if (norm <= 1) step = 1;
+    else if (norm <= 2) step = 2;
+    else if (norm <= 5) step = 5;
+    else step = 10;
+    step *= mag;
+    const top = Math.ceil(max / step) * step;
+    const ticks = [];
+    for (let v = 0; v <= top + 1e-9; v += step) ticks.push(Math.round(v));
+    return { max: top, ticks };
+  }
+
+  function barPathTop(x, y, w, hgt, r) {
+    const rr = Math.min(r, w / 2, hgt);
+    return `M${x},${y + hgt} L${x},${y + rr} Q${x},${y} ${x + rr},${y} L${x + w - rr},${y} Q${x + w},${y} ${x + w},${y + rr} L${x + w},${y + hgt} Z`;
+  }
+
+  function barPathRight(x, y, w, hgt, r) {
+    const rr = Math.min(r, hgt / 2, w);
+    return `M${x},${y} L${x + w - rr},${y} Q${x + w},${y} ${x + w},${y + rr} L${x + w},${y + hgt - rr} Q${x + w},${y + hgt} ${x + w - rr},${y + hgt} L${x},${y + hgt} Z`;
+  }
+
+  function renderTwin(container, headers, rows) {
+    const table = h('table', { class: 'twin' });
+    table.append(h('thead', {}, h('tr', {}, ...headers.map((x) => h('th', {}, x)))));
+    const tbody = h('tbody');
+    for (const r of rows) {
+      tbody.append(h('tr', {}, ...r.map((c) => h('td', {}, String(c)))));
+    }
+    table.append(tbody);
+    container.replaceChildren(table);
+  }
+
+  function renderPriorityChart(items) {
+    const chartEl = document.getElementById('chart-priority');
+    const tableEl = document.getElementById('table-priority');
+    const counts = { P0: 0, P1: 0, P2: 0, P3: 0 };
+    for (const it of items) if (counts[it.priority] != null) counts[it.priority] += 1;
+    const total = items.length;
+
+    if (state.chartTable.priority) {
+      chartEl.hidden = true;
+      tableEl.hidden = false;
+      renderTwin(tableEl, ['Priority', 'Items', 'Share'],
+        PRIORITIES.map((p) => [`${p} · ${PRIORITY_LABELS[p]}`, counts[p], pct(counts[p], total)]));
+      return;
+    }
+    chartEl.hidden = false;
+    tableEl.hidden = true;
+
+    const W = 360, H = 210;
+    const left = 30, right = 10, top = 16, bottom = 40;
+    const plotW = W - left - right;
+    const plotH = H - top - bottom;
+    const maxVal = Math.max(1, ...PRIORITIES.map((p) => counts[p]));
+    const scale = niceScale(maxVal);
+    const y = (v) => top + plotH - (v / scale.max) * plotH;
+
+    const svg = s('svg', {
+      viewBox: `0 0 ${W} ${H}`,
+      role: 'img',
+      'aria-label': 'Open items by priority: ' + PRIORITIES.map((p) => `${p} ${counts[p]}`).join(', '),
+    });
+
+    for (const tick of scale.ticks) {
+      const yy = y(tick);
+      svg.append(s('line', {
+        x1: left, x2: left + plotW, y1: yy, y2: yy,
+        stroke: tick === 0 ? 'var(--axis)' : 'var(--grid)', 'stroke-width': 1,
+      }));
+      svg.append(s('text', {
+        x: left - 6, y: yy, 'text-anchor': 'end', 'dominant-baseline': 'middle',
+        fill: 'var(--text-2)', 'font-size': 10, 'font-variant-numeric': 'tabular-nums',
+      }, String(tick)));
+    }
+
+    const band = plotW / PRIORITIES.length;
+    const barW = Math.min(24, band * 0.5);
+    PRIORITIES.forEach((p, i) => {
+      const count = counts[p];
+      const bx = left + i * band + (band - barW) / 2;
+      const by = y(count);
+      const bh = top + plotH - by;
+      const hit = s('rect', {
+        x: left + i * band, y: top, width: band, height: plotH,
+        fill: 'transparent',
+      });
+      bindMark(hit, {
+        value: `${count} item${count === 1 ? '' : 's'}`,
+        label: `${p} · ${PRIORITY_LABELS[p]} · ${pct(count, total)} of open`,
+        onClick: () => togglePriority(p),
+      });
+      svg.append(hit);
+      if (count > 0) {
+        svg.append(s('path', {
+          d: barPathTop(bx, by, barW, bh, 4),
+          fill: PRIORITY_COLORS[p],
+          'pointer-events': 'none',
+        }));
+      }
+      svg.append(s('text', {
+        x: bx + barW / 2, y: by - 6, 'text-anchor': 'middle',
+        fill: 'var(--text)', 'font-size': 12, 'font-weight': 600,
+        'pointer-events': 'none',
+      }, String(count)));
+      svg.append(s('text', {
+        x: left + i * band + band / 2, y: top + plotH + 16, 'text-anchor': 'middle',
+        fill: 'var(--text)', 'font-size': 12, 'font-weight': 600, 'pointer-events': 'none',
+      }, p));
+      svg.append(s('text', {
+        x: left + i * band + band / 2, y: top + plotH + 29, 'text-anchor': 'middle',
+        fill: 'var(--text-2)', 'font-size': 10, 'pointer-events': 'none',
+      }, PRIORITY_LABELS[p]));
+    });
+
+    chartEl.replaceChildren(svg);
+  }
+
+  function renderCategoryChart(items) {
+    const chartEl = document.getElementById('chart-category');
+    const tableEl = document.getElementById('table-category');
+    const total = items.length;
+    const counts = new Map();
+    for (const it of items) counts.set(it.category, (counts.get(it.category) || 0) + 1);
+    const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const top = sorted.slice(0, 10);
+    const rest = sorted.slice(10);
+    const rows = top.map(([name, n]) => ({ name, n, other: false }));
+    if (rest.length) {
+      rows.push({ name: 'Other', n: rest.reduce((acc, [, n]) => acc + n, 0), other: true });
+    }
+
+    if (state.chartTable.category) {
+      chartEl.hidden = true;
+      tableEl.hidden = false;
+      renderTwin(tableEl, ['Category', 'Items', 'Share'],
+        rows.map((r) => [r.name, r.n, pct(r.n, total)]));
+      return;
+    }
+    chartEl.hidden = false;
+    tableEl.hidden = true;
+
+    if (!rows.length) {
+      chartEl.replaceChildren(h('div', { class: 'empty' }, 'No items match the current filters.'));
+      return;
+    }
+
+    const W = 520;
+    const rowH = 30;
+    const H = rows.length * rowH + 6;
+    const labelX = 168;
+    const x0 = 176;
+    const x1 = 468;
+    const maxVal = Math.max(1, ...rows.map((r) => r.n));
+    const svg = s('svg', {
+      viewBox: `0 0 ${W} ${H}`,
+      role: 'img',
+      'aria-label': 'Open items by category: ' + rows.map((r) => `${r.name} ${r.n}`).join(', '),
+    });
+
+    rows.forEach((row, i) => {
+      const rowY = 3 + i * rowH;
+      const barH = 16;
+      const barY = rowY + (rowH - barH) / 2;
+      const barW = Math.max(row.n > 0 ? 2 : 0, (row.n / maxVal) * (x1 - x0));
+      const active = !row.other && state.filters.categories.has(row.name);
+      const hit = s('rect', { x: 0, y: rowY, width: W, height: rowH, fill: 'transparent' });
+      bindMark(hit, {
+        value: `${row.n} item${row.n === 1 ? '' : 's'}`,
+        label: `${row.name} · ${pct(row.n, total)} of open`,
+        onClick: row.other ? null : () => toggleSet('categories', row.name),
+      });
+      svg.append(hit);
+      svg.append(s('text', {
+        x: labelX, y: barY + barH / 2, 'text-anchor': 'end', 'dominant-baseline': 'middle',
+        fill: 'var(--text)', 'font-size': 12, 'pointer-events': 'none',
+      }, truncate(row.name, 26)));
+      if (barW > 0) {
+        svg.append(s('path', {
+          d: barPathRight(x0, barY, barW, barH, 4),
+          fill: 'var(--series-1)',
+          'pointer-events': 'none',
+        }));
+      }
+      svg.append(s('text', {
+        x: x0 + barW + 6, y: barY + barH / 2, 'dominant-baseline': 'middle',
+        fill: 'var(--text)', 'font-size': 12, 'font-weight': 600, 'pointer-events': 'none',
+      }, String(row.n)));
+    });
+
+    chartEl.replaceChildren(svg);
+  }
+
+  function renderSourceChart(items) {
+    const chartEl = document.getElementById('chart-source');
+    const tableEl = document.getElementById('table-source');
+    const total = items.length;
+    const counts = {};
+    for (const src of SOURCE_ORDER) counts[src] = 0;
+    for (const it of items) counts[it.source] = (counts[it.source] || 0) + 1;
+
+    if (state.chartTable.source) {
+      chartEl.hidden = true;
+      tableEl.hidden = false;
+      renderTwin(tableEl, ['Source', 'Items', 'Share'],
+        SOURCE_ORDER.map((src) => [SOURCE_META[src].label, counts[src], pct(counts[src], total)]));
+      return;
+    }
+    chartEl.hidden = false;
+    tableEl.hidden = true;
+
+    if (!total) {
+      chartEl.replaceChildren(h('div', { class: 'empty' }, 'No items match the current filters.'));
+      return;
+    }
+
+    const bar = h('div', {
+      class: 'segbar',
+      role: 'img',
+      'aria-label': 'Open items by source: ' + SOURCE_ORDER.map((src) => `${SOURCE_META[src].label} ${counts[src]}`).join(', '),
+    });
+    const legend = h('div', { class: 'legend' });
+    const printed = {};
+
+    for (const src of SOURCE_ORDER) {
+      const n = counts[src];
+      if (!n) continue;
+      const meta = SOURCE_META[src];
+      const active = state.filters.sources.has(src);
+      const seg = h('div', {
+        class: 'seg',
+        style: { flex: `${n} 1 0`, background: meta.color },
+        tabindex: '0',
+        role: 'button',
+        'aria-label': `${meta.label}: ${n} items, ${pct(n, total)} of open`,
+        dataset: { source: src },
+      });
+      seg.addEventListener('click', () => toggleSet('sources', src));
+      seg.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSet('sources', src); }
+      });
+      seg.addEventListener('pointerenter', (e) => showTip(e, `${n} item${n === 1 ? '' : 's'}`, `${meta.label} · ${pct(n, total)} of open`));
+      seg.addEventListener('pointermove', (e) => placeTip(e.clientX, e.clientY));
+      seg.addEventListener('pointerleave', hideTip);
+      seg.addEventListener('focus', () => showTipAt(seg, `${n} item${n === 1 ? '' : 's'}`, `${meta.label} · ${pct(n, total)} of open`));
+      seg.addEventListener('blur', hideTip);
+      bar.append(seg);
+    }
+
+    chartEl.replaceChildren(bar, legend);
+
+    // Measure after layout: print the count inside a block only when it fits.
+    for (const seg of bar.children) {
+      if (seg.clientWidth >= 44) {
+        const srcName = seg.dataset.source;
+        seg.textContent = String(counts[srcName]);
+        seg.style.color = srcName === 'proposal' ? '#0b0b0b' : '#ffffff';
+        printed[srcName] = true;
+      }
+    }
+
+    for (const src of SOURCE_ORDER) {
+      const n = counts[src];
+      if (!n) continue;
+      const meta = SOURCE_META[src];
+      const item = h('span', { class: 'legend-item' },
+        h('span', { class: 'swatch', style: { background: meta.color } }),
+        h('span', {}, meta.label),
+        printed[src] ? null : h('span', { class: 'legend-count' }, `· ${n}`)
+      );
+      legend.append(item);
+    }
+  }
+
+  // ---------------------------------------------------------------- render: table
+  const COLUMNS = [
+    { key: 'priority', label: 'Priority', sortable: true },
+    { key: 'source', label: 'Source', sortable: true },
+    { key: 'title', label: 'Item', sortable: false },
+    { key: 'category', label: 'Category', sortable: true },
+    { key: 'status', label: 'Status', sortable: true },
+    { key: 'age', label: 'Age', sortable: true },
+    { key: 'expand', label: '', sortable: false },
+  ];
+
+  function renderTable(items) {
+    const head = document.getElementById('items-head');
+    const body = document.getElementById('items-body');
+    const sub = document.getElementById('items-sub');
+    const sorted = sortItems(items);
+    const totalAll = state.data ? state.data.items.filter((it) => !it.dismissed || state.filters.showDismissed).length : 0;
+    const notes = [];
+    if (state.filters.priorities.size) {
+      notes.push(`priority: ${PRIORITIES.filter((p) => state.filters.priorities.has(p)).join(', ')}`);
+    }
+    if (state.filters.sources.size) {
+      notes.push(`source: ${[...state.filters.sources].map((s) => (SOURCE_META[s] ? SOURCE_META[s].label : s)).join(', ')}`);
+    }
+    if (state.filters.categories.size) {
+      notes.push(`category: ${[...state.filters.categories].join(', ')}`);
+    }
+    if (state.filters.statuses.size) {
+      notes.push(`status: ${[...state.filters.statuses].map((s) => STATUS_LABELS[s] || s).join(', ')}`);
+    }
+    sub.textContent = `${sorted.length} of ${totalAll} items shown${notes.length ? ' · ' + notes.join(' · ') : ''}`;
+
+    const headRow = h('tr');
+    for (const col of COLUMNS) {
+      const th = h('th', { class: col.sortable ? 'sortable' : '' });
+      th.append(document.createTextNode(col.label));
+      if (col.sortable) {
+        if (state.sort.key === col.key) {
+          th.append(h('span', { class: 'arrow' }, state.sort.dir === 1 ? '▲' : '▼'));
+        }
+        th.setAttribute('aria-sort', state.sort.key === col.key ? (state.sort.dir === 1 ? 'ascending' : 'descending') : 'none');
+        th.addEventListener('click', () => {
+          if (state.sort.key === col.key) state.sort.dir *= -1;
+          else state.sort = { key: col.key, dir: 1 };
+          render();
+        });
+      }
+      headRow.append(th);
+    }
+    head.replaceChildren(headRow);
+
+    if (!sorted.length) {
+      body.replaceChildren(h('tr', {}, h('td', { colspan: String(COLUMNS.length) },
+        h('div', { class: 'empty' }, 'No items match the current filters.'))));
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const item of sorted) {
+      const expanded = state.expanded.has(item.key);
+      const srcMeta = SOURCE_META[item.source] || { label: item.source, color: 'var(--text-2)' };
+      const row = h('tr', { class: 'row' + (expanded ? ' expanded' : '') });
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('button, a, input, textarea, select, label')) return;
+        toggleExpanded(item.key);
+      });
+
+      const prioCell = h('td', {},
+        h('span', { class: 'prio-badge' },
+          h('span', { class: 'dot', style: { background: PRIORITY_COLORS[item.priority] } }),
+          item.priority,
+          item.priority_source === 'manual' ? h('span', { class: 'manual-tag' }, 'manual') : null
+        )
+      );
+      const srcCell = h('td', {},
+        h('span', { class: 'src-badge' },
+          h('span', { class: 'swatch', style: { background: srcMeta.color } }),
+          srcMeta.label
+        )
+      );
+      const titleCell = h('td', {},
+        h('div', { class: 'item-title' }, item.title),
+        h('div', { class: 'item-id' }, item.id)
+      );
+      const catCell = h('td', {}, item.category);
+      const statusCell = h('td', {}, item.status_label);
+      const ageCell = h('td', { class: 'age' }, item.age_days == null ? '—' : `${Math.round(item.age_days)}d`);
+      const chevCell = h('td', {}, h('span', { class: 'chev' }, expanded ? '▾' : '▸'));
+      row.append(prioCell, srcCell, titleCell, catCell, statusCell, ageCell, chevCell);
+      frag.append(row);
+
+      if (expanded) {
+        const detailRow = h('tr', { class: 'detail-row' },
+          h('td', { colspan: String(COLUMNS.length) }, buildDetail(item)));
+        frag.append(detailRow);
+      }
+    }
+    body.replaceChildren(frag);
+  }
+
+  function toggleExpanded(key) {
+    if (state.expanded.has(key)) state.expanded.delete(key);
+    else state.expanded.add(key);
+    render();
+  }
+
+  function fieldBlock(label, value, opts = {}) {
+    if (value == null || value === '' || (Array.isArray(value) && value.length === 0)) return null;
+    const block = h('div', { class: 'field' }, h('div', { class: 'field-label' }, label));
+    if (opts.pre) block.append(h('div', { class: 'field-value pre' }, String(value)));
+    else if (opts.code) block.append(h('div', { class: 'field-value code' }, String(value)));
+    else if (Array.isArray(value)) {
+      const wrap = h('div', { class: 'field-value' });
+      for (const v of value) wrap.append(h('span', { class: 'chip' }, String(v)));
+      block.append(wrap);
+    } else block.append(h('div', { class: 'field-value' }, String(value)));
+    return block;
+  }
+
+  function buildDetail(item) {
+    const d = item.detail || {};
+    const info = h('div', { class: 'detail-info' });
+    const add = (label, value, opts) => {
+      const block = fieldBlock(label, value, opts);
+      if (block) info.append(block);
+    };
+
+    if (item.source === 'queue') {
+      add('Goal', d.goal, { pre: true });
+      add('Spec', d.spec, { code: true });
+      add('Branch', d.branch, { code: true });
+      add('Lane / phase', [d.lane != null ? `lane ${d.lane}` : null, d.phase != null ? `phase ${d.phase}` : null].filter(Boolean).join(' · '));
+      add('Stage', d.stage);
+      if (d.depends_on && d.depends_on.length) {
+        const wrap = h('div', { class: 'field-value' });
+        for (const dep of d.depends_on) {
+          const st = (d.dep_status && d.dep_status[dep]) || 'missing';
+          const cls = st === 'done' ? 'chip done' : 'chip unmet';
+          wrap.append(h('span', { class: cls }, `${dep} (${st})`));
+        }
+        info.append(h('div', { class: 'field' }, h('div', { class: 'field-label' }, 'Depends on'), wrap));
+      }
+      add('Touches', d.touches);
+      add('Attempts', d.attempts != null ? String(d.attempts) : null);
+      add('Last error', d.last_error, { pre: true });
+      add('Task notes', d.task_notes, { pre: true });
+      if (d.progress && d.progress.length) {
+        const wrap = h('div', { class: 'field-value pre' });
+        wrap.textContent = d.progress.map((p) => `${p.at || ''} · ${p.event || ''} · ${p.detail || ''}`).join('\n');
+        info.append(h('div', { class: 'field' }, h('div', { class: 'field-label' }, 'Recent progress'), wrap));
+      }
+    } else if (item.source === 'deferred') {
+      add('Needed', d.needed, { pre: true });
+      add('Function', d.function);
+      add('Draft', d.draft, { code: true });
+      add('Detail', d.detail, { code: true });
+      add('Found by', d.found_by);
+      add('Observed', d.observed, { pre: true });
+      add('Expected', d.expected, { pre: true });
+    } else if (item.source === 'issue') {
+      add('Body', d.body, { pre: true });
+      add('Labels', d.labels);
+      add('Assignees', d.assignees);
+      add('Milestone', d.milestone);
+      add('Created', d.created_at);
+      add('Updated', d.updated_at);
+    } else if (item.source === 'proposal') {
+      if (d.stale_hint) info.append(h('div', { class: 'warn-text' }, d.stale_hint));
+      add('Goal', d.goal, { pre: true });
+      add('Phase', d.phase != null ? String(d.phase) : null);
+      add('Spec', d.spec, { code: true });
+      add('Branch', d.branch, { code: true });
+      add('Lane', d.lane != null ? String(d.lane) : null);
+      add('Touches', d.touches);
+      add('Depends on', d.depends_on);
+      add('Source file', d.source_file, { code: true });
+      add('Proposal file', d.proposal_file, { code: true });
+      add('Proposal created', d.proposal_created_at);
+    }
+
+    if (item.notes) add('My notes', item.notes, { pre: true });
+    if (item.url) {
+      info.append(h('div', { class: 'field' },
+        h('a', { class: 'link', href: item.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open on GitHub ↗')));
+    }
+
+    // --- override controls ------------------------------------------------
+    const controls = h('div', { class: 'detail-controls' });
+
+    const prioBtns = h('div', { class: 'btn-group' });
+    const autoBtn = h('button', {
+      class: 'btn btn-sm' + (item.manual.priority == null ? ' active' : ''),
+      type: 'button',
+      title: `Auto priority: ${item.auto_priority} (${PRIORITY_LABELS[item.auto_priority]})`,
+    }, `Auto (${item.auto_priority})`);
+    autoBtn.addEventListener('click', () => postMeta({ key: item.key, priority: null }));
+    prioBtns.append(autoBtn);
+    for (const p of PRIORITIES) {
+      const btn = h('button', {
+        class: 'btn btn-sm' + (item.manual.priority === p ? ' active' : ''),
+        type: 'button',
+        title: `${p} · ${PRIORITY_LABELS[p]}`,
+      }, p);
+      btn.addEventListener('click', () => postMeta({ key: item.key, priority: p }));
+      prioBtns.append(btn);
+    }
+    controls.append(h('div', { class: 'ctrl-row' },
+      h('div', { class: 'field-label' }, 'Priority override'), prioBtns));
+
+    const catInput = h('input', {
+      type: 'text', class: 'ctrl-input', value: item.manual.category || '',
+      placeholder: `Auto: ${item.auto_category}`,
+    });
+    const catSave = h('button', { class: 'btn btn-sm', type: 'button' }, 'Save');
+    catSave.addEventListener('click', () => postMeta({ key: item.key, category: catInput.value.trim() || null }));
+    controls.append(h('div', { class: 'ctrl-row' },
+      h('div', { class: 'field-label' }, 'Category override'),
+      h('div', { class: 'ctrl-inline' }, catInput, catSave)));
+
+    const notesInput = h('textarea', { class: 'ctrl-input', rows: '2', placeholder: 'Notes (saved locally)' });
+    notesInput.value = item.manual.notes || '';
+    const notesSave = h('button', { class: 'btn btn-sm', type: 'button' }, 'Save');
+    notesSave.addEventListener('click', () => postMeta({ key: item.key, notes: notesInput.value }));
+    controls.append(h('div', { class: 'ctrl-row' },
+      h('div', { class: 'field-label' }, 'Notes'),
+      h('div', { class: 'ctrl-inline' }, notesInput, notesSave)));
+
+    const dismiss = h('input', { type: 'checkbox' });
+    dismiss.checked = item.dismissed;
+    dismiss.addEventListener('change', () => postMeta({ key: item.key, dismissed: dismiss.checked }));
+    controls.append(h('label', { class: 'ctrl-check' }, dismiss, ' Dismiss (hide from the default view)'));
+
+    return h('div', { class: 'detail' }, info, controls);
+  }
+
+  // ---------------------------------------------------------------- filters + state
+  const STATUS_OPTIONS = [
+    ['ready', 'Ready'],
+    ['blocked', 'Blocked'],
+    ['claimed', 'Claimed'],
+    ['open', 'Open'],
+    ['deferred', 'Deferred / accepted'],
+    ['proposed', 'Proposed'],
+  ];
+  const STATUS_LABELS = Object.fromEntries(STATUS_OPTIONS);
+
+  const multiSelects = [];
+  let sourceMS = null;
+  let priorityMS = null;
+  let categoryMS = null;
+  let statusMS = null;
+
+  function createMultiSelect(rootId) {
+    const root = document.getElementById(rootId);
+    const btn = root.querySelector('.ms-btn');
+    const labelEl = root.querySelector('.ms-label');
+    const panel = root.querySelector('.ms-panel');
+    const rows = new Map();
+    let allRow = null;
+
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = panel.hidden;
+      closeAllPanels();
+      if (willOpen) {
+        panel.hidden = false;
+        btn.setAttribute('aria-expanded', 'true');
+      }
+    });
+    panel.addEventListener('click', (e) => e.stopPropagation());
+
+    function update({ allLabel, options, selected, onToggle, onClear }) {
+      if (!allRow) {
+        const cb = h('input', { type: 'checkbox' });
+        cb.addEventListener('change', () => allRow.onClear());
+        allRow = { cb, onClear, row: h('label', { class: 'ms-option', dataset: { value: '__all__' } }, cb, h('span', {}, allLabel)) };
+        panel.append(allRow.row);
+      }
+      allRow.onClear = onClear;
+      allRow.cb.checked = selected.size === 0;
+
+      const seen = new Set();
+      for (const opt of options) {
+        seen.add(opt.value);
+        let entry = rows.get(opt.value);
+        if (!entry) {
+          const cb = h('input', { type: 'checkbox' });
+          const labelSpan = h('span', { class: 'ms-opt-label' });
+          const countEl = h('span', { class: 'ms-count' });
+          const row = h('label', { class: 'ms-option', dataset: { value: opt.value } }, cb, labelSpan, countEl);
+          entry = { cb, labelSpan, countEl, row, value: opt.value, onToggle: null };
+          cb.addEventListener('change', () => entry.onToggle(entry.value));
+          rows.set(opt.value, entry);
+          panel.append(row);
+        }
+        entry.onToggle = onToggle;
+        entry.cb.checked = selected.has(opt.value);
+        entry.labelSpan.textContent = opt.label;
+        entry.countEl.textContent = String(opt.count);
+      }
+      for (const [value, entry] of rows) {
+        if (!seen.has(value)) {
+          entry.row.remove();
+          rows.delete(value);
+        }
+      }
+
+      if (selected.size === 0) {
+        labelEl.textContent = allLabel;
+      } else if (selected.size === 1) {
+        const value = [...selected][0];
+        const opt = options.find((o) => o.value === value);
+        labelEl.textContent = opt ? opt.label : value;
+      } else {
+        labelEl.textContent = `${selected.size} selected`;
+      }
+      btn.title = selected.size ? [...selected].join(', ') : allLabel;
+    }
+
+    function close() {
+      panel.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+    }
+
+    const api = { update, close };
+    multiSelects.push(api);
+    return api;
+  }
+
+  function closeAllPanels() {
+    for (const ms of multiSelects) ms.close();
+  }
+
+  function updateMultiSelects() {
+    if (!state.data) return;
+    const f = state.filters;
+
+    const sourceCounts = countBy(filteredItems({ ignore: 'source' }), (it) => it.source);
+    sourceMS.update({
+      allLabel: 'All sources',
+      options: SOURCE_ORDER.map((src) => ({
+        value: src, label: SOURCE_META[src].label, count: sourceCounts.get(src) || 0,
+      })),
+      selected: f.sources,
+      onToggle: (v) => toggleSet('sources', v),
+      onClear: () => clearSet('sources'),
+    });
+
+    // Priority counts ignore the priority selection itself, so they stay stable
+    // while you toggle priorities (matching the KPI tiles and charts).
+    const priorityCounts = countBy(filteredItems({ ignore: 'priority' }), (it) => it.priority);
+    priorityMS.update({
+      allLabel: 'All priorities',
+      options: PRIORITIES.map((p) => ({
+        value: p, label: `${p} · ${PRIORITY_LABELS[p]}`, count: priorityCounts.get(p) || 0,
+      })),
+      selected: f.priorities,
+      onToggle: (v) => toggleSet('priorities', v),
+      onClear: () => clearSet('priorities'),
+    });
+
+    const categoryCounts = countBy(filteredItems({ ignore: 'category' }), (it) => it.category);
+    const allCategories = new Set();
+    for (const it of state.data.items) {
+      if (it.dismissed && !f.showDismissed) continue;
+      allCategories.add(it.category);
+    }
+    const categoryOptions = [...allCategories]
+      .map((c) => ({ value: c, label: c, count: categoryCounts.get(c) || 0 }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+    categoryMS.update({
+      allLabel: 'All categories',
+      options: categoryOptions,
+      selected: f.categories,
+      onToggle: (v) => toggleSet('categories', v),
+      onClear: () => clearSet('categories'),
+    });
+
+    const statusCounts = countBy(filteredItems({ ignore: 'status' }), (it) => it.status_group);
+    statusMS.update({
+      allLabel: 'All statuses',
+      options: STATUS_OPTIONS.map(([value, label]) => ({
+        value, label, count: statusCounts.get(value) || 0,
+      })),
+      selected: f.statuses,
+      onToggle: (v) => toggleSet('statuses', v),
+      onClear: () => clearSet('statuses'),
+    });
+  }
+
+  function toggleSet(name, value) {
+    const set = state.filters[name];
+    if (set.has(value)) set.delete(value);
+    else set.add(value);
+    syncControls();
+    render();
+  }
+
+  function clearSet(name) {
+    state.filters[name].clear();
+    syncControls();
+    render();
+  }
+
+  function togglePriority(p) {
+    toggleSet('priorities', p);
+  }
+
+  function syncControls() {
+    const f = state.filters;
+    document.getElementById('f-q').value = f.q;
+    document.getElementById('f-dismissed').checked = f.showDismissed;
+  }
+
+  function isEditing() {
+    const el = document.activeElement;
+    if (!el) return false;
+    const tag = el.tagName;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return false;
+    return !!el.closest('#items-table');
+  }
+
+  // ---------------------------------------------------------------- render root
+  function render() {
+    if (!state.data) return;
+    // The priority selection is a lens on the Items list only: the KPI row and
+    // charts keep showing the full distribution so the priority counts stay
+    // stable while you toggle priorities.
+    const summaryItems = filteredItems({ ignore: 'priority' });
+    const tableItems = filteredItems();
+    updateMultiSelects();
+    renderBanner();
+    renderKpis(summaryItems);
+    renderPriorityChart(summaryItems);
+    renderCategoryChart(summaryItems);
+    renderSourceChart(summaryItems);
+    renderTable(tableItems);
+    renderLive();
+  }
+
+  // ---------------------------------------------------------------- network
+  function applyData(data) {
+    const changed = data.revision !== state.revision;
+    state.data = data;
+    state.revision = data.revision;
+    state.lastUpdate = new Date();
+    if (changed) {
+      if (isEditing()) state.pendingRender = true;
+      else render();
+    } else {
+      renderLive();
+    }
+  }
+
+  async function poll() {
+    if (state.polling) return;
+    state.polling = true;
+    const slowTimer = setTimeout(() => document.body.classList.add('refreshing'), 250);
+    try {
+      const res = await fetch('/api/backlog', { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
+      applyData(data);
+    } catch (err) {
+      setOffline(err.message || 'network error');
+    } finally {
+      clearTimeout(slowTimer);
+      document.body.classList.remove('refreshing');
+      state.polling = false;
+    }
+  }
+
+  async function postMeta(patch) {
+    try {
+      const res = await fetch('/api/meta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      state.pendingRender = false;
+      applyData(data);
+      render();
+    } catch (err) {
+      const banner = document.getElementById('banner');
+      banner.textContent = 'Could not save: ' + (err.message || 'unknown error');
+      banner.hidden = false;
+    }
+  }
+
+  // ---------------------------------------------------------------- theme
+  function currentTheme() {
+    const t = document.documentElement.dataset.theme;
+    if (t === 'light' || t === 'dark') return t;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+
+  function applyTheme(theme) {
+    if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+    else delete document.documentElement.dataset.theme;
+    document.getElementById('theme-btn').textContent = currentTheme() === 'dark' ? 'Light' : 'Dark';
+  }
+
+  // ---------------------------------------------------------------- wiring
+  function wire() {
+    document.getElementById('f-q').addEventListener('input', (e) => {
+      state.filters.q = e.target.value;
+      render();
+    });
+    sourceMS = createMultiSelect('f-source');
+    priorityMS = createMultiSelect('f-priority');
+    categoryMS = createMultiSelect('f-category');
+    statusMS = createMultiSelect('f-status');
+    document.addEventListener('click', closeAllPanels);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeAllPanels();
+    });
+    document.getElementById('f-dismissed').addEventListener('change', (e) => {
+      state.filters.showDismissed = e.target.checked;
+      render();
+    });
+    document.getElementById('f-reset').addEventListener('click', () => {
+      state.filters = {
+        q: '',
+        sources: new Set(),
+        priorities: new Set(),
+        categories: new Set(),
+        statuses: new Set(),
+        showDismissed: false,
+      };
+      syncControls();
+      render();
+    });
+    document.getElementById('refresh-btn').addEventListener('click', () => poll());
+    document.getElementById('theme-btn').addEventListener('click', () => {
+      const next = currentTheme() === 'dark' ? 'light' : 'dark';
+      try { localStorage.setItem('backlog-theme', next); } catch (e) { /* ignore */ }
+      applyTheme(next);
+    });
+    for (const btn of document.querySelectorAll('[data-table-toggle]')) {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.tableToggle;
+        state.chartTable[key] = !state.chartTable[key];
+        btn.setAttribute('aria-pressed', state.chartTable[key] ? 'true' : 'false');
+        btn.classList.toggle('active', state.chartTable[key]);
+        render();
+      });
+    }
+    // Deferred re-render while the user is typing in a detail control.
+    document.getElementById('items-table').addEventListener('focusout', () => {
+      setTimeout(() => {
+        if (state.pendingRender && !isEditing()) {
+          state.pendingRender = false;
+          render();
+        }
+      }, 0);
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) poll();
+    });
+  }
+
+  function init() {
+    let saved = null;
+    try { saved = localStorage.getItem('backlog-theme'); } catch (e) { /* ignore */ }
+    applyTheme(saved);
+    // Deep link: #item=<key> opens that row's detail panel.
+    const hash = decodeURIComponent(location.hash || '');
+    if (hash.startsWith('#item=')) {
+      const key = hash.slice('#item='.length);
+      if (key) state.expanded.add(key);
+    }
+    wire();
+    poll();
+    setInterval(poll, 5000);
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
