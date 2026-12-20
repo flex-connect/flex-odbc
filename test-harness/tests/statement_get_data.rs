@@ -928,6 +928,389 @@ fn statement_get_data_column_change_restarts_a_part_read() {
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
 }
 
+fn set_attribute(stmt: SQLHSTMT, attribute: SQLINTEGER, value: isize) -> SQLRETURN {
+    // SAFETY: the statement handle is live and integer attributes are passed by
+    // value in ValuePtr.
+    unsafe { SQLSetStmtAttr(stmt, attribute, value as SQLPOINTER, 0) }
+}
+
+fn set_pointer(stmt: SQLHSTMT, attribute: SQLINTEGER, value: SQLPOINTER) -> SQLRETURN {
+    // SAFETY: the statement handle is live and pointer attributes pass the
+    // address by value in ValuePtr.
+    unsafe { SQLSetStmtAttr(stmt, attribute, value, 0) }
+}
+
+fn set_pos(
+    stmt: SQLHSTMT,
+    row_number: SQLSETPOSIROW,
+    operation: SQLUSMALLINT,
+    lock_type: SQLUSMALLINT,
+) -> SQLRETURN {
+    // SAFETY: the statement handle is live; the call has no out pointers.
+    unsafe { SQLSetPos(stmt, row_number, operation, lock_type) }
+}
+
+fn static_block_cursor(stmt: SQLHSTMT, rowset_size: usize) {
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, rowset_size as isize),
+        SQL_SUCCESS
+    );
+}
+
+/// A scrollable block rowset reads the positioned row: the first row of the
+/// rowset after a fetch, and the row named by `SQLSetPos(SQL_POSITION)`.
+#[test]
+fn get_data_block_rowset_reads_positioned_row() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    static_block_cursor(stmt, 2);
+    execute(stmt, CUSTOMER_QUERY);
+
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("1"));
+    assert_eq!(indicator, Some(1));
+
+    // SQL_POSITION 2 positions on the second row of the current rowset.
+    assert_eq!(
+        set_pos(stmt, 2, SQL_POSITION, SQL_LOCK_NO_CHANGE),
+        SQL_SUCCESS
+    );
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("2"));
+    assert_eq!(indicator, Some(1));
+
+    // RELATIVE 2 moves the rowset start from row 1 to row 3.
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_RELATIVE, 2), SQL_SUCCESS);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("3"));
+    assert_eq!(indicator, Some(1));
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+/// A partial scrollable block rowset reads its first fetched row.
+#[test]
+fn get_data_block_rowset_partial_rowset_reads_first_row() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    static_block_cursor(stmt, 4);
+    let mut statuses = [0xFFFFu16; 4];
+    let mut fetched: SQLULEN = 99;
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, statuses.as_mut_ptr().cast()),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROWS_FETCHED_PTR,
+            std::ptr::addr_of_mut!(fetched).cast(),
+        ),
+        SQL_SUCCESS
+    );
+    execute(stmt, CUSTOMER_QUERY);
+
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+    assert_eq!((fetched, statuses), (4, [SQL_ROW_SUCCESS; 4]));
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("1"));
+    assert_eq!(indicator, Some(1));
+
+    // The second fetch is a partial rowset of rows 5-6.
+    statuses = [0xFFFF; 4];
+    fetched = 99;
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+    assert_eq!(
+        (fetched, statuses),
+        (
+            2,
+            [
+                SQL_ROW_SUCCESS,
+                SQL_ROW_SUCCESS,
+                SQL_ROW_NOROW,
+                SQL_ROW_NOROW
+            ]
+        )
+    );
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("5"));
+    assert_eq!(indicator, Some(1));
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+/// `SQL_RD_OFF` suppresses bound-column retrieval only; `SQLGetData` still
+/// reads the positioned row of a scrollable block rowset.
+#[test]
+fn get_data_block_rowset_retrieve_data_off_reads_positioned_row() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    static_block_cursor(stmt, 2);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_RETRIEVE_DATA, SQL_RD_OFF),
+        SQL_SUCCESS
+    );
+    execute(stmt, CUSTOMER_QUERY);
+
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("1"));
+    assert_eq!(indicator, Some(1));
+
+    assert_eq!(
+        set_pos(stmt, 2, SQL_POSITION, SQL_LOCK_NO_CHANGE),
+        SQL_SUCCESS
+    );
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("2"));
+    assert_eq!(indicator, Some(1));
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+/// `SQLGetData(0)` on a scrollable block rowset reads the positioned row's
+/// bookmark.
+#[test]
+fn get_data_block_rowset_bookmark_reads_positioned_row() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    static_block_cursor(stmt, 2);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_VARIABLE),
+        SQL_SUCCESS
+    );
+    execute(stmt, CUSTOMER_QUERY);
+
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 0, SQL_C_VARBOOKMARK, 8);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(indicator, 8);
+    assert_eq!(bytes, 1u64.to_le_bytes().to_vec());
+
+    assert_eq!(
+        set_pos(stmt, 2, SQL_POSITION, SQL_LOCK_NO_CHANGE),
+        SQL_SUCCESS
+    );
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 0, SQL_C_VARBOOKMARK, 8);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(indicator, 8);
+    assert_eq!(bytes, 2u64.to_le_bytes().to_vec());
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+/// A consumed column on a scrollable block rowset answers `SQL_NO_DATA`.
+#[test]
+fn get_data_block_rowset_consumed_column_is_no_data() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    static_block_cursor(stmt, 2);
+    execute(stmt, CUSTOMER_QUERY);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("1"));
+    assert_eq!(indicator, Some(1));
+
+    let (return_code, _, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_NO_DATA);
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+/// A forward-only block rowset keeps `HY109` even with `SQL_GD_BLOCK`
+/// advertised.
+#[test]
+fn get_data_block_rowset_forward_only_is_hy109() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 2), SQL_SUCCESS);
+    execute(stmt, CUSTOMER_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+
+    let (return_code, _, _) = get_data_bytes(stmt, 1, SQL_C_SLONG, 0);
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY109", "forward-only block rowset");
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+/// A scrollable block rowset before the first fetch and past the end is
+/// `24000`.
+#[test]
+fn get_data_block_rowset_before_fetch_and_past_end_is_24000() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    static_block_cursor(stmt, 2);
+    execute(stmt, CUSTOMER_QUERY);
+
+    let (return_code, _, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "24000", "before the first fetch");
+
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_NO_DATA);
+
+    let (return_code, _, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "24000", "past the end");
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+/// A positioned row deleted through `SQLSetPos` is `HY109` for `SQLGetData`.
+#[test]
+fn get_data_block_rowset_deleted_row_is_hy109() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    static_block_cursor(stmt, 2);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CONCURRENCY, SQL_CONCUR_LOCK),
+        SQL_SUCCESS
+    );
+    execute(stmt, CUSTOMER_QUERY);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+
+    assert_eq!(
+        set_pos(stmt, 1, SQL_DELETE, SQL_LOCK_NO_CHANGE),
+        SQL_SUCCESS,
+        "delete: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let (return_code, _, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY109", "deleted positioned row");
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+/// Deleting another row of the rowset leaves the positioned row readable.
+#[test]
+fn get_data_block_rowset_deleted_other_row_reads_positioned_row() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    static_block_cursor(stmt, 2);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CONCURRENCY, SQL_CONCUR_LOCK),
+        SQL_SUCCESS
+    );
+    execute(stmt, CUSTOMER_QUERY);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+
+    assert_eq!(
+        set_pos(stmt, 2, SQL_DELETE, SQL_LOCK_NO_CHANGE),
+        SQL_SUCCESS,
+        "delete: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("1"));
+    assert_eq!(indicator, Some(1));
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
 #[test]
 fn statement_get_data_rejects_a_mismatched_cell() {
     let config = SidecarConfig::new(std::path::Path::new(env!(

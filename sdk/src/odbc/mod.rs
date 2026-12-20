@@ -504,9 +504,11 @@ pub const SQL_INFO_LAST: SQLUSMALLINT = 114;
 pub const SQL_INFO_DRIVER_START: SQLUSMALLINT = 1000;
 
 /// `SQL_GETDATA_EXTENSIONS` bits the host implements: an `SQLGetData` call may
-/// read any result column in any order.
+/// read any result column in any order, and on a scrollable cursor it may read
+/// the positioned row of a block rowset (ADR 0010 decision 15).
 pub const SQL_GD_ANY_COLUMN: SQLUINTEGER = 0x1;
 pub const SQL_GD_ANY_ORDER: SQLUINTEGER = 0x2;
+pub const SQL_GD_BLOCK: SQLUINTEGER = 0x4;
 
 /// `SQL_GROUP_BY` values (`SQLUSMALLINT`).
 pub const SQL_GB_NOT_SUPPORTED: SQLUSMALLINT = 0x0;

@@ -3036,3 +3036,137 @@ pinned.
   SQLSTATEs and leaves the message text driver-defined; no SQL Server scenario
   asserts a host diagnostic message.
 
+## Block rowset SQLGetData (Phase 9, host-local)
+
+This section records the `SQLGetData` contract on a block rowset (rowset size
+greater than 1) after ADR 0010 decision 15 advertises `SQL_GD_BLOCK`. The
+captured scenarios live in `docs/test-specs/phase-9/sql-fetch-scroll.md`
+(`fetch_scroll_get_data_scrollable_rowset_two`,
+`fetch_scroll_get_data_forward_only_rowset_two`, and
+`fetch_scroll_static_bookmark_offset`); the host-local tests below cover the
+positioning and state rules the capture does not reach.
+
+### Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17
+
+### Reference digest (verbatim)
+
+From the SQLGetData page:
+
+> First, **SQLGetData** should never be called for a forward-only cursor when
+> the rowset size is greater than 1.
+
+> **SQL_GD_BLOCK.** If this option is returned by **SQLGetInfo** for the
+> SQL\_GETDATA\_EXTENSIONS InfoType, the driver supports calls to
+> **SQLGetData** when the rowset size is greater than 1 and the application can
+> call **SQLSetPos** with the SQL\_POSITION option to position the cursor on
+> the correct row before calling **SQLGetData**.
+
+> | HY109 | Invalid cursor position | The cursor was positioned (by **SQLSetPos**, **SQLFetch**, **SQLFetchScroll**, or **SQLBulkOperations**) on a row that had been deleted or could not be fetched. The cursor was a forward-only cursor, and the rowset size was greater than one. |
+
+> | HYC00 | Optional feature not implemented | The driver or data source does not support use of **SQLGetData** with multiple rows in **SQLFetchScroll**. This description does not apply to drivers that return the SQL\_GD\_BLOCK bitmask for the SQL\_GETDATA\_EXTENSIONS option in **SQLGetInfo**. |
+
+From the SQLGetInfo page, `SQL_GETDATA_EXTENSIONS`:
+
+> **SQL_GETDATA_EXTENSIONS** | **ODBC Version:** 2.0
+>
+> An SQLUINTEGER bitmask enumerating extensions to **SQLGetData**.
+>
+> The following bitmasks are used together with the flag to determine what
+> common extensions the driver supports for **SQLGetData**:
+>
+> - **SQL_GD_ANY_COLUMN** = **SQLGetData** can be called for any unbound
+>   column, including those before the last bound column. Note that the columns
+>   must be called in order of ascending column number unless SQL_GD_ANY_ORDER
+>   is also returned.
+> - **SQL_GD_ANY_ORDER** = **SQLGetData** can be called for unbound columns in
+>   any order. Note that **SQLGetData** can be called only for columns after
+>   the last bound column unless SQL_GD_ANY_COLUMN is also returned.
+> - **SQL_GD_BLOCK** = **SQLGetData** can be called for an unbound column in
+>   any row in a block (where the rowset size is greater than 1) of data after
+>   positioning to that row with **SQLSetPos**.
+> - **SQL_GD_BOUND** = **SQLGetData** can be called for bound columns in
+>   addition to unbound columns. A driver cannot return this value unless it
+>   also returns SQL_GD_ANY_COLUMN.
+> - **SQL_GD_OUTPUT_PARAMS** = **SQLGetData** can be called to return output
+>   parameter values. For more information, see [Retrieving Output Parameters
+>   Using SQLGetData](../develop-app/retrieving-output-parameters-using-sqlgetdata).
+>
+> **SQLGetData** is required to return data only from unbound columns that
+> occur after the last bound column, are called in order of increasing column
+> number, and are not in a row in a block of rows.
+>
+> If a driver supports bookmarks (either fixed-length or variable-length), it
+> must support calling **SQLGetData** on column 0. This support is required
+> regardless of what the driver returns for a call to **SQLGetInfo** with the
+> SQL_GETDATA_EXTENSIONS *InfoType*.
+
+### Contract
+
+- `SQLGetInfo(SQL_GETDATA_EXTENSIONS)` returns
+  `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER | SQL_GD_BLOCK` = 7. The value is
+  host-local and connection-scoped like the other host-owned `SQLGetInfo`
+  values.
+- With a scrollable (static) cursor and rowset size greater than 1,
+  `SQLGetData` reads the positioned row of the current rowset: the first row
+  of the rowset after a fetch, or the row named by
+  `SQLSetPos(SQL_POSITION, RowNumber)` after positioning. A partial rowset
+  reads its first fetched row.
+- `SQL_ATTR_RETRIEVE_DATA = SQL_RD_OFF` does not change this: the fetch
+  suppresses bound-column retrieval only, and `SQLGetData` still reads the
+  positioned row.
+- `SQLGetData(0)` reads the positioned row's bookmark in the effective
+  bookmark mode.
+- A forward-only cursor with rowset size greater than 1 stays
+  `SQL_ERROR`/`HY109`. Rowset size 1 is unchanged.
+- A positioned row that was deleted through `SQLSetPos` or could not be
+  fetched is `SQL_ERROR`/`HY109` (reference HY109 row). Deleting another row of
+  the rowset leaves the positioned row readable.
+- The consumed-column (`SQL_NO_DATA`), `24000` (before the first fetch or past
+  the end), and `07009` rules are unchanged.
+
+### Required host-local tests
+
+In `test-harness/tests/connection_get_info.rs` and
+`test-harness/tests/statement_get_data.rs` (no capture; the mock sidecar's
+static snapshot returns six rows, ids 1-6, with 1-based bookmarks):
+
+| Test | Setup | Expected outcome |
+| --- | --- | --- |
+| `connection_get_info` (existing test) | `SQLGetInfo(SQL_GETDATA_EXTENSIONS)` | `SQL_SUCCESS`; `SQL_GD_ANY_COLUMN \| SQL_GD_ANY_ORDER \| SQL_GD_BLOCK` (7) |
+| `get_data_block_rowset_reads_positioned_row` | static, rowset 2, `NEXT`; then `SQLSetPos(SQL_POSITION, 2)`; then `RELATIVE 2` | `SQLGetData(1)` = "1", then "2", then "3" |
+| `get_data_block_rowset_partial_rowset_reads_first_row` | static, rowset 4, `NEXT`, `NEXT` (rows 5-6) | `SQLGetData(1)` = "5"; statuses [SUCCESS, SUCCESS, NOROW, NOROW]; rows fetched 2 |
+| `get_data_block_rowset_retrieve_data_off_reads_positioned_row` | static, rowset 2, `SQL_RD_OFF`, `NEXT`, `SQL_POSITION 2` | `SQLGetData(1)` = "1", then "2" |
+| `get_data_block_rowset_bookmark_reads_positioned_row` | static, rowset 2, `SQL_UB_VARIABLE`, `NEXT`, `SQL_POSITION 2` | `SQLGetData(0, SQL_C_VARBOOKMARK, 8)` = 8-byte little-endian 2 |
+| `get_data_block_rowset_consumed_column_is_no_data` | static, rowset 2, `NEXT`, read column 1 twice | first `SQL_SUCCESS`; second `SQL_NO_DATA` |
+| `get_data_block_rowset_forward_only_is_hy109` | forward-only, rowset 2, `SQLFetch` | `SQL_ERROR`/`HY109` |
+| `get_data_block_rowset_deleted_row_is_hy109` | static, rowset 2, `NEXT`, `SQLSetPos(SQL_DELETE, 1)` | `SQLGetData(1)` = `SQL_ERROR`/`HY109` |
+| `get_data_block_rowset_deleted_other_row_reads_positioned_row` | static, rowset 2, `NEXT`, `SQLSetPos(SQL_DELETE, 2)` | `SQLGetData(1)` = `SQL_SUCCESS`, "1" |
+| `get_data_block_rowset_before_fetch_and_past_end_is_24000` | static, rowset 2, before first fetch; then fetch past the end | `SQL_ERROR`/`24000` both |
+
+### Replay plan
+
+- `DriverApi` methods needed: none new; these are host-local harness tests.
+- Replay test location and scenario filter: none. The SQL Server baseline
+  replay, the golden set pin, `REQUIRED_SCENARIOS`, the baseline JSON, the
+  CSVs, and every scenario's `replay`/`portability` classification are
+  unaffected by this section.
+- `PENDING_REPLAY` entries this spec adds or removes: none (the two captured
+  scenarios move to golden in `docs/test-specs/phase-9/sql-fetch-scroll.md`).
+- Classification: host-local tests only; no `ScenarioDefinition` exists for
+  this contract.
+- Validation: `cargo test -p flex-odbc-test-harness -- --test-threads=1`
+  (PowerShell).
+
+### Conflicts / pending
+
+- **No capture for the positioning rules.** The SQL Server capture covers
+  only the first row of a scrollable block rowset
+  (`fetch_scroll_get_data_scrollable_rowset_two`) and the forward-only
+  `HY109` (`fetch_scroll_get_data_forward_only_rowset_two`). `SQL_POSITION`
+  within a block, partial rowsets, `SQL_RD_OFF`, and bookmark column 0 on a
+  block rowset are host-local tests; the reference defines them and no
+  capture contradicts them.
+

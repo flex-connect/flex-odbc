@@ -3,6 +3,17 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row — `SQLSetPos` `SQL_UPDATE`/`SQL_DELETE` do not make the target row current — open
+- Function: SQLSetPos
+- Needed: position the cursor on the target row for `SQL_UPDATE`/`SQL_DELETE` (and refresh the buffered row on update), with a host-local test; separate fix PR per D4.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row`
+
+### DEF-2026-12-20-claude-rules-odbc-behavior-sql-getdata-extensions — `.claude/rules/odbc-behavior.md` `SQL_GETDATA_EXTENSIONS` is stale — open
+- Function: docs
+- Needed: an operator edit to `.claude/rules/odbc-behavior.md`; the lane cannot write `.claude/`.
+- Draft: `docs/agent-changes/sql-getdata-block-rowset-rule.md`
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-claude-rules-odbc-behavior-sql-getdata-extensions`
+
 ### DEF-2026-12-19-claude-rules-odbc-behavior-sql-unbind-bookmark — `.claude/rules/odbc-behavior.md` SQLBindCol bullet omits the `SQL_UNBIND` bookmark exception — open
 - Function: docs
 - Needed: an operator edit to `.claude/rules/odbc-behavior.md`; the lane cannot write `.claude/`.
@@ -298,11 +309,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLFetchScroll, SQLExtendedFetch
 - Needed: nothing; the capture is the documented deviation and the scenario is a permanen…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-sqlsrv32-leaves-the-rows-fetched-count-a`
-
-### DEF-2026-12-08-block-sqlgetdata-on-a-scrollable-rowset — Block `SQLGetData` on a scrollable rows… — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: nothing; flex follows ADR 0010 decision 5, and the scenario stays in `PENDING_R…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-block-sqlgetdata-on-a-scrollable-rowset`
 
 ### DEF-2026-12-08-sqlsrv32-accepts-native-keyset-dynamic-c — SQLSRV32 accepts native keyset/dynamic … — open
 - Function: SQLFetchScroll, SQLExtendedFetch

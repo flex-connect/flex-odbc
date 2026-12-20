@@ -500,8 +500,8 @@ All scenarios are `flex` / `portable`. `SelectCustomerIds` is
 | `fetch_scroll_absolute_non_scrollable` | `SQL_ERROR`/`HY106` (non-scrollable cursor, non-NEXT) | same |
 | `fetch_scroll_mix_fetch_and_scroll` | `SQLFetch`, `SQLFetchScroll(NEXT)`, `SQLFetch` all `SQL_SUCCESS`; bound ids 1, 2, 3 | same |
 | `fetch_scroll_row_number` | rowset 2: after `NEXT` `SQL_ATTR_ROW_NUMBER` = 1 and bound id 1; after `RELATIVE 2` it is 3 and bound id 3 | same |
-| `fetch_scroll_get_data_forward_only_rowset_two` | `SQLGetData` on a block rowset of a forward-only cursor -> `SQL_ERROR`/`HY109` (`SQL_GD_BLOCK` unadvertised) | same |
-| `fetch_scroll_get_data_scrollable_rowset_two` | `SQLGetData` on a scrollable block rowset -> `SQL_ERROR`/`HYC00` (ADR decision 5) | `SQL_SUCCESS` (permanent deviation) |
+| `fetch_scroll_get_data_forward_only_rowset_two` | `SQLGetData` on a block rowset of a forward-only cursor -> `SQL_ERROR`/`HY109` (`SQL_GD_BLOCK` advertised; forward-only block rowset stays `HY109`) | same |
+| `fetch_scroll_get_data_scrollable_rowset_two` | `SQLGetData` on a scrollable block rowset reads the positioned row (row 1 after `NEXT`) -> `SQL_SUCCESS`, indicator 4, hex `01000000` (ADR decision 15) | same |
 | `fetch_scroll_row_array_partial` | rowset 4 over six: first call 4 rows/statuses [S,S,S,S]/fetched 4/bound id 1; second call rows 5-6/statuses [S,S,NOROW,NOROW]/fetched 2/bound id 5 | same |
 | `fetch_scroll_rows_fetched_zero_no_data` | rowset 2 over six: three rowsets, then `SQL_NO_DATA` with rows fetched 0 | rows fetched stays 2 (permanent deviation) |
 | `fetch_scroll_row_bind_type` | `ROW_BIND_TYPE` get 0, set 0, get 0, set 64, get 64 | same |
@@ -547,11 +547,10 @@ against the DLL or records it pending. The replay needs a `DriverApi` method
 cursor-attribute steps use the existing `set_stmt_attr_handle`/
 `get_stmt_attr_handle`.
 
-### Auto-pending on the entrypoint mapping
+### Entrypoint mapping
 
-`SQLFetchScroll` is in `KNOWN_CALLS` but not in `SUPPORTED_CALLS`, so the
-runner reports these 22 scenarios pending with the standard reason ("call
-'SQLFetchScroll' has no replay mapping yet") without executing them:
+`SQLFetchScroll` is in `SUPPORTED_CALLS` and maps to
+`DriverApi::fetch_scroll`, so these 22 scenarios are golden:
 
 - `fetch_scroll_next_forward_only`, `fetch_scroll_prior_forward_only`,
   `fetch_scroll_static_next`, `fetch_scroll_static_prior`,
@@ -565,10 +564,10 @@ runner reports these 22 scenarios pending with the standard reason ("call
   `fetch_scroll_mix_fetch_and_scroll`, `fetch_scroll_row_number`,
   `fetch_scroll_row_array_partial`, `fetch_scroll_row_bind_offset`.
 
-`fetch_scroll_get_data_scrollable_rowset_two` and
-`fetch_scroll_rows_fetched_zero_no_data` also call `SQLFetchScroll`, but
-`PENDING_REPLAY` is checked before auto-pending, so they keep their permanent
-capture-deviation reasons below after the mapping lands.
+`fetch_scroll_rows_fetched_zero_no_data` also calls `SQLFetchScroll`, but
+`PENDING_REPLAY` is checked before the call mapping, so it keeps its permanent
+capture-deviation reason below. `fetch_scroll_get_data_scrollable_rowset_two`
+is golden (ADR decision 15).
 
 ### PENDING_REPLAY: permanent capture deviations
 
@@ -598,9 +597,6 @@ after Phase 9 and are recorded in `docs/deferred.md`:
   capability-gated values (ADR 0010 section 8).
 - `fetch_scroll_rows_fetched_zero_no_data` — SQLSRV32 leaves the rows-fetched
   buffer at 2 on `SQL_NO_DATA`; the reference says 0.
-- `fetch_scroll_get_data_scrollable_rowset_two` — SQLSRV32 supports block
-  `SQLGetData` on a scrollable rowset and returns `SQL_SUCCESS`; flex keeps
-  `SQL_GD_BLOCK` unadvertised and returns `HYC00` (ADR 0010 decision 5).
 
 ### PENDING_REPLAY: until the Phase 9 implementation
 
@@ -622,7 +618,11 @@ The capture agrees with flex; the host does not implement the behavior yet:
   positive row stride; the capture and the host both round-trip 0 and 64.
 - `fetch_scroll_get_data_forward_only_rowset_two` — the capture and the host
   both return `SQL_ERROR`/`HY109` for block `SQLGetData` on a forward-only
-  rowset (`SQL_GD_BLOCK` unadvertised).
+  rowset (`SQL_GD_BLOCK` advertised; the forward-only rule is unchanged).
+- `fetch_scroll_get_data_scrollable_rowset_two` — the capture and the host
+  both return `SQL_SUCCESS` with indicator 4 and hex `01000000` for block
+  `SQLGetData` on a scrollable rowset, reading the positioned row (ADR
+  decision 15).
 - `set_cursor_type_invalid` — `HY024` on both.
 - `set_use_bookmarks_invalid` — `HY024` on both.
 - `set_cursor_attr_state_gates` — `24000` for all three open-cursor sets.
@@ -640,11 +640,7 @@ Their names are added to the expected replayable set in
 2. `fetch_scroll_rows_fetched_zero_no_data`: SQLSRV32 leaves the rows-fetched
    buffer at 2 on `SQL_NO_DATA`; the reference says it is set to 0.
    `PENDING_REPLAY` permanent.
-3. `fetch_scroll_get_data_scrollable_rowset_two`: SQLSRV32 supports block
-   `SQLGetData` on a scrollable cursor and returns `SQL_SUCCESS`; flex does not
-   advertise `SQL_GD_BLOCK`, so it returns `HYC00` (ADR decision 5). The
-   forward-only case is `HY109` on both. `PENDING_REPLAY` permanent.
-4. `set_cursor_type_keyset` / `set_cursor_type_dynamic`,
+3. `set_cursor_type_keyset` / `set_cursor_type_dynamic`,
    `set_concurrency_values` / `set_concurrency_lock`,
    `set_cursor_scrollable_consistency`, `set_cursor_sensitivity_sensitive`:
    SQLSRV32 natively supports keyset and dynamic cursors, updatable
@@ -654,15 +650,15 @@ Their names are added to the expected replayable set in
    flex's implied type values. Bookmarks are no longer permanently unasserted:
    decision 12 accepts them on a capable sidecar, and the bookmark capture
    deviations are recorded in the bookmark section's replay plan.
-5. `rows_size_alias`: SQLSRV32 keeps `SQL_ROWSET_SIZE` and
+4. `rows_size_alias`: SQLSRV32 keeps `SQL_ROWSET_SIZE` and
    `SQL_ATTR_ROW_ARRAY_SIZE` separate; ADR 0010 decision 7 aliases them.
    `PENDING_REPLAY` permanent; the capture cannot assert the alias values.
-6. `get_info_*`: the SQL Server values are that driver's capabilities
+5. `get_info_*`: the SQL Server values are that driver's capabilities
    (scroll options 23, concurrency 15, fetch direction 191, static sensitivity
    10517887, keyset/dynamic masks nonzero, commit/rollback 1); flex reports
    the capability-gated values in ADR 0010 section 8. `PENDING_REPLAY`
    permanent.
-7. `SQL_ATTR_CONCURRENCY` substitution: the reference orders
+6. `SQL_ATTR_CONCURRENCY` substitution: the reference orders
    `VALUES` -> `ROWVER` and `LOCK` -> `ROWVER`/`VALUES` when the requested
    concurrency is unsupported, while ADR 0010 substitutes read-only because
    flex supports neither. Open in `docs/deferred.md`, flagged for the
@@ -827,9 +823,20 @@ Comments used here:
 > called only after one or more rows have been fetched from the result set by
 > **SQLFetch**, **SQLFetchScroll**, or **SQLExtendedFetch**.
 
-SQLSTATE row used here:
+> First, **SQLGetData** should never be called for a forward-only cursor when
+> the rowset size is greater than 1.
+
+> **SQL_GD_BLOCK.** If this option is returned by **SQLGetInfo** for the
+> SQL\_GETDATA\_EXTENSIONS InfoType, the driver supports calls to
+> **SQLGetData** when the rowset size is greater than 1 and the application can
+> call **SQLSetPos** with the SQL\_POSITION option to position the cursor on
+> the correct row before calling **SQLGetData**.
+
+SQLSTATE rows used here:
 
 > | 24000 | Invalid cursor state | (DM) The function was called without first calling **SQLFetch** or **SQLFetchScroll** to position the cursor on the row of data required. (DM) The *StatementHandle* was in an executed state, but no result set was associated with the *StatementHandle*. A cursor was open on the *StatementHandle* and **SQLFetch** or **SQLFetchScroll** had been called, but the cursor was positioned before the start of the result set or after the end of the result set. |
+> | HY109 | Invalid cursor position | The cursor was positioned (by **SQLSetPos**, **SQLFetch**, **SQLFetchScroll**, or **SQLBulkOperations**) on a row that had been deleted or could not be fetched. The cursor was a forward-only cursor, and the rowset size was greater than one. |
+> | HYC00 | Optional feature not implemented | The driver or data source does not support use of **SQLGetData** with multiple rows in **SQLFetchScroll**. This description does not apply to drivers that return the SQL\_GD\_BLOCK bitmask for the SQL\_GETDATA\_EXTENSIONS option in **SQLGetInfo**. |
 
 ### Scrolling and Fetching Rows reference digest (verbatim)
 
@@ -2003,7 +2010,7 @@ All are appended to `FetchScenarios.cs`, are `flex` / `portable`, and use
 | `bind_bookmark_variable_short_length` | A VARIABLE bookmark buffer other than 8 bytes is `HY090` | `SQL_ERROR`/`HY090` at bind | bind `SQL_SUCCESS`; fetch `22001` (deviation) |
 | `bind_bookmark_variable_forward_only` | A forward-only cursor has no bookmark: the bound cell is `SQL_NULL_DATA` | `SQL_SUCCESS`; indicator `SQL_NULL_DATA` | `SQL_ERROR`/`07009` (deviation) |
 | `fetch_scroll_static_bookmark_roundtrip` | Bind column 0, fetch row 1 for its bookmark, point `FETCH_BOOKMARK_PTR` at it, fetch by bookmark, get row 1 | `SQL_SUCCESS` twice; `SQLGetData(1)` = "1" | same |
-| `fetch_scroll_static_bookmark_offset` | Bookmark row 1 + offset 1 starts row 2 (rowset 2) | `SQL_SUCCESS`; `SQLGetData(1)` = `HYC00` (block rowset, `SQL_GD_BLOCK` unadvertised) | `SQL_SUCCESS`; `SQLGetData(1)` = "2" (deviation) |
+| `fetch_scroll_static_bookmark_offset` | Bookmark row 1 + offset 1 starts row 2 (rowset 2); block `SQLGetData(1)` reads the positioned row (ADR decision 15) | `SQL_SUCCESS`; `SQLGetData(1)` = "2" | same |
 | `fetch_scroll_static_bookmark_null_ptr` | A null `FETCH_BOOKMARK_PTR` is `HY111` | `SQL_ERROR`/`HY111` | same |
 | `fetch_scroll_static_bookmark_zero` | Bookmark 0 is `HY111` | `SQL_ERROR`/`HY111` | same |
 | `fetch_scroll_static_bookmark_out_of_range` | Bookmark 99 is `HY111` | `SQL_ERROR`/`HY111` | same |
@@ -2023,7 +2030,7 @@ cell). The capture and the replay record only `{column, indicator}` for a
 column-0 binding, because the bookmark bytes and length are driver-defined.
 `set_use_bookmarks_on` was widened to set VARIABLE and read the value back.
 
-Replayed (11). These match the capture and run green:
+Replayed (12). These match the capture and run green:
 
 - `set_use_bookmarks_prepared` — `HY011` on both.
 - `get_data_bookmark_off` — `07009` on both.
@@ -2032,10 +2039,12 @@ Replayed (11). These match the capture and run green:
 - `set_use_bookmarks_on`, `set_use_bookmarks_fixed`,
   `fetch_scroll_static_bookmark_roundtrip`, `fetch_scroll_static_bookmark_null_ptr`,
   `fetch_scroll_static_bookmark_zero`, `fetch_scroll_static_bookmark_out_of_range`,
-  `get_data_bookmark_variable`, `extended_fetch_bookmark_invalid` — the capture
-  agrees with the flex expectation in each.
+  `fetch_scroll_static_bookmark_offset`, `get_data_bookmark_variable`,
+  `extended_fetch_bookmark_invalid` — the capture agrees with the flex
+  expectation in each. The offset scenario's block `SQLGetData(1)` reads the
+  positioned row (ADR decision 15).
 
-`PENDING_REPLAY` (9), each a capture deviation because the capture is never
+`PENDING_REPLAY` (8), each a capture deviation because the capture is never
 the host expectation:
 
 | Scenario | Flex outcome | Capture outcome |
@@ -2047,15 +2056,11 @@ the host expectation:
 | `bind_bookmark_variable_short_length` | bind `HY090` | bind `SQL_SUCCESS`, fetch `22001` |
 | `bind_bookmark_variable_forward_only` | fetch writes `SQL_NULL_DATA` | fetch `07009` |
 | `fetch_scroll_static_bookmark_forward_only` | `HY106` | `HY111` |
-| `fetch_scroll_static_bookmark_offset` | `SQLFetchScroll` `SQL_SUCCESS`; `SQLGetData(1)` `HYC00` (block rowset, `SQL_GD_BLOCK` unadvertised) | `SQL_SUCCESS`; `SQLGetData(1)` = "2" |
 | `get_data_bookmark_wrong_target` | `HY003` | `07006` |
 
 `PENDING_REPLAY` is checked before the call-mapping and capture policy, so
 these stay pending deliberately; none is an expected-outcome change to make
-code pass. The offset scenario is the same ADR 0010 decision 5 gap as
-`fetch_scroll_get_data_scrollable_rowset_two`: SQLSRV32 supports block
-`SQLGetData` on a scrollable rowset, while flex keeps `SQL_GD_BLOCK`
-unadvertised and returns `HYC00`.
+code pass.
 
 ### Conflicts and coverage gaps
 
@@ -2081,12 +2086,6 @@ unadvertised and returns `HYC00`.
   orientation on a forward-only cursor and `HY111` for an invalid bookmark.
   SQLSRV32 validates the literal bookmark first and returns `HY111`; flex
   returns `HY106` (orientation gate before the pointer), per decision 12.
-- **Block `SQLGetData` on the offset scenario.**
-  `fetch_scroll_static_bookmark_offset` uses a rowset of 2 and then
-  `SQLGetData(1)`. SQLSRV32 supports block `SQLGetData` on a scrollable
-  rowset; flex keeps `SQL_GD_BLOCK` unadvertised and returns `HYC00` (ADR 0010
-  decision 5), the same deviation as
-  `fetch_scroll_get_data_scrollable_rowset_two`.
 - **Broader variable-bookmark truncation.** The SQLGetData comment says a
   variable bookmark truncated by `SQLGetData` warns `01004`, while one
   truncated by `SQLFetch`/`SQLFetchScroll` is `SQL_ERROR`/`22001`. No scenario

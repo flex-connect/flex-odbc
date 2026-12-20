@@ -5815,7 +5815,7 @@ fn fetch_block_rowset_getdata_and_row_number_through_the_dll() {
                 *b"24000"
             );
 
-            // SQL_GETDATA_EXTENSIONS stays ANY_COLUMN | ANY_ORDER.
+            // SQL_GETDATA_EXTENSIONS advertises ANY_COLUMN | ANY_ORDER | BLOCK.
             let mut mask: u32 = 0;
             let mut length: i16 = 0;
             assert_eq!(
@@ -5828,7 +5828,7 @@ fn fetch_block_rowset_getdata_and_row_number_through_the_dll() {
                 ),
                 SQL_SUCCESS
             );
-            assert_eq!(mask, 3);
+            assert_eq!(mask, 7);
 
             assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
             assert_eq!(disconnect(dbc), SQL_SUCCESS);

@@ -9,6 +9,8 @@
   Decision 13 adds positioned `SQL_POSITION`/`SQL_REFRESH`/`SQL_UPDATE`/
   `SQL_DELETE` (task `9-sqlsetpos-positioned-updates`). Decision 14 implements
   the bookmark descriptor record (task `9-bookmark-descriptor-record`).
+  Decision 15 advertises `SQL_GD_BLOCK` and allows `SQLGetData` on a scrollable
+  block rowset (task `block-cursor-sqlgetdata`).
   Decision 10 lists the remaining deferred cursor features.
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
@@ -329,8 +331,8 @@ cursor does the same. A stale or bogus handle is `SQL_INVALID_HANDLE`.
   offset applied to every row.
 - `SQLGetData` on a block rowset follows the reference's split: a forward-only
   cursor with rowset size greater than 1 is `HY109`; a scrollable cursor with
-  rowset size greater than 1 is `HYC00`, because `SQL_GD_BLOCK` stays
-  unadvertised. With rowset size 1 it reads the positioned row as today.
+  rowset size greater than 1 reads the positioned row (decision 15). With
+  rowset size 1 it reads the positioned row as today.
 - `SQL_ATTR_RETRIEVE_DATA` is honored. `SQL_RD_ON` (the default) retrieves and
   writes bound columns as before. `SQL_RD_OFF` positions the cursor and writes
   the row status, rows-fetched, and `SQL_ATTR_ROW_NUMBER` outputs without
@@ -475,9 +477,9 @@ The deprecated ODBC 2.x `SQL_FETCH_DIRECTION` and `SQL_STATIC_SENSITIVITY`
 information types are answered for 2.x applications, consistently with
 `SQL_SCROLL_OPTIONS` and the static cursor's insensitivity.
 
-`SQL_GETDATA_EXTENSIONS` stays `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER`; adding
-`SQL_GD_BLOCK` would change the block-rowset `SQLGetData` contract and is not
-part of this ADR.
+`SQL_GETDATA_EXTENSIONS` is `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER |
+SQL_GD_BLOCK` (7); decision 15 adds `SQL_GD_BLOCK` and the scrollable
+block-rowset `SQLGetData` contract.
 
 ### 9. Memory bounds and failure
 
@@ -731,6 +733,34 @@ are driver-defined and reported from the written fields.
 `SQL_DESC_DATA_PTR` clears the data pointer and unbinds the record is
 descriptor-wide behavior, not specific to the bookmark record, and is
 unchanged. Recorded in `docs/deferred.md`.
+
+### 15. Block SQLGetData on a scrollable rowset (amends decisions 5 and 8)
+
+The reference's `SQL_GETDATA_EXTENSIONS` defines `SQL_GD_BLOCK` as "SQLGetData
+can be called for an unbound column in any row in a block (where the rowset
+size is greater than 1) of data after positioning to that row with SQLSetPos."
+The `SQLGetData` reference also says `HYC00` for multiple rows in
+`SQLFetchScroll` "does not apply to drivers that return the SQL_GD_BLOCK
+bitmask", and keeps `HY109` for a forward-only cursor with rowset size greater
+than one. Decision 5's `HYC00` for a scrollable block rowset was a consequence
+of leaving `SQL_GD_BLOCK` unadvertised; this decision advertises it and
+implements the contract.
+
+**Advertised mask.** `SQLGetInfo(SQL_GETDATA_EXTENSIONS)` returns
+`SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER | SQL_GD_BLOCK` (7). The value is
+host-local and connection-scoped like the other host-owned `SQLGetInfo` values.
+
+**Scrollable block rowset.** With a static (scrollable) cursor and rowset size
+greater than 1, `SQLGetData` reads the positioned row of the current rowset:
+the first row of the rowset after a fetch, or the row named by
+`SQLSetPos(SQL_POSITION, RowNumber)` after positioning (decision 13 already
+positions the cursor on the target row). A partial rowset reads its first
+fetched row. `SQL_ATTR_RETRIEVE_DATA = SQL_RD_OFF` does not change this: the
+fetch suppresses bound-column retrieval only, and `SQLGetData` still reads the
+positioned row. `SQLGetData(0)` reads the positioned row's bookmark in the
+effective bookmark mode. The consumed-column, `SQL_NO_DATA`, `24000`, and
+`07009` rules are unchanged. A forward-only cursor with rowset size greater
+than 1 stays `HY109`; rowset size 1 is unchanged. No wire change.
 
 ## Alternatives considered
 
