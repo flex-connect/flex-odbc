@@ -110,8 +110,8 @@ Quotes are verbatim.
 - `HYT00`: "The query timeout period expired before the data source returned
   the requested result set." `HYT01`: "The connection timeout period expired
   before the data source responded to the request."
-- Returns: `SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO`, `SQL_ERROR`,
-  `SQL_INVALID_HANDLE`, `SQL_NO_DATA`.
+- Returns: `SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO`, `SQL_NEED_DATA`,
+  `SQL_STILL_EXECUTING`, `SQL_ERROR`, `SQL_INVALID_HANDLE`.
 
 ### SQLMoreResults
 
