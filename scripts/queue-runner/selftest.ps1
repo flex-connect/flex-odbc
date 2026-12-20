@@ -2909,6 +2909,19 @@ function Invoke-FixtureFreezeSelfTests {
         Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'no recorded fixture commit (fixture-committed event has no commit)') 'fixture-freeze-no-commit' ("expected fail closed; got Ok=$($r.Ok) Reason=$($r.Reason)")
         Write-Host 'PASS fixture-freeze-no-commit'
 
+        # A tooling fix task skips the tester and fixture stages, so it has no
+        # fixture-committed event. The guard must not block its delivery.
+        $toolingTask = New-FfTask 'ff-tooling' 'reviewed' @()
+        $toolingTask | Add-Member -NotePropertyName tooling_fix_for -NotePropertyValue 'origin-task'
+        $r = Test-FixtureFreezeForTask $toolingTask $repo
+        Assert-FfTrue ($r.Ok -and $r.Skipped) 'fixture-freeze-tooling-skip' ("expected skipped/ok; got Ok=$($r.Ok) Skipped=$($r.Skipped) Reason=$($r.Reason)")
+        Write-Host 'PASS fixture-freeze-tooling-skip'
+
+        $noEvent = New-FfTask 'ff-no-event' 'reviewed' @()
+        $r = Test-FixtureFreezeForTask $noEvent $repo
+        Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'no recorded fixture commit (fixture-committed event has no commit)') 'fixture-freeze-no-event' ("expected fail closed; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS fixture-freeze-no-event'
+
         $violationTask = New-FfTask 'ff-violation' 'reviewed' @(
             [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $violationInfo.Fixture }
         )
@@ -2959,6 +2972,20 @@ function Invoke-FixtureFreezeSelfTests {
         Assert-FfTrue $guard.Ok 'runner-reviewed-clean' ("expected the guard to pass; got Ok=$($guard.Ok) Message=$($guard.Message)")
         Assert-FfEqual $task.status 'claimed' 'runner-reviewed-clean' 'the task is not blocked'
         Write-Host 'PASS runner-reviewed-clean'
+
+        # --- runner behavior: tooling fix task with no fixture commit --------
+        # A tooling fix task skips the fixture stage; the delivery guard must
+        # not block it for a missing fixture commit.
+        $toolingReviewed = New-FfTask 'tooling-reviewed' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $info.Head; status = '' }
+        )
+        $toolingReviewed | Add-Member -NotePropertyName tooling_fix_for -NotePropertyValue 'origin-task'
+        Write-FfQueue @($toolingReviewed)
+        $guard = Test-DeliveryGuard 'tooling-reviewed'
+        $task = Find-Task (Read-Queue) 'tooling-reviewed'
+        Assert-FfTrue $guard.Ok 'runner-tooling-reviewed' ("expected the guard to pass; got Ok=$($guard.Ok) Message=$($guard.Message)")
+        Assert-FfEqual $task.status 'claimed' 'runner-tooling-reviewed' 'the task is not blocked'
+        Write-Host 'PASS runner-tooling-reviewed'
 
         # --- runner behavior: pr_open resumed with a changed tree -----------
         $prOpenDirty = New-FfTask 'pr-open-dirty' 'pr_open' @(
@@ -3056,6 +3083,42 @@ function Invoke-FixtureFreezeSelfTests {
         Assert-FfEqual $task.status 'blocked' 'runner-violation-other-branch' 'the task is blocked'
         Assert-FfEqual ([string]$task.progress[-1].event) 'fixture-freeze-blocked' 'runner-violation-other-branch' 'the progress event is fixture-freeze-blocked'
         Write-Host 'PASS runner-violation-other-branch'
+
+        # --- runner behavior: triage fix after reviewer-start ----------------
+        # A runner-recorded triage fix advances the branch tip past the last
+        # reviewer-start snapshot. The guard accepts the gated fix commit.
+        $triageFixRepo = Join-Path $temp 'triage-fix'
+        $triageFixInfo = New-FfRepo $triageFixRepo
+        Set-Content -LiteralPath (Join-Path $triageFixRepo 'fix.txt') -Value 'fix' -Encoding utf8
+        & git -C $triageFixRepo add -- fix.txt
+        & git -C $triageFixRepo commit -q -m 'triage fix'
+        $triageFixTip = ((& git -C $triageFixRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $script:RepoRoot = $triageFixRepo
+        $triageFixTask = New-FfTask 'triage-fix' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $triageFixInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'triage-fix'; detail = 'triage fix'; commit = $triageFixTip }
+        )
+        $r = Test-ReviewerTreeUnchanged $triageFixTask $triageFixRepo
+        Assert-FfTrue $r.Ok 'reviewer-tree-triage-fix' ("expected the gated fix commit to pass; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-triage-fix'
+
+        # A triage-fix event before the last reviewer-start does not bypass the
+        # guard: the reviewer-start snapshot is newer.
+        $staleFixTask = New-FfTask 'triage-fix-stale' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'triage-fix'; detail = 'triage fix'; commit = $triageFixTip },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $triageFixInfo.Head; status = '' }
+        )
+        $r = Test-ReviewerTreeUnchanged $staleFixTask $triageFixRepo
+        Assert-FfTrue ((-not $r.Ok) -and ([string]$r.Reason).StartsWith('tip ')) 'reviewer-tree-triage-fix-stale' ("expected a tip mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-triage-fix-stale'
+
+        # A triage-fix event whose commit is not the branch tip still fails.
+        Set-Content -LiteralPath (Join-Path $triageFixRepo 'later.txt') -Value 'later' -Encoding utf8
+        & git -C $triageFixRepo add -- later.txt
+        & git -C $triageFixRepo commit -q -m 'later commit'
+        $r = Test-ReviewerTreeUnchanged $triageFixTask $triageFixRepo
+        Assert-FfTrue ((-not $r.Ok) -and ([string]$r.Reason).StartsWith('tip ')) 'reviewer-tree-triage-fix-later' ("expected a tip mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-triage-fix-later'
     } finally {
         $script:RepoRoot = $savedRepoRoot
         $QueuePath = $savedQueuePath

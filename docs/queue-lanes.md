@@ -914,13 +914,19 @@ checkpoint fields above). The runner reads them in two guards:
   A missing recorded commit fails with
   `no recorded fixture commit (fixture-committed event has no commit)`; an
   unresolvable task branch fails with `cannot resolve task branch '<branch>'`.
+  A tooling fix task (`tooling_fix_for` set) skips the tester and fixture
+  stages, so it has no fixture commit; the guard returns skipped/ok. Its diff
+  is restricted to `scripts/` and `docs/` by the delivery guard.
 - `Test-ReviewerTreeUnchanged` compares the recorded `tip` with the task branch
   tip, and compares the recorded `status` with `git status --porcelain` when the
   worktree is at that tip. No `reviewer-start` event is skipped; missing fields
   fail with `reviewer-start has no recorded tip/status`; a tip change reports
   `tip <recorded> -> <branch-tip>`; a status change reports
-  `working tree changed during review`. The reviewer must use `$env:TEMP` for
-  scratch files or clean them up, because untracked files count.
+  `working tree changed during review`. A `triage-fix` event recorded after the
+  last `reviewer-start` whose `commit` is the task branch tip is accepted: the
+  runner gated that commit and it advances the tip past the reviewed snapshot.
+  The reviewer must use `$env:TEMP` for scratch files or clean them up, because
+  untracked files count.
 
 Both guards evaluate the task branch, not the lane worktree's current HEAD, so
 a lane worktree left on another branch does not produce a false
