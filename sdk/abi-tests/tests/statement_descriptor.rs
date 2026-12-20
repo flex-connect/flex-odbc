@@ -6402,6 +6402,13 @@ fn assert_ipd_length_precision_scale(
 /// concise type and `SQL_DESC_DATETIME_INTERVAL_CODE` on the APD, ARD, and IPD
 /// for both the ODBC 3.x (91/92/93) and 2.x (9/10/11) identifiers, and
 /// `SQLGetDescField`/`W` and `SQLGetDescRec`/`W` report the same fields.
+///
+/// Also covers the reference-derived `SQL_DESC_DATETIME_INTERVAL_CODE`
+/// re-derivation through the real DLL: a subcode write re-derives
+/// `SQL_DESC_CONCISE_TYPE` for a datetime or interval effective type (explicit
+/// concise records and `SQLBindCol`/`SQLBindParameter` binding-derived
+/// records), while a non-datetime record keeps its concise type and the
+/// verbose `SQL_DESC_TYPE` path is unchanged.
 #[test]
 fn datetime_descriptor_fields_through_the_dll() {
     let mock = mock_sidecar_path();
@@ -6438,13 +6445,16 @@ fn datetime_descriptor_fields_through_the_dll() {
         unsafe { library.get(b"SQLGetDescRec\0") }.expect("SQLGetDescRec");
     let get_desc_rec_w: Symbol<'_, GetDescRecWFn> =
         unsafe { library.get(b"SQLGetDescRecW\0") }.expect("SQLGetDescRecW");
+    let set_desc_field: Symbol<'_, SetDescFieldFn> =
+        unsafe { library.get(b"SQLSetDescField\0") }.expect("SQLSetDescField");
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut dbc: SqlHandle = std::ptr::null_mut();
     let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut desc: SqlHandle = std::ptr::null_mut();
 
     // SAFETY: the driver owns whatever it allocates; every handle is freed
-    // below (the statement before the connection).
+    // below (the descriptor and statement before the connection).
     unsafe {
         assert_eq!(
             alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
@@ -6472,6 +6482,7 @@ fn datetime_descriptor_fields_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut desc), SQL_SUCCESS);
 
         let mut ard: SqlHandle = std::ptr::null_mut();
         let mut apd: SqlHandle = std::ptr::null_mut();
@@ -6726,6 +6737,329 @@ fn datetime_descriptor_fields_through_the_dll() {
             );
         }
 
+        // The reference-derived SQL_DESC_DATETIME_INTERVAL_CODE re-derivation:
+        // a subcode write re-derives SQL_DESC_CONCISE_TYPE for a datetime or
+        // interval effective type, while a non-datetime record keeps its
+        // concise type and the verbose SQL_DESC_TYPE path is unchanged.
+        let numeric = |handle: SqlHandle, rec: i16, field: u16| -> (SqlReturn, isize) {
+            let mut value: isize = 0;
+            let code = get_desc_field(
+                handle,
+                rec,
+                field,
+                (&mut value as *mut isize).cast(),
+                0,
+                std::ptr::null_mut(),
+            );
+            (code, value)
+        };
+        let set_numeric = |handle: SqlHandle, rec: i16, field: u16, value: isize| {
+            set_desc_field(handle, rec, field, descriptor_integer(value), 0)
+        };
+
+        // An explicit concise datetime record: SQL_TYPE_DATE (91) with subcode
+        // SQL_CODE_TIME (2) re-derives SQL_TYPE_TIME (92) and reads
+        // SQL_DATETIME (9).
+        assert_eq!(
+            set_numeric(desc, 1, SQL_DESC_CONCISE_TYPE, isize::from(SQL_TYPE_DATE)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(desc, 1, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_TYPE_DATE))
+        );
+        assert_eq!(
+            set_numeric(
+                desc,
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                isize::from(SQL_CODE_TIME)
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(desc, 1, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_TYPE_TIME))
+        );
+        assert_eq!(
+            numeric(desc, 1, SQL_DESC_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            numeric(desc, 1, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, isize::from(SQL_CODE_TIME))
+        );
+
+        // An explicit concise interval record: SQL_INTERVAL_YEAR (101) with
+        // subcode 2 re-derives SQL_INTERVAL_MONTH (102) and reads SQL_INTERVAL
+        // (10).
+        const SQL_INTERVAL_MONTH: i16 = 102;
+        assert_eq!(
+            set_numeric(
+                desc,
+                2,
+                SQL_DESC_CONCISE_TYPE,
+                isize::from(SQL_INTERVAL_YEAR)
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_numeric(desc, 2, SQL_DESC_DATETIME_INTERVAL_CODE, 2),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(desc, 2, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_INTERVAL_MONTH))
+        );
+        assert_eq!(
+            numeric(desc, 2, SQL_DESC_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_INTERVAL))
+        );
+        assert_eq!(
+            numeric(desc, 2, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, 2)
+        );
+
+        // A binding-derived datetime effective type re-derives on a subcode
+        // write: the ARD binding's C target type.
+        assert_eq!(
+            bind_col(
+                stmt,
+                1,
+                SQL_C_TYPE_DATE,
+                data.as_mut_ptr().cast(),
+                data.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(ard, 1, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_C_TYPE_DATE))
+        );
+        assert_eq!(
+            set_numeric(
+                ard,
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                isize::from(SQL_CODE_TIME)
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(ard, 1, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_TYPE_TIME))
+        );
+        assert_eq!(
+            numeric(ard, 1, SQL_DESC_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            numeric(ard, 1, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, isize::from(SQL_CODE_TIME))
+        );
+
+        // The IPD binding's SQL parameter type.
+        assert_eq!(
+            bind_parameter(
+                stmt,
+                1,
+                SQL_PARAM_INPUT,
+                SQL_C_TYPE_DATE,
+                SQL_TYPE_DATE,
+                10,
+                0,
+                data.as_mut_ptr().cast(),
+                data.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(ipd, 1, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_TYPE_DATE))
+        );
+        assert_eq!(
+            set_numeric(
+                ipd,
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                isize::from(SQL_CODE_TIME)
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(ipd, 1, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_TYPE_TIME))
+        );
+        assert_eq!(
+            numeric(ipd, 1, SQL_DESC_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            numeric(ipd, 1, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, isize::from(SQL_CODE_TIME))
+        );
+
+        // An APD binding-derived datetime record: the binding's C value type
+        // selects the datetime family and the subcode write re-derives the
+        // concise type.
+        assert_eq!(
+            bind_parameter(
+                stmt,
+                1,
+                SQL_PARAM_INPUT,
+                SQL_C_TYPE_DATE,
+                SQL_TYPE_DATE,
+                10,
+                0,
+                data.as_mut_ptr().cast(),
+                data.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(apd, 1, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_C_TYPE_DATE))
+        );
+        assert_eq!(
+            set_numeric(
+                apd,
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                isize::from(SQL_CODE_TIME)
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(apd, 1, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_TYPE_TIME))
+        );
+        assert_eq!(
+            numeric(apd, 1, SQL_DESC_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            numeric(apd, 1, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, isize::from(SQL_CODE_TIME))
+        );
+
+        // A binding-derived interval record: the ARD binding's interval C
+        // target type selects the interval family and the subcode write
+        // re-derives the concise interval type.
+        assert_eq!(
+            bind_col(
+                stmt,
+                1,
+                SQL_INTERVAL_YEAR,
+                data.as_mut_ptr().cast(),
+                data.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(ard, 1, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_INTERVAL_YEAR))
+        );
+        assert_eq!(
+            set_numeric(ard, 1, SQL_DESC_DATETIME_INTERVAL_CODE, 2),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(ard, 1, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_INTERVAL_MONTH))
+        );
+        assert_eq!(
+            numeric(ard, 1, SQL_DESC_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_INTERVAL))
+        );
+        assert_eq!(
+            numeric(ard, 1, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, 2)
+        );
+
+        // A non-datetime record keeps its concise type and stores the code
+        // override.
+        assert_eq!(
+            set_numeric(desc, 3, SQL_DESC_CONCISE_TYPE, isize::from(SQL_C_CHAR)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_numeric(
+                desc,
+                3,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                isize::from(SQL_CODE_TIME)
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(desc, 3, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_C_CHAR))
+        );
+        assert_eq!(
+            numeric(desc, 3, SQL_DESC_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_C_CHAR))
+        );
+        assert_eq!(
+            numeric(desc, 3, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, isize::from(SQL_CODE_TIME))
+        );
+
+        // The existing verbose SQL_DESC_TYPE path is unchanged: a verbose
+        // datetime type derives its concise type from the subcode, and a later
+        // subcode write updates it.
+        assert_eq!(
+            set_numeric(desc, 4, SQL_DESC_TYPE, isize::from(SQL_DATETIME)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_numeric(
+                desc,
+                4,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                isize::from(SQL_CODE_TIMESTAMP)
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(desc, 4, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_TYPE_TIMESTAMP))
+        );
+        assert_eq!(
+            numeric(desc, 4, SQL_DESC_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            numeric(desc, 4, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, isize::from(SQL_CODE_TIMESTAMP))
+        );
+
+        // The verbose interval path is unchanged too.
+        assert_eq!(
+            set_numeric(desc, 5, SQL_DESC_TYPE, isize::from(SQL_INTERVAL)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_numeric(desc, 5, SQL_DESC_DATETIME_INTERVAL_CODE, 1),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(desc, 5, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_INTERVAL_YEAR))
+        );
+        assert_eq!(
+            numeric(desc, 5, SQL_DESC_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_INTERVAL))
+        );
+        assert_eq!(
+            numeric(desc, 5, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, 1)
+        );
+
+        assert_eq!(free(SQL_HANDLE_DESC, desc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);

@@ -1566,10 +1566,21 @@ impl Descriptor {
                 grow_records(&mut records, index);
                 let record = &mut records[index];
                 record.overrides.datetime_interval_code = Some(value);
-                // A verbose `SQL_DESC_TYPE` write derives its concise type from
-                // the subcode, so a later subcode write updates it.
+                // The reference's interdependence rule: setting the subcode
+                // also sets `SQL_DESC_TYPE` and `SQL_DESC_CONCISE_TYPE`. A
+                // verbose `SQL_DESC_TYPE` write stores its family; otherwise
+                // the record's effective type selects the family, and a
+                // non-datetime or unset type keeps the override-only behavior.
                 if let Some(verbose) = record.overrides.verbose_type {
                     record.overrides.concise_type = Some(concise_type_for_subtype(verbose, code));
+                } else if let Some(type_code) = self.effective_type(record) {
+                    if ColumnFamily::of(type_code) == ColumnFamily::DateTime {
+                        record.overrides.concise_type =
+                            Some(concise_type_for_subtype(SQL_DATETIME, code));
+                    } else if is_interval_type(type_code) {
+                        record.overrides.concise_type =
+                            Some(concise_type_for_subtype(SQL_INTERVAL_TYPE_CODE, code));
+                    }
                 }
                 Ok(())
             }
@@ -1757,12 +1768,13 @@ mod tests {
     };
     use crate::odbc::convert::types::{
         SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT,
-        SQL_C_NUMERIC, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_ULONG, SQL_CHAR, SQL_CODE_DATE,
-        SQL_CODE_TIME, SQL_CODE_TIMESTAMP, SQL_DATE, SQL_DATETIME, SQL_DECIMAL, SQL_DOUBLE,
-        SQL_FLOAT, SQL_INTEGER, SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_HOUR_TO_SECOND,
-        SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_SECOND, SQL_LONGVARBINARY, SQL_LONGVARCHAR,
-        SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE,
-        SQL_TYPE_TIME, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
+        SQL_C_NUMERIC, SQL_C_SLONG, SQL_C_TYPE_DATE, SQL_C_TYPE_TIMESTAMP, SQL_C_ULONG, SQL_CHAR,
+        SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP, SQL_DATE, SQL_DATETIME, SQL_DECIMAL,
+        SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER, SQL_INTERVAL_DAY_TO_SECOND,
+        SQL_INTERVAL_HOUR_TO_SECOND, SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_MONTH,
+        SQL_INTERVAL_SECOND, SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL,
+        SQL_SMALLINT, SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME,
+        SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
     };
     use crate::odbc::handles::{DbcId, DescriptorParent, StmtId};
     use crate::odbc::result_set::BookmarkMode;
@@ -6323,6 +6335,367 @@ mod tests {
                 DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_SLONG)),
             ),
             Err(DescriptorSetError::InvalidIndex)
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn datetime_interval_code_write_rederives_concise_type_for_datetime_and_interval_records() {
+        // An explicit concise datetime record: a subcode write re-derives the
+        // concise type from the subcode and keeps SQL_DESC_TYPE in the
+        // SQL_DATETIME family.
+        let explicit = Descriptor::explicit(DbcId::from(1));
+        explicit
+            .set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_TYPE_DATE)),
+            )
+            .expect("concise date");
+        explicit
+            .set_field(
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_CODE_TIME)),
+            )
+            .expect("subcode");
+        let record = explicit.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_TYPE_TIME))
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(SQLLEN::from(SQL_CODE_TIME))
+        );
+        assert_eq!(
+            explicit.desc_rec_numeric(&record, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_DATETIME))
+        );
+
+        // An explicit concise interval record: the subcode write re-derives
+        // the interval concise type and SQL_DESC_TYPE reads SQL_INTERVAL.
+        let interval = Descriptor::explicit(DbcId::from(2));
+        interval
+            .set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_INTERVAL_YEAR)),
+            )
+            .expect("concise interval year");
+        interval
+            .set_field(
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                DescriptorFieldValue::Integer(2), // SQL_CODE_MONTH
+            )
+            .expect("subcode");
+        let record = interval.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_INTERVAL_MONTH))
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_INTERVAL_TYPE_CODE))
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(2)
+        );
+
+        // An ODBC 2.x concise datetime record (SQL_DATE 9) is in the datetime
+        // family and re-derives to the ODBC 3.x concise type.
+        let legacy = Descriptor::explicit(DbcId::from(3));
+        legacy
+            .set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_DATE)),
+            )
+            .expect("concise 2.x date");
+        legacy
+            .set_field(
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_CODE_TIME)),
+            )
+            .expect("subcode");
+        let record = legacy.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_TYPE_TIME))
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_DATETIME))
+        );
+
+        // A binding-derived datetime effective type re-derives on a subcode
+        // write: the ARD binding's C target type.
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
+        ard.bind_column(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_TYPE_DATE,
+                target_value: 0x1000,
+                buffer_length: 0,
+                indicator: 0x2000,
+                octet_length: 0x2000,
+            },
+        )
+        .expect("bind column");
+        ard.set_field(
+            1,
+            SQL_DESC_DATETIME_INTERVAL_CODE,
+            DescriptorFieldValue::Integer(SQLLEN::from(SQL_CODE_TIME)),
+        )
+        .expect("subcode");
+        let record = ard.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Ard), SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_TYPE_TIME))
+        );
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Ard), SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Ard), SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(SQLLEN::from(SQL_CODE_TIME))
+        );
+
+        // The IPD binding's SQL parameter type.
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1));
+        ipd.bind_parameter(
+            1,
+            ParameterBinding {
+                value_type: SQL_C_TYPE_DATE,
+                parameter_type: SQL_TYPE_DATE,
+                parameter_kind: SQL_PARAM_INPUT,
+                value: 0x1000,
+                buffer_length: 0,
+                indicator: 0x2000,
+                column_size: 10,
+                decimal_digits: 0,
+                source_precision: 0,
+                source_scale: 0,
+            },
+        )
+        .expect("bind parameter");
+        ipd.set_field(
+            1,
+            SQL_DESC_DATETIME_INTERVAL_CODE,
+            DescriptorFieldValue::Integer(SQLLEN::from(SQL_CODE_TIME)),
+        )
+        .expect("subcode");
+        let record = ipd.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Ipd), SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_TYPE_TIME))
+        );
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Ipd), SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Ipd), SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(SQLLEN::from(SQL_CODE_TIME))
+        );
+
+        // An APD binding-derived datetime record: the binding's C value type
+        // selects the datetime family and the subcode write re-derives the
+        // concise type.
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(1));
+        apd.bind_parameter(
+            1,
+            ParameterBinding {
+                value_type: SQL_C_TYPE_DATE,
+                parameter_type: SQL_TYPE_DATE,
+                parameter_kind: SQL_PARAM_INPUT,
+                value: 0x1000,
+                buffer_length: 0,
+                indicator: 0x2000,
+                column_size: 10,
+                decimal_digits: 0,
+                source_precision: 0,
+                source_scale: 0,
+            },
+        )
+        .expect("bind parameter");
+        apd.set_field(
+            1,
+            SQL_DESC_DATETIME_INTERVAL_CODE,
+            DescriptorFieldValue::Integer(SQLLEN::from(SQL_CODE_TIME)),
+        )
+        .expect("subcode");
+        let record = apd.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Apd), SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_TYPE_TIME))
+        );
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Apd), SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Apd), SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(SQLLEN::from(SQL_CODE_TIME))
+        );
+
+        // A binding-derived interval record: the ARD binding's interval C
+        // target type selects the interval family and the subcode write
+        // re-derives the concise interval type.
+        let interval_ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(2));
+        interval_ard
+            .bind_column(
+                1,
+                ColumnBinding {
+                    target_type: SQL_INTERVAL_YEAR,
+                    target_value: 0x1000,
+                    buffer_length: 0,
+                    indicator: 0x2000,
+                    octet_length: 0x2000,
+                },
+            )
+            .expect("bind column");
+        interval_ard
+            .set_field(
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                DescriptorFieldValue::Integer(2), // SQL_CODE_MONTH
+            )
+            .expect("subcode");
+        let record = interval_ard.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Ard), SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_INTERVAL_MONTH))
+        );
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Ard), SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_INTERVAL_TYPE_CODE))
+        );
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Ard), SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(2)
+        );
+
+        // A non-datetime record keeps its concise type and stores the code
+        // override.
+        let character = Descriptor::explicit(DbcId::from(4));
+        character
+            .set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_CHAR)),
+            )
+            .expect("concise char");
+        character
+            .set_field(
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_CODE_TIME)),
+            )
+            .expect("subcode");
+        let record = character.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_C_CHAR))
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_C_CHAR))
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(SQLLEN::from(SQL_CODE_TIME))
+        );
+
+        // An unset effective type keeps the override-only behavior: the code
+        // is stored and no concise type is derived.
+        let unset = Descriptor::explicit(DbcId::from(5));
+        unset
+            .set_field(
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_CODE_TIME)),
+            )
+            .expect("subcode");
+        let record = unset.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_CONCISE_TYPE),
+            Some(0)
+        );
+        assert_eq!(record.descriptor_numeric(None, SQL_DESC_TYPE), Some(0));
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(SQLLEN::from(SQL_CODE_TIME))
+        );
+
+        // The existing verbose SQL_DESC_TYPE path is unchanged: a verbose
+        // datetime type derives its concise type from the subcode, and a later
+        // subcode write updates it.
+        let verbose = Descriptor::explicit(DbcId::from(6));
+        verbose
+            .set_field(
+                1,
+                SQL_DESC_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_DATETIME)),
+            )
+            .expect("verbose datetime");
+        verbose
+            .set_field(
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_CODE_TIMESTAMP)),
+            )
+            .expect("subcode");
+        let record = verbose.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_TYPE_TIMESTAMP))
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(SQLLEN::from(SQL_CODE_TIMESTAMP))
+        );
+
+        // The verbose interval path is unchanged too.
+        let verbose_interval = Descriptor::explicit(DbcId::from(7));
+        verbose_interval
+            .set_field(
+                1,
+                SQL_DESC_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_INTERVAL_TYPE_CODE)),
+            )
+            .expect("verbose interval");
+        verbose_interval
+            .set_field(
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                DescriptorFieldValue::Integer(1),
+            )
+            .expect("subcode");
+        let record = verbose_interval.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_INTERVAL_YEAR))
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_INTERVAL_TYPE_CODE))
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(1)
         );
     }
 }

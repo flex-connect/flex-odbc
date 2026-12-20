@@ -24,11 +24,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: decide whether to add `csharp`/`java-kotlin`/`actions` to the CodeQL matrix, enable GitHub Code Quality, or accept the gap; revisit when the samples ship in a release, a C#/Java sidecar becomes a supported implementation, a C#/Java security issue appears, or CI has budget for a compiled-language CodeQL build.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-static-analysis-coverage-codeql-rust-only`
 
-### DEF-2026-12-19-datetime-interval-code-write-does-not-rederive-the-concise-type — A `SQL_DESC_DATETIME_INTERVAL_CODE` write does not re-derive the concise type on a concise datetime/interval record — open
-- Function: SQLSetDescField
-- Needed: derive `SQL_DESC_CONCISE_TYPE` from the subcode for any datetime/interval effective type (not only a verbose `SQL_DESC_TYPE` write), update the phase-5 spec's override rule, and add a test; separate fix PR per D4.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-datetime-interval-code-write-does-not-rederive-the-concise-type`
-
 ### DEF-2026-12-19-sql-describe-param-timeout-sqlstate — `SQLDescribeParam` timeout SQLSTATE `HYT00` vs the reference's `HYT01` — open
 - Function: SQLDescribeParam
 - Needed: decide whether to keep `HYT00` (documented deviation) or switch to `HYT01`; update the spec/test if changed.
