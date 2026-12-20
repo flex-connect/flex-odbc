@@ -931,6 +931,14 @@ impl ResultSet {
             );
             return SQL_ERROR;
         };
+        if !self.cursor.current_is_valid() {
+            diags.set(
+                SqlState::InvalidCursorPosition,
+                0,
+                "Invalid cursor position: the positioned row was deleted or could not be fetched",
+            );
+            return SQL_ERROR;
+        }
 
         let column = usize::from(column_number);
         if column == 0 {

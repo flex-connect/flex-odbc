@@ -1236,6 +1236,81 @@ fn get_data_block_rowset_before_fetch_and_past_end_is_24000() {
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
 }
 
+/// A positioned row deleted through `SQLSetPos` is `HY109` for `SQLGetData`.
+#[test]
+fn get_data_block_rowset_deleted_row_is_hy109() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    static_block_cursor(stmt, 2);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CONCURRENCY, SQL_CONCUR_LOCK),
+        SQL_SUCCESS
+    );
+    execute(stmt, CUSTOMER_QUERY);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+
+    assert_eq!(
+        set_pos(stmt, 1, SQL_DELETE, SQL_LOCK_NO_CHANGE),
+        SQL_SUCCESS,
+        "delete: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let (return_code, _, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY109", "deleted positioned row");
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+/// Deleting another row of the rowset leaves the positioned row readable.
+#[test]
+fn get_data_block_rowset_deleted_other_row_reads_positioned_row() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    static_block_cursor(stmt, 2);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CONCURRENCY, SQL_CONCUR_LOCK),
+        SQL_SUCCESS
+    );
+    execute(stmt, CUSTOMER_QUERY);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+
+    assert_eq!(
+        set_pos(stmt, 2, SQL_DELETE, SQL_LOCK_NO_CHANGE),
+        SQL_SUCCESS,
+        "delete: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("1"));
+    assert_eq!(indicator, Some(1));
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
 #[test]
 fn statement_get_data_rejects_a_mismatched_cell() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
