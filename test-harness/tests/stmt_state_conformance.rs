@@ -1959,9 +1959,14 @@ fn set_pos_position_keeps_the_rowset_start() {
         SQL_SUCCESS
     );
     assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 3), SQL_SUCCESS);
-    let mut data: i32 = 0;
-    let mut indicator: SQLLEN = 0;
-    assert_eq!(bind_slong(stmt, &mut data, &mut indicator), SQL_SUCCESS);
+    // Column-wise binding with a 3-row rowset: the buffer holds one element per
+    // rowset row, and RowNumber n maps to array index n - 1.
+    let mut data = [0i32; 3];
+    let mut indicators: [SQLLEN; 3] = [0; 3];
+    assert_eq!(
+        bind_slong(stmt, data.as_mut_ptr(), indicators.as_mut_ptr()),
+        SQL_SUCCESS
+    );
     let mut status = [SQL_ROW_NOROW; 3];
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_ROW_STATUS_PTR, status.as_mut_ptr() as isize,),
@@ -1979,7 +1984,7 @@ fn set_pos_position_keeps_the_rowset_start() {
         "fetch rows 1-3: {}",
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
-    assert_eq!(data, 1);
+    assert_eq!(data, [1, 2, 3]);
     assert_eq!(status, [SQL_ROW_SUCCESS; 3]);
 
     // Position on row 2 of the rowset.
@@ -2005,7 +2010,7 @@ fn set_pos_position_keeps_the_rowset_start() {
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
     assert_eq!(
-        data, 1,
+        data[0], 1,
         "SQL_REFRESH with RowNumber 1 refreshes absolute row 1"
     );
     assert_eq!(
@@ -2022,7 +2027,7 @@ fn set_pos_position_keeps_the_rowset_start() {
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
     assert_eq!(
-        data, 2,
+        data[1], 2,
         "SQL_REFRESH with RowNumber 2 refreshes absolute row 2"
     );
     assert_eq!(
