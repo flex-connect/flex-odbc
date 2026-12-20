@@ -1216,16 +1216,30 @@ impl Descriptor {
     }
 
     /// The record's declared `SQL_DESC_PRECISION` for the consistency check:
-    /// an application field write, else the APD/IPD parameter binding's
-    /// `ColumnSize`, else `None`. The column-derived metadata is not a declared
-    /// value here.
+    /// an application field write, else the binding's effective precision. An
+    /// APD binding declares `ColumnSize`; an IPD binding declares the mapped
+    /// IPD field (`ColumnSize` for the five numeric types, `DecimalDigits` for
+    /// time/timestamp and seconds-bearing interval types, 0 otherwise). The
+    /// column-derived metadata is not a declared value here.
     fn declared_precision(&self, record: &DescriptorRecord) -> Option<SQLLEN> {
         if let Some(precision) = record.overrides.precision {
             return Some(precision);
         }
         match self.kind() {
-            Some(DescriptorKind::Apd) | Some(DescriptorKind::Ipd) => match record.binding {
+            Some(DescriptorKind::Apd) => match record.binding {
                 RecordBinding::Parameter(parameter) => Some(parameter.column_size),
+                _ => None,
+            },
+            Some(DescriptorKind::Ipd) => match record.binding {
+                RecordBinding::Parameter(parameter) => Some(
+                    if ipd_precision_from_column_size(parameter.parameter_type) {
+                        parameter.column_size
+                    } else if ipd_precision_from_decimal_digits(parameter.parameter_type) {
+                        parameter.decimal_digits
+                    } else {
+                        0
+                    },
+                ),
                 _ => None,
             },
             Some(DescriptorKind::Ard) | Some(DescriptorKind::Ird) | None => None,
@@ -1233,15 +1247,26 @@ impl Descriptor {
     }
 
     /// The record's declared `SQL_DESC_SCALE` for the consistency check: an
-    /// application field write, else the APD/IPD parameter binding's
-    /// `DecimalDigits`, else `None`.
+    /// application field write, else the binding's effective scale. An APD
+    /// binding declares `DecimalDigits`; an IPD binding declares
+    /// `DecimalDigits` for `SQL_NUMERIC`/`SQL_DECIMAL` and 0 otherwise.
     fn declared_scale(&self, record: &DescriptorRecord) -> Option<SQLLEN> {
         if let Some(scale) = record.overrides.scale {
             return Some(scale);
         }
         match self.kind() {
-            Some(DescriptorKind::Apd) | Some(DescriptorKind::Ipd) => match record.binding {
+            Some(DescriptorKind::Apd) => match record.binding {
                 RecordBinding::Parameter(parameter) => Some(parameter.decimal_digits),
+                _ => None,
+            },
+            Some(DescriptorKind::Ipd) => match record.binding {
+                RecordBinding::Parameter(parameter) => {
+                    Some(if ipd_scale_is_mapped(parameter.parameter_type) {
+                        parameter.decimal_digits
+                    } else {
+                        0
+                    })
+                }
                 _ => None,
             },
             Some(DescriptorKind::Ard) | Some(DescriptorKind::Ird) | None => None,
