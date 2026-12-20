@@ -275,6 +275,12 @@ function Invoke-FixtureFreezeSelfTests {
         Assert-Case 'head-ref' ($r.Code -eq 0 -and ($r.Output -join "`n") -match 'fixture freeze passed \(1 files checked\)') ("exit $($r.Code): $($r.Output -join ' | ')")
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
         Assert-Case 'head-ref-default' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'is not an ancestor of HEAD') ("exit $($r.Code): $($r.Output -join ' | ')")
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-Head', 'no-such-ref', '-RepoRoot', $repo)
+        Assert-Case 'head-ref-unresolvable' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'is not an ancestor of no-such-ref') ("exit $($r.Code): $($r.Output -join ' | ')")
+        & git -C $repo checkout -q feat/ff
+        Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' | Out-Null
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-Head', 'feat/ff', '-RepoRoot', $repo)
+        Assert-Case 'head-ref-violation' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'test-data/expected/function-baselines\.json changed after fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
 
         # --- fixture-equals-head -------------------------------------------
         $repo = New-TestRepo 'head'

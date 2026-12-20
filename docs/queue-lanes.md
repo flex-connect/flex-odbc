@@ -918,7 +918,7 @@ checkpoint fields above). The runner reads them in two guards:
   tip, and compares the recorded `status` with `git status --porcelain` when the
   worktree is at that tip. No `reviewer-start` event is skipped; missing fields
   fail with `reviewer-start has no recorded tip/status`; a tip change reports
-  `tip <recorded> -> <current>`; a status change reports
+  `tip <recorded> -> <branch-tip>`; a status change reports
   `working tree changed during review`. The reviewer must use `$env:TEMP` for
   scratch files or clean them up, because untracked files count.
 

@@ -2880,6 +2880,20 @@ function Invoke-FixtureFreezeSelfTests {
         Assert-FfTrue (-not $r.Ok) 'reviewer-tree-last-wins' ("last changed event should win; got Ok=$($r.Ok) Reason=$($r.Reason)")
         Write-Host 'PASS reviewer-tree-last-wins'
 
+        $unresolvableBranch = New-FfTask 'unresolvable-branch' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $info.Head; status = '' }
+        )
+        $unresolvableBranch.branch = 'feat/missing'
+        $r = Test-ReviewerTreeUnchanged $unresolvableBranch $repo
+        Assert-FfTrue ((-not $r.Ok) -and (-not $r.Skipped) -and $r.Reason -eq "cannot resolve task branch 'feat/missing'") 'reviewer-tree-unresolvable-branch' ("expected unresolvable branch; got Ok=$($r.Ok) Skipped=$($r.Skipped) Reason=$($r.Reason)")
+        $missingBranch = New-FfTask 'missing-branch' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $info.Head; status = '' }
+        )
+        $missingBranch.PSObject.Properties.Remove('branch')
+        $r = Test-ReviewerTreeUnchanged $missingBranch $repo
+        Assert-FfTrue ((-not $r.Ok) -and (-not $r.Skipped) -and $r.Reason -eq "cannot resolve task branch ''") 'reviewer-tree-missing-branch' ("expected missing branch; got Ok=$($r.Ok) Skipped=$($r.Skipped) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-unresolvable-branch'
+
         # --- fixture-freeze-for-task ----------------------------------------
         $okTask = New-FfTask 'ff-ok' 'reviewed' @(
             [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $info.Fixture }
@@ -2901,6 +2915,20 @@ function Invoke-FixtureFreezeSelfTests {
         $r = Test-FixtureFreezeForTask $violationTask $violationRepo
         Assert-FfTrue ((-not $r.Ok) -and $r.Reason -match '^fixture freeze: test-data/expected/function-baselines\.json changed after fixture commit') 'fixture-freeze-violation' ("expected violation reason; got Ok=$($r.Ok) Reason=$($r.Reason)")
         Write-Host 'PASS fixture-freeze-violation'
+
+        $unresolvableFreeze = New-FfTask 'ff-unresolvable-branch' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $info.Fixture }
+        )
+        $unresolvableFreeze.branch = 'feat/missing'
+        $r = Test-FixtureFreezeForTask $unresolvableFreeze $repo
+        Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq "cannot resolve task branch 'feat/missing'") 'fixture-freeze-unresolvable-branch' ("expected unresolvable branch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        $missingFreeze = New-FfTask 'ff-missing-branch' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $info.Fixture }
+        )
+        $missingFreeze.PSObject.Properties.Remove('branch')
+        $r = Test-FixtureFreezeForTask $missingFreeze $repo
+        Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq "cannot resolve task branch ''") 'fixture-freeze-missing-branch' ("expected missing branch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS fixture-freeze-unresolvable-branch'
 
         # --- runner behavior: reviewed with a changed tree ------------------
         $reviewedDirty = New-FfTask 'reviewed-dirty' 'reviewed' @(
@@ -2991,6 +3019,28 @@ function Invoke-FixtureFreezeSelfTests {
         Assert-FfEqual $task.status 'claimed' 'runner-other-branch' 'the task is not blocked'
         Write-Host 'PASS runner-other-branch'
 
+        # --- runner behavior: dirty worktree on another branch --------------
+        # The pre-delivery guard skips the status snapshot when the worktree
+        # is on another branch; Invoke-Delivery checks out the task branch and
+        # the post-checkout guard catches the dirty tree.
+        $dirtyOtherTask = New-FfTask 'other-branch-dirty' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $otherInfo.Fixture },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $otherInfo.Head; status = '' }
+        )
+        Write-FfQueue @($dirtyOtherTask)
+        Set-Content -LiteralPath (Join-Path $otherRepo 'dirty.txt') -Value 'dirty' -Encoding utf8
+        $guard = Test-DeliveryGuard 'other-branch-dirty'
+        $task = Find-Task (Read-Queue) 'other-branch-dirty'
+        Assert-FfTrue $guard.Ok 'runner-other-branch-dirty' ("expected the pre-delivery guard to pass; got Ok=$($guard.Ok) Message=$($guard.Message)")
+        Assert-FfEqual $task.status 'claimed' 'runner-other-branch-dirty' 'the task is not blocked before checkout'
+        $delivery = Invoke-Delivery 'other-branch-dirty'
+        $task = Find-Task (Read-Queue) 'other-branch-dirty'
+        Assert-FfTrue ((-not $delivery.Ok) -and ([string]$delivery.Message).StartsWith('reviewer tree changed during review:')) 'runner-other-branch-dirty' ("expected reviewer-tree block after checkout; got Ok=$($delivery.Ok) Message=$($delivery.Message)")
+        Assert-FfEqual $task.status 'blocked' 'runner-other-branch-dirty' 'the task is blocked after checkout'
+        Assert-FfEqual ([string]$task.progress[-1].event) 'reviewer-tree-violation' 'runner-other-branch-dirty' 'the progress event is reviewer-tree-violation'
+        Remove-Item -LiteralPath (Join-Path $otherRepo 'dirty.txt') -Force
+        Write-Host 'PASS runner-other-branch-dirty'
+
         # --- runner behavior: violation on the task branch while another branch is checked out
         $violationOtherRepo = Join-Path $temp 'violation-other'
         $violationOtherInfo = New-FfRepo $violationOtherRepo -Violation
@@ -3002,7 +3052,7 @@ function Invoke-FixtureFreezeSelfTests {
         Write-FfQueue @($violationOtherTask)
         $guard = Test-DeliveryGuard 'violation-other'
         $task = Find-Task (Read-Queue) 'violation-other'
-        Assert-FfTrue ((-not $guard.Ok) -and ([string]$guard.Message).StartsWith('fixture freeze:')) 'runner-violation-other-branch' ("expected fixture-freeze block; got Ok=$($guard.Ok) Message=$($guard.Message)")
+        Assert-FfTrue ((-not $guard.Ok) -and ([string]$guard.Message) -match 'test-data/expected/function-baselines\.json changed after fixture commit') 'runner-violation-other-branch' ("expected fixture-freeze violation; got Ok=$($guard.Ok) Message=$($guard.Message)")
         Assert-FfEqual $task.status 'blocked' 'runner-violation-other-branch' 'the task is blocked'
         Assert-FfEqual ([string]$task.progress[-1].event) 'fixture-freeze-blocked' 'runner-violation-other-branch' 'the progress event is fixture-freeze-blocked'
         Write-Host 'PASS runner-violation-other-branch'
