@@ -1,8 +1,10 @@
 # 0025 — Windows installer for the flex-odbc driver framework
 
 - **Status:** Proposed (2026-12-19, task architect). The project owner directed
-  on 2026-12-19 that a Windows installer is the top priority. The decisions
-  below are the architect's recommended resolution for owner sign-off.
+  on 2026-12-19 that a Windows installer is the top priority, and that
+  developer tools (test harness, test data, sample implementations) ship as a
+  separate developer bundle rather than in the MSI. The decisions below are the
+  architect's recommended resolution for owner sign-off.
 - **Date:** 2026-12-19
 - **Deciders:** project owner (direction and sign-off), task architect (design)
 - **Related:** ADR 0005 (DSN setup dialog), ADR 0007 (gRPC transport and
@@ -81,9 +83,10 @@ directory property):
 | `config\setup-schema.json` | `config/setup-schema.json` |
 | `LICENSE` | repository `LICENSE` |
 
-The installer does not bundle a sidecar, sample data, a DSN, or a 32-bit
-binary. DSN creation stays with the ODBC Data Source Administrator and the
-setup DLL's `ConfigDSN` dialog.
+The installer does not bundle a sidecar, sample data, a DSN, a 32-bit binary,
+the test harness, test data, or the sample implementations (decision 8). DSN
+creation stays with the ODBC Data Source Administrator and the setup DLL's
+`ConfigDSN` dialog.
 
 ### 3. Registry registration
 
@@ -177,6 +180,36 @@ registry and file assertions, validation-failure cases, uninstall cleanup,
 and a Driver Manager connect smoke against the installed driver and the mock
 sidecar. The test script is also runnable locally from an elevated shell.
 
+### 8. Developer tools: separate bundle, not the MSI
+
+The test harness (`test-harness/`), the sanitized fixtures (`test-data/`), and
+the sample sidecar implementations (`samples/`) are for sidecar implementers
+and contributors, not end users. They are not part of the MSI payload
+(decision 2). A Java or C# implementer without a Rust toolchain still needs to
+run the conformance harness, so the release build produces a separate
+developer bundle alongside the MSI, from the same tag:
+
+- Artifact: `flex-odbc-<version>-dev-x64.zip`, attached to the same GitHub
+  release as the MSI.
+- Contents: prebuilt `flex-odbc-test-harness.exe` and `mock_sidecar.exe`,
+  `test-data/` (the `expected/*.json` oracles and the CSVs the samples read),
+  `samples/` source (Rust, C#, Java), `docs/sidecar-guide.md`, `proto/`, and a
+  short README showing
+  `flex-odbc-test-harness.exe --dll "C:\Program Files\flex-odbc\flex_odbc.dll" --sidecar "<command>"`.
+- The bundle does not duplicate `flex_odbc.dll`; `--dll` loads the installed
+  driver. The Java and C# samples still require their own toolchains (JDK 21
+  and Maven, .NET 10).
+- Prerequisite: the harness currently resolves fixtures through the
+  compile-time `env!("CARGO_MANIFEST_DIR")` (`test-harness/src/lib.rs`,
+  `query_baselines.rs`, `function_baselines.rs`), which bakes the build
+  machine's path into a prebuilt binary. Fixture resolution must become
+  runtime: the `FLEX_ODBC_TEST_DATA` environment variable, then a `test-data`
+  directory next to the executable or one level above it, then the manifest
+  directory for in-repo development. The harness sets `FLEX_ODBC_SAMPLE_DATA`
+  from the same resolved directory.
+- Building and publishing the bundle is a follow-up task; the installer task
+  (`12-windows-installer`) does not build it.
+
 ## Consequences
 
 - Users get a double-clickable, silent-installable MSI and a clean uninstall;
@@ -188,6 +221,9 @@ sidecar. The test script is also runnable locally from an elevated shell.
   sidecar bundling, and DSN creation remain out of scope.
 - The MSI is unsigned unless the operator supplies signing material; Windows
   SmartScreen may warn on unsigned downloads.
+- Developer tools ship as a separate `flex-odbc-<version>-dev-x64.zip` release
+  artifact (decision 8), not in the MSI; the harness must resolve fixtures at
+  runtime before a prebuilt binary can be published.
 
 ## Alternatives considered
 
@@ -201,3 +237,8 @@ sidecar. The test script is also runnable locally from an elevated shell.
   into a product installer and couples it to one sample. Rejected for v1.
 - **Call `ConfigDriver` from the installer.** The setup DLL does not export it
   (ADR 0020). Rejected.
+- **Bundle the test harness, fixtures, and samples in the MSI.** A Java or C#
+  implementer without Rust needs a prebuilt harness, but `%ProgramFiles%` is
+  read-only for editing samples, every end-user install would carry the
+  fixtures and dev binaries, and the copy would go stale against the driver.
+  Rejected; the separate developer bundle (decision 8) covers the need.
