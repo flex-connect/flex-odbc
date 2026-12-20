@@ -21,6 +21,7 @@ host-local ARD state with no new scenario, baseline, or mock change.
 ## Reference
 
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfreestmt-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetch-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/converting-data-from-sql-to-c-data-types?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-character?view=sql-server-ver17
@@ -56,6 +57,21 @@ SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
 | HYC00 | Optional feature not implemented | The driver or data source does not support the conversion specified by the combination of the *TargetType* argument and the driver-specific SQL data type of the corresponding column. The argument *ColumnNumber* was 0 and the driver does not support bookmarks. The driver supports only ODBC 2.*x* and the argument *TargetType* was one of the following: SQL_C_NUMERIC SQL_C_SBIGINT SQL_C_UBIGINT and any of the interval C data types listed in [C Data Types](../appendixes/c-data-types) in Appendix D: Data Types. The driver only supports ODBC versions prior to 3.50, and the argument *TargetType* was SQL_C_GUID. |
 | HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
 | IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+
+### SQLFreeStmt `SQL_UNBIND` option (verbatim)
+
+From the SQLFreeStmt page above.
+
+SQL_UNBIND: Sets the SQL_DESC_COUNT field of the ARD to 0, releasing all column
+buffers bound by **SQLBindCol** for the given *StatementHandle*. This does not
+unbind the bookmark column; to do that, the SQL_DESC_DATA_PTR field of the ARD
+for the bookmark column is set to NULL. Notice that if this operation is
+performed on an explicitly allocated descriptor that is shared by more than one
+statement, the operation will affect the bindings of all statements that share
+the descriptor. For more information, see [Overview of Retrieving Results
+(Basic)](../develop-app/retrieving-results-basic).
+
+Returns: SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
 
 ### Argument rules
 
@@ -171,8 +187,9 @@ Key points used here (the SQLBindCol reference):
   `TargetValuePtr` with a non-null `StrLen_or_IndPtr` is an indicator-only
   binding: the data buffer is unbound, the length/indicator binding stays, and
   the next fetch writes the converted length or `SQL_NULL_DATA` to the
-  indicator with no data-buffer write. `SQLFreeStmt(SQL_UNBIND)` unbinds all
-  columns; it can also be done by setting `SQL_DESC_COUNT` of the ARD to zero.
+  indicator with no data-buffer write. `SQLFreeStmt(SQL_UNBIND)` sets the ARD's
+  `SQL_DESC_COUNT` to 0, releasing the ordinary column bindings; it does not
+  unbind the bookmark column (the bookmark record and its binding survive).
 - `SQL_DESC_COUNT` grows to `ColumnNumber` only when that increases it; a full
   unbind of the highest bound column drops it to the highest remaining bound
   column (indicator-only columns count as bound).
@@ -424,7 +441,7 @@ Captured detail the coder needs:
 | Full unbind via `SQLBindCol(..., TargetValuePtr = NULL, StrLen_or_IndPtr = NULL)` | `SQL_SUCCESS`, including when the column was not bound; clears the binding; no data or indicator on later fetches. |
 | Indicator-only bind via `SQLBindCol(..., TargetValuePtr = NULL, StrLen_or_IndPtr != NULL)` | `SQL_SUCCESS`; keeps the length/indicator binding; the next fetch writes the converted length or `SQL_NULL_DATA` to the indicator and no data buffer; `SQL_DESC_DATA_PTR` is null, `SQL_DESC_INDICATOR_PTR`/`SQL_DESC_OCTET_LENGTH_PTR` are set, and `SQL_DESC_COUNT` grows to `ColumnNumber`. |
 | Column 0 null target | Releases the bookmark binding (no indicator-only bookmark binding), even with a non-null `StrLen_or_IndPtr`. |
-| Unbind via `SQLFreeStmt(SQL_UNBIND)` | `SQL_SUCCESS`; later fetches write no bound data. |
+| Unbind via `SQLFreeStmt(SQL_UNBIND)` | `SQL_SUCCESS`; clears the ordinary column bindings and resets `SQL_DESC_COUNT` to 0; the bookmark record and its binding survive (the reference does not unbind the bookmark column), so later fetches write no ordinary bound data. |
 | Rebind | `SQL_SUCCESS`; the already-fetched row is not written to the new buffer, the next row is. |
 | `SQLCloseCursor` | Binding survives; a later execute/fetch fills the same buffer. |
 | `SQLFreeStmt(SQL_CLOSE)` | Binding survives; same as close cursor. |
@@ -432,8 +449,9 @@ Captured detail the coder needs:
 | `SQLFreeHandle(STMT)` | The binding dies with the statement; a bind on the stale handle is `SQL_INVALID_HANDLE` (DM). |
 | `SQLFreeStmt(SQL_DROP)` | The binding dies with the statement (same rule; not separately captured). |
 
-The host ARD must therefore survive close/execute and be cleared by
-`SQL_UNBIND` and statement free. Closing the cursor sends the D17
+The host ARD must therefore survive close/execute and have its ordinary column
+bindings cleared by `SQL_UNBIND` (the bookmark record and its binding survive)
+and all bindings dropped by statement free. Closing the cursor sends the D17
 `FreeCursorRequest` (see `sql-close-cursor.md`), but ARD bindings stay
 host-local and the release does not touch them, so the binding lifecycle needs
 no message of its own.
@@ -665,6 +683,20 @@ finding M3).
   `statement_bookmarks.rs` for column 0) cover the fetch write-back, NULL,
   truncation length, validation, descriptor reads, full unbind, `SQL_UNBIND`,
   and the bookmark release.
+- `SQL_UNBIND` bookmark survival: host-local ARD state; no new scenario, no
+  `REQUIRED_SCENARIOS` change, no baseline change, and no mock change. The
+  reference says `SQLFreeStmt(SQL_UNBIND)` sets the ARD `SQL_DESC_COUNT` to 0
+  and releases the ordinary column bindings but does not unbind the bookmark
+  column. The unit test
+  `descriptor.rs::clear_bindings_keeps_the_bookmark_record_and_its_binding`
+  pins that `clear_bindings` empties the ordinary records and resets
+  `SQL_DESC_COUNT` to 0 while keeping the ARD bookmark record and its
+  `SQL_DESC_DATA_PTR`/`SQL_DESC_INDICATOR_PTR`/`SQL_DESC_OCTET_LENGTH_PTR`
+  binding; the SDK test
+  `free_stmt_unbind_keeps_the_bookmark_binding_through_the_dll` in
+  `sdk/abi-tests/tests/statement_descriptor.rs` pins the same through the DLL
+  (ordinary column bindings cleared, `SQL_DESC_COUNT` 0, bookmark record and
+  binding intact, and the next fetch still writes the bound bookmark).
 
 Per-scenario outcome at this fixture commit:
 

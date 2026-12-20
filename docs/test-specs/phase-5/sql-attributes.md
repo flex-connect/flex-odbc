@@ -356,9 +356,11 @@ statement reads and writes route through the associated descriptor:
 - `SQLFetch` writes the associated ARD's bindings and reads its bind type and
   bind offset; `SQLExecDirect`/`SQLExecute` snapshot the associated APD's
   parameter bindings.
-- `SQLFreeStmt(SQL_UNBIND)` clears the associated ARD's bindings and resets its
-  `SQL_DESC_COUNT`; `SQLFreeStmt(SQL_RESET_PARAMS)` clears the associated APD
-  and resets its `SQL_DESC_COUNT`.
+- `SQLFreeStmt(SQL_UNBIND)` clears the associated ARD's ordinary column
+  bindings and resets its `SQL_DESC_COUNT` to 0, but keeps the bookmark record
+  and its binding (the reference does not unbind the bookmark column);
+  `SQLFreeStmt(SQL_RESET_PARAMS)` clears the associated APD and resets its
+  `SQL_DESC_COUNT`.
 - A change made through one statement is visible to every other statement
   sharing the explicit descriptor (the reference's Caution); a statement
   attribute corresponding to a header field reverts to the implicit
