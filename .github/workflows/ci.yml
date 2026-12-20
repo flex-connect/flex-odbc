@@ -155,7 +155,8 @@ jobs:
               @('.\scripts\queue-proposer.ps1', 'SelfTest'),
               @('.\scripts\queue-control.ps1', 'SelfTest'),
               @('.\scripts\check-fixture-freeze.ps1', 'SelfTest'),
-              @('.\scripts\pr-state.ps1', 'SelfTest'))) {
+              @('.\scripts\pr-state.ps1', 'SelfTest'),
+              @('.\scripts\build-dev-bundle.ps1', 'SelfTest'))) {
             $params = @{ $command[1] = $true }
             & $command[0] @params
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -253,6 +254,9 @@ jobs:
       - name: Build test-harness and perf benchmark tool
         run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf
 
+      - name: Build release test-harness and mock sidecar
+        run: cargo build --release -p flex-odbc-test-harness
+
       # The perf measurement job is separate. The mock run is a smoke test of
       # the tool, not a measurement: 200 rows is two 100-row pages, enough to
       # cross the paged-scan boundary without the tool's 1,000,000-row default,
@@ -284,6 +288,14 @@ jobs:
           $testDll = Join-Path "${{ github.workspace }}" "target\test-dll\debug\flex_odbc.dll"
           if (-not (Test-Path $testDll)) { throw "missing build artifact: $testDll" }
           Copy-Item $testDll (Join-Path $artifacts "flex_odbc_test.dll")
+          $releaseArtifacts = Join-Path $artifacts "release"
+          New-Item -ItemType Directory -Force -Path $releaseArtifacts | Out-Null
+          foreach ($file in @(
+              (Join-Path $release "flex-odbc-test-harness.exe"),
+              (Join-Path $release "flex-odbc-mock-sidecar.exe"))) {
+              if (-not (Test-Path $file)) { throw "missing build artifact: $file" }
+              Copy-Item $file $releaseArtifacts
+          }
 
       - name: Upload binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -399,6 +411,48 @@ jobs:
             Where-Object { $_.Name -ne "flex-odbc-$version-x64.msi" })
           if ($upgrade.Count -ne 1) { throw "expected one upgrade MSI, found $($upgrade.Count)" }
           .\scripts\test-installer.ps1 -Msi $main -UpgradeMsi $upgrade[0].FullName -RequireRun
+
+  dev_bundle:
+    name: Developer bundle build
+    needs: [changes, build]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: flex-odbc-binaries
+          path: artifacts
+
+      - name: Stage binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path target\release | Out-Null
+          New-Item -ItemType Directory -Force -Path target\test-dll\debug | Out-Null
+          Copy-Item artifacts\release\flex-odbc-test-harness.exe target\release\flex-odbc-test-harness.exe -Force
+          Copy-Item artifacts\release\flex-odbc-mock-sidecar.exe target\release\flex-odbc-mock-sidecar.exe -Force
+          Copy-Item artifacts\flex_odbc_test.dll target\test-dll\debug\flex_odbc.dll -Force
+
+      - name: Build developer bundle
+        shell: pwsh
+        run: .\scripts\build-dev-bundle.ps1 -SkipBuild
+
+      - name: Test developer bundle
+        shell: pwsh
+        run: .\scripts\test-dev-bundle.ps1 -RequireRun
+
+      - name: Upload developer bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: flex-odbc-dev-bundle
+          path: |
+            target/dev-bundle/flex-odbc-*-dev-x64.zip
+            target/dev-bundle/flex-odbc-*-dev-x64.zip.sha256
+          if-no-files-found: error
 
   test:
     name: Unit tests

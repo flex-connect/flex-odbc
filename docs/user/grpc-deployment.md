@@ -572,6 +572,13 @@ retry and no reconnect after any of these failures.
   Without a `--sidecar` command it starts an in-process TLS CSV
   server; with one, each `--sidecar` entry is a gRPC server command started
   once with minted PKI and a token.
+- A prebuilt developer bundle is available for sidecar implementers without a
+  Rust toolchain: download and extract `flex-odbc-<version>-dev-x64.zip`, then
+  run `flex-odbc-test-harness.exe --dll flex_odbc_test.dll --sidecar "<command>"`
+  from the extracted directory. Fixtures resolve beside the executable
+  (`test-data/`), and the harness sets `FLEX_ODBC_SAMPLE_DATA` for every
+  sidecar it starts. The bundled `flex_odbc_test.dll` carries the
+  `test-trust-roots` seam; the MSI-installed release driver is for `--dm` runs.
 - The sample data comes from `FLEX_ODBC_SAMPLE_DATA`; the harness sets it for
   every sidecar it starts.
 - Troubleshoot from the sidecar's stderr. A TLS or authentication failure is
