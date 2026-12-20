@@ -492,10 +492,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "permanent capture deviation: SQLSRV32 leaves SQL_ATTR_ROWS_FETCHED_PTR at 2 on SQL_NO_DATA; flex per the reference sets it to 0 (docs/deferred.md)",
     ),
     (
-        "fetch_scroll_get_data_scrollable_rowset_two",
-        "permanent capture deviation: SQLSRV32 supports block SQLGetData on a scrollable rowset and returns SQL_SUCCESS; flex keeps SQL_GD_BLOCK unadvertised and returns HYC00 (ADR 0010 decision 5, docs/deferred.md)",
-    ),
-    (
         "extended_fetch_ard_array_size",
         "permanent capture deviation: SQLSRV32 keeps SQL_ROWSET_SIZE separate from SQL_ATTR_ROW_ARRAY_SIZE and fetches one row; flex per ADR 0010 decision 7 aliases them and fetches two (docs/deferred.md)",
     ),
@@ -578,10 +574,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     (
         "fetch_scroll_static_bookmark_forward_only",
         "capture deviation: SQLSRV32 validates the literal bookmark and returns HY111 before the forward-only gate, the host returns HY106 per ADR 0010 decision 12 (docs/deferred.md)",
-    ),
-    (
-        "fetch_scroll_static_bookmark_offset",
-        "capture deviation: the scenario's SQLGetData runs over a block rowset (SQL_ATTR_ROW_ARRAY_SIZE 2); SQLSRV32 supports block SQLGetData, the host keeps SQL_GD_BLOCK unadvertised and returns HYC00, the same deviation as fetch_scroll_get_data_scrollable_rowset_two (ADR 0010 decision 5, docs/deferred.md)",
     ),
     (
         "get_data_bookmark_wrong_target",
@@ -4402,6 +4394,7 @@ mod tests {
                 "fetch_scroll_before_execute",
                 "fetch_scroll_executed_no_result",
                 "fetch_scroll_get_data_forward_only_rowset_two",
+                "fetch_scroll_get_data_scrollable_rowset_two",
                 "fetch_scroll_mix_fetch_and_scroll",
                 "fetch_scroll_next_forward_only",
                 "fetch_scroll_prior_forward_only",
@@ -4414,6 +4407,7 @@ mod tests {
                 "fetch_scroll_static_absolute_zero",
                 "fetch_scroll_static_bookmark_null_ptr",
                 "fetch_scroll_static_bookmark_off",
+                "fetch_scroll_static_bookmark_offset",
                 "fetch_scroll_static_bookmark_out_of_range",
                 "fetch_scroll_static_bookmark_roundtrip",
                 "fetch_scroll_static_bookmark_zero",

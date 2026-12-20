@@ -19,6 +19,9 @@ const SQL_MAX_STATEMENT_LEN: SQLUSMALLINT = 105;
 const SQL_SQL92_PREDICATES: SQLUSMALLINT = 160;
 const SQL_AGGREGATE_FUNCTIONS: SQLUSMALLINT = 169;
 
+/// `SQL_GD_BLOCK` from the Windows SDK `sql.h`; local until the SDK exports it.
+const SQL_GD_BLOCK: SQLUINTEGER = 0x4;
+
 fn connect(dbc: SQLHDBC) {
     let mut input = b"DSN=mock;\0".to_vec();
     let mut out = [0u8; 128];
@@ -177,7 +180,7 @@ fn connection_get_info() {
     assert_eq!((code, length), (SQL_SUCCESS, 4));
     assert_eq!(
         u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-        SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER
+        SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER | SQL_GD_BLOCK
     );
 
     // SQL_MAX_CONCURRENT_ACTIVITIES and its alias SQL_ACTIVE_STATEMENTS share
