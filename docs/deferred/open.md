@@ -3,6 +3,16 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-19-ipd-does-not-report-column-size-and-decimal-digits — The IPD does not report `ColumnSize`/`DecimalDigits` as `SQL_DESC_LENGTH`/`SQL_DESC_PRECISION` — open
+- Function: SQLBindParameter
+- Needed: add the IPD `SQL_DESC_LENGTH`/`SQL_DESC_PRECISION` arms from the binding's `ColumnSize`/`DecimalDigits` (and the APD equivalents the reference assigns), with tests; separate fix PR per D4.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-ipd-does-not-report-column-size-and-decimal-digits`
+
+### DEF-2026-12-19-decimal-digits-validation-misses-2x-time-types — `DecimalDigits` validation misses the ODBC 2.x time/timestamp SQL types — open
+- Function: SQLBindParameter
+- Needed: add `SQL_TIME`/`SQL_TIMESTAMP` (10/11) to `decimal_digits_is_mapped` so a negative `DecimalDigits` is `HY104`, with a test; separate fix PR per D4.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-decimal-digits-validation-misses-2x-time-types`
+
 ### DEF-2026-12-19-sql-unbind-clears-the-bookmark-record — `SQLFreeStmt(SQL_UNBIND)` clears the bookmark record — open
 - Function: SQLFreeStmt
 - Needed: keep the bookmark record on `SQL_UNBIND` (the reference says it does not unbind the bookmark column), correct the phase-0/phase-2 spec lines, and add a test; separate fix PR per D4.

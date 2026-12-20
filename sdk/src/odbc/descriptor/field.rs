@@ -90,7 +90,9 @@ pub(super) fn has_seconds_precision(type_code: SQLSMALLINT) -> bool {
     matches!(
         type_code,
         SQL_TYPE_TIME
+            | SQL_TIME
             | SQL_TYPE_TIMESTAMP
+            | SQL_TIMESTAMP
             | SQL_INTERVAL_SECOND
             | SQL_INTERVAL_DAY_TO_SECOND
             | SQL_INTERVAL_HOUR_TO_SECOND
@@ -264,8 +266,8 @@ pub(super) fn decimal_digits(column: &Column) -> SQLLEN {
 /// The display length of a datetime value, including its fractional seconds.
 pub(super) fn datetime_length(type_code: SQLSMALLINT, decimal_digits: SQLLEN) -> SQLLEN {
     match type_code {
-        SQL_TYPE_DATE => 10,
-        SQL_TYPE_TIME => 8 + fractional_extra(decimal_digits),
+        SQL_TYPE_DATE | SQL_DATE => 10,
+        SQL_TYPE_TIME | SQL_TIME => 8 + fractional_extra(decimal_digits),
         // `YYYY-MM-DD HH:MM:SS` plus the fractional part.
         _ => 20 + decimal_digits,
     }
@@ -299,9 +301,9 @@ pub(super) fn type_name(type_code: SQLSMALLINT) -> &'static str {
         SQL_REAL => "real",
         SQL_DOUBLE => "double",
         SQL_BIT => "bit",
-        SQL_TYPE_DATE => "date",
-        SQL_TYPE_TIME => "time",
-        SQL_TYPE_TIMESTAMP => "datetime",
+        SQL_TYPE_DATE | SQL_DATE => "date",
+        SQL_TYPE_TIME | SQL_TIME => "time",
+        SQL_TYPE_TIMESTAMP | SQL_TIMESTAMP => "datetime",
         SQL_BINARY => "binary",
         SQL_VARBINARY | SQL_LONGVARBINARY => "varbinary",
         _ => "",

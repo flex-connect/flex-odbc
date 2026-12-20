@@ -1900,6 +1900,8 @@ fn set_desc_rec_through_the_dll() {
         unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
     let set_desc_rec: Symbol<'_, SetDescRecFn> =
         unsafe { library.get(b"SQLSetDescRec\0") }.expect("SQLSetDescRec");
+    let set_desc_field: Symbol<'_, SetDescFieldFn> =
+        unsafe { library.get(b"SQLSetDescField\0") }.expect("SQLSetDescField");
     let get_desc_field: Symbol<'_, GetDescFieldFn> =
         unsafe { library.get(b"SQLGetDescField\0") }.expect("SQLGetDescField");
     let get_desc_rec: Symbol<'_, GetDescRecFn> =
@@ -2178,6 +2180,51 @@ fn set_desc_rec_through_the_dll() {
         );
         assert_eq!(rec_type, SQL_C_CHAR);
         assert_eq!(rec_sub, 0);
+
+        // SQLSetDescField distinguishes the verbose SQL_INTERVAL (10) from the
+        // concise SQL_TIME/SQL_C_TIME (10) by argument position: a verbose
+        // SQL_DESC_TYPE write derives the interval concise type from the
+        // subcode, while a concise SQL_DESC_CONCISE_TYPE write reports
+        // SQL_DATETIME and subcode 2.
+        assert_eq!(
+            set_desc_field(
+                desc,
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                descriptor_integer(1),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_desc_field(desc, 1, SQL_DESC_TYPE, descriptor_integer(10), 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(desc, 1, SQL_DESC_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_INTERVAL))
+        );
+        assert_eq!(numeric(desc, 1, SQL_DESC_CONCISE_TYPE), (SQL_SUCCESS, 101));
+        assert_eq!(
+            numeric(desc, 1, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, 1)
+        );
+        assert_eq!(
+            set_desc_field(desc, 1, SQL_DESC_CONCISE_TYPE, descriptor_integer(10), 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(desc, 1, SQL_DESC_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            numeric(desc, 1, SQL_DESC_CONCISE_TYPE),
+            (SQL_SUCCESS, isize::from(SQL_TIME))
+        );
+        assert_eq!(
+            numeric(desc, 1, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, 2)
+        );
 
         // A null DataPtr releases the record and shrinks the count.
         assert_eq!(
