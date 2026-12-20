@@ -552,7 +552,7 @@ def build_backlog() -> dict:
                 age_days = float((now.date() - found).days)
             except ValueError:
                 age_days = None
-        detail_path = fields.get("detail")
+        detail_path = (fields.get("detail") or "").strip().strip("`").strip()
         url = GITHUB_BLOB + detail_path if detail_path else GITHUB_BLOB + "docs/deferred/open.md"
         lowered = state.lower()
         if "accepted" in lowered:
