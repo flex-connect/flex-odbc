@@ -8,6 +8,11 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: decide whether flex-odbc should ship a driver-owned call trace (DSN/registry switch, credential redaction, bounded file) or document the existing `FLEX_ODBC_TRACE_FILE` host-warning channel and rely on the Driver Manager `SQL.LOG` for call-level traces; if accepted, an ADR and a queued task.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-driver-owned-call-trace-log`
 
+### DEF-2026-12-20-dev-bundle-test-script-no-selftest — `scripts/test-dev-bundle.ps1` has no self-test for its summary and missing-zip failure paths — open
+- Function: tooling
+- Needed: decide whether to add a pure-output self-test for `Assert-BundleSummary` and the missing-zip `-RequireRun` path (requires a spec revision to the `test-dev-bundle.ps1` contract); the script is exercised end-to-end by the `Developer bundle` CI job.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-dev-bundle-test-script-no-selftest`
+
 ### DEF-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row — `SQLSetPos` `SQL_UPDATE`/`SQL_DELETE` do not make the target row current — open
 - Function: SQLSetPos
 - Needed: position the cursor on the target row for `SQL_UPDATE`/`SQL_DELETE` (and refresh the buffered row on update), with a host-local test; separate fix PR per D4.

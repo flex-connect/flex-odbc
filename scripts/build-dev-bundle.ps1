@@ -447,6 +447,39 @@ function Invoke-BundleSelfTest {
                     $detail = 'a tree containing flex_odbc.dll was accepted'
                 }
             }
+            if (-not $detail) {
+                $wrapperDir = Join-Path $tempRoot 'manifest-wrapper'
+                New-FakeBundleTree -Root $wrapperDir -Entries $required
+                New-Item -ItemType Directory -Force -Path (Join-Path $wrapperDir 'flex-odbc-1.2.3-dev-x64') | Out-Null
+                $problems = @(Test-BundleManifest -Root $wrapperDir)
+                if ($problems.Count -eq 0) {
+                    $detail = 'a tree with a wrapper directory was accepted'
+                }
+            }
+            if (-not $detail) {
+                $targetDir = Join-Path $tempRoot 'manifest-target'
+                New-FakeBundleTree -Root $targetDir -Entries $required
+                New-Item -ItemType Directory -Force -Path (Join-Path $targetDir 'samples\rust-sample\target') | Out-Null
+                $problems = @(Test-BundleManifest -Root $targetDir)
+                if ($problems.Count -eq 0) {
+                    $detail = 'a tree with samples/rust-sample/target was accepted'
+                }
+            }
+            if (-not $detail) {
+                $inputsDir = Join-Path $tempRoot 'inputs-missing-proto'
+                New-Item -ItemType Directory -Force -Path $inputsDir | Out-Null
+                Set-Content -LiteralPath (Join-Path $inputsDir 'Cargo.toml') -Value 'fake' -Encoding utf8
+                New-Item -ItemType Directory -Force -Path (Join-Path $inputsDir 'test-data') | Out-Null
+                New-Item -ItemType Directory -Force -Path (Join-Path $inputsDir 'samples') | Out-Null
+                $guideDir = Join-Path $inputsDir 'docs\developer'
+                New-Item -ItemType Directory -Force -Path $guideDir | Out-Null
+                Set-Content -LiteralPath (Join-Path $guideDir 'sidecar-guide.md') -Value 'fake' -Encoding utf8
+                $threw = $false
+                try { Assert-BundleInputs -RepoRoot $inputsDir } catch { $threw = $true }
+                if (-not $threw) {
+                    $detail = 'Assert-BundleInputs accepted a root lacking proto/'
+                }
+            }
             if ($detail) {
                 Add-BundleSelfTestResult -Results $results -Name 'bundle-manifest' -Pass $false -Detail $detail
             }
@@ -462,6 +495,7 @@ function Invoke-BundleSelfTest {
             $detail = $null
             $stagingDir = Join-Path $tempRoot 'zip-staging'
             $required = @(Get-BundleRequiredEntries)
+            $forbidden = @(Get-BundleForbiddenEntries)
             New-FakeBundleTree -Root $stagingDir -Entries $required
             foreach ($extra in @(
                     'flex_odbc.dll', 'flex_odbc_setup.dll', 'config/setup-schema.json',
