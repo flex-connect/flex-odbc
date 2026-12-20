@@ -97,11 +97,11 @@ pub fn is_single_field_target(target: i16) -> bool {
 /// Convert an interval literal to the matching C interval structure.
 pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError> {
     let Some(expected) = interval_type(target) else {
-        return Err(invalid(text));
+        return Err(invalid());
     };
-    let parsed = parse(text).ok_or_else(|| invalid(text))?;
+    let parsed = parse(text).ok_or_else(invalid)?;
     if parsed.type_code != expected {
-        return Err(invalid(text));
+        return Err(invalid());
     }
     Ok(Conversion {
         data: TargetData::Fixed(parsed.to_struct()),
@@ -110,10 +110,10 @@ pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError
     })
 }
 
-fn invalid(text: &str) -> ConvertError {
-    ConvertError::invalid_character(format!(
-        "Invalid character value for cast specification: {text:?} is not a valid interval literal"
-    ))
+fn invalid() -> ConvertError {
+    ConvertError::invalid_character(
+        "Invalid character value for cast specification: not a valid interval literal",
+    )
 }
 
 /// Parse `INTERVAL '<value>' <qualifier>`.
@@ -387,6 +387,25 @@ mod tests {
                 .sql_state,
             "22018"
         );
+    }
+
+    #[test]
+    fn conversion_diagnostics_do_not_echo_the_source_interval() {
+        const SENTINEL: &str = "s3cr3t-value";
+        let error = text_to_fixed(SENTINEL, SQL_C_INTERVAL_YEAR).expect_err("unparsable literal");
+        assert_eq!(error.sql_state, "22018");
+        assert!(!error.message.contains(SENTINEL), "{}", error.message);
+
+        let mismatched = "INTERVAL '11' MONTH";
+        let error =
+            text_to_fixed(mismatched, SQL_C_INTERVAL_YEAR).expect_err("mismatched qualifier");
+        assert_eq!(error.sql_state, "22018");
+        assert!(!error.message.contains(mismatched), "{}", error.message);
+
+        let unknown = "INTERVAL '63' YEAR";
+        let error = text_to_fixed(unknown, 0).expect_err("unknown target");
+        assert_eq!(error.sql_state, "22018");
+        assert!(!error.message.contains(unknown), "{}", error.message);
     }
 
     #[test]

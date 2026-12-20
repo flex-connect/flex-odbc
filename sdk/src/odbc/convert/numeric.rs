@@ -62,8 +62,8 @@ fn integer_target(target: i16, value: i128, warning: Option<&'static str>) -> Co
     }
 }
 
-fn range_error(value: impl std::fmt::Display) -> ConvertError {
-    ConvertError::out_of_range(format!("Numeric value out of range: {value}"))
+fn range_error() -> ConvertError {
+    ConvertError::out_of_range("Numeric value out of range")
 }
 
 /// Convert an integer SQL value.
@@ -71,7 +71,7 @@ pub fn integer_to_fixed(value: i64, target: i16) -> Result<Conversion, ConvertEr
     if let Some((min, max)) = integer_range(target) {
         let value = i128::from(value);
         if value < min || value > max {
-            return Err(range_error(value));
+            return Err(range_error());
         }
         return Ok(integer_target(target, value, None));
     }
@@ -81,7 +81,7 @@ pub fn integer_to_fixed(value: i64, target: i16) -> Result<Conversion, ConvertEr
         SQL_C_BIT => match value {
             0 => Ok(fixed(vec![0], None)),
             1 => Ok(fixed(vec![1], None)),
-            other => Err(range_error(other)),
+            _ => Err(range_error()),
         },
         _ => Err(ConvertError::restricted(format!(
             "SQL integer to C type {target} is not defined"
@@ -104,7 +104,7 @@ pub fn decimal_to_fixed(
 
     if let Some((min, max)) = integer_range(target) {
         if whole < min || whole > max {
-            return Err(range_error(format!("{unscaled}e-{scale}")));
+            return Err(range_error());
         }
         return Ok(integer_target(target, whole, warning));
     }
@@ -114,7 +114,7 @@ pub fn decimal_to_fixed(
         SQL_C_FLOAT => {
             let as_f32 = as_f64 as f32;
             if !as_f32.is_finite() {
-                return Err(range_error(format!("{unscaled}e-{scale}")));
+                return Err(range_error());
             }
             Ok(fixed(as_f32.to_le_bytes().to_vec(), None))
         }
@@ -138,7 +138,7 @@ pub fn double_to_fixed(value: f64, target: i16) -> Result<Conversion, ConvertErr
         // check below rather than wrapping.
         let as_i128 = truncated as i128;
         if as_i128 < min || as_i128 > max {
-            return Err(range_error(value));
+            return Err(range_error());
         }
         let warning = (truncated != value).then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
         return Ok(integer_target(target, as_i128, warning));
@@ -147,7 +147,7 @@ pub fn double_to_fixed(value: f64, target: i16) -> Result<Conversion, ConvertErr
         SQL_C_FLOAT => {
             let as_f32 = value as f32;
             if !as_f32.is_finite() {
-                return Err(range_error(value));
+                return Err(range_error());
             }
             Ok(fixed(as_f32.to_le_bytes().to_vec(), None))
         }
@@ -187,7 +187,7 @@ fn decimal_to_bit(unscaled: i128, scale: i32) -> Result<Conversion, ConvertError
     let divisor = 10_i128.pow(scale as u32);
     let value = unscaled;
     if value < 0 {
-        return Err(range_error(format!("{unscaled}e-{scale}")));
+        return Err(range_error());
     }
     if value == 0 {
         return Ok(fixed(vec![0], None));
@@ -203,7 +203,7 @@ fn decimal_to_bit(unscaled: i128, scale: i32) -> Result<Conversion, ConvertError
             Some(SQL_STATE_FRACTIONAL_TRUNCATION),
         ));
     }
-    Err(range_error(format!("{unscaled}e-{scale}")))
+    Err(range_error())
 }
 
 /// SQL numeric to `SQL_C_BIT`: `0`/`1` are exact, a value strictly between
@@ -211,7 +211,7 @@ fn decimal_to_bit(unscaled: i128, scale: i32) -> Result<Conversion, ConvertError
 /// of range.
 fn bit_from_number(value: f64) -> Result<Conversion, ConvertError> {
     if !(0.0..2.0).contains(&value) {
-        return Err(range_error(value));
+        return Err(range_error());
     }
     if value == 1.0 {
         return Ok(fixed(vec![1], None));
@@ -247,7 +247,7 @@ pub fn to_numeric_struct(value: &SqlValue) -> Result<Conversion, ConvertError> {
         SqlValue::Double(double) => {
             let truncated = double.trunc();
             if !truncated.is_finite() || truncated.abs() > u128::MAX as f64 {
-                return Err(range_error(double));
+                return Err(range_error());
             }
             let warning = (truncated != *double).then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
             numeric_struct(truncated.abs() as u128, truncated < 0.0, warning)
@@ -271,7 +271,7 @@ fn numeric_struct(
     // from a wide wire decimal or a large double) is out of range, not a
     // 39-digit precision.
     if magnitude > MAX_NUMERIC_MAGNITUDE {
-        return Err(range_error(magnitude));
+        return Err(range_error());
     }
     let precision = digit_count(magnitude);
     let mut bytes = vec![0_u8; 19];
@@ -299,35 +299,35 @@ fn digit_count(mut value: u128) -> u8 {
 pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError> {
     let trimmed = text.trim();
     if !plausible_number(trimmed) {
-        return Err(invalid_number(text));
+        return Err(invalid_number());
     }
     if matches!(target, SQL_C_FLOAT | SQL_C_DOUBLE) {
-        let value: f64 = trimmed.parse().map_err(|_| invalid_number(text))?;
+        let value: f64 = trimmed.parse().map_err(|_| invalid_number())?;
         if !value.is_finite() {
-            return Err(invalid_number(text));
+            return Err(invalid_number());
         }
         return double_to_fixed(value, target);
     }
     if target == SQL_C_NUMERIC {
         let (magnitude, negative, lost_fraction) =
             parse_numeric_text_magnitude(trimmed).map_err(|error| match error {
-                DecimalParseError::Syntax => invalid_number(text),
-                DecimalParseError::Range => range_error(text),
+                DecimalParseError::Syntax => invalid_number(),
+                DecimalParseError::Range => range_error(),
             })?;
         let warning = lost_fraction.then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
         return numeric_struct(magnitude, negative, warning);
     }
     let (unscaled, scale) = parse_exact_decimal(trimmed).map_err(|error| match error {
-        DecimalParseError::Syntax => invalid_number(text),
-        DecimalParseError::Range => range_error(text),
+        DecimalParseError::Syntax => invalid_number(),
+        DecimalParseError::Range => range_error(),
     })?;
     decimal_to_fixed(unscaled, scale, target)
 }
 
-fn invalid_number(text: &str) -> ConvertError {
-    ConvertError::invalid_character(format!(
-        "Invalid character value for cast specification: {text:?} is not a numeric literal"
-    ))
+fn invalid_number() -> ConvertError {
+    ConvertError::invalid_character(
+        "Invalid character value for cast specification: not a numeric literal",
+    )
 }
 
 /// A conservative numeric-literal shape check. The exact parser and the `f64`
@@ -998,5 +998,86 @@ mod tests {
             let error = text_to_fixed(text, SQL_C_NUMERIC).expect_err("invalid text");
             assert_eq!(error.sql_state, "22018", "{text}");
         }
+    }
+
+    #[test]
+    fn conversion_diagnostics_do_not_echo_the_source_text() {
+        const SENTINEL: &str = "s3cr3t-value";
+        for target in [SQL_C_SLONG, SQL_C_NUMERIC] {
+            let error = text_to_fixed(SENTINEL, target).expect_err("invalid character literal");
+            assert_eq!(error.sql_state, "22018", "target {target}");
+            assert!(
+                !error.message.contains(SENTINEL),
+                "target {target}: {}",
+                error.message
+            );
+        }
+
+        for (text, target) in [
+            ("99999999999999999999", SQL_C_SLONG),
+            ("100000000000000000000000000000000000000", SQL_C_NUMERIC),
+        ] {
+            let error = text_to_fixed(text, target).expect_err("out-of-range character text");
+            assert_eq!(error.sql_state, "22003", "text {text}");
+            assert!(
+                !error.message.contains(text),
+                "text {text}: {}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn conversion_diagnostics_do_not_echo_the_source_double() {
+        let sentinel = 1.0e19_f64.to_string();
+        let error = double_to_fixed(1.0e19, SQL_C_SLONG).expect_err("out of integer range");
+        assert_eq!(error.sql_state, "22003");
+        assert!(!error.message.contains(&sentinel), "{}", error.message);
+
+        let error = double_to_fixed(2.5, SQL_C_BIT).expect_err("out of bit range");
+        assert_eq!(error.sql_state, "22003");
+        assert!(!error.message.contains("2.5"), "{}", error.message);
+
+        let sentinel = (2.0e38_f64 as u128).to_string();
+        let error = to_numeric_struct(&SqlValue::Double(2.0e38)).expect_err("above 38 digits");
+        assert_eq!(error.sql_state, "22003");
+        assert!(!error.message.contains(&sentinel), "{}", error.message);
+    }
+
+    #[test]
+    fn conversion_diagnostics_do_not_echo_the_source_integer_or_decimal() {
+        for target in [SQL_C_SSHORT, SQL_C_BIT] {
+            let error = integer_to_fixed(40_000, target).expect_err("integer out of range");
+            assert_eq!(error.sql_state, "22003", "target {target}");
+            assert!(
+                !error.message.contains("40000"),
+                "target {target}: {}",
+                error.message
+            );
+        }
+
+        for target in [SQL_C_STINYINT, SQL_C_BIT] {
+            let error = decimal_to_fixed(500_000, 2, target).expect_err("decimal out of range");
+            assert_eq!(error.sql_state, "22003", "target {target}");
+            assert!(
+                !error.message.contains("500000"),
+                "target {target}: {}",
+                error.message
+            );
+        }
+
+        let decimal = SqlValue::Decimal {
+            unscaled: 100_000_000_000_000_000_000_000_000_000_000_000_000,
+            scale: 0,
+        };
+        let error = to_numeric_struct(&decimal).expect_err("above 38 digits");
+        assert_eq!(error.sql_state, "22003");
+        assert!(
+            !error
+                .message
+                .contains("100000000000000000000000000000000000000"),
+            "{}",
+            error.message
+        );
     }
 }
