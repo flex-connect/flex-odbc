@@ -514,9 +514,9 @@ SQL\_SUCCESS\_WITH\_INFO.)". Therefore:
    `Unauthenticated`, `Decode`); a fatal error shuts the sidecar down and posts
    `08S01`, while a non-fatal error leaves the session usable (`Timeout` ->
    `HYT00`, `Cancelled` -> `HY008`, `Server`/`OversizeRequest` -> `HY000`,
-   `Aborted`/`Reestablish` -> `08S01` without shutdown). Superseded by
-   phase-11 divergence 7 / #806: the earlier rule retained the page only when
-   `transport_applied_fate` was true.
+   `Aborted`/`Reestablish` -> `08S01` without shutdown). Supersedes the
+   earlier rule (phase-11 divergence 7 / #806): the earlier rule retained the
+   page only when `transport_applied_fate` was true.
 9. A notification-only teardown send reports `NotifyOutcome::Failed(error)` on
    failure and records `08S01` on the environment handle; a deferred notice
    whose write fails when the slot frees records the same `08S01` diagnostic
