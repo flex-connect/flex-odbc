@@ -361,7 +361,6 @@
       </Component>
 
       <Component Id="RemoveLaunchValues" Guid="A1B2C3D4-1111-4222-8333-444455556666" Bitness="always64" Condition="TRANSPORTENDPOINT">
-        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarLaunch" />
         <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarLaunchExecutable" />
         <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarLaunchArgs" />
         <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarLaunchTimeoutMs" />
@@ -369,11 +368,9 @@
       </Component>
       <Component Id="RemoveRemoteValues" Guid="B2C3D4E5-2222-4333-8444-555566667777" Bitness="always64" Condition="SIDECARLAUNCEXECUTABLE">
         <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportEndpoint" />
-        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTlsServerName" />
         <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTokenFile" />
         <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTlsCert" />
         <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTlsKey" />
-        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportIdleTimeoutMs" />
         <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportMaxCallMs" />
       </Component>
 

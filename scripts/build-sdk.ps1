@@ -652,11 +652,14 @@ function New-DriverValueMap {
 # configuration.
 function Get-DriverValueRemovals {
     param([switch]$LaunchMode)
-    $common = @('SidecarCommand', 'TransportType', 'IpcTimeoutMs', 'TransportTlsCa', 'SidecarLaunch')
+    $common = @(
+        'SidecarCommand', 'TransportType', 'IpcTimeoutMs', 'TransportTlsCa', 'SidecarLaunch',
+        'TransportTlsServerName', 'TransportIdleTimeoutMs'
+    )
     if ($LaunchMode) {
         return @($common + @(
-                'TransportEndpoint', 'TransportTlsServerName', 'TransportTokenFile',
-                'TransportTlsCert', 'TransportTlsKey', 'TransportIdleTimeoutMs', 'TransportMaxCallMs'
+                'TransportEndpoint', 'TransportTokenFile',
+                'TransportTlsCert', 'TransportTlsKey', 'TransportMaxCallMs'
             ))
     }
     return @($common + @('SidecarLaunchExecutable', 'SidecarLaunchArgs', 'SidecarLaunchTimeoutMs', 'SidecarIdleTimeoutMs'))
@@ -1324,19 +1327,19 @@ function Register-Driver {
         -SidecarLaunchArgs $SidecarLaunchArgs `
         -SidecarLaunchTimeoutMs $SidecarLaunchTimeoutMs `
         -SidecarIdleTimeoutMs $SidecarIdleTimeoutMs
+    # Stale pre-gRPC values make the key unusable (IM001) or point at a removed
+    # transport. A mode change also removes the other mode's values, including
+    # the TLS client identity pair in launch mode, so the key states exactly
+    # one mode. Remove before writing so an explicit -TlsServerName survives.
+    foreach ($stale in (Get-DriverValueRemovals -LaunchMode:$launchMode)) {
+        Remove-ItemProperty -Path $driverKey -Name $stale -ErrorAction SilentlyContinue
+    }
     foreach ($name in $values.Keys) {
         New-ItemProperty -Path $driverKey -Name $name -Value $values[$name] `
             -PropertyType String -Force | Out-Null
     }
     # A provider owns its own UI; the built sample has none, so use the schema dialog.
     Remove-ItemProperty -Path $driverKey -Name 'SetupProvider' -ErrorAction SilentlyContinue
-    # Stale pre-gRPC values make the key unusable (IM001) or point at a removed
-    # transport. A mode change also removes the other mode's values, including
-    # the TLS client identity pair in launch mode, so the key states exactly
-    # one mode.
-    foreach ($stale in (Get-DriverValueRemovals -LaunchMode:$launchMode)) {
-        Remove-ItemProperty -Path $driverKey -Name $stale -ErrorAction SilentlyContinue
-    }
 
     $driverListKey = 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers'
     if (-not (Test-Path $driverListKey)) {
