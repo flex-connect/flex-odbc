@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-20-claude-rules-odbc-behavior-streamed-kinds — `.claude/rules/odbc-behavior.md` SQLBindParameter bullet still says the streamed kinds are `HYC00` at bind — open
+- Function: docs
+- Needed: an operator edit to `.claude/rules/odbc-behavior.md`; the lane cannot write `.claude/`. Draft: `docs/agent-changes/sqlbindparameter-streamed-kinds-rule.md`.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-claude-rules-odbc-behavior-streamed-kinds`
+
 ### DEF-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row — `SQLSetPos` `SQL_UPDATE`/`SQL_DELETE` do not make the target row current — open
 - Function: SQLSetPos
 - Needed: position the cursor on the target row for `SQL_UPDATE`/`SQL_DELETE` (and refresh the buffered row on update), with a host-local test; separate fix PR per D4.
