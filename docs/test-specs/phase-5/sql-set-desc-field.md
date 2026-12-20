@@ -666,11 +666,16 @@ ADR 0010 decision-12 single-cell bookmark binding.
   code (deferred
   `DEF-2026-12-19-datetime-interval-code-write-does-not-rederive-the-concise-type`),
   and no scenario asserts a propagation change.
-- **Record unbinding is out of scope.** The page's rule that setting any field
-  other than `SQL_DESC_COUNT` or the deferred pointers makes the record
-  unbound is not implemented or asserted by these scenarios. No scenario reads
-  the binding pointers or `SQL_DESC_COUNT` after a non-deferred write. A
-  capture that showed unbinding would be reported, not required.
+- **Record unbinding is out of scope except clear-on-type-change.** The page's
+  broader Comments rule that setting any field other than `SQL_DESC_COUNT` or
+  the deferred pointers makes the record unbound is not implemented or asserted
+  by these scenarios. The narrower "Sequence of Setting Descriptor Fields" step
+  3 rule — a successful type/type-attribute write after `SQL_DESC_DATA_PTR`
+  clears `SQL_DESC_DATA_PTR` and unbinds the record — is implemented and pinned
+  by the host-only tests in the "Host rule: clear-on-type-change" section. No
+  scenario reads the binding pointers or `SQL_DESC_COUNT` after a non-deferred
+  write. A capture that showed unbinding on a non-trigger field would be
+  reported, not required.
 - **Failure leaves the record undefined.** A rejected write (the NUM_PREC_RADIX
   probes, the UNNAMED/PARAMETER_TYPE/IRD probes) is asserted only by its
   return and SQLSTATE; no scenario reads the record after a failed write.
@@ -763,6 +768,72 @@ reference header table marks it ARD: R/W, APD: R/W). The host caps it at
   `set_stmt_attr_row_array_size_through_the_dll` in the array-binding spec covers
   the same constant.
 
+## Host rule: clear-on-type-change
+
+The reference's "Sequence of Setting Descriptor Fields" step 3 (verbatim in the
+digest) says: "If the application changes the data type or attributes after
+setting the SQL_DESC_DATA_PTR field, the driver sets SQL_DESC_DATA_PTR to a
+null pointer, unbinding the record." The host enforces that rule on the
+`SQLSetDescField`/`SQLSetDescFieldW` record set path. It closes the deferred
+item `DEF-2026-12-08-sqlsetdescfield-data-ptr-consistency-che` (the open.md
+title is stale; the SQLCopyDesc reuse resolved 2026-12-11); the architect
+closes the entry in the implementation commit.
+
+- **Trigger set.** The writable type and type-attribute record fields in this
+  host: `SQL_DESC_TYPE`, `SQL_DESC_CONCISE_TYPE`,
+  `SQL_DESC_DATETIME_INTERVAL_CODE`, `SQL_DESC_OCTET_LENGTH`,
+  `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, `SQL_DESC_LENGTH`, and
+  `SQL_DESC_NUM_PREC_RADIX`. A successful write of any one of these to a record
+  whose effective `SQL_DESC_DATA_PTR` is non-null clears the effective
+  `SQL_DESC_DATA_PTR` to null (0) and unbinds the record.
+- **Effect.** The clear is equivalent to a null `SQL_DESC_DATA_PTR` write after
+  the type/attribute write. Other fields are not affected (the reference's
+  `SQL_DESC_DATA_PTR` paragraph: "Other fields are not affected if the
+  SQL_DESC_DATA_PTR field is set to a null pointer"). On an ARD record with no
+  indicator or octet-length pointers, the record becomes fully unbound; an ARD
+  record with an indicator or octet-length pointer becomes the host's existing
+  indicator-only binding (the data pointer is null, the length/indicator cells
+  remain). On an APD record the effective `SQL_DESC_DATA_PTR` becomes null (the
+  binding's value pointer is cleared from the effective record; the record is
+  not usable until rebound). On an explicitly allocated application descriptor
+  the effective `SQL_DESC_DATA_PTR` (explicit override or binding) becomes
+  null. The bookmark record 0 is unbound (`SQL_DESC_DATA_PTR` reads 0). A
+  trigger write when `SQL_DESC_DATA_PTR` is already null is a no-op for
+  `SQL_DESC_DATA_PTR`.
+- **Descriptor-kind applicability.** The rule lives in the shared record set
+  path, so it applies to every writable record of an ARD, APD, IPD, or
+  explicitly allocated application descriptor (`kind == None`), including
+  bookmark record 0 of an ARD or explicitly allocated descriptor. On an IRD the
+  write is still `SQL_ERROR`/`HY016` (the IRD rule outranks the rule); on an APD
+  or IPD record 0 it is still `SQL_ERROR`/`07009`; a negative `RecNumber` is
+  still `07009`.
+- **Bookmark record 0.** On record 0 of an ARD or explicitly allocated
+  descriptor, the writable numeric fields (`SQL_DESC_TYPE`,
+  `SQL_DESC_CONCISE_TYPE`, `SQL_DESC_OCTET_LENGTH`, `SQL_DESC_PRECISION`,
+  `SQL_DESC_SCALE`) are all trigger fields, so any successful numeric write
+  clears the bookmark data pointer (`SQL_DESC_DATA_PTR` reads 0) and unbinds the
+  record. The bookmark indicator and octet-length pointers are not affected.
+  `SQL_DESC_COUNT` is never changed by a record-0 write.
+- **IPD no-op.** On an IPD, `SQL_DESC_DATA_PTR` is never stored (the forced
+  consistency check stores nothing), so the rule has no observable effect: the
+  trigger write succeeds and a later `SQL_DESC_DATA_PTR` read stays
+  `SQL_ERROR`/`HY091`.
+- **Non-trigger fields.** `SQL_DESC_DATA_PTR`, `SQL_DESC_INDICATOR_PTR`,
+  `SQL_DESC_OCTET_LENGTH_PTR`, `SQL_DESC_PARAMETER_TYPE`, `SQL_DESC_UNNAMED`,
+  and `SQL_DESC_NAME` are not triggers: writing them does not clear
+  `SQL_DESC_DATA_PTR`. Header fields are not record fields and do not trigger
+  the rule. The broader Comments rule ("any field other than `SQL_DESC_COUNT`
+  or the deferred pointers unbinds") stays out of scope (conflict 17).
+- **Failed trigger write.** A failed trigger write (for example a
+  `SQL_DESC_TYPE` concise datetime/interval value `HY021`, an IRD write
+  `HY016`, a record-index error `07009`, or an invalid field `HY091`) leaves
+  the record undefined (page note); no clear is asserted after a failure.
+- **Wide entrypoint.** `SQLSetDescFieldW` shares the set path, so the rule
+  applies there too. Its character-field behavior is unchanged.
+- **Out of scope.** `SQLSetDescRec` sets the type and `SQL_DESC_DATA_PTR` in one
+  call, and `SQLCopyDesc` copies the record as a whole; neither is changed by
+  this rule. The broader Comments unbinding rule is out of scope (conflict 17).
+
 ## Scenarios
 - `set_desc_field_explicit_header_round_trip` - header COUNT, ARRAY_SIZE, BIND_TYPE, ARRAY_STATUS_PTR, and BIND_OFFSET_PTR written on an explicit descriptor read back, and the pointer headers reset to null.
 - `set_desc_field_explicit_record_round_trip` - record 1 CONCISE_TYPE and OCTET_LENGTH plus the DATA/INDICATOR/OCTET_LENGTH pointers written on an explicit descriptor read back; CONCISE_TYPE also sets TYPE.
@@ -800,6 +871,7 @@ reference header table marks it ARD: R/W, APD: R/W). The host caps it at
 - `set_desc_field_array_size_above_cap` - **host-only, no capture:** a `SQL_DESC_ARRAY_SIZE` header write above the host cap `65535` on an application descriptor is `SQL_ERROR`/`HY092` and leaves the previous value unchanged; `1..=65535` store. Planned unit `descriptor.rs::array_size_rejects_values_above_the_host_cap`; no `ScenarioDefinition` and no `REQUIRED_SCENARIOS` change.
 - `SQL_DESC_TYPE` concise datetime/interval rejection - **host-only, no capture:** a `SQL_DESC_TYPE` write of 11, 91/92/93, or 101..=113 is `SQL_ERROR`/`HY021` on the ordinary record path and the bookmark record 0 path; verbose 9/10 and non-datetime concise types stay accepted; IRD stays `HY016` and APD/IPD record 0 stays `07009`. Unit `descriptor.rs::set_field_type_rejects_concise_datetime_and_interval_types`; folded ABI assertions in `set_desc_rec_through_the_dll`; no `ScenarioDefinition` and no `REQUIRED_SCENARIOS` change.
 - `SQL_DESC_DATETIME_INTERVAL_PRECISION` is not captured; it is deferred (conflict 18).
+- `SQL_DESC_DATA_PTR` clear-on-type-change - **host-only, no capture:** a successful write of a type/type-attribute record field (`SQL_DESC_TYPE`, `SQL_DESC_CONCISE_TYPE`, `SQL_DESC_DATETIME_INTERVAL_CODE`, `SQL_DESC_OCTET_LENGTH`, `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, `SQL_DESC_LENGTH`, `SQL_DESC_NUM_PREC_RADIX`) after `SQL_DESC_DATA_PTR` clears the effective `SQL_DESC_DATA_PTR` to null and unbinds the record on every ARD/APD/IPD/explicit record, including bookmark record 0; non-trigger fields do not clear; IPD is a no-op; failed writes leave the record undefined; wide shares the path. Unit `descriptor/mod.rs::set_field_type_change_clears_data_ptr` and `set_field_type_change_clears_bookmark_data_ptr`; ABI `statement_descriptor.rs::set_desc_field_clear_on_type_change_through_the_dll`; no `ScenarioDefinition` and no `REQUIRED_SCENARIOS` change.
 
 ## Expected outcomes
 `result` is compared exactly by `step_matches`: `{"value": n}`, `{"set": bool}`, `{"text": "...", "stringLength": n}`, `{"handle": "non-null"|"null"}`. A step with `match` `["return"]` asserts only the return code; error steps add `sql_state`; get steps add `result`.
@@ -981,6 +1053,56 @@ bookmark paths; the verbose and non-datetime rows pin the exception; the IRD
 and record-zero rows pin error precedence. `SQLSetDescRec` is out of scope and
 has no row.
 
+## Host-only ABI cases: clear-on-type-change
+
+No `ScenarioDefinition` is added: the rule is reference-derived and no existing
+scenario writes a trigger field after `SQL_DESC_DATA_PTR` and then reads the
+pointer, so the fixture is frozen. These rows are host-defined (`replay` none,
+`portability` portable) and do not enter the captured replay set. They are
+exercised in
+`sdk/abi-tests/tests/statement_descriptor.rs::set_desc_field_clear_on_type_change_through_the_dll`
+(written in the implementation commit) plus the unit tests
+`sdk/src/odbc/descriptor/mod.rs::set_field_type_change_clears_data_ptr` and
+`sdk/src/odbc/descriptor/mod.rs::set_field_type_change_clears_bookmark_data_ptr`.
+
+Setup: mock-sidecar config; allocate ENV/DBC/STM; `SQLDriverConnect` with
+`DSN=mock;` (`SQL_NTS`); read the implicit descriptors through `SQLGetStmtAttr`
+(`SQL_ATTR_APP_ROW_DESC` 10010, `SQL_ATTR_APP_PARAM_DESC` 10011,
+`SQL_ATTR_IMP_ROW_DESC` 10012, `SQL_ATTR_IMP_PARAM_DESC` 10013); allocate one
+explicit descriptor where a row names `desc`. A failed call is checked with
+`SQLGetDiagRec(SQL_HANDLE_DESC, handle, 1, ...)` and the SQLSTATE must match
+exactly. The test asserts the return code and SQLSTATE; the success rows also
+read the stored fields back with `SQLGetDescField`.
+
+| Case | Call | Return | SQLSTATE |
+| --- | --- | --- | --- |
+| `clear_on_type_change_trigger_fields` | explicit record 1, `DATA_PTR` set; write each of `SQL_DESC_TYPE`, `SQL_DESC_CONCISE_TYPE`, `SQL_DESC_DATETIME_INTERVAL_CODE`, `SQL_DESC_OCTET_LENGTH`, `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, `SQL_DESC_LENGTH`, `SQL_DESC_NUM_PREC_RADIX` with a valid value on a fresh record; then `GET DATA_PTR` | SQL_SUCCESS | - |
+| `clear_on_type_change_ard_bind_col` | ARD record 1 bound with `SQLBindCol`; write `SQL_DESC_CONCISE_TYPE`; then `GET DATA_PTR`, `INDICATOR_PTR`, `OCTET_LENGTH_PTR` | SQL_SUCCESS | - |
+| `clear_on_type_change_ard_explicit_data_ptr` | explicit record 1, `DATA_PTR` set, no indicator/octet-length pointers; write `SQL_DESC_OCTET_LENGTH`; then `GET DATA_PTR`, `INDICATOR_PTR`, `OCTET_LENGTH_PTR` | SQL_SUCCESS | - |
+| `clear_on_type_change_apd_bind_param` | APD record 1 bound with `SQLBindParameter`; write `SQL_DESC_PRECISION`; then `GET DATA_PTR` | SQL_SUCCESS | - |
+| `clear_on_type_change_bookmark_ard` | ARD record 0, `DATA_PTR` set; write `SQL_DESC_CONCISE_TYPE`; then `GET DATA_PTR`, `INDICATOR_PTR`, `OCTET_LENGTH_PTR` | SQL_SUCCESS | - |
+| `clear_on_type_change_bookmark_explicit` | explicit record 0, `DATA_PTR` set; write `SQL_DESC_SCALE`; then `GET DATA_PTR` | SQL_SUCCESS | - |
+| `clear_on_type_change_ipd_noop` | IPD record 1; write `SQL_DESC_CONCISE_TYPE`; then `GET DATA_PTR` | SQL_SUCCESS, SQL_ERROR | -, HY091 |
+| `clear_on_type_change_non_trigger_pointers` | ARD record 1, `DATA_PTR` set; write `SQL_DESC_INDICATOR_PTR` and `SQL_DESC_OCTET_LENGTH_PTR`; then `GET DATA_PTR` | SQL_SUCCESS | - |
+| `clear_on_type_change_non_trigger_ipd` | IPD record 1; write `SQL_DESC_PARAMETER_TYPE`, `SQL_DESC_UNNAMED`, `SQL_DESC_NAME`; then `GET DATA_PTR` | SQL_SUCCESS, SQL_ERROR | -, HY091 |
+| `clear_on_type_change_other_fields_unchanged` | explicit record 1, `DATA_PTR`, `INDICATOR_PTR`, `OCTET_LENGTH_PTR`, `PRECISION` 10 set; write `SQL_DESC_SCALE` 2; then `GET DATA_PTR`, `INDICATOR_PTR`, `OCTET_LENGTH_PTR`, `PRECISION` | SQL_SUCCESS | - |
+| `clear_on_type_change_already_null` | explicit record 1, `DATA_PTR` null; write `SQL_DESC_CONCISE_TYPE`; then `GET DATA_PTR` | SQL_SUCCESS | - |
+| `clear_on_type_change_failed_write` | explicit record 1, `DATA_PTR` set; write `SQL_DESC_TYPE` 91 | SQL_ERROR | HY021 |
+| `clear_on_type_change_wide` | wide `SQLSetDescFieldW` explicit record 1, `DATA_PTR` set; write `SQL_DESC_CONCISE_TYPE`; then `GET DATA_PTR` | SQL_SUCCESS | - |
+
+The `trigger_fields` row pins the full trigger set; the ARD/APD/bookmark rows
+pin the descriptor-kind effects (indicator-only binding, fully unbound, APD
+effective null, bookmark unbind); the IPD rows pin the no-op; the non-trigger
+rows pin that the deferred pointers and IPD-only fields do not clear; the
+`other_fields_unchanged` row pins the reference's "Other fields are not
+affected"; the `already_null` row pins the no-op; the `failed_write` row pins
+that no clear is asserted after a failure (no read follows); the `wide` row pins
+the shared wide path. The unit tests cover the same trigger set and descriptor
+kinds directly on `Descriptor::set_field`, including the
+`effective_column_binding` shape (indicator-only vs fully unbound) and the
+bookmark record 0 path. `SQLSetDescRec` and `SQLCopyDesc` are out of scope and
+have no row.
+
 ## Replay plan
 - `DriverApi` methods needed in `test-harness/src/lib.rs` (matching the capture helpers in `ScenarioContext.cs`):
   - `set_desc_field_numeric(&self, desc: SQLHDESC, rec: SQLSMALLINT, field: SQLSMALLINT, value: SQLLEN, buffer_length: SQLINTEGER) -> SQLRETURN` - passes `value` in `ValuePtr` (not a pointer to it) and the recorded `buffer_length`.
@@ -1002,6 +1124,7 @@ has no row.
 - The `SQL_DESC_ARRAY_SIZE` host cap (`set_desc_field_array_size_above_cap`) is **host-only, reference-derived, no capture**: it adds no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no `replay`/`portability` value, and no `PENDING_REPLAY` entry, and no baseline is re-captured. The executable oracle is the planned unit test `descriptor.rs`; the `65535` constant is shared with the array-binding spec's `SQL_ATTR_ROW_ARRAY_SIZE`/`SQL_ROWSET_SIZE` path, but the rejection SQLSTATE differs by function — `HY092` here and `HY024` there — because each function's own SQLSTATE table governs its call.
 - The DATA_PTR type/negative-length rows add no scenario: SQLSRV32 rejects the invalid type at the type write, so a record with an invalid declared type is unreachable after that failure. The executable oracle is the host-only ABI test `set_desc_field_data_ptr_check_through_the_dll` and a unit test on the shared helper (conflict 12). The shared check applies to pointer writes through `SQLSetDescFieldW`; no new wide scenario is added.
 - The `SQL_DESC_TYPE` concise datetime/interval rejection is **host-only, reference-derived, no capture**: it adds no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no `replay`/`portability` value, and no `PENDING_REPLAY` entry, and no baseline is re-captured. No scenario sets `SQL_DESC_TYPE` (the existing scenarios only read it). The executable oracles are the unit test `descriptor.rs::set_field_type_rejects_concise_datetime_and_interval_types` and the folded ABI assertions in `sdk/abi-tests/tests/statement_descriptor.rs::set_desc_rec_through_the_dll`. `SQLSetDescRec` is out of scope.
+- The `SQL_DESC_DATA_PTR` clear-on-type-change rule is **host-only, reference-derived, no capture**: it adds no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no `replay`/`portability` value, and no `PENDING_REPLAY` entry, and no baseline is re-captured. No existing scenario writes a trigger field after `SQL_DESC_DATA_PTR` and then reads the pointer, so the captured expectations are unchanged. The executable oracles are the unit tests `sdk/src/odbc/descriptor/mod.rs::set_field_type_change_clears_data_ptr` and `sdk/src/odbc/descriptor/mod.rs::set_field_type_change_clears_bookmark_data_ptr` and the ABI test `sdk/abi-tests/tests/statement_descriptor.rs::set_desc_field_clear_on_type_change_through_the_dll`. `SQLSetDescRec` and `SQLCopyDesc` are out of scope.
 - Phase-5 writable record fields: the 10 scenarios are appended to `REQUIRED_SCENARIOS`; no new `DriverApi` method is needed (`set_desc_field_numeric` already passes the integer in `ValuePtr`).
   - The replay field map gains `SQL_DESC_DATETIME_INTERVAL_CODE`. `SQL_DESC_DATETIME_INTERVAL_PRECISION` is deferred (conflict 18), so its identifier 26 stays mapped to the `SQL_DESC_ROWS_PROCESSED_PTR` header only and no `fieldName` override is kept.
   - golden/green now (3): `set_desc_field_num_prec_radix_application_descriptors`, `set_desc_field_num_prec_radix_ipd`, `set_desc_field_application_descriptor_implementation_fields_rejected`. They pass because the current host rejects the unimplemented fields exactly as the capture does.
@@ -1016,7 +1139,7 @@ has no row.
   - never replayed (`portability: dm`, reference-only) (3): `set_desc_field_invalid_handle`, `set_desc_field_wrong_handle_type`, `set_desc_field_ipd_parameter_type_invalid`.
 
 ## Conflicts / pending
-User decision (2026-12-06): follow the ODBC 3.5 reference for conflicts 1-3; the SQL Server capture is the documented deviation. The DATA_PTR consistency-check rules (items 9-12) follow the reference the same way. The writable-record-field extension (items 13-18) follows the reference for R/W status and values; the SQLSRV32 `HY091` capture is the deviation in item 13. No capture was changed by hand, `test-data/expected/*` was regenerated only for the new captures, and the expected-outcome table above remains the captured contract. The `22001` identifier-length rule (item 7), the IRD `SQL_DESC_NAME` SQLSTATE choice (item 8), the type/negative-length half of the DATA_PTR rule (item 12), and the `SQL_DESC_TYPE` concise datetime/interval rejection (item 19) are reference-derived and have no capture.
+User decision (2026-12-06): follow the ODBC 3.5 reference for conflicts 1-3; the SQL Server capture is the documented deviation. The DATA_PTR consistency-check rules (items 9-12) follow the reference the same way. The writable-record-field extension (items 13-18) follows the reference for R/W status and values; the SQLSRV32 `HY091` capture is the deviation in item 13. No capture was changed by hand, `test-data/expected/*` was regenerated only for the new captures, and the expected-outcome table above remains the captured contract. The `22001` identifier-length rule (item 7), the IRD `SQL_DESC_NAME` SQLSTATE choice (item 8), the type/negative-length half of the DATA_PTR rule (item 12), the clear-on-type-change rule (item 17), and the `SQL_DESC_TYPE` concise datetime/interval rejection (item 19) are reference-derived and have no capture.
 
 1. `set_desc_field_ipd_name_character` (IPD SQL_DESC_NAME) - **resolved, follow the reference.** The reference classifies SQL_DESC_NAME as IPD R/W and says it is undefined if the driver does not support named parameters; SQLSRV32 returns `SQL_ERROR`/`HY092` ("Invalid attribute/option identifier") for "param" with BufferLength 5, 6, and SQL_NTS, before and after prepare and bind. The host will accept and store the name, applying the reference character `BufferLength` rules. The scenario keeps its captured `SQL_ERROR`/`HY092` and is an explicit `PENDING_REPLAY` entry whose reason records the HY092 capture as the documented deviation.
 2. `set_desc_field_rows_processed_ptr_ird` (IRD SQL_DESC_ROWS_PROCESSED_PTR) - **resolved, follow the reference.** The reference classifies it IRD R/W and HY016 expressly excludes SQL_DESC_ROWS_PROCESSED_PTR from the IRD reject list; SQLSRV32 returns `SQL_ERROR`/`HY016` at RecNumber 0 and 1. The host will accept the write. The scenario keeps its captured `SQL_ERROR`/`HY016` and is an explicit `PENDING_REPLAY` entry whose reason records the HY016 capture as the documented deviation.
@@ -1034,6 +1157,6 @@ User decision (2026-12-06): follow the ODBC 3.5 reference for conflicts 1-3; the
 14. `set_desc_field_ipd_unnamed_named_rejected` (`SQL_DESC_UNNAMED` SQLSTATE) - **resolved, follow the SQLSTATE table.** The page's `SQL_DESC_UNNAMED` paragraph says a value other than `SQL_UNNAMED` returns `HY091`, while the `HY092` SQLSTATE row returns `HY092` when the field is `SQL_DESC_UNNAMED` and `ValuePtr` is `SQL_NAMED`. The page is internally inconsistent; SQLSRV32 returns `HY092`, matching the table. The host returns `HY092`. The scenario carries the captured `HY092` and is `PENDING_REPLAY` only until the field is writable.
 15. `SQL_DESC_NULLABLE` is read-only - **correction to the earlier field list.** The reference marks `SQL_DESC_NULLABLE` IRD: R, IPD: R, and the IPD paragraph says it "is always set to SQL_NULLABLE ... and cannot be set by an application". It is therefore not part of this writable set. No scenario writes it; the host keeps it read-only. The earlier queue note that listed it among writable fields is corrected here and in `docs/deferred.md`.
 16. `set_desc_field_ipd_parameter_type_invalid` (`SQL_DESC_PARAMETER_TYPE` `HY105`) - **resolved, Driver-Manager-screened; no host contract.** The reference marks the `HY105` row (DM); SQLSRV32 surfaces `HY105` through the Driver Manager (the diagnostic message names the DM). The scenario records the captured return and SQLSTATE but is classified `replay: flex`, `portability: dm`, so it is never replayed against the host. Valid `PARAMETER_TYPE` writes are covered by the IPD round-trip.
-17. Unbinding on a field write and type propagation - **out of scope, no scenario.** The reference says setting any field other than `SQL_DESC_COUNT` or the deferred pointer fields makes the record unbound, and says a writer may leave a dependent field such as `DATETIME_INTERVAL_CODE` to be set. This task did not add a probe for unbinding and no scenario asserts it, so the capture is silent; the host stores each field independently, except for the verbose `SQL_DESC_TYPE` family and the `SQL_DESC_TYPE` concise datetime/interval rejection (conflict 19). The phase-3 datetime descriptor slice (`3-sql-bind-parameter-apd-datetime-fields`) added the verbose `SQL_DESC_TYPE` → concise derivation and the subcode re-derivation for a verbose type, while a `DATETIME_INTERVAL_CODE` write on a concise record still only overrides the code (deferred `DEF-2026-12-19-datetime-interval-code-write-does-not-rederive-the-concise-type`). If a later probe shows SQLSRV32 unbinding, it becomes a new conflict; no row is added here.
+17. Unbinding on a field write and type propagation - **narrowed: clear-on-type-change is in scope; the broader Comments rule stays out of scope, no scenario.** The reference's Comments rule says setting any field other than `SQL_DESC_COUNT` or the deferred pointer fields makes the record unbound; that broader rule is not implemented or asserted by these scenarios. The narrower "Sequence of Setting Descriptor Fields" step 3 rule — a successful write of a type or type-attribute record field after `SQL_DESC_DATA_PTR` clears `SQL_DESC_DATA_PTR` and unbinds the record — is implemented and pinned by the host-only tests in the "Host rule: clear-on-type-change" section (no capture; SQLSRV32's behavior is not probed). The host stores each field independently, except for the verbose `SQL_DESC_TYPE` family, the `SQL_DESC_TYPE` concise datetime/interval rejection (conflict 19), and the clear-on-type-change rule. The phase-3 datetime descriptor slice (`3-sql-bind-parameter-apd-datetime-fields`) added the verbose `SQL_DESC_TYPE` → concise derivation and the subcode re-derivation for a verbose type, while a `DATETIME_INTERVAL_CODE` write on a concise record still only overrides the code (deferred `DEF-2026-12-19-datetime-interval-code-write-does-not-rederive-the-concise-type`). If a later probe shows SQLSRV32 unbinding on a non-trigger field, it becomes a new conflict; no row is added here.
 18. `SQL_DESC_DATETIME_INTERVAL_PRECISION` - **deferred, no scenario.** The record field's numeric identifier is 26, the same identifier the header field `SQL_DESC_ROWS_PROCESSED_PTR` uses. The host classifies 26 as the header everywhere, and the header rules are unchanged by this slice; making 26 a record field on the ARD, APD, or an explicit descriptor would change them. On the IPD the reference marks both names R/W, so the record interpretation is unresolvable without a kind-aware header rule. The field is therefore removed from this field set and recorded in `docs/deferred.md`. The reference rule, kept for that work: "This SQLINTEGER record field contains the interval leading precision if the SQL_DESC_TYPE field is SQL_INTERVAL. When the SQL_DESC_DATETIME_INTERVAL_CODE field is set to an interval data type, this field is set to the default interval leading precision." No capture step and no replay assertion exists for it; identifier 26 stays mapped to the header in the recorder and the harness.
 19. `SQL_DESC_TYPE` concise datetime/interval rejection (`HY021`) - **resolved, follow the reference; no capture.** The reference's `SQL_DESC_TYPE` paragraph says trying to set `SQL_DESC_TYPE` to one of the concise datetime or interval types returns `SQL_ERROR`/`HY021`. The host rejects 11, 91/92/93, and 101..=113 on the ordinary record path and the bookmark record 0 path; verbose `SQL_DATETIME` (9) and `SQL_INTERVAL` (10) stay accepted in the `SQL_DESC_TYPE` argument position, and non-datetime concise types stay accepted. `HY016` (IRD) and `07009` (negative record, APD/IPD record 0) outrank the value rule. No scenario sets `SQL_DESC_TYPE`, so this is host-only and reference-derived; the executable oracles are the unit test `descriptor.rs::set_field_type_rejects_concise_datetime_and_interval_types` and the folded ABI assertions in `set_desc_rec_through_the_dll`. `SQLSetDescRec` is out of scope. This closes `DEF-2026-12-19-sql-desc-type-accepts-concise-datetime-types` in the implementation commit.

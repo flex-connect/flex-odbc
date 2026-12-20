@@ -3867,6 +3867,400 @@ fn set_desc_field_data_ptr_check_through_the_dll() {
     }
 }
 
+/// The reference-derived clear-on-type-change rule through the real DLL: a
+/// successful write of a type or type-attribute record field after
+/// `SQL_DESC_DATA_PTR` clears the effective data pointer and unbinds the
+/// record, on every writable descriptor kind and on bookmark record 0.
+#[test]
+fn set_desc_field_clear_on_type_change_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let get_stmt_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
+    let get_desc_field: Symbol<'_, GetDescFieldFn> =
+        unsafe { library.get(b"SQLGetDescField\0") }.expect("SQLGetDescField");
+    let set_desc_field: Symbol<'_, SetDescFieldFn> =
+        unsafe { library.get(b"SQLSetDescField\0") }.expect("SQLSetDescField");
+    let set_desc_field_w: Symbol<'_, SetDescFieldWFn> =
+        unsafe { library.get(b"SQLSetDescFieldW\0") }.expect("SQLSetDescFieldW");
+    let bind_col: Symbol<'_, BindColFn> =
+        unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+    let bind_parameter: Symbol<'_, BindParameterFn> =
+        unsafe { library.get(b"SQLBindParameter\0") }.expect("SQLBindParameter");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut desc: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates; every handle is freed
+    // below (the descriptor and statement before the connection).
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut desc), SQL_SUCCESS);
+
+        let mut ard: SqlHandle = std::ptr::null_mut();
+        let mut apd: SqlHandle = std::ptr::null_mut();
+        let mut ird: SqlHandle = std::ptr::null_mut();
+        let mut ipd: SqlHandle = std::ptr::null_mut();
+        for (attribute, slot) in [
+            (SQL_ATTR_APP_ROW_DESC, &mut ard as *mut SqlHandle),
+            (SQL_ATTR_APP_PARAM_DESC, &mut apd as *mut SqlHandle),
+            (SQL_ATTR_IMP_ROW_DESC, &mut ird as *mut SqlHandle),
+            (SQL_ATTR_IMP_PARAM_DESC, &mut ipd as *mut SqlHandle),
+        ] {
+            assert_eq!(
+                get_stmt_attr(stmt, attribute, slot.cast(), 0, std::ptr::null_mut()),
+                SQL_SUCCESS
+            );
+            assert!(!(*slot).is_null(), "attribute {attribute} handle");
+        }
+
+        let mut data = [0u8; 8];
+        let mut indicator: isize = 0;
+        let mut octet_length: isize = 0;
+        let data_ptr = data.as_mut_ptr().cast::<c_void>();
+        let indicator_ptr = &mut indicator as *mut isize;
+        let octet_length_ptr = &mut octet_length as *mut isize;
+
+        let set_numeric = |handle: SqlHandle, rec: i16, field: u16, value: isize| {
+            set_desc_field(handle, rec, field, descriptor_integer(value), 0)
+        };
+        let set_pointer = |handle: SqlHandle, rec: i16, field: u16, value: *mut c_void| {
+            set_desc_field(handle, rec, field, value, 0)
+        };
+        let pointer = |handle: SqlHandle, rec: i16, field: u16| -> (SqlReturn, bool) {
+            let mut value: *mut c_void = std::ptr::null_mut();
+            let code = get_desc_field(
+                handle,
+                rec,
+                field,
+                (&mut value as *mut *mut c_void).cast(),
+                0,
+                std::ptr::null_mut(),
+            );
+            (code, !value.is_null())
+        };
+        let numeric = |handle: SqlHandle, rec: i16, field: u16| -> (SqlReturn, isize) {
+            let mut value: isize = 0;
+            let code = get_desc_field(
+                handle,
+                rec,
+                field,
+                (&mut value as *mut isize).cast(),
+                0,
+                std::ptr::null_mut(),
+            );
+            (code, value)
+        };
+        let state = |handle: SqlHandle| diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, handle);
+
+        // Every trigger field clears an explicit record's data pointer.
+        let triggers = [
+            (SQL_DESC_TYPE, isize::from(SQL_C_SLONG)),
+            (SQL_DESC_CONCISE_TYPE, isize::from(SQL_C_SLONG)),
+            (
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                isize::from(SQL_CODE_TIMESTAMP),
+            ),
+            (SQL_DESC_OCTET_LENGTH, 4),
+            (SQL_DESC_PRECISION, 10),
+            (SQL_DESC_SCALE, 2),
+            (SQL_DESC_LENGTH, 12),
+            (SQL_DESC_NUM_PREC_RADIX, 10),
+        ];
+        for (field, value) in triggers {
+            let mut fresh: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut fresh), SQL_SUCCESS);
+            assert_eq!(
+                set_pointer(fresh, 1, SQL_DESC_DATA_PTR, data_ptr),
+                SQL_SUCCESS,
+                "set DATA_PTR before trigger {field}"
+            );
+            assert_eq!(
+                set_numeric(fresh, 1, field, value),
+                SQL_SUCCESS,
+                "trigger field {field}"
+            );
+            assert_eq!(
+                pointer(fresh, 1, SQL_DESC_DATA_PTR),
+                (SQL_SUCCESS, false),
+                "trigger field {field} clears DATA_PTR"
+            );
+            assert_eq!(free(SQL_HANDLE_DESC, fresh), SQL_SUCCESS);
+        }
+
+        // An ARD record bound with SQLBindCol becomes the host's indicator-only
+        // binding: the data pointer is cleared, the indicator and octet-length
+        // pointers remain.
+        assert_eq!(
+            bind_col(stmt, 1, SQL_C_SLONG, data_ptr, 0, indicator_ptr),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_numeric(ard, 1, SQL_DESC_CONCISE_TYPE, isize::from(SQL_C_SLONG)),
+            SQL_SUCCESS
+        );
+        assert_eq!(pointer(ard, 1, SQL_DESC_DATA_PTR), (SQL_SUCCESS, false));
+        assert_eq!(pointer(ard, 1, SQL_DESC_INDICATOR_PTR), (SQL_SUCCESS, true));
+        assert_eq!(
+            pointer(ard, 1, SQL_DESC_OCTET_LENGTH_PTR),
+            (SQL_SUCCESS, true)
+        );
+
+        // An explicit record with a data pointer and no indicator/octet-length
+        // pointers becomes fully unbound.
+        assert_eq!(
+            set_pointer(desc, 1, SQL_DESC_DATA_PTR, data_ptr),
+            SQL_SUCCESS
+        );
+        assert_eq!(set_numeric(desc, 1, SQL_DESC_OCTET_LENGTH, 4), SQL_SUCCESS);
+        assert_eq!(pointer(desc, 1, SQL_DESC_DATA_PTR), (SQL_SUCCESS, false));
+        assert_eq!(
+            pointer(desc, 1, SQL_DESC_INDICATOR_PTR),
+            (SQL_SUCCESS, false)
+        );
+        assert_eq!(
+            pointer(desc, 1, SQL_DESC_OCTET_LENGTH_PTR),
+            (SQL_SUCCESS, false)
+        );
+
+        // An APD record bound with SQLBindParameter has its effective data
+        // pointer cleared.
+        assert_eq!(
+            bind_parameter(
+                stmt,
+                1,
+                SQL_PARAM_INPUT,
+                SQL_C_SLONG,
+                SQL_INTEGER,
+                0,
+                0,
+                data_ptr,
+                0,
+                indicator_ptr,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(set_numeric(apd, 1, SQL_DESC_PRECISION, 10), SQL_SUCCESS);
+        assert_eq!(pointer(apd, 1, SQL_DESC_DATA_PTR), (SQL_SUCCESS, false));
+
+        // Bookmark record 0 of the ARD: the data pointer is cleared and the
+        // indicator/octet-length pointers are not affected.
+        assert_eq!(
+            set_pointer(ard, 0, SQL_DESC_DATA_PTR, data_ptr),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_pointer(ard, 0, SQL_DESC_INDICATOR_PTR, indicator_ptr.cast()),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_pointer(ard, 0, SQL_DESC_OCTET_LENGTH_PTR, octet_length_ptr.cast(),),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_numeric(ard, 0, SQL_DESC_CONCISE_TYPE, isize::from(SQL_C_SLONG)),
+            SQL_SUCCESS
+        );
+        assert_eq!(pointer(ard, 0, SQL_DESC_DATA_PTR), (SQL_SUCCESS, false));
+        assert_eq!(pointer(ard, 0, SQL_DESC_INDICATOR_PTR), (SQL_SUCCESS, true));
+        assert_eq!(
+            pointer(ard, 0, SQL_DESC_OCTET_LENGTH_PTR),
+            (SQL_SUCCESS, true)
+        );
+
+        // Bookmark record 0 of an explicit descriptor.
+        assert_eq!(
+            set_pointer(desc, 0, SQL_DESC_DATA_PTR, data_ptr),
+            SQL_SUCCESS
+        );
+        assert_eq!(set_numeric(desc, 0, SQL_DESC_SCALE, 2), SQL_SUCCESS);
+        assert_eq!(pointer(desc, 0, SQL_DESC_DATA_PTR), (SQL_SUCCESS, false));
+
+        // An IPD never stores SQL_DESC_DATA_PTR: the trigger write succeeds
+        // and the read stays HY091.
+        assert_eq!(
+            set_numeric(ipd, 1, SQL_DESC_CONCISE_TYPE, isize::from(SQL_INTEGER)),
+            SQL_SUCCESS
+        );
+        assert_eq!(pointer(ipd, 1, SQL_DESC_DATA_PTR), (SQL_ERROR, false));
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY091"
+        );
+
+        // Non-trigger pointer fields do not clear the data pointer.
+        assert_eq!(
+            set_pointer(ard, 1, SQL_DESC_DATA_PTR, data_ptr),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_pointer(ard, 1, SQL_DESC_INDICATOR_PTR, indicator_ptr.cast()),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_pointer(ard, 1, SQL_DESC_OCTET_LENGTH_PTR, octet_length_ptr.cast(),),
+            SQL_SUCCESS
+        );
+        assert_eq!(pointer(ard, 1, SQL_DESC_DATA_PTR), (SQL_SUCCESS, true));
+
+        // The IPD-only non-trigger fields do not clear anything either.
+        assert_eq!(
+            set_numeric(
+                ipd,
+                1,
+                SQL_DESC_PARAMETER_TYPE,
+                isize::from(SQL_PARAM_INPUT),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(set_numeric(ipd, 1, SQL_DESC_UNNAMED, 1), SQL_SUCCESS);
+        let mut name = b"param\0".to_vec();
+        assert_eq!(
+            set_desc_field(ipd, 1, SQL_DESC_NAME, name.as_mut_ptr().cast(), 6),
+            SQL_SUCCESS
+        );
+        assert_eq!(pointer(ipd, 1, SQL_DESC_DATA_PTR), (SQL_ERROR, false));
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY091"
+        );
+
+        // Other fields are not affected by the clear.
+        let mut other: SqlHandle = std::ptr::null_mut();
+        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut other), SQL_SUCCESS);
+        assert_eq!(
+            set_pointer(other, 1, SQL_DESC_DATA_PTR, data_ptr),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_pointer(other, 1, SQL_DESC_INDICATOR_PTR, indicator_ptr.cast()),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_pointer(other, 1, SQL_DESC_OCTET_LENGTH_PTR, octet_length_ptr.cast(),),
+            SQL_SUCCESS
+        );
+        assert_eq!(set_numeric(other, 1, SQL_DESC_PRECISION, 10), SQL_SUCCESS);
+        assert_eq!(set_numeric(other, 1, SQL_DESC_SCALE, 2), SQL_SUCCESS);
+        assert_eq!(pointer(other, 1, SQL_DESC_DATA_PTR), (SQL_SUCCESS, false));
+        assert_eq!(
+            pointer(other, 1, SQL_DESC_INDICATOR_PTR),
+            (SQL_SUCCESS, true)
+        );
+        assert_eq!(
+            pointer(other, 1, SQL_DESC_OCTET_LENGTH_PTR),
+            (SQL_SUCCESS, true)
+        );
+        assert_eq!(numeric(other, 1, SQL_DESC_PRECISION), (SQL_SUCCESS, 10));
+        assert_eq!(free(SQL_HANDLE_DESC, other), SQL_SUCCESS);
+
+        // A trigger write when SQL_DESC_DATA_PTR is already null is a no-op.
+        let mut already_null: SqlHandle = std::ptr::null_mut();
+        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut already_null), SQL_SUCCESS);
+        assert_eq!(
+            set_numeric(
+                already_null,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                isize::from(SQL_C_SLONG),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            pointer(already_null, 1, SQL_DESC_DATA_PTR),
+            (SQL_SUCCESS, false)
+        );
+        assert_eq!(free(SQL_HANDLE_DESC, already_null), SQL_SUCCESS);
+
+        // A failed trigger write leaves the record undefined; no clear is
+        // asserted after the failure.
+        let mut failed: SqlHandle = std::ptr::null_mut();
+        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut failed), SQL_SUCCESS);
+        assert_eq!(
+            set_pointer(failed, 1, SQL_DESC_DATA_PTR, data_ptr),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_numeric(failed, 1, SQL_DESC_TYPE, isize::from(SQL_TYPE_DATE)),
+            SQL_ERROR
+        );
+        assert_eq!(state(failed), *b"HY021");
+        assert_eq!(free(SQL_HANDLE_DESC, failed), SQL_SUCCESS);
+
+        // The wide entrypoint shares the set path.
+        let mut wide: SqlHandle = std::ptr::null_mut();
+        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut wide), SQL_SUCCESS);
+        assert_eq!(
+            set_pointer(wide, 1, SQL_DESC_DATA_PTR, data_ptr),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_desc_field_w(
+                wide,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                descriptor_integer(isize::from(SQL_C_SLONG)),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(pointer(wide, 1, SQL_DESC_DATA_PTR), (SQL_SUCCESS, false));
+        assert_eq!(free(SQL_HANDLE_DESC, wide), SQL_SUCCESS);
+
+        assert_eq!(free(SQL_HANDLE_DESC, desc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
 /// C target types through the real DLL: the conversion matrix, fixed
 /// `BufferLength` being ignored, NULL, truncation, range errors, and invalid
 /// targets.

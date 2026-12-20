@@ -3177,7 +3177,9 @@ fn bind_parameter_data_at_execution_is_input_in_parts() {
 // unsigned integer bounded by the host's signed 64-bit unscaled decimal domain.
 // ---------------------------------------------------------------------------
 
-/// Set the APD record's source `SQL_DESC_PRECISION`/`SQL_DESC_SCALE`.
+/// Set the APD record's source `SQL_DESC_PRECISION`/`SQL_DESC_SCALE`. Both are
+/// type-attribute trigger fields, so a write after `SQL_DESC_DATA_PTR` clears
+/// the data pointer and unbinds the parameter; call this before binding.
 fn set_source_numeric(stmt: SQLHSTMT, precision: SQLLEN, scale: SQLLEN) {
     let (return_code, apd) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_PARAM_DESC);
     assert_eq!(return_code, SQL_SUCCESS, "get_stmt_attr_handle(APD)");
@@ -3251,8 +3253,8 @@ fn bind_parameter_numeric_struct_exact_numeric_success_at_scale() {
 
     // 123.45 fits DECIMAL(5,2) exactly at the APD source scale.
     let mut param = FixedParam::numeric(5, 2, 1, 12_345);
-    assert_eq!(param.bind(stmt, SQL_DECIMAL, 5, 2), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 5, 2);
+    assert_eq!(param.bind(stmt, SQL_DECIMAL, 5, 2), SQL_SUCCESS, "bind");
     assert_eq!(
         exec_bound(stmt),
         SQL_SUCCESS,
@@ -3273,8 +3275,8 @@ fn bind_parameter_numeric_struct_apd_scale_governs_over_the_struct_byte() {
     // 123.45. Reading the byte would scale the magnitude to 12345 and overflow
     // DECIMAL(5,2).
     let mut param = FixedParam::numeric(5, 0, 1, 12_345);
-    assert_eq!(param.bind(stmt, SQL_DECIMAL, 5, 2), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 5, 2);
+    assert_eq!(param.bind(stmt, SQL_DECIMAL, 5, 2), SQL_SUCCESS, "bind");
     assert_eq!(
         exec_bound(stmt),
         SQL_SUCCESS,
@@ -3313,8 +3315,8 @@ fn bind_parameter_numeric_struct_negative_sign() {
 
     // A sign byte of 0 is negative.
     let mut param = FixedParam::numeric(5, 2, 0, 12_345);
-    assert_eq!(param.bind(stmt, SQL_DECIMAL, 5, 2), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 5, 2);
+    assert_eq!(param.bind(stmt, SQL_DECIMAL, 5, 2), SQL_SUCCESS, "bind");
     assert_eq!(
         exec_bound(stmt),
         SQL_SUCCESS,
@@ -3333,8 +3335,8 @@ fn bind_parameter_numeric_struct_fractional_truncation_warns_01s07() {
 
     // 123.45 -> DECIMAL(3,0) discards a nonzero fractional digit.
     let mut param = FixedParam::numeric(5, 2, 1, 12_345);
-    assert_eq!(param.bind(stmt, SQL_DECIMAL, 3, 0), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 5, 2);
+    assert_eq!(param.bind(stmt, SQL_DECIMAL, 3, 0), SQL_SUCCESS, "bind");
     assert_eq!(
         exec_bound(stmt),
         SQL_SUCCESS_WITH_INFO,
@@ -3358,8 +3360,8 @@ fn bind_parameter_numeric_struct_integer_target_fractional_truncation_warns_01s0
     let stmt = statement();
 
     let mut param = FixedParam::numeric(5, 2, 1, 12_345);
-    assert_eq!(param.bind(stmt, SQL_INTEGER, 10, 0), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 5, 2);
+    assert_eq!(param.bind(stmt, SQL_INTEGER, 10, 0), SQL_SUCCESS, "bind");
     assert_eq!(
         exec_bound(stmt),
         SQL_SUCCESS_WITH_INFO,
@@ -3384,8 +3386,8 @@ fn bind_parameter_numeric_struct_zero_fraction_is_exact_success() {
 
     // 123.00 truncates only zero digits, so no 01S07.
     let mut param = FixedParam::numeric(5, 2, 1, 12_300);
-    assert_eq!(param.bind(stmt, SQL_INTEGER, 10, 0), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 5, 2);
+    assert_eq!(param.bind(stmt, SQL_INTEGER, 10, 0), SQL_SUCCESS, "bind");
     assert_eq!(
         exec_bound(stmt),
         SQL_SUCCESS,
@@ -3404,8 +3406,8 @@ fn bind_parameter_numeric_struct_whole_digit_loss_is_22003() {
 
     // 12345 does not fit DECIMAL(4,0).
     let mut param = FixedParam::numeric(5, 0, 1, 12_345);
-    assert_eq!(param.bind(stmt, SQL_DECIMAL, 4, 0), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 5, 0);
+    assert_eq!(param.bind(stmt, SQL_DECIMAL, 4, 0), SQL_SUCCESS, "bind");
     assert_bound_rejected(&config, stmt, "22003", "whole-digit loss for DECIMAL(4,0)");
 }
 
@@ -3419,8 +3421,8 @@ fn bind_parameter_numeric_struct_wide_magnitude_round_trips_with_the_capability(
     // The 20-digit magnitude does not fit the legacy `unscaled` field; the mock
     // advertises `supports_wide_decimal`, so the host sends `unscaled_be`.
     let mut param = FixedParam::numeric(38, 0, 1, 12_345_678_901_234_567_890);
-    assert_eq!(param.bind(stmt, SQL_DECIMAL, 38, 0), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 38, 0);
+    assert_eq!(param.bind(stmt, SQL_DECIMAL, 38, 0), SQL_SUCCESS, "bind");
     assert_bound_success(stmt, "SQL_C_NUMERIC 20-digit -> DECIMAL(38,0)");
     assert!(
         config.reported().contains("12345678901234567890"),
@@ -3441,8 +3443,8 @@ fn bind_parameter_numeric_struct_wide_magnitude_without_the_capability_is_22003(
     // Without `supports_wide_decimal` the value has no wire form, and the host
     // rejects it rather than truncating to the i64 fallback.
     let mut param = FixedParam::numeric(38, 0, 1, 12_345_678_901_234_567_890);
-    assert_eq!(param.bind(stmt, SQL_DECIMAL, 38, 0), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 38, 0);
+    assert_eq!(param.bind(stmt, SQL_DECIMAL, 38, 0), SQL_SUCCESS, "bind");
     assert_bound_rejected(&config, stmt, "22003", "no wide-decimal capability");
 }
 
@@ -3455,8 +3457,8 @@ fn bind_parameter_numeric_struct_character_target_success() {
 
     // 123.45 renders as canonical ODBC numeric text at the source scale.
     let mut param = FixedParam::numeric(5, 2, 1, 12_345);
-    assert_eq!(param.bind(stmt, SQL_VARCHAR, 6, 0), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 5, 2);
+    assert_eq!(param.bind(stmt, SQL_VARCHAR, 6, 0), SQL_SUCCESS, "bind");
     assert_eq!(
         exec_bound(stmt),
         SQL_SUCCESS,
@@ -3480,8 +3482,8 @@ fn bind_parameter_numeric_struct_character_target_over_length_is_22001() {
 
     // "-123.45" is 7 characters; the column holds 6.
     let mut param = FixedParam::numeric(5, 2, 0, 12_345);
-    assert_eq!(param.bind(stmt, SQL_VARCHAR, 6, 0), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 5, 2);
+    assert_eq!(param.bind(stmt, SQL_VARCHAR, 6, 0), SQL_SUCCESS, "bind");
     assert_bound_rejected(
         &config,
         stmt,
@@ -3499,8 +3501,8 @@ fn bind_parameter_numeric_struct_wide_character_target_counts_characters() {
 
     // "-123.45" is 7 characters, so it fits a 7-character wide column.
     let mut wide = FixedParam::numeric(5, 2, 0, 12_345);
-    assert_eq!(wide.bind(stmt, SQL_WVARCHAR, 7, 0), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 5, 2);
+    assert_eq!(wide.bind(stmt, SQL_WVARCHAR, 7, 0), SQL_SUCCESS, "bind");
     assert_eq!(
         exec_bound(stmt),
         SQL_SUCCESS,
@@ -3528,8 +3530,8 @@ fn bind_parameter_numeric_struct_bit_accepts_zero_and_one() {
     let stmt = statement();
 
     let mut one = FixedParam::numeric(1, 0, 1, 1);
-    assert_eq!(one.bind(stmt, SQL_BIT, 1, 0), SQL_SUCCESS, "bind one");
     set_source_numeric(stmt, 1, 0);
+    assert_eq!(one.bind(stmt, SQL_BIT, 1, 0), SQL_SUCCESS, "bind one");
     // The zero-safe probe keeps a `0`-valued parameter from matching the
     // mock's empty-result `where 1 = 0` shape.
     let mut query = ZERO_SAFE.to_vec();
@@ -3562,8 +3564,8 @@ fn bind_parameter_numeric_struct_bit_fraction_is_22001() {
 
     // 1.5 is between 0 and 2 but not 1: fractional truncation.
     let mut param = FixedParam::numeric(2, 1, 1, 15);
-    assert_eq!(param.bind(stmt, SQL_BIT, 1, 0), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 2, 1);
+    assert_eq!(param.bind(stmt, SQL_BIT, 1, 0), SQL_SUCCESS, "bind");
     assert_bound_rejected(&config, stmt, "22001", "SQL_C_NUMERIC 1.5 -> SQL_BIT");
 }
 
@@ -3575,8 +3577,8 @@ fn bind_parameter_numeric_struct_bit_out_of_range_is_22003() {
     let stmt = statement();
 
     let mut two = FixedParam::numeric(1, 0, 1, 2);
-    assert_eq!(two.bind(stmt, SQL_BIT, 1, 0), SQL_SUCCESS, "bind 2");
     set_source_numeric(stmt, 1, 0);
+    assert_eq!(two.bind(stmt, SQL_BIT, 1, 0), SQL_SUCCESS, "bind 2");
     assert_bound_rejected(&config, stmt, "22003", "SQL_C_NUMERIC 2 -> SQL_BIT");
 
     let mut negative = FixedParam::numeric(1, 0, 0, 1);
@@ -3592,8 +3594,8 @@ fn bind_parameter_numeric_struct_approximate_target_success() {
     let stmt = statement();
 
     let mut param = FixedParam::numeric(5, 2, 1, 12_345);
-    assert_eq!(param.bind(stmt, SQL_DOUBLE, 15, 0), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 5, 2);
+    assert_eq!(param.bind(stmt, SQL_DOUBLE, 15, 0), SQL_SUCCESS, "bind");
     assert_eq!(
         exec_bound(stmt),
         SQL_SUCCESS,
@@ -3612,12 +3614,12 @@ fn bind_parameter_numeric_struct_single_field_interval_is_hyc00() {
 
     // The single-field interval target stays a defined-but-deferred pair.
     let mut param = FixedParam::numeric(1, 0, 1, 1);
+    set_source_numeric(stmt, 1, 0);
     assert_eq!(
         param.bind(stmt, SQL_INTERVAL_DAY, 10, 0),
         SQL_SUCCESS,
         "bind"
     );
-    set_source_numeric(stmt, 1, 0);
     assert_bound_rejected(
         &config,
         stmt,
@@ -3634,12 +3636,12 @@ fn bind_parameter_numeric_struct_multi_field_interval_is_07006() {
     let stmt = statement();
 
     let mut param = FixedParam::numeric(1, 0, 1, 1);
+    set_source_numeric(stmt, 1, 0);
     assert_eq!(
         param.bind(stmt, SQL_INTERVAL_DAY_TO_SECOND, 10, 0),
         SQL_SUCCESS,
         "bind"
     );
-    set_source_numeric(stmt, 1, 0);
     assert_bound_rejected(
         &config,
         stmt,
@@ -3656,8 +3658,8 @@ fn bind_parameter_numeric_struct_date_target_is_07006() {
     let stmt = statement();
 
     let mut param = FixedParam::numeric(1, 0, 1, 1);
-    assert_eq!(param.bind(stmt, SQL_TYPE_DATE, 10, 0), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 1, 0);
+    assert_eq!(param.bind(stmt, SQL_TYPE_DATE, 10, 0), SQL_SUCCESS, "bind");
     assert_bound_rejected(
         &config,
         stmt,
@@ -3677,12 +3679,12 @@ fn bind_parameter_numeric_struct_ignores_the_length_indicator() {
     // indicator says, so indicators 0 and 1 still read the full 19 bytes.
     for indicator in [0, 1] {
         let mut param = FixedParam::numeric(5, 2, 1, 12_345).with_indicator(indicator);
+        set_source_numeric(stmt, 5, 2);
         assert_eq!(
             param.bind(stmt, SQL_DECIMAL, 5, 2),
             SQL_SUCCESS,
             "bind indicator {indicator}"
         );
-        set_source_numeric(stmt, 5, 2);
         assert_eq!(
             exec_bound(stmt),
             SQL_SUCCESS,
@@ -3701,12 +3703,12 @@ fn bind_parameter_numeric_struct_null_data_binds_a_null() {
     let stmt = statement();
 
     let mut param = FixedParam::numeric_null();
+    set_source_numeric(stmt, 5, 2);
     assert_eq!(
         param.bind(stmt, SQL_DECIMAL, 5, 2),
         SQL_SUCCESS,
         "bind null"
     );
-    set_source_numeric(stmt, 5, 2);
     assert_eq!(
         exec_bound(stmt),
         SQL_SUCCESS,
