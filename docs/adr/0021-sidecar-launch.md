@@ -8,7 +8,8 @@
   and the `build-sdk.ps1 -Register` launch mode (#729); amended 2026-12-16 by
   `7-launch-owned-material`, which moves the authentication material into the
   host and supersedes the file provisioning of `-Register -SidecarLaunchExecutable`
-  (decision 9)). The decisions below
+  (decision 9); amended 2026-12-20 by `sidecar-launch-no-console-window`, which
+  records the `CREATE_NO_WINDOW` spawn contract in decisions 3 and 6). The decisions below
   are the architect's recommended resolution, and the code, configuration, and
   documentation changes landed with those tasks.
 - **Date:** 2026-12-15
@@ -186,7 +187,11 @@ At the first `SQLAllocHandle(SQL_HANDLE_ENV)` that needs the launched server:
    creates one stdin pipe for the launch
    material (decision 9) and closes its write end after the framed payload;
    stdout and stderr stay inherited, so sidecar logs remain visible and a full
-   output pipe buffer cannot deadlock it.
+   output pipe buffer cannot deadlock it. The child is created with
+   `CREATE_NO_WINDOW` (`0x08000000`), so a GUI host (for example `odbcad32.exe`
+   or ODBC Test) launching a console sidecar such as `java.exe` creates no
+   console window; inherited stdout and stderr handles still work when the
+   parent has them.
 3. Assign the child to the process-wide kill-on-close Job Object
    (`platform::keep_child_on_host_exit`, the helper the setup provider already
    uses). A nesting refusal is reported and is not fatal, matching the setup
@@ -332,7 +337,8 @@ deliverable.
   unread; the retired names remain unread.
 - `sdk/src/platform.rs`: spawn, Job Object assignment, terminate, and wait;
   the existing helper is reused, extended to hand the child an inherited stdin
-  pipe and return its write end.
+  pipe and return its write end, and to create the child with
+  `CREATE_NO_WINDOW` so no console window appears.
 - `sdk/src/launcher.rs`: the host-owned registry keyed by the driver key; it
   owns the chosen port, the child, the idle timer, the relaunch path, and the
   per-child launch material. Each spawn mints a random bearer token and an
@@ -349,7 +355,8 @@ deliverable.
   no-`--bind`/no-`{port}` rule, the ignored transport material and idle keys in launch mode,
   and the retired names staying inert; unit tests for minting and framing, a
   pin match and a pin mismatch, and a relaunch minting fresh material; a
-  platform test for spawn/job/terminate and the stdin pipe; ABI tests that
+  platform test for spawn/job/terminate, the stdin pipe, and that the spawned
+  console child has no console window (`GetConsoleWindow() == null`); ABI tests that
   point a test driver key at a launched sidecar, covering success with no
   material file on disk, missing executable, readiness timeout, early exit,
   an impostor listener with a different certificate, shared-process reuse by

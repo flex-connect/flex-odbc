@@ -421,7 +421,9 @@ impl Drop for Job {
 /// shell, no environment expansion, and no split by the host. The child's
 /// current directory is the executable's directory; stdout and stderr are
 /// inherited so sidecar output stays visible, and stdin is a pipe the host
-/// writes the launch material to before closing it.
+/// writes the launch material to before closing it. The child is created with
+/// `CREATE_NO_WINDOW` so a GUI host launching a console sidecar creates no
+/// console window.
 #[cfg(windows)]
 pub fn spawn_child(
     program: &Path,
@@ -429,11 +431,15 @@ pub fn spawn_child(
 ) -> Result<(std::process::Child, std::process::ChildStdin), PlatformError> {
     use std::os::windows::process::CommandExt;
 
+    /// `CREATE_NO_WINDOW`: the child runs without a console window.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
     let mut command = std::process::Command::new(program);
     if let Some(parent) = program.parent() {
         command.current_dir(parent);
     }
     command
+        .creation_flags(CREATE_NO_WINDOW)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::inherit())
         .stderr(std::process::Stdio::inherit());

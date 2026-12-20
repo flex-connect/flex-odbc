@@ -99,8 +99,12 @@ key carrying only those stays `IM002`.
 (and only after the launch values validate), the host creates the child with
 the executable quoted as the first command-line token and `SidecarLaunchArgs`
 appended verbatim; the host environment is inherited; the child's current
-directory is the executable's directory; no stdin/stdout/stderr pipes are
-created (the child inherits the host's standard handles); the child is assigned
+directory is the executable's directory; stdin is a pipe carrying the launch
+material (the host closes its write end after the framed payload), while stdout
+and stderr are inherited; the child is created with the `CREATE_NO_WINDOW`
+creation flag (`0x08000000`), so no console window is created for the child
+(a GUI host such as `odbcad32.exe` or ODBC Test launching a console sidecar
+such as `java.exe` gets no console window); the child is assigned
 to the process-wide kill-on-close Job Object through
 `platform::keep_child_on_host_exit`, and a nesting refusal is reported on
 stderr and is not fatal. The host terminates and reaps the child on every path
@@ -193,10 +197,12 @@ configuration defect (`IM001`) is never `08001`.
 
 ### `sdk/src/platform.rs`
 
-- `pub fn spawn_child(program: &Path, args: Option<&str>) -> Result<Child, PlatformError>`:
+- `pub fn spawn_child(program: &Path, args: Option<&str>) -> Result<(Child, ChildStdin), PlatformError>`:
   builds `"<program>"` plus one space plus `args` verbatim, sets
-  `current_dir(program.parent())`, inherits all three standard handles, and
-  spawns. No shell, no `CommandLineToArgvW` split, no expansion.
+  `current_dir(program.parent())`, sets the `CREATE_NO_WINDOW` creation flag
+  (`0x08000000`) so no console window is created for the child, pipes stdin
+  (returning the write end for the launch material), inherits stdout and
+  stderr, and spawns. No shell, no `CommandLineToArgvW` split, no expansion.
 - `pub fn terminate_child(child: &mut Child)`: `kill()` then `wait()`, errors
   swallowed, idempotent (reap).
 - `pub fn child_exited(child: &mut Child) -> bool`: `try_wait` (also reaps).
@@ -317,8 +323,14 @@ writes these tests against this spec. Everything is `#[cfg(windows)]`.
   the argument tail is byte-identical, and the cwd is the executable's
   directory.
 - `spawn_child_inherits_the_standard_handles` — the same child helper records
-  the three `GetStdHandle` values; assert they are non-null and equal to the
-  parent's, and that no pipe was created.
+  the three `GetStdHandle` values; assert stdin is the spawn's pipe, stdout and
+  stderr are non-null and equal to the parent's inherited handles, and no
+  stdout/stderr pipe was created.
+- `spawn_child_creates_no_console_window` — the same probe child records
+  `GetConsoleWindow() == null` (or an equivalent observable check that no
+  console window exists); the test asserts the recorded value proves the child
+  has no console window, so a GUI host launching a console sidecar creates no
+  console window.
 - `terminate_child_kills_and_reaps` — a long-lived child (`cmd /c ping -n 30
   127.0.0.1`); `terminate_child`; `child_exited` is true and the process handle
   is released.
@@ -467,7 +479,7 @@ then drops and deletes the registry tree and temp directory.
 | Retired names with launch absent | load the key | loads; launch `None` | no child |
 | Launch-only key | load the key | `IM001` (missing required value) | no child |
 | Loopback launch, no credential | load + plan | `IM001` (`LoopbackCredentialRequired`) | no child |
-| Spawn contract | `spawn_child` | spawn succeeds from a spaced path | argv verbatim, cwd = exe dir, inherited stdio, job member |
+| Spawn contract | `spawn_child` | spawn succeeds from a spaced path | argv verbatim, cwd = exe dir, stdin pipe, stdout/stderr inherited, no console window, job member |
 | Terminate | `terminate_child` | reaped | process gone |
 | Success | ENV + DBC + `SQLConnect` | `SQL_SUCCESS` | one child, one channel open, connected |
 | Missing executable (ABI) | ENV + DBC + connect | `SQL_ERROR`/`IM001` | host-only, no child |
