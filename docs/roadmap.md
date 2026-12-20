@@ -88,7 +88,8 @@ same commit that completes a phase.
   ARD headers and `SQL_ATTR_ROW_ARRAY_SIZE` its array size,
   `SQL_ATTR_ROW_STATUS_PTR`/`SQL_ATTR_ROWS_FETCHED_PTR` store the IRD output
   pointers, `SQLFetch` writes a block rowset with per-row statuses, and
-  `SQLGetData` is `HY109` while a block rowset is positioned.
+  `SQLGetData` is `HY109` on a forward-only block rowset while a scrollable
+  block rowset reads the positioned row (`SQL_GD_BLOCK` advertised).
 - `SQLBindParameter` is host-local APD state: it validates the reference's
   argument rules (`07009`, `HY105`, `HY003`, `HY004`, `HY009`, `HY090`,
   `HY104`, and `HYC00` for the streamed kinds) and stores the binding. Input,

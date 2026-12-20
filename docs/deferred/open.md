@@ -299,11 +299,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: nothing; the capture is the documented deviation and the scenario is a permanen…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-sqlsrv32-leaves-the-rows-fetched-count-a`
 
-### DEF-2026-12-08-block-sqlgetdata-on-a-scrollable-rowset — Block `SQLGetData` on a scrollable rows… — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: nothing; flex follows ADR 0010 decision 5, and the scenario stays in `PENDING_R…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-block-sqlgetdata-on-a-scrollable-rowset`
-
 ### DEF-2026-12-08-sqlsrv32-accepts-native-keyset-dynamic-c — SQLSRV32 accepts native keyset/dynamic … — open
 - Function: SQLFetchScroll, SQLExtendedFetch
 - Needed: the keyset/dynamic and updatable-cursor designs recorded above.

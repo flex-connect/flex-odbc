@@ -1368,11 +1368,14 @@ impl ResultSet {
 
     /// Whether `SQLGetData` is blocked by a positioned block rowset.
     ///
-    /// The host does not advertise `SQL_GD_BLOCK`, so reading a column while
-    /// `SQL_ATTR_ROW_ARRAY_SIZE` is greater than 1 and a row is positioned is
-    /// `HY109`. With no positioned row the existing `24000` check applies.
+    /// A forward-only cursor with `SQL_ATTR_ROW_ARRAY_SIZE` greater than 1 and
+    /// a positioned row is `HY109`. A scrollable (static) cursor reads the
+    /// positioned row of the block rowset (ADR 0010 decision 15). With no
+    /// positioned row the existing `24000` check applies.
     pub fn getdata_blocked(&self, rowset_size: usize) -> bool {
-        rowset_size > 1 && self.cursor.current_row().is_some()
+        self.cursor_type == CursorType::ForwardOnly
+            && rowset_size > 1
+            && self.cursor.current_row().is_some()
     }
 
     /// Write one row into the application's bound column buffers, matching the
@@ -3312,8 +3315,18 @@ mod tests {
         let mut result_set = ResultSet::new(result(), page(1, false));
         assert!(!result_set.getdata_blocked(3), "no row is positioned yet");
         assert_eq!(result_set.cursor.advance(), CursorStep::Row);
-        assert!(result_set.getdata_blocked(3));
+        assert!(result_set.getdata_blocked(3), "forward-only block rowset");
         assert!(!result_set.getdata_blocked(1), "the size is back to 1");
+
+        let mut static_set =
+            ResultSet::from_page(result(), static_page(2, 1, 2, false), 0, CursorType::Static)
+                .expect("a valid initial page");
+        assert!(!static_set.getdata_blocked(3), "no row is positioned yet");
+        assert_eq!(static_set.cursor.advance(), CursorStep::Row);
+        assert!(
+            !static_set.getdata_blocked(3),
+            "a scrollable block rowset reads the positioned row"
+        );
     }
 
     #[test]

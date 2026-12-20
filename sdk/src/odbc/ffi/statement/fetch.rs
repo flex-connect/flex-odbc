@@ -1916,29 +1916,18 @@ pub unsafe extern "system" fn SQLGetData(
             return SQL_ERROR;
         };
 
-        // The host does not advertise SQL_GD_BLOCK: a forward-only cursor with
-        // a rowset larger than one cannot read a positioned row. The gate runs
-        // after the executed-state checks but before the column and C-type
-        // checks.
+        // A forward-only cursor with a rowset larger than one cannot read a
+        // positioned row (HY109). A scrollable block rowset reads the
+        // positioned row (ADR 0010 decision 15). The gate runs after the
+        // executed-state checks but before the column and C-type checks.
         let rowset_size =
             usize::try_from(stmt.effective_ard().header_snapshot().array_size).unwrap_or(1);
         if result_set.getdata_blocked(rowset_size) {
-            // ADR 0010 decision 5: a forward-only block rowset is HY109 (the
-            // reference's invalid cursor position); a scrollable block rowset
-            // is HYC00 because SQL_GD_BLOCK stays unadvertised.
-            if result_set.cursor_type == CursorType::Static {
-                stmt.diags().set(
-                    SqlState::OptionalFeatureNotImplemented,
-                    0,
-                    "Optional feature not implemented: SQLGetData is not valid for a scrollable block rowset",
-                );
-            } else {
-                stmt.diags().set(
-                    SqlState::InvalidCursorPosition,
-                    0,
-                    "Invalid cursor position: SQLGetData is not valid for a block rowset",
-                );
-            }
+            stmt.diags().set(
+                SqlState::InvalidCursorPosition,
+                0,
+                "Invalid cursor position: SQLGetData is not valid for a forward-only block rowset",
+            );
             return SQL_ERROR;
         }
 
