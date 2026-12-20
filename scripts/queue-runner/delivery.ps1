@@ -646,6 +646,15 @@ function Get-KnownReplayFailure($Task, [string]$Excerpt) {
     [pscustomobject]@{ Available = $true; Reason = ''; Fingerprint = $info.Fingerprint; Excerpt = $Excerpt }
 }
 
+# Paths changed by the combined replay fix commit, read raw (UTF-8, NUL
+# delimited, no rename detection) so a non-ASCII or renamed forbidden path
+# reaches the refusal check unquoted and with both sides of a rename.
+function Get-CombinedReplayFixPaths([string]$ReplayedTip, [string]$Tip) {
+    $raw = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', '--no-renames', ("{0}..{1}" -f $ReplayedTip, $Tip))
+    return @(([string]$raw) -split "`0" |
+        ForEach-Object { ([string]$_) -replace '\\', '/' } | Where-Object { $_ })
+}
+
 # Empty string means the combined replay+fix is acceptable; otherwise a
 # one-line refusal. The replay parent must carry every reviewed subject and the
 # fix must be one allowed commit on top of it.
@@ -728,8 +737,7 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
         }
         $fixPaths = @()
         if ($replayedTip -and $tip) {
-            $fixPaths = @(& git -C $script:RepoRoot diff --name-only ("{0}..{1}" -f $replayedTip, $tip) 2>$null |
-                ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+            $fixPaths = @(Get-CombinedReplayFixPaths $replayedTip $tip)
         }
         $treeClean = ((@(& git -C $script:RepoRoot status --porcelain --untracked-files=no 2>$null) | Where-Object { $_ }).Count -eq 0)
         $headBranch = ([string](& git -C $script:RepoRoot symbolic-ref --short -q HEAD 2>$null)).Trim()
@@ -1495,7 +1503,10 @@ function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot)
                 $fixCommit = ''
                 if ($candidate.PSObject.Properties['commit']) { $fixCommit = ([string]$candidate.commit).Trim() }
                 if ($fixCommit -and $branchTip -eq $fixCommit) {
-                    return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+                    & git -C $RepoRoot merge-base --is-ancestor $recordedTip $fixCommit 2>$null
+                    if ($LASTEXITCODE -eq 0) {
+                        return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+                    }
                 }
                 break
             }

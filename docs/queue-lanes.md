@@ -736,7 +736,9 @@ like this:
   the runner runs the path-scoped gate on the final tip. The runner additionally
   verifies that the fix commit descends from the replay parent, is the only
   commit on top of it, touches no forbidden path, the worktree is on the task
-  branch, and the tree is clean. The single force-push then carries the replay
+  branch, and the tree is clean. The fix's changed paths are read raw
+  (`core.quotepath=false`, NUL-delimited, `--no-renames`, UTF-8 decoded) so a
+  non-ASCII or renamed forbidden path is refused. The single force-push then carries the replay
   plus the fix, saving one full CI round. A failed combined fix or gate leaves
   the task blocked for triage and is not pushed;
 - only after that verification does the runner push, with the recorded remote
@@ -944,8 +946,10 @@ two guards:
   fail with `reviewer-start has no recorded tip/status`; a tip change reports
   `tip <recorded> -> <branch-tip>`; a status change reports
   `working tree changed during review`. A `triage-fix` event recorded after the
-  last `reviewer-start` whose `commit` is the task branch tip is accepted: the
-  runner gated that commit and it advances the tip past the reviewed snapshot.
+  last `reviewer-start` whose `commit` is the task branch tip is accepted only
+  when the recorded `tip` is an ancestor of that commit (an amend or rebase is
+  refused): the runner gated that commit and it advances the tip past the
+  reviewed snapshot.
   A `review-fix-done` event recorded after the last `reviewer-start` is also
   accepted: when it records a `commit`, the branch tip must equal that commit
   and the recorded `tip` must be an ancestor of it (an amend or rebase is
@@ -1053,11 +1057,20 @@ detected conflicting paths.
   parent are excluded from the forbidden-path and `scripts/` checks, while the
   fix's own changes remain subject to them. A parent ahead of `origin/main` is
   not upstream, and a non-merge or fast-forward commit treats every path as its
-  own. Changed paths are read raw (`core.quotepath=false`, NUL-delimited, with
+  own. The fix's own paths are the net diff `OldTip..commit` plus paths in
+  `mainParent..commit` that are also upstream, so a merge resolution that
+  deletes an upstream path (or keeps a path upstream deleted) is still checked
+  even when `OldTip..commit` is empty. A path is excluded only when it is
+  upstream and its full tree entry (content and mode) is identical to the
+  current `origin/main` tip, not merely to the merged parent: merging an old
+  ancestor of `origin/main` cannot hide a path `origin/main` has since deleted.
+  Without `origin/main`, every candidate path is the fix's own. Changed paths
+  are read raw (`core.quotepath=false`, NUL-delimited, `--no-renames`, with
   git's stdout decoded as UTF-8 rather than the OEM console code page) so
-  non-ASCII paths reach the checks, and a path is excluded only when its full
-  tree entry (content and mode) is identical in the merged parent and the fix
-  commit; a mode-only change, addition, or deletion is the fix's own.
+  non-ASCII paths reach the checks and both sides of a rename are listed; a
+  mode-only change, addition, or deletion is the fix's own. The runner gate is
+  scoped to the union of the net changed paths and the fix's own paths, so it
+  sees merge-resolution changes to upstream paths too.
   A green runner gate then sets the task to
   `pending` at stage `reviewed` with `attempts = 0` and records a `triage-fix`
   event; delivery pushes, opens/updates the PR, and merges. A refused fix

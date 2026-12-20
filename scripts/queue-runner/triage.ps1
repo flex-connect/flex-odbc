@@ -51,10 +51,12 @@ function Get-GitUtf8Text([string]$RepoRoot, [string[]]$Arguments) {
 
 # Paths changed by the fix commit itself, excluding paths a merge of
 # origin/main brought in unchanged. A triage fix may merge-forward the base;
-# the upstream paths it carries are not the fix's own changes.
+# the upstream paths it carries are not the fix's own changes. A merge
+# resolution that deletes an upstream path (or keeps a path upstream deleted)
+# is invisible in diff OldTip..Commit, so paths changed between the merged
+# parent and the commit that are also upstream are candidates too.
 function Get-TriageFixOwnPaths([string]$OldTip, [string]$Commit, [string[]]$ChangedPaths) {
     $paths = @($ChangedPaths | ForEach-Object { ([string]$_) -replace '\\', '/' } | Where-Object { $_ })
-    if ($paths.Count -eq 0) { return @() }
     $parentsLine = @(& git -C $script:RepoRoot rev-list --parents -n 1 $Commit 2>$null |
         ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
     if (-not $parentsLine) { return $paths }
@@ -73,18 +75,37 @@ function Get-TriageFixOwnPaths([string]$OldTip, [string]$Commit, [string[]]$Chan
     $mergeBase = [string](& git -C $script:RepoRoot merge-base $OldTip $mainParent 2>$null | Select-Object -First 1)
     if (-not $mergeBase) { return $paths }
     $mergeBase = $mergeBase.Trim()
-    $rawUpstream = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', ("{0}..{1}" -f $mergeBase, $mainParent))
+    $rawUpstream = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', '--no-renames', ("{0}..{1}" -f $mergeBase, $mainParent))
     $upstream = @(([string]$rawUpstream) -split "`0" |
         ForEach-Object { ([string]$_) -replace '\\', '/' } | Where-Object { $_ })
     $upstreamSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($upstreamPath in $upstream) { [void]$upstreamSet.Add($upstreamPath) }
-    $own = [System.Collections.Generic.List[string]]::new()
+    $rawMergeChanged = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', '--no-renames', ("{0}..{1}" -f $mainParent, $Commit))
+    $mergeChanged = @(([string]$rawMergeChanged) -split "`0" |
+        ForEach-Object { ([string]$_) -replace '\\', '/' } | Where-Object { $_ })
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($path in $paths) {
-        if ($upstreamSet.Contains($path)) {
+        if ($seen.Add($path)) { $candidates.Add($path) }
+    }
+    foreach ($path in $mergeChanged) {
+        if ($upstreamSet.Contains($path) -and $seen.Add($path)) { $candidates.Add($path) }
+    }
+    # Compare against the current origin/main tip, not just the merged parent:
+    # merging an old ancestor of origin/main must not hide a path that
+    # origin/main has since deleted. Without origin/main every candidate is
+    # the fix's own.
+    $hasOriginMain = $false
+    & git -C $script:RepoRoot rev-parse --verify --quiet origin/main 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { $hasOriginMain = $true }
+    $own = [System.Collections.Generic.List[string]]::new()
+    foreach ($path in $candidates) {
+        if ($hasOriginMain -and $upstreamSet.Contains($path)) {
             # Exclude only when the full tree entry (content and mode) is
-            # identical in the merged parent and the fix commit. A mode-only
-            # change, addition, or deletion is the fix's own path.
-            & git -C $script:RepoRoot --literal-pathspecs diff --quiet $mainParent $Commit -- $path 2>$null
+            # identical to the current origin/main tip. A mode-only change,
+            # addition, deletion, or a path origin/main no longer has is the
+            # fix's own path.
+            & git -C $script:RepoRoot --literal-pathspecs diff --quiet origin/main $Commit -- $path 2>$null
             if ($LASTEXITCODE -eq 0) { continue }
         }
         $own.Add($path)
@@ -730,7 +751,7 @@ function Invoke-TriageFixVerdict([string]$TaskId, $Verdict, [string]$LogPath, [s
     $treeClean = ((@(& git -C $script:RepoRoot status --porcelain --untracked-files=no 2>$null) | Where-Object { $_ }).Count -eq 0)
     $changedPaths = @()
     if ($commitExists -and $TipBefore) {
-        $rawChanged = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', ("{0}..{1}" -f $TipBefore, $commit))
+        $rawChanged = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', '--no-renames', ("{0}..{1}" -f $TipBefore, $commit))
         $changedPaths = @(([string]$rawChanged) -split "`0" |
             ForEach-Object { ([string]$_) -replace '\\', '/' } | Where-Object { $_ })
     }
@@ -750,8 +771,10 @@ function Invoke-TriageFixVerdict([string]$TaskId, $Verdict, [string]$LogPath, [s
     $gateRefusal = $false
     if (-not $refusal) {
         # The runner, not the child, is the gate authority. The gate is scoped
-        # to the paths the fix changed.
-        $gateResult = Invoke-TriageFixGate $commit -Paths $changedPaths
+        # to the paths the fix changed, including merge-resolution changes to
+        # upstream paths that diff OldTip..Commit does not show.
+        $gatePaths = @(@($changedPaths) + @($fixPaths) | Where-Object { $_ } | Select-Object -Unique)
+        $gateResult = Invoke-TriageFixGate $commit -Paths $gatePaths
         if (-not $gateResult.Ok) {
             $refusal = 'runner gate failed: {0}' -f $gateResult.Message
             $gateRefusal = $true

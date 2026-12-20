@@ -1530,6 +1530,34 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'fix: other' @('Harness: mirror') @('Harness: mirror') @('sdk/a.rs') $true $true $true $true) -like '*exactly one fix commit*') 'combined-replay-fix' 'multiple fix commits are refused'
     Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('other') @('sdk/a.rs') $true $true $true $true) -like '*missing*') 'combined-replay-fix' 'a replay that drops a reviewed subject is refused'
     Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('scripts/x.ps1') $true $true $true $true) -like '*outside the task touches*') 'combined-replay-fix' 'an undeclared scripts/ path is refused'
+    # A non-ASCII forbidden path in the combined replay fix must reach the
+    # refusal check raw, not quoted by git's default core.quotepath.
+    $crRepo = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-cr-' + [guid]::NewGuid().ToString('N'))
+    $savedCrRoot = $script:RepoRoot
+    try {
+        New-Item -ItemType Directory -Path $crRepo -Force | Out-Null
+        & git -C $crRepo init -q -b main 2>$null
+        & git -C $crRepo config user.name 'selftest'
+        & git -C $crRepo config user.email 'selftest@example.invalid'
+        & git -C $crRepo config core.autocrlf false
+        Set-Content -LiteralPath (Join-Path $crRepo 'base.txt') -Value 'base' -Encoding utf8
+        & git -C $crRepo add -- base.txt
+        & git -C $crRepo commit -q -m 'base'
+        $crReplay = ((& git -C $crRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        New-Item -ItemType Directory -Path (Join-Path $crRepo 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $crRepo 'docs/test-specs/é.md') -Value 'forbidden' -Encoding utf8
+        & git -C $crRepo add -- 'docs/test-specs/é.md'
+        & git -C $crRepo commit -q -m 'fix: forbidden non-ascii path'
+        $crTip = ((& git -C $crRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $script:RepoRoot = $crRepo
+        $crPaths = @(Get-CombinedReplayFixPaths $crReplay $crTip)
+        Assert-TlTrue ($crPaths -contains 'docs/test-specs/é.md') 'combined-replay-fix' ("a non-ASCII path is decoded raw; got: $($crPaths -join ', ')")
+        $crRefusal = Get-CombinedReplayFixRefusal $fixTask $crTip $crReplay 'fix: forbidden non-ascii path' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') $crPaths $true $true $true $true
+        Assert-TlTrue ($crRefusal -like 'fix touches a forbidden path: docs/test-specs/*') 'combined-replay-fix' ("a non-ASCII forbidden path is refused raw; got: $crRefusal")
+    } finally {
+        $script:RepoRoot = $savedCrRoot
+        Remove-Item -LiteralPath $crRepo -Recurse -Force -ErrorAction SilentlyContinue
+    }
     Write-Host 'PASS combined-replay-fix'
 
     # --- triage-fix-gate ---------------------------------------------------
@@ -2891,7 +2919,7 @@ Done.
     }
 
     function Get-OwnChangedPaths([string]$Path, [string]$From, [string]$To) {
-        $raw = Get-GitUtf8Text $Path @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', ("{0}..{1}" -f $From, $To))
+        $raw = Get-GitUtf8Text $Path @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', '--no-renames', ("{0}..{1}" -f $From, $To))
         return @(([string]$raw) -split "`0" | Where-Object { $_ })
     }
 
@@ -3070,6 +3098,7 @@ Done.
         & git -C $nonAsciiDir commit -q -m 'merge and modify non-ascii path'
         $nonAsciiFix = ((& git -C $nonAsciiDir rev-parse HEAD) | Select-Object -First 1).Trim()
         $nonAsciiChanged = @(Get-OwnChangedPaths $nonAsciiDir $nonAsciiOldTip $nonAsciiFix)
+        Assert-TrTrue ($nonAsciiChanged -contains 'docs/test-specs/é.md') 'triage-fix-own-paths' 'Get-GitUtf8Text decodes a non-ASCII path raw'
         $nonAsciiPath = @($nonAsciiChanged | Where-Object { $_ -like 'docs/test-specs/*' }) | Select-Object -First 1
         Assert-TrTrue ([bool]$nonAsciiPath -and -not ([string]$nonAsciiPath).StartsWith('"')) 'triage-fix-own-paths' 'a non-ASCII path is not quoted'
         $script:RepoRoot = $nonAsciiDir
@@ -3106,6 +3135,84 @@ Done.
         Assert-TrTrue ($own -contains 'scripts/mode.sh') 'triage-fix-own-paths' 'a mode-only change to an upstream path is the fix''s own'
         Assert-TrTrue ($own -contains 'own.txt') 'triage-fix-own-paths' 'the fix''s own path is kept beside a mode-only change'
         Assert-TrEqual $own.Count 2 'triage-fix-own-paths' 'the mode-only path and the own path remain'
+
+        # A merge resolution that deletes an upstream path is invisible in
+        # diff OldTip..Commit; it is still the fix's own path.
+        $deleteDir = Join-Path $ownRoot 'delete'
+        [void](Initialize-OwnRepo $deleteDir)
+        & git -C $deleteDir checkout -q -b feat/own
+        Set-Content -LiteralPath (Join-Path $deleteDir 'branch.txt') -Value 'branch' -Encoding utf8
+        & git -C $deleteDir add -- branch.txt
+        & git -C $deleteDir commit -q -m 'branch commit'
+        $deleteOldTip = ((& git -C $deleteDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $deleteDir checkout -q main
+        New-Item -ItemType Directory -Path (Join-Path $deleteDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $deleteDir 'docs/test-specs/x.md') -Value 'upstream' -Encoding utf8
+        & git -C $deleteDir add -- docs/test-specs/x.md
+        & git -C $deleteDir commit -q -m 'upstream'
+        $deleteMain = ((& git -C $deleteDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $deleteDir update-ref refs/remotes/origin/main $deleteMain
+        & git -C $deleteDir checkout -q feat/own
+        & git -C $deleteDir merge -q --no-commit --no-ff origin/main 2>$null
+        & git -C $deleteDir rm -q -- docs/test-specs/x.md
+        & git -C $deleteDir commit -q -m 'merge and delete upstream path'
+        $deleteFix = ((& git -C $deleteDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $deleteChanged = @(Get-OwnChangedPaths $deleteDir $deleteOldTip $deleteFix)
+        Assert-TrEqual $deleteChanged.Count 0 'triage-fix-own-paths' 'a merge resolution that deletes an upstream path is invisible in the net diff'
+        $script:RepoRoot = $deleteDir
+        $own = @(Get-TriageFixOwnPaths $deleteOldTip $deleteFix $deleteChanged)
+        Assert-TrTrue ($own -contains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'a merge resolution that deletes an upstream path is the fix''s own'
+        Assert-TrEqual $own.Count 1 'triage-fix-own-paths' 'only the deleted upstream path remains'
+
+        # Merging an old ancestor of origin/main whose forbidden path was
+        # deleted at the origin/main tip keeps the re-added path as own.
+        $ancestorDir = Join-Path $ownRoot 'ancestor'
+        [void](Initialize-OwnRepo $ancestorDir)
+        & git -C $ancestorDir checkout -q -b feat/own
+        Set-Content -LiteralPath (Join-Path $ancestorDir 'branch.txt') -Value 'branch' -Encoding utf8
+        & git -C $ancestorDir add -- branch.txt
+        & git -C $ancestorDir commit -q -m 'branch commit'
+        $ancestorOldTip = ((& git -C $ancestorDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $ancestorDir checkout -q main
+        New-Item -ItemType Directory -Path (Join-Path $ancestorDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $ancestorDir 'docs/test-specs/x.md') -Value 'upstream' -Encoding utf8
+        & git -C $ancestorDir add -- docs/test-specs/x.md
+        & git -C $ancestorDir commit -q -m 'upstream adds forbidden path'
+        $ancestorMain = ((& git -C $ancestorDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $ancestorDir rm -q -- docs/test-specs/x.md
+        & git -C $ancestorDir commit -q -m 'upstream deletes forbidden path'
+        $ancestorTip = ((& git -C $ancestorDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $ancestorDir update-ref refs/remotes/origin/main $ancestorTip
+        & git -C $ancestorDir checkout -q feat/own
+        & git -C $ancestorDir merge -q --no-commit --no-ff $ancestorMain 2>$null
+        & git -C $ancestorDir commit -q -m 'merge old upstream ancestor'
+        $ancestorFix = ((& git -C $ancestorDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $ancestorChanged = @(Get-OwnChangedPaths $ancestorDir $ancestorOldTip $ancestorFix)
+        $script:RepoRoot = $ancestorDir
+        $own = @(Get-TriageFixOwnPaths $ancestorOldTip $ancestorFix $ancestorChanged)
+        Assert-TrTrue ($own -contains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'merging an ancestor of origin/main keeps a path origin/main deleted as own'
+        Assert-TrEqual $own.Count 1 'triage-fix-own-paths' 'only the re-added forbidden path remains'
+
+        # A rename of a forbidden path lists both the old and new paths
+        # (--no-renames), so the forbidden old path is not hidden.
+        $renameDir = Join-Path $ownRoot 'rename'
+        [void](Initialize-OwnRepo $renameDir)
+        & git -C $renameDir checkout -q -b feat/own
+        New-Item -ItemType Directory -Path (Join-Path $renameDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $renameDir 'docs/test-specs/x.md') -Value 'forbidden' -Encoding utf8
+        & git -C $renameDir add -- docs/test-specs/x.md
+        & git -C $renameDir commit -q -m 'branch forbidden path'
+        $renameOldTip = ((& git -C $renameDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $renameDir mv -- docs/test-specs/x.md docs/foo.md
+        & git -C $renameDir commit -q -m 'rename forbidden path'
+        $renameFix = ((& git -C $renameDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $renameChanged = @(Get-OwnChangedPaths $renameDir $renameOldTip $renameFix)
+        Assert-TrTrue ($renameChanged -contains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'a rename lists the forbidden old path'
+        Assert-TrTrue ($renameChanged -contains 'docs/foo.md') 'triage-fix-own-paths' 'a rename lists the new path'
+        $script:RepoRoot = $renameDir
+        $own = @(Get-TriageFixOwnPaths $renameOldTip $renameFix $renameChanged)
+        Assert-TrTrue ($own -contains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'the renamed forbidden path stays the fix''s own'
+        Assert-TrTrue ($own -contains 'docs/foo.md') 'triage-fix-own-paths' 'the rename target stays the fix''s own'
     } finally {
         $script:RepoRoot = $savedRepoRoot
         if (Test-Path -LiteralPath $ownRoot) { Remove-Item -LiteralPath $ownRoot -Recurse -Force -ErrorAction SilentlyContinue }
@@ -3501,6 +3608,24 @@ function Invoke-FixtureFreezeSelfTests {
         Assert-FfTrue ((-not $r.Ok) -and ([string]$r.Reason).StartsWith('tip ')) 'reviewer-tree-triage-fix-later' ("expected a tip mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
         Write-Host 'PASS reviewer-tree-triage-fix-later'
 
+        # A triage-fix commit that does not descend from the reviewed snapshot
+        # (an amend or rebase) is refused even when it is the branch tip.
+        $triageRewriteRepo = Join-Path $temp 'triage-fix-rewrite'
+        $triageRewriteInfo = New-FfRepo $triageRewriteRepo
+        & git -C $triageRewriteRepo checkout -q -b feat/triage-rewritten $triageRewriteInfo.Base
+        Set-Content -LiteralPath (Join-Path $triageRewriteRepo 'rewritten.txt') -Value 'rewritten' -Encoding utf8
+        & git -C $triageRewriteRepo add -- rewritten.txt
+        & git -C $triageRewriteRepo commit -q -m 'rewritten triage fix'
+        $triageRewrittenTip = ((& git -C $triageRewriteRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $triageRewriteTask = New-FfTask 'triage-fix-rewrite' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $triageRewriteInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'triage-fix'; detail = 'triage fix'; commit = $triageRewrittenTip }
+        )
+        $triageRewriteTask.branch = 'feat/triage-rewritten'
+        $r = Test-ReviewerTreeUnchanged $triageRewriteTask $triageRewriteRepo
+        Assert-FfTrue ((-not $r.Ok) -and ([string]$r.Reason).StartsWith('tip ')) 'reviewer-tree-triage-fix-non-descendant' ("expected a tip mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-triage-fix-non-descendant'
+
         # --- runner behavior: review-fix-done after reviewer-start ----------
         # A review-fix-done event recorded after the last reviewer-start
         # advances the branch tip past the reviewed snapshot.
@@ -3719,7 +3844,7 @@ function Invoke-SplitSelfTests {
             'Wait-ForCheckRegistration', 'Get-MergeConflictState', 'Resolve-MergeConflictState',
             'Test-PrConflicting', 'Get-ConflictMergeRef', 'Get-ConflictPathsFromMergeTree',
             'Get-ConflictingPaths', 'Get-BranchCommitSubjects', 'Get-MissingReplaySubjects',
-            'Get-RepairReplayPlan', 'Get-KnownReplayFailure', 'Get-CombinedReplayFixRefusal',
+            'Get-RepairReplayPlan', 'Get-KnownReplayFailure', 'Get-CombinedReplayFixPaths', 'Get-CombinedReplayFixRefusal',
             'Invoke-ArchitectConflictRepair', 'Invoke-ConflictRepairCycle', 'Get-CommitRewriteKey',
             'Get-CommitSubject', 'Get-UpstreamEquivalentCommits', 'Get-DeliveryPushState',
             'Invoke-PlainDeliveryPush', 'Push-BranchWithLease', 'Invoke-AmendedTipReplay',
@@ -3799,7 +3924,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 221'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 222'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })
