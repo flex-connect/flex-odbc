@@ -202,14 +202,21 @@ developer bundle alongside the MSI, from the same tag:
 
 - Artifact: `flex-odbc-<version>-dev-x64.zip`, attached to the same GitHub
   release as the MSI.
-- Contents: prebuilt `flex-odbc-test-harness.exe` and `mock_sidecar.exe`,
-  `test-data/` (the `expected/*.json` oracles and the CSVs the samples read),
-  `samples/` source (Rust, C#, Java), `docs/sidecar-guide.md`, `proto/`, and a
-  short README showing
-  `flex-odbc-test-harness.exe --dll "C:\Program Files\flex-odbc\flex_odbc.dll" --sidecar "<command>"`.
-- The bundle does not duplicate `flex_odbc.dll`; `--dll` loads the installed
-  driver. The Java and C# samples still require their own toolchains (JDK 21
-  and Maven, .NET 10).
+- Contents: prebuilt `flex-odbc-test-harness.exe`,
+  `flex-odbc-mock-sidecar.exe`, and `flex_odbc_test.dll`; `test-data/` (the
+  whole directory: the `expected/*.json` oracles, the CSV views, and the CSVs
+  the samples read); `samples/` source (Rust, C#, Java; no build outputs);
+  `proto/`; `docs/developer/sidecar-guide.md`; and a short README showing
+  `flex-odbc-test-harness.exe --dll flex_odbc_test.dll --sidecar "<command>"`.
+- The bundle does not duplicate the release `flex_odbc.dll` or
+  `flex_odbc_setup.dll`; the MSI installs those. The release `flex_odbc.dll`
+  fails on the `--dll` + `--sidecar` path with `test trust seam absent`: the
+  harness injects the minted CA through the `test-trust-roots` seam, which the
+  release DLL does not export. The bundle therefore ships `flex_odbc_test.dll`
+  and the README points `--dll` at it. The MSI-installed release driver is for
+  `--dm` runs (Driver Manager against a registered driver and DSN). The Java
+  and C# samples still require their own toolchains (JDK 21 and Maven, .NET
+  10); the Rust sample needs a Rust toolchain.
 - Prerequisite: the harness currently resolves fixtures through the
   compile-time `env!("CARGO_MANIFEST_DIR")` (`test-harness/src/lib.rs`,
   `query_baselines.rs`, `function_baselines.rs`), which bakes the build
@@ -220,6 +227,18 @@ developer bundle alongside the MSI, from the same tag:
   from the same resolved directory.
 - Building and publishing the bundle is a follow-up task; the installer task
   (`12-windows-installer`) does not build it.
+
+**Amendment (2026-12-20).** The fixture-resolution prerequisite is satisfied
+(runtime resolution landed in #828), and the bundle is built by
+`scripts/build-dev-bundle.ps1` and verified by `scripts/test-dev-bundle.ps1`
+in the `Developer bundle` CI job. The README example now uses the bundled
+`flex_odbc_test.dll` because the release `flex_odbc.dll` fails on the `--dll`
++ `--sidecar` path with `test trust seam absent` (the harness injects the
+minted CA through the `test-trust-roots` seam, which the release DLL does not
+export); the MSI-installed release driver is for `--dm` runs. The contents
+list is updated to `flex-odbc-mock-sidecar.exe`, `flex_odbc_test.dll`,
+`docs/developer/sidecar-guide.md`, the whole `test-data/` directory, `samples/`
+source, `proto/`, and the README. The decision is unchanged.
 
 ## Consequences
 

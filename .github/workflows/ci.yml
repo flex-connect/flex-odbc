@@ -155,7 +155,8 @@ jobs:
               @('.\scripts\queue-proposer.ps1', 'SelfTest'),
               @('.\scripts\queue-control.ps1', 'SelfTest'),
               @('.\scripts\check-fixture-freeze.ps1', 'SelfTest'),
-              @('.\scripts\pr-state.ps1', 'SelfTest'))) {
+              @('.\scripts\pr-state.ps1', 'SelfTest'),
+              @('.\scripts\build-dev-bundle.ps1', 'SelfTest'))) {
             $params = @{ $command[1] = $true }
             & $command[0] @params
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -399,6 +400,54 @@ jobs:
             Where-Object { $_.Name -ne "flex-odbc-$version-x64.msi" })
           if ($upgrade.Count -ne 1) { throw "expected one upgrade MSI, found $($upgrade.Count)" }
           .\scripts\test-installer.ps1 -Msi $main -UpgradeMsi $upgrade[0].FullName -RequireRun
+
+  dev_bundle:
+    name: Developer bundle
+    needs: [changes]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+
+      - name: Cache Cargo
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Build release harness and mock sidecar
+        run: cargo build --release -p flex-odbc-test-harness
+
+      - name: Build test DLL
+        run: cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
+
+      - name: Build developer bundle
+        shell: pwsh
+        run: .\scripts\build-dev-bundle.ps1 -SkipBuild
+
+      - name: Test developer bundle
+        shell: pwsh
+        run: .\scripts\test-dev-bundle.ps1 -RequireRun
+
+      - name: Upload developer bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: flex-odbc-dev-bundle
+          path: |
+            target/dev-bundle/flex-odbc-*-dev-x64.zip
+            target/dev-bundle/flex-odbc-*-dev-x64.zip.sha256
+          if-no-files-found: error
 
   test:
     name: Unit tests

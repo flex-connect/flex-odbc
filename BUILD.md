@@ -259,6 +259,58 @@ failure. It checks the build artifact, value-map parity with
 `scripts/build-sdk.ps1`, remote and launch installs, validation failures,
 uninstall, major upgrade, and a Driver Manager smoke through `odbc32.dll`.
 
+### Developer bundle
+
+`.\scripts\build-dev-bundle.ps1` builds the developer bundle for sidecar
+implementers and contributors: the release test harness and mock sidecar, the
+`test-trust-roots` driver DLL, the sanitized fixtures, the sample sources, the
+protocol definitions, and the sidecar guide.
+
+```powershell
+.\scripts\build-dev-bundle.ps1
+# -> target\dev-bundle\flex-odbc-<version>-dev-x64.zip
+# -> target\dev-bundle\flex-odbc-<version>-dev-x64.zip.sha256
+```
+
+The script builds `cargo build --release -p flex-odbc-test-harness` and
+`cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll`
+unless `-SkipBuild` is passed; `-Version` overrides the workspace `Cargo.toml`
+version. It stages the payload under `target\dev-bundle\staging\` and writes
+the zip with every entry at the zip root (no wrapper directory) plus a
+`.sha256` file in `<lowercase sha256>  <filename>` form.
+
+The zip contains `flex-odbc-test-harness.exe`, `flex-odbc-mock-sidecar.exe`,
+`flex_odbc_test.dll` (the debug `test-trust-roots` build renamed),
+`README.md`, the whole `test-data/` directory, `samples/` source (excluding
+`target/`, `bin/`, and `obj/`), `proto/`, and
+`docs/developer/sidecar-guide.md`. It does not contain the release
+`flex_odbc.dll`, `flex_odbc_setup.dll`, or `setup-schema.json`; the MSI
+installs those.
+
+The README example is:
+
+```text
+flex-odbc-test-harness.exe --dll flex_odbc_test.dll --sidecar "<command>"
+```
+
+The release `flex_odbc.dll` fails on the `--dll` + `--sidecar` path with
+`test trust seam absent`: the harness injects the minted CA through the
+`test-trust-roots` seam, which the release DLL does not export. The bundle
+therefore ships `flex_odbc_test.dll` and points `--dll` at it. The
+MSI-installed release driver is for `--dm` runs (Driver Manager against a
+registered driver and DSN). The Java and C# samples ship source and still need
+JDK 21 + Maven and .NET 10; the Rust sample needs a Rust toolchain.
+
+`.\scripts\test-dev-bundle.ps1` unpacks the newest
+`target\dev-bundle\flex-odbc-*-dev-x64.zip` (or `-Zip <path>`) into a scratch
+directory, asserts the extracted layout, and runs the extracted harness with
+`--dll flex_odbc_test.dll --sidecar "<extracted>\flex-odbc-mock-sidecar.exe"`
+from the extracted root with `FLEX_ODBC_TEST_DATA` and
+`FLEX_ODBC_CONFORMANCE_SIDECARS` cleared; it requires exit 0 and the four
+`SUMMARY` lines with `failed=0`. `-RequireRun` turns a missing zip into a
+failure. CI's `Developer bundle` job builds the bundle and uploads it as the
+`flex-odbc-dev-bundle` artifact.
+
 ### `SQLGetInfo` overrides
 
 The same driver key may override the values the host answers itself by adding
