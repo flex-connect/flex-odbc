@@ -7,7 +7,7 @@
   host launcher with the idle stop (#723), the host-chosen random port (#728),
   and the `build-sdk.ps1 -Register` launch mode (#729); amended 2026-12-16 by
   `7-launch-owned-material`, which moves the authentication material into the
-  host and supersedes the file provisioning of `-Register -SidecarLaunch`
+  host and supersedes the file provisioning of `-Register -SidecarLaunchExecutable`
   (decision 9)). The decisions below
   are the architect's recommended resolution, and the code, configuration, and
   documentation changes landed with those tasks.
@@ -75,7 +75,7 @@ contract:
 not renamed to `Sidecar*`: they describe how the host reaches the sidecar, not
 the sidecar process. The new `SidecarLaunch*` values are process lifecycle and
 exist only in the fat/local mode. `SidecarCommand` stays a retired pipe-era
-name; the new values are `SidecarLaunch`, `SidecarLaunchArgs`, and
+name; the new values are `SidecarLaunchExecutable`, `SidecarLaunchArgs`, and
 `SidecarLaunchTimeoutMs`.
 
 Four facts constrain the design:
@@ -109,15 +109,15 @@ remain the transport contract and are neither renamed nor replaced;
 
 | Value | Meaning |
 |---|---|
-| `SidecarLaunch` | Absolute path to the sidecar executable. Present and non-empty enables launch mode. |
-| `SidecarLaunchArgs` | Argument text appended after the executable. Must contain `{port}` in launch mode; the host substitutes the decimal port it chose and appends `--launch-material-stdin`. Otherwise passed verbatim; no shell, no variable expansion, no split by the host. It carries no material path (decision 9). |
+| `SidecarLaunchExecutable` | Absolute path to the sidecar executable. Present and non-empty enables launch mode. |
+| `SidecarLaunchArgs` | Optional argument text appended after the executable. Passed verbatim (no shell, no variable expansion, no split by the host); it carries no material path (decision 9) and must not set `--bind`/`-bind` or contain `{port}`. The host appends `--bind 127.0.0.1:<port>` and `--launch-material-stdin` at each spawn. |
 | `SidecarLaunchTimeoutMs` | Optional readiness deadline in milliseconds. Absent or empty is `10000`; `0` disables the deadline; a negative or non-numeric value is unusable. |
 | `SidecarIdleTimeoutMs` | Optional idle-stop grace in milliseconds. Absent or empty is `300000`; `0` disables the idle stop; a negative or non-numeric value is unusable. It does not enable launch mode by itself. |
 
 `TransportEndpoint` is required only when launch mode is off. In launch mode
 the host derives the endpoint: it chooses a free loopback port and dials
 `https://127.0.0.1:<port>`, so a configured `TransportEndpoint` is not read
-(decision 8). Launch mode reads only `ProtocolType`, `SidecarLaunch`,
+(decision 8). Launch mode reads only `ProtocolType`, `SidecarLaunchExecutable`,
 `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`:
 `TransportEndpoint`, `TransportTlsCert`, `TransportTlsKey`,
 `TransportTlsServerName`, `TransportTokenFile`, and `TransportIdleTimeoutMs`
@@ -126,16 +126,17 @@ The host mints the bearer token and the server certificate itself and delivers
 them over the child's stdin (decision 9), so there is no material file to name
 and no loopback credential rule to satisfy. A key with
 no launch values behaves exactly as today (operator-started or remote). A key
-with `SidecarLaunch` present must satisfy all of the following or it is
+with `SidecarLaunchExecutable` present must satisfy all of the following or it is
 present-but-unusable (`IM001` on the connect entrypoints, host-only
 environment):
 
-- `SidecarLaunch` is absolute, exists, and is a file;
-- `SidecarLaunchArgs` is present and contains `{port}`;
+- `SidecarLaunchExecutable` is absolute, exists, and is a file;
+- `SidecarLaunchArgs`, if present, does not set `--bind`/`-bind` and does not
+  contain `{port}`;
 - `SidecarLaunchTimeoutMs` parses if present;
 - `SidecarIdleTimeoutMs` parses if present.
 
-`SidecarIdleTimeoutMs` is read only in launch mode; without `SidecarLaunch` it
+`SidecarIdleTimeoutMs` is read only in launch mode; without `SidecarLaunchExecutable` it
 has no effect. `TransportIdleTimeoutMs` is read only outside launch mode: in
 launch mode the process idle stop bounds the child and closes its channels, so
 a configured value is not read and is ignored.
@@ -177,11 +178,12 @@ relaunches it, including under an environment that still exists (decision 3).
 At the first `SQLAllocHandle(SQL_HANDLE_ENV)` that needs the launched server:
 
 1. Validate the launch values (decision 1) before spawning.
-2. Choose a free loopback port (decision 8), substitute it for every `{port}`
-   in `SidecarLaunchArgs`, and create the child with the executable quoted as
-   the first command-line token, the substituted args appended verbatim, the
-   host environment inherited, and the child's current directory set to the
-   executable's directory. The host creates one stdin pipe for the launch
+2. Choose a free loopback port (decision 8), append `--bind 127.0.0.1:<port>`
+   to `SidecarLaunchArgs`, and create the child with the executable quoted as
+   the first command-line token, the configured args plus the host's bind and
+   material flags appended verbatim, the host environment inherited, and the
+   child's current directory set to the executable's directory. The host
+   creates one stdin pipe for the launch
    material (decision 9) and closes its write end after the framed payload;
    stdout and stderr stay inherited, so sidecar logs remain visible and a full
    output pipe buffer cannot deadlock it.
@@ -250,7 +252,7 @@ today; a new environment may launch a replacement.
 | Condition | Result |
 |---|---|
 | No launch values | Operator-started behavior, unchanged. |
-| Launch values present but unusable (relative/missing executable, args without `{port}`, unparseable timeout) | Host-only environment; `IM001` on the connect entrypoints. |
+| Launch values present but unusable (relative/missing executable, args setting `--bind`/`-bind` or containing `{port}`, unparseable timeout) | Host-only environment; `IM001` on the connect entrypoints. |
 | Minting the launch material fails (certificate generation, framing) or writing it to the child's stdin fails | Host-only environment; `IM001` on the connect entrypoints; no secret appears in the diagnostic. |
 | The launched listener presents a certificate whose pinned key does not match the minted one | The host draws a new port, mints fresh material, and respawns within `SidecarLaunchTimeoutMs` and the attempt cap; the failed attempt is invisible. Exhausting the attempts fails the allocation as `08001`, never via the system store. |
 | The chosen port is taken before the child binds | The host chooses another port and retries within the readiness deadline; the failed attempt is invisible to the application. |
@@ -296,9 +298,9 @@ error on a statement.
 - Launch mode is loopback-only: the host derives `127.0.0.1:<port>` and never
   dials a configured remote address while launch mode is on. A remote endpoint
   keeps the operator-started contract, where the host has no authority to
-  start a remote process. Because `SidecarLaunchArgs` can carry a bind value,
-  the launch configuration also rejects a non-loopback `--bind` token
-  (`127.0.0.1`, `::1`, and `localhost` are the only accepted hosts) instead of
+  start a remote process. The host supplies the loopback bind address itself
+  (`--bind 127.0.0.1:<port>`), and the launch configuration rejects a
+  configured `--bind`/`-bind` token or `{port}` placeholder instead of
   trusting the child's default.
 - The launch executable is re-checked at every spawn, not only at
   configuration discovery. It must be a regular file the host can open with
@@ -325,7 +327,7 @@ set, or a sample's server code; decision 7 is the separate server-side
 deliverable.
 
 - `sdk/src/config.rs`: the launch values, `SidecarIdleTimeoutMs`, and the
-  `{port}` rule; launch mode reads only `ProtocolType` and the `Sidecar*`
+  no-`--bind`/no-`{port}` rule; launch mode reads only `ProtocolType` and the `Sidecar*`
   values, so the endpoint and the transport material and idle keys are
   unread; the retired names remain unread.
 - `sdk/src/platform.rs`: spawn, Job Object assignment, terminate, and wait;
@@ -344,7 +346,7 @@ deliverable.
   system store and presents no client identity. `ConfigError` drops the remote
   mutual-TLS variant; every endpoint requires at least one client credential.
 - Tests: config unit tests for every accept/reject shape, both timeouts, the
-  `{port}` rule, the ignored transport material and idle keys in launch mode,
+  no-`--bind`/no-`{port}` rule, the ignored transport material and idle keys in launch mode,
   and the retired names staying inert; unit tests for minting and framing, a
   pin match and a pin mismatch, and a relaunch minting fresh material; a
   platform test for spawn/job/terminate and the stdin pipe; ABI tests that
@@ -386,12 +388,10 @@ collide on the bind port, and it forces a local deployment to pin a port that
 may already be in use. In launch mode the host therefore owns the address:
 
 - It binds a loopback listener on port 0, reads the assigned port, releases
-  the listener, and substitutes the decimal port for every `{port}` in
-  `SidecarLaunchArgs`.
+  the listener, and appends `--bind 127.0.0.1:<port>` to `SidecarLaunchArgs`.
 - It dials `https://127.0.0.1:<port>`. A configured `TransportEndpoint` is not
-  read in launch mode. `TransportTlsServerName` still names the identity the
-  server certificate must present, so a certificate whose subject is a DNS
-  name works without pinning the address.
+  read in launch mode. The launch dial verifies the minted certificate against
+  `127.0.0.1` (the SAN the host mints); `TransportTlsServerName` is not read.
 - The listener is released before the child binds, so another process can take
   the port. If the child exits before readiness, the host chooses a new port
   and retries, bounded by `SidecarLaunchTimeoutMs` and a small attempt cap. A
@@ -399,9 +399,10 @@ may already be in use. In launch mode the host therefore owns the address:
 - The launcher entry is keyed by the driver key, not the endpoint; each host
   process has its own entry and its own port, so applications do not collide.
 
-`SidecarLaunchArgs` must contain `{port}`; without it the sidecar cannot learn
-the address, so the key is present-but-unusable (`IM001`). The substitution is
-a literal replacement of the token, not shell or `%VAR%` expansion.
+The host appends the bind option itself, so `SidecarLaunchArgs` must not set
+`--bind`/`-bind` or contain `{port}`; such a key is present-but-unusable
+(`IM001`). The configured text is passed verbatim, not shell or `%VAR%`
+expansion.
 
 ### 9. The host owns the launch material
 
@@ -414,8 +415,9 @@ trust store. At each spawn the host mints:
   unencrypted private key, with `rcgen` (now a production dependency of
   `flex-odbc`, using the `ring` backend the workspace already builds).
 
-It appends the bare flag `--launch-material-stdin` to the substituted
-`SidecarLaunchArgs`, writes exactly three length-prefixed blocks to the
+It appends `--bind 127.0.0.1:<port>` and the bare flag
+`--launch-material-stdin` to `SidecarLaunchArgs`, writes exactly three
+length-prefixed blocks to the
 child's stdin — the certificate PEM (leaf first), the private-key PEM, and the
 token, each a 4-byte little-endian length followed by that many bytes — and
 then closes the write end. The framing is the sidecar contract frozen in
@@ -546,10 +548,9 @@ process the host started.
 - **Keep a fixed `TransportEndpoint` in launch mode.** Rejected: two host
   processes that share a driver key collide on the bind port, and the second
   cannot start its sidecar.
-- **Pass the port in an environment variable.** Rejected in favor of the
-  `{port}` token: the token is visible in the command line, keeps the admin's
-  choice of flag, and fails visibly when it is missing; an environment
-  variable is a hidden input.
+- **Pass the port in an environment variable.** Rejected: the host appends
+  `--bind 127.0.0.1:<port>` to the command line, which is visible and needs no
+  hidden input; an environment variable would be a hidden channel.
 - **Let the sidecar bind port 0 and report the address.** Rejected: the host
   does not read the child's stderr (no pipes), and ADR 0008 decision 10 rules
   out an inherited-handle bootstrap.

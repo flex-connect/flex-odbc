@@ -102,6 +102,9 @@
 //!   <connection_id> <statement_id> <query>`), and every `free_stmt` (as
 //!   `free_stmt <connection_id> <statement_id>`)
 //! - `MOCK_SIDECAR_PIDFILE=<file>` — write this process id at startup
+//! - `MOCK_SIDECAR_BIND_DELAY_MS=<ms>` — sleep this long after reading the
+//!   launch material and before binding, so a launch-readiness deadline can
+//!   expire with a live child
 //!
 //! `set-pos` advertises `supports_set_pos` and mutates its static snapshot:
 //! an update rewrites the target row's cells, a refresh returns the one-row
@@ -5444,6 +5447,14 @@ mod grpc_mode {
         let mode = env_var("MOCK_SIDECAR_MODE").unwrap_or_else(|| "ok".to_owned());
         if mode == "close" {
             return;
+        }
+        if let Some(value) = env_var("MOCK_SIDECAR_BIND_DELAY_MS") {
+            match value.parse::<u64>() {
+                Ok(millis) => std::thread::sleep(Duration::from_millis(millis)),
+                Err(error) => {
+                    usage_error(&format!("MOCK_SIDECAR_BIND_DELAY_MS {value:?}: {error}"))
+                }
+            }
         }
 
         let (tls, token) = match launch {

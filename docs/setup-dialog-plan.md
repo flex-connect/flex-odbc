@@ -204,7 +204,7 @@ ODBCINST.INI driver key (HKLM, 64-bit view):
 - `Driver` (DLL path), `Setup` (`flex_odbc_setup.dll` path), and the connection
   values `ProtocolType`, the transport values (`TransportEndpoint` outside
   launch mode, `TransportTls*`, `TransportTokenFile`), and the launch values
-  (`SidecarLaunch`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`,
+  (`SidecarLaunchExecutable`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`,
   `SidecarIdleTimeoutMs`). Launch mode reads only `ProtocolType` and the four
   launch values: the host mints its own token and certificate, so a present
   transport value is ignored.

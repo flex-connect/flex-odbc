@@ -76,7 +76,7 @@ present-but-unusable (`IM001`). The optional setup-only values never satisfy the
 connection configuration; a key with no connection values is `IM002`. Material
 paths resolve against the DLL directory. Unknown values, including a stale
 `TransportType`, `SidecarCommand`, or `IpcTimeoutMs`, are ignored and do not
-count. In launch mode only `ProtocolType`, `SidecarLaunch`,
+count. In launch mode only `ProtocolType`, `SidecarLaunchExecutable`,
 `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs` are
 read; the endpoint, material, and transport idle values are ignored.
 

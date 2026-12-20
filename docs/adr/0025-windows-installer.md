@@ -100,17 +100,20 @@ The installer writes the same values as `scripts/build-sdk.ps1 -Register`:
   - `APILevel` = `1`, `ConnectFunctions` = `YYN`, `DriverODBCVer` = `03.50`,
     `FileUsage` = `0`, `SQLLevel` = `0`
   - `ProtocolType` = `protobuf`
-  - Remote mode: `TransportEndpoint` (required), `TransportTlsServerName`
-    (optional, default `localhost`), `TransportTokenFile` (optional),
-    `TransportTlsCert` and `TransportTlsKey` (optional pair),
-    `TransportIdleTimeoutMs` and `TransportMaxCallMs` (optional)
-  - Launch mode: `SidecarLaunch` (required), `SidecarLaunchArgs` (required,
-    must contain `{port}`), `SidecarLaunchTimeoutMs` and
-    `SidecarIdleTimeoutMs` (optional)
+  - Remote mode: `TransportEndpoint` (required), `TransportTokenFile`
+    (optional), `TransportTlsCert` and `TransportTlsKey` (optional pair),
+    `TransportMaxCallMs` (optional). The host verifies the server certificate
+    against the endpoint host, so the installer writes no
+    `TransportTlsServerName` and no `TransportIdleTimeoutMs` (the driver
+    defaults apply).
+  - Launch mode: `SidecarLaunchExecutable` (required), `SidecarLaunchArgs`
+    (optional; must not set `--bind`/`-bind` or contain `{port}`),
+    `SidecarLaunchTimeoutMs` and `SidecarIdleTimeoutMs` (optional)
 - `HKLM\SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers\<DriverName>` = `Installed`
 
 The installer removes the stale pre-gRPC values (`SidecarCommand`,
-`TransportType`, `IpcTimeoutMs`, `TransportTlsCa`) and the other mode's values,
+`TransportType`, `IpcTimeoutMs`, `TransportTlsCa`), the retired
+`SidecarLaunch`, and the other mode's values,
 matching `Get-DriverValueRemovals` in `scripts/build-sdk.ps1`. Uninstall
 removes the values and the `ODBC Drivers` entry the installer created; a
 pre-existing driver key with the same name is overwritten by the install and
@@ -125,24 +128,24 @@ The MSI exposes public properties for silent install:
 | `DRIVERNAME` | Driver key and `ODBC Drivers` entry name; default `flex-odbc` |
 | `INSTALLDIR` | Install directory; default `[ProgramFiles64Folder]flex-odbc` |
 | `TRANSPORTENDPOINT` | Remote mode: `https://host[:port]` |
-| `TRANSPORTTLSSERVERNAME` | Remote mode: TLS server name; default `localhost` |
 | `TRANSPORTTOKENFILE` | Remote mode: bearer token file |
 | `TRANSPORTTLSCERT`, `TRANSPORTTLSKEY` | Remote mode: client certificate and key pair |
-| `TRANSPORTIDLETIMEOUTMS`, `TRANSPORTMAXCALLMS` | Remote mode: optional decimal milliseconds |
-| `SIDECARLAUNCH` | Launch mode: absolute sidecar executable path |
-| `SIDECARLAUNCHARGS` | Launch mode: verbatim argument template containing `{port}` |
+| `TRANSPORTMAXCALLMS` | Remote mode: optional decimal milliseconds |
+| `SIDECARLAUNCEXECUTABLE` | Launch mode: absolute sidecar executable path |
+| `SIDECARLAUNCHARGS` | Launch mode: optional verbatim arguments; no `--bind`/`-bind`, no `{port}` |
 | `SIDECARLAUNCHTIMEOUTMS`, `SIDECARIDLETIMEOUTMS` | Launch mode: optional decimal milliseconds |
 
 Validation runs before any registry write and aborts the install with a clear
 message on failure:
 
-- exactly one mode: `SIDECARLAUNCH` set selects launch mode; otherwise remote
+- exactly one mode: `SIDECARLAUNCEXECUTABLE` set selects launch mode; otherwise remote
   mode requires `TRANSPORTENDPOINT`; both set or neither set is an error;
 - remote mode: `TRANSPORTENDPOINT` matches `https://host[:port]` with no
   userinfo, path, query, or fragment; at least one credential is present
   (`TRANSPORTTOKENFILE`, or both `TRANSPORTTLSCERT` and `TRANSPORTTLSKEY`);
   a certificate without a key or a key without a certificate is an error;
-- launch mode: `SIDECARLAUNCHARGS` is present and contains `{port}`;
+- launch mode: `SIDECARLAUNCHARGS`, if present, does not set `--bind`/`-bind`
+  and does not contain `{port}`;
 - the launch executable and any supplied credential file exist after resolving
   relative paths against `INSTALLDIR` (the host's path rule);
 - `DRIVERNAME` is a single safe registry key name (no `\ / : * ? " < > |` or
@@ -153,12 +156,20 @@ validation at connect remains the final authority.
 
 ### 5. UI
 
-The MSI carries a minimal WiX UI: welcome and license (Apache-2.0), a
-configuration page that collects the mode and the mode's values, an install
-directory page, and a finish page. The configuration page defaults to remote
-mode and requires the same fields the validation requires. Silent install
-(`msiexec /i ... /qn` with the public properties) skips the UI and runs the
-same validation.
+The MSI carries a WiX UI with a small transparent logo in the title area of
+every page: a welcome page that says "This wizard installs the flex ODBC
+driver.", a license page (Apache-2.0) whose Next button stays disabled until
+the user checks "I accept the terms in the License Agreement", a destination
+folder page that rejects an empty or whitespace-padded `INSTALLDIR`, a driver
+configuration page, a ready-to-install page, and a finish page. The
+configuration page defaults to local mode (checked: "Local mode: automatically
+start a local sidecar") and switches to remote mode when unchecked ("connect
+to a remote sidecar"); the inactive mode's fields are disabled and cleared,
+and Next stays disabled until the active mode's required fields are present
+and syntactically valid. Clicking Next runs the same validation as the
+install-time action and shows the error in a dialog, keeping the page open.
+Silent install (`msiexec /i ... /qn` with the public properties) skips the UI
+and runs the same validation.
 
 ### 6. Upgrade, uninstall, and signing
 

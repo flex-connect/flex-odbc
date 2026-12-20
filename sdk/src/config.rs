@@ -70,7 +70,7 @@ pub const REGISTRY_TRANSPORT_TLS_SERVER_NAME: &str = "TransportTlsServerName";
 pub const REGISTRY_TRANSPORT_TOKEN_FILE: &str = "TransportTokenFile";
 pub const REGISTRY_SETUP_SCHEMA: &str = "SetupSchema";
 pub const REGISTRY_SETUP_PROVIDER: &str = "SetupProvider";
-pub const REGISTRY_SIDECAR_LAUNCH: &str = "SidecarLaunch";
+pub const REGISTRY_SIDECAR_LAUNCH_EXECUTABLE: &str = "SidecarLaunchExecutable";
 pub const REGISTRY_SIDECAR_LAUNCH_ARGS: &str = "SidecarLaunchArgs";
 pub const REGISTRY_SIDECAR_LAUNCH_TIMEOUT: &str = "SidecarLaunchTimeoutMs";
 pub const REGISTRY_SIDECAR_IDLE_TIMEOUT: &str = "SidecarIdleTimeoutMs";
@@ -85,7 +85,7 @@ pub const PROPERTY_TRANSPORT_TLS_SERVER_NAME: &str = "transport.tls.server_name"
 pub const PROPERTY_TRANSPORT_TOKEN_FILE: &str = "transport.token.file";
 pub const PROPERTY_SETUP_SCHEMA: &str = "setup.schema";
 pub const PROPERTY_SETUP_PROVIDER: &str = "setup.provider";
-pub const PROPERTY_SIDECAR_LAUNCH: &str = "sidecar.launch";
+pub const PROPERTY_SIDECAR_LAUNCH_EXECUTABLE: &str = "sidecar.launch_executable";
 pub const PROPERTY_SIDECAR_LAUNCH_ARGS: &str = "sidecar.launch_args";
 pub const PROPERTY_SIDECAR_LAUNCH_TIMEOUT: &str = "sidecar.launch_timeout_ms";
 pub const PROPERTY_SIDECAR_IDLE_TIMEOUT: &str = "sidecar.idle_timeout_ms";
@@ -136,9 +136,10 @@ pub struct DriverConfig {
     pub info_overrides: Vec<(SQLUSMALLINT, InfoValue)>,
     /// Absolute path of a sidecar executable the host starts on demand. Present
     /// and non-empty enables launch mode.
-    pub sidecar_launch: Option<PathBuf>,
-    /// Argument text appended after the executable, passed to the child
-    /// verbatim (no shell, no expansion, no split).
+    pub sidecar_launch_executable: Option<PathBuf>,
+    /// Optional argument text appended after the executable, passed to the
+    /// child verbatim (no shell, no expansion, no split). The host appends
+    /// `--bind 127.0.0.1:<chosen port>` and `--launch-material-stdin`.
     pub sidecar_launch_args: Option<String>,
     /// Readiness deadline for the launched child. `None` (the value `0`)
     /// disables the deadline.
@@ -178,7 +179,7 @@ impl DriverConfig {
             setup_schema: None,
             setup_provider: None,
             info_overrides: Vec::new(),
-            sidecar_launch: None,
+            sidecar_launch_executable: None,
             sidecar_launch_args: None,
             sidecar_launch_timeout: None,
             sidecar_idle_timeout: None,
@@ -199,8 +200,8 @@ impl DriverConfig {
             setup_schema: None,
             setup_provider: None,
             info_overrides: Vec::new(),
-            sidecar_launch: Some(executable),
-            sidecar_launch_args: Some("--bind 127.0.0.1:{port}".to_owned()),
+            sidecar_launch_executable: Some(executable),
+            sidecar_launch_args: None,
             sidecar_launch_timeout: None,
             sidecar_idle_timeout: None,
             driver_key: "test-launch".to_owned(),
@@ -421,7 +422,7 @@ struct RegistryValues {
     token_file: Option<String>,
     setup_schema: Option<String>,
     setup_provider: Option<String>,
-    sidecar_launch: Option<String>,
+    sidecar_launch_executable: Option<String>,
     sidecar_launch_args: Option<String>,
     sidecar_launch_timeout: Option<String>,
     sidecar_idle_timeout: Option<String>,
@@ -445,7 +446,7 @@ impl RegistryValues {
             &self.tls_key,
             &self.tls_server_name,
             &self.token_file,
-            &self.sidecar_launch,
+            &self.sidecar_launch_executable,
         ]
         .into_iter()
         .any(|value| {
@@ -504,10 +505,10 @@ impl DriverConfig {
         if !protocol_type.eq_ignore_ascii_case("protobuf") {
             return Err(ConfigError::UnsupportedProtocol(protocol_type));
         }
-        // Launch values are read only when `SidecarLaunch` is present and
-        // non-empty; without it the other three are inert and never parsed.
-        let sidecar_launch = values
-            .sidecar_launch
+        // Launch values are read only when `SidecarLaunchExecutable` is present
+        // and non-empty; without it the other three are inert and never parsed.
+        let sidecar_launch_executable = values
+            .sidecar_launch_executable
             .as_deref()
             .map(str::trim)
             .filter(|raw| !raw.is_empty())
@@ -530,7 +531,7 @@ impl DriverConfig {
             sidecar_launch_args,
             sidecar_launch_timeout,
             sidecar_idle_timeout,
-        ) = match &sidecar_launch {
+        ) = match &sidecar_launch_executable {
             Some(_) => {
                 let args = validate_launch_args(value(&values.sidecar_launch_args).as_deref())?;
                 let launch_timeout = parse_launch_timeout(
@@ -547,7 +548,7 @@ impl DriverConfig {
                     None,
                     None,
                     GrpcAuthKeys::default(),
-                    Some(args),
+                    args,
                     launch_timeout,
                     idle_timeout,
                 )
@@ -585,7 +586,7 @@ impl DriverConfig {
             setup_schema: value(&values.setup_schema).map(PathBuf::from),
             setup_provider: value(&values.setup_provider),
             info_overrides: values.info_overrides.clone(),
-            sidecar_launch,
+            sidecar_launch_executable,
             sidecar_launch_args,
             sidecar_launch_timeout,
             sidecar_idle_timeout,
@@ -594,7 +595,7 @@ impl DriverConfig {
     }
 }
 
-/// Validate a `SidecarLaunch` executable: absolute, existing, a file, and
+/// Validate a `SidecarLaunchExecutable` path: absolute, existing, a file, and
 /// writable only by accepted principals.
 fn validate_launch_path(raw: &str) -> Result<PathBuf, ConfigError> {
     let path = PathBuf::from(raw);
@@ -627,72 +628,37 @@ pub(crate) fn recheck_launch_path(path: &Path) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Validate `SidecarLaunchArgs` in launch mode: required, non-blank, contains
-/// the literal `{port}` token the host replaces, and binds only loopback. The
-/// text is kept verbatim; the only transformation is that substitution.
-fn validate_launch_args(raw: Option<&str>) -> Result<String, ConfigError> {
+/// Validate `SidecarLaunchArgs` in launch mode. The value is optional; when
+/// present it is kept verbatim. The host owns the bind address and port, so a
+/// bind option or the retired `{port}` placeholder is rejected rather than
+/// silently overridden.
+fn validate_launch_args(raw: Option<&str>) -> Result<Option<String>, ConfigError> {
     let invalid = |value: &str, reason: &'static str| ConfigError::InvalidLaunchArgs {
         value: value.to_owned(),
         reason,
     };
     let Some(args) = raw.filter(|args| !args.trim().is_empty()) else {
-        return Err(invalid(
-            raw.unwrap_or_default(),
-            "SidecarLaunchArgs is required in launch mode",
-        ));
+        return Ok(None);
     };
-    if !args.contains("{port}") {
+    if args.contains("{port}") {
         return Err(invalid(
             args,
-            "SidecarLaunchArgs must contain the {port} token",
+            "the host supplies the port; remove the {port} placeholder",
         ));
     }
-    let tokens: Vec<&str> = args.split_ascii_whitespace().collect();
-    let mut index = 0;
-    while index < tokens.len() {
-        let token = tokens[index];
-        let value = if let Some(value) = token
-            .strip_prefix("--bind=")
-            .or_else(|| token.strip_prefix("-bind="))
+    for token in args.split_ascii_whitespace() {
+        if token == "--bind"
+            || token == "-bind"
+            || token.starts_with("--bind=")
+            || token.starts_with("-bind=")
         {
-            Some(value)
-        } else if token == "--bind" || token == "-bind" {
-            index += 1;
-            let Some(next) = tokens.get(index) else {
-                return Err(invalid(args, "the bind option has no value"));
-            };
-            Some(*next)
-        } else {
-            None
-        };
-        if let Some(value) = value
-            && !bind_is_loopback(value)
-        {
-            return Err(invalid(args, "the bind address must be loopback"));
+            return Err(invalid(
+                args,
+                "the host supplies --bind 127.0.0.1:<port>; remove the bind option",
+            ));
         }
-        index += 1;
     }
-    Ok(args.to_owned())
-}
-
-/// Whether a bind value names a loopback host.
-fn bind_is_loopback(value: &str) -> bool {
-    let host = if let Some(rest) = value.strip_prefix('[') {
-        match rest.split_once(']') {
-            Some((host, _)) => host,
-            None => value,
-        }
-    } else if let Some((host, port)) = value.rsplit_once(':') {
-        if !port.is_empty() && (port.bytes().all(|byte| byte.is_ascii_digit()) || port == "{port}")
-        {
-            host
-        } else {
-            value
-        }
-    } else {
-        value
-    };
-    host == "127.0.0.1" || host == "::1" || host.eq_ignore_ascii_case("localhost")
+    Ok(Some(args.to_owned()))
 }
 
 /// Parse a launch timeout: decimal milliseconds, absent or empty is `default`,
@@ -773,12 +739,12 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         })
     };
 
-    // Launch mode is determined from the raw `SidecarLaunch` first. In launch
-    // mode the host derives the endpoint and mints its own material, so none of
-    // the six transport values is read at all: their syntax and even their
-    // registry type are ignored.
-    let sidecar_launch = read(REGISTRY_SIDECAR_LAUNCH)?;
-    let launch_on = sidecar_launch
+    // Launch mode is determined from the raw `SidecarLaunchExecutable` first.
+    // In launch mode the host derives the endpoint and mints its own material,
+    // so none of the six transport values is read at all: their syntax and even
+    // their registry type are ignored.
+    let sidecar_launch_executable = read(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE)?;
+    let launch_on = sidecar_launch_executable
         .as_deref()
         .is_some_and(|raw| !raw.trim().is_empty());
     let (
@@ -812,7 +778,7 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         token_file,
         setup_schema: read(REGISTRY_SETUP_SCHEMA)?,
         setup_provider: read(REGISTRY_SETUP_PROVIDER)?,
-        sidecar_launch,
+        sidecar_launch_executable,
         sidecar_launch_args: read(REGISTRY_SIDECAR_LAUNCH_ARGS)?,
         sidecar_launch_timeout: read(REGISTRY_SIDECAR_LAUNCH_TIMEOUT)?,
         sidecar_idle_timeout: read(REGISTRY_SIDECAR_IDLE_TIMEOUT)?,
@@ -1900,14 +1866,13 @@ mod tests {
                 .clone()
         }
 
-        /// A launch-mode key with a token credential and the standard args. It
-        /// writes no `TransportEndpoint`.
+        /// A launch-mode key with a token credential and no launch arguments.
+        /// It writes no `TransportEndpoint`.
         fn launch_key() -> TestDriverKey {
             let key = TestDriverKey::new();
             key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
             key.set(REGISTRY_TRANSPORT_TOKEN_FILE, "token");
-            key.set(REGISTRY_SIDECAR_LAUNCH, &executable());
-            key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "--bind 127.0.0.1:{port}");
+            key.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, &executable());
             key
         }
 
@@ -1925,7 +1890,7 @@ mod tests {
         #[test]
         fn launch_absent_is_off() {
             let loaded = load(&grpc_key()).expect("load");
-            assert!(loaded.config.sidecar_launch.is_none());
+            assert!(loaded.config.sidecar_launch_executable.is_none());
             assert!(loaded.config.sidecar_launch_args.is_none());
             assert!(loaded.config.sidecar_launch_timeout.is_none());
             assert!(loaded.config.sidecar_idle_timeout.is_none());
@@ -1935,12 +1900,12 @@ mod tests {
         fn launch_empty_is_off() {
             for raw in ["", "   ", "\t"] {
                 let key = grpc_key();
-                key.set(REGISTRY_SIDECAR_LAUNCH, raw);
+                key.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, raw);
                 key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "--flag");
                 key.set(REGISTRY_SIDECAR_LAUNCH_TIMEOUT, "abc");
                 key.set(REGISTRY_SIDECAR_IDLE_TIMEOUT, "abc");
                 let loaded = load(&key).expect("load");
-                assert!(loaded.config.sidecar_launch.is_none(), "{raw:?}");
+                assert!(loaded.config.sidecar_launch_executable.is_none(), "{raw:?}");
                 assert!(loaded.config.sidecar_launch_args.is_none(), "{raw:?}");
                 assert!(loaded.config.sidecar_launch_timeout.is_none(), "{raw:?}");
                 assert!(loaded.config.sidecar_idle_timeout.is_none(), "{raw:?}");
@@ -1951,7 +1916,7 @@ mod tests {
         fn launch_relative_path_is_im001() {
             for raw in ["sidecar.exe", ".\\sidecar.exe", "C:relative\\sidecar.exe"] {
                 let key = grpc_key();
-                key.set(REGISTRY_SIDECAR_LAUNCH, raw);
+                key.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, raw);
                 let error = load(&key).expect_err("relative executable");
                 assert!(matches!(error, ConfigError::InvalidLaunchPath { .. }));
                 assert_im001(&error);
@@ -1963,7 +1928,7 @@ mod tests {
             let temp = tempfile::tempdir().expect("tempdir");
             let raw = temp.path().join("missing.exe").display().to_string();
             let key = grpc_key();
-            key.set(REGISTRY_SIDECAR_LAUNCH, &raw);
+            key.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, &raw);
             let error = load(&key).expect_err("missing executable");
             assert!(matches!(error, ConfigError::InvalidLaunchPath { .. }));
             assert_im001(&error);
@@ -1974,7 +1939,7 @@ mod tests {
             let temp = tempfile::tempdir().expect("tempdir");
             let raw = temp.path().display().to_string();
             let key = grpc_key();
-            key.set(REGISTRY_SIDECAR_LAUNCH, &raw);
+            key.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, &raw);
             let error = load(&key).expect_err("directory executable");
             assert!(matches!(error, ConfigError::InvalidLaunchPath { .. }));
             assert_im001(&error);
@@ -1984,12 +1949,15 @@ mod tests {
         fn launch_accepts_an_absolute_existing_file() {
             let path = executable();
             let loaded = load(&launch_key()).expect("load");
-            assert_eq!(loaded.config.sidecar_launch, Some(PathBuf::from(&path)));
+            assert_eq!(
+                loaded.config.sidecar_launch_executable,
+                Some(PathBuf::from(&path))
+            );
         }
 
         #[test]
         fn launch_args_are_kept_verbatim() {
-            let args = "--bind 127.0.0.1:{port} --flag \"a b\" & x";
+            let args = "--flag \"a b\" & x";
             let key = launch_key();
             key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, args);
             let loaded = load(&key).expect("load");
@@ -1997,35 +1965,40 @@ mod tests {
         }
 
         #[test]
-        fn launch_args_require_port() {
+        fn launch_args_are_optional() {
             // Absent args: no `SidecarLaunchArgs` value at all.
             let absent = TestDriverKey::new();
             absent.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
             absent.set(REGISTRY_TRANSPORT_TOKEN_FILE, "token");
-            absent.set(REGISTRY_SIDECAR_LAUNCH, &executable());
-            let error = load(&absent).expect_err("absent args");
-            assert!(matches!(error, ConfigError::InvalidLaunchArgs { .. }));
-            assert_im001(&error);
+            absent.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, &executable());
+            let loaded = load(&absent).expect("absent args load");
+            assert!(loaded.config.sidecar_launch_args.is_none());
 
-            for raw in ["", "   ", "--bind 127.0.0.1:8443"] {
+            for raw in ["", "   "] {
                 let key = launch_key();
                 key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, raw);
-                let error = load(&key).expect_err(raw);
-                assert!(
-                    matches!(error, ConfigError::InvalidLaunchArgs { .. }),
-                    "{raw}"
-                );
-                assert_im001(&error);
+                let loaded = load(&key).expect(raw);
+                assert!(loaded.config.sidecar_launch_args.is_none(), "{raw:?}");
             }
         }
 
         #[test]
-        fn launch_args_accept_one_and_many_ports() {
-            for args in ["--bind 127.0.0.1:{port}", "--a {port} --b {port}"] {
+        fn launch_args_reject_bind_and_port_placeholder() {
+            for args in [
+                "--bind 127.0.0.1:8443",
+                "--bind=127.0.0.1:8443",
+                "-bind localhost:8443",
+                "--flag --bind",
+                "--flag {port}",
+            ] {
                 let key = launch_key();
                 key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, args);
-                let loaded = load(&key).expect("load");
-                assert_eq!(loaded.config.sidecar_launch_args.as_deref(), Some(args));
+                let error = load(&key).expect_err(args);
+                assert!(
+                    matches!(error, ConfigError::InvalidLaunchArgs { .. }),
+                    "{args}: {error}"
+                );
+                assert_im001(&error);
             }
         }
 
@@ -2039,9 +2012,12 @@ mod tests {
                 "D:P(A;;FA;;;OW)"
             ));
             let key = launch_key();
-            key.set(REGISTRY_SIDECAR_LAUNCH, &path.display().to_string());
+            key.set(
+                REGISTRY_SIDECAR_LAUNCH_EXECUTABLE,
+                &path.display().to_string(),
+            );
             let loaded = load(&key).expect("own-user DACL accepted");
-            assert_eq!(loaded.config.sidecar_launch, Some(path));
+            assert_eq!(loaded.config.sidecar_launch_executable, Some(path));
         }
 
         #[test]
@@ -2054,9 +2030,12 @@ mod tests {
                 "D:P(A;;FA;;;OW)(A;;FRFX;;;WD)"
             ));
             let key = launch_key();
-            key.set(REGISTRY_SIDECAR_LAUNCH, &path.display().to_string());
+            key.set(
+                REGISTRY_SIDECAR_LAUNCH_EXECUTABLE,
+                &path.display().to_string(),
+            );
             let loaded = load(&key).expect("foreign read/execute DACL accepted");
-            assert_eq!(loaded.config.sidecar_launch, Some(path));
+            assert_eq!(loaded.config.sidecar_launch_executable, Some(path));
         }
 
         #[test]
@@ -2069,7 +2048,10 @@ mod tests {
                 "D:P(A;;FA;;;OW)(A;;FA;;;WD)"
             ));
             let key = launch_key();
-            key.set(REGISTRY_SIDECAR_LAUNCH, &path.display().to_string());
+            key.set(
+                REGISTRY_SIDECAR_LAUNCH_EXECUTABLE,
+                &path.display().to_string(),
+            );
             let error = load(&key).expect_err("another principal's write ACE");
             assert!(
                 matches!(
@@ -2092,7 +2074,10 @@ mod tests {
                 "D:P(A;;FA;;;OW)(OA;;FA;;;WD)"
             ));
             let key = launch_key();
-            key.set(REGISTRY_SIDECAR_LAUNCH, &path.display().to_string());
+            key.set(
+                REGISTRY_SIDECAR_LAUNCH_EXECUTABLE,
+                &path.display().to_string(),
+            );
             let error = load(&key).expect_err("foreign object write ACE");
             assert!(
                 matches!(
@@ -2115,7 +2100,10 @@ mod tests {
                 "D:NO_ACCESS_CONTROL"
             ));
             let key = launch_key();
-            key.set(REGISTRY_SIDECAR_LAUNCH, &path.display().to_string());
+            key.set(
+                REGISTRY_SIDECAR_LAUNCH_EXECUTABLE,
+                &path.display().to_string(),
+            );
             let error = load(&key).expect_err("null DACL");
             assert!(
                 matches!(
@@ -2126,68 +2114,6 @@ mod tests {
                 "{error}"
             );
             assert_im001(&error);
-        }
-
-        #[test]
-        fn launch_args_accept_loopback_binds() {
-            for args in [
-                "--bind 127.0.0.1:{port}",
-                "--bind=[::1]:{port}",
-                "-bind localhost:{port}",
-            ] {
-                let key = launch_key();
-                key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, args);
-                let loaded = load(&key).expect(args);
-                assert_eq!(loaded.config.sidecar_launch_args.as_deref(), Some(args));
-            }
-        }
-
-        #[test]
-        fn launch_args_reject_non_loopback_binds() {
-            for bind in [
-                "0.0.0.0:{port}",
-                "[::]:{port}",
-                "example.com:{port}",
-                "*:{port}",
-            ] {
-                let args = format!("--bind {bind}");
-                let key = launch_key();
-                key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, &args);
-                let error = load(&key).expect_err(&args);
-                assert!(
-                    matches!(
-                        &error,
-                        ConfigError::InvalidLaunchArgs { reason, .. }
-                            if *reason == "the bind address must be loopback"
-                    ),
-                    "{args}: {error}"
-                );
-                assert_im001(&error);
-            }
-            let key = launch_key();
-            key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "--bind=0.0.0.0:{port}");
-            let error = load(&key).expect_err("--bind=");
-            assert!(matches!(error, ConfigError::InvalidLaunchArgs { .. }));
-            assert_im001(&error);
-
-            for args in ["--bind", "--flag {port} --bind"] {
-                let key = launch_key();
-                key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, args);
-                let error = load(&key).expect_err(args);
-                assert!(matches!(error, ConfigError::InvalidLaunchArgs { .. }));
-                assert_im001(&error);
-            }
-            let key = launch_key();
-            key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "--flag {port} --bind");
-            let error = load(&key).expect_err("missing bind value");
-            assert!(
-                matches!(
-                    &error,
-                    ConfigError::InvalidLaunchArgs { reason, .. }
-                        if *reason == "the bind option has no value"
-                ),
-                "{error}"
-            );
         }
 
         #[test]
@@ -2299,7 +2225,7 @@ mod tests {
         fn launch_without_endpoint_loads() {
             let loaded = load(&launch_key()).expect("load");
             assert!(loaded.config.transport_endpoint.is_none());
-            assert!(loaded.config.sidecar_launch.is_some());
+            assert!(loaded.config.sidecar_launch_executable.is_some());
         }
 
         #[test]
@@ -2340,8 +2266,7 @@ mod tests {
             // key carries no credential of any kind.
             let key = TestDriverKey::new();
             key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
-            key.set(REGISTRY_SIDECAR_LAUNCH, &executable());
-            key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "--bind 127.0.0.1:{port}");
+            key.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, &executable());
             let loaded = load(&key).expect("launch needs no credential");
             assert_eq!(loaded.config.grpc_auth, GrpcAuthKeys::default());
             let plan = loaded
@@ -2364,8 +2289,7 @@ mod tests {
                 if let Some(key_value) = key_value {
                     key.set(REGISTRY_TRANSPORT_TLS_KEY, key_value);
                 }
-                key.set(REGISTRY_SIDECAR_LAUNCH, &executable());
-                key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "--bind 127.0.0.1:{port}");
+                key.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, &executable());
                 let loaded = load(&key).expect("the transport identity is not read");
                 let plan = loaded
                     .config
@@ -2493,16 +2417,17 @@ mod tests {
         fn retired_names_do_not_enable_launch() {
             let key = grpc_key();
             key.set("SidecarCommand", &executable());
+            key.set("SidecarLaunch", &executable());
             key.set("TransportType", "pipe");
             key.set("IpcTimeoutMs", "5000");
             let loaded = load(&key).expect("retired names are inert");
-            assert!(loaded.config.sidecar_launch.is_none());
+            assert!(loaded.config.sidecar_launch_executable.is_none());
         }
 
         #[test]
         fn launch_only_key_is_im001_not_im002() {
             let key = TestDriverKey::new();
-            key.set(REGISTRY_SIDECAR_LAUNCH, &executable());
+            key.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, &executable());
             let error = load(&key).expect_err("launch-only key");
             assert!(matches!(error, ConfigError::MissingRegistryValue { .. }));
             assert_im001(&error);
@@ -2511,7 +2436,7 @@ mod tests {
         #[test]
         fn whitespace_launch_only_key_is_im002_not_im001() {
             let key = TestDriverKey::new();
-            key.set(REGISTRY_SIDECAR_LAUNCH, "   ");
+            key.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, "   ");
             let error = load(&key).expect_err("a whitespace launch is launch-off");
             assert!(matches!(error, ConfigError::NotFound { .. }), "{error}");
             assert_eq!(error.sql_state(), "IM002");

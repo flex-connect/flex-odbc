@@ -425,7 +425,7 @@ mod plan {
     ) -> Result<GrpcClientPlan, ConfigError> {
         let auth = &config.grpc_auth;
 
-        if let Some(executable) = config.sidecar_launch.as_ref() {
+        if let Some(executable) = config.sidecar_launch_executable.as_ref() {
             return Ok(GrpcClientPlan {
                 uri_host: "127.0.0.1".to_owned(),
                 port: 0,

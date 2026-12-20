@@ -58,8 +58,16 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(100);
 /// handshake is a trust or TLS rejection and fails immediately.
 const READINESS_SETTLE: Duration = Duration::from_secs(2);
 
-/// The bare flag the host appends to the substituted launch arguments so the
-/// child reads its authentication material from stdin (ADR 0021 decision 9).
+/// The bind option the host appends to the configured launch arguments. The
+/// host owns the loopback address and the per-spawn port, so the configured
+/// arguments never name either.
+const LAUNCH_BIND_FLAG: &str = "--bind";
+
+/// The loopback address the host binds the child to.
+const LAUNCH_BIND_HOST: &str = "127.0.0.1";
+
+/// The bare flag the host appends to the launch arguments so the child reads
+/// its authentication material from stdin (ADR 0021 decision 9).
 const LAUNCH_MATERIAL_FLAG: &str = "--launch-material-stdin";
 
 /// Encode 32 CSPRNG bytes as an unpadded base64url launch token and wipe the
@@ -664,22 +672,14 @@ impl Entry {
     }
 }
 
-/// Spawn the child with `port` substituted into its argument text, append the
-/// bare launch-material flag, write the minted material to the child's stdin,
-/// and assign it to the host-exit job. The private key is dropped after the
-/// write; only the token and pin remain in the returned material. A nesting
-/// refusal is reported and is not fatal.
+/// Spawn the child with the configured arguments followed by the host-owned
+/// `--bind 127.0.0.1:<port>` and the bare launch-material flag, write the
+/// minted material to the child's stdin, and assign it to the host-exit job.
+/// The private key is dropped after the write; only the token and pin remain
+/// in the returned material. A nesting refusal is reported and is not fatal.
 fn spawn(spec: &LaunchSpec, port: u16) -> Result<(Child, Arc<LaunchMaterial>), SidecarError> {
     crate::config::recheck_launch_path(&spec.executable)?;
-    let mut args = spec
-        .args
-        .as_deref()
-        .map(|args| substitute_port(args, port))
-        .unwrap_or_default();
-    if !args.is_empty() {
-        args.push(' ');
-    }
-    args.push_str(LAUNCH_MATERIAL_FLAG);
+    let args = launch_args(spec.args.as_deref(), port);
 
     let mut material = LaunchMaterial::mint()?;
     let framed = material.frame();
@@ -712,10 +712,24 @@ fn spawn(spec: &LaunchSpec, port: u16) -> Result<(Child, Arc<LaunchMaterial>), S
     Ok((child, Arc::new(material)))
 }
 
-/// The decimal port substituted for every `{port}` token in the launch
-/// arguments. This is a literal replacement, not shell or `%VAR%` expansion.
-fn substitute_port(args: &str, port: u16) -> String {
-    args.replace("{port}", &port.to_string())
+/// The full argument text passed to the child: the configured arguments
+/// verbatim (when any), then the host-owned loopback bind and the
+/// launch-material flag. The configured arguments are never expanded or
+/// rewritten.
+fn launch_args(args: Option<&str>, port: u16) -> String {
+    let mut command = String::new();
+    if let Some(args) = args.filter(|args| !args.trim().is_empty()) {
+        command.push_str(args);
+        command.push(' ');
+    }
+    command.push_str(LAUNCH_BIND_FLAG);
+    command.push(' ');
+    command.push_str(LAUNCH_BIND_HOST);
+    command.push(':');
+    command.push_str(&port.to_string());
+    command.push(' ');
+    command.push_str(LAUNCH_MATERIAL_FLAG);
+    command
 }
 
 /// Bind a loopback listener on port 0, read the assigned port, and release the
@@ -1136,11 +1150,34 @@ mod tests {
     }
 
     #[test]
-    fn substitute_port_replaces_every_token() {
-        let args = substitute_port("--bind 127.0.0.1:{port} --x {port}", 4567);
-        assert_eq!(args.matches("4567").count(), 2);
-        assert!(!args.contains("{port}"));
-        assert_eq!(substitute_port("--flag", 4567), "--flag");
+    fn launch_args_append_the_host_bind_and_material_flag() {
+        assert_eq!(
+            launch_args(None, 4567),
+            "--bind 127.0.0.1:4567 --launch-material-stdin"
+        );
+        assert_eq!(
+            launch_args(Some("   "), 4567),
+            "--bind 127.0.0.1:4567 --launch-material-stdin"
+        );
+        assert_eq!(
+            launch_args(Some("--flag \"a b\""), 4567),
+            "--flag \"a b\" --bind 127.0.0.1:4567 --launch-material-stdin"
+        );
+    }
+
+    /// The port the host appended to a child's command line, read back from
+    /// the `%CMDCMDLINE%` line the child logged.
+    fn logged_port(line: &str) -> u16 {
+        let marker = "--bind 127.0.0.1:";
+        let start = line
+            .find(marker)
+            .unwrap_or_else(|| panic!("the host appended --bind: {line:?}"))
+            + marker.len();
+        let digits: String = line[start..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse().expect("a decimal port")
     }
 
     /// Keep the readiness dial hermetic: a valid injected root means the
@@ -1157,9 +1194,12 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let log = temp.path().join("ports.txt");
         // The child lives past the stdin write and then exits, so every attempt
-        // fails as an early exit rather than as a stdin-write defect.
+        // fails as an early exit rather than as a stdin-write defect. `rem`
+        // swallows the host-appended arguments so `ping` keeps its own. The
+        // `/c` command is quoted so cmd.exe keeps the appended arguments in
+        // `%CMDCMDLINE%` instead of truncating it at the redirection.
         let args = format!(
-            "/c echo {{port}} >> \"{}\" & ping -n 2 127.0.0.1 >nul",
+            "/c \"echo %CMDCMDLINE% >> \"{}\" & ping -n 2 127.0.0.1 >nul & rem\"",
             log.display()
         );
         let plan = plan(
@@ -1176,10 +1216,13 @@ mod tests {
 
         let lines = wait_for_lines(&log, 3, Duration::from_secs(5));
         assert_eq!(lines.len(), 3, "exactly three spawn attempts");
-        let ports: Vec<u16> = lines
-            .iter()
-            .map(|line| line.trim().parse().expect("a decimal port"))
-            .collect();
+        let ports: Vec<u16> = lines.iter().map(|line| logged_port(line)).collect();
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.contains("--launch-material-stdin")),
+            "every attempt passes the launch-material flag: {lines:?}"
+        );
         assert!(!lines.iter().any(|line| line.contains("{port}")));
         assert_eq!(
             ports.iter().collect::<std::collections::HashSet<_>>().len(),
@@ -1194,7 +1237,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let log = temp.path().join("ports.txt");
         let args = format!(
-            "/c echo {{port}} >> \"{}\" & ping -n 30 127.0.0.1 >nul",
+            "/c \"echo %CMDCMDLINE% >> \"{}\" & ping -n 30 127.0.0.1 >nul & rem\"",
             log.display()
         );
         let plan = plan(
@@ -1230,7 +1273,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let log = temp.path().join("ports.txt");
         let args = format!(
-            "/c echo {{port}} >> \"{}\" & ping -n 30 127.0.0.1 >nul",
+            "/c \"echo %CMDCMDLINE% >> \"{}\" & ping -n 30 127.0.0.1 >nul & rem\"",
             log.display()
         );
         let entry = Arc::new(Entry::new(LaunchSpec {
@@ -1249,6 +1292,12 @@ mod tests {
         assert!(matches!(ensured, Ensured::Spawned));
         let lines = wait_for_lines(&log, 2, Duration::from_secs(5));
         assert_eq!(lines.len(), 2);
+        assert_eq!(logged_port(&lines[0]), first, "the child was told its port");
+        assert_eq!(
+            logged_port(&lines[1]),
+            second,
+            "the child was told its port"
+        );
         assert_ne!(first, second, "a relaunch never reuses the stopped port");
         entry.fail_launch();
     }

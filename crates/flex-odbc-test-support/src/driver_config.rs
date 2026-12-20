@@ -155,7 +155,7 @@ pub fn registry_value_name(property: &str) -> Option<&'static str> {
         "transport.token.file" => "TransportTokenFile",
         "setup.schema" => "SetupSchema",
         "setup.provider" => "SetupProvider",
-        "sidecar.launch" => "SidecarLaunch",
+        "sidecar.launch_executable" => "SidecarLaunchExecutable",
         "sidecar.launch_args" => "SidecarLaunchArgs",
         "sidecar.launch_timeout_ms" => "SidecarLaunchTimeoutMs",
         "sidecar.idle_timeout_ms" => "SidecarIdleTimeoutMs",
@@ -164,9 +164,10 @@ pub fn registry_value_name(property: &str) -> Option<&'static str> {
 }
 
 /// The launch-argument template: the fixture substitutes `{port_file}` and the
-/// host substitutes `{port}` and appends `--launch-material-stdin`. The
-/// template names no material file: launch mode mints its own.
-pub const LAUNCH_ARGS_TEMPLATE: &str = "--bind 127.0.0.1:{port} --bind-port-file \"{port_file}\"";
+/// host appends `--bind 127.0.0.1:<port>` and `--launch-material-stdin`. The
+/// template names no bind address and no material file: the host owns the
+/// loopback port and mints the material.
+pub const LAUNCH_ARGS_TEMPLATE: &str = "--bind-port-file \"{port_file}\"";
 
 /// A free loopback TCP port: bind `127.0.0.1:0`, read the port, and release it.
 pub fn free_loopback_port() -> u16 {
@@ -177,14 +178,12 @@ pub fn free_loopback_port() -> u16 {
         .port()
 }
 
-/// A sidecar launch-argument string for the mock, with every path quoted.
-/// `bind` is inserted after `--bind`: the standard case passes
-/// `127.0.0.1:{port}` (the host substitutes `{port}`), and the readiness case
-/// passes a fixed address. Any `{port}` in `port_file` stays literal. The
-/// template names no material file; the host mints the material and appends
-/// `--launch-material-stdin`.
-pub fn launch_args_for(bind: &str, port_file: &Path) -> String {
-    format!("--bind {bind} --bind-port-file \"{}\"", port_file.display())
+/// A sidecar launch-argument string for the mock, with the port-file path
+/// quoted. The host appends `--bind 127.0.0.1:<port>` and
+/// `--launch-material-stdin`; the template names no bind address and no
+/// material file.
+pub fn launch_args_for(port_file: &Path) -> String {
+    format!("--bind-port-file \"{}\"", port_file.display())
 }
 
 /// Parse the complete non-empty lines of a bind-port file as decimal ports.
@@ -342,7 +341,7 @@ impl DriverConfigFixture {
     /// writes only `ProtocolType` and the launch values: no `TransportEndpoint`,
     /// no TLS value, no token file, no trust root, and no state directory.
     /// `launch_args` may contain `{port_file}`; the fixture substitutes it and
-    /// leaves `{port}` for the host, which also appends
+    /// the host appends `--bind 127.0.0.1:<port>` and
     /// `--launch-material-stdin`. It starts no child: the host chooses the port
     /// and spawns at environment allocation.
     pub fn launch_mode(executable: &Path, launch_args: &str) -> Self {
@@ -351,7 +350,7 @@ impl DriverConfigFixture {
         std::fs::File::create(&bind_port_file).expect("create the bind-port file");
         let args = substitute_launch_args(launch_args, &bind_port_file);
         fixture.set("ProtocolType", "protobuf");
-        fixture.set("SidecarLaunch", &executable.display().to_string());
+        fixture.set("SidecarLaunchExecutable", &executable.display().to_string());
         fixture.set("SidecarLaunchArgs", &args);
         fixture.set("SidecarLaunchTimeoutMs", "10000");
         fixture.set("SidecarIdleTimeoutMs", "300000");
@@ -507,8 +506,7 @@ impl DriverConfigFixture {
         self.set("SidecarIdleTimeoutMs", &idle_ms.to_string());
     }
 
-    /// Replace `SidecarLaunchArgs`, for a test that needs a concrete bind
-    /// address after the fixture picked its endpoint port.
+    /// Replace `SidecarLaunchArgs`.
     pub fn set_launch_args(&self, args: &str) {
         self.set("SidecarLaunchArgs", args);
     }

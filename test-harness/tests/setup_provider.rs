@@ -55,7 +55,7 @@ fn config_with(provider: Option<&str>) -> DriverConfig {
         transport_idle_timeout: None,
         transport_max_call: flex_odbc::config::DEFAULT_TRANSPORT_MAX_CALL,
         info_overrides: Vec::new(),
-        sidecar_launch: None,
+        sidecar_launch_executable: None,
         sidecar_launch_args: None,
         sidecar_launch_timeout: None,
         sidecar_idle_timeout: None,

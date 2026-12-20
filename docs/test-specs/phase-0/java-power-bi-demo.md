@@ -84,7 +84,7 @@ The host is always the gRPC client. In the default operator-started deployment
 the driver key carries the endpoint and a credential, never a command; the
 sidecar must be started first and must stay running for the whole Power BI
 session. In opt-in launch mode the driver key instead carries
-`SidecarLaunch`/`SidecarLaunchArgs`, and the host starts the JVM at the first
+`SidecarLaunchExecutable`/`SidecarLaunchArgs`, and the host starts the JVM at the first
 environment allocation on a host-chosen loopback port. `SidecarCommand` is a
 stale pipe-era value in both modes and is ignored.
 
@@ -114,19 +114,21 @@ Launch mode is registered instead with one command (elevated; no `-TokenFile`):
 ```powershell
 $java = (Get-Command java.exe).Source
 $jar = (Resolve-Path .\samples\java-sample\target\java-sidecar.jar).Path
-$launchArgs = "-jar `"$jar`" --bind 127.0.0.1:{port}"
-.\scripts\build-sdk.ps1 -Register -SidecarLaunch $java -SidecarLaunchArgs $launchArgs `
+$launchArgs = "-jar `"$jar`""
+.\scripts\build-sdk.ps1 -Register -SidecarLaunchExecutable $java -SidecarLaunchArgs $launchArgs `
   -SampleData <absolute path to test-data> -DsnName flex-odbc-java
 ```
 
-`-Register -SidecarLaunch` mints no material: the host mints the token and an
+`-Register -SidecarLaunchExecutable` mints no material: the host mints the token and an
 ephemeral self-signed certificate per spawn, writes them to the child's stdin,
 and pins that certificate (ADR 0021 decision 9). The script writes only
-`ProtocolType`, `SidecarLaunch`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`,
+`ProtocolType`, `SidecarLaunchExecutable`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`,
 and `SidecarIdleTimeoutMs`; it writes no `TransportEndpoint`, no
 `TransportTokenFile`, and no `TransportTls*` value, imports nothing into
-`Cert:\CurrentUser\Root`, expands no `{cert}`/`{key}`/`{token}`, and leaves
-`{port}` for the host. It rejects `-TransportEndpoint`, `-Port`, and
+`Cert:\CurrentUser\Root`, and expands no `{cert}`/`{key}`/`{token}`. The host
+appends `--bind 127.0.0.1:<port>` and `--launch-material-stdin`; configured
+args must not set `--bind`/`-bind` or contain `{port}`. It rejects
+`-TransportEndpoint`, `-Port`, and
 `-TokenFile`, and `-NoTrustStore` has no effect in launch mode. It sets the
 user `FLEX_ODBC_SAMPLE_DATA`, which the launched JVM inherits from the host
 environment.
@@ -140,7 +142,7 @@ environment.
 | `TransportTokenFile` | Absolute path to the token file (for example `$env:TEMP\flex-odbc-powerbi-demo\sidecar.token`); the first ASCII-trimmed line is the bearer token; not read in launch mode |
 | `TransportTlsCert`/`TransportTlsKey` | Not used by the token deployment; not read in launch mode |
 | `TransportTlsCa` | Removed and ignored; outside launch mode server trust is the Windows system store, and launch mode pins the child's minted certificate |
-| `SidecarLaunch`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, `SidecarIdleTimeoutMs` | Absent in the operator-started deployment; written by `-Register -SidecarLaunch` in launch mode |
+| `SidecarLaunchExecutable`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, `SidecarIdleTimeoutMs` | Absent in the operator-started deployment; written by `-Register -SidecarLaunchExecutable` in launch mode |
 | `SidecarCommand`, `TransportType`, `IpcTimeoutMs` | Stale/unknown and ignored |
 
 - The resolved key is `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` (64-bit
@@ -287,8 +289,8 @@ the sidecar process and its session live.
    `$demo` in this shell (PowerShell variables do not persist across shells);
    expect the listening banner and leave the process running.
 6. **Launch-mode alternative** — the opt-in host-launched path after the jar
-   exists: the exact `-Register -SidecarLaunch` command above (absolute
-   `java.exe`, `-jar <absolute jar> --bind 127.0.0.1:{port}`), with no
+   exists: the exact `-Register -SidecarLaunchExecutable` command above (absolute
+   `java.exe`, `-jar <absolute jar>`), with no
    `-TransportEndpoint`, `-Port`, or `-TokenFile`. State that the host mints
    the token and an ephemeral self-signed certificate per spawn, writes them to
    the child's stdin, and pins the certificate; that the script writes no
@@ -339,8 +341,8 @@ Do not restructure the README or duplicate the guide's content there.
 | `08S01` after an idle period | The host closed the idle channel and the sidecar is gone when it reopens (operator-started) | The idle close itself is transparent; restart the sidecar and reconnect. Lower/raise `TransportIdleTimeoutMs` only if the idle close is the issue. In launch mode the host relaunches the stopped process on the next call |
 | `IM002` at connect | Missing driver key, or a key with no connection values | Re-run registration; ensure the DSN's `Driver=` resolves the `flex-odbc` key |
 | `IM001` at connect | Present-but-unusable key: missing `ProtocolType`, missing `TransportEndpoint` outside launch mode, unreadable or empty token, malformed PEM, invalid endpoint syntax, an endpoint with neither token nor client cert, or a non-string registry value | Fix the named value; the environment is allocated host-only, so the error appears on the connect entrypoints |
-| `IM001` at connect (launch mode) | `SidecarLaunch` relative/missing/a directory, `SidecarLaunchArgs` absent or without `{port}`, an unparseable launch timeout, or a launch-material mint/frame/stdin-write defect | Fix the launch values and re-register; the environment is allocated host-only, so the error appears on the connect entrypoints |
-| Unknown or removed key values (`TransportTlsCa`, `SidecarCommand`, `TransportType`, `IpcTimeoutMs`) | The host reads only the known values (`sdk/src/config.rs`); an unknown name is ignored and is not configuration | Operator-started: write `ProtocolType`, `TransportEndpoint`, and `TransportTokenFile`. Launch mode: write `ProtocolType`, `SidecarLaunch`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`; no endpoint or material is needed, and a present `TransportTokenFile` or `TransportTls*` value is ignored. If those unknown names are the key's only content, it has no connection values and connect is `IM002`; removing the ignored value alone does not change an `IM001`. Outside launch mode trust comes only from the system store, so import the CA root |
+| `IM001` at connect (launch mode) | `SidecarLaunchExecutable` relative/missing/a directory, `SidecarLaunchArgs` setting `--bind`/`-bind` or containing `{port}`, an unparseable launch timeout, or a launch-material mint/frame/stdin-write defect | Fix the launch values and re-register; the environment is allocated host-only, so the error appears on the connect entrypoints |
+| Unknown or removed key values (`TransportTlsCa`, `SidecarCommand`, `TransportType`, `IpcTimeoutMs`) | The host reads only the known values (`sdk/src/config.rs`); an unknown name is ignored and is not configuration | Operator-started: write `ProtocolType`, `TransportEndpoint`, and `TransportTokenFile`. Launch mode: write `ProtocolType`, `SidecarLaunchExecutable`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`; no endpoint or material is needed, and a present `TransportTokenFile` or `TransportTls*` value is ignored. If those unknown names are the key's only content, it has no connection values and connect is `IM002`; removing the ignored value alone does not change an `IM001`. Outside launch mode trust comes only from the system store, so import the CA root |
 | The DSN connects to another driver, or the key is not found | The DSN's `Driver=` (or the `DRIVER` keyword) names a different key | Set `Driver=flex-odbc` (or the actual `-DriverName`) and ensure one key name is used throughout |
 | Navigator shows no tables, or connect fails just after the sidecar starts | `FLEX_ODBC_SAMPLE_DATA` is unset, wrong, or a CSV is missing/malformed; the sidecar rejects the channel and logs it on stderr, and stays up | Operator-started: set the variable to the absolute `test-data` directory in the sidecar shell (or open a new shell after `-Register`), restart the sidecar, reconnect, and read its stderr. Launch mode: set it user-wide (`-Register -SampleData` does) and restart Power BI, because the launched JVM inherits the host environment |
 | Port 8443 is already in use (operator-started) | Another sidecar or process owns the port; bind fails with stderr and exit 2 | Stop the other process or pass another `--bind` and set `TransportEndpoint` to match (re-register). Launch mode uses a host-chosen free port, so this cannot happen |
@@ -363,7 +365,7 @@ Do not restructure the README or duplicate the guide's content there.
 | R6 | Mint the CA/server cert/token as the guide says and start the sidecar with the guide's exact flags and `FLEX_ODBC_SAMPLE_DATA` | Stderr `java-sidecar: grpc listening on 127.0.0.1:8443`; the process stays up |
 | R7 | Do not import the CA, then connect through the DM or harness | Connect fails `08001`; after importing the root and reconnecting, it succeeds. If not feasible, review `docs/grpc-deployment.md:383-395` |
 | R8 | Connect, then stop the sidecar and make another call | `08S01`; a restarted sidecar plus reconnect works. If not feasible, review `docs/grpc-deployment.md:373-395` |
-| R9 | Read `HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` | Values match the table above; the ignored names above are absent. Operator-started: `TransportEndpoint` is present and `TransportTokenFile` points at `$env:TEMP\flex-odbc-powerbi-demo\sidecar.token`. Launch mode: no `TransportEndpoint`, and `SidecarLaunch`/`SidecarLaunchArgs` are present with `{port}` in the args |
+| R9 | Read `HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` | Values match the table above; the ignored names above are absent. Operator-started: `TransportEndpoint` is present and `TransportTokenFile` points at `$env:TEMP\flex-odbc-powerbi-demo\sidecar.token`. Launch mode: no `TransportEndpoint`, and `SidecarLaunchExecutable` is present with `SidecarLaunchArgs` holding the jar arguments (no `--bind`, no `{port}`) |
 | R10 | Read `HKCU:\SOFTWARE\ODBC\ODBC.INI\flex-odbc-java` | `DSN=flex-odbc-java`, `Driver=flex-odbc`, no catalog/database value; present in `ODBC Data Sources` |
 | R11 | Compare `docs/java-power-bi-demo.md` and the README | All eleven sections in order (including the launch-mode alternative); the troubleshooting matrix is present and distinguishes the two modes; the README link is exactly one line at the pinned placement; no Power BI machine-run claim |
 

@@ -85,16 +85,16 @@ A loopback deployment may use `TransportTokenFile = sidecar.token` instead of
 `FLEX_ODBC_CONFIG`; the process current directory is never searched. Paths are
 absolute or relative to the DLL directory.
 
-To let the driver start this server instead, add `SidecarLaunch` (the absolute
-path to the built `CSharpSidecar` executable) and `SidecarLaunchArgs` (just
-`--bind 127.0.0.1:{port}`; do not add the material flags) to the key. In launch
-mode the host mints the token and an ephemeral certificate per spawn, appends
-`--launch-material-stdin`, and writes the payload to the server's stdin. No
-`TransportEndpoint` is needed and a configured one is ignored: the host chooses
-the loopback port at each spawn and replaces `{port}`, so args without `{port}`
-are `IM001`. The host then spawns the process at the first environment
-allocation, shares it across environments, and stops it after
-`SidecarIdleTimeoutMs` with no connected connection. See
+To let the driver start this server instead, add `SidecarLaunchExecutable` (the absolute
+path to the built `CSharpSidecar` executable) to the key; `SidecarLaunchArgs` is
+optional. Do not add the bind or material flags: in launch mode the host mints
+the token and an ephemeral certificate per spawn, appends `--bind
+127.0.0.1:<port>` and `--launch-material-stdin`, and writes the payload to the
+server's stdin. No `TransportEndpoint` is needed and a configured one is
+ignored: the host chooses the loopback port at each spawn. Configured args that
+set `--bind`/`-bind` or contain `{port}` are `IM001`. The host then spawns the
+process at the first environment allocation, shares it across environments, and
+stops it after `SidecarIdleTimeoutMs` with no connected connection. See
 [docs/user/grpc-deployment.md](../../docs/user/grpc-deployment.md#host-launched-sidecar).
 
 The CSV backend loads `customers.csv` and `orders.csv` from the directory named

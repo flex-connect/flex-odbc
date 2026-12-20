@@ -1,9 +1,10 @@
 //! ABI: the host-launched sidecar and its idle stop (ADR 0021).
 //!
-//! The driver key carries `SidecarLaunch`; the DLL chooses a loopback port,
-//! spawns the mock itself, and substitutes `{port}` into the launch arguments.
-//! The tests observe the child only through the port the mock reports in its
-//! bind-port file, the port's listening state, and the DLL's return codes.
+//! The driver key carries `SidecarLaunchExecutable`; the DLL chooses a loopback
+//! port, spawns the mock itself, and appends `--bind 127.0.0.1:<port>` and
+//! `--launch-material-stdin` to the configured launch arguments. The tests
+//! observe the child only through the port the mock reports in its bind-port
+//! file, the port's listening state, and the DLL's return codes.
 //!
 //! Build the driver with `--features test-trust-roots` and the mock first:
 //! `cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll`
@@ -19,8 +20,8 @@ mod common;
 
 use common::*;
 use flex_odbc_test_support::{
-    DriverConfigFixture, EnvGuard, LAUNCH_ARGS_TEMPLATE, bound_ports, free_loopback_port,
-    launch_args_for, port_is_open, wait_for_bound_ports, wait_for_port,
+    DriverConfigFixture, EnvGuard, LAUNCH_ARGS_TEMPLATE, bound_ports, port_is_open,
+    wait_for_bound_ports, wait_for_port,
 };
 
 fn mock() -> PathBuf {
@@ -165,42 +166,62 @@ fn launch_spawn_failure_is_host_only_im001() {
     free_pair(&library, &handles);
 }
 
+/// Whether a process with `pid` is still running, via `tasklist`.
+fn process_is_running(pid: u32) -> bool {
+    let output = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .output()
+        .expect("run tasklist");
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines()
+        .any(|line| line.contains(&format!("\"{pid}\"")))
+}
+
+fn wait_for_process_exit(pid: u32, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if !process_is_running(pid) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn launch_readiness_timeout_fails_allocation() {
+    let fixture = launch_fixture();
+    // The mock reads the host material, then waits before binding, so the
+    // readiness deadline expires with a live child.
+    let env_guard = EnvGuard::new();
+    env_guard.set("MOCK_SIDECAR_BIND_DELAY_MS", "10000");
+    let pidfile = fixture.dir().join("child.pid");
+    env_guard.set("MOCK_SIDECAR_PIDFILE", pidfile.display().to_string());
+    fixture.set_timeouts(1000, 0);
     let library = open_library();
-    for _ in 0..5 {
-        let fixture = launch_fixture();
-        let fixed = free_loopback_port();
-        if port_is_open(fixed) {
-            // Another process took the fixed port; retry the setup.
-            continue;
-        }
-        // The host substitutes `{port}` in the port-file path too, but the
-        // mock binds the fixed port and the assertion only watches that port.
-        let port_file = fixture.dir().join("readiness-{port}.txt");
-        let args = launch_args_for(&format!("127.0.0.1:{fixed}"), &port_file);
-        fixture.set_launch_args(&args);
-        fixture.set_timeouts(1000, 0);
 
-        let started = Instant::now();
-        let (return_code, env) = alloc(&library, SQL_HANDLE_ENV, std::ptr::null_mut());
-        let elapsed = started.elapsed();
-        if return_code == SQL_SUCCESS {
-            // The host happened to draw the same port the child binds; retry.
-            assert_eq!(free(&library, SQL_HANDLE_ENV, env), SQL_SUCCESS);
-            continue;
-        }
-        assert_eq!(return_code, SQL_ERROR);
-        assert!(env.is_null(), "no environment handle is returned");
-        assert!(elapsed >= Duration::from_millis(1000), "{elapsed:?}");
-        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
-        assert!(
-            wait_for_port(fixed, false, Duration::from_secs(5)),
-            "the child that bound the wrong port is terminated"
-        );
-        return;
-    }
-    panic!("could not set up a free fixed bind port");
+    let started = Instant::now();
+    let (return_code, env) = alloc(&library, SQL_HANDLE_ENV, std::ptr::null_mut());
+    let elapsed = started.elapsed();
+    assert_eq!(return_code, SQL_ERROR);
+    assert!(env.is_null(), "no environment handle is returned");
+    assert!(elapsed >= Duration::from_millis(1000), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+    assert!(
+        bound_ports(fixture.bind_port_file()).is_empty(),
+        "the child never bound a port"
+    );
+    let pid: u32 = std::fs::read_to_string(&pidfile)
+        .expect("the child wrote its pid")
+        .trim()
+        .parse()
+        .expect("a decimal pid");
+    assert!(
+        wait_for_process_exit(pid, Duration::from_secs(5)),
+        "the child that missed the readiness deadline is terminated"
+    );
 }
 
 #[test]
@@ -209,8 +230,6 @@ fn launch_early_exit_fails_allocation_promptly() {
     // The mock reads and accepts the host material, then exits before binding.
     let env_guard = EnvGuard::new();
     env_guard.set("MOCK_SIDECAR_MODE", "close");
-    let args = launch_args_for("127.0.0.1:{port}", fixture.bind_port_file());
-    fixture.set_launch_args(&args);
     fixture.set_timeouts(30_000, 0);
     let library = open_library();
 

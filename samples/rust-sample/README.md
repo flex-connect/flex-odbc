@@ -88,16 +88,16 @@ A loopback deployment may use `TransportTokenFile = sidecar.token` instead of
 absolute or relative to the DLL directory. `scripts\build-sdk.ps1 -Register
 -TransportEndpoint ... -TokenFile ...` writes the connection values.
 
-To let the driver start this server instead, add `SidecarLaunch` (the absolute
-path to `rust-sidecar.exe`) and `SidecarLaunchArgs` (`--bind
-127.0.0.1:{port}`; do not add the material flags) to the key. In launch mode
-the host mints the token and an ephemeral certificate per spawn, appends
+To let the driver start this server instead, add `SidecarLaunchExecutable` (the absolute
+path to `rust-sidecar.exe`) to the key; `SidecarLaunchArgs` is optional. Do not
+add the bind or material flags: in launch mode the host mints the token and an
+ephemeral certificate per spawn, appends `--bind 127.0.0.1:<port>` and
 `--launch-material-stdin`, and writes the payload to the child's stdin, which
 this sample accepts. No `TransportEndpoint` is needed and a configured one is
-ignored: the host chooses the loopback port at each spawn and replaces `{port}`,
-so args without `{port}` are `IM001`. The host then spawns the process at the
-first environment allocation, shares it across environments, and stops it after
-`SidecarIdleTimeoutMs` with no connected connection. See
+ignored: the host chooses the loopback port at each spawn. Configured args that
+set `--bind`/`-bind` or contain `{port}` are `IM001`. The host then spawns the
+process at the first environment allocation, shares it across environments, and
+stops it after `SidecarIdleTimeoutMs` with no connected connection. See
 [docs/user/grpc-deployment.md](../../docs/user/grpc-deployment.md#host-launched-sidecar).
 
 The sidecar accepts any non-empty connection string and rejects strings
