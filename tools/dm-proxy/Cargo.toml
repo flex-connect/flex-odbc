@@ -1,0 +1,15 @@
+[package]
+name = "dmproxy"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+panic = "abort"
+
+# Standalone dev tool: outside the driver workspace (like fuzz/), not built by
+# scripts/gate.ps1 or CI, and never packaged in the MSI.
+[workspace]
