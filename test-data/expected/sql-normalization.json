@@ -1095,5 +1095,883 @@
         "normalized": "from \"flex_odbc_test\".\"dbo\".\"orders\""
       }
     ]
+  },
+  "ansi": {
+    "cases": [
+      {
+        "name": "ansi_date_literal",
+        "input": "SELECT {d '2020-01-31'} FROM t",
+        "expected": "SELECT DATE '2020-01-31' FROM t"
+      },
+      {
+        "name": "ansi_time_literal",
+        "input": "SELECT {t '23:59:58'} FROM t",
+        "expected": "SELECT TIME '23:59:58' FROM t"
+      },
+      {
+        "name": "ansi_timestamp_literal",
+        "input": "SELECT {ts '2020-01-31 23:59:58.123'} FROM t",
+        "expected": "SELECT TIMESTAMP '2020-01-31 23:59:58.123' FROM t"
+      },
+      {
+        "name": "ansi_typed_literal_optional_whitespace",
+        "input": "SELECT { d '2020-01-31' } FROM t",
+        "expected": "SELECT DATE '2020-01-31' FROM t"
+      },
+      {
+        "name": "ansi_outer_join_unwrapped",
+        "input": "SELECT * FROM {oj t1 LEFT OUTER JOIN t2 ON t1.id = t2.id}",
+        "expected": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = t2.id"
+      },
+      {
+        "name": "ansi_outer_join_optional_whitespace",
+        "input": "SELECT * FROM { oj  t1 RIGHT JOIN t2 ON t1.id = t2.id }",
+        "expected": "SELECT * FROM t1 RIGHT JOIN t2 ON t1.id = t2.id"
+      },
+      {
+        "name": "ansi_outer_join_nested_escape_normalized",
+        "input": "SELECT * FROM {oj t1 LEFT OUTER JOIN t2 ON t1.id = {fn CONVERT(t2.id, SQL_INTEGER)}}",
+        "expected": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = CAST(t2.id AS INTEGER)"
+      },
+      {
+        "name": "ansi_interval_day",
+        "input": "SELECT {interval '1' DAY} FROM t",
+        "expected": "SELECT INTERVAL '1' DAY FROM t"
+      },
+      {
+        "name": "ansi_interval_year_to_month",
+        "input": "SELECT {interval '3-4' YEAR TO MONTH} FROM t",
+        "expected": "SELECT INTERVAL '3-4' YEAR TO MONTH FROM t"
+      },
+      {
+        "name": "ansi_interval_day_to_second",
+        "input": "SELECT {interval '5 6:7:8' DAY TO SECOND} FROM t",
+        "expected": "SELECT INTERVAL '5 6:7:8' DAY TO SECOND FROM t"
+      },
+      {
+        "name": "ansi_interval_optional_whitespace",
+        "input": "SELECT { interval '10' SECOND } FROM t",
+        "expected": "SELECT INTERVAL '10' SECOND FROM t"
+      },
+      {
+        "name": "ansi_ucase_to_upper",
+        "input": "SELECT {fn UCASE(name)} FROM t",
+        "expected": "SELECT UPPER(name) FROM t"
+      },
+      {
+        "name": "ansi_lcase_to_lower",
+        "input": "SELECT {fn LCASE(name)} FROM t",
+        "expected": "SELECT LOWER(name) FROM t"
+      },
+      {
+        "name": "ansi_ucase_lowercase_name",
+        "input": "SELECT {fn ucase(name)} FROM t",
+        "expected": "SELECT UPPER(name) FROM t"
+      },
+      {
+        "name": "ansi_lcase_mixed_case_whitespace",
+        "input": "SELECT { fn LcAsE(name) } FROM t",
+        "expected": "SELECT LOWER(name) FROM t"
+      },
+      {
+        "name": "ansi_scalar_space_before_paren_dropped",
+        "input": "SELECT {fn UCASE (name)} FROM t",
+        "expected": "SELECT UPPER(name) FROM t"
+      },
+      {
+        "name": "ansi_scalar_argument_whitespace_preserved",
+        "input": "SELECT {fn UCASE( name )} FROM t",
+        "expected": "SELECT UPPER( name ) FROM t"
+      },
+      {
+        "name": "ansi_curdate_to_current_date",
+        "input": "SELECT {fn CURDATE()} FROM t",
+        "expected": "SELECT CURRENT_DATE FROM t"
+      },
+      {
+        "name": "ansi_curtime_to_current_time",
+        "input": "SELECT {fn CURTIME()} FROM t",
+        "expected": "SELECT CURRENT_TIME FROM t"
+      },
+      {
+        "name": "ansi_now_to_current_timestamp",
+        "input": "SELECT {fn NOW()} FROM t",
+        "expected": "SELECT CURRENT_TIMESTAMP FROM t"
+      },
+      {
+        "name": "ansi_current_date_empty_parens",
+        "input": "SELECT {fn CURRENT_DATE()} FROM t",
+        "expected": "SELECT CURRENT_DATE FROM t"
+      },
+      {
+        "name": "ansi_current_time_empty_parens",
+        "input": "SELECT {fn CURRENT_TIME( )} FROM t",
+        "expected": "SELECT CURRENT_TIME FROM t"
+      },
+      {
+        "name": "ansi_current_timestamp_empty_parens",
+        "input": "SELECT {fn CURRENT_TIMESTAMP()} FROM t",
+        "expected": "SELECT CURRENT_TIMESTAMP FROM t"
+      },
+      {
+        "name": "ansi_current_time_precision_preserved",
+        "input": "SELECT {fn CURRENT_TIME(3)} FROM t",
+        "expected": "SELECT CURRENT_TIME(3) FROM t"
+      },
+      {
+        "name": "ansi_current_timestamp_precision_preserved",
+        "input": "SELECT {fn CURRENT_TIMESTAMP(6)} FROM t",
+        "expected": "SELECT CURRENT_TIMESTAMP(6) FROM t"
+      },
+      {
+        "name": "ansi_ifnull_to_coalesce",
+        "input": "SELECT {fn IFNULL(a, 0)} FROM t",
+        "expected": "SELECT COALESCE(a, 0) FROM t"
+      },
+      {
+        "name": "ansi_log_to_ln",
+        "input": "SELECT {fn LOG(x)} FROM t",
+        "expected": "SELECT LN(x) FROM t"
+      },
+      {
+        "name": "ansi_user_niladic",
+        "input": "SELECT {fn USER()} FROM t",
+        "expected": "SELECT USER FROM t"
+      },
+      {
+        "name": "ansi_user_whitespace_args_niladic",
+        "input": "SELECT {fn USER( )} FROM t",
+        "expected": "SELECT USER FROM t"
+      },
+      {
+        "name": "ansi_cast_identity",
+        "input": "SELECT {fn CAST(x AS INTEGER)} FROM t",
+        "expected": "SELECT CAST(x AS INTEGER) FROM t"
+      },
+      {
+        "name": "ansi_identity_bit_length",
+        "input": "SELECT {fn BIT_LENGTH(name)} FROM t",
+        "expected": "SELECT BIT_LENGTH(name) FROM t"
+      },
+      {
+        "name": "ansi_identity_char_length",
+        "input": "SELECT {fn CHAR_LENGTH(name)} FROM t",
+        "expected": "SELECT CHAR_LENGTH(name) FROM t"
+      },
+      {
+        "name": "ansi_identity_character_length",
+        "input": "SELECT {fn CHARACTER_LENGTH(name)} FROM t",
+        "expected": "SELECT CHARACTER_LENGTH(name) FROM t"
+      },
+      {
+        "name": "ansi_identity_octet_length",
+        "input": "SELECT {fn OCTET_LENGTH(name)} FROM t",
+        "expected": "SELECT OCTET_LENGTH(name) FROM t"
+      },
+      {
+        "name": "ansi_identity_position",
+        "input": "SELECT {fn POSITION('a' IN name)} FROM t",
+        "expected": "SELECT POSITION('a' IN name) FROM t"
+      },
+      {
+        "name": "ansi_identity_substring",
+        "input": "SELECT {fn SUBSTRING(name, 1, 3)} FROM t",
+        "expected": "SELECT SUBSTRING(name, 1, 3) FROM t"
+      },
+      {
+        "name": "ansi_identity_extract",
+        "input": "SELECT {fn EXTRACT(YEAR FROM d)} FROM t",
+        "expected": "SELECT EXTRACT(YEAR FROM d) FROM t"
+      },
+      {
+        "name": "ansi_identity_abs",
+        "input": "SELECT {fn ABS(x)} FROM t",
+        "expected": "SELECT ABS(x) FROM t"
+      },
+      {
+        "name": "ansi_identity_ceiling",
+        "input": "SELECT {fn CEILING(x)} FROM t",
+        "expected": "SELECT CEILING(x) FROM t"
+      },
+      {
+        "name": "ansi_identity_floor",
+        "input": "SELECT {fn FLOOR(x)} FROM t",
+        "expected": "SELECT FLOOR(x) FROM t"
+      },
+      {
+        "name": "ansi_identity_log10",
+        "input": "SELECT {fn LOG10(x)} FROM t",
+        "expected": "SELECT LOG10(x) FROM t"
+      },
+      {
+        "name": "ansi_identity_mod",
+        "input": "SELECT {fn MOD(a, b)} FROM t",
+        "expected": "SELECT MOD(a, b) FROM t"
+      },
+      {
+        "name": "ansi_identity_pi",
+        "input": "SELECT {fn PI()} FROM t",
+        "expected": "SELECT PI() FROM t"
+      },
+      {
+        "name": "ansi_identity_power",
+        "input": "SELECT {fn POWER(a, b)} FROM t",
+        "expected": "SELECT POWER(a, b) FROM t"
+      },
+      {
+        "name": "ansi_identity_round",
+        "input": "SELECT {fn ROUND(x, 2)} FROM t",
+        "expected": "SELECT ROUND(x, 2) FROM t"
+      },
+      {
+        "name": "ansi_identity_sign",
+        "input": "SELECT {fn SIGN(x)} FROM t",
+        "expected": "SELECT SIGN(x) FROM t"
+      },
+      {
+        "name": "ansi_identity_sqrt",
+        "input": "SELECT {fn SQRT(x)} FROM t",
+        "expected": "SELECT SQRT(x) FROM t"
+      },
+      {
+        "name": "ansi_identity_trig",
+        "input": "SELECT {fn ATAN2(y, x)} FROM t",
+        "expected": "SELECT ATAN2(y, x) FROM t"
+      },
+      {
+        "name": "ansi_pass_ascii",
+        "input": "SELECT {fn ASCII(name)} FROM t",
+        "expected": "SELECT {fn ASCII(name)} FROM t"
+      },
+      {
+        "name": "ansi_pass_char",
+        "input": "SELECT {fn CHAR(65)} FROM t",
+        "expected": "SELECT {fn CHAR(65)} FROM t"
+      },
+      {
+        "name": "ansi_pass_concat",
+        "input": "SELECT {fn CONCAT(a, b)} FROM t",
+        "expected": "SELECT {fn CONCAT(a, b)} FROM t"
+      },
+      {
+        "name": "ansi_pass_difference",
+        "input": "SELECT {fn DIFFERENCE(a, b)} FROM t",
+        "expected": "SELECT {fn DIFFERENCE(a, b)} FROM t"
+      },
+      {
+        "name": "ansi_pass_insert",
+        "input": "SELECT {fn INSERT(name, 1, 2, 'x')} FROM t",
+        "expected": "SELECT {fn INSERT(name, 1, 2, 'x')} FROM t"
+      },
+      {
+        "name": "ansi_pass_left",
+        "input": "SELECT {fn LEFT(name, 3)} FROM t",
+        "expected": "SELECT {fn LEFT(name, 3)} FROM t"
+      },
+      {
+        "name": "ansi_pass_length",
+        "input": "SELECT {fn LENGTH(name)} FROM t",
+        "expected": "SELECT {fn LENGTH(name)} FROM t"
+      },
+      {
+        "name": "ansi_pass_locate",
+        "input": "SELECT {fn LOCATE('a', name)} FROM t",
+        "expected": "SELECT {fn LOCATE('a', name)} FROM t"
+      },
+      {
+        "name": "ansi_pass_ltrim",
+        "input": "SELECT {fn LTRIM(name)} FROM t",
+        "expected": "SELECT {fn LTRIM(name)} FROM t"
+      },
+      {
+        "name": "ansi_pass_repeat",
+        "input": "SELECT {fn REPEAT(name, 2)} FROM t",
+        "expected": "SELECT {fn REPEAT(name, 2)} FROM t"
+      },
+      {
+        "name": "ansi_pass_replace",
+        "input": "SELECT {fn REPLACE(name, 'a', 'b')} FROM t",
+        "expected": "SELECT {fn REPLACE(name, 'a', 'b')} FROM t"
+      },
+      {
+        "name": "ansi_pass_right",
+        "input": "SELECT {fn RIGHT(name, 3)} FROM t",
+        "expected": "SELECT {fn RIGHT(name, 3)} FROM t"
+      },
+      {
+        "name": "ansi_pass_rtrim",
+        "input": "SELECT {fn RTRIM(name)} FROM t",
+        "expected": "SELECT {fn RTRIM(name)} FROM t"
+      },
+      {
+        "name": "ansi_pass_soundex",
+        "input": "SELECT {fn SOUNDEX(name)} FROM t",
+        "expected": "SELECT {fn SOUNDEX(name)} FROM t"
+      },
+      {
+        "name": "ansi_pass_space",
+        "input": "SELECT {fn SPACE(5)} FROM t",
+        "expected": "SELECT {fn SPACE(5)} FROM t"
+      },
+      {
+        "name": "ansi_pass_rand",
+        "input": "SELECT {fn RAND(1)} FROM t",
+        "expected": "SELECT {fn RAND(1)} FROM t"
+      },
+      {
+        "name": "ansi_pass_truncate",
+        "input": "SELECT {fn TRUNCATE(x, 2)} FROM t",
+        "expected": "SELECT {fn TRUNCATE(x, 2)} FROM t"
+      },
+      {
+        "name": "ansi_pass_dayname",
+        "input": "SELECT {fn DAYNAME(d)} FROM t",
+        "expected": "SELECT {fn DAYNAME(d)} FROM t"
+      },
+      {
+        "name": "ansi_pass_dayofmonth",
+        "input": "SELECT {fn DAYOFMONTH(d)} FROM t",
+        "expected": "SELECT {fn DAYOFMONTH(d)} FROM t"
+      },
+      {
+        "name": "ansi_pass_dayofweek",
+        "input": "SELECT {fn DAYOFWEEK(d)} FROM t",
+        "expected": "SELECT {fn DAYOFWEEK(d)} FROM t"
+      },
+      {
+        "name": "ansi_pass_dayofyear",
+        "input": "SELECT {fn DAYOFYEAR(d)} FROM t",
+        "expected": "SELECT {fn DAYOFYEAR(d)} FROM t"
+      },
+      {
+        "name": "ansi_pass_hour",
+        "input": "SELECT {fn HOUR(t)} FROM t",
+        "expected": "SELECT {fn HOUR(t)} FROM t"
+      },
+      {
+        "name": "ansi_pass_minute",
+        "input": "SELECT {fn MINUTE(t)} FROM t",
+        "expected": "SELECT {fn MINUTE(t)} FROM t"
+      },
+      {
+        "name": "ansi_pass_month",
+        "input": "SELECT {fn MONTH(d)} FROM t",
+        "expected": "SELECT {fn MONTH(d)} FROM t"
+      },
+      {
+        "name": "ansi_pass_monthname",
+        "input": "SELECT {fn MONTHNAME(d)} FROM t",
+        "expected": "SELECT {fn MONTHNAME(d)} FROM t"
+      },
+      {
+        "name": "ansi_pass_quarter",
+        "input": "SELECT {fn QUARTER(d)} FROM t",
+        "expected": "SELECT {fn QUARTER(d)} FROM t"
+      },
+      {
+        "name": "ansi_pass_second",
+        "input": "SELECT {fn SECOND(t)} FROM t",
+        "expected": "SELECT {fn SECOND(t)} FROM t"
+      },
+      {
+        "name": "ansi_pass_timestampadd",
+        "input": "SELECT {fn TIMESTAMPADD(SQL_TSI_DAY, 1, d)} FROM t",
+        "expected": "SELECT {fn TIMESTAMPADD(SQL_TSI_DAY, 1, d)} FROM t"
+      },
+      {
+        "name": "ansi_pass_timestampdiff",
+        "input": "SELECT {fn TIMESTAMPDIFF(SQL_TSI_DAY, a, b)} FROM t",
+        "expected": "SELECT {fn TIMESTAMPDIFF(SQL_TSI_DAY, a, b)} FROM t"
+      },
+      {
+        "name": "ansi_pass_week",
+        "input": "SELECT {fn WEEK(d)} FROM t",
+        "expected": "SELECT {fn WEEK(d)} FROM t"
+      },
+      {
+        "name": "ansi_pass_year",
+        "input": "SELECT {fn YEAR(d)} FROM t",
+        "expected": "SELECT {fn YEAR(d)} FROM t"
+      },
+      {
+        "name": "ansi_pass_database",
+        "input": "SELECT {fn DATABASE()} FROM t",
+        "expected": "SELECT {fn DATABASE()} FROM t"
+      },
+      {
+        "name": "ansi_pass_preserves_name_case",
+        "input": "SELECT {fn SoundEx(name)} FROM t",
+        "expected": "SELECT {fn SoundEx(name)} FROM t"
+      },
+      {
+        "name": "ansi_pass_preserves_whitespace",
+        "input": "SELECT {fn SOUNDEX (name)} FROM t",
+        "expected": "SELECT {fn SOUNDEX (name)} FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_char",
+        "input": "SELECT {fn CONVERT(c, SQL_CHAR)} FROM t",
+        "expected": "SELECT CAST(c AS CHAR) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_varchar",
+        "input": "SELECT {fn CONVERT(c, SQL_VARCHAR)} FROM t",
+        "expected": "SELECT CAST(c AS VARCHAR) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_longvarchar",
+        "input": "SELECT {fn CONVERT(c, SQL_LONGVARCHAR)} FROM t",
+        "expected": "SELECT CAST(c AS CLOB) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_wchar",
+        "input": "SELECT {fn CONVERT(c, SQL_WCHAR)} FROM t",
+        "expected": "SELECT CAST(c AS NCHAR) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_wvarchar",
+        "input": "SELECT {fn CONVERT(c, SQL_WVARCHAR)} FROM t",
+        "expected": "SELECT CAST(c AS NVARCHAR) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_wlongvarchar",
+        "input": "SELECT {fn CONVERT(c, SQL_WLONGVARCHAR)} FROM t",
+        "expected": "SELECT CAST(c AS NCLOB) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_decimal",
+        "input": "SELECT {fn CONVERT(c, SQL_DECIMAL)} FROM t",
+        "expected": "SELECT CAST(c AS DECIMAL) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_numeric",
+        "input": "SELECT {fn CONVERT(c, SQL_NUMERIC)} FROM t",
+        "expected": "SELECT CAST(c AS NUMERIC) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_smallint",
+        "input": "SELECT {fn CONVERT(c, SQL_SMALLINT)} FROM t",
+        "expected": "SELECT CAST(c AS SMALLINT) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_integer",
+        "input": "SELECT {fn CONVERT(c, SQL_INTEGER)} FROM t",
+        "expected": "SELECT CAST(c AS INTEGER) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_bigint",
+        "input": "SELECT {fn CONVERT(c, SQL_BIGINT)} FROM t",
+        "expected": "SELECT CAST(c AS BIGINT) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_real",
+        "input": "SELECT {fn CONVERT(c, SQL_REAL)} FROM t",
+        "expected": "SELECT CAST(c AS REAL) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_float",
+        "input": "SELECT {fn CONVERT(c, SQL_FLOAT)} FROM t",
+        "expected": "SELECT CAST(c AS DOUBLE PRECISION) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_double",
+        "input": "SELECT {fn CONVERT(c, SQL_DOUBLE)} FROM t",
+        "expected": "SELECT CAST(c AS DOUBLE PRECISION) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_bit",
+        "input": "SELECT {fn CONVERT(c, SQL_BIT)} FROM t",
+        "expected": "SELECT CAST(c AS BOOLEAN) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_binary",
+        "input": "SELECT {fn CONVERT(c, SQL_BINARY)} FROM t",
+        "expected": "SELECT CAST(c AS BINARY) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_varbinary",
+        "input": "SELECT {fn CONVERT(c, SQL_VARBINARY)} FROM t",
+        "expected": "SELECT CAST(c AS VARBINARY) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_longvarbinary",
+        "input": "SELECT {fn CONVERT(c, SQL_LONGVARBINARY)} FROM t",
+        "expected": "SELECT CAST(c AS BLOB) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_date",
+        "input": "SELECT {fn CONVERT(c, SQL_DATE)} FROM t",
+        "expected": "SELECT CAST(c AS DATE) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_time",
+        "input": "SELECT {fn CONVERT(c, SQL_TIME)} FROM t",
+        "expected": "SELECT CAST(c AS TIME) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_timestamp",
+        "input": "SELECT {fn CONVERT(c, SQL_TIMESTAMP)} FROM t",
+        "expected": "SELECT CAST(c AS TIMESTAMP) FROM t"
+      },
+      {
+        "name": "ansi_convert_mixed_case_whitespace",
+        "input": "SELECT { fn convert(x, Sql_Integer) } FROM t",
+        "expected": "SELECT CAST(x AS INTEGER) FROM t"
+      },
+      {
+        "name": "ansi_convert_whitespace_trimmed",
+        "input": "SELECT {fn CONVERT( x , SQL_INTEGER )} FROM t",
+        "expected": "SELECT CAST(x AS INTEGER) FROM t"
+      },
+      {
+        "name": "ansi_convert_expression_with_comma",
+        "input": "SELECT {fn CONVERT(COALESCE(a, b), SQL_INTEGER)} FROM t",
+        "expected": "SELECT CAST(COALESCE(a, b) AS INTEGER) FROM t"
+      },
+      {
+        "name": "ansi_convert_marker_preserved",
+        "input": "SELECT {fn CONVERT(?, SQL_INTEGER)} FROM t",
+        "expected": "SELECT CAST(? AS INTEGER) FROM t"
+      },
+      {
+        "name": "ansi_convert_nested_scalar",
+        "input": "SELECT {fn CONVERT({fn UCASE(name)}, SQL_VARCHAR)} FROM t",
+        "expected": "SELECT CAST(UPPER(name) AS VARCHAR) FROM t"
+      },
+      {
+        "name": "ansi_convert_nested_datetime",
+        "input": "SELECT {fn CONVERT({d '2020-01-31'}, SQL_DATE)} FROM t",
+        "expected": "SELECT CAST(DATE '2020-01-31' AS DATE) FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_tinyint_passthrough",
+        "input": "SELECT {fn CONVERT(c, SQL_TINYINT)} FROM t",
+        "expected": "SELECT {fn CONVERT(c, SQL_TINYINT)} FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_guid_passthrough",
+        "input": "SELECT {fn CONVERT(c, SQL_GUID)} FROM t",
+        "expected": "SELECT {fn CONVERT(c, SQL_GUID)} FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_interval_day_passthrough",
+        "input": "SELECT {fn CONVERT(c, SQL_INTERVAL_DAY)} FROM t",
+        "expected": "SELECT {fn CONVERT(c, SQL_INTERVAL_DAY)} FROM t"
+      },
+      {
+        "name": "ansi_convert_sql_interval_year_to_month_passthrough",
+        "input": "SELECT {fn CONVERT(c, SQL_INTERVAL_YEAR_TO_MONTH)} FROM t",
+        "expected": "SELECT {fn CONVERT(c, SQL_INTERVAL_YEAR_TO_MONTH)} FROM t"
+      },
+      {
+        "name": "ansi_convert_unknown_type_passthrough",
+        "input": "SELECT {fn CONVERT(c, SQL_ORACLE)} FROM t",
+        "expected": "SELECT {fn CONVERT(c, SQL_ORACLE)} FROM t"
+      },
+      {
+        "name": "ansi_convert_missing_arg_passthrough",
+        "input": "SELECT {fn CONVERT(c)} FROM t",
+        "expected": "SELECT {fn CONVERT(c)} FROM t"
+      },
+      {
+        "name": "ansi_convert_extra_arg_passthrough",
+        "input": "SELECT {fn CONVERT(c, SQL_INTEGER, 1)} FROM t",
+        "expected": "SELECT {fn CONVERT(c, SQL_INTEGER, 1)} FROM t"
+      },
+      {
+        "name": "ansi_nested_scalar_functions",
+        "input": "SELECT {fn UCASE({fn LCASE(name)})} FROM t",
+        "expected": "SELECT UPPER(LOWER(name)) FROM t"
+      },
+      {
+        "name": "ansi_nested_convert_in_scalar",
+        "input": "SELECT {fn UCASE({fn CONVERT(name, SQL_VARCHAR)})} FROM t",
+        "expected": "SELECT UPPER(CAST(name AS VARCHAR)) FROM t"
+      },
+      {
+        "name": "ansi_known_function_with_unknown_nested_escape",
+        "input": "SELECT {fn UCASE({fn GETDATE()})} FROM t",
+        "expected": "SELECT UPPER({fn GETDATE()}) FROM t"
+      },
+      {
+        "name": "ansi_marker_in_scalar",
+        "input": "SELECT {fn UCASE(?)} FROM t",
+        "expected": "SELECT UPPER(?) FROM t"
+      },
+      {
+        "name": "ansi_non_ascii_scalar_argument",
+        "input": "SELECT {fn UCASE(café)} FROM t",
+        "expected": "SELECT UPPER(café) FROM t"
+      },
+      {
+        "name": "ansi_bracket_identifier_unchanged",
+        "input": "SELECT [col] FROM [t]",
+        "expected": "SELECT [col] FROM [t]"
+      },
+      {
+        "name": "ansi_bracket_escaped_close_unchanged",
+        "input": "SELECT [a]]b] FROM t",
+        "expected": "SELECT [a]]b] FROM t"
+      },
+      {
+        "name": "ansi_bracket_subscript_unchanged",
+        "input": "SELECT ARRAY[1,2] FROM t",
+        "expected": "SELECT ARRAY[1,2] FROM t"
+      },
+      {
+        "name": "ansi_bracket_marker_unchanged",
+        "input": "SELECT [?] FROM t",
+        "expected": "SELECT [?] FROM t"
+      },
+      {
+        "name": "ansi_bracket_with_escape_rewritten",
+        "input": "SELECT [{fn UCASE(x)}] FROM [t]",
+        "expected": "SELECT [UPPER(x)] FROM [t]"
+      },
+      {
+        "name": "ansi_top_unchanged",
+        "input": "SELECT TOP 5 a FROM t",
+        "expected": "SELECT TOP 5 a FROM t"
+      },
+      {
+        "name": "ansi_count_big_unchanged",
+        "input": "SELECT COUNT_BIG(*) FROM t",
+        "expected": "SELECT COUNT_BIG(*) FROM t"
+      },
+      {
+        "name": "ansi_tsql_compose_no_rewrite",
+        "input": "SELECT TOP 2 {fn UCASE(name)} FROM [t]",
+        "expected": "SELECT TOP 2 UPPER(name) FROM [t]"
+      },
+      {
+        "name": "ansi_guid_escape_unchanged",
+        "input": "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t",
+        "expected": "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t"
+      },
+      {
+        "name": "ansi_call_escape_unchanged",
+        "input": "SELECT {call myproc(?)}",
+        "expected": "SELECT {call myproc(?)}"
+      },
+      {
+        "name": "ansi_call_assignment_escape_unchanged",
+        "input": "SELECT {? = call myproc(?)}",
+        "expected": "SELECT {? = call myproc(?)}"
+      },
+      {
+        "name": "ansi_like_escape_unchanged",
+        "input": "SELECT a FROM t WHERE b LIKE 'x%' {escape '\\'}",
+        "expected": "SELECT a FROM t WHERE b LIKE 'x%' {escape '\\'}"
+      },
+      {
+        "name": "ansi_unknown_escape_unchanged",
+        "input": "SELECT {foo bar} FROM t",
+        "expected": "SELECT {foo bar} FROM t"
+      },
+      {
+        "name": "ansi_unterminated_escape_unchanged",
+        "input": "SELECT {d '2020-01-31' FROM t",
+        "expected": "SELECT {d '2020-01-31' FROM t"
+      },
+      {
+        "name": "ansi_malformed_typed_literal_unchanged",
+        "input": "SELECT {d 2020-01-31} FROM t",
+        "expected": "SELECT {d 2020-01-31} FROM t"
+      },
+      {
+        "name": "ansi_malformed_fn_no_parens_unchanged",
+        "input": "SELECT {fn UCASE} FROM t",
+        "expected": "SELECT {fn UCASE} FROM t"
+      },
+      {
+        "name": "ansi_malformed_fn_unterminated_unchanged",
+        "input": "SELECT {fn UCASE(x FROM t",
+        "expected": "SELECT {fn UCASE(x FROM t"
+      },
+      {
+        "name": "ansi_malformed_fn_trailing_text_unchanged",
+        "input": "SELECT {fn UCASE(x) y} FROM t",
+        "expected": "SELECT {fn UCASE(x) y} FROM t"
+      },
+      {
+        "name": "ansi_malformed_fn_empty_name_unchanged",
+        "input": "SELECT {fn (x)} FROM t",
+        "expected": "SELECT {fn (x)} FROM t"
+      },
+      {
+        "name": "ansi_malformed_fn_empty_escape_unchanged",
+        "input": "SELECT {fn} FROM t",
+        "expected": "SELECT {fn} FROM t"
+      },
+      {
+        "name": "ansi_malformed_fn_nonword_name_unchanged",
+        "input": "SELECT {fn 123(x)} FROM t",
+        "expected": "SELECT {fn 123(x)} FROM t"
+      },
+      {
+        "name": "ansi_unknown_function_unchanged",
+        "input": "SELECT {fn GETDATE()} FROM t",
+        "expected": "SELECT {fn GETDATE()} FROM t"
+      },
+      {
+        "name": "ansi_unknown_function_nested_unchanged",
+        "input": "SELECT {fn VENDOR_FN({fn UCASE(x)})} FROM t",
+        "expected": "SELECT {fn VENDOR_FN({fn UCASE(x)})} FROM t"
+      },
+      {
+        "name": "ansi_signed_interval_unchanged",
+        "input": "SELECT {interval -'1' DAY} FROM t",
+        "expected": "SELECT {interval -'1' DAY} FROM t"
+      },
+      {
+        "name": "ansi_unterminated_string_unchanged",
+        "input": "SELECT 'abc {fn UCASE(x)}",
+        "expected": "SELECT 'abc {fn UCASE(x)}"
+      },
+      {
+        "name": "ansi_unterminated_quoted_identifier_unchanged",
+        "input": "SELECT \"abc {fn UCASE(x)}",
+        "expected": "SELECT \"abc {fn UCASE(x)}"
+      },
+      {
+        "name": "ansi_unterminated_line_comment_unchanged",
+        "input": "SELECT 1 -- {fn UCASE(x)}",
+        "expected": "SELECT 1 -- {fn UCASE(x)}"
+      },
+      {
+        "name": "ansi_unterminated_block_comment_unchanged",
+        "input": "SELECT /* {fn UCASE(x)}",
+        "expected": "SELECT /* {fn UCASE(x)}"
+      },
+      {
+        "name": "ansi_escape_inside_string_literal_unchanged",
+        "input": "SELECT '{fn UCASE(x)} {d ''2020-01-31''}' FROM t",
+        "expected": "SELECT '{fn UCASE(x)} {d ''2020-01-31''}' FROM t"
+      },
+      {
+        "name": "ansi_escape_inside_quoted_identifier_unchanged",
+        "input": "SELECT \"{fn UCASE(x)}\" FROM t",
+        "expected": "SELECT \"{fn UCASE(x)}\" FROM t"
+      },
+      {
+        "name": "ansi_escape_inside_line_comment_unchanged",
+        "input": "SELECT 1 -- {fn UCASE(x)}\nFROM t",
+        "expected": "SELECT 1 -- {fn UCASE(x)}\nFROM t"
+      },
+      {
+        "name": "ansi_escape_inside_block_comment_unchanged",
+        "input": "SELECT 1 /* {fn CONVERT(x, SQL_INTEGER)} */ FROM t",
+        "expected": "SELECT 1 /* {fn CONVERT(x, SQL_INTEGER)} */ FROM t"
+      },
+      {
+        "name": "ansi_nested_block_comment_unchanged",
+        "input": "SELECT 1 /* a /* {fn UCASE(x)} */ b */ FROM t",
+        "expected": "SELECT 1 /* a /* {fn UCASE(x)} */ b */ FROM t"
+      },
+      {
+        "name": "ansi_doubled_quote_string_literal_unchanged",
+        "input": "SELECT 'it''s {fn UCASE(x)}' FROM t",
+        "expected": "SELECT 'it''s {fn UCASE(x)}' FROM t"
+      }
+    ],
+    "ansi_cases": [
+      {
+        "name": "ansi_upper_output_is_idempotent",
+        "input": "SELECT UPPER(name) FROM t",
+        "expected": "SELECT UPPER(name) FROM t"
+      },
+      {
+        "name": "ansi_lower_output_is_idempotent",
+        "input": "SELECT LOWER(name) FROM t",
+        "expected": "SELECT LOWER(name) FROM t"
+      },
+      {
+        "name": "ansi_cast_output_is_idempotent",
+        "input": "SELECT CAST(price AS DOUBLE PRECISION) FROM t",
+        "expected": "SELECT CAST(price AS DOUBLE PRECISION) FROM t"
+      },
+      {
+        "name": "ansi_date_literal_output_is_idempotent",
+        "input": "SELECT DATE '2020-01-31' FROM t",
+        "expected": "SELECT DATE '2020-01-31' FROM t"
+      },
+      {
+        "name": "ansi_interval_output_is_idempotent",
+        "input": "SELECT INTERVAL '1' DAY FROM t",
+        "expected": "SELECT INTERVAL '1' DAY FROM t"
+      },
+      {
+        "name": "ansi_outer_join_output_is_idempotent",
+        "input": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = t2.id",
+        "expected": "SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.id = t2.id"
+      },
+      {
+        "name": "ansi_current_timestamp_output_is_idempotent",
+        "input": "SELECT CURRENT_TIMESTAMP FROM t",
+        "expected": "SELECT CURRENT_TIMESTAMP FROM t"
+      },
+      {
+        "name": "ansi_pass_through_call_is_idempotent",
+        "input": "SELECT {call myproc(?)}",
+        "expected": "SELECT {call myproc(?)}"
+      },
+      {
+        "name": "ansi_pass_through_unknown_function_is_idempotent",
+        "input": "SELECT {fn GETDATE()} FROM t",
+        "expected": "SELECT {fn GETDATE()} FROM t"
+      },
+      {
+        "name": "ansi_bracket_output_is_idempotent",
+        "input": "SELECT [col] FROM [t]",
+        "expected": "SELECT [col] FROM [t]"
+      },
+      {
+        "name": "ansi_pass_through_function_name_is_idempotent",
+        "input": "SELECT SOUNDEX(name) FROM t",
+        "expected": "SELECT SOUNDEX(name) FROM t"
+      },
+      {
+        "name": "ansi_convert_output_is_idempotent",
+        "input": "SELECT CAST(c AS INTEGER) FROM t",
+        "expected": "SELECT CAST(c AS INTEGER) FROM t"
+      },
+      {
+        "name": "ansi_no_tsql_output_is_idempotent",
+        "input": "SELECT TOP 5 a FROM t",
+        "expected": "SELECT TOP 5 a FROM t"
+      },
+      {
+        "name": "ansi_unicode_output_is_idempotent",
+        "input": "SELECT UPPER(café) FROM t",
+        "expected": "SELECT UPPER(café) FROM t"
+      }
+    ],
+    "wide_cases": [
+      {
+        "name": "wide_ansi_datetime_next_to_lone_surrogate",
+        "input_units": [83,69,76,69,67,84,32,123,100,32,39,50,48,50,48,45,48,49,45,51,49,39,125,44,32,55296,32,70,82,79,77,32,116],
+        "expected_units": [83,69,76,69,67,84,32,68,65,84,69,32,39,50,48,50,48,45,48,49,45,51,49,39,44,32,55296,32,70,82,79,77,32,116]
+      },
+      {
+        "name": "wide_ansi_scalar_rename_with_lone_surrogate_argument",
+        "input_units": [123,102,110,32,85,67,65,83,69,40,55296,97,41,125],
+        "expected_units": [85,80,80,69,82,40,55296,97,41]
+      },
+      {
+        "name": "wide_ansi_convert_next_to_lone_surrogate",
+        "input_units": [123,102,110,32,67,79,78,86,69,82,84,40,120,44,32,83,81,76,95,67,72,65,82,41,125,55296],
+        "expected_units": [67,65,83,84,40,120,32,65,83,32,67,72,65,82,41,55296]
+      },
+      {
+        "name": "wide_ansi_pass_through_next_to_lone_surrogate",
+        "input_units": [123,102,110,32,71,69,84,68,65,84,69,40,41,125,55296],
+        "expected_units": [123,102,110,32,71,69,84,68,65,84,69,40,41,125,55296]
+      },
+      {
+        "name": "wide_ansi_lone_surrogate_in_bracket_identifier",
+        "input_units": [83,69,76,69,67,84,32,91,55296,97,93,32,70,82,79,77,32,116],
+        "expected_units": [83,69,76,69,67,84,32,91,55296,97,93,32,70,82,79,77,32,116]
+      }
+    ]
   }
 }
