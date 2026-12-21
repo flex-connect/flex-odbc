@@ -5,8 +5,8 @@
 # The tier runs the harness against a built flex_odbc DLL with no --sidecar, so
 # the harness starts its in-process TLS server and exercises the same gRPC
 # transport the shipped driver uses. The argument list is
-# `--dll <Dll> --queries --case <Case...>`. The default case is the reduced
-# starter's `customer_types` query (ADR 0015 §4).
+# `--dll <Dll> --queries --case <Case...>`. The default cases are the reduced
+# starter's `customer_types` and `longvarchar_200kb` queries (ADR 0015 §4).
 #
 # Hermetic PowerShell 7: absolute input paths, no working-directory dependence,
 # no elevation, and no network.
@@ -15,7 +15,7 @@
 param(
     [Parameter(Mandatory)][string]$Harness,
     [Parameter(Mandatory)][string]$Dll,
-    [string[]]$Case = @('customer_types')
+    [string[]]$Case = @('customer_types', 'longvarchar_200kb')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,7 +28,7 @@ foreach ($path in @($Harness, $Dll)) {
 }
 
 if ($Case.Count -eq 0) {
-    $Case = @('customer_types')
+    $Case = @('customer_types', 'longvarchar_200kb')
 }
 
 $arguments = @('--dll', $Dll, '--queries')

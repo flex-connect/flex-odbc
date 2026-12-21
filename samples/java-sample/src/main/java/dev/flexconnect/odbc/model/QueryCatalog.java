@@ -58,6 +58,8 @@ public final class QueryCatalog {
         SCALAR_EDGE_VALUES,
         UNICODE_WCHAR,
         WIDE_TEXT,
+        /** The 200 KB LONGVARCHAR fixture case. */
+        LONGVARCHAR_200KB,
     }
 
     /** A matched query's kind and result descriptor. */
@@ -302,6 +304,8 @@ public final class QueryCatalog {
             case "select '" + FIXTURE_WIDE_TEXT + "' as long_text, n'"
                     + FIXTURE_CAFE + "' as accented_text":
                 return new Spec(Kind.WIDE_TEXT, wideTextSchema());
+            case "select cast(repeat(cast('a' as varchar(max)), 200000) as text) as long_text":
+                return new Spec(Kind.LONGVARCHAR_200KB, longVarchar200KbSchema());
             default:
                 return null;
         }
@@ -467,6 +471,10 @@ public final class QueryCatalog {
         return result(
             new ColumnSpec("long_text", 12, 300, 0, false),
             new ColumnSpec("accented_text", -9, 4, 0, false));
+    }
+
+    private static ResultSchema longVarchar200KbSchema() {
+        return result(new ColumnSpec("long_text", -1, 2147483647L, 0, true));
     }
 
     /** The thirteen interval literals the capture reads as one row. */

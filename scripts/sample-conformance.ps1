@@ -49,7 +49,7 @@ $ErrorActionPreference = 'Stop'
 # (ADR 0015); the replay wave would fail on host-pre-round-trip scenarios.
 function Get-StarterQueryArgs {
     param([string[]]$Case = @())
-    $names = if ($Case.Count -gt 0) { $Case } else { @('customer_types') }
+    $names = if ($Case.Count -gt 0) { $Case } else { @('customer_types', 'longvarchar_200kb') }
     $arguments = @('--queries')
     foreach ($name in $names) { $arguments += @('--case', $name) }
     $arguments

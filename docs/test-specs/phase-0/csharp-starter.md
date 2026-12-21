@@ -6,8 +6,9 @@ capture, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no
 `PENDING_REPLAY` entry, and nothing under `tools/sqlserver-baseline/` or
 `test-data/expected/` changes.
 
-The C# sample becomes the same reduced CSV starter as `0-rust-starter`: one
-all-types `customer_types` query over the CSV fixture; every other statement,
+The C# sample becomes the same reduced CSV starter as `0-rust-starter`: the
+all-types `customer_types` query and the 200 KB `longvarchar_200kb` query over
+the CSV fixture (the latter added by `longvarchar-200kb-fixture`); every other statement,
 catalog call, forwarded attribute, and `SQLSetPos` returns
 `SQL_ERROR`/`HYC00` with a diagnostic; the sample declares its gaps in
 `HelloResponse.unimplemented_functions`. The C# sample has no Driver Manager,

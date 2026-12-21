@@ -16,13 +16,17 @@ namespace FlexOdbc.Sidecar.CSharp.Backend;
 /// </summary>
 public sealed class CsvBackend : ISidecarBackend
 {
-    /// <summary>The one all-types fixture query the starter implements.</summary>
+    /// <summary>The all-types fixture query the starter implements.</summary>
     public const string CustomerTypesSql =
         "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id";
 
+    /// <summary>The 200 KB LONGVARCHAR fixture query, folded by QueryNormalizer.</summary>
+    public const string LongVarchar200KbSql =
+        "select cast(repeat(cast('a' as varchar(max)), 200000) as text) as long_text";
+
     /// <summary>The diagnostic every unimplemented data operation carries.</summary>
     private const string StarterGap =
-        "the C# starter sample implements only the customer_types query";
+        "the C# starter sample implements only the customer_types and longvarchar_200kb queries";
 
     public bool SupportsStaticCursor => true;
 
@@ -90,10 +94,16 @@ public sealed class CsvBackend : ISidecarBackend
         return ResponseFactory.Failure("HYC00", $"{StarterGap}: {feature}");
     }
 
-    /// <summary>Whether the text names the one implemented query.</summary>
+    /// <summary>Whether the text names the all-types fixture query.</summary>
     private static bool IsCustomerTypes(string query)
     {
         return QueryNormalizer.Normalize(query) == CustomerTypesSql;
+    }
+
+    /// <summary>Whether the text names the 200 KB LONGVARCHAR fixture query.</summary>
+    private static bool IsLongVarchar200Kb(string query)
+    {
+        return QueryNormalizer.Normalize(query) == LongVarchar200KbSql;
     }
 
     /// <summary>Remove and release one statement's cursor.</summary>
@@ -414,6 +424,12 @@ public sealed class CsvBackend : ISidecarBackend
                 connectionId,
                 ResultProjection.ToResult(QueryCatalog.CustomerTypes));
         }
+        if (IsLongVarchar200Kb(query))
+        {
+            return ResponseFactory.SuccessWithResult(
+                connectionId,
+                ResultProjection.ToResult(QueryCatalog.LongVarchar200Kb));
+        }
         return ResponseFactory.Success(connectionId);
     }
 
@@ -455,15 +471,27 @@ public sealed class CsvBackend : ISidecarBackend
             return ResponseFactory.Failure("08003", "connection not open");
         }
         // A new execution replaces the statement's cursor, including when the
-        // text is not the one query.
+        // text is not one of the implemented queries.
         RemoveCursor((connectionId, statementId));
-        if (!IsCustomerTypes(query))
+        ResultSchema schema;
+        IPageProvider provider;
+        if (IsCustomerTypes(query))
+        {
+            schema = QueryCatalog.CustomerTypes;
+            provider = new CustomerTypesPageProvider(data);
+        }
+        else if (IsLongVarchar200Kb(query))
+        {
+            schema = QueryCatalog.LongVarchar200Kb;
+            provider = new LongVarchar200KbPageProvider();
+        }
+        else
         {
             return StarterGapFor("this statement");
         }
         // Build the page before committing the cursor, so a cancel leaves the
         // prior state untouched.
-        var cursor = new RowCursor(new CustomerTypesPageProvider(data));
+        var cursor = new RowCursor(provider);
         if (staticCursor)
         {
             cursor.Truncate(rowLimit);
@@ -480,7 +508,7 @@ public sealed class CsvBackend : ISidecarBackend
         PutCursor((connectionId, statementId), cursor);
         return ResponseFactory.Success(
             connectionId,
-            ResultProjection.ToResult(QueryCatalog.CustomerTypes),
+            ResultProjection.ToResult(schema),
             ResultProjection.ToPage(page));
     }
 

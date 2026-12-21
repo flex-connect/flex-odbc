@@ -227,6 +227,50 @@ public class CsvBackendTests
         Assert.False(exhausted.HasMore);
     }
 
+    /// <summary>
+    /// The captured <c>longvarchar_200kb</c> baseline: one LONGVARCHAR column
+    /// and one 200,000-byte row.
+    /// </summary>
+    [Fact]
+    public void LongVarchar200KbResultMatchesTheQueryBaseline()
+    {
+        (CsvBackend backend, ulong connectionId) = Connected();
+
+        string hostSql =
+            "select cast(REPEAT(cast('a' as varchar(max)), 200000) as text) as long_text";
+        foreach ((ulong statement, string text) in new[]
+                 {
+                     (1UL, CsvBackend.LongVarchar200KbSql),
+                     (2UL, hostSql),
+                 })
+        {
+            OperationResponse response = backend.ExecDirect(
+                connectionId,
+                statement,
+                text,
+                0);
+
+            Assert.True(response.Success, response.ErrorMessage);
+            Result result = response.Result!;
+            Column column = Assert.Single(result.Columns);
+            Assert.Equal("long_text", column.Name);
+            Assert.Equal(-1, column.TypeCode);
+            Assert.Equal(2_147_483_647UL, column.ColumnSize);
+            Assert.Equal(0, column.DecimalDigits);
+            Assert.True(column.Nullable);
+
+            Page first = response.Page!;
+            Row row = Assert.Single(first.Rows);
+            Assert.Single(row.Cells);
+            Assert.Equal(200_000, row.Cells[0].Value.Text.Length);
+            Assert.All(row.Cells[0].Value.Text, character => Assert.Equal('a', character));
+
+            Page exhausted = backend.Fetch(connectionId, statement, 0).Page!;
+            Assert.Empty(exhausted.Rows);
+            Assert.False(exhausted.HasMore);
+        }
+    }
+
     [Fact]
     public void StaticExecDirectReturnsAStaticPage()
     {

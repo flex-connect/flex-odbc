@@ -4,7 +4,8 @@ Task `0-rust-starter`, branch `feat/rust-starter`. This is a sample-and-CI
 reduction, not a new ODBC entrypoint. There is no SQL Server capture, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no `PENDING_REPLAY` entry,
 and nothing under `tools/sqlserver-baseline/` or `test-data/expected/` changes.
-The Rust sample is cut to the existing `customer_types` all-types query plus an
+The Rust sample is cut to the existing `customer_types` all-types query and the
+200 KB `longvarchar_200kb` query (added by `longvarchar-200kb-fixture`) plus an
 `HYC00` default, except `prepare`/`describe_param`, which the harness lifecycle
 tier probes and the starter retains. Its gaps are advertised through
 `HelloResponse.unimplemented_functions`. The one query text is exported as

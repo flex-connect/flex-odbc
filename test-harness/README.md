@@ -219,8 +219,8 @@ query lives in the data, not in code.
 `wide_text`, `longvarchar_200kb`, `unicode_wchar`, `many_rows`, `empty_result`;
 the names come from each file's `# name:` line). The mock and the host tier with
 the mock run the full ten-case matrix, as does the Java sample; the reduced Rust
-and C# starters (ADR 0015) implement `customer_types` only, and their CI waves
-run the query tier for that case.
+and C# starters (ADR 0015) implement `customer_types` and `longvarchar_200kb`,
+and their CI waves run the query tier for those cases.
 
 ### SQL Server baselines
 
@@ -324,7 +324,7 @@ against the driver and asserts them with the baseline matcher:
 
 ```powershell
 cargo run -p flex-odbc-test-harness -- --library --queries --case customer_types `
-  --sidecar "target\debug\rust-sidecar.exe"
+  --case longvarchar_200kb --sidecar "target\debug\rust-sidecar.exe"
 ```
 
 When a function is implemented, its scenarios move out of `PENDING_REPLAY`
@@ -333,8 +333,8 @@ into the replayed set in the same commit as the implementation. `--replay`,
 against the mock in `test-harness/tests`, and unchanged against the Java sample
 here. Only the Java sample runs the function-replay wave; its default wave is
 `--strict-acceptance`. The Rust and C# samples are reduced starters (ADR 0015):
-each runs the lifecycle plus `--queries --case customer_types` and takes no
-part in the function-replay wave.
+each runs the lifecycle plus `--queries --case customer_types --case
+longvarchar_200kb` and takes no part in the function-replay wave.
 
 The tester workflow is in `.claude/skills/odbc-test-author/SKILL.md`; the
 `task-tester` agent follows it.

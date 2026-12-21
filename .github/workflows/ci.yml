@@ -814,7 +814,7 @@ jobs:
         with:
           sidecar-path: 'target\debug\rust-sidecar.exe'
           allow-unsupported: 'true'
-          case: 'customer_types'
+          case: 'customer_types,longvarchar_200kb'
 
   samples_csharp:
     name: C# sample
@@ -852,7 +852,7 @@ jobs:
           sidecar-prefix: dotnet
           sidecar-path: 'samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll'
           allow-unsupported: 'true'
-          case: 'customer_types'
+          case: 'customer_types,longvarchar_200kb'
 
   samples_java:
     name: Java sample

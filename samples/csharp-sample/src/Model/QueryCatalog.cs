@@ -1,6 +1,6 @@
 namespace FlexOdbc.Sidecar.CSharp.Model;
 
-/// <summary>The reduced starter's one fixture query descriptor.</summary>
+/// <summary>The reduced starter's fixture query descriptors.</summary>
 public static class QueryCatalog
 {
     /// <summary>The <c>customer_types</c> ordered columns.</summary>
@@ -14,5 +14,12 @@ public static class QueryCatalog
             new ColumnSpec("credit_limit", 3, 10, 2, false),
             new ColumnSpec("active", -7, 1, 0, false),
             new ColumnSpec("rating", 6, 53, 0, false),
+        });
+
+    /// <summary>The <c>longvarchar_200kb</c> ordered columns.</summary>
+    public static ResultSchema LongVarchar200Kb { get; } = new(
+        new[]
+        {
+            new ColumnSpec("long_text", -1, 2_147_483_647, 0, true),
         });
 }

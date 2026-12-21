@@ -329,7 +329,7 @@ The test tiers are:
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 1397 | One module, including private items |
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 22 | Attribute grammar, scope resolution |
-| Unit | `samples/rust-sample/src/**` | 41 | Reduced starter: CSV backend, data parsing, envelope handling, the one fixture query, and its `HYC00` gaps |
+| Unit | `samples/rust-sample/src/**` | 41 | Reduced starter: CSV backend, data parsing, envelope handling, the fixture queries, and its `HYC00` gaps |
 | Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 126 | The built `flex_odbc.dll` (and the test DLL's two allowed seam exports), resolved via the shared `tests/common/mod.rs` loader |
 | Integration / ABI | `sdk/abi-tests/tests/auth_abi.rs` | 19 | Static and bare-value auth material, connect-cancel, echo redaction, and the auth-config exchange through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/auth_integrated_abi.rs` | 14 | Windows integrated selectors, the dual capability gate, certificate fail-closed `IM001`, and prompt outcomes through the DLL |
@@ -876,8 +876,8 @@ layers as the Rust sample:
 - `samples/csharp-sample/src/Program.cs` is the composition root. `Model/` and
   `Data/` are protobuf-free; `View/` projects onto `Result`/`Page` and builds
   responses; `Backend/ISidecarBackend.cs` is the implementer surface, and
-  `Backend/CsvBackend.cs` is the reduced CSV starter (one `customer_types`
-  query, `HYC00` elsewhere, with the retained `prepare`/`describe_param`
+  `Backend/CsvBackend.cs` is the reduced CSV starter (two fixture queries,
+  `customer_types` and `longvarchar_200kb`, `HYC00` elsewhere, with the retained `prepare`/`describe_param`
   marker scan in `Model/MarkerScan.cs`); `Controller/RequestRouter.cs` owns
   envelope routing and the per-domain handlers, and `Server/Grpc*.cs` is the
   gRPC server loop, service, and session surface. There is no `OdbcBackend` and
@@ -950,8 +950,8 @@ through the linked library (`--library`) or a built DLL (`--dll <path>`). CI's
 each build only their own sidecar, and run the downloaded harness in DLL mode
 against one `--sidecar` command through `scripts/sample-conformance.ps1`. A
 no-tier invocation is now the unified run, so every sample selects its tiers
-explicitly: the Rust and C# starters run `--queries --case customer_types` (no
-function-replay wave, ADR 0015), and the Java sample keeps the strict
+explicitly: the Rust and C# starters run `--queries --case customer_types
+--case longvarchar_200kb` (no function-replay wave, ADR 0015), and the Java sample keeps the strict
 `--replay --queries --parameters` tiers. The lifecycle is step 0 of each run.
 All three jobs run on Windows. `tests/` itself stays SDK-only (mock sidecar).
 
@@ -1128,9 +1128,9 @@ $env:FLEX_ODBC_CONFORMANCE_SIDECARS = @(
   "dotnet samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll",
   "java -jar samples\java-sample\target\java-sidecar.jar"
 ) -join "`n"
-# The reduced Rust starter (ADR 0015) runs the lifecycle plus its one query case.
+# The reduced Rust starter (ADR 0015) runs the lifecycle plus its fixture query cases.
 cargo run -p flex-odbc-test-harness -- --library --queries --case customer_types `
-  --sidecar "target\debug\rust-sidecar.exe"
+  --case longvarchar_200kb --sidecar "target\debug\rust-sidecar.exe"
 # The Java sample runs the strict tiers; a no-tier invocation is the unified run.
 cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --replay --queries --parameters `
   --sidecar "java -jar samples\java-sample\target\java-sidecar.jar"

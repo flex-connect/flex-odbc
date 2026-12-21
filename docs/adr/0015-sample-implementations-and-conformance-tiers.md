@@ -48,8 +48,8 @@ call sequences are.
 |---|---|---|
 | Mock sidecar | Full conformance double for host behavior | Strict |
 | Java sample | Strict conformance, showcase, performance target | Strict (full acceptance) |
-| C# sample | Minimal starter (CSV, one all-types query) | `--allow-unsupported` |
-| Rust sample | Minimal starter (CSV, one all-types query) | `--allow-unsupported` |
+| C# sample | Minimal starter (CSV, fixture queries) | `--allow-unsupported` |
+| Rust sample | Minimal starter (CSV, fixture queries) | `--allow-unsupported` |
 
 The SDK's conformance obligation is: when a sidecar returns correct values,
 the host returns correct values. That obligation is tested against the mock,
@@ -181,8 +181,8 @@ the host normalizer, not a conformance tier.
 
 ### 6. C# and Rust starters
 
-- One all-types query over the CSV fixture; every other statement or catalog
-  call returns `HYC00` with a diagnostic.
+- The all-types query and the 200 KB `LONGVARCHAR` query over the CSV fixture;
+  every other statement or catalog call returns `HYC00` with a diagnostic.
 - Unimplemented functions return `HYC00` (optional feature not implemented),
   never `IM001` (the Driver Manager's "function not supported" classification).
 - The sample's `SidecarBackend` is the implementer surface. The protocol
@@ -249,7 +249,8 @@ replacement:
 
 - `scripts/test.ps1` and CI run the mock and Java through the full
   function-replay wave, strictly, and gate the C#/Rust starters on lifecycle
-  plus their selected `--queries --case` (default `customer_types`). The
+  plus their selected `--queries --case` (default `customer_types` and
+  `longvarchar_200kb`). The
   function-replay wave is not a starter gate: a starter answers `HYC00` for
   its unimplemented functions, so the full wave stays its implementer to-do
   list through the coverage table (§4). The unified run starts with lifecycle

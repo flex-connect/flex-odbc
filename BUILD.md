@@ -520,8 +520,8 @@ That script builds the release driver, the mock sidecar, and the samples, runs
 verifies with
 `dumpbin /exports` that all 92 ODBC entrypoints listed in
 `sdk/abi-tests/exported-symbols.txt` are exported. It then runs the harness
-golden tiers: the lifecycle plus `--queries --case customer_types` against the
-Rust starter, and the strict tiers against Java.
+golden tiers: the lifecycle plus `--queries --case customer_types --case
+longvarchar_200kb` against the Rust starter, and the strict tiers against Java.
 
 The gRPC TLS tiers need the fixture's minted CA to be trusted. The release
 driver is system-store-only (ADR 0008 decision 2), so the gate builds a
@@ -609,7 +609,8 @@ The end-to-end gRPC conformance tier runs the harness against an in-process TLS
 server with minted PKI and the unchanged `DriverApi` lifecycle and golden tiers.
 Without a `--sidecar` command, the `--library` and `--dll` runs use that server.
 The ABI query tier is `scripts\abi-query-tier.ps1`: it owns the
-`--dll <dll> --queries --case customer_types` argument list, and both CI's
+`--dll <dll> --queries --case customer_types --case longvarchar_200kb` argument
+list, and both CI's
 `abi_test` job and `scripts/test.ps1` invoke it, so the two cannot drift:
 
 ```powershell
@@ -800,7 +801,8 @@ every file must be passed to codegen, not just `driver.proto`.
   It reads the fixture CSVs from `FLEX_ODBC_SAMPLE_DATA`. The crate is a library
   (`src/lib.rs`) with a thin `src/main.rs`.
 - `samples/csharp-sample` — a working C# sidecar (requires .NET 10). It is the
-  reduced CSV starter: one `customer_types` query and `HYC00` elsewhere.
+  reduced CSV starter: two fixture queries (`customer_types`, `longvarchar_200kb`)
+  and `HYC00` elsewhere.
   `src/Program.cs` is the entry point, and `Server/Grpc*.cs` is the gRPC server.
 - `samples/java-sample` — a working Java sidecar whose default backend is H2
   seeded from the CSV fixture (CSV remains selectable; requires JDK 21 and
