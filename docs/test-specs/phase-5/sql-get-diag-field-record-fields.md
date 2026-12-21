@@ -707,7 +707,7 @@ record; the `28000` record is the failed `SQLDriverConnectW` DBC record.
 | `SQLGetInfo` | open DBC with `Server=db.example`, `SQL_DATA_SOURCE_NAME` | `SQL_SUCCESS` | — | `"db.example"`; length 10 |
 | `SQLGetInfoW` | open DBC with `Server=db.example`, `SQL_DATA_SOURCE_NAME` | `SQL_SUCCESS` | — | `"db.example"` UTF-16LE; length 20 bytes |
 | `SQLGetInfo` | never-connected DBC, `SQL_DATA_SOURCE_NAME` | `SQL_SUCCESS` | — | empty; length 0 |
-| `SQLGetDiagRecW` | failed `SQLDriverConnectW` (`auth-reject`), `sqlstate` only, `BufferLength` 0 | `SQL_SUCCESS` | `28000` | state `28000`; length 5 units |
+| `SQLGetDiagRecW` | failed `SQLDriverConnectW` (`auth-reject`), `sqlstate` only, `BufferLength` 0 | `SQL_SUCCESS` | `28000` | state `28000`; length 48 units (the message length) |
 | `SQLGetDiagRecW` | same record, `sqlstate` NULL, `BufferLength` 121 | `SQL_SUCCESS` | `28000` | native 0; message `"the sidecar rejected the authentication material"`; length 48 units |
 | `SQLGetDiagFieldW` | same record, id 8 / 9 / 10 / 11 | `SQL_SUCCESS` | `28000` | `"ISO 9075"` / `"ISO 9075"` / `"mock"` / empty |
 
@@ -853,7 +853,7 @@ Add two tests:
    `wide("DSN=mock;UID=user;PWD=password")` and `SQL_DRIVER_NOPROMPT` ->
    `SQL_ERROR`. Then replay the DM copy sequence:
    - `SQLGetDiagRecW(DBC, dbc, 1, state, NULL, NULL, 0, &mut len)` ->
-     `SQL_SUCCESS`, `len` 5, state `28000`;
+     `SQL_SUCCESS`, `len` 48 (the message length), state `28000`;
    - `SQLGetDiagRecW(DBC, dbc, 1, NULL, &mut native, msg, 121, &mut len)` ->
      `SQL_SUCCESS`, `native` 0, `len` 48, message
      `"the sidecar rejected the authentication material"`;
