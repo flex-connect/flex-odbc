@@ -280,8 +280,9 @@ fn defined_format(info_type: SQLUSMALLINT) -> Option<InfoFormat> {
 }
 
 /// The `ODBCINST.INI` `SqlGetInfo.<InfoTypeName>` spellings the host accepts,
-/// including the ODBC 2.0 aliases that share an id. Only the values [`host_value`]
-/// answers itself are overridable; a name outside this table is not an override.
+/// including the ODBC 2.0 aliases that share an id. The values [`host_value`]
+/// answers itself plus `SQL_TXN_CAPABLE` are overridable; a name outside this
+/// table is not an override.
 pub(crate) const INFO_OVERRIDE_NAMES: &[(&str, SQLUSMALLINT)] = &[
     ("SQL_ACTIVE_STATEMENTS", SQL_ACTIVE_STATEMENTS),
     (
@@ -380,9 +381,9 @@ pub(crate) const INFO_OVERRIDE_NAMES: &[(&str, SQLUSMALLINT)] = &[
     ("SQL_TXN_CAPABLE", SQL_TXN_CAPABLE),
 ];
 
-/// The numeric InfoType a host-owned override name resolves to. The name is
-/// matched ASCII case-insensitively; a name outside [`INFO_OVERRIDE_NAMES`] is
-/// not an override.
+/// The numeric InfoType an override name resolves to (the host-owned set plus
+/// `SQL_TXN_CAPABLE`). The name is matched ASCII case-insensitively; a name
+/// outside [`INFO_OVERRIDE_NAMES`] is not an override.
 pub(crate) fn override_info_type(name: &str) -> Option<SQLUSMALLINT> {
     INFO_OVERRIDE_NAMES
         .iter()
@@ -1798,6 +1799,20 @@ mod tests {
         replies: Vec<flex_odbc_proto::GetInfoResponse>,
         body: impl FnOnce(&Connection, &std::sync::Arc<std::sync::atomic::AtomicUsize>),
     ) {
+        with_txn_sidecar_bodies(
+            advertised,
+            overrides,
+            replies.into_iter().map(response::Body::GetInfo).collect(),
+            body,
+        );
+    }
+
+    fn with_txn_sidecar_bodies(
+        advertised: bool,
+        overrides: Vec<(SQLUSMALLINT, InfoValue)>,
+        replies: Vec<response::Body>,
+        body: impl FnOnce(&Connection, &std::sync::Arc<std::sync::atomic::AtomicUsize>),
+    ) {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1820,10 +1835,7 @@ mod tests {
                 while let Ok(request) = requests.recv() {
                     let reply = replies.next().expect("unexpected request");
                     handled.fetch_add(1, Ordering::SeqCst);
-                    sidecar.dispatch_for_test(txn_response(
-                        request.request_id,
-                        response::Body::GetInfo(reply),
-                    ));
+                    sidecar.dispatch_for_test(txn_response(request.request_id, reply));
                 }
             })
         };
@@ -1959,6 +1971,48 @@ mod tests {
                 assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
             });
         }
+    }
+
+    #[test]
+    fn txn_capable_rejects_an_unexpected_response_body() {
+        with_txn_sidecar_bodies(
+            true,
+            Vec::new(),
+            vec![response::Body::Operation(
+                flex_odbc_proto::OperationResponse {
+                    success: true,
+                    ..Default::default()
+                },
+            )],
+            |connection, handled| {
+                assert!(matches!(
+                    get_info(connection, SQL_TXN_CAPABLE),
+                    Err(InfoError::Malformed)
+                ));
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+            },
+        );
+    }
+
+    #[test]
+    fn forward_rejects_an_unexpected_response_body() {
+        with_txn_sidecar_bodies(
+            false,
+            Vec::new(),
+            vec![response::Body::Operation(
+                flex_odbc_proto::OperationResponse {
+                    success: true,
+                    ..Default::default()
+                },
+            )],
+            |connection, handled| {
+                assert!(matches!(
+                    get_info(connection, SQL_DBMS_NAME),
+                    Err(InfoError::Malformed)
+                ));
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+            },
+        );
     }
 
     #[test]
