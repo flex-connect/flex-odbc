@@ -7,7 +7,8 @@ Start, stop, or restart the local flex-odbc backlog dashboard.
 Runs tools/backlog-dashboard/server.py as a detached background process and
 tracks it with a PID file under the primary checkout's .local/queue/. The
 dashboard serves a live view of the queue, the deferred log, open GitHub
-issues, and unapplied proposals at http://127.0.0.1:<Port>/.
+issues, deferred reconciliation, the deterministic scan report, and the
+consolidation status at http://127.0.0.1:<Port>/.
 
 The server resolves the primary checkout itself, so the script may be run from
 the primary checkout or from a linked worktree.

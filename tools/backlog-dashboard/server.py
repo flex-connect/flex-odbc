@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -72,12 +73,44 @@ def _find_primary_root() -> Path:
     return here
 
 
+TOOL_ROOT = Path(__file__).resolve().parents[2]
 ROOT = _find_primary_root()
 QUEUE_DIR = ROOT / ".local" / "queue"
 TASKS_PATH = QUEUE_DIR / "tasks.json"
 DEFERRED_PATH = ROOT / "docs" / "deferred" / "open.md"
+DEFERRED_INDEX_PATH = ROOT / "docs" / "deferred.md"
+ARCHIVE_DIR = ROOT / "docs" / "deferred" / "archive"
+ROADMAP_PATH = ROOT / "docs" / "roadmap.md"
 META_PATH = QUEUE_DIR / "backlog-meta.json"
+SCAN_REPORT_PATH = QUEUE_DIR / "backlog-scan.json"
+CONSOLIDATE_STATUS_PATH = QUEUE_DIR / "backlog-consolidate-status.json"
+CONSOLIDATE_LOG_PATH = QUEUE_DIR / "backlog-consolidate.log"
+CONSOLIDATE_OUT_PATH = QUEUE_DIR / "backlog-consolidate.out"
+CONSOLIDATE_SCRIPT = TOOL_ROOT / "scripts" / "backlog-consolidate.ps1"
 INDEX_PATH = Path(__file__).resolve().parent / "index.html"
+
+
+def _set_root(root: Path) -> None:
+    """Point every data path at another checkout (used by --root and tests)."""
+    global ROOT, QUEUE_DIR, TASKS_PATH, DEFERRED_PATH, DEFERRED_INDEX_PATH
+    global ARCHIVE_DIR, ROADMAP_PATH, META_PATH, SCAN_REPORT_PATH
+    global CONSOLIDATE_STATUS_PATH, CONSOLIDATE_LOG_PATH, CONSOLIDATE_OUT_PATH
+    ROOT = root
+    QUEUE_DIR = ROOT / ".local" / "queue"
+    TASKS_PATH = QUEUE_DIR / "tasks.json"
+    DEFERRED_PATH = ROOT / "docs" / "deferred" / "open.md"
+    DEFERRED_INDEX_PATH = ROOT / "docs" / "deferred.md"
+    ARCHIVE_DIR = ROOT / "docs" / "deferred" / "archive"
+    ROADMAP_PATH = ROOT / "docs" / "roadmap.md"
+    META_PATH = QUEUE_DIR / "backlog-meta.json"
+    SCAN_REPORT_PATH = QUEUE_DIR / "backlog-scan.json"
+    CONSOLIDATE_STATUS_PATH = QUEUE_DIR / "backlog-consolidate-status.json"
+    CONSOLIDATE_LOG_PATH = QUEUE_DIR / "backlog-consolidate.log"
+    CONSOLIDATE_OUT_PATH = QUEUE_DIR / "backlog-consolidate.out"
+    with _cache_lock:
+        _cache.clear()
+    with _issues_lock:
+        _issues_cache.update(at=0.0, data=[], error=None)
 
 
 def _stamp(path: Path):
@@ -103,6 +136,14 @@ def _cache_put(key: str, stamp, value) -> None:
 
 def _now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
+
+
+def _is_loopback_origin(origin: str) -> bool:
+    try:
+        host = (urlparse(origin).hostname or "").lower()
+    except Exception:  # noqa: BLE001
+        return False
+    return host in ("127.0.0.1", "localhost", "::1")
 
 
 def _parse_iso(value):
@@ -245,6 +286,148 @@ def _deferred_status_group(state: str) -> str:
     return "other"
 
 
+# --------------------------------------------------------------------------
+# Reconciliation: deferred log <-> queue tasks
+# --------------------------------------------------------------------------
+
+_DEF_ID_RE = re.compile(r"DEF-\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*")
+
+# Generic words that do not identify a task on their own. A candidate match
+# requires every remaining token of the task id to appear in the DEF id.
+_CANDIDATE_STOP_TOKENS = {
+    "the", "and", "for", "with", "from", "into", "that", "this", "only",
+    "task", "tasks", "fix", "add", "test", "tests", "spec", "specs", "docs",
+    "tooling", "phase", "part", "decision", "implementation", "config",
+    "sample", "samples", "host", "wire", "rule", "rules", "deferred", "entry",
+    "entries", "close", "lane", "lanes", "update", "remove", "support", "adr",
+    "sql", "open", "resolved", "capture", "deviation", "documented",
+    "accepted", "blocked", "reference", "conflict", "limitation", "gap",
+    "issue", "issues", "item", "items", "bug", "bugs", "pr", "prs", "ci",
+    "job", "jobs", "check", "checks", "script", "scripts", "gate", "queue",
+    "runner", "workflow", "workflows", "build", "release", "version",
+    "cleanup", "clean", "fixes", "bugfix", "follow", "followup", "slice",
+}
+
+
+def _task_text(task: dict) -> str:
+    parts = [task.get("goal"), task.get("notes"), task.get("title")]
+    return " ".join(p for p in parts if isinstance(p, str))
+
+
+def _task_id_tokens(task_id: str) -> list[str]:
+    tokens = []
+    for token in re.split(r"[^a-z0-9]+", (task_id or "").lower()):
+        if len(token) >= 3 and token not in _CANDIDATE_STOP_TOKENS:
+            tokens.append(token)
+    return tokens
+
+
+def _token_in_def(token: str, def_id: str) -> bool:
+    if token in def_id:
+        return True
+    for segment in def_id.split("-"):
+        if len(segment) >= 4 and (token.startswith(segment) or segment.startswith(token)):
+            return True
+    return False
+
+
+def _candidate_match(task_id: str, def_id: str) -> bool:
+    tokens = _task_id_tokens(task_id)
+    if not tokens:
+        return False
+    return all(_token_in_def(token, def_id) for token in tokens)
+
+
+def _def_task_ids(fields: dict) -> list[str]:
+    raw = fields.get("task") or ""
+    ids = []
+    for token in re.split(r"[,\s]+", raw):
+        token = token.strip().strip("`.,;").strip()
+        if token:
+            ids.append(token)
+    return ids
+
+
+def reconcile_deferred(deferred_items: list[dict], tasks: list[dict]) -> None:
+    """Annotate each deferred item with its queue-task links and link state.
+
+    Explicit links come from a `- Task: <id>` field on the DEF entry and from
+    DEF ids named in a task's goal/notes/title. A conservative candidate match
+    (every significant token of the task id appears in the DEF id) covers
+    tasks that implement a DEF without naming its id.
+    """
+    task_by_id = {
+        t.get("id"): t for t in tasks if isinstance(t, dict) and t.get("id")
+    }
+    open_tasks = [
+        t for t in tasks
+        if isinstance(t, dict) and t.get("id") and t.get("status") != "done"
+    ]
+    open_ids = {d["id"] for d in deferred_items}
+    links_by_def: dict[str, list[dict]] = {d["id"]: [] for d in deferred_items}
+
+    for task in tasks:
+        if not isinstance(task, dict) or not task.get("id"):
+            continue
+        text = _task_text(task)
+        for def_id in open_ids:
+            if def_id in text:
+                links_by_def[def_id].append(
+                    {
+                        "id": task["id"],
+                        "status": task.get("status") or "pending",
+                        "source": "task-text",
+                    }
+                )
+
+    for item in deferred_items:
+        for task_id in _def_task_ids(item["fields"]):
+            task = task_by_id.get(task_id)
+            links_by_def[item["id"]].append(
+                {
+                    "id": task_id,
+                    "status": (task.get("status") or "pending") if task else "missing",
+                    "source": "def-task-field",
+                }
+            )
+
+    for item in deferred_items:
+        links = links_by_def[item["id"]]
+        if any(l["status"] not in ("done", "missing") for l in links):
+            continue
+        for task in open_tasks:
+            if _candidate_match(task["id"], item["id"]):
+                links.append(
+                    {
+                        "id": task["id"],
+                        "status": task.get("status") or "pending",
+                        "source": "candidate",
+                    }
+                )
+
+    for item in deferred_items:
+        links = links_by_def[item["id"]]
+        seen = set()
+        unique = []
+        for link in links:
+            key = (link["id"], link["source"])
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(link)
+        open_links = [l for l in unique if l["status"] not in ("done", "missing")]
+        done_links = [l for l in unique if l["status"] == "done"]
+        if open_links:
+            state = "covered"
+        elif done_links:
+            state = "stale"
+        else:
+            state = "open"
+        item["link_state"] = state
+        item["linked_tasks"] = unique
+        item["reconciled"] = state in ("covered", "stale")
+
+
 _issues_lock = threading.Lock()
 _issues_cache = {"at": 0.0, "data": [], "error": None}
 
@@ -286,6 +469,277 @@ def load_issues(ttl: float = 60.0):
     with _issues_lock:
         _issues_cache.update(at=time.time(), data=data, error=error)
     return data, error
+
+
+# --------------------------------------------------------------------------
+# Deterministic backlog scan (read-only; writes only the local report)
+# --------------------------------------------------------------------------
+
+
+def _load_archive_status() -> dict[str, str]:
+    """Return DEF id -> archive heading state for every archive month file."""
+    status: dict[str, str] = {}
+    if not ARCHIVE_DIR.is_dir():
+        return status
+    for path in sorted(ARCHIVE_DIR.glob("*.md")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for block in re.split(r"(?m)^### ", text)[1:]:
+            lines = block.splitlines()
+            head = lines[0].strip() if lines else ""
+            parts = head.split(" — ")
+            if len(parts) >= 3:
+                status[parts[0].strip()] = parts[-1].strip()
+    return status
+
+
+def _deferred_index_count():
+    try:
+        text = DEFERRED_INDEX_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    match = re.search(r"Open items:\s*(\d+)\s+in\s+`docs/deferred/open\.md`", text)
+    return int(match.group(1)) if match else None
+
+
+def _roadmap_ledger_rows() -> list[dict]:
+    try:
+        lines = ROADMAP_PATH.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    rows = []
+    in_ledger = False
+    for line in lines:
+        if line.startswith("## Ledger"):
+            in_ledger = True
+            continue
+        if in_ledger and line.startswith("## "):
+            break
+        if not in_ledger or not line.strip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 4 or not re.match(r"^\d+[a-z]?$", cells[0]):
+            continue
+        rows.append(
+            {
+                "phase": cells[0],
+                "status": cells[1],
+                "branch": cells[2],
+                "deferred": cells[3],
+            }
+        )
+    return rows
+
+
+def _branch_merged(branch: str) -> bool:
+    if not branch:
+        return False
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(ROOT), "merge-base", "--is-ancestor", branch, "main"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        return proc.returncode == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _issue_covered_by_task(issue: dict, tasks: list[dict]) -> str | None:
+    number = issue.get("number")
+    if number is None:
+        return None
+    pattern = re.compile(rf"(?<!\d)#{number}(?!\d)")
+    for task in tasks:
+        if not isinstance(task, dict) or not task.get("id"):
+            continue
+        blob = " ".join(
+            str(task.get(k) or "") for k in ("goal", "notes", "title", "reference_url")
+        )
+        if pattern.search(blob) or f"/issues/{number}" in blob:
+            return task["id"]
+    return None
+
+
+def scan_backlog() -> dict:
+    """Run the deterministic reconciliation scan and write the local report."""
+    now = _now()
+    tasks_data = load_tasks()
+    tasks = tasks_data["tasks"]
+    deferred = load_deferred()
+    items = deferred["items"]
+    reconcile_deferred(items, tasks)
+    archive = _load_archive_status()
+    findings: list[dict] = []
+
+    def add(kind, severity, item_id, title, detail, **extra):
+        finding = {
+            "kind": kind,
+            "severity": severity,
+            "id": item_id,
+            "title": title,
+            "detail": detail,
+        }
+        finding.update(extra)
+        findings.append(finding)
+
+    covered = []
+    stale = []
+    candidates = []
+    for item in items:
+        links = item.get("linked_tasks") or []
+        open_links = [l for l in links if l["status"] not in ("done", "missing")]
+        done_links = [l for l in links if l["status"] == "done"]
+        missing_links = [l for l in links if l["status"] == "missing"]
+        explicit = [l for l in links if l["source"] != "candidate"]
+        if item["link_state"] == "covered":
+            covered.append(
+                {"def_id": item["id"], "title": item["title"], "tasks": open_links}
+            )
+            if not explicit:
+                candidates.append(
+                    {"def_id": item["id"], "title": item["title"], "tasks": open_links}
+                )
+                add(
+                    "candidate-link",
+                    "info",
+                    item["id"],
+                    item["title"],
+                    "No explicit link; matched open task(s) by id: "
+                    + ", ".join(l["id"] for l in open_links)
+                    + ". Add `- Task: <id>` to the DEF entry or name the DEF id in the task goal.",
+                    task_ids=[l["id"] for l in open_links],
+                )
+        elif item["link_state"] == "stale":
+            stale.append(
+                {"def_id": item["id"], "title": item["title"], "tasks": done_links}
+            )
+            add(
+                "stale-def",
+                "warning",
+                item["id"],
+                item["title"],
+                "Linked task(s) are done but the DEF is still open: "
+                + ", ".join(l["id"] for l in done_links)
+                + ". Close it in the archive and remove it from open.md, or record why it is a follow-up.",
+                task_ids=[l["id"] for l in done_links],
+            )
+        for link in missing_links:
+            add(
+                "missing-task",
+                "error",
+                item["id"],
+                item["title"],
+                f"`- Task: {link['id']}` names a task that is not in the queue.",
+                task_ids=[link["id"]],
+            )
+        archive_state = archive.get(item["id"])
+        if archive_state and archive_state.lower().startswith("resolved"):
+            add(
+                "resolved-in-open",
+                "error",
+                item["id"],
+                item["title"],
+                f"The archive entry is '{archive_state}' but the item is still in open.md.",
+            )
+
+    # Open tasks that reference a DEF id that is no longer open.
+    open_def_ids = {item["id"] for item in items}
+    for task in tasks:
+        if not isinstance(task, dict) or not task.get("id") or task.get("status") == "done":
+            continue
+        for def_id in sorted(set(_DEF_ID_RE.findall(_task_text(task)))):
+            if def_id in open_def_ids:
+                continue
+            archive_state = archive.get(def_id)
+            if archive_state and archive_state.lower().startswith("resolved"):
+                add(
+                    "open-task-resolved-def",
+                    "warning",
+                    def_id,
+                    task.get("title") or task["id"],
+                    f"Open task '{task['id']}' references a DEF that is already resolved in the archive.",
+                    task_ids=[task["id"]],
+                )
+
+    expected_count = _deferred_index_count()
+    if expected_count is not None and expected_count != len(items):
+        add(
+            "count-mismatch",
+            "error",
+            "docs/deferred.md",
+            "Deferred index count",
+            f"docs/deferred.md says {expected_count} open items; open.md has {len(items)}.",
+        )
+
+    for row in _roadmap_ledger_rows():
+        if "in progress" not in row["status"].lower():
+            continue
+        for branch in re.findall(r"`([^`]+)`", row["branch"]):
+            if branch == "main" or "/" not in branch:
+                continue
+            if _branch_merged(branch):
+                add(
+                    "roadmap-drift",
+                    "warning",
+                    f"phase-{row['phase']}",
+                    f"Roadmap phase {row['phase']}",
+                    f"The ledger says 'in progress' on `{branch}`, but that branch is merged into main.",
+                )
+
+    issues, issue_error = load_issues()
+    for issue in issues:
+        if not isinstance(issue, dict) or issue.get("number") is None:
+            continue
+        task_id = _issue_covered_by_task(issue, tasks)
+        if task_id:
+            add(
+                "issue-covered",
+                "info",
+                f"#{issue['number']}",
+                issue.get("title") or "",
+                f"Open issue #{issue['number']} is referenced by queue task '{task_id}'.",
+                task_ids=[task_id],
+            )
+
+    severity_counts = {"error": 0, "warning": 0, "info": 0}
+    for finding in findings:
+        severity_counts[finding["severity"]] = severity_counts.get(finding["severity"], 0) + 1
+
+    report = {
+        "generated_at": now.isoformat().replace("+00:00", "Z"),
+        "summary": {
+            "open_defs": len(items),
+            "covered_defs": len(covered),
+            "stale_defs": len(stale),
+            "candidate_links": len(candidates),
+            "unlinked_defs": len(items) - len(covered) - len(stale),
+            "findings": len(findings),
+            "errors": severity_counts["error"],
+            "warnings": severity_counts["warning"],
+            "info": severity_counts["info"],
+            "issues_error": issue_error,
+        },
+        "findings": findings,
+        "reconciliation": {
+            "covered": covered,
+            "stale": stale,
+            "candidates": candidates,
+        },
+    }
+    try:
+        SCAN_REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = SCAN_REPORT_PATH.with_suffix(".json.tmp")
+        tmp.write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        os.replace(tmp, SCAN_REPORT_PATH)
+    except OSError:
+        pass
+    return report
 
 
 # --------------------------------------------------------------------------
@@ -485,6 +939,7 @@ def build_backlog() -> dict:
 
     # --- deferred items ---------------------------------------------------
     deferred = load_deferred()
+    reconcile_deferred(deferred["items"], tasks)
     for entry in deferred["items"]:
         fields = entry["fields"]
         state = entry["state"]
@@ -503,6 +958,15 @@ def build_backlog() -> dict:
         detail_path = (fields.get("detail") or "").strip().strip("`").strip()
         url = GITHUB_BLOB + detail_path if detail_path else GITHUB_BLOB + "docs/deferred/open.md"
         group = _deferred_status_group(state)
+        link_state = entry.get("link_state", "open")
+        linked_tasks = entry.get("linked_tasks") or []
+        reconcile_label = None
+        if link_state == "covered":
+            ids = [l["id"] for l in linked_tasks if l["status"] not in ("done", "missing")]
+            reconcile_label = "Covered by " + ", ".join(ids)
+        elif link_state == "stale":
+            ids = [l["id"] for l in linked_tasks if l["status"] == "done"]
+            reconcile_label = "Stale: " + ", ".join(ids) + " done"
         items.append(
             {
                 "key": f"deferred:{entry['id']}",
@@ -521,6 +985,10 @@ def build_backlog() -> dict:
                 "lane": None,
                 "phase": None,
                 "url": url,
+                "link_state": link_state,
+                "linked_tasks": linked_tasks,
+                "reconciled": bool(entry.get("reconciled")),
+                "reconcile_label": reconcile_label,
                 "detail": {
                     "function": fields.get("function"),
                     "needed": fields.get("needed"),
@@ -529,6 +997,8 @@ def build_backlog() -> dict:
                     "found_by": fields.get("found by"),
                     "observed": fields.get("observed"),
                     "expected": fields.get("expected"),
+                    "task": fields.get("task"),
+                    "linked_tasks": linked_tasks,
                 },
             }
         )
@@ -639,6 +1109,170 @@ def build_backlog() -> dict:
 
 
 # --------------------------------------------------------------------------
+# Consolidation job (proposal-only; the dashboard never mutates the queue)
+# --------------------------------------------------------------------------
+
+_consolidate_lock = threading.Lock()
+_consolidate_proc = None
+
+
+def _read_json_file(path: Path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _write_json_atomic(path: Path, payload) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _tail_text(path: Path, limit: int = 4000) -> str:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return text[-limit:]
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            proc = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            return f'"{pid}"' in proc.stdout
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def start_consolidation() -> dict:
+    """Start scripts/backlog-consolidate.ps1 in the background (proposal-only)."""
+    global _consolidate_proc
+    with _consolidate_lock:
+        if _consolidate_proc is not None and _consolidate_proc.poll() is None:
+            return {
+                "started": False,
+                "running": True,
+                "pid": _consolidate_proc.pid,
+                "error": "a consolidation is already running",
+            }
+        if not CONSOLIDATE_SCRIPT.exists():
+            return {"started": False, "error": f"script not found: {CONSOLIDATE_SCRIPT}"}
+        pwsh = shutil.which("pwsh") or shutil.which("powershell")
+        if not pwsh:
+            return {"started": False, "error": "pwsh was not found on PATH"}
+        QUEUE_DIR.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            pwsh,
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            str(CONSOLIDATE_SCRIPT),
+            "-QueuePath",
+            str(TASKS_PATH),
+        ]
+        creationflags = 0
+        if os.name == "nt":
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+            )
+        # The script owns backlog-consolidate.log; capture any pwsh-level
+        # output (startup errors) in a separate .out file.
+        try:
+            CONSOLIDATE_LOG_PATH.write_text("", encoding="utf-8")
+        except OSError:
+            pass
+        log = open(CONSOLIDATE_OUT_PATH, "w", encoding="utf-8")
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(ROOT),
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+        finally:
+            log.close()
+        _consolidate_proc = proc
+        started_at = _now().isoformat().replace("+00:00", "Z")
+        _write_json_atomic(
+            CONSOLIDATE_STATUS_PATH,
+            {
+                "state": "running",
+                "pid": proc.pid,
+                "started_at": started_at,
+                "finished_at": None,
+                "exit_code": None,
+                "proposal_path": None,
+                "report_path": None,
+                "log_path": str(CONSOLIDATE_LOG_PATH),
+            },
+        )
+        return {
+            "started": True,
+            "running": True,
+            "pid": proc.pid,
+            "log_path": str(CONSOLIDATE_LOG_PATH),
+        }
+
+
+def consolidate_status() -> dict:
+    global _consolidate_proc
+    status = _read_json_file(CONSOLIDATE_STATUS_PATH) or {}
+    with _consolidate_lock:
+        proc = _consolidate_proc
+        if proc is not None:
+            code = proc.poll()
+            if code is None:
+                status.update({"state": "running", "running": True, "pid": proc.pid})
+            else:
+                _consolidate_proc = None
+                if status.get("state") in (None, "running"):
+                    status["state"] = "done" if code == 0 else "failed"
+                status["exit_code"] = code
+                status["running"] = False
+                if not status.get("finished_at"):
+                    status["finished_at"] = _now().isoformat().replace("+00:00", "Z")
+                _write_json_atomic(CONSOLIDATE_STATUS_PATH, status)
+        else:
+            state = status.get("state") or "idle"
+            status["state"] = state
+            if state == "running":
+                pid = status.get("pid")
+                if not (isinstance(pid, int) and _pid_alive(pid)):
+                    status["state"] = "failed"
+                    status["running"] = False
+                    status["error"] = "consolidation process is no longer running"
+                    _write_json_atomic(CONSOLIDATE_STATUS_PATH, status)
+                else:
+                    status["running"] = True
+            else:
+                status["running"] = False
+    tail = _tail_text(CONSOLIDATE_LOG_PATH)
+    if not tail:
+        tail = _tail_text(CONSOLIDATE_OUT_PATH)
+    status["log_tail"] = tail
+    status["log_path"] = str(CONSOLIDATE_LOG_PATH)
+    return status
+
+
+# --------------------------------------------------------------------------
 # HTTP server
 # --------------------------------------------------------------------------
 
@@ -662,6 +1296,17 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._send(status, body, "application/json; charset=utf-8")
 
+    def _action_allowed(self, action: str) -> bool:
+        """Require a custom header (forces a CORS preflight) and a loopback Origin."""
+        if self.headers.get("X-Backlog-Action") != action:
+            self._send_json(403, {"error": f"missing X-Backlog-Action: {action} header"})
+            return False
+        origin = self.headers.get("Origin")
+        if origin and not _is_loopback_origin(origin):
+            self._send_json(403, {"error": "cross-origin request refused"})
+            return False
+        return True
+
     def do_GET(self):  # noqa: N802 - stdlib signature
         path = urlparse(self.path).path
         if path in ("/", "/index.html"):
@@ -676,6 +1321,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, build_backlog())
             except Exception as exc:  # noqa: BLE001
                 self._send_json(500, {"error": str(exc)})
+        elif path == "/api/scan":
+            report = _read_json_file(SCAN_REPORT_PATH)
+            self._send_json(
+                200,
+                {"report": report, "path": str(SCAN_REPORT_PATH)},
+            )
+        elif path == "/api/consolidate/status":
+            self._send_json(200, consolidate_status())
         elif path == "/api/health":
             self._send_json(200, {"ok": True})
         else:
@@ -683,6 +1336,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802 - stdlib signature
         path = urlparse(self.path).path
+        if path == "/api/scan":
+            if not self._action_allowed("scan"):
+                return
+            try:
+                report = scan_backlog()
+                self._send_json(200, {"report": report, "path": str(SCAN_REPORT_PATH)})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(500, {"error": str(exc)})
+            return
+        if path == "/api/consolidate":
+            if not self._action_allowed("consolidate"):
+                return
+            result = start_consolidation()
+            if not result.get("started") and not result.get("running"):
+                self._send_json(409, result)
+                return
+            self._send_json(202 if result.get("started") else 200, result)
+            return
         if path != "/api/meta":
             self._send(404, b"not found", "text/plain; charset=utf-8")
             return
@@ -699,15 +1370,212 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": str(exc)})
 
 
+def run_self_tests() -> int:
+    """Exercise reconciliation, scan, and status helpers against a temp root."""
+    import tempfile
+
+    failures: list[str] = []
+
+    def check(name: str, condition: bool, detail: str = "") -> None:
+        if not condition:
+            failures.append(f"{name}: {detail}" if detail else name)
+
+    with tempfile.TemporaryDirectory(prefix="backlog-dashboard-selftest-") as tmp:
+        root = Path(tmp)
+        queue_dir = root / ".local" / "queue"
+        queue_dir.mkdir(parents=True)
+        (root / "docs" / "deferred" / "archive").mkdir(parents=True)
+
+        tasks = {
+            "updated_at": "2026-12-21T00:00:00Z",
+            "tasks": [
+                {
+                    "id": "open-task",
+                    "title": "Open task",
+                    "status": "pending",
+                    "goal": "Fix DEF-2026-12-01-alpha-issue",
+                },
+                {
+                    "id": "done-task",
+                    "title": "Done task",
+                    "status": "done",
+                    "goal": "Fix DEF-2026-12-01-beta-issue",
+                },
+                {
+                    "id": "field-task",
+                    "title": "Field task",
+                    "status": "claimed",
+                    "goal": "Unrelated goal",
+                },
+                {
+                    "id": "candidate-task",
+                    "title": "Candidate task",
+                    "status": "pending",
+                    "goal": "Unrelated goal",
+                },
+                {
+                    "id": "issue-task",
+                    "title": "Issue task",
+                    "status": "pending",
+                    "goal": "Track #42",
+                },
+            ],
+        }
+        (queue_dir / "tasks.json").write_text(json.dumps(tasks), encoding="utf-8")
+        (root / "docs" / "deferred" / "open.md").write_text(
+            "\n".join(
+                [
+                    "# Deferred",
+                    "",
+                    "### DEF-2026-12-01-alpha-issue — Alpha — open",
+                    "- Function: SQLAlpha",
+                    "",
+                    "### DEF-2026-12-01-beta-issue — Beta — open",
+                    "- Function: SQLBeta",
+                    "",
+                    "### DEF-2026-12-01-gamma-issue — Gamma — open",
+                    "- Function: SQLGamma",
+                    "- Task: field-task",
+                    "",
+                    "### DEF-2026-12-01-delta-issue — Delta — open",
+                    "- Function: SQLDelta",
+                    "- Task: ghost-task",
+                    "",
+                    "### DEF-2026-12-01-epsilon-issue — Epsilon — open",
+                    "- Function: SQLEpsilon",
+                    "",
+                    "### DEF-2026-12-01-zeta-issue — Zeta — open",
+                    "- Function: SQLZeta",
+                    "",
+                    "### DEF-2026-12-01-candidate-task — Candidate — open",
+                    "- Function: SQLCandidate",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        (root / "docs" / "deferred" / "archive" / "2026-12.md").write_text(
+            "### DEF-2026-12-01-zeta-issue — Zeta — resolved (2026-12-02)\n",
+            encoding="utf-8",
+        )
+        (root / "docs" / "deferred.md").write_text(
+            "Open items: 99 in `docs/deferred/open.md`.\n", encoding="utf-8"
+        )
+        (root / "docs" / "roadmap.md").write_text(
+            "## Ledger\n\n| Phase | Status | Branch | Deferred |\n"
+            "| --- | --- | --- | --- |\n"
+            "| 12 | in progress (`feat/x`) | `feat/x` | none |\n",
+            encoding="utf-8",
+        )
+
+        _set_root(root)
+        with _issues_lock:
+            _issues_cache.update(at=time.time(), data=[], error=None)
+
+        check("loopback origin", _is_loopback_origin("http://127.0.0.1:8765"))
+        check("loopback localhost", _is_loopback_origin("http://localhost:8765"))
+        check("reject remote origin", not _is_loopback_origin("https://evil.example"))
+        check("reject empty origin", not _is_loopback_origin(""))
+        check("pid alive", _pid_alive(os.getpid()))
+        check("pid dead", not _pid_alive(0))
+
+        check(
+            "issue covered",
+            _issue_covered_by_task({"number": 42}, tasks["tasks"]) == "issue-task",
+        )
+        check(
+            "issue not covered by substring",
+            _issue_covered_by_task({"number": 4}, tasks["tasks"]) is None,
+        )
+
+        report = scan_backlog()
+        summary = report["summary"]
+        check("open defs", summary["open_defs"] == 7, str(summary))
+        check("covered defs", summary["covered_defs"] == 3, str(summary))
+        check("stale defs", summary["stale_defs"] == 1, str(summary))
+        check("candidate links", summary["candidate_links"] == 1, str(summary))
+        check("unlinked defs", summary["unlinked_defs"] == 3, str(summary))
+        kinds = sorted(f["kind"] for f in report["findings"])
+        check(
+            "finding kinds",
+            kinds
+            == [
+                "candidate-link",
+                "count-mismatch",
+                "missing-task",
+                "resolved-in-open",
+                "stale-def",
+            ],
+            str(kinds),
+        )
+        check("scan report written", SCAN_REPORT_PATH.exists())
+        stored = _read_json_file(SCAN_REPORT_PATH)
+        check("scan report readable", isinstance(stored, dict) and stored["summary"] == summary)
+
+        backlog = build_backlog()
+        by_id = {
+            item["id"]: item for item in backlog["items"] if item["source"] == "deferred"
+        }
+        check(
+            "alpha covered",
+            by_id["DEF-2026-12-01-alpha-issue"]["link_state"] == "covered"
+            and by_id["DEF-2026-12-01-alpha-issue"]["reconciled"]
+            and by_id["DEF-2026-12-01-alpha-issue"]["reconcile_label"]
+            == "Covered by open-task",
+            str(by_id["DEF-2026-12-01-alpha-issue"].get("reconcile_label")),
+        )
+        check(
+            "gamma covered by field",
+            by_id["DEF-2026-12-01-gamma-issue"]["link_state"] == "covered"
+            and by_id["DEF-2026-12-01-gamma-issue"]["detail"]["task"] == "field-task",
+        )
+        check(
+            "candidate covered",
+            by_id["DEF-2026-12-01-candidate-task"]["link_state"] == "covered",
+        )
+        check(
+            "beta stale",
+            by_id["DEF-2026-12-01-beta-issue"]["link_state"] == "stale"
+            and by_id["DEF-2026-12-01-beta-issue"]["reconcile_label"]
+            == "Stale: done-task done",
+            str(by_id["DEF-2026-12-01-beta-issue"].get("reconcile_label")),
+        )
+        check(
+            "delta open",
+            by_id["DEF-2026-12-01-delta-issue"]["link_state"] == "open"
+            and not by_id["DEF-2026-12-01-delta-issue"]["reconciled"],
+        )
+        check(
+            "epsilon open",
+            by_id["DEF-2026-12-01-epsilon-issue"]["link_state"] == "open",
+        )
+
+        status = consolidate_status()
+        check("consolidate idle", status.get("state") == "idle" and not status.get("running"))
+
+    if failures:
+        for failure in failures:
+            print(f"FAIL: {failure}", file=sys.stderr)
+        return 1
+    print("backlog-dashboard self-test: ok")
+    return 0
+
+
 def main() -> int:
     global VERBOSE
     parser = argparse.ArgumentParser(description="Local flex-odbc backlog dashboard")
     parser.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="port (default 8765)")
+    parser.add_argument("--root", help="checkout root to read (default: primary checkout)")
     parser.add_argument("--open", action="store_true", help="open the dashboard in the browser")
     parser.add_argument("--verbose", action="store_true", help="log every HTTP request")
+    parser.add_argument("--self-test", action="store_true", help="run built-in tests and exit")
     args = parser.parse_args()
     VERBOSE = args.verbose
+    if args.root:
+        _set_root(Path(args.root).resolve())
+    if args.self_test:
+        return run_self_tests()
 
     try:
         server = ThreadingHTTPServer((args.host, args.port), Handler)

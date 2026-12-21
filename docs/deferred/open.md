@@ -25,36 +25,43 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-20-driver-owned-call-trace-log — No driver-owned ODBC call trace log — open
 - Function: cross-cutting
+- Task: driver-owned-call-trace-log
 - Needed: decide whether flex-odbc should ship a driver-owned call trace (DSN/registry switch, credential redaction, bounded file) or document the existing `FLEX_ODBC_TRACE_FILE` host-warning channel and rely on the Driver Manager `SQL.LOG` for call-level traces; if accepted, an ADR and a queued task.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-driver-owned-call-trace-log`
 
 ### DEF-2026-12-20-dev-bundle-test-script-no-selftest — `scripts/test-dev-bundle.ps1` has no self-test for its summary and missing-zip failure paths — open
 - Function: tooling
+- Task: dev-bundle-test-script-selftest
 - Needed: decide whether to add a pure-output self-test for `Assert-BundleSummary` and the missing-zip `-RequireRun` path (requires a spec revision to the `test-dev-bundle.ps1` contract); the script is exercised end-to-end by the `Developer bundle build` CI job.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-dev-bundle-test-script-no-selftest`
 
 ### DEF-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row — `SQLSetPos` `SQL_UPDATE`/`SQL_DELETE` do not make the target row current — open
 - Function: SQLSetPos
+- Task: sqlsetpos-positioning
 - Needed: position the cursor on the target row for `SQL_UPDATE`/`SQL_DELETE` (and refresh the buffered row on update), with a host-local test; separate fix PR per D4.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row`
 
 ### DEF-2026-12-19-static-analysis-coverage-codeql-rust-only — Static analysis coverage: CodeQL analyzes Rust only — open
 - Function: ci
+- Task: codeql-scorecard-hygiene
 - Needed: decide whether to add `csharp`/`java-kotlin`/`actions` to the CodeQL matrix, enable GitHub Code Quality, or accept the gap; revisit when the samples ship in a release, a C#/Java sidecar becomes a supported implementation, a C#/Java security issue appears, or CI has budget for a compiled-language CodeQL build.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-static-analysis-coverage-codeql-rust-only`
 
 ### DEF-2026-12-19-sql-describe-param-timeout-sqlstate — `SQLDescribeParam` timeout SQLSTATE `HYT00` vs the reference's `HYT01` — open
 - Function: SQLDescribeParam
+- Task: sql-describe-param-timeout-sqlstate
 - Needed: decide whether to keep `HYT00` (documented deviation) or switch to `HYT01`; update the spec/test if changed.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-sql-describe-param-timeout-sqlstate`
 
 ### DEF-2026-12-18-sidecar-client-seam-adr — Sidecar client seam and explicit handle parents (S6) — open
 - Function: cross-cutting
+- Task: sidecar-client-seam
 - Needed: S6 is ADR-pending: ADR 0024 decides the `SidecarClient`/`SidecarConnector` seam, explicit parent handles, the registry narrowing, and the migration path; implementation follows the ADR.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-sidecar-client-seam-adr`
 
 ### DEF-2026-12-18-server-sdk-router-adr — Server SDK typed router and capability… — open
 - Function: cross-cutting
+- Task: server-sdk-router
 - Needed: S5 is ADR-pending: ADR 0023 decides the typed Router, capability-split traits,…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-server-sdk-router-adr`
 
@@ -70,6 +77,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-17-parameter-arrays-are-single-row-an-apd-a — Parameter arrays are single-row; an APD… — open
 - Function: cross-cutting
+- Task: parameter-arrays
 - Needed: ADR 0029 (`docs/adr/0029-parameter-arrays.md`) is Proposed (PR #874, commit `0cf3d1c4`): `HelloRequest.supports_parameter_arrays = 16`, `HelloResponse.supports_parameter_arrays = 22`, `Parameter.values = 5`, `OperationResponse.parameter_rows = 13`, and the `SQL_ATTR_PARAMSET_SIZE` set-time policy; owner approval, then the follow-up `parameter-arrays` implementation task.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-parameter-arrays-are-single-row-an-apd-a`
 
@@ -90,16 +98,19 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-16-phase-10-part-6-diagnostic-completeness — Phase-10 Part 6 (diagnostic completenes… — open
 - Function: docs
+- Task: sql-get-diag-field-record-fields, phase-10-part-6-diagnostics
 - Needed: the scheduler queues a phase-10 Part 6 task and the owner prioritizes it.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-phase-10-part-6-diagnostic-completeness`
 
 ### DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin — `SQL_DIAG_CLASS_ORIGIN` for the ODBC-de… — open
 - Function: docs
+- Task: sql-diag-class-origin-decision, sql-get-diag-field-record-fields
 - Needed: an owner decision on the intended `HY`/`HYT` class origin; until then the host …
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`
 
 ### DEF-2026-12-15-java-h2-signed-tinyint-keeps-the-sql-sma — Java H2 signed TINYINT keeps the SQL_SM… — open
 - Function: docs
+- Task: java-signed-tinyint
 - Needed: if an H2 signed `TINYINT` should describe as `SQL_TINYINT` (-6, size 3), the ho…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-java-h2-signed-tinyint-keeps-the-sql-sma`
 
@@ -135,6 +146,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-12-bulk-operations-are-out-of-v1 — Bulk operations are out of v1 — open
 - Function: SQLFetchScroll, SQLExtendedFetch
+- Task: bulk-operations
 - Needed: a row-operation-array design and a multirow wire shape; data-at-execution colum…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-bulk-operations-are-out-of-v1`
 
@@ -185,11 +197,13 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-11-scorecard-securitypolicyid-policy-detect — Scorecard SecurityPolicyID: policy dete… — open
 - Function: ci
+- Task: codeql-scorecard-hygiene
 - Needed: verify the "Security > Policy" repository setting and re-run Scorecard. If the …
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-11-scorecard-securitypolicyid-policy-detect`
 
 ### DEF-2026-12-11-scorecard-ciibestpracticesid-no-openssf — Scorecard CIIBestPracticesID: no OpenSS… — open
 - Function: ci
+- Task: codeql-scorecard-hygiene
 - Needed: a maintainer registers `flex-connect/flex-odbc`, completes the self-assessment,…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-11-scorecard-ciibestpracticesid-no-openssf`
 
@@ -270,6 +284,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01 — Per-row diagnostic ordering beyond `01S… — open
 - Function: SQLFetchScroll, SQLExtendedFetch
+- Task: phase-10-part-6-diagnostics
 - Needed: raise or redesign the record cap if a real application needs every per-row deta…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-per-row-diagnostic-ordering-beyond-01s01`
 
