@@ -1509,4 +1509,76 @@ mod tests {
         assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
         assert_eq!(fixture.dbc.normalizer().name(), "tsql");
     }
+
+    #[test]
+    fn connection_override_ansi_selects_ansi_profile() {
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let (return_code, _) = connect(&fixture.dbc, "SqlDialect=ansi", false);
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert_eq!(fixture.dbc.normalizer().name(), "ansi");
+        assert_eq!(fixture.connect_count(), 1);
+    }
+
+    #[test]
+    fn dsn_override_ansi_applies() {
+        let root = format!(
+            r"SOFTWARE\FlexOdbcTests\connect-dsn-ansi-{}",
+            std::process::id()
+        );
+        let _ini_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root);
+        seed_dsn("seam-dsn-ansi", &[("SqlDialect", "ansi")]);
+
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let (return_code, _) = connect(&fixture.dbc, "DSN=seam-dsn-ansi;", false);
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert_eq!(fixture.dbc.normalizer().name(), "ansi");
+
+        crate::platform::registry::delete(crate::platform::registry::Root::CurrentUser, &root)
+            .unwrap_or(());
+    }
+
+    #[test]
+    fn connection_override_explicit_ansi_beats_dsn() {
+        let root = format!(
+            r"SOFTWARE\FlexOdbcTests\connect-dialect-ansi-{}",
+            std::process::id()
+        );
+        let _ini_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root);
+        seed_dsn("seam-ansi", &[("SqlDialect", "ansi")]);
+        seed_dsn("seam-tsql", &[("SqlDialect", "tsql")]);
+
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let (return_code, _) = connect(&fixture.dbc, "DSN=seam-ansi;SqlDialect=tsql", false);
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert_eq!(fixture.dbc.normalizer().name(), "tsql");
+
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let (return_code, _) = connect(&fixture.dbc, "DSN=seam-tsql;SqlDialect=ansi", false);
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert_eq!(fixture.dbc.normalizer().name(), "ansi");
+
+        crate::platform::registry::delete(crate::platform::registry::Root::CurrentUser, &root)
+            .unwrap_or(());
+    }
+
+    #[test]
+    fn unknown_dialect_ansi_like_is_im001_no_request() {
+        for raw in ["ansi2", "oracle"] {
+            let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+            let (return_code, _) = connect(&fixture.dbc, &format!("SqlDialect={raw}"), false);
+            assert_eq!(return_code, SQL_ERROR, "{raw}");
+            assert!(
+                fixture.diagnostic().starts_with("IM001"),
+                "{raw}: {}",
+                fixture.diagnostic()
+            );
+            assert_eq!(fixture.connect_count(), 0, "{raw}: no connect request");
+            assert_eq!(
+                fixture.auth_config_count(),
+                0,
+                "{raw}: no auth_config request"
+            );
+            assert_eq!(fixture.dbc.normalizer().name(), "tsql", "{raw}");
+        }
+    }
 }

@@ -2019,6 +2019,34 @@ mod tests {
         assert_eq!(error.sql_state(), "IM002");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn driver_key_ansi_selects_ansi() {
+        for raw in ["ansi", "ANSI", "Ansi", " ansi "] {
+            let key = grpc_key();
+            key.set(REGISTRY_SQL_DIALECT, raw);
+            assert_eq!(
+                load(&key).expect("load").config.sql_dialect,
+                SqlDialect::Ansi,
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sql_dialect_parse_ansi_variants() {
+        for raw in ["ansi", "ANSI", "Ansi", " ansi "] {
+            assert_eq!(SqlDialect::parse(raw), Some(SqlDialect::Ansi), "{raw:?}");
+        }
+        for raw in ["ansi2", "oracle"] {
+            assert_eq!(SqlDialect::parse(raw), None, "{raw:?}");
+            let error = ConfigError::InvalidSqlDialect {
+                value: raw.to_owned(),
+            };
+            assert_eq!(error.sql_state(), "IM001", "{raw:?}");
+        }
+    }
+
     #[test]
     fn config_error_sql_state_im001() {
         let error = ConfigError::InvalidSqlDialect {

@@ -60,6 +60,18 @@ const CONVERT_TYPES: &[(&str, &str)] = &[
     ("sql_timestamp", "TIMESTAMP"),
 ];
 
+/// Which dialect's escape mapping rules a recursive rewrite applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EscapeDialect {
+    /// The default T-SQL/ODBC profile: `{fn name(args)}` unwraps generically,
+    /// unknown braces are ordinary text, and `COUNT_BIG` is rewritten.
+    Tsql,
+    /// The ANSI/ODBC profile: Appendix E scalar functions map or pass through,
+    /// unknown/malformed escapes keep their whole span, and no T-SQL rewrites
+    /// apply.
+    Ansi,
+}
+
 /// The `tsql` profile's single rewrite: today's T-SQL/ODBC mappings.
 ///
 /// It composes the `TOP` rewrite, the ODBC escape and bracket-identifier
@@ -78,10 +90,123 @@ impl Rewrite for TsqlOdbcRewrite {
         };
         match top_rewrite(text.units, &rules) {
             Some(rewritten) => rewritten,
-            None => normalize_core(text.units, 0, &rules),
+            None => normalize_core(text.units, 0, &rules, EscapeDialect::Tsql),
         }
     }
 }
+
+/// The `ansi` profile's single rewrite: the shared ODBC escape rewrite.
+///
+/// It maps the ODBC escapes (`{d}`, `{t}`, `{ts}`, `{oj}`, `{interval}`, and
+/// `{fn}` per the Appendix E scalar-function classification) to their ANSI
+/// forms, leaves `{call}`, `{? = call}`, `{escape}`, `{guid}`, unknown
+/// functions, and malformed escapes byte-for-byte unchanged, and applies no
+/// T-SQL rewrites (`[identifier]`, `TOP`, and `COUNT_BIG` stay literal).
+pub(crate) struct AnsiOdbcRewrite;
+
+impl Rewrite for AnsiOdbcRewrite {
+    fn name(&self) -> &'static str {
+        "ansi-odbc"
+    }
+
+    fn rewrite(&self, text: &SqlText<'_>) -> Vec<u16> {
+        let rules = ScanRules {
+            bracket_identifiers: false,
+        };
+        normalize_core(text.units, 0, &rules, EscapeDialect::Ansi)
+    }
+}
+
+/// Appendix E scalar functions renamed to their ANSI form (ODBC lowercase
+/// name, canonical ANSI uppercase name).
+const ANSI_RENAMES: &[(&str, &str)] = &[
+    ("lcase", "LOWER"),
+    ("ucase", "UPPER"),
+    ("log", "LN"),
+    ("curdate", "CURRENT_DATE"),
+    ("curtime", "CURRENT_TIME"),
+    ("now", "CURRENT_TIMESTAMP"),
+    ("ifnull", "COALESCE"),
+];
+
+/// Appendix E scalar functions whose ANSI name has the same shape.
+const ANSI_IDENTITY_FUNCTIONS: &[(&str, &str)] = &[
+    ("bit_length", "BIT_LENGTH"),
+    ("char_length", "CHAR_LENGTH"),
+    ("character_length", "CHARACTER_LENGTH"),
+    ("octet_length", "OCTET_LENGTH"),
+    ("position", "POSITION"),
+    ("substring", "SUBSTRING"),
+    ("abs", "ABS"),
+    ("acos", "ACOS"),
+    ("asin", "ASIN"),
+    ("atan", "ATAN"),
+    ("atan2", "ATAN2"),
+    ("ceiling", "CEILING"),
+    ("cos", "COS"),
+    ("cot", "COT"),
+    ("degrees", "DEGREES"),
+    ("exp", "EXP"),
+    ("floor", "FLOOR"),
+    ("log10", "LOG10"),
+    ("mod", "MOD"),
+    ("pi", "PI"),
+    ("power", "POWER"),
+    ("radians", "RADIANS"),
+    ("round", "ROUND"),
+    ("sign", "SIGN"),
+    ("sin", "SIN"),
+    ("sqrt", "SQRT"),
+    ("tan", "TAN"),
+    ("current_date", "CURRENT_DATE"),
+    ("current_time", "CURRENT_TIME"),
+    ("current_timestamp", "CURRENT_TIMESTAMP"),
+    ("extract", "EXTRACT"),
+    ("user", "USER"),
+    ("cast", "CAST"),
+];
+
+/// Appendix E scalar functions recognized as ODBC escapes with no same-shape
+/// ANSI equivalent: the whole escape span passes through unchanged.
+const ANSI_PASSTHROUGH_FUNCTIONS: &[&str] = &[
+    "ascii",
+    "char",
+    "concat",
+    "difference",
+    "insert",
+    "left",
+    "length",
+    "locate",
+    "ltrim",
+    "repeat",
+    "replace",
+    "right",
+    "rtrim",
+    "soundex",
+    "space",
+    "rand",
+    "truncate",
+    "dayname",
+    "dayofmonth",
+    "dayofweek",
+    "dayofyear",
+    "hour",
+    "minute",
+    "month",
+    "monthname",
+    "quarter",
+    "second",
+    "timestampadd",
+    "timestampdiff",
+    "week",
+    "year",
+    "database",
+];
+
+/// ANSI niladic keywords emitted without parentheses when their argument list
+/// is empty or whitespace-only.
+const ANSI_NILADIC_KEYWORDS: &[&str] =
+    &["CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "USER"];
 
 /// Normalize a `[u16]` code-unit SQL text to its ANSI form.
 ///
@@ -190,7 +315,7 @@ fn top_rewrite(units: &[u16], rules: &ScanRules) -> Option<Vec<u16>> {
     middle.extend_from_slice(&units[..top_start]);
     middle.extend_from_slice(&units[remove_end..]);
 
-    let mut output = normalize_core(&middle, 0, rules);
+    let mut output = normalize_core(&middle, 0, rules, EscapeDialect::Tsql);
     while matches!(output.last(), Some(&unit) if is_space(unit)) {
         output.pop();
     }
@@ -201,14 +326,35 @@ fn top_rewrite(units: &[u16], rules: &ScanRules) -> Option<Vec<u16>> {
     Some(output)
 }
 
+/// The scanned view and dialect rules shared by the escape helpers.
+struct EscapeScan<'a> {
+    units: &'a [u16],
+    tokens: &'a [Token],
+    table: &'a [usize],
+    rules: &'a ScanRules,
+    dialect: EscapeDialect,
+}
+
 /// Apply the escape and bracket mappings without the `TOP` rewrite.
 ///
 /// `depth` counts the enclosing recursive rewrites. At
 /// [`MAX_ESCAPE_DEPTH`] and deeper, a construct is emitted verbatim as its
 /// whole original span with no inner normalization.
-fn normalize_core(units: &[u16], depth: usize, rules: &ScanRules) -> Vec<u16> {
+fn normalize_core(
+    units: &[u16],
+    depth: usize,
+    rules: &ScanRules,
+    dialect: EscapeDialect,
+) -> Vec<u16> {
     let tokens = scan_units(units, rules);
     let table = build_match_table(units, &tokens);
+    let scan = EscapeScan {
+        units,
+        tokens: &tokens,
+        table: &table,
+        rules,
+        dialect,
+    };
     let mut output = Vec::with_capacity(units.len());
     let mut token_index = 0usize;
     let mut index = 0usize;
@@ -225,12 +371,12 @@ fn normalize_core(units: &[u16], depth: usize, rules: &ScanRules) -> Vec<u16> {
             }
             index = token.end;
         } else if units[index] == OPEN_BRACE {
-            match escape_span(units, &table, index) {
+            match escape_span(units, &table, index, dialect) {
                 Some(after) => {
                     if depth >= MAX_ESCAPE_DEPTH {
                         output.extend_from_slice(&units[index..after]);
                     } else {
-                        match map_escape(units, &tokens, &table, index, token_index, depth, rules) {
+                        match map_escape(&scan, index, token_index, depth) {
                             Some(replacement) => output.extend_from_slice(&replacement),
                             None => output.extend_from_slice(&units[index..after]),
                         }
@@ -242,10 +388,10 @@ fn normalize_core(units: &[u16], depth: usize, rules: &ScanRules) -> Vec<u16> {
                     index += 1;
                 }
             }
-        } else if is_ascii_letter(units[index])
+        } else if dialect == EscapeDialect::Tsql
+            && is_ascii_letter(units[index])
             && (index == 0 || !is_word_unit(units[index - 1]))
-            && let Some((after, replacement)) =
-                rewrite_count_big(units, &tokens, &table, index, token_index, depth, rules)
+            && let Some((after, replacement)) = rewrite_count_big(&scan, index, token_index, depth)
         {
             output.extend_from_slice(&replacement);
             index = after;
@@ -268,14 +414,16 @@ fn normalize_core(units: &[u16], depth: usize, rules: &ScanRules) -> Vec<u16> {
 /// optional. At [`MAX_ESCAPE_DEPTH`] and deeper the whole original span is
 /// returned verbatim.
 fn rewrite_count_big(
-    units: &[u16],
-    tokens: &[Token],
-    table: &[usize],
+    scan: &EscapeScan<'_>,
     start: usize,
     token_index: usize,
     depth: usize,
-    rules: &ScanRules,
 ) -> Option<(usize, Vec<u16>)> {
+    let units = scan.units;
+    let tokens = scan.tokens;
+    let table = scan.table;
+    let rules = scan.rules;
+    let dialect = scan.dialect;
     let (_, word_end) = word_at(units, start);
     if !word_eq(&units[start..word_end], "count_big") {
         return None;
@@ -315,6 +463,7 @@ fn rewrite_count_big(
         &units[inner_start..inner_end],
         depth + 1,
         rules,
+        dialect,
     ));
     push_ascii(&mut output, ") AS BIGINT)");
     Some((after, output))
@@ -348,13 +497,29 @@ fn is_qualified_name(units: &[u16], tokens: &[Token], start: usize, token_index:
 
 /// The index just past the `}` matching the `{` at `open`, when `open` starts a
 /// recognized escape whose braces balance outside preserved constructs.
-fn escape_span(units: &[u16], table: &[usize], open: usize) -> Option<usize> {
+///
+/// Under the ANSI profile every balanced brace span is an escape candidate:
+/// an unknown keyword or malformed body is emitted verbatim as the whole span,
+/// including any nested escape inside it.
+fn escape_span(
+    units: &[u16],
+    table: &[usize],
+    open: usize,
+    dialect: EscapeDialect,
+) -> Option<usize> {
+    let close = table.get(open).copied().unwrap_or(NO_MATCH);
+    if dialect == EscapeDialect::Ansi {
+        return if close == NO_MATCH {
+            None
+        } else {
+            Some(close + 1)
+        };
+    }
     let keyword_start = skip_space(units, open + 1);
     let assignment_call = units.get(keyword_start) == Some(&QUESTION);
     if !assignment_call && !is_escape_keyword(units, keyword_start) {
         return None;
     }
-    let close = table.get(open).copied().unwrap_or(NO_MATCH);
     if close == NO_MATCH {
         return None;
     }
@@ -366,14 +531,16 @@ fn escape_span(units: &[u16], table: &[usize], open: usize) -> Option<usize> {
 /// The outer scan's token list and match table are reused with absolute
 /// indices, so the escape content is never rescanned.
 fn map_escape(
-    units: &[u16],
-    tokens: &[Token],
-    table: &[usize],
+    scan: &EscapeScan<'_>,
     open: usize,
     token_index: usize,
     depth: usize,
-    rules: &ScanRules,
 ) -> Option<Vec<u16>> {
+    let units = scan.units;
+    let tokens = scan.tokens;
+    let table = scan.table;
+    let rules = scan.rules;
+    let dialect = scan.dialect;
     let start = open + 1;
     let end = table
         .get(open)
@@ -408,6 +575,7 @@ fn map_escape(
             &units[body_start..body_end],
             depth + 1,
             rules,
+            dialect,
         ));
         return Some(output);
     }
@@ -421,10 +589,14 @@ fn map_escape(
             &units[body_start..body_end],
             depth + 1,
             rules,
+            dialect,
         ));
     }
 
     if word_eq(keyword, "fn") {
+        if dialect == EscapeDialect::Ansi {
+            return map_ansi_fn(scan, keyword_end, end, token_index, depth);
+        }
         let function_start = skip_space(units, keyword_end);
         let (name_start, name_end) = word_at(units, function_start);
         if name_start != function_start || name_start == name_end {
@@ -450,46 +622,133 @@ fn map_escape(
                 &units[function_start..close],
                 depth + 1,
                 rules,
+                dialect,
             ));
         }
 
         let args_start = paren + 1;
         let args_end = close - 1;
-        let mut cursor = token_index;
-        while cursor < tokens.len() && tokens[cursor].end <= args_start {
-            cursor += 1;
-        }
-        let comma = find_top_level_comma(units, tokens, table, args_start, args_end, cursor)?;
-        let mut second_cursor = cursor;
-        while second_cursor < tokens.len() && tokens[second_cursor].end <= comma + 1 {
-            second_cursor += 1;
-        }
-        if find_top_level_comma(units, tokens, table, comma + 1, args_end, second_cursor).is_some()
-        {
-            return None;
-        }
-        let (expr_start, expr_end) = trim(units, args_start, comma);
-        let (type_start, type_end) = trim(units, comma + 1, args_end);
-        if expr_start >= expr_end || type_start >= type_end {
-            return None;
-        }
-        let ansi_type = convert_type(&units[type_start..type_end])?;
-
-        let mut output = Vec::new();
-        push_ascii(&mut output, "CAST(");
-        output.extend_from_slice(&normalize_core(
-            &units[expr_start..expr_end],
-            depth + 1,
-            rules,
-        ));
-        push_ascii(&mut output, " AS ");
-        push_ascii(&mut output, ansi_type);
-        output.push(CLOSE_PAREN);
-        return Some(output);
+        return map_convert(scan, args_start, args_end, token_index, depth);
     }
 
     // `guid`, `call`, `escape`, and `{? = call ...}` pass through unchanged.
     None
+}
+
+/// Map an ANSI-profile `{fn scalar-function}` escape.
+///
+/// Returns `None` to emit the whole original span verbatim: a pass-through
+/// Appendix E function, an unknown function, or a malformed shape.
+fn map_ansi_fn(
+    scan: &EscapeScan<'_>,
+    keyword_end: usize,
+    end: usize,
+    token_index: usize,
+    depth: usize,
+) -> Option<Vec<u16>> {
+    let units = scan.units;
+    let table = scan.table;
+    let rules = scan.rules;
+    let function_start = skip_space(units, keyword_end);
+    let (name_start, name_end) = word_at(units, function_start);
+    if name_start != function_start || name_start == name_end {
+        return None;
+    }
+    if !is_ascii_letter(units[name_start]) && units[name_start] != b'_' as u16 {
+        return None;
+    }
+    let paren = skip_space(units, name_end);
+    if units.get(paren) != Some(&OPEN_PAREN) {
+        return None;
+    }
+    let close = find_matching_paren(table, paren)?;
+    if close > end {
+        return None;
+    }
+    if skip_space(units, close) != end {
+        return None;
+    }
+    let args_start = paren + 1;
+    let args_end = close - 1;
+    let name = &units[name_start..name_end];
+    if word_eq(name, "convert") {
+        return map_convert(scan, args_start, args_end, token_index, depth);
+    }
+    if ANSI_PASSTHROUGH_FUNCTIONS
+        .iter()
+        .any(|function| word_eq(name, function))
+    {
+        return None;
+    }
+    let target = ANSI_RENAMES
+        .iter()
+        .chain(ANSI_IDENTITY_FUNCTIONS.iter())
+        .find(|(odbc, _)| word_eq(name, odbc))
+        .map(|(_, ansi)| *ansi)?;
+    let (trim_start, trim_end) = trim(units, args_start, args_end);
+    let niladic = trim_start >= trim_end && ANSI_NILADIC_KEYWORDS.contains(&target);
+    let mut output = Vec::new();
+    push_ascii(&mut output, target);
+    if !niladic {
+        output.push(OPEN_PAREN);
+        output.extend_from_slice(&normalize_core(
+            &units[args_start..args_end],
+            depth + 1,
+            rules,
+            EscapeDialect::Ansi,
+        ));
+        output.push(CLOSE_PAREN);
+    }
+    Some(output)
+}
+
+/// Map `{fn CONVERT(value, sql_type)}` to `CAST(value AS <ANSI type>)`.
+///
+/// Returns `None` for a wrong arity, an empty argument, or a `sql_type`
+/// outside the 21-entry map, so the whole escape span passes through.
+fn map_convert(
+    scan: &EscapeScan<'_>,
+    args_start: usize,
+    args_end: usize,
+    token_index: usize,
+    depth: usize,
+) -> Option<Vec<u16>> {
+    let units = scan.units;
+    let tokens = scan.tokens;
+    let table = scan.table;
+    let rules = scan.rules;
+    let dialect = scan.dialect;
+    let mut cursor = token_index;
+    while cursor < tokens.len() && tokens[cursor].end <= args_start {
+        cursor += 1;
+    }
+    let comma = find_top_level_comma(units, tokens, table, args_start, args_end, cursor)?;
+    let mut second_cursor = cursor;
+    while second_cursor < tokens.len() && tokens[second_cursor].end <= comma + 1 {
+        second_cursor += 1;
+    }
+    if find_top_level_comma(units, tokens, table, comma + 1, args_end, second_cursor).is_some() {
+        return None;
+    }
+    let (expr_start, expr_end) = trim(units, args_start, comma);
+    let (type_start, type_end) = trim(units, comma + 1, args_end);
+    if expr_start >= expr_end || type_start >= type_end {
+        return None;
+    }
+    let ansi_type = convert_type(&units[type_start..type_end])?;
+
+    let mut output = Vec::new();
+    push_ascii(&mut output, "CAST(");
+    output.extend_from_slice(&normalize_core(
+        &units[expr_start..expr_end],
+        depth + 1,
+        rules,
+        dialect,
+    ));
+    push_ascii(&mut output, " AS ");
+    push_ascii(&mut output, ansi_type);
+    output.push(CLOSE_PAREN);
+    Some(output)
 }
 
 /// Map the `{d ...}`, `{t ...}`, and `{ts ...}` literal escapes.

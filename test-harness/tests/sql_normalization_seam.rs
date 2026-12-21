@@ -633,10 +633,20 @@ fn sql_dialect_connection_override_ansi() {
     );
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
+    exec_ansi(stmt, "SELECT {fn UCASE(x)} FROM t");
+    assert_eq!(
+        last_exec_direct_query(&sidecar.reported()).as_deref(),
+        Some("SELECT UPPER(x) FROM t")
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
     let before = sidecar.reported();
     let (return_code, text, _) = native_sql_ansi(dbc, BRACKET_QUERY, 64);
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(text.as_deref(), Some(BRACKET_QUERY));
+    let (return_code, text, _) = native_sql_ansi(dbc, "SELECT {fn UCASE(x)} FROM t", 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("SELECT UPPER(x) FROM t"));
     assert_eq!(sidecar.reported(), before);
 
     prepare_ansi(stmt, "select [?] from t");
@@ -866,4 +876,398 @@ fn sql_num_params_matches_profile() {
         free_pair(env, dbc);
         let _ = sidecar;
     }
+}
+
+#[test]
+fn ansi_profile_exec_direct_prepare_wire_text() {
+    let sidecar = config();
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect_noprompt(dbc, "DSN=mock;SqlDialect=ansi"),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    let cases = [
+        (
+            "SELECT {fn UCASE(name)} FROM t",
+            "SELECT UPPER(name) FROM t",
+        ),
+        (
+            "SELECT {d '2020-01-31'} FROM t",
+            "SELECT DATE '2020-01-31' FROM t",
+        ),
+        ("SELECT [col] FROM [t]", "SELECT [col] FROM [t]"),
+        ("SELECT TOP 5 a FROM t", "SELECT TOP 5 a FROM t"),
+        ("SELECT COUNT_BIG(*) FROM t", "SELECT COUNT_BIG(*) FROM t"),
+    ];
+    for (input, expected) in cases {
+        exec_ansi(stmt, input);
+        assert_eq!(
+            last_exec_direct_query(&sidecar.reported()).as_deref(),
+            Some(expected),
+            "ansi exec {input:?}"
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        exec_wide(stmt, input);
+        assert_eq!(
+            last_exec_direct_query(&sidecar.reported()).as_deref(),
+            Some(expected),
+            "wide exec {input:?}"
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        prepare_ansi(stmt, input);
+        assert_eq!(
+            last_prepare_query(&sidecar.reported()).as_deref(),
+            Some(expected),
+            "ansi prepare {input:?}"
+        );
+        prepare_wide(stmt, input);
+        assert_eq!(
+            last_prepare_query(&sidecar.reported()).as_deref(),
+            Some(expected),
+            "wide prepare {input:?}"
+        );
+    }
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
+
+    // Raw mode forwards the ANSI-profile input unchanged.
+    let sidecar = config();
+    sidecar.set_mode("raw-sql");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect_noprompt(dbc, "DSN=mock;SqlDialect=ansi"),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    for input in [
+        "SELECT {fn UCASE(name)} FROM t",
+        "SELECT {d '2020-01-31'} FROM t",
+        "SELECT [col] FROM [t]",
+        "SELECT TOP 5 a FROM t",
+        "SELECT COUNT_BIG(*) FROM t",
+    ] {
+        exec_ansi(stmt, input);
+        assert_eq!(
+            last_exec_direct_query(&sidecar.reported()).as_deref(),
+            Some(input),
+            "raw exec {input:?}"
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        exec_wide(stmt, input);
+        assert_eq!(
+            last_exec_direct_query(&sidecar.reported()).as_deref(),
+            Some(input),
+            "raw wide exec {input:?}"
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        prepare_ansi(stmt, input);
+        assert_eq!(
+            last_prepare_query(&sidecar.reported()).as_deref(),
+            Some(input),
+            "raw prepare {input:?}"
+        );
+        prepare_wide(stmt, input);
+        assert_eq!(
+            last_prepare_query(&sidecar.reported()).as_deref(),
+            Some(input),
+            "raw wide prepare {input:?}"
+        );
+    }
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn sql_native_sql_ansi_profile() {
+    let sidecar = config();
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect_noprompt(dbc, "DSN=mock;SqlDialect=ansi"),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let before = sidecar.reported();
+    let mapped = "SELECT UPPER(name) FROM t";
+    let (return_code, text, length) = native_sql_ansi(dbc, "SELECT {fn UCASE(name)} FROM t", 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some(mapped));
+    assert_eq!(length, mapped.len() as SQLINTEGER);
+    for input in [
+        "SELECT [col] FROM [t]",
+        "SELECT TOP 5 a FROM t",
+        "SELECT COUNT_BIG(*) FROM t",
+    ] {
+        let (return_code, text, _) = native_sql_ansi(dbc, input, 64);
+        assert_eq!(return_code, SQL_SUCCESS, "{input:?}");
+        assert_eq!(text.as_deref(), Some(input), "{input:?}");
+    }
+    assert_eq!(sidecar.reported(), before, "SQLNativeSql sends nothing");
+
+    let (return_code, text, length) = native_sql_ansi(dbc, "SELECT {fn UCASE(name)} FROM t", 10);
+    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    assert_eq!(text.as_deref(), Some(&mapped[..9]));
+    assert_eq!(length, mapped.len() as SQLINTEGER);
+
+    let mut input = ansi("SELECT {fn UCASE(name)} FROM t");
+    let (return_code, text, length) = native_sql(dbc, Some(input.as_mut_slice()), NTS, 0, true);
+    assert_eq!(return_code, SQL_SUCCESS, "null output");
+    assert_eq!(text, None);
+    assert_eq!(length, mapped.len() as SQLINTEGER);
+
+    let (return_code, text, _) = native_sql(dbc, None, NTS, 64, false);
+    assert_eq!(return_code, SQL_ERROR, "null input");
+    assert_eq!(text, None);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY009", "ansi native_sql null input");
+
+    if let Some(invalid) = invalid_cp_acp_byte() {
+        let mut bytes = b"SELECT ".to_vec();
+        bytes.push(invalid);
+        bytes.extend_from_slice(b" FROM t");
+        let length = bytes.len() as SQLINTEGER;
+        let (return_code, text, reported) =
+            native_sql(dbc, Some(bytes.as_mut_slice()), length, 64, false);
+        assert_eq!(return_code, SQL_ERROR, "invalid CP_ACP");
+        assert_eq!(text, None);
+        assert_eq!(reported, 0);
+        expect_sqlstate(
+            SQL_HANDLE_DBC,
+            dbc,
+            "22018",
+            "ansi native_sql invalid CP_ACP",
+        );
+    }
+    free_pair(env, dbc);
+
+    // Raw mode returns the input unchanged under the same ANSI profile.
+    let sidecar = config();
+    sidecar.set_mode("raw-sql");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect_noprompt(dbc, "DSN=mock;SqlDialect=ansi"),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let input = "SELECT {fn UCASE(name)} FROM t";
+    let (return_code, text, length) = native_sql_ansi(dbc, input, 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some(input));
+    assert_eq!(length, input.len() as SQLINTEGER);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn sql_native_sql_w_ansi_profile() {
+    let sidecar = config();
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect_noprompt(dbc, "DSN=mock;SqlDialect=ansi"),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let before = sidecar.reported();
+    let input = "SELECT {fn UCASE(name)} FROM t";
+    let mapped = "SELECT UPPER(name) FROM t";
+    let mut units = wide(input);
+    let length = units.len() as SQLINTEGER;
+    let (return_code, text, reported) =
+        native_sql_w(dbc, Some(units.as_mut_slice()), length, 64, false);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some(mapped));
+    assert_eq!(reported, mapped.encode_utf16().count() as SQLINTEGER);
+
+    let mut units = wide(input);
+    let (return_code, text, reported) =
+        native_sql_w(dbc, Some(units.as_mut_slice()), length, 10, false);
+    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    assert_eq!(text.as_deref(), Some(&mapped[..9]));
+    assert_eq!(reported, mapped.encode_utf16().count() as SQLINTEGER);
+
+    let mut input_units = wide("SELECT {fn UCASE(");
+    input_units.push(0xD800);
+    input_units.extend(wide("a)} FROM t"));
+    let mut expected = wide("SELECT UPPER(");
+    expected.push(0xD800);
+    expected.extend(wide("a) FROM t"));
+    let mut output = [0xAAAAu16; 64];
+    let mut out_length: SQLINTEGER = 0;
+    // SAFETY: the connection handle is live, the input is readable for its
+    // unit count, the output buffer is writable for its length, and the length
+    // pointer is valid.
+    let return_code = unsafe {
+        SQLNativeSqlW(
+            dbc,
+            input_units.as_mut_ptr(),
+            input_units.len() as SQLINTEGER,
+            output.as_mut_ptr(),
+            output.len() as SQLINTEGER,
+            &mut out_length,
+        )
+    };
+    assert_eq!(return_code, SQL_SUCCESS, "lone surrogate");
+    assert_eq!(out_length, expected.len() as SQLINTEGER);
+    assert_eq!(&output[..expected.len()], expected.as_slice());
+    assert_eq!(sidecar.reported(), before, "SQLNativeSqlW sends nothing");
+    free_pair(env, dbc);
+}
+
+#[test]
+fn sql_num_params_ansi_profile() {
+    let _sidecar = config();
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect_noprompt(dbc, "DSN=mock;SqlDialect=ansi"),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    for (query, expected) in [
+        ("select [?] from t", 1),
+        ("select ARRAY[?] from t", 1),
+        ("select [a]]?]", 1),
+        ("select [abc ?", 1),
+        ("select {fn UCASE(?)} from t", 1),
+        ("select {fn CONVERT(?, SQL_INTEGER)} from t", 1),
+        ("select {call myproc(?)}", 1),
+        ("select {? = call myproc(?)}", 2),
+        ("select '?'", 0),
+        ("select \"?\"", 0),
+        ("select 1 -- ?\n", 0),
+        ("select 1 /* ? /* nested ? */ */", 0),
+        ("select 'unterminated ?", 0),
+    ] {
+        prepare_ansi(stmt, query);
+        assert_eq!(num_params(stmt), (SQL_SUCCESS, expected), "{query:?}");
+    }
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn ansi_profile_strict_decode_both_modes() {
+    let Some(invalid) = invalid_cp_acp_byte() else {
+        return;
+    };
+    for raw in [false, true] {
+        let sidecar = config();
+        if raw {
+            sidecar.set_mode("raw-sql");
+        }
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        assert_eq!(
+            connect_noprompt(dbc, "DSN=mock;SqlDialect=ansi"),
+            SQL_SUCCESS,
+            "raw={raw}: {}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+        assert_eq!(stmt_return, SQL_SUCCESS);
+        let mut bytes = b"SELECT ".to_vec();
+        bytes.push(invalid);
+        bytes.extend_from_slice(b" FROM t");
+        let length = bytes.len() as SQLINTEGER;
+        let before = sidecar.reported();
+
+        assert_eq!(
+            exec_direct(stmt, Some(bytes.as_mut_slice()), length),
+            SQL_ERROR,
+            "raw={raw} exec_direct invalid CP_ACP"
+        );
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "22018", "ansi exec_direct");
+        assert_eq!(
+            prepare(stmt, Some(bytes.as_mut_slice()), length),
+            SQL_ERROR,
+            "raw={raw} prepare invalid CP_ACP"
+        );
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "22018", "ansi prepare");
+        let (return_code, text, reported) =
+            native_sql(dbc, Some(bytes.as_mut_slice()), length, 64, false);
+        assert_eq!(
+            return_code, SQL_ERROR,
+            "raw={raw} native_sql invalid CP_ACP"
+        );
+        assert_eq!(text, None);
+        assert_eq!(reported, 0);
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "22018", "ansi native_sql");
+        assert_eq!(
+            sidecar.reported(),
+            before,
+            "raw={raw}: invalid CP_ACP sends no request"
+        );
+        assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        free_pair(env, dbc);
+    }
+}
+
+#[test]
+fn sql_dialect_driver_key_ansi() {
+    let sidecar = config();
+    sidecar.set_driver_value("SqlDialect", "ansi");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect_noprompt(dbc, "DSN=mock;"),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    exec_ansi(stmt, "SELECT {fn UCASE(name)} FROM t");
+    assert_eq!(
+        last_exec_direct_query(&sidecar.reported()).as_deref(),
+        Some("SELECT UPPER(name) FROM t")
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    let (return_code, text, _) = native_sql_ansi(dbc, "SELECT {fn LCASE(name)} FROM t", 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("SELECT LOWER(name) FROM t"));
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn sql_dialect_dsn_override_ansi() {
+    let sidecar = config();
+    let mut values = BTreeMap::new();
+    values.insert("SqlDialect".to_owned(), "ansi".to_owned());
+    OdbcIni::from_env()
+        .write_dsn(Scope::User, "seam-ansi", "flex-odbc", &values)
+        .expect("seed the ANSI DSN");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect_noprompt(dbc, "DSN=seam-ansi;"),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    exec_ansi(stmt, "SELECT {fn UCASE(name)} FROM t");
+    assert_eq!(
+        last_exec_direct_query(&sidecar.reported()).as_deref(),
+        Some("SELECT UPPER(name) FROM t")
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
 }
