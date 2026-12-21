@@ -434,13 +434,13 @@ for `-SetLane`.
 ```
 
 `-Checkpoint <id> -Event <slug> -Detail <text>` takes the queue lock and
-appends a progress event. Two events also capture git state from `-RepoRoot`
+appends a progress event. Three events also capture git state from `-RepoRoot`
 (default: the worktree containing the script): `fixture-committed` /
-`fixture_committed` records `commit` (HEAD), and `reviewer-start` records `tip`
-(HEAD) and `status` (`git status --porcelain`, normalized to `\n` line
-endings). Run the checkpoint from the task worktree so the captured HEAD is the
-task branch tip, not the primary checkout's HEAD. The runner's fixture-freeze
-and reviewer-tree guards read these fields.
+`fixture_committed` and `review-fix-done` record `commit` (HEAD), and
+`reviewer-start` records `tip` (HEAD) and `status` (`git status --porcelain`,
+normalized to `\n` line endings). Run the checkpoint from the task worktree so
+the captured HEAD is the task branch tip, not the primary checkout's HEAD. The
+runner's fixture-freeze and reviewer-tree guards read these fields.
 
 `-Remove <id>` takes the queue lock, refuses a `claimed` task with an error
 and writes nothing, otherwise drops the record and saves through the same
@@ -696,8 +696,11 @@ Conflicting paths are computed locally with
 `git merge-tree --write-tree --name-only --no-messages origin/main
 origin/<branch>` after a `git fetch`, falling back to the local `<branch>` when
 the remote ref does not exist; it writes tree objects but changes no worktree.
-`--no-messages` keeps `Auto-merging` and `CONFLICT` diagnostics out of the path
-list. Repair is bounded by the queue setting `conflict_repair_attempts`
+The output is read with `core.quotepath=false` and decoded as UTF-8 so a
+non-ASCII conflicting path is not quoted, and merge-tree's non-zero conflict
+exit still yields its stdout. `--no-messages` keeps `Auto-merging` and
+`CONFLICT` diagnostics out of the path list. Repair is bounded by the queue
+setting `conflict_repair_attempts`
 (integer, `1` when absent, `0` disables), counted per delivery attempt. A failed
 or exhausted repair blocks the task immediately instead of retrying; the
 blocked-task recovery pass then decides what to do. Each repair attempt works
@@ -737,7 +740,9 @@ like this:
   the runner runs the path-scoped gate on the final tip. The runner additionally
   verifies that the fix commit descends from the replay parent, is the only
   commit on top of it, touches no forbidden path, the worktree is on the task
-  branch, and the tree is clean. The single force-push then carries the replay
+  branch, and the tree is clean. The fix's changed paths are read raw
+  (`core.quotepath=false`, NUL-delimited, `--no-renames`, UTF-8 decoded) so a
+  non-ASCII or renamed forbidden path is refused. The single force-push then carries the replay
   plus the fix, saving one full CI round. A failed combined fix or gate leaves
   the task blocked for triage and is not pushed;
 - only after that verification does the runner push, with the recorded remote
@@ -927,8 +932,9 @@ when the operator applies `docs/agent-changes/reviewer-readonly-hooks.md`.
 - `-SelfTest` runs the deterministic cases in temp repositories.
 
 `queue-control.ps1 -Checkpoint` records `commit` at `fixture-committed` /
-`fixture_committed` and `tip` and `status` at `reviewer-start` (see the
-checkpoint fields above). The runner reads them in two guards:
+`fixture_committed` and `review-fix-done`, and `tip` and `status` at
+`reviewer-start` (see the checkpoint fields above). The runner reads them in
+two guards:
 
 - `Test-FixtureFreezeForTask` resolves the task branch tip and runs
   `check-fixture-freeze.ps1 -FixtureCommit <recorded> -Head <task-branch-tip>`.
@@ -944,8 +950,21 @@ checkpoint fields above). The runner reads them in two guards:
   fail with `reviewer-start has no recorded tip/status`; a tip change reports
   `tip <recorded> -> <branch-tip>`; a status change reports
   `working tree changed during review`. A `triage-fix` event recorded after the
-  last `reviewer-start` whose `commit` is the task branch tip is accepted: the
-  runner gated that commit and it advances the tip past the reviewed snapshot.
+  last `reviewer-start` whose `commit` is the task branch tip is accepted only
+  when that commit differs from the recorded `tip` and the recorded `tip` is an
+  ancestor of it (an amend or rebase is refused): the runner gated that commit
+  and it advances the tip past the reviewed snapshot. When the recorded commit
+  equals the recorded `tip`, the event does not bypass the working-tree status
+  check.
+  A `review-fix-done` event recorded after the last `reviewer-start` is also
+  accepted: when it records a `commit`, the branch tip must equal that commit,
+  the commit must differ from the recorded `tip`, and the recorded `tip` must
+  be an ancestor of it (an amend or rebase is refused); a legacy
+  `review-fix-done` without a `commit` accepts only an immediate child of the
+  recorded `tip` (one commit, not a later unrelated commit). An unchanged tip,
+  including a recorded commit equal to the recorded `tip`, still runs the
+  working-tree status check.
+  A `review-fix-done` before the last `reviewer-start` is ignored.
   The reviewer must use `$env:TEMP` for scratch files or clean them up, because
   untracked files count.
 
@@ -1040,7 +1059,34 @@ detected conflicting paths.
   `.github/workflows/`). A workflow change is refused with a pointer to
   `repair`, so the architect/coder owns it. A `scripts/` path is allowed only when it overlaps the
   task's declared `touches` (so a tooling task can fix its own script), never
-  for a normal task. A green runner gate then sets the task to
+  for a normal task. A triage fix may merge `origin/main` and then commit the
+  fix on top, so the merge commit is not necessarily the tip. The runner
+  fetches `origin` first and finds the newest merge commit on the first-parent
+  chain in `OldTip..commit`; it treats only a non-first parent of that merge
+  that is `origin/main` or an ancestor of it as the merged upstream base. Paths
+  the merge brings in unchanged from that parent are excluded from the
+  forbidden-path and `scripts/` checks, while the fix's own changes remain
+  subject to them. A parent ahead of `origin/main` is not upstream, and a range
+  with no merge commit (a non-merge or fast-forward commit) treats every path
+  as its own. The fix's own paths are the net diff `OldTip..commit` plus paths
+  in `mainParent..commit` that are also upstream, so a merge resolution that
+  deletes an upstream path (or keeps a path upstream deleted) is still checked
+  even when `OldTip..commit` is empty; the empty-change refusal applies only
+  when both the net diff and the fix's own paths are empty. A path is excluded
+  only when it is upstream and its full tree entry (content and mode) is
+  identical to the current `origin/main` tip, not merely to the merged parent:
+  merging an old ancestor of `origin/main` cannot hide a path `origin/main` has
+  since deleted. Without `origin/main`, every candidate path is the fix's own.
+  A diff that cannot be read fails closed: an unreadable upstream diff excludes
+  nothing, and an unreadable merge-changed diff treats every upstream path as
+  the fix's own. Changed paths are read raw (`core.quotepath=false`,
+  NUL-delimited, `--no-renames`, with git's stdout decoded as UTF-8 rather than
+  the OEM console code page) so non-ASCII paths reach the checks and both sides
+  of a rename are listed; a mode-only change, addition, or deletion is the
+  fix's own. The runner gate is scoped to the union of the net changed paths
+  and the fix's own paths, so it sees merge-resolution changes to upstream
+  paths too.
+  A green runner gate then sets the task to
   `pending` at stage `reviewed` with `attempts = 0` and records a `triage-fix`
   event; delivery pushes, opens/updates the PR, and merges. A refused fix
   records `triage escalate: fix refused: <reason>` with a settling `triage`

@@ -1396,6 +1396,38 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual (Get-ConflictMergeRef 'feat/x' $true) 'origin/feat/x' 'conflict-classification' 'the remote tip is preferred'
     Assert-TlEqual (Get-ConflictMergeRef 'feat/x' $false) 'feat/x' 'conflict-classification' 'the local branch is the fallback'
     Assert-TlEqual (Get-ConflictMergeRef '' $true) '' 'conflict-classification' 'no branch has no merge ref'
+    # A non-ASCII conflicting path is read raw (core.quotepath=false, UTF-8),
+    # not quoted by git's default core.quotepath.
+    $conflictRepo = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-conflict-' + [guid]::NewGuid().ToString('N'))
+    $savedConflictRoot = $script:RepoRoot
+    try {
+        New-Item -ItemType Directory -Path $conflictRepo -Force | Out-Null
+        & git -C $conflictRepo init -q -b main 2>$null
+        & git -C $conflictRepo config user.name 'selftest'
+        & git -C $conflictRepo config user.email 'selftest@example.invalid'
+        & git -C $conflictRepo config core.autocrlf false
+        New-Item -ItemType Directory -Path (Join-Path $conflictRepo 'docs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $conflictRepo 'docs/é.md') -Value 'base' -Encoding utf8
+        & git -C $conflictRepo add -- 'docs/é.md'
+        & git -C $conflictRepo commit -q -m 'base'
+        & git -C $conflictRepo checkout -q -b feat/conflict
+        Set-Content -LiteralPath (Join-Path $conflictRepo 'docs/é.md') -Value 'branch' -Encoding utf8
+        & git -C $conflictRepo add -- 'docs/é.md'
+        & git -C $conflictRepo commit -q -m 'branch change'
+        & git -C $conflictRepo checkout -q main
+        Set-Content -LiteralPath (Join-Path $conflictRepo 'docs/é.md') -Value 'main' -Encoding utf8
+        & git -C $conflictRepo add -- 'docs/é.md'
+        & git -C $conflictRepo commit -q -m 'main change'
+        $conflictMain = ((& git -C $conflictRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $conflictRepo update-ref refs/remotes/origin/main $conflictMain
+        $script:RepoRoot = $conflictRepo
+        $conflictPaths = @(Get-ConflictingPaths 'feat/conflict')
+        Assert-TlTrue ($conflictPaths -contains 'docs/é.md') 'conflict-classification' ("a non-ASCII conflicting path is decoded raw; got: $($conflictPaths -join ', ')")
+        Assert-TlEqual (@($conflictPaths | Where-Object { ([string]$_).StartsWith('"') }).Count) 0 'conflict-classification' 'a non-ASCII conflicting path is not quoted'
+    } finally {
+        $script:RepoRoot = $savedConflictRoot
+        Remove-Item -LiteralPath $conflictRepo -Recurse -Force -ErrorAction SilentlyContinue
+    }
     Write-Host 'PASS conflict-classification'
 
     # --- task-branch-gate --------------------------------------------------
@@ -1530,6 +1562,34 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'fix: other' @('Harness: mirror') @('Harness: mirror') @('sdk/a.rs') $true $true $true $true) -like '*exactly one fix commit*') 'combined-replay-fix' 'multiple fix commits are refused'
     Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('other') @('sdk/a.rs') $true $true $true $true) -like '*missing*') 'combined-replay-fix' 'a replay that drops a reviewed subject is refused'
     Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('scripts/x.ps1') $true $true $true $true) -like '*outside the task touches*') 'combined-replay-fix' 'an undeclared scripts/ path is refused'
+    # A non-ASCII forbidden path in the combined replay fix must reach the
+    # refusal check raw, not quoted by git's default core.quotepath.
+    $crRepo = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-cr-' + [guid]::NewGuid().ToString('N'))
+    $savedCrRoot = $script:RepoRoot
+    try {
+        New-Item -ItemType Directory -Path $crRepo -Force | Out-Null
+        & git -C $crRepo init -q -b main 2>$null
+        & git -C $crRepo config user.name 'selftest'
+        & git -C $crRepo config user.email 'selftest@example.invalid'
+        & git -C $crRepo config core.autocrlf false
+        Set-Content -LiteralPath (Join-Path $crRepo 'base.txt') -Value 'base' -Encoding utf8
+        & git -C $crRepo add -- base.txt
+        & git -C $crRepo commit -q -m 'base'
+        $crReplay = ((& git -C $crRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        New-Item -ItemType Directory -Path (Join-Path $crRepo 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $crRepo 'docs/test-specs/é.md') -Value 'forbidden' -Encoding utf8
+        & git -C $crRepo add -- 'docs/test-specs/é.md'
+        & git -C $crRepo commit -q -m 'fix: forbidden non-ascii path'
+        $crTip = ((& git -C $crRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $script:RepoRoot = $crRepo
+        $crPaths = @(Get-CombinedReplayFixPaths $crReplay $crTip)
+        Assert-TlTrue ($crPaths -contains 'docs/test-specs/é.md') 'combined-replay-fix' ("a non-ASCII path is decoded raw; got: $($crPaths -join ', ')")
+        $crRefusal = Get-CombinedReplayFixRefusal $fixTask $crTip $crReplay 'fix: forbidden non-ascii path' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') $crPaths $true $true $true $true
+        Assert-TlTrue ($crRefusal -like 'fix touches a forbidden path: docs/test-specs/*') 'combined-replay-fix' ("a non-ASCII forbidden path is refused raw; got: $crRefusal")
+    } finally {
+        $script:RepoRoot = $savedCrRoot
+        Remove-Item -LiteralPath $crRepo -Recurse -Force -ErrorAction SilentlyContinue
+    }
     Write-Host 'PASS combined-replay-fix'
 
     # --- triage-fix-gate ---------------------------------------------------
@@ -1550,6 +1610,17 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true $true $false) -like '*not on the task branch*') 'triage-fix-gate' 'a commit on another branch is refused'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('.github/workflows/ci.yml') $true $true) -like 'fix touches a forbidden path*return repair*') 'triage-fix-gate' 'a ci.yml fix is refused and points to repair'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('.github/workflows/codeql.yml') $true $true) -like 'fix touches a forbidden path*return repair*') 'triage-fix-gate' 'another workflow fix is refused and points to repair'
+    # A triage fix may merge origin/main; upstream paths the merge brings in
+    # unchanged are excluded from the forbidden-path and scripts/ checks.
+    $mergePaths = @('scripts/check-adr-grill.ps1', 'docs/test-specs/x.md')
+    Assert-TlEqual (Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' $mergePaths $true $true $true $true @()) '' 'triage-fix-gate' 'a pure merge of origin/main is allowed'
+    Assert-TlEqual (Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' $mergePaths $true $true $true $true @('sdk/a.rs')) '' 'triage-fix-gate' 'a merge of origin/main with an own sdk change is allowed'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' $mergePaths $true $true $true $true @('docs/test-specs/x.md')) -like 'fix touches a forbidden path*') 'triage-fix-gate' 'a forbidden path in FixPaths is still refused'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' $mergePaths $true $true $true $true @('scripts/check-adr-grill.ps1')) -like 'fix touches a scripts/ path outside the task touches*') 'triage-fix-gate' 'an undeclared scripts/ path in FixPaths is still refused'
+    # A merge-resolution delete has an empty net diff but a non-empty FixPaths;
+    # it must reach the forbidden-path check, not be refused as "changed no files".
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @() $true $true $true $true @('docs/test-specs/x.md')) -like 'fix touches a forbidden path: docs/test-specs/x.md*') 'triage-fix-gate' 'a merge-resolution delete of a forbidden path is refused by the forbidden-path check'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @() $true $true $true $true @()) -like '*changed no files*') 'triage-fix-gate' 'an empty net diff and empty FixPaths is refused as changed no files'
     Write-Host 'PASS triage-fix-gate'
 
     # --- identical-delivery-guard ------------------------------------------
@@ -2837,6 +2908,28 @@ Done.
         Assert-TrEqual ([string]$record2.status) 'blocked' 'triage-fix-routing' 'a refused fix stays blocked'
         Assert-TrTrue (-not (Test-TaskNeedsTriage $record2)) 'triage-fix-routing' 'a refused fix is settled'
         Assert-TrEqual (@($record2.progress | Where-Object { [string]$_.event -eq 'triage' }).Count) 1 'triage-fix-routing' 'a refused fix records a settling triage event'
+
+        # A forbidden non-ASCII path must reach the forbidden-path check raw,
+        # not quoted by git's default core.quotepath.
+        New-Item -ItemType Directory -Path (Join-Path $fixDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $fixDir 'docs/test-specs/é.md') -Value 'forbidden' -Encoding utf8
+        & git -C $fixDir add -- 'docs/test-specs/é.md'
+        & git -C $fixDir commit -q -m 'forbidden non-ascii path'
+        $nonAsciiTip = ((& git -C $fixDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $queue = Read-Queue
+        $queue.tasks = @($queue.tasks) + [pscustomobject]@{
+            id = 'fix3'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+            branch = 'feat/fix'; queue = 1; last_error = 'checks failed'
+            claimed_at = $null; claimed_by_pid = $null; progress = @()
+        }
+        Save-Queue $queue
+        Invoke-TriageVerdict 'fix3' ([pscustomobject]@{
+                Action = 'fix'; Reason = 'forbidden path'; Evidence = 'e'
+                Commit = $nonAsciiTip; Gate = ''; Substantive = $false
+            }) '' $newTip
+        $record3 = Find-Task (Read-Queue) 'fix3'
+        Assert-TrEqual ([string]$record3.status) 'blocked' 'triage-fix-routing' 'a forbidden non-ASCII path fix stays blocked'
+        Assert-TrTrue ([string]$record3.last_error -like 'triage escalate: fix refused: fix touches a forbidden path: docs/test-specs/*') 'triage-fix-routing' ("a forbidden non-ASCII path is refused raw; got: $($record3.last_error)")
     } finally {
         $script:RepoRoot = $savedRepoRoot
         $script:QueuePath = $savedQueuePath
@@ -2845,6 +2938,404 @@ Done.
         Remove-Item -LiteralPath $fixDir -Recurse -Force -ErrorAction SilentlyContinue
     }
     Write-Host 'PASS triage-fix-routing'
+
+    # --- triage-fix-own-paths ----------------------------------------------
+    # A triage fix may merge origin/main; paths the merge brings in unchanged
+    # from origin/main are not the fix's own changes.
+    function Initialize-OwnRepo([string]$Path) {
+        New-Item -ItemType Directory -Path $Path -Force | Out-Null
+        & git -C $Path init -q -b main 2>$null
+        & git -C $Path config user.name 'selftest'
+        & git -C $Path config user.email 'selftest@example.invalid'
+        & git -C $Path config core.autocrlf false
+        Set-Content -LiteralPath (Join-Path $Path 'base.txt') -Value 'base' -Encoding utf8
+        & git -C $Path add -- base.txt
+        & git -C $Path commit -q -m 'base'
+        return ((& git -C $Path rev-parse HEAD) | Select-Object -First 1).Trim()
+    }
+
+    function Get-OwnChangedPaths([string]$Path, [string]$From, [string]$To) {
+        $raw = Get-GitUtf8Text $Path @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', '--no-renames', ("{0}..{1}" -f $From, $To))
+        return @(([string]$raw) -split "`0" | Where-Object { $_ })
+    }
+
+    $ownRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-own-' + [guid]::NewGuid().ToString('N'))
+    $savedRepoRoot = $script:RepoRoot
+    try {
+        # A merge of origin/main excludes upstream paths and keeps the fix's own.
+        $ownDir = Join-Path $ownRoot 'merge'
+        [void](Initialize-OwnRepo $ownDir)
+        & git -C $ownDir checkout -q -b feat/own
+        Set-Content -LiteralPath (Join-Path $ownDir 'branch.txt') -Value 'branch' -Encoding utf8
+        & git -C $ownDir add -- branch.txt
+        & git -C $ownDir commit -q -m 'branch commit'
+        $oldTip = ((& git -C $ownDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $ownDir checkout -q main
+        New-Item -ItemType Directory -Path (Join-Path $ownDir 'scripts') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $ownDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $ownDir 'scripts/check-adr-grill.ps1') -Value 'upstream' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $ownDir 'docs/test-specs/x.md') -Value 'upstream' -Encoding utf8
+        & git -C $ownDir add -- scripts/check-adr-grill.ps1 docs/test-specs/x.md
+        & git -C $ownDir commit -q -m 'upstream'
+        $mainSha = ((& git -C $ownDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $ownDir update-ref refs/remotes/origin/main $mainSha
+        & git -C $ownDir checkout -q feat/own
+        & git -C $ownDir merge -q --no-commit --no-ff origin/main 2>$null
+        Set-Content -LiteralPath (Join-Path $ownDir 'own.txt') -Value 'own' -Encoding utf8
+        & git -C $ownDir add -- own.txt
+        & git -C $ownDir commit -q -m 'merge origin/main and fix'
+        $fixCommit = ((& git -C $ownDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $changed = @(Get-OwnChangedPaths $ownDir $oldTip $fixCommit)
+        $script:RepoRoot = $ownDir
+        $own = @(Get-TriageFixOwnPaths $oldTip $fixCommit $changed)
+        Assert-TrTrue ($own -contains 'own.txt') 'triage-fix-own-paths' 'the fix''s own changed path is kept'
+        Assert-TrTrue ($own -notcontains 'scripts/check-adr-grill.ps1') 'triage-fix-own-paths' 'an upstream scripts/ path is excluded'
+        Assert-TrTrue ($own -notcontains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'an upstream docs/test-specs/ path is excluded'
+        Assert-TrEqual $own.Count 1 'triage-fix-own-paths' 'only the fix''s own path remains'
+
+        # Get-GitUtf8Text returns $null on a non-zero exit by default and
+        # returns stdout plus the exit code when -AllowNonZero is set.
+        $missingRef = Get-GitUtf8Text $ownDir @('rev-parse', '--verify', '--quiet', 'refs/heads/no-such-ref')
+        Assert-TrTrue ($null -eq $missingRef) 'triage-fix-own-paths' 'Get-GitUtf8Text returns null on a non-zero exit by default'
+        $missingExit = 0
+        $allowedRef = Get-GitUtf8Text $ownDir @('rev-parse', '--verify', '--quiet', 'refs/heads/no-such-ref') -AllowNonZero -ExitCode ([ref]$missingExit)
+        Assert-TrTrue (($null -ne $allowedRef) -and ($missingExit -ne 0)) 'triage-fix-own-paths' 'Get-GitUtf8Text returns stdout and the exit code with -AllowNonZero'
+
+        # The documented triage workflow merges origin/main and then commits
+        # the fix on top, so the merge commit is not the tip.
+        $pullDir = Join-Path $ownRoot 'pull'
+        [void](Initialize-OwnRepo $pullDir)
+        & git -C $pullDir checkout -q -b feat/own
+        Set-Content -LiteralPath (Join-Path $pullDir 'branch.txt') -Value 'branch' -Encoding utf8
+        & git -C $pullDir add -- branch.txt
+        & git -C $pullDir commit -q -m 'branch commit'
+        $pullOldTip = ((& git -C $pullDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $pullDir checkout -q main
+        New-Item -ItemType Directory -Path (Join-Path $pullDir 'scripts') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $pullDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $pullDir 'scripts/check-adr-grill.ps1') -Value 'upstream' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $pullDir 'docs/test-specs/x.md') -Value 'upstream' -Encoding utf8
+        & git -C $pullDir add -- scripts/check-adr-grill.ps1 docs/test-specs/x.md
+        & git -C $pullDir commit -q -m 'upstream'
+        $pullMain = ((& git -C $pullDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $pullDir update-ref refs/remotes/origin/main $pullMain
+        & git -C $pullDir checkout -q feat/own
+        & git -C $pullDir merge -q --no-commit --no-ff origin/main 2>$null
+        & git -C $pullDir commit -q -m 'merge origin/main'
+        Set-Content -LiteralPath (Join-Path $pullDir 'own.txt') -Value 'own' -Encoding utf8
+        & git -C $pullDir add -- own.txt
+        & git -C $pullDir commit -q -m 'fix commit after merge'
+        $pullFix = ((& git -C $pullDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $pullChanged = @(Get-OwnChangedPaths $pullDir $pullOldTip $pullFix)
+        $script:RepoRoot = $pullDir
+        $own = @(Get-TriageFixOwnPaths $pullOldTip $pullFix $pullChanged)
+        Assert-TrTrue ($own -contains 'own.txt') 'triage-fix-own-paths' 'a fix commit after a merge keeps its own path'
+        Assert-TrTrue ($own -notcontains 'scripts/check-adr-grill.ps1') 'triage-fix-own-paths' 'a fix commit after a merge excludes upstream scripts/ paths'
+        Assert-TrTrue ($own -notcontains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'a fix commit after a merge excludes upstream docs/test-specs/ paths'
+        Assert-TrEqual $own.Count 1 'triage-fix-own-paths' 'a fix commit after a merge leaves only the fix''s own path'
+
+        # A fix commit after a merge that modifies an upstream path keeps it as
+        # its own.
+        $pullModDir = Join-Path $ownRoot 'pull-modified'
+        [void](Initialize-OwnRepo $pullModDir)
+        & git -C $pullModDir checkout -q -b feat/own
+        Set-Content -LiteralPath (Join-Path $pullModDir 'branch.txt') -Value 'branch' -Encoding utf8
+        & git -C $pullModDir add -- branch.txt
+        & git -C $pullModDir commit -q -m 'branch commit'
+        $pullModOldTip = ((& git -C $pullModDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $pullModDir checkout -q main
+        New-Item -ItemType Directory -Path (Join-Path $pullModDir 'scripts') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $pullModDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $pullModDir 'scripts/check-adr-grill.ps1') -Value 'upstream' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $pullModDir 'docs/test-specs/x.md') -Value 'upstream' -Encoding utf8
+        & git -C $pullModDir add -- scripts/check-adr-grill.ps1 docs/test-specs/x.md
+        & git -C $pullModDir commit -q -m 'upstream'
+        $pullModMain = ((& git -C $pullModDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $pullModDir update-ref refs/remotes/origin/main $pullModMain
+        & git -C $pullModDir checkout -q feat/own
+        & git -C $pullModDir merge -q --no-commit --no-ff origin/main 2>$null
+        & git -C $pullModDir commit -q -m 'merge origin/main'
+        Set-Content -LiteralPath (Join-Path $pullModDir 'scripts/check-adr-grill.ps1') -Value 'fix' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $pullModDir 'own.txt') -Value 'own' -Encoding utf8
+        & git -C $pullModDir add -- scripts/check-adr-grill.ps1 own.txt
+        & git -C $pullModDir commit -q -m 'fix commit modifies upstream path'
+        $pullModFix = ((& git -C $pullModDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $pullModChanged = @(Get-OwnChangedPaths $pullModDir $pullModOldTip $pullModFix)
+        $script:RepoRoot = $pullModDir
+        $own = @(Get-TriageFixOwnPaths $pullModOldTip $pullModFix $pullModChanged)
+        Assert-TrTrue ($own -contains 'scripts/check-adr-grill.ps1') 'triage-fix-own-paths' 'a fix commit after a merge that modifies an upstream path keeps it as own'
+        Assert-TrTrue ($own -contains 'own.txt') 'triage-fix-own-paths' 'the fix''s own path is kept beside the modified upstream path after a merge'
+        Assert-TrTrue ($own -notcontains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'an unchanged upstream path is still excluded after a merge'
+        Assert-TrEqual $own.Count 2 'triage-fix-own-paths' 'only the modified upstream path and the own path remain after a merge'
+
+        # origin/main moved forward after the merge: the merged parent is now
+        # behind origin/main and is still recognized as upstream.
+        $script:RepoRoot = $ownDir
+        & git -C $ownDir checkout -q main
+        Set-Content -LiteralPath (Join-Path $ownDir 'later.txt') -Value 'later' -Encoding utf8
+        & git -C $ownDir add -- later.txt
+        & git -C $ownDir commit -q -m 'later upstream'
+        $laterMain = ((& git -C $ownDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $ownDir update-ref refs/remotes/origin/main $laterMain
+        $own = @(Get-TriageFixOwnPaths $oldTip $fixCommit $changed)
+        Assert-TrTrue ($own -contains 'own.txt') 'triage-fix-own-paths' 'a moved origin/main keeps the fix''s own path'
+        Assert-TrTrue ($own -notcontains 'scripts/check-adr-grill.ps1') 'triage-fix-own-paths' 'a moved origin/main still excludes upstream scripts/ paths'
+        Assert-TrTrue ($own -notcontains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'a moved origin/main still excludes upstream docs/test-specs/ paths'
+        Assert-TrEqual $own.Count 1 'triage-fix-own-paths' 'a moved origin/main leaves only the fix''s own path'
+
+        # A merged parent ahead of origin/main is not upstream: a forbidden path
+        # it smuggles stays the fix's own and is checked.
+        $smuggleDir = Join-Path $ownRoot 'smuggle'
+        [void](Initialize-OwnRepo $smuggleDir)
+        & git -C $smuggleDir checkout -q -b feat/own
+        Set-Content -LiteralPath (Join-Path $smuggleDir 'branch.txt') -Value 'branch' -Encoding utf8
+        & git -C $smuggleDir add -- branch.txt
+        & git -C $smuggleDir commit -q -m 'branch commit'
+        $smuggleOldTip = ((& git -C $smuggleDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $smuggleDir checkout -q main
+        New-Item -ItemType Directory -Path (Join-Path $smuggleDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $smuggleDir 'docs/test-specs/upstream.md') -Value 'upstream' -Encoding utf8
+        & git -C $smuggleDir add -- docs/test-specs/upstream.md
+        & git -C $smuggleDir commit -q -m 'upstream'
+        $smuggleMain = ((& git -C $smuggleDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $smuggleDir update-ref refs/remotes/origin/main $smuggleMain
+        Set-Content -LiteralPath (Join-Path $smuggleDir 'docs/test-specs/smuggled.md') -Value 'smuggled' -Encoding utf8
+        & git -C $smuggleDir add -- docs/test-specs/smuggled.md
+        & git -C $smuggleDir commit -q -m 'smuggled forbidden path'
+        & git -C $smuggleDir checkout -q feat/own
+        & git -C $smuggleDir merge -q --no-commit --no-ff main 2>$null
+        Set-Content -LiteralPath (Join-Path $smuggleDir 'own.txt') -Value 'own' -Encoding utf8
+        & git -C $smuggleDir add -- own.txt
+        & git -C $smuggleDir commit -q -m 'merge ahead of origin/main'
+        $smuggleFix = ((& git -C $smuggleDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $smuggleChanged = @(Get-OwnChangedPaths $smuggleDir $smuggleOldTip $smuggleFix)
+        $script:RepoRoot = $smuggleDir
+        $own = @(Get-TriageFixOwnPaths $smuggleOldTip $smuggleFix $smuggleChanged)
+        Assert-TrTrue ($own -contains 'docs/test-specs/smuggled.md') 'triage-fix-own-paths' 'a parent ahead of origin/main is not treated as upstream'
+        Assert-TrTrue ($own -contains 'docs/test-specs/upstream.md') 'triage-fix-own-paths' 'a parent ahead of origin/main keeps all merged paths as own'
+        Assert-TrEqual $own.Count $smuggleChanged.Count 'triage-fix-own-paths' 'a parent ahead of origin/main returns every changed path'
+
+        # A fix that modifies an upstream path keeps it as its own.
+        $modifiedDir = Join-Path $ownRoot 'modified'
+        [void](Initialize-OwnRepo $modifiedDir)
+        & git -C $modifiedDir checkout -q -b feat/own
+        Set-Content -LiteralPath (Join-Path $modifiedDir 'branch.txt') -Value 'branch' -Encoding utf8
+        & git -C $modifiedDir add -- branch.txt
+        & git -C $modifiedDir commit -q -m 'branch commit'
+        $modifiedOldTip = ((& git -C $modifiedDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $modifiedDir checkout -q main
+        New-Item -ItemType Directory -Path (Join-Path $modifiedDir 'scripts') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $modifiedDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $modifiedDir 'scripts/check-adr-grill.ps1') -Value 'upstream' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $modifiedDir 'docs/test-specs/x.md') -Value 'upstream' -Encoding utf8
+        & git -C $modifiedDir add -- scripts/check-adr-grill.ps1 docs/test-specs/x.md
+        & git -C $modifiedDir commit -q -m 'upstream'
+        $modifiedMain = ((& git -C $modifiedDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $modifiedDir update-ref refs/remotes/origin/main $modifiedMain
+        & git -C $modifiedDir checkout -q feat/own
+        & git -C $modifiedDir merge -q --no-commit --no-ff origin/main 2>$null
+        Set-Content -LiteralPath (Join-Path $modifiedDir 'scripts/check-adr-grill.ps1') -Value 'fix' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $modifiedDir 'own.txt') -Value 'own' -Encoding utf8
+        & git -C $modifiedDir add -- scripts/check-adr-grill.ps1 own.txt
+        & git -C $modifiedDir commit -q -m 'merge and modify upstream path'
+        $modifiedFix = ((& git -C $modifiedDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $modifiedChanged = @(Get-OwnChangedPaths $modifiedDir $modifiedOldTip $modifiedFix)
+        $script:RepoRoot = $modifiedDir
+        $own = @(Get-TriageFixOwnPaths $modifiedOldTip $modifiedFix $modifiedChanged)
+        Assert-TrTrue ($own -contains 'scripts/check-adr-grill.ps1') 'triage-fix-own-paths' 'a modified upstream path is the fix''s own'
+        Assert-TrTrue ($own -contains 'own.txt') 'triage-fix-own-paths' 'the fix''s own path is kept beside a modified upstream path'
+        Assert-TrTrue ($own -notcontains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'an unchanged upstream path is still excluded'
+        Assert-TrEqual $own.Count 2 'triage-fix-own-paths' 'only the modified upstream path and the own path remain'
+
+        # A non-merge commit returns all paths.
+        $nonMergeDir = Join-Path $ownRoot 'nonmerge'
+        [void](Initialize-OwnRepo $nonMergeDir)
+        & git -C $nonMergeDir checkout -q -b feat/own
+        Set-Content -LiteralPath (Join-Path $nonMergeDir 'branch.txt') -Value 'branch' -Encoding utf8
+        & git -C $nonMergeDir add -- branch.txt
+        & git -C $nonMergeDir commit -q -m 'branch commit'
+        $nonMergeOldTip = ((& git -C $nonMergeDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        New-Item -ItemType Directory -Path (Join-Path $nonMergeDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $nonMergeDir 'docs/test-specs/x.md') -Value 'x' -Encoding utf8
+        & git -C $nonMergeDir add -- docs/test-specs/x.md
+        & git -C $nonMergeDir commit -q -m 'non-merge fix'
+        $nonMergeFix = ((& git -C $nonMergeDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $nonMergeChanged = @(Get-OwnChangedPaths $nonMergeDir $nonMergeOldTip $nonMergeFix)
+        $script:RepoRoot = $nonMergeDir
+        $own = @(Get-TriageFixOwnPaths $nonMergeOldTip $nonMergeFix $nonMergeChanged)
+        Assert-TrTrue ($own -contains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'a non-merge commit returns all paths'
+        Assert-TrEqual $own.Count $nonMergeChanged.Count 'triage-fix-own-paths' 'a non-merge commit keeps every changed path'
+
+        # A fast-forward merge is a single-parent commit and returns all paths.
+        $ffDir = Join-Path $ownRoot 'ff'
+        $ffBase = Initialize-OwnRepo $ffDir
+        & git -C $ffDir checkout -q -b feat/own
+        & git -C $ffDir checkout -q main
+        New-Item -ItemType Directory -Path (Join-Path $ffDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $ffDir 'docs/test-specs/x.md') -Value 'x' -Encoding utf8
+        & git -C $ffDir add -- docs/test-specs/x.md
+        & git -C $ffDir commit -q -m 'upstream'
+        $ffMain = ((& git -C $ffDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $ffDir update-ref refs/remotes/origin/main $ffMain
+        & git -C $ffDir checkout -q feat/own
+        & git -C $ffDir merge -q --ff-only main 2>$null
+        $ffFix = ((& git -C $ffDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $ffChanged = @(Get-OwnChangedPaths $ffDir $ffBase $ffFix)
+        $script:RepoRoot = $ffDir
+        $own = @(Get-TriageFixOwnPaths $ffBase $ffFix $ffChanged)
+        Assert-TrTrue ($own -contains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'a fast-forward merge returns all paths'
+        Assert-TrEqual $own.Count $ffChanged.Count 'triage-fix-own-paths' 'a fast-forward merge keeps every changed path'
+
+        # A non-ASCII path is not quoted and a fix's own change to a forbidden
+        # non-ASCII path that origin/main also changed stays its own.
+        $nonAsciiDir = Join-Path $ownRoot 'nonascii'
+        [void](Initialize-OwnRepo $nonAsciiDir)
+        & git -C $nonAsciiDir checkout -q -b feat/own
+        Set-Content -LiteralPath (Join-Path $nonAsciiDir 'branch.txt') -Value 'branch' -Encoding utf8
+        & git -C $nonAsciiDir add -- branch.txt
+        & git -C $nonAsciiDir commit -q -m 'branch commit'
+        $nonAsciiOldTip = ((& git -C $nonAsciiDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $nonAsciiDir checkout -q main
+        New-Item -ItemType Directory -Path (Join-Path $nonAsciiDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $nonAsciiDir 'docs/test-specs/é.md') -Value 'upstream' -Encoding utf8
+        & git -C $nonAsciiDir add -- 'docs/test-specs/é.md'
+        & git -C $nonAsciiDir commit -q -m 'upstream non-ascii'
+        $nonAsciiMain = ((& git -C $nonAsciiDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $nonAsciiDir update-ref refs/remotes/origin/main $nonAsciiMain
+        & git -C $nonAsciiDir checkout -q feat/own
+        & git -C $nonAsciiDir merge -q --no-commit --no-ff origin/main 2>$null
+        Set-Content -LiteralPath (Join-Path $nonAsciiDir 'docs/test-specs/é.md') -Value 'fix' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $nonAsciiDir 'own.txt') -Value 'own' -Encoding utf8
+        & git -C $nonAsciiDir add -- 'docs/test-specs/é.md' own.txt
+        & git -C $nonAsciiDir commit -q -m 'merge and modify non-ascii path'
+        $nonAsciiFix = ((& git -C $nonAsciiDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $nonAsciiChanged = @(Get-OwnChangedPaths $nonAsciiDir $nonAsciiOldTip $nonAsciiFix)
+        Assert-TrTrue ($nonAsciiChanged -contains 'docs/test-specs/é.md') 'triage-fix-own-paths' 'Get-GitUtf8Text decodes a non-ASCII path raw'
+        $nonAsciiPath = @($nonAsciiChanged | Where-Object { $_ -like 'docs/test-specs/*' }) | Select-Object -First 1
+        Assert-TrTrue ([bool]$nonAsciiPath -and -not ([string]$nonAsciiPath).StartsWith('"')) 'triage-fix-own-paths' 'a non-ASCII path is not quoted'
+        $script:RepoRoot = $nonAsciiDir
+        $own = @(Get-TriageFixOwnPaths $nonAsciiOldTip $nonAsciiFix $nonAsciiChanged)
+        Assert-TrTrue ($own -contains $nonAsciiPath) 'triage-fix-own-paths' 'a modified non-ASCII upstream path is the fix''s own'
+        Assert-TrTrue ($own -contains 'own.txt') 'triage-fix-own-paths' 'the fix''s own path is kept beside a non-ASCII path'
+        Assert-TrEqual $own.Count 2 'triage-fix-own-paths' 'the non-ASCII path and the own path remain'
+
+        # A mode-only change to an upstream path is the fix's own.
+        $modeDir = Join-Path $ownRoot 'mode'
+        [void](Initialize-OwnRepo $modeDir)
+        & git -C $modeDir checkout -q -b feat/own
+        Set-Content -LiteralPath (Join-Path $modeDir 'branch.txt') -Value 'branch' -Encoding utf8
+        & git -C $modeDir add -- branch.txt
+        & git -C $modeDir commit -q -m 'branch commit'
+        $modeOldTip = ((& git -C $modeDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $modeDir checkout -q main
+        New-Item -ItemType Directory -Path (Join-Path $modeDir 'scripts') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $modeDir 'scripts/mode.sh') -Value 'echo' -Encoding utf8
+        & git -C $modeDir add -- scripts/mode.sh
+        & git -C $modeDir commit -q -m 'upstream mode'
+        $modeMain = ((& git -C $modeDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $modeDir update-ref refs/remotes/origin/main $modeMain
+        & git -C $modeDir checkout -q feat/own
+        & git -C $modeDir merge -q --no-commit --no-ff origin/main 2>$null
+        & git -C $modeDir update-index --chmod=+x -- scripts/mode.sh
+        Set-Content -LiteralPath (Join-Path $modeDir 'own.txt') -Value 'own' -Encoding utf8
+        & git -C $modeDir add -- own.txt
+        & git -C $modeDir commit -q -m 'merge and chmod upstream path'
+        $modeFix = ((& git -C $modeDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $modeChanged = @(Get-OwnChangedPaths $modeDir $modeOldTip $modeFix)
+        $script:RepoRoot = $modeDir
+        $own = @(Get-TriageFixOwnPaths $modeOldTip $modeFix $modeChanged)
+        Assert-TrTrue ($own -contains 'scripts/mode.sh') 'triage-fix-own-paths' 'a mode-only change to an upstream path is the fix''s own'
+        Assert-TrTrue ($own -contains 'own.txt') 'triage-fix-own-paths' 'the fix''s own path is kept beside a mode-only change'
+        Assert-TrEqual $own.Count 2 'triage-fix-own-paths' 'the mode-only path and the own path remain'
+
+        # A merge resolution that deletes an upstream path is invisible in
+        # diff OldTip..Commit; it is still the fix's own path.
+        $deleteDir = Join-Path $ownRoot 'delete'
+        [void](Initialize-OwnRepo $deleteDir)
+        & git -C $deleteDir checkout -q -b feat/own
+        Set-Content -LiteralPath (Join-Path $deleteDir 'branch.txt') -Value 'branch' -Encoding utf8
+        & git -C $deleteDir add -- branch.txt
+        & git -C $deleteDir commit -q -m 'branch commit'
+        $deleteOldTip = ((& git -C $deleteDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $deleteDir checkout -q main
+        New-Item -ItemType Directory -Path (Join-Path $deleteDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $deleteDir 'docs/test-specs/x.md') -Value 'upstream' -Encoding utf8
+        & git -C $deleteDir add -- docs/test-specs/x.md
+        & git -C $deleteDir commit -q -m 'upstream'
+        $deleteMain = ((& git -C $deleteDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $deleteDir update-ref refs/remotes/origin/main $deleteMain
+        & git -C $deleteDir checkout -q feat/own
+        & git -C $deleteDir merge -q --no-commit --no-ff origin/main 2>$null
+        & git -C $deleteDir rm -q -f -- docs/test-specs/x.md
+        & git -C $deleteDir commit -q -m 'merge and delete upstream path'
+        $deleteFix = ((& git -C $deleteDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $deleteChanged = @(Get-OwnChangedPaths $deleteDir $deleteOldTip $deleteFix)
+        Assert-TrEqual $deleteChanged.Count 0 'triage-fix-own-paths' 'a merge resolution that deletes an upstream path is invisible in the net diff'
+        $script:RepoRoot = $deleteDir
+        $own = @(Get-TriageFixOwnPaths $deleteOldTip $deleteFix $deleteChanged)
+        Assert-TrTrue ($own -contains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'a merge resolution that deletes an upstream path is the fix''s own'
+        Assert-TrEqual $own.Count 1 'triage-fix-own-paths' 'only the deleted upstream path remains'
+        # End to end: the empty net diff plus the non-empty own paths reaches
+        # the forbidden-path check instead of "the fix changed no files".
+        $deleteTask = [pscustomobject]@{ id = 'delete-fix'; branch = 'feat/own'; stage = 'pr_open' }
+        $deleteVerdict = [pscustomobject]@{ Action = 'fix'; Commit = $deleteFix; Gate = 'runner-verifies'; Reason = 'r'; Evidence = 'e' }
+        $deleteRefusal = Get-TriageFixRefusal $deleteTask $deleteVerdict $deleteOldTip $deleteFix $deleteChanged $true $true $true $true $own
+        Assert-TrTrue ($deleteRefusal -like 'fix touches a forbidden path: docs/test-specs/x.md*') 'triage-fix-own-paths' ("a merge-resolution delete of a forbidden path is refused by the forbidden-path check; got: $deleteRefusal")
+
+        # Merging an old ancestor of origin/main whose forbidden path was
+        # deleted at the origin/main tip keeps the re-added path as own.
+        $ancestorDir = Join-Path $ownRoot 'ancestor'
+        [void](Initialize-OwnRepo $ancestorDir)
+        & git -C $ancestorDir checkout -q -b feat/own
+        Set-Content -LiteralPath (Join-Path $ancestorDir 'branch.txt') -Value 'branch' -Encoding utf8
+        & git -C $ancestorDir add -- branch.txt
+        & git -C $ancestorDir commit -q -m 'branch commit'
+        $ancestorOldTip = ((& git -C $ancestorDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $ancestorDir checkout -q main
+        New-Item -ItemType Directory -Path (Join-Path $ancestorDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $ancestorDir 'docs/test-specs/x.md') -Value 'upstream' -Encoding utf8
+        & git -C $ancestorDir add -- docs/test-specs/x.md
+        & git -C $ancestorDir commit -q -m 'upstream adds forbidden path'
+        $ancestorMain = ((& git -C $ancestorDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $ancestorDir rm -q -- docs/test-specs/x.md
+        & git -C $ancestorDir commit -q -m 'upstream deletes forbidden path'
+        $ancestorTip = ((& git -C $ancestorDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $ancestorDir update-ref refs/remotes/origin/main $ancestorTip
+        & git -C $ancestorDir checkout -q feat/own
+        & git -C $ancestorDir merge -q --no-commit --no-ff $ancestorMain 2>$null
+        & git -C $ancestorDir commit -q -m 'merge old upstream ancestor'
+        $ancestorFix = ((& git -C $ancestorDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $ancestorChanged = @(Get-OwnChangedPaths $ancestorDir $ancestorOldTip $ancestorFix)
+        $script:RepoRoot = $ancestorDir
+        $own = @(Get-TriageFixOwnPaths $ancestorOldTip $ancestorFix $ancestorChanged)
+        Assert-TrTrue ($own -contains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'merging an ancestor of origin/main keeps a path origin/main deleted as own'
+        Assert-TrEqual $own.Count 1 'triage-fix-own-paths' 'only the re-added forbidden path remains'
+
+        # A rename of a forbidden path lists both the old and new paths
+        # (--no-renames), so the forbidden old path is not hidden.
+        $renameDir = Join-Path $ownRoot 'rename'
+        [void](Initialize-OwnRepo $renameDir)
+        & git -C $renameDir checkout -q -b feat/own
+        New-Item -ItemType Directory -Path (Join-Path $renameDir 'docs/test-specs') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $renameDir 'docs/test-specs/x.md') -Value 'forbidden' -Encoding utf8
+        & git -C $renameDir add -- docs/test-specs/x.md
+        & git -C $renameDir commit -q -m 'branch forbidden path'
+        $renameOldTip = ((& git -C $renameDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $renameDir mv -- docs/test-specs/x.md docs/foo.md
+        & git -C $renameDir commit -q -m 'rename forbidden path'
+        $renameFix = ((& git -C $renameDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $renameChanged = @(Get-OwnChangedPaths $renameDir $renameOldTip $renameFix)
+        Assert-TrTrue ($renameChanged -contains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'a rename lists the forbidden old path'
+        Assert-TrTrue ($renameChanged -contains 'docs/foo.md') 'triage-fix-own-paths' 'a rename lists the new path'
+        $script:RepoRoot = $renameDir
+        $own = @(Get-TriageFixOwnPaths $renameOldTip $renameFix $renameChanged)
+        Assert-TrTrue ($own -contains 'docs/test-specs/x.md') 'triage-fix-own-paths' 'the renamed forbidden path stays the fix''s own'
+        Assert-TrTrue ($own -contains 'docs/foo.md') 'triage-fix-own-paths' 'the rename target stays the fix''s own'
+    } finally {
+        $script:RepoRoot = $savedRepoRoot
+        if (Test-Path -LiteralPath $ownRoot) { Remove-Item -LiteralPath $ownRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    Write-Host 'PASS triage-fix-own-paths'
 
     # --- triage-brief-agent (role boundary) --------------------------------
     # The recovery brief limits direct architect/triage repair to scripts/,
@@ -3234,6 +3725,176 @@ function Invoke-FixtureFreezeSelfTests {
         $r = Test-ReviewerTreeUnchanged $triageFixTask $triageFixRepo
         Assert-FfTrue ((-not $r.Ok) -and ([string]$r.Reason).StartsWith('tip ')) 'reviewer-tree-triage-fix-later' ("expected a tip mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
         Write-Host 'PASS reviewer-tree-triage-fix-later'
+
+        # A triage-fix commit that does not descend from the reviewed snapshot
+        # (an amend or rebase) is refused even when it is the branch tip.
+        $triageRewriteRepo = Join-Path $temp 'triage-fix-rewrite'
+        $triageRewriteInfo = New-FfRepo $triageRewriteRepo
+        & git -C $triageRewriteRepo checkout -q -b feat/triage-rewritten $triageRewriteInfo.Base
+        Set-Content -LiteralPath (Join-Path $triageRewriteRepo 'rewritten.txt') -Value 'rewritten' -Encoding utf8
+        & git -C $triageRewriteRepo add -- rewritten.txt
+        & git -C $triageRewriteRepo commit -q -m 'rewritten triage fix'
+        $triageRewrittenTip = ((& git -C $triageRewriteRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $triageRewriteTask = New-FfTask 'triage-fix-rewrite' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $triageRewriteInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'triage-fix'; detail = 'triage fix'; commit = $triageRewrittenTip }
+        )
+        $triageRewriteTask.branch = 'feat/triage-rewritten'
+        $r = Test-ReviewerTreeUnchanged $triageRewriteTask $triageRewriteRepo
+        Assert-FfTrue ((-not $r.Ok) -and ([string]$r.Reason).StartsWith('tip ')) 'reviewer-tree-triage-fix-non-descendant' ("expected a tip mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-triage-fix-non-descendant'
+
+        # --- runner behavior: review-fix-done after reviewer-start ----------
+        # A review-fix-done event recorded after the last reviewer-start
+        # advances the branch tip past the reviewed snapshot.
+        $reviewFixRepo = Join-Path $temp 'review-fix'
+        $reviewFixInfo = New-FfRepo $reviewFixRepo
+        Set-Content -LiteralPath (Join-Path $reviewFixRepo 'review-fix.txt') -Value 'fix' -Encoding utf8
+        & git -C $reviewFixRepo add -- review-fix.txt
+        & git -C $reviewFixRepo commit -q -m 'review fix'
+        $reviewFixTip = ((& git -C $reviewFixRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $script:RepoRoot = $reviewFixRepo
+        $reviewFixTask = New-FfTask 'review-fix-done' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewFixInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass'; commit = $reviewFixTip }
+        )
+        $r = Test-ReviewerTreeUnchanged $reviewFixTask $reviewFixRepo
+        Assert-FfTrue $r.Ok 'reviewer-tree-review-fix-done' ("expected the recorded review-fix commit to pass; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-review-fix-done'
+
+        # A stale runner's reviewer-tree-violation event recorded after the
+        # review-fix-done does not invalidate the recorded fix commit: the
+        # guard scans past the violation to the review-fix-done event.
+        $violationReviewFixTask = New-FfTask 'review-fix-done-violation' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewFixInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass'; commit = $reviewFixTip },
+            [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'reviewer-tree-violation'; detail = 'reviewer tree changed during review: tip old -> new' }
+        )
+        $r = Test-ReviewerTreeUnchanged $violationReviewFixTask $reviewFixRepo
+        Assert-FfTrue $r.Ok 'reviewer-tree-review-fix-done-violation' ("expected the recorded review-fix commit to pass after a violation event; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-review-fix-done-violation'
+
+        $legacyReviewFixTask = New-FfTask 'review-fix-done-legacy' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewFixInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass' }
+        )
+        $r = Test-ReviewerTreeUnchanged $legacyReviewFixTask $reviewFixRepo
+        Assert-FfTrue $r.Ok 'reviewer-tree-review-fix-done-legacy' ("expected a descendant tip to pass; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-review-fix-done-legacy'
+
+        $mismatchReviewFixTask = New-FfTask 'review-fix-done-mismatch' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewFixInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass'; commit = $reviewFixInfo.Head }
+        )
+        $r = Test-ReviewerTreeUnchanged $mismatchReviewFixTask $reviewFixRepo
+        Assert-FfTrue ((-not $r.Ok) -and ([string]$r.Reason).StartsWith('tip ')) 'reviewer-tree-review-fix-done-mismatch' ("expected a tip mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-review-fix-done-mismatch'
+
+        # A review-fix commit that does not descend from the reviewed snapshot
+        # (an amend or rebase) is refused even when it is the branch tip.
+        $rewriteRepo = Join-Path $temp 'review-fix-rewrite'
+        $rewriteInfo = New-FfRepo $rewriteRepo
+        & git -C $rewriteRepo checkout -q -b feat/rewritten $rewriteInfo.Base
+        Set-Content -LiteralPath (Join-Path $rewriteRepo 'rewritten.txt') -Value 'rewritten' -Encoding utf8
+        & git -C $rewriteRepo add -- rewritten.txt
+        & git -C $rewriteRepo commit -q -m 'rewritten review fix'
+        $rewrittenTip = ((& git -C $rewriteRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $rewriteTask = New-FfTask 'review-fix-rewrite' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $rewriteInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass'; commit = $rewrittenTip }
+        )
+        $rewriteTask.branch = 'feat/rewritten'
+        $r = Test-ReviewerTreeUnchanged $rewriteTask $rewriteRepo
+        Assert-FfTrue ((-not $r.Ok) -and ([string]$r.Reason).StartsWith('tip ')) 'reviewer-tree-review-fix-non-descendant' ("expected a tip mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-review-fix-non-descendant'
+
+        # A legacy review-fix-done with an unchanged tip must still run the
+        # working-tree status check.
+        $legacyDirtyRepo = Join-Path $temp 'review-fix-legacy-dirty'
+        $legacyDirtyInfo = New-FfRepo $legacyDirtyRepo
+        $legacyDirtyTask = New-FfTask 'review-fix-legacy-dirty' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $legacyDirtyInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass' }
+        )
+        Set-Content -LiteralPath (Join-Path $legacyDirtyRepo 'dirty.txt') -Value 'dirty' -Encoding utf8
+        $r = Test-ReviewerTreeUnchanged $legacyDirtyTask $legacyDirtyRepo
+        Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'working tree changed during review') 'reviewer-tree-review-fix-legacy-dirty' ("expected a status mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Remove-Item -LiteralPath (Join-Path $legacyDirtyRepo 'dirty.txt') -Force
+        $legacyCleanTask = New-FfTask 'review-fix-legacy-clean' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $legacyDirtyInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass' }
+        )
+        $r = Test-ReviewerTreeUnchanged $legacyCleanTask $legacyDirtyRepo
+        Assert-FfTrue $r.Ok 'reviewer-tree-review-fix-legacy-clean' ("expected an unchanged clean tip to pass; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-review-fix-legacy-dirty'
+
+        # A review-fix-done whose recorded commit equals the recorded tip does
+        # not bypass the working-tree status check.
+        $equalTipReviewRepo = Join-Path $temp 'review-fix-equal-tip-dirty'
+        $equalTipReviewInfo = New-FfRepo $equalTipReviewRepo
+        $equalTipReviewTask = New-FfTask 'review-fix-equal-tip-dirty' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $equalTipReviewInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass'; commit = $equalTipReviewInfo.Head }
+        )
+        Set-Content -LiteralPath (Join-Path $equalTipReviewRepo 'dirty.txt') -Value 'dirty' -Encoding utf8
+        $r = Test-ReviewerTreeUnchanged $equalTipReviewTask $equalTipReviewRepo
+        Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'working tree changed during review') 'reviewer-tree-review-fix-equal-tip-dirty' ("expected a status mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Remove-Item -LiteralPath (Join-Path $equalTipReviewRepo 'dirty.txt') -Force
+        Write-Host 'PASS reviewer-tree-review-fix-equal-tip-dirty'
+
+        # A triage-fix whose recorded commit equals the recorded tip does not
+        # bypass the working-tree status check either.
+        $equalTipTriageRepo = Join-Path $temp 'triage-fix-equal-tip-dirty'
+        $equalTipTriageInfo = New-FfRepo $equalTipTriageRepo
+        $equalTipTriageTask = New-FfTask 'triage-fix-equal-tip-dirty' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $equalTipTriageInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'triage-fix'; detail = 'triage fix'; commit = $equalTipTriageInfo.Head }
+        )
+        Set-Content -LiteralPath (Join-Path $equalTipTriageRepo 'dirty.txt') -Value 'dirty' -Encoding utf8
+        $r = Test-ReviewerTreeUnchanged $equalTipTriageTask $equalTipTriageRepo
+        Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'working tree changed during review') 'reviewer-tree-triage-fix-equal-tip-dirty' ("expected a status mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Remove-Item -LiteralPath (Join-Path $equalTipTriageRepo 'dirty.txt') -Force
+        Write-Host 'PASS reviewer-tree-triage-fix-equal-tip-dirty'
+
+        # A legacy review-fix-done followed by more than one commit is refused.
+        Set-Content -LiteralPath (Join-Path $reviewFixRepo 'later.txt') -Value 'later' -Encoding utf8
+        & git -C $reviewFixRepo add -- later.txt
+        & git -C $reviewFixRepo commit -q -m 'later unrelated commit'
+        $r = Test-ReviewerTreeUnchanged $legacyReviewFixTask $reviewFixRepo
+        Assert-FfTrue ((-not $r.Ok) -and ([string]$r.Reason).StartsWith('tip ')) 'reviewer-tree-review-fix-legacy-later' ("expected a tip mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-review-fix-legacy-later'
+
+        # A review-fix-done before the last reviewer-start is ignored.
+        $staleReviewRepo = Join-Path $temp 'review-fix-stale'
+        $staleReviewInfo = New-FfRepo $staleReviewRepo
+        Set-Content -LiteralPath (Join-Path $staleReviewRepo 'review-fix.txt') -Value 'fix' -Encoding utf8
+        & git -C $staleReviewRepo add -- review-fix.txt
+        & git -C $staleReviewRepo commit -q -m 'review fix'
+        $staleReviewTip = ((& git -C $staleReviewRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $staleReviewTask = New-FfTask 'review-fix-stale' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass'; commit = $staleReviewTip },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $staleReviewInfo.Head; status = '' }
+        )
+        $r = Test-ReviewerTreeUnchanged $staleReviewTask $staleReviewRepo
+        Assert-FfTrue ((-not $r.Ok) -and ([string]$r.Reason).StartsWith('tip ')) 'reviewer-tree-review-fix-stale' ("expected a tip mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        $staleLegacyTask = New-FfTask 'review-fix-stale-legacy' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $staleReviewInfo.Head; status = '' }
+        )
+        $r = Test-ReviewerTreeUnchanged $staleLegacyTask $staleReviewRepo
+        Assert-FfTrue ((-not $r.Ok) -and ([string]$r.Reason).StartsWith('tip ')) 'reviewer-tree-review-fix-stale-legacy' ("expected a tip mismatch; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-review-fix-stale'
+
+        # A review-fix-done in a non-git directory is handled without throwing.
+        $nonGitDir = Join-Path $temp 'review-fix-nongit'
+        New-Item -ItemType Directory -Path $nonGitDir -Force | Out-Null
+        $nonGitTask = New-FfTask 'review-fix-nongit' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewFixInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass' }
+        )
+        $r = Test-ReviewerTreeUnchanged $nonGitTask $nonGitDir
+        Assert-FfTrue ((-not $r.Ok) -and (-not $r.Skipped) -and $r.Reason -eq "cannot resolve task branch 'feat/ff'") 'reviewer-tree-review-fix-nongit' ("expected an unresolvable branch; got Ok=$($r.Ok) Skipped=$($r.Skipped) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-review-fix-nongit'
     } finally {
         $script:RepoRoot = $savedRepoRoot
         $QueuePath = $savedQueuePath
@@ -3341,7 +4002,7 @@ function Invoke-SplitSelfTests {
             'Wait-ForCheckRegistration', 'Get-MergeConflictState', 'Resolve-MergeConflictState',
             'Test-PrConflicting', 'Get-ConflictMergeRef', 'Get-ConflictPathsFromMergeTree',
             'Get-ConflictingPaths', 'Get-BranchCommitSubjects', 'Get-MissingReplaySubjects',
-            'Get-RepairReplayPlan', 'Get-KnownReplayFailure', 'Get-CombinedReplayFixRefusal',
+            'Get-RepairReplayPlan', 'Get-KnownReplayFailure', 'Get-CombinedReplayFixPaths', 'Get-CombinedReplayFixRefusal',
             'Invoke-ArchitectConflictRepair', 'Invoke-ConflictRepairCycle', 'Get-CommitRewriteKey',
             'Get-CommitSubject', 'Get-UpstreamEquivalentCommits', 'Get-DeliveryPushState',
             'Invoke-PlainDeliveryPush', 'Push-BranchWithLease', 'Invoke-AmendedTipReplay',
@@ -3352,7 +4013,7 @@ function Invoke-SplitSelfTests {
             'Invoke-Delivery'
         )
         'triage.ps1' = @(
-            'Get-TriageFixRefusal', 'Test-SubstantiveMarker', 'Get-ArchitectRepairFingerprints',
+            'Get-GitUtf8Text', 'Get-TriageFixOwnPaths', 'Get-TriageFixRefusal', 'Test-SubstantiveMarker', 'Get-ArchitectRepairFingerprints',
             'Get-ToolingRepairRefusal', 'Get-ToolingFixSlug', 'New-ToolingFixTask',
             'Test-ToolingFixDiff', 'Test-PendingArchitectRepair', 'Get-ArchitectBriefKind',
             'Get-ArchitectRepairRefusal', 'Invoke-ArchitectRepairRoute', 'Get-TriageGatePlan',
@@ -3421,7 +4082,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 219'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 222'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })

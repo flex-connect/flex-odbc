@@ -111,7 +111,7 @@ attempt from a runner that predates the capture contributes no row.
 | `reviewer-start` | architect | right after spawning `task-reviewer` |
 | `reviewer-done` | architect | when `task-reviewer` returns; `detail` is `review provided: clean` or `review provided: <n> finding(s)` |
 | `review-fix-start` | architect | right after respawning a coder or reviewer to resolve findings; `detail` names the fixer (`task-coder` or `architect`) |
-| `review-fix-done` | architect | after the fix commit and gate; `detail` names the fixer and the gate result |
+| `review-fix-done` | architect | after the fix commit and gate; `detail` names the fixer and the gate result; the event carries `commit` (HEAD) |
 | `pr-submitted` | runner | the PR number is known (created or already open) |
 | `pr-followup` | runner | the architect's PR follow-up verdict after submission; `detail` is `PR #<n> architect follow-up: <action>[ - <reason>]`. A missing verdict records the fallback to the mechanical wait |
 | `pr-conflict` | runner | the PR conflicts with `origin/main`; `detail` names the paths |

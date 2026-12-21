@@ -566,9 +566,15 @@ function Get-ConflictingPaths([string]$Branch) {
         $remoteExists = ($LASTEXITCODE -eq 0 -and $remoteTip.Count -gt 0)
         $mergeRef = Get-ConflictMergeRef $Branch $remoteExists
 
-        $output = @(& git -C $script:RepoRoot merge-tree --write-tree --name-only --no-messages origin/main $mergeRef 2>$null)
-        if ($LASTEXITCODE -eq 0) { return @() }
-        Get-ConflictPathsFromMergeTree $output $LASTEXITCODE
+        # Read merge-tree output as UTF-8 with core.quotepath=false so a
+        # non-ASCII conflicting path is not quoted. merge-tree exits 1 when
+        # there are conflicts, so keep stdout on a non-zero exit and pass the
+        # exit code through.
+        $exitCode = 0
+        $output = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'merge-tree', '--write-tree', '--name-only', '--no-messages', 'origin/main', $mergeRef) -AllowNonZero -ExitCode ([ref]$exitCode)
+        if ($exitCode -eq 0) { return @() }
+        $lines = @(([string]$output) -split "`r?`n")
+        Get-ConflictPathsFromMergeTree $lines $exitCode
     } catch { @() }
 }
 
@@ -644,6 +650,15 @@ function Get-KnownReplayFailure($Task, [string]$Excerpt) {
         }
     }
     [pscustomobject]@{ Available = $true; Reason = ''; Fingerprint = $info.Fingerprint; Excerpt = $Excerpt }
+}
+
+# Paths changed by the combined replay fix commit, read raw (UTF-8, NUL
+# delimited, no rename detection) so a non-ASCII or renamed forbidden path
+# reaches the refusal check unquoted and with both sides of a rename.
+function Get-CombinedReplayFixPaths([string]$ReplayedTip, [string]$Tip) {
+    $raw = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', '--no-renames', ("{0}..{1}" -f $ReplayedTip, $Tip))
+    return @(([string]$raw) -split "`0" |
+        ForEach-Object { ([string]$_) -replace '\\', '/' } | Where-Object { $_ })
 }
 
 # Empty string means the combined replay+fix is acceptable; otherwise a
@@ -728,8 +743,7 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
         }
         $fixPaths = @()
         if ($replayedTip -and $tip) {
-            $fixPaths = @(& git -C $script:RepoRoot diff --name-only ("{0}..{1}" -f $replayedTip, $tip) 2>$null |
-                ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+            $fixPaths = @(Get-CombinedReplayFixPaths $replayedTip $tip)
         }
         $treeClean = ((@(& git -C $script:RepoRoot status --porcelain --untracked-files=no 2>$null) | Where-Object { $_ }).Count -eq 0)
         $headBranch = ([string](& git -C $script:RepoRoot symbolic-ref --short -q HEAD 2>$null)).Trim()
@@ -1480,19 +1494,53 @@ function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot)
     if ([string]::IsNullOrWhiteSpace($branchTip)) {
         return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = ("cannot resolve task branch '{0}'" -f $branch) }
     }
-    # A runner-recorded triage fix after the last reviewer-start is a gated
-    # commit the runner accepted; it advances the branch tip past the reviewed
-    # snapshot. Accept it when the branch tip is that fix commit.
+    # A runner-recorded triage fix or review fix after the last reviewer-start
+    # advances the branch tip past the reviewed snapshot. Accept it when the
+    # branch tip is that fix commit and the reviewed snapshot is still in its
+    # history; a legacy review-fix-done without a commit accepts only an
+    # immediate child of the reviewer-start snapshot.
     if ($Task -and $Task.PSObject.Properties['progress'] -and $Task.progress) {
         $entries = @($Task.progress)
         for ($i = $entries.Count - 1; $i -gt $entryIndex; $i--) {
             $candidate = $entries[$i]
             if ($null -eq $candidate) { continue }
-            if ([string]$candidate.event -eq 'triage-fix') {
+            $eventName = [string]$candidate.event
+            if ($eventName -eq 'triage-fix') {
                 $fixCommit = ''
                 if ($candidate.PSObject.Properties['commit']) { $fixCommit = ([string]$candidate.commit).Trim() }
                 if ($fixCommit -and $branchTip -eq $fixCommit) {
-                    return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+                    # A commit equal to the recorded tip is its own ancestor;
+                    # it does not advance the tip, so fall through to the
+                    # working-tree status check instead of accepting early.
+                    if ($fixCommit -ne $recordedTip) {
+                        & git -C $RepoRoot merge-base --is-ancestor $recordedTip $fixCommit 2>$null
+                        if ($LASTEXITCODE -eq 0) {
+                            return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+                        }
+                    }
+                }
+                break
+            }
+            if ($eventName -eq 'review-fix-done') {
+                $fixCommit = ''
+                if ($candidate.PSObject.Properties['commit']) { $fixCommit = ([string]$candidate.commit).Trim() }
+                if ($fixCommit) {
+                    if ($branchTip -eq $fixCommit -and $fixCommit -ne $recordedTip) {
+                        & git -C $RepoRoot merge-base --is-ancestor $recordedTip $fixCommit 2>$null
+                        if ($LASTEXITCODE -eq 0) {
+                            return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+                        }
+                    }
+                    break
+                }
+                if ($branchTip -ne $recordedTip) {
+                    & git -C $RepoRoot merge-base --is-ancestor $recordedTip $branchTip 2>$null
+                    if ($LASTEXITCODE -eq 0) {
+                        $count = [string](& git -C $RepoRoot rev-list --count ("{0}..{1}" -f $recordedTip, $branchTip) 2>$null | Select-Object -First 1)
+                        if ($count.Trim() -eq '1') {
+                            return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+                        }
+                    }
                 }
                 break
             }

@@ -244,11 +244,14 @@ Return strict JSON only, with no prose and no code fence:
 Meaning:
 - fix: you found and fixed the failure yourself. This is only for a
   delivery-stage block (reviewed or pr_open); use repair for an earlier stage.
-  Run git fetch origin first, make the minimal repair and commit it on the task
-  branch. Run the narrowest tests you need; the runner runs the full D3 gate on
-  your committed tip and rejects the fix if it fails. Leave no uncommitted
-  tracked changes and return the new commit SHA with gate="runner-verifies".
-  If the fix changes code, the runner decides whether review is needed.
+  Run git fetch origin first. If the branch is behind origin/main, merge-forward
+  the base first (git pull --no-rebase origin main); the runner allows a merge
+  of origin/main in a triage fix. Make the minimal repair and commit it on the
+  task branch. Run the narrowest tests you need; the runner runs the full D3
+  gate on your committed tip and rejects the fix if it fails. Leave no
+  uncommitted tracked changes and return the new commit SHA with
+  gate="runner-verifies". If the fix changes code, the runner decides whether
+  review is needed.
 - retry: the block is a transient or fixable environment problem AND a replay
   is feasible: the conflicting paths are mechanical and the reviewed commits
   can be cherry-picked onto origin/main without dropping reviewed code. If the

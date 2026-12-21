@@ -729,6 +729,12 @@ function Invoke-QueueControlSelfTests {
         Remove-Item -LiteralPath (Join-Path $gitRepo 'dirty.txt') -Force
         Write-Host 'PASS checkpoint-reviewer-start'
 
+        # --- checkpoint-review-fix-done -------------------------------------
+        & $scriptPath -Checkpoint 'cp' -Event 'review-fix-done' -Detail 'review fix' -QueuePath $cpQueue -RepoRoot $gitRepo | Out-Null
+        $task = Get-QcTask (Read-QcQueue $cpQueue) 'cp'
+        Assert-QcEqual $task.progress[-1].commit $head 'checkpoint-review-fix-done' 'review-fix-done records commit = HEAD'
+        Write-Host 'PASS checkpoint-review-fix-done'
+
         # --- checkpoint-non-git ---------------------------------------------
         $nonGit = Join-Path $testDir 'nongit'
         New-Item -ItemType Directory -Path $nonGit -Force | Out-Null
@@ -808,13 +814,14 @@ function Invoke-QueueControlSelfTests {
 function Get-CheckpointExtra([string]$EventName) {
     if ([string]::IsNullOrWhiteSpace($EventName)) { return $null }
     $isFixture = $EventName -in @('fixture-committed', 'fixture_committed')
+    $isReviewFixDone = $EventName -eq 'review-fix-done'
     $isReviewer = $EventName -eq 'reviewer-start'
-    if (-not $isFixture -and -not $isReviewer) { return $null }
+    if (-not $isFixture -and -not $isReviewFixDone -and -not $isReviewer) { return $null }
     $headOutput = @(& git -C $script:RepoRoot rev-parse HEAD 2>$null)
     if ($LASTEXITCODE -ne 0) { throw "checkpoint: git rev-parse HEAD failed in $script:RepoRoot" }
     $tip = @($headOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
     if ([string]::IsNullOrWhiteSpace($tip)) { throw "checkpoint: git rev-parse HEAD returned no commit in $script:RepoRoot" }
-    if ($isFixture) { return @{ commit = $tip } }
+    if ($isFixture -or $isReviewFixDone) { return @{ commit = $tip } }
     $statusOutput = @(& git -C $script:RepoRoot status --porcelain 2>$null)
     if ($LASTEXITCODE -ne 0) { throw "checkpoint: git status --porcelain failed in $script:RepoRoot" }
     $statusText = (@($statusOutput | ForEach-Object { [string]$_ }) -join "`n")
