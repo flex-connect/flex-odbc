@@ -1532,16 +1532,14 @@ mod tests {
         let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
         assert!(env.trace_config().is_some());
         let lines = trace_lines(&trace_path);
-        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines.len(), 1, "one SQLAllocHandle line");
         assert!(
             lines[0].contains(" SQLAllocHandle handle=none:null "),
-            "{}",
-            lines[0]
+            "SQLAllocHandle line has the none:null handle"
         );
         assert!(
             lines[0].contains(" rc=SQL_SUCCESS sqlstate=-"),
-            "{}",
-            lines[0]
+            "SQLAllocHandle line has SQL_SUCCESS and no SQLSTATE"
         );
         assert_eq!(free_handle(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
     }
@@ -1564,16 +1562,14 @@ mod tests {
         let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
         assert!(env.trace_config().is_some());
         let lines = trace_lines(&trace_path);
-        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines.len(), 1, "one SQLAllocHandle line");
         assert!(
             lines[0].contains(" SQLAllocHandle handle=none:null "),
-            "{}",
-            lines[0]
+            "SQLAllocHandle line has the none:null handle"
         );
         assert!(
             lines[0].contains(" rc=SQL_SUCCESS sqlstate=-"),
-            "{}",
-            lines[0]
+            "SQLAllocHandle line has SQL_SUCCESS and no SQLSTATE"
         );
         assert_eq!(free_handle(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
 
@@ -1735,16 +1731,14 @@ mod tests {
         let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
         assert!(env.has_sidecar());
         let lines = trace_lines(&trace_path);
-        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines.len(), 1, "one SQLAllocHandle line");
         assert!(
             lines[0].contains(" SQLAllocHandle handle=none:null "),
-            "{}",
-            lines[0]
+            "SQLAllocHandle line has the none:null handle"
         );
         assert!(
             lines[0].contains(" rc=SQL_SUCCESS sqlstate=-"),
-            "{}",
-            lines[0]
+            "SQLAllocHandle line has SQL_SUCCESS and no SQLSTATE"
         );
         assert_eq!(free_handle(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
     }
@@ -1781,11 +1775,11 @@ mod tests {
             .expect("SQLFreeHandle line");
         assert!(
             free_line.contains(&format!(" handle=env:{token} ")),
-            "{free_line}"
+            "SQLFreeHandle line has the environment handle"
         );
         assert!(
             free_line.contains(" rc=SQL_ERROR sqlstate=HY010"),
-            "{free_line}"
+            "SQLFreeHandle line has SQL_ERROR and HY010"
         );
 
         assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
@@ -1796,9 +1790,15 @@ mod tests {
         assert_eq!(free_handle(SQL_HANDLE_ENV, env_handle), SQL_SUCCESS);
         let lines = trace_lines(&trace_path);
         let last = lines.last().expect("last line");
-        assert!(last.contains(" SQLFreeHandle "), "{last}");
-        assert!(last.contains(&format!(" handle=env:{token} ")), "{last}");
-        assert!(last.contains(" rc=SQL_SUCCESS sqlstate=-"), "{last}");
+        assert!(last.contains(" SQLFreeHandle "), "SQLFreeHandle line");
+        assert!(
+            last.contains(&format!(" handle=env:{token} ")),
+            "SQLFreeHandle line has the environment handle"
+        );
+        assert!(
+            last.contains(" rc=SQL_SUCCESS sqlstate=-"),
+            "SQLFreeHandle line has SQL_SUCCESS and no SQLSTATE"
+        );
     }
 
     #[cfg(windows)]
@@ -1898,9 +1898,15 @@ mod tests {
         assert_eq!(rc, SQL_INVALID_HANDLE);
         let lines = trace_lines(&trace_path);
         let line = lines.last().expect("line");
-        assert!(line.contains(" SQLAllocHandle "), "{line}");
-        assert!(line.contains(&format!(" handle=env:{env_id} ")), "{line}");
-        assert!(line.contains(" rc=SQL_INVALID_HANDLE sqlstate=-"), "{line}");
+        assert!(line.contains(" SQLAllocHandle "), "SQLAllocHandle line");
+        assert!(
+            line.contains(&format!(" handle=env:{env_id} ")),
+            "SQLAllocHandle line has the environment handle"
+        );
+        assert!(
+            line.contains(" rc=SQL_INVALID_HANDLE sqlstate=-"),
+            "SQLAllocHandle line has SQL_INVALID_HANDLE and no SQLSTATE"
+        );
         assert_eq!(free_handle(SQL_HANDLE_ENV, env_handle), SQL_SUCCESS);
     }
 }

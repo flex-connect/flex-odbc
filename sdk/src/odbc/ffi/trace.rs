@@ -373,14 +373,14 @@ mod tests {
     fn assert_contains(haystack: &str, needle: &str) {
         assert!(
             haystack.contains(needle),
-            "expected {needle:?} in {haystack:?}"
+            "expected substring missing from trace line"
         );
     }
 
     fn assert_not_contains(haystack: &str, needle: &str) {
         assert!(
             !haystack.contains(needle),
-            "did not expect {needle:?} in {haystack:?}"
+            "unexpected substring present in trace line"
         );
     }
 
@@ -4556,16 +4556,16 @@ mod tests {
         }
         // The line has only the boundary fields: timestamp, tid, function,
         // handle, args, rc, sqlstate.
-        assert!(line.starts_with("20"), "timestamp prefix: {line:?}");
-        assert!(line.contains(" tid="), "thread id: {line:?}");
+        assert!(line.starts_with("20"), "timestamp prefix");
+        assert!(line.contains(" tid="), "thread id field");
         assert!(
             line.contains(" SQLExecDirect handle=stmt:"),
-            "function: {line:?}"
+            "function and handle field"
         );
-        assert!(line.contains(" args=["), "args: {line:?}");
+        assert!(line.contains(" args=["), "args field");
         assert!(
             line.contains("] rc=SQL_ERROR sqlstate=08S01"),
-            "tail: {line:?}"
+            "return code and sqlstate tail"
         );
     }
 }

@@ -590,18 +590,26 @@ mod tests {
         ] {
             let text = format!("DRIVER={{x}};UID=u;{key}=secret-sentinel;DATABASE=db");
             let redacted = trace_redact(&text);
-            assert_eq!(
-                redacted,
-                format!("DRIVER={{x}};UID=u;{key}=***;DATABASE=db"),
-                "{key}"
+            assert!(
+                redacted == format!("DRIVER={{x}};UID=u;{key}=***;DATABASE=db"),
+                "reserved secret key is redacted with keys and separators kept"
             );
-            assert!(!redacted.contains("secret-sentinel"), "{key}");
+            assert!(
+                !redacted.contains("secret-sentinel"),
+                "reserved secret value is not logged"
+            );
             // Keys are ASCII case-insensitive.
             let lower = key.to_ascii_lowercase();
             let text = format!("{lower}=secret-sentinel;UID=u");
             let redacted = trace_redact(&text);
-            assert_eq!(redacted, format!("{lower}=***;UID=u"), "{key}");
-            assert!(!redacted.contains("secret-sentinel"), "{key}");
+            assert!(
+                redacted == format!("{lower}=***;UID=u"),
+                "lowercase reserved secret key is redacted"
+            );
+            assert!(
+                !redacted.contains("secret-sentinel"),
+                "reserved secret value is not logged"
+            );
         }
     }
 
@@ -618,35 +626,46 @@ mod tests {
             "UID=u;MyToken=token-sentinel;MyRegion=west;PWD=pwd-sentinel",
             Some(&schema),
         );
-        assert_eq!(redacted, "UID=u;MyToken=***;MyRegion=west;PWD=***");
+        assert!(
+            redacted == "UID=u;MyToken=***;MyRegion=west;PWD=***",
+            "schema-marked secret is redacted and non-secret schema key is kept"
+        );
         assert!(!redacted.contains("token-sentinel"));
         assert!(!redacted.contains("pwd-sentinel"));
         // A missing schema falls back to the seven reserved keys.
         let redacted =
             trace_redact_connection_string("UID=u;MyToken=token-sentinel;PWD=pwd-sentinel", None);
-        assert_eq!(redacted, "UID=u;MyToken=token-sentinel;PWD=***");
+        assert!(
+            redacted == "UID=u;MyToken=token-sentinel;PWD=***",
+            "missing schema falls back to the reserved keys"
+        );
     }
 
     #[test]
     fn trace_redactor_keeps_keys_separators_and_non_secret_values() {
-        assert_eq!(
-            trace_redact("DRIVER={x};UID=u;PWD=s;DATABASE=d"),
-            "DRIVER={x};UID=u;PWD=***;DATABASE=d"
+        assert!(
+            trace_redact("DRIVER={x};UID=u;PWD=s;DATABASE=d")
+                == "DRIVER={x};UID=u;PWD=***;DATABASE=d",
+            "keys, separators, and non-secret values are kept"
         );
-        assert_eq!(
-            trace_redact("DRIVER={a;b};PWD={c;d};UID=u"),
-            "DRIVER={a;b};PWD=***;UID=u"
+        assert!(
+            trace_redact("DRIVER={a;b};PWD={c;d};UID=u") == "DRIVER={a;b};PWD=***;UID=u",
+            "braced values and semicolons inside braces are preserved"
         );
-        assert_eq!(trace_redact("UID=u;PWD=s;"), "UID=u;PWD=***;");
-        assert_eq!(
-            trace_redact("UID=u;PWD=s;DATABASE=d"),
-            "UID=u;PWD=***;DATABASE=d"
+        assert!(
+            trace_redact("UID=u;PWD=s;") == "UID=u;PWD=***;",
+            "trailing separator is preserved"
         );
-        assert_eq!(
-            trace_redact("  DRIVER = {x} ; UID = u ; PWD = s ; DATABASE = d "),
-            "  DRIVER = {x} ; UID = u ; PWD = *** ; DATABASE = d "
+        assert!(
+            trace_redact("UID=u;PWD=s;DATABASE=d") == "UID=u;PWD=***;DATABASE=d",
+            "order and spelling are preserved"
         );
-        assert_eq!(trace_redact(""), "");
+        assert!(
+            trace_redact("  DRIVER = {x} ; UID = u ; PWD = s ; DATABASE = d ")
+                == "  DRIVER = {x} ; UID = u ; PWD = *** ; DATABASE = d ",
+            "whitespace around keys and values is preserved"
+        );
+        assert!(trace_redact("").is_empty(), "empty string stays empty");
     }
 
     #[test]
@@ -660,8 +679,14 @@ mod tests {
             "PWD=secret-sentinel;UID=u;PWD={unterminated",
         ] {
             let redacted = trace_redact(malformed);
-            assert_eq!(redacted, "<unparseable>", "{malformed}");
-            assert!(!redacted.contains("secret-sentinel"), "{malformed}");
+            assert!(
+                redacted == "<unparseable>",
+                "a malformed connection string is fail-closed"
+            );
+            assert!(
+                !redacted.contains("secret-sentinel"),
+                "a malformed connection string never logs a secret"
+            );
         }
     }
 
@@ -670,7 +695,10 @@ mod tests {
         let secret = "s".repeat(600);
         let text = format!("UID=u;PWD={secret};DATABASE=db");
         let redacted = trace_redact(&text);
-        assert_eq!(redacted, "UID=u;PWD=***;DATABASE=db");
+        assert!(
+            redacted == "UID=u;PWD=***;DATABASE=db",
+            "a long secret is replaced with stars"
+        );
         assert!(!redacted.contains("ssss"));
         let formatted = crate::trace::format_string(&redacted);
         assert!(formatted.contains("PWD=***"));
@@ -704,10 +732,11 @@ mod tests {
             "SAVEFILE=x.dsn;DRIVER=flex-odbc;UID=u;PWD=pwd-sentinel;\
              OAuth2ClientSecret=client-sentinel;ApiKey=api-sentinel",
         );
-        assert_eq!(
-            redacted,
-            "SAVEFILE=x.dsn;DRIVER=flex-odbc;UID=u;PWD=***;\
-             OAuth2ClientSecret=***;ApiKey=***"
+        assert!(
+            redacted
+                == "SAVEFILE=x.dsn;DRIVER=flex-odbc;UID=u;PWD=***;\
+             OAuth2ClientSecret=***;ApiKey=***",
+            "the trace redactor keeps secret keys with stars instead of omitting them"
         );
         for secret in ["pwd-sentinel", "client-sentinel", "api-sentinel"] {
             assert!(!redacted.contains(secret));
@@ -716,27 +745,46 @@ mod tests {
 
     #[test]
     fn trace_redactor_handles_duplicate_braced_empty_and_whitespace_secret_values() {
-        assert_eq!(
-            trace_redact("PWD=first-sentinel;PWD=second-sentinel"),
-            "PWD=***;PWD=***"
+        assert!(
+            trace_redact("PWD=first-sentinel;PWD=second-sentinel") == "PWD=***;PWD=***",
+            "duplicate secret keys redact both values"
         );
-        assert_eq!(trace_redact("PWD={a;b}"), "PWD=***");
-        assert_eq!(trace_redact("PWD="), "PWD=***");
-        assert_eq!(trace_redact("PWD= ;UID=u"), "PWD= ***;UID=u");
-        assert_eq!(trace_redact(" PWD = s ;UID=u"), " PWD = *** ;UID=u");
-        assert_eq!(trace_redact("PWD= {a;b} ;UID=u"), "PWD= *** ;UID=u");
-        assert_eq!(trace_redact("PWD=s ;UID=u"), "PWD=*** ;UID=u");
+        assert!(
+            trace_redact("PWD={a;b}") == "PWD=***",
+            "a braced secret value is redacted"
+        );
+        assert!(
+            trace_redact("PWD=") == "PWD=***",
+            "an empty secret value is redacted"
+        );
+        assert!(
+            trace_redact("PWD= ;UID=u") == "PWD= ***;UID=u",
+            "whitespace around an empty secret value is preserved"
+        );
+        assert!(
+            trace_redact(" PWD = s ;UID=u") == " PWD = *** ;UID=u",
+            "whitespace around a secret key and value is preserved"
+        );
+        assert!(
+            trace_redact("PWD= {a;b} ;UID=u") == "PWD= *** ;UID=u",
+            "whitespace around a braced secret value is preserved"
+        );
+        assert!(
+            trace_redact("PWD=s ;UID=u") == "PWD=*** ;UID=u",
+            "trailing whitespace after a secret value is preserved"
+        );
     }
 
     #[test]
     fn trace_redactor_does_not_redact_non_secret_values() {
-        assert_eq!(
-            trace_redact("UID=alice;DATABASE=db"),
-            "UID=alice;DATABASE=db"
+        assert!(
+            trace_redact("UID=alice;DATABASE=db") == "UID=alice;DATABASE=db",
+            "non-secret values are unchanged"
         );
-        assert_eq!(
-            trace_redact("DSN=mock;Trusted_Connection=yes;Integrated Security=sspi"),
-            "DSN=mock;Trusted_Connection=yes;Integrated Security=sspi"
+        assert!(
+            trace_redact("DSN=mock;Trusted_Connection=yes;Integrated Security=sspi")
+                == "DSN=mock;Trusted_Connection=yes;Integrated Security=sspi",
+            "non-secret connection values are unchanged"
         );
     }
 
@@ -746,7 +794,10 @@ mod tests {
         // schema; there is no output-buffer parameter.
         let redact: fn(&str, Option<&Schema>) -> String = trace_redact_connection_string;
         let redacted = redact("DSN=mock;UID=u;PWD=secret-sentinel", None);
-        assert_eq!(redacted, "DSN=mock;UID=u;PWD=***");
+        assert!(
+            redacted == "DSN=mock;UID=u;PWD=***",
+            "the redactor takes only the input connection string"
+        );
         assert!(!redacted.contains("secret-sentinel"));
     }
 }

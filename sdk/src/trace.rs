@@ -623,7 +623,10 @@ mod tests {
             SQL_SUCCESS
         );
         let text = std::fs::read_to_string(&path).expect("read");
-        assert!(text.contains(" SQLAllocHandle handle=none:null "), "{text}");
+        assert!(
+            text.contains(" SQLAllocHandle handle=none:null "),
+            "SQLAllocHandle line has the none:null handle"
+        );
         assert_eq!(
             handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
             SQL_SUCCESS
@@ -669,9 +672,18 @@ mod tests {
             SQL_SUCCESS_WITH_INFO,
             state.as_deref(),
         );
-        assert!(line.contains("sqlstate=01004"), "{line}");
-        assert!(!line.contains("SENTINEL_MESSAGE_TEXT"), "{line}");
-        assert!(!line.contains("second record"), "{line}");
+        assert!(
+            line.contains("sqlstate=01004"),
+            "first record SQLSTATE logged"
+        );
+        assert!(
+            !line.contains("SENTINEL_MESSAGE_TEXT"),
+            "diagnostic message text is not logged"
+        );
+        assert!(
+            !line.contains("second record"),
+            "only the first record is used"
+        );
     }
 
     #[test]
@@ -1047,8 +1059,8 @@ mod tests {
         let recorded: Vec<&str> = text.lines().collect();
         assert_eq!(recorded.len(), threads * lines);
         for line in recorded {
-            assert!(line.starts_with("thread-"), "torn line: {line}");
-            assert!(line.contains("-line-"), "torn line: {line}");
+            assert!(line.starts_with("thread-"), "torn line prefix");
+            assert!(line.contains("-line-"), "torn line body");
         }
     }
 
@@ -1081,7 +1093,7 @@ mod tests {
         for file in [&path, &backup_path(&path)] {
             if let Ok(text) = std::fs::read_to_string(file) {
                 for line in text.lines() {
-                    assert!(line.starts_with("thread-"), "torn line: {line}");
+                    assert!(line.starts_with("thread-"), "torn line prefix");
                 }
             }
         }
@@ -1140,8 +1152,14 @@ mod tests {
         release_tx.send(()).expect("release");
         assert_eq!(body.join().expect("body"), SQL_SUCCESS);
         let text = std::fs::read_to_string(&path).expect("read");
-        assert!(text.contains("from-other-thread"), "{text}");
-        assert!(text.contains("SQLTest"), "{text}");
+        assert!(
+            text.contains("from-other-thread"),
+            "the other thread's line is present"
+        );
+        assert!(
+            text.contains("SQLTest"),
+            "the traced call's line is present"
+        );
         assert_eq!(
             crate::odbc::handles::free(
                 SQL_HANDLE_ENV,

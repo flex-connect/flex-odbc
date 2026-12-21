@@ -53,60 +53,57 @@ fn trace_lines(path: &Path) -> Vec<String> {
 fn assert_contains(haystack: &str, needle: &str) {
     assert!(
         haystack.contains(needle),
-        "expected {needle:?} in trace line: {haystack}"
+        "expected substring missing from trace line"
     );
 }
 
 fn assert_not_contains(haystack: &str, needle: &str) {
     assert!(
         !haystack.contains(needle),
-        "unexpected {needle:?} in trace line: {haystack}"
+        "unexpected substring present in trace line"
     );
 }
 
 fn assert_line_format(line: &str) {
     // <UTC timestamp> tid=<thread id> <FunctionName> handle=<kind>:<token> args=[<args>] rc=<return code> sqlstate=<SQLSTATE or ->
     let (timestamp, rest) = line.split_once(' ').expect("timestamp and rest");
-    assert_eq!(timestamp.len(), 24, "timestamp length: {line}");
+    assert_eq!(timestamp.len(), 24, "timestamp length");
     let bytes = timestamp.as_bytes();
-    assert_eq!(bytes[4], b'-', "timestamp: {line}");
-    assert_eq!(bytes[7], b'-', "timestamp: {line}");
-    assert_eq!(bytes[10], b'T', "timestamp: {line}");
-    assert_eq!(bytes[13], b':', "timestamp: {line}");
-    assert_eq!(bytes[16], b':', "timestamp: {line}");
-    assert_eq!(bytes[19], b'.', "timestamp: {line}");
-    assert_eq!(bytes[23], b'Z', "timestamp: {line}");
+    assert_eq!(bytes[4], b'-', "timestamp separator");
+    assert_eq!(bytes[7], b'-', "timestamp separator");
+    assert_eq!(bytes[10], b'T', "timestamp separator");
+    assert_eq!(bytes[13], b':', "timestamp separator");
+    assert_eq!(bytes[16], b':', "timestamp separator");
+    assert_eq!(bytes[19], b'.', "timestamp separator");
+    assert_eq!(bytes[23], b'Z', "timestamp suffix");
     for &index in &[0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18, 20, 21, 22] {
-        assert!(
-            bytes[index].is_ascii_digit(),
-            "timestamp digit at {index}: {line}"
-        );
+        assert!(bytes[index].is_ascii_digit(), "timestamp digit at {index}");
     }
     let (tid_part, rest) = rest.split_once(' ').expect("tid and function");
     let tid = tid_part.strip_prefix("tid=").expect("tid=");
     assert!(
         !tid.is_empty() && tid.bytes().all(|b| b.is_ascii_digit()),
-        "tid: {line}"
+        "tid is decimal"
     );
     let (function, rest) = rest.split_once(' ').expect("function and handle");
-    assert!(!function.is_empty(), "function: {line}");
+    assert!(!function.is_empty(), "function name is present");
     let (handle_part, rest) = rest.split_once(' ').expect("handle and args");
     let handle = handle_part.strip_prefix("handle=").expect("handle=");
     let (kind, token) = handle.split_once(':').expect("kind:token");
     assert!(
         matches!(kind, "env" | "dbc" | "stmt" | "desc" | "none"),
-        "kind: {line}"
+        "handle kind is known"
     );
     assert!(
         token == "null" || (!token.is_empty() && token.bytes().all(|b| b.is_ascii_digit())),
-        "token: {line}"
+        "handle token is decimal or null"
     );
     let (args_part, rest) = rest.rsplit_once(" rc=").expect("args and rc");
-    assert!(args_part.starts_with("args=["), "args: {line}");
-    assert!(args_part.ends_with(']'), "args close: {line}");
+    assert!(args_part.starts_with("args=["), "args open bracket");
+    assert!(args_part.ends_with(']'), "args close bracket");
     let (rc, sqlstate) = rest.split_once(" sqlstate=").expect("rc and sqlstate");
-    assert!(!rc.is_empty(), "rc: {line}");
-    assert!(sqlstate == "-" || sqlstate.len() == 5, "sqlstate: {line}");
+    assert!(!rc.is_empty(), "return code is present");
+    assert!(sqlstate == "-" || sqlstate.len() == 5, "sqlstate shape");
 }
 
 fn assert_complete_lines(path: &Path) {
@@ -3960,7 +3957,7 @@ fn trace_every_exported_entrypoint_writes_one_line_under_its_own_name() {
         let line = &lines[before];
         assert!(
             line.contains(&format!(" {symbol} handle=")),
-            "{symbol} must be logged under its own name: {line}"
+            "{symbol} must be logged under its own name"
         );
         assert_line_format(line);
         cleanup_symbol(&library, &prepared, &cleanup);
