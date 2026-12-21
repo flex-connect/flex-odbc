@@ -539,7 +539,9 @@ queue proposal under `proposals/` plus a report under `consolidate-reports/`
 with the proposed deferred-log and roadmap actions. It never writes
 `tasks.json` or `docs/`; apply the queue part with
 `scripts/queue-control.ps1 -ApplyProposal`. The backlog dashboard's
-**Consolidate** button runs it and shows the status and log.
+**Consolidate** button runs the deterministic scan first (refreshing
+`.local/queue/backlog-scan.json`), then runs this script and shows the status
+and log.
 
 `scripts/check-backlog.ps1` enforces the durable rules in the gate and CI: an
 open DEF whose `- Task:` names only done tasks fails, a `- PR:` naming a merged

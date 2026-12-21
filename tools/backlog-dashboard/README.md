@@ -73,33 +73,31 @@ Deferred items are linked to queue tasks deterministically:
 A deferred item linked to an open or claimed task is **covered**; one linked
 only to done tasks is **stale** (needs cleanup); the rest are **open**. Covered
 and stale items are hidden from the default view and the **Open items** KPI;
-tick **Show covered/stale** to include them. The **Deferred reconciliation**
-panel lists the three groups; click an entry to search for it.
-
-## Scan
-
-**Scan** (or `POST /api/scan`) runs the deterministic local reconciliation — no
-LLM and no mutation — and writes `.local/queue/backlog-scan.json`. It reports
-stale DEFs, missing tasks, resolved entries still in `open.md`, the
-`docs/deferred.md` count, roadmap ledger drift (an `in progress` branch that is
-merged into `main`), candidate links, and open issues referenced by a task.
-The last report is loaded when the page opens.
+tick **Show covered/stale** to include them.
 
 ## Consolidate
 
-**Consolidate** (or `POST /api/consolidate`) runs
-`scripts/backlog-consolidate.ps1` in the background. The script asks the queue
-proposer agent for a consolidation proposal and writes:
+The single **Consolidate** button (top right; `POST /api/groom`) does two
+things in order:
 
-- a standard queue proposal under `.local/queue/proposals/` (apply it with
-  `scripts/queue-control.ps1 -ApplyProposal`), and
-- a report under `.local/queue/consolidate-reports/` with the proposed
-  deferred-log and roadmap actions.
+1. Runs the deterministic local reconciliation scan — no LLM and no mutation —
+   and writes `.local/queue/backlog-scan.json`. It reports stale DEFs, missing
+   tasks, resolved entries still in `open.md`, the `docs/deferred.md` count,
+   roadmap ledger drift (an `in progress` branch that is merged into `main`),
+   candidate links, and open issues referenced by a task.
+2. Runs `scripts/backlog-consolidate.ps1` in the background. The script reads
+   the fresh scan report, asks the queue proposer agent for a consolidation
+   proposal, and writes:
+   - a standard queue proposal under `.local/queue/proposals/` (apply it with
+     `scripts/queue-control.ps1 -ApplyProposal`), and
+   - a report under `.local/queue/consolidate-reports/` with the proposed
+     deferred-log and roadmap actions.
 
-It never edits `tasks.json` or `docs/`. The dashboard shows the job state,
-paths, and log tail; the status file is
-`.local/queue/backlog-consolidate-status.json` and the log is
-`.local/queue/backlog-consolidate.log`.
+It never edits `tasks.json` or `docs/`. The dashboard shows a one-line status
+while it runs and the proposal/report paths when it finishes; the status file
+is `.local/queue/backlog-consolidate-status.json` and the log is
+`.local/queue/backlog-consolidate.log`. `GET /api/groom/status` returns the
+last scan report and the job status.
 
 `scripts/check-backlog.ps1` enforces the durable rules in the gate and CI: an
 open DEF whose `- Task:` names only done tasks fails, a `- PR:` naming a merged
