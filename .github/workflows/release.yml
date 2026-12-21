@@ -1,0 +1,293 @@
+name: Release
+run-name: "Release · ${{ github.ref_name }}"
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: Release build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+
+      - name: Install .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Derive version
+        id: version
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoToml = Join-Path $PWD 'Cargo.toml'
+          if (-not (Test-Path -LiteralPath $cargoToml -PathType Leaf)) {
+              throw "Cargo.toml was not found at $cargoToml."
+          }
+          $inWorkspacePackage = $false
+          $hasWorkspacePackage = $false
+          $cargoVersion = $null
+          foreach ($line in Get-Content -LiteralPath $cargoToml) {
+              $trimmed = $line.Trim()
+              if ($trimmed -match '^\[(.+)\]$') {
+                  $inWorkspacePackage = $Matches[1] -eq 'workspace.package'
+                  if ($inWorkspacePackage) { $hasWorkspacePackage = $true }
+                  continue
+              }
+              if ($inWorkspacePackage -and $trimmed -match '^version\s*=\s*"([^"]+)"') {
+                  $cargoVersion = $Matches[1]
+                  break
+              }
+          }
+          if (-not $hasWorkspacePackage) {
+              throw 'Cargo.toml has no [workspace.package] section.'
+          }
+          if (-not $cargoVersion) {
+              throw 'The workspace.package version was not found in Cargo.toml.'
+          }
+          if ($cargoVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
+              throw "Cargo.toml version must be numeric x.y.z or x.y.z.w; got '$cargoVersion'."
+          }
+          $version = $cargoVersion
+          if ($env:EVENT_NAME -eq 'push') {
+              $tag = $env:REF_NAME
+              if ($tag -cnotmatch '^v(\d+\.\d+\.\d+(?:\.\d+)?)$') {
+                  throw "Tag '$tag' must match v<version> with a numeric x.y.z or x.y.z.w version."
+              }
+              $tagVersion = $Matches[1]
+              if ($tagVersion -ne $cargoVersion) {
+                  throw "Tag version '$tagVersion' (from '$tag') does not match Cargo.toml version '$cargoVersion'."
+              }
+              $version = $tagVersion
+          }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$version"
+
+      - name: Build release DLLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release -p flex-odbc -p flex-odbc-setup
+          if ($LASTEXITCODE -ne 0) {
+              throw "cargo build failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Build installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SIGNING_PFX_BASE64: ${{ secrets.SIGNING_PFX_BASE64 }}
+          SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:VERSION
+          $pfxBase64 = if ($env:SIGNING_PFX_BASE64) { $env:SIGNING_PFX_BASE64.Trim() } else { '' }
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'flex-odbc-signing.pfx'
+          $thumbprintPath = Join-Path $env:RUNNER_TEMP 'flex-odbc-signing-thumbprint.txt'
+          if (-not $pfxBase64) {
+              & .\scripts\build-installer.ps1 -SkipBuild -Version $version
+              if ($LASTEXITCODE -ne 0) {
+                  throw "build-installer.ps1 failed with exit code $LASTEXITCODE."
+              }
+          }
+          else {
+              try {
+                  [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($pfxBase64))
+                  $importArgs = @{
+                      FilePath = $pfxPath
+                      CertStoreLocation = 'Cert:\CurrentUser\My'
+                  }
+                  $pfxPassword = $env:SIGNING_PFX_PASSWORD
+                  if (-not [string]::IsNullOrEmpty($pfxPassword)) {
+                      $secure = ConvertTo-SecureString -String $pfxPassword -AsPlainText -Force
+                      $importArgs['Password'] = $secure
+                  }
+                  $imported = @(Import-PfxCertificate @importArgs)
+                  $cert = $imported | Where-Object { $_.HasPrivateKey } | Select-Object -First 1
+                  if (-not $cert) {
+                      throw 'The imported PFX did not yield a certificate with a private key.'
+                  }
+                  $thumbprint = $cert.Thumbprint
+                  Set-Content -LiteralPath $thumbprintPath -Value $thumbprint -Encoding ascii
+                  & .\scripts\build-installer.ps1 -SkipBuild -Version $version -SignThumbprint $thumbprint
+                  if ($LASTEXITCODE -ne 0) {
+                      throw "build-installer.ps1 failed with exit code $LASTEXITCODE."
+                  }
+              }
+              finally {
+                  if (Test-Path -LiteralPath $pfxPath) {
+                      Remove-Item -LiteralPath $pfxPath -Force
+                  }
+              }
+          }
+
+      - name: Clean up signing material
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'flex-odbc-signing.pfx'
+          if (Test-Path -LiteralPath $pfxPath) {
+              Remove-Item -LiteralPath $pfxPath -Force
+          }
+          $thumbprintPath = Join-Path $env:RUNNER_TEMP 'flex-odbc-signing-thumbprint.txt'
+          if (Test-Path -LiteralPath $thumbprintPath) {
+              $thumbprint = (Get-Content -LiteralPath $thumbprintPath -Raw).Trim()
+              if ($thumbprint) {
+                  $certPath = "Cert:\CurrentUser\My\$thumbprint"
+                  if (Test-Path -LiteralPath $certPath) {
+                      Remove-Item -LiteralPath $certPath -Force
+                  }
+              }
+              Remove-Item -LiteralPath $thumbprintPath -Force
+          }
+
+      - name: Build developer bundle
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:VERSION
+          .\scripts\build-dev-bundle.ps1 -Version $version
+          if ($LASTEXITCODE -ne 0) {
+              throw "build-dev-bundle.ps1 failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Test developer bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\scripts\test-dev-bundle.ps1 -RequireRun
+          if ($LASTEXITCODE -ne 0) {
+              throw "test-dev-bundle.ps1 failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Build debug harness and mock sidecar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build -p flex-odbc-test-harness
+          if ($LASTEXITCODE -ne 0) {
+              throw "cargo build failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Test installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:VERSION
+          .\scripts\test-installer.ps1 -Msi "target\installer\flex-odbc-$version-x64.msi" -RequireRun
+          if ($LASTEXITCODE -ne 0) {
+              throw "test-installer.ps1 failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Stage release assets
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:VERSION
+          $assetsDir = Join-Path $PWD 'target\release-assets'
+          if (Test-Path -LiteralPath $assetsDir) {
+              Remove-Item -LiteralPath $assetsDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
+          $files = @(
+              "target\installer\flex-odbc-$version-x64.msi",
+              "target\installer\flex-odbc-$version-x64.msi.sha256",
+              "target\dev-bundle\flex-odbc-$version-dev-x64.zip",
+              "target\dev-bundle\flex-odbc-$version-dev-x64.zip.sha256"
+          )
+          foreach ($file in $files) {
+              if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+                  throw "missing release asset: $file"
+              }
+              Copy-Item -LiteralPath $file -Destination $assetsDir -Force
+          }
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: flex-odbc-release
+          path: target/release-assets/*
+          if-no-files-found: error
+
+  publish:
+    name: Release publish
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: flex-odbc-release
+          path: release-assets
+
+      - name: Create GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:VERSION
+          $tag = "v$version"
+          $assets = @(
+              "release-assets\flex-odbc-$version-x64.msi",
+              "release-assets\flex-odbc-$version-x64.msi.sha256",
+              "release-assets\flex-odbc-$version-dev-x64.zip",
+              "release-assets\flex-odbc-$version-dev-x64.zip.sha256"
+          )
+          foreach ($asset in $assets) {
+              if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) {
+                  throw "missing release asset: $asset"
+              }
+          }
+          gh release create $tag `
+            --repo $env:REPO `
+            --title "flex-odbc $version" `
+            --notes "flex-odbc $version: Windows installer (MSI) and developer bundle." `
+            --verify-tag `
+            "release-assets/flex-odbc-$version-x64.msi" `
+            "release-assets/flex-odbc-$version-x64.msi.sha256" `
+            "release-assets/flex-odbc-$version-dev-x64.zip" `
+            "release-assets/flex-odbc-$version-dev-x64.zip.sha256"
+          if ($LASTEXITCODE -ne 0) {
+              throw "gh release create failed with exit code $LASTEXITCODE."
+          }

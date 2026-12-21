@@ -182,6 +182,16 @@ and runs the same validation.
   unsigned builds are allowed for local and CI use. Release signing material
   is operator-owned and never committed.
 
+**Amendment (2026-12-20).** The release workflow is
+`.github/workflows/release.yml`. Release signing uses the optional repository
+secrets `SIGNING_PFX_BASE64` (base64-encoded PFX) and `SIGNING_PFX_PASSWORD`
+(optional password for a password-protected PFX); an absent or empty
+`SIGNING_PFX_BASE64` produces an unsigned MSI with no failure. When the PFX
+secret is set, the workflow imports the PFX into the runner's
+`Cert:\CurrentUser\My` store and signs the MSI with `-SignThumbprint`, removes
+the temporary PFX and the imported certificate in cleanup steps, and never
+commits or echoes signing material. The decision is unchanged.
+
 ### 7. CI and tests
 
 A new CI job builds the MSI and uploads it as an artifact. A second job (or a
@@ -240,6 +250,13 @@ export); the MSI-installed release driver is for `--dm` runs. The contents
 list is updated to `flex-odbc-mock-sidecar.exe`, `flex_odbc_test.dll`,
 `docs/developer/sidecar-guide.md`, the whole `test-data/` directory, `samples/`
 source, `proto/`, and the README. The decision is unchanged.
+
+**Amendment (2026-12-20).** The release workflow
+`.github/workflows/release.yml` builds the MSI and the developer bundle from
+the same `v<version>` tag and attaches both artifacts and their `.sha256`
+files to the GitHub release. A `workflow_dispatch` dry run uploads the
+`flex-odbc-release` artifact and skips release creation. The decision is
+unchanged.
 
 ## Consequences
 
