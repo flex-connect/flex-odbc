@@ -274,6 +274,13 @@ and `SQL_CL_END` as its values; neither is an InfoType. The capability set
 therefore captures `SQL_CATALOG_LOCATION` (InfoType 114) and the host reports
 `SQL_CL_START` as its value.
 
+### SQL_TXN_CAPABLE (verbatim)
+
+> SQL\_TXN\_CAPABLE | 1.0 | Note: The information type was introduced in ODBC 1.0; each return value is labeled with the version in which it was introduced.An SQLUSMALLINT value describing the transaction support in the driver or data source:SQL\_TC\_NONE = Transactions not supported. (ODBC 1.0)SQL\_TC\_DML = Transactions can contain only Data Manipulation Language (DML) statements (**SELECT**, **INSERT**, **UPDATE**, **DELETE**). Data Definition Language (DDL) statements encountered in a transaction cause an error. (ODBC 1.0)SQL\_TC\_DDL\_COMMIT = Transactions can contain only DML statements. DDL statements (**CREATE TABLE**, **DROP INDEX**, and so on) encountered in a transaction cause the transaction to be committed. (ODBC 2.0)SQL\_TC\_DDL\_IGNORE = Transactions can contain only DML statements. DDL statements encountered in a transaction are ignored. (ODBC 2.0)SQL\_TC\_ALL = Transactions can contain DDL statements and DML statements in any order. (ODBC 1.0)(Because support of transactions is mandatory in SQL-92, a SQL-92 conformant driver [any level] will never return SQL\_TC\_NONE.)
+
+The numeric InfoType id 46 and the five `SQL_TC_*` values come from the Windows
+SDK headers (`um/sqlext.h`), as with the other catalog constants; the Learn
+table gives names, versions, and descriptions, not numeric ids.
 
 ## Defined InfoTypes (ODBC 3.5)
 
@@ -693,7 +700,10 @@ sidecar's ANSI `CAST`:
 follow the existing host-owned rule: answerable on an allocated-but-never-
 connected DBC (the DM carve-out) and `08003` after a later disconnect. Cursor
 values stay gated on the sidecar's `supports_static_cursor` bit. No other
-connection rule changes.
+connection rule changes. `SQL_TXN_CAPABLE` is not one of these host-owned
+capability defaults; effective with Slice 1 (ADR 0027) it follows the
+`SQL_TXN_CAPABLE` forwarding contract below and keeps its open-connection
+requirement.
 
 **Audit of InfoTypes 110-173.** `defined_format()` in
 `sdk/src/odbc/info.rs` covers every id in 110-173 with the reference's format:
@@ -714,6 +724,15 @@ describes no configuration-supplied value mechanism, so validation and
 fallback are explicitly driver-defined; the rules below are the frozen
 contract, not a deviation from the reference.
 
+**Effective with Slice 1 (ADR 0027), `SQL_TXN_CAPABLE` joins
+`INFO_OVERRIDE_NAMES`.** It is the one override name that is not host-owned:
+the "override names are exactly the host-owned set" invariant becomes "the
+host-owned set plus `SQL_TXN_CAPABLE`". `is_host_owned` and availability are
+unchanged (see Availability below), and the forwarding contract is in
+"SQL_TXN_CAPABLE forwarding (effective with Slice 1 (ADR 0027))" below. Until
+Slice 1 lands, `SQL_TXN_CAPABLE` is not an override name and the current-slice
+rules and tests below remain the contract.
+
 ### Precedence
 
 One chain, highest first:
@@ -726,8 +745,32 @@ One chain, highest first:
    flex-powerbi-connector outside this repository; the host never sees it.
 
 The override replaces only the value. It never changes the InfoType's
-classification or output format, never crosses the process boundary, and when
-absent or unappliable reports (2) exactly as today.
+classification or output format and never crosses the process boundary; when
+absent or unappliable it falls through to the next source in the chain (the
+host built-in default for the host-owned values, or the sidecar
+value/fallback for `SQL_TXN_CAPABLE`, effective with Slice 1 (ADR 0027)).
+
+**`SQL_TXN_CAPABLE` precedence (effective with Slice 1 (ADR 0027)).** One
+chain, highest first:
+
+1. **Per-driver `ODBCINST.INI` `SqlGetInfo.SQL_TXN_CAPABLE` override** - the
+   same registry spelling, case-insensitivity, empty-as-absent,
+   malformed-as-absent, and alias rules as every other override.
+2. **Sidecar value** - when the environment has a connected sidecar that
+   advertised `HelloResponse.supports_txn_capable = true`, the host sends
+   `get_info` with `info_type = 46` through the existing forwarding path
+   (`env.request_with_refresh` under the connection's
+   `SQL_ATTR_CONNECTION_TIMEOUT` deadline, the same path and refresh handling
+   as `SQL_DBMS_NAME`/`SQL_DBMS_VER`) and returns the reply's numeric value.
+3. **Host fallback** - when a connected DBC's sidecar did not advertise the
+   bit (absent or false), return `SQL_TC_NONE` (0) at 2 bytes and send no
+   request. This is the reference's defined `SQL_TC_NONE` answer ("Transactions
+   not supported") for an autocommit-only driver, not the inapplicable-default
+   table. A host-only environment cannot connect a DBC; an unconnected or
+   disconnected DBC is `SQL_ERROR`/`08003` before `get_info` is reached, so it
+   never reaches the fallback.
+4. **Connector-side `SQLGetInfo` override** - last resort, implemented in
+   flex-powerbi-connector outside this repository; unchanged.
 
 ### Registry spelling
 
@@ -747,11 +790,15 @@ absent or unappliable reports (2) exactly as today.
   capability rows the driver reports itself, including the set's ODBC 2.0
   aliases (for example `SQL_ACTIVE_STATEMENTS` 1, `SQL_QUALIFIER_TERM` 42,
   `SQL_QUALIFIER_LOCATION` 114, `SQL_QUALIFIER_NAME_SEPARATOR` 41, and
-  `SQL_QUALIFIER_USAGE` 92). A name outside that set - an undefined name, a
-  numeric id, a name without the `SQL_` prefix, a value symbol such as
-  `SQL_CL_START`, a forwarded name such as `SQL_DBMS_NAME`, a connection-scoped
-  cursor value, a Driver-Manager-owned handle name such as `SQL_DRIVER_HDBC`,
-  or a defaulted row without a name such as `SQL_TXN_CAPABLE` - is not an
+  `SQL_QUALIFIER_USAGE` 92). **Effective with Slice 1 (ADR 0027),
+  `SQL_TXN_CAPABLE` also joins `INFO_OVERRIDE_NAMES`:** the set grows from 76
+  to 77 spellings and its distinct-id set grows from 71 to 72 (five ODBC 2.0
+  alias pairs share ids). The invariant "override names are exactly the
+  host-owned set" becomes "the host-owned set plus `SQL_TXN_CAPABLE`". A name
+  outside that set - an undefined name, a numeric id, a name without the
+  `SQL_` prefix, a value symbol such as `SQL_CL_START`, a forwarded name such
+  as `SQL_DBMS_NAME`, a connection-scoped cursor value, or a
+  Driver-Manager-owned handle name such as `SQL_DRIVER_HDBC` - is not an
   override name and is treated like an unknown name (ignored).
 
 ### Payload formats
@@ -759,11 +806,11 @@ absent or unappliable reports (2) exactly as today.
 The payload is decoded at the format the InfoType already names in the Defined
 InfoTypes table (`defined_format`):
 
-| Format | Accepted text | Host-owned examples |
+| Format | Accepted text | Examples |
 |---|---|---|
 | Y/N character | exactly `Y` or `N` (uppercase) | `SQL_COLUMN_ALIAS`, `SQL_ORDER_BY_COLUMNS_IN_SELECT`, `SQL_CATALOG_NAME` |
 | other character | the literal text, used verbatim | `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DRIVER_ODBC_VER`, `SQL_ODBC_VER`, `SQL_IDENTIFIER_QUOTE_CHAR`, `SQL_CATALOG_NAME_SEPARATOR`, `SQL_CATALOG_TERM`, `SQL_SCHEMA_TERM`, `SQL_TABLE_TERM` |
-| `SQLUSMALLINT` | one or more ASCII decimal digits, no sign, whitespace, or `0x`; value 0-65535 | InfoType 1, `SQL_GROUP_BY`, the max-column and max-name lengths, `SQL_CATALOG_LOCATION`, `SQL_MAX_IDENTIFIER_LEN` |
+| `SQLUSMALLINT` | one or more ASCII decimal digits, no sign, whitespace, or `0x`; value 0-65535 (except `SQL_TXN_CAPABLE`: 0-4 only, effective with Slice 1 (ADR 0027)) | InfoType 1, `SQL_GROUP_BY`, the max-column and max-name lengths, `SQL_CATALOG_LOCATION`, `SQL_MAX_IDENTIFIER_LEN`; `SQL_TXN_CAPABLE` (0-4 only) |
 | `SQLUINTEGER` | the same decimal form; value 0-4294967295 | `SQL_GETDATA_EXTENSIONS` and the capability bitmask/plain-value rows |
 | `SQLULEN` | the same decimal form; value 0-2^64-1 | none host-owned: `SQL_DRIVER_HDBC` and the other handle InfoTypes are defined at `SQLULEN` but Driver-Manager-owned and not override names, so the arm exists for format completeness |
 
@@ -774,6 +821,16 @@ malformed. Numeric values are not validated against the InfoType's enumerated
 value set (for example `SQL_GROUP_BY` accepts any `SQLUSMALLINT`); the operator
 owns semantic correctness.
 
+**`SQL_TXN_CAPABLE` payload exception (effective with Slice 1 (ADR 0027)).**
+The `SqlGetInfo.SQL_TXN_CAPABLE` payload is ASCII decimal at the InfoType's
+`SmallInt` (`SQLUSMALLINT`) format, but it is validated against the five
+`SQL_TC_*` values: `SQL_TC_NONE` 0, `SQL_TC_DML` 1, `SQL_TC_ALL` 2,
+`SQL_TC_DDL_COMMIT` 3, `SQL_TC_DDL_IGNORE` 4. An out-of-set payload (for
+example 5 or 65535) is malformed and ignored: malformed-as-absent, so the
+built-in path applies with no SQLSTATE. This is the exception to the generic
+rule that numeric values are not validated against the InfoType's enumerated
+value set; the wire reply uses the same 0-4 accepted set.
+
 ### Scope
 
 The override applies to every InfoType named in `INFO_OVERRIDE_NAMES`: the
@@ -782,6 +839,11 @@ rows the driver answers itself (for example `SQL_AGGREGATE_FUNCTIONS` and
 `SQL_MULT_RESULT_SETS`). It is consulted before the built-in value or the format
 default, so a value the driver otherwise reports from its fallback table can be
 replaced without a code change.
+
+**Effective with Slice 1 (ADR 0027), `SQL_TXN_CAPABLE` is also in the set**
+(the host-owned set plus `SQL_TXN_CAPABLE`): its override is consulted before
+the sidecar value and the fallback, and it does not change `is_host_owned` or
+availability.
 
 It does **not** apply to:
 
@@ -795,7 +857,8 @@ It does **not** apply to:
 
 A name outside the set is ignored (built-in behavior, unchanged), whether the
 name is undefined, numeric, a value symbol such as `SQL_CL_START`, or a defined
-InfoType the driver does not answer itself.
+InfoType the driver does not answer itself (other than `SQL_TXN_CAPABLE`, which
+is in the set effective with Slice 1 (ADR 0027)).
 
 ### Availability
 
@@ -815,6 +878,11 @@ InfoType the driver does not answer itself.
   applies, except for `SQL_ODBC_VER`. The override never relaxes the connection
   rule, the C-width/`HY090`/truncation rules, or the `HY096`/`HYC00` range
   rules.
+- **`SQL_TXN_CAPABLE` (effective with Slice 1 (ADR 0027)).** `is_host_owned`
+  and availability are unchanged: `SQL_TXN_CAPABLE` still requires an open
+  connection, and an override does not relax that. On an
+  allocated-but-never-connected DBC and after a later disconnect the call is
+  `SQL_ERROR`/`08003`, exactly as for the value it replaces.
 - `SQLGetInfoW` shares this host path: the same override supplies the same
   value, written as UTF-16LE with byte-counted `BufferLength`/
   `StringLengthPtr` for character output and at the InfoType's ANSI width for
@@ -823,15 +891,19 @@ InfoType the driver does not answer itself.
 ### Validation and fallback
 
 Validation is driver-defined (the reference is silent). An override that
-cannot be applied is ignored and the built-in host default is reported: no
-SQLSTATE, no diagnostic record, and no connection failure. The cases are:
+cannot be applied is ignored and the built-in path applies (the host default
+for the host-owned values; for `SQL_TXN_CAPABLE`, the sidecar value or the
+fallback, effective with Slice 1 (ADR 0027)): no SQLSTATE, no diagnostic
+record, and no connection failure. The cases are:
 
 - unknown/undefined InfoType name;
 - a defined InfoType that is not an override name: a forwarded
-  (`SQL_DBMS_NAME`/`SQL_DBMS_VER`) or cursor-value name, a Driver-Manager-owned
-  handle name, or a defaulted row without a name such as `SQL_TXN_CAPABLE`;
+  (`SQL_DBMS_NAME`/`SQL_DBMS_VER`) or cursor-value name, or a
+  Driver-Manager-owned handle name;
 - a numeric payload that is unparsable, signed, spaced, `0x`-prefixed, or
   outside the InfoType's C width;
+- an out-of-set `SQL_TXN_CAPABLE` payload (anything outside 0-4, for example
+  5 or 65535) - malformed-as-absent, effective with Slice 1 (ADR 0027);
 - a Y/N payload other than exact `Y`/`N`;
 - an empty value (absent, per the driver-key rule);
 - a non-string registry type;
@@ -852,23 +924,35 @@ applies. Different InfoTypes are independent.
 - `sdk/src/odbc/info.rs`: the name table for the host-owned (overridable)
   InfoType set plus its ODBC 2.0 aliases, the host-owned scope filter, the
   precedence apply, and the malformed/ambiguous fallback;
-  `host_value`/`capability_value` stay the built-in default.
+  `host_value`/`capability_value` stay the built-in default. Effective with
+  Slice 1 (ADR 0027), `SQL_TXN_CAPABLE` joins the name table, its payload is
+  validated against 0-4, and the module gains the numeric forward/validate/
+  cache/fallback path (see "SQL_TXN_CAPABLE forwarding" below).
 - `sdk/src/odbc/handles/env.rs`: store the parsed override map on
   `Environment` at allocation and expose it to `info::get_info`.
 - `sdk/src/odbc/ffi/`: no behavior change beyond reading the resolved value;
   `SQLGetInfo` and `SQLGetInfoW` keep their existing availability and output
   rules.
 - `sdk/abi-tests/tests/connect.rs`: the fixture tests below.
+- **Slice 1 (ADR 0027) touch points** are listed in "SQL_TXN_CAPABLE
+  forwarding - Test plan for Slice 1" below (`proto/driver.proto`,
+  `sdk/src/sidecar.rs`, `sdk/src/odbc/info.rs`,
+  `sdk/src/odbc/handles/connection.rs`, `test-harness/src/lib.rs`, the mock,
+  the exhaustive `HelloResponse` literals, and the
+  `tools/sqlserver-baseline/Scenarios/InfoScenarios.cs` scenario source).
 
 ### Required tests
 
 **Host unit tests** (`sdk/src/config.rs`, `sdk/src/odbc/info.rs`):
 
-1. `sqlgetinfo_name_parses_to_info_type` - every **host-owned** InfoType name
-   and its ODBC 2.0 aliases map to its numeric InfoType; an unknown name, a
-   numeric id, a name without `SQL_`, `SQL_CL_START`, and representative
-   defined-but-non-host-owned names (`SQL_DBMS_NAME`, `SQL_TXN_CAPABLE`,
-   `SQL_ROW_UPDATES`) do not parse to an override.
+1. `sqlgetinfo_name_parses_to_info_type` - every InfoType name in the
+   override set and its ODBC 2.0 aliases map to its numeric InfoType: the
+   host-owned set plus `SQL_TXN_CAPABLE` (effective with Slice 1 (ADR 0027)),
+   72 distinct ids and 77 spellings (five ODBC 2.0 alias pairs share ids). An
+   unknown name, a numeric id, a name without `SQL_`, `SQL_CL_START`, and
+   representative defined-but-non-host-owned names (`SQL_DBMS_NAME`,
+   `SQL_ROW_UPDATES`) do not parse to an override; `SQL_TXN_CAPABLE` moves out
+   of the negative list.
 2. `sqlgetinfo_name_and_prefix_match_ascii_case_insensitively` -
    `sqlgetinfo.sql_group_by` and `SQLGETINFO.SQL_GROUP_BY` apply.
 3. `numeric_payload_parses_at_the_information_type_width` - `SQLUSMALLINT`
@@ -889,9 +973,15 @@ applies. Different InfoTypes are independent.
 9. `absent_override_keeps_every_built_in_value` - an empty map reports the
    current identity, alias, and 57 capability values unchanged.
 10. `non_host_owned_names_are_ignored` - the parser returns no override for
-    `SQL_DBMS_NAME`, `SQL_ROW_UPDATES`, `SQL_SCROLL_OPTIONS`, `SQL_TXN_CAPABLE`,
-    and `SQL_CURSOR_COMMIT_BEHAVIOR` (it does not need to recognize them as
+    `SQL_DBMS_NAME`, `SQL_ROW_UPDATES`, `SQL_SCROLL_OPTIONS`, and
+    `SQL_CURSOR_COMMIT_BEHAVIOR` (it does not need to recognize them as
     defined); a connected path still returns the built-in value for each.
+    `SQL_TXN_CAPABLE` is removed from this list (effective with Slice 1
+    (ADR 0027)); the stale comment that labels `SQL_TXN_CAPABLE` with
+    InfoType 26 and the `get_info(connection, 26)` assertion are replaced:
+    InfoType 26 is `SQL_DEFAULT_TXN_ISOLATION`, a plain `SQLUINTEGER` default
+    0, and InfoType 46 (`SQL_TXN_CAPABLE`) falls back to `SmallInt(0)` when the
+    sidecar does not advertise the bit.
 11. `conflicting_alias_spellings_fall_back` -
     `SqlGetInfo.SQL_MAX_CONCURRENT_ACTIVITIES=2` with
     `SqlGetInfo.SQL_ACTIVE_STATEMENTS=3` reports 1; equal 2/2 reports 2; the
@@ -940,9 +1030,160 @@ green; `PENDING_REPLAY` is unchanged (`get_info_reserved_undefined_info_type`
 stays the permanent reference-over-capture entry), and
 `replayable_scenarios_are_the_expected_set` does not change.
 
+**ADR 0027 (effective with Slice 1).** Slice 0 (this fixture commit) adds no
+scenario, capture, or baseline change. Effective with Slice 1 (ADR 0027),
+Slice 1 adds the return-only `get_info_txn_capable` scenario source to
+`tools/sqlserver-baseline/Scenarios/InfoScenarios.cs`; the operator
+re-captures the baseline (baselines are never hand-edited), the replay matches
+`return` only, and the captured value is recorded, not asserted, so the mock's
+default `SQL_TC_NONE` need not match SQL Server's value. No `PENDING_REPLAY`
+entry is added.
+
 The sidecar hello capability advertisement for these overrides is DEFERRED:
 this slice changes no proto, mock, server crate, sample, or `PROTOCOL_VERSION`;
-the architect records the deferral in `docs/deferred.md`.
+the architect records the deferral in `docs/deferred.md`. The queued
+`hello-capability-adr` extends ADR 0027 decision 1: it reuses
+`supports_txn_capable` or explicitly supersedes it, adds no second independent
+gate for `SQL_TXN_CAPABLE`, and must not carry `SQL_TXN_CAPABLE` (or other
+data-source values) in `hello`; hello advertisement is limited to
+driver/implementation values.
+
+## SQL_TXN_CAPABLE forwarding (effective with Slice 1 (ADR 0027))
+
+Effective with Slice 1 (ADR 0027), this section is the phase-4 contract for
+the forwarded `SQL_TXN_CAPABLE` value. Slice 0 (this fixture commit) changes
+only this spec: no proto, SDK, mock, sample, server-crate, scenario, or
+baseline change lands until Slice 1. Until Slice 1 lands, `SQL_TXN_CAPABLE`
+(46) stays a defined-but-inapplicable `SQLUSMALLINT` default (0 at 2 bytes)
+and the current-slice override rules and tests above remain the contract.
+
+`SQL_TXN_CAPABLE` is InfoType 46 (`SQLUSMALLINT`); InfoType 26 is
+`SQL_DEFAULT_TXN_ISOLATION` (`SQLUINTEGER`), a separate plain-value InfoType,
+and is unchanged by ADR 0027. The wire value is the raw ODBC `SQLUSMALLINT`:
+`SQL_TC_NONE` 0, `SQL_TC_DML` 1, `SQL_TC_ALL` 2, `SQL_TC_DDL_COMMIT` 3,
+`SQL_TC_DDL_IGNORE` 4. Slice 1 adds the `SQL_TXN_CAPABLE: SQLUSMALLINT = 46`
+constant and the five `SQL_TC_*` constants to `sdk/src/odbc/mod.rs` and
+replaces the literal `46` in `defined_format` with the constant; the coder
+confirms the header values against the local Windows SDK headers, as the spec
+requires for the other ODBC constants.
+
+### Wire (effective with Slice 1 (ADR 0027))
+
+- Additive optional bool `HelloResponse.supports_txn_capable = 19` (field 17
+  is claimed by pending ADR 0022, field 18 by pending ADR 0026; the host sets
+  no `HelloRequest` bit).
+- No `PROTOCOL_VERSION` bump and no new request/response message.
+- The value rides the existing governed connection-scoped `get_info` request
+  (`Request.get_info = 23` at `proto/driver.proto:40`) with `info_type = 46`
+  and the existing `GetInfoResponse.number` arm. `get_info` is already
+  governed and `crates/flex-odbc-server/src/authorization.rs:174` already
+  extracts `connection_id`; `ServerConfig` is unchanged (no classification,
+  authorization, generated-operation, or `ServerConfig` change).
+- The host sends `get_info` InfoType 46 only when the connected sidecar
+  advertised `HelloResponse.supports_txn_capable = true`. A proto3 `false` or
+  absent bit is the absence semantics: an old sidecar omits field 19, so the
+  host uses the fallback and sends no request; an old host ignores field 19
+  and never sends InfoType 46.
+
+### Host reply validation (effective with Slice 1 (ADR 0027))
+
+- `success = true` with `value = Number(n)` and `0 <= n <= 4` ->
+  `InfoValue::SmallInt(n as SQLUSMALLINT)`.
+- `success = true` with `value = Text`, no value, or `Number(n)` outside
+  `0..=4` -> `InfoError::Malformed` -> `SQL_ERROR`/`HY000`.
+- `success = false` -> `SQL_ERROR` with the reply's SQLSTATE/diagnostics (an
+  empty SQLSTATE becomes `HY000`).
+- Transport failure, timeout, or an unexpected response body -> the existing
+  mapping (`08S01`, `HYT00`, or `HY000`; a server failure is `HY000`).
+
+### Cache (effective with Slice 1 (ADR 0027))
+
+- The first successful sidecar reply is cached on the `Connection` alongside
+  the DBMS name/version cache (`DbmsCache` in
+  `sdk/src/odbc/handles/connection.rs`, cleared on disconnect/teardown) and
+  reused on later calls without a request.
+- A failure or malformed reply caches nothing.
+- The override is consulted before the cache on every call.
+
+### C ABI (effective with Slice 1 (ADR 0027))
+
+Unchanged: `SQLGetInfo` and `SQLGetInfoW` share the path; numeric output is 2
+bytes with `StringLengthPtr` 2 and ignores `BufferLength`; a null, freed, or
+stale handle is `SQL_INVALID_HANDLE`; diagnostics are cleared on entry; an
+open connection is required (`08003` before connect and after a later
+disconnect), and an override does not relax that.
+
+### Sidecar contract (effective with Slice 1 (ADR 0027))
+
+- The bit is a reporting gate: a sidecar advertises
+  `supports_txn_capable = true` only when it answers `get_info` InfoType 46
+  with the connection's true `SQL_TXN_CAPABLE` value.
+- A real sidecar must not advertise a non-`NONE` value until the H2
+  transaction-policy ADR forwards transaction control (autocommit OFF,
+  commit, rollback).
+- An autocommit-only sidecar either leaves the bit false (host fallback
+  `SQL_TC_NONE`) or advertises it and answers `SQL_TC_NONE`.
+- The host does not add an execution guard: it validates 0-4 and trusts the
+  capability contract, as for every other hello bit. The H2 transaction-policy
+  ADR owns any execution gate.
+
+### Mock fixture switches (Slice 1)
+
+- `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1` withholds the bit.
+- `MOCK_SIDECAR_TXN_CAPABLE=<0-4>` sets the numeric value answered; the
+  default 0 is `SQL_TC_NONE`, matching the mock's autocommit-only attribute
+  policy. A non-zero value is an internal fixture mode, not a conforming
+  deployment, and deliberately does not change the attribute policy or
+  InfoType 72.
+- `MOCK_SIDECAR_TXN_CAPABLE_FAIL_SQLSTATE=<state>` with optional
+  `MOCK_SIDECAR_TXN_CAPABLE_FAIL_MESSAGE` returns a failure reply with that
+  SQLSTATE.
+- `MOCK_SIDECAR_TXN_CAPABLE_MALFORMED=<text|missing|out-of-range>` returns a
+  malformed success reply.
+- The per-InfoType switches are checked before the value/default arm and take
+  precedence over the global `get-info-fail`/`get-info-malformed` modes for
+  InfoType 46; tests assert the exact SQLSTATE returned. `request_name`
+  already maps `GetInfo(_)` to `"get_info"`.
+
+### Test plan for Slice 1
+
+- **Host unit tests** in `sdk/src/odbc/info.rs`: override parse 0-4 accepted,
+  5/65535 malformed-as-absent, 65536 malformed; override precedence over the
+  sidecar value and the fallback; availability unchanged; fallback without the
+  bit; advertised numeric 0-4; text/missing/5 -> `Malformed`; failure mapping;
+  cache hit/miss/clear.
+- **SDK conformance** in `test-harness/tests/connection_get_info.rs`: the
+  default mock returns a 2-byte 0 and sends `get_info`; the withheld bit
+  returns a 2-byte 0 with no request; value 2 returns 2; override 1 beats the
+  mock's 2; the override on an unconnected DBC is `08003`; malformed variants
+  (`text`, `missing`, `out-of-range`) -> `HY000`; the failure switch maps its
+  configured SQLSTATE; `08003` before connect, after disconnect, and on a
+  host-only environment; `SQLGetInfoW` returns the 2-byte numeric value; a
+  cached second call sends no second request. The fixture hook is
+  `SidecarConfig::set_driver_value(name, value)` in `test-harness/src/lib.rs`.
+- **ABI tests** in `sdk/abi-tests/tests/connect.rs` (override precedence and
+  `08003` availability for `SQL_TXN_CAPABLE`).
+- **Proto tests** in `crates/flex-odbc-proto/tests/wire.rs`: pin field 19 tag
+  `(19 << 3) | 0 = 152` -> varint `0x98 0x01`; encoded `[0x98, 0x01, 0x01]`;
+  absent decodes false; the default reply adds no bytes; fields 17/18 stay
+  unclaimed; the schema compatibility guard
+  (`PROTO_COMPAT_BASE=main; cargo test -q -p flex-odbc-proto --test
+  schema_compat`) must pass.
+- **Exhaustive `HelloResponse` literals** gain `supports_txn_capable`:
+  `sdk/src/ipc/grpc.rs:1361`, `sdk/src/odbc/connect.rs:845`,
+  `sdk/src/odbc/ffi/cancel.rs:453`, `sdk/src/odbc/ffi/env.rs:594`, `:651`,
+  `:846`, `crates/flex-odbc-server/src/tests.rs:169`,
+  `test-harness/src/bin/mock_sidecar/mod.rs:3661`,
+  `test-harness/src/grpc_conformance.rs:616`, `:675`,
+  `tools/perf/src/mock/server.rs:343`,
+  `samples/rust-sample/src/view/response_factory.rs:218`.
+  `SidecarCapabilities` literals use `..Default::default()`; the host hello
+  (`sdk/src/sidecar.rs:781`) is unchanged.
+- **Baseline:** Slice 1 adds the return-only `get_info_txn_capable` scenario
+  source to `tools/sqlserver-baseline/Scenarios/InfoScenarios.cs`; the
+  operator re-captures (baselines are never hand-edited); the replay matches
+  `return` only; the captured value is recorded, not asserted, so the mock's
+  default `SQL_TC_NONE` need not match SQL Server's value.
 
 ## Scenarios
 
@@ -1314,6 +1555,14 @@ Values recorded for reference only (never matched):
   `PENDING_REPLAY` entry is added or removed. `get_info_default_string_functions`
   stays golden and records the same InfoType 50 call as
   `get_info_string_functions`.
+- **Slice 0 adds no scenario; Slice 1 (ADR 0027) adds
+  `get_info_txn_capable`.** Slice 0 (this fixture commit) adds no scenario,
+  capture, or baseline change. Effective with Slice 1 (ADR 0027), the
+  return-only `get_info_txn_capable` scenario source is added to
+  `tools/sqlserver-baseline/Scenarios/InfoScenarios.cs` and the operator
+  re-captures the baseline; the replay matches `return` only and the captured
+  value is recorded, not asserted, so the mock's default `SQL_TC_NONE` need
+  not match SQL Server's value. No `PENDING_REPLAY` entry is added.
 - **Replay decoding.** `info_type_code` in
   `test-harness/src/function_baseline_replay.rs` gains each capability
   InfoType's symbolic name so the captured `infoTypeName` validates against
@@ -1483,8 +1732,11 @@ capture cannot portably assert:
   `SQL_MAX_STATEMENT_LEN` (105) `SQLUINTEGER` 33,521,664 on both entrypoints
   (the dedicated `get_info_max_statement_len_is_driver_wide` test and the
   capability table both expect `33_521_664`);
-  `SQL_SQL92_PREDICATES` (160) `SQLUINTEGER` 16,135. `SQL_TXN_CAPABLE` is
-  unchanged and no sidecar type-info request is added.
+  `SQL_SQL92_PREDICATES` (160) `SQLUINTEGER` 16,135. No sidecar type-info
+  request is added. Effective with Slice 1 (ADR 0027), `SQL_TXN_CAPABLE` (46)
+  becomes a capability-gated forwarded value with a per-driver override and a
+  `SQL_TC_NONE` (0) fallback (see "SQL_TXN_CAPABLE forwarding" above); Slice 0
+  adds no baseline or scenario change.
 - **Capability values replace the default for the 65 InfoTypes in the
   Capability defaults table above.** Add one assertion per row in
   `test-harness/tests/connection_get_info.rs` at the row's named C width:
@@ -1535,7 +1787,9 @@ capture cannot portably assert:
 - **Per-driver `SqlGetInfo.*` override.** Enumerated in "Per-driver ODBCINST
   override - Required tests" above. It adds no capture, scenario, or
   `PENDING_REPLAY` change; the assertions in this section are unchanged because
-  the test fixtures set no override value.
+  the test fixtures set no override value. Effective with Slice 1 (ADR 0027),
+  the `SQL_TXN_CAPABLE` override and forwarding tests are listed in
+  "SQL_TXN_CAPABLE forwarding - Test plan for Slice 1" above.
 
 ### InfoType catalog audit (InfoTypes 110-173)
 
@@ -1647,16 +1901,24 @@ the Scenarios, Expected-outcomes, and Replay-plan sections above.
   `docs/deferred.md` (the architect files it), and the spec records the
   tension rather than claiming strict Entry grouping. No capture or replay
   assertion depends on the value.
-- **`SQL_SQL_CONFORMANCE = SQL_SC_SQL92_ENTRY` while the Entry companion
-  InfoTypes stay at the inapplicable default.** This slice scopes only the
-  listed capability InfoTypes, so `SQL_TXN_CAPABLE` (46),
+- **`SQL_SQL_CONFORMANCE = SQL_SC_SQL92_ENTRY` and the dynamic SQL-92
+  tension (effective with Slice 1 (ADR 0027)).** The reference says an SQL-92
+  conformant driver (any level) never returns `SQL_TC_NONE` for
+  `SQL_TXN_CAPABLE`; the host constant `SQL_SQL_CONFORMANCE` stays
+  `SQL_SC_SQL92_ENTRY` (C4-2/H2 owns the conformance claim). The phase-4
+  capability slice left `SQL_TXN_CAPABLE` (46),
   `SQL_TXN_ISOLATION_OPTION` (72), `SQL_SUBQUERIES` (95), and `SQL_UNION`
-  (96) keep their defined-inapplicable default (0), even though the reference
-  says an SQL-92 Entry driver "will always" set them. The ENTRY claim matches
-  the capture and helps a folding client; the companion gaps are left for a
-  later slice because they are outside this task's capability set. Recorded
-  here rather than silently claiming full Entry behavior; `docs/deferred.md`
-  would carry it if the architect elects to file it.
+  (96) at the defined-inapplicable default 0. With the ADR 0027 path,
+  `SQL_TXN_CAPABLE` can be 0-4 when a sidecar advertises
+  `HelloResponse.supports_txn_capable = true`, while the companion InfoTypes
+  `SQL_TXN_ISOLATION_OPTION` (72), `SQL_SUBQUERIES` (95), and `SQL_UNION`
+  (96) stay at 0 until the H2 transaction-policy ADR decides, and the fallback
+  (no advertised bit) stays `SQL_TC_NONE` (0). The H2 transaction-policy ADR
+  owns the final transaction capability shape and may redefine, extend, or
+  reserve `supports_txn_capable` (ADR 0017 precedent) with no second
+  independent gate. `SQL_SQL_CONFORMANCE`, `SQLEndTran`,
+  `SQL_ATTR_AUTOCOMMIT`, and `SQL_ATTR_TXN_ISOLATION` are unchanged by
+  ADR 0027. Recorded here rather than silently claiming full Entry behavior.
 - **Usage bits are conservative below the reference's Entry floor.**
   `SQL_CATALOG_USAGE` and `SQL_SCHEMA_USAGE` report 5
   (`SQL_CU_DML_STATEMENTS | SQL_CU_TABLE_DEFINITION`) where the reference's
@@ -1714,6 +1976,10 @@ the Scenarios, Expected-outcomes, and Replay-plan sections above.
   host-local configuration; the reference page describes no configuration
   override, so validation and fallback are explicitly driver-defined and frozen
   in "Per-driver ODBCINST override" above. There is no scenario, no
-  `PENDING_REPLAY` change, and no baseline edit. The sidecar hello capability
-  advertisement is deferred (`docs/deferred.md`, architect) with no proto,
-  mock, server-crate, sample, or `PROTOCOL_VERSION` change.
+  `PENDING_REPLAY` change, and no baseline edit in Slice 0. The sidecar hello
+  capability advertisement is deferred with no proto, mock, server-crate,
+  sample, or `PROTOCOL_VERSION` change. The queued `hello-capability-adr`
+  extends ADR 0027 decision 1: it reuses `supports_txn_capable` or explicitly
+  supersedes it, adds no second independent gate for `SQL_TXN_CAPABLE`, and
+  must not carry `SQL_TXN_CAPABLE` (or other data-source values) in `hello`;
+  hello advertisement is limited to driver/implementation values.
