@@ -408,7 +408,7 @@ function Get-DiagramLaneOrder($Tasks, $ById) {
 }
 
 # One lane's rendered cell: the LANE header is separate, so the cell holds the
-# task rows, their within-lane |/v connectors, and a trailing blank line.
+# task rows, their within-lane v connectors, and a trailing blank line.
 # LineById maps a task id to the index of its row so a cross-lane edge can find
 # its provider and dependent.
 function Get-DiagramLaneCell($SelectedIds, $ById, [int]$Lane) {
@@ -432,7 +432,6 @@ function Get-DiagramLaneCell($SelectedIds, $ById, [int]$Lane) {
         if ($i -lt $ordered.Count - 1) {
             $next = $ordered[$i + 1]
             if (Test-TransitivelyDepends ([string]$next.id) ([string]$task.id) $ById) {
-                $lines.Add('     |')
                 $lines.Add('     v')
             }
         }
@@ -545,12 +544,12 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
             $laneOrder[$lane] = @($ordered | ForEach-Object { [string]$_.id })
             $laneSpacing[$lane] = @{}
             for ($i = 1; $i -lt $ordered.Count; $i++) {
-                $laneSpacing[$lane][$i] = if (Test-TransitivelyDepends ([string]$ordered[$i].id) ([string]$ordered[$i - 1].id) $byId) { 3 } else { 1 }
+                $laneSpacing[$lane][$i] = if (Test-TransitivelyDepends ([string]$ordered[$i].id) ([string]$ordered[$i - 1].id) $byId) { 2 } else { 1 }
             }
         }
 
         # Natural rows: a lane's first task at 0, each next task one row below
-        # the previous, or three when it transitively waits on it so the |/v
+        # the previous, or two when it transitively waits on it so the v
         # connector keeps a row of its own.
         $rowById = @{}
         foreach ($lane in @(1, 2)) {
@@ -570,8 +569,14 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
         # cross-lane placement until no row moves: no dependent sits above its
         # provider, a dependent that would otherwise sit above its provider is
         # pushed down to the provider's row when that row is free in its own
-        # lane, otherwise to the nearest free row below; one already below stays
-        # below, and a multi-row edge keeps a free row between its endpoints.
+        # lane (a later task in the lane yields to the spacing pass), otherwise
+        # to the nearest free row below; one already below stays below, and a
+        # multi-row edge keeps a free row between its endpoints.
+        $laneIndex = @{ 1 = @{}; 2 = @{} }
+        foreach ($lane in @(1, 2)) {
+            $ids = @($laneOrder[$lane])
+            for ($i = 0; $i -lt $ids.Count; $i++) { $laneIndex[$lane][$ids[$i]] = $i }
+        }
         $converged = $false
         $maxIter = 4 * $allTasks.Count + 8
         for ($iter = 0; $iter -lt $maxIter; $iter++) {
@@ -607,6 +612,9 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
                     if ($free -ne $providerRow + 1) {
                         $occupant = $laneRows[$dependentLane][$free]
                         if ($null -eq $occupant -or [string]$occupant -eq $dependentId) { break }
+                        # A task later in the dependent's lane moves below it in
+                        # the spacing pass, so it does not block the row.
+                        if ([int]$laneIndex[$dependentLane][[string]$occupant] -gt [int]$laneIndex[$dependentLane][$dependentId]) { break }
                     }
                     $free++
                 }
@@ -639,7 +647,7 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
         }
         $drawn = @($drawn | Where-Object { $_.Drawn })
 
-        # Task lines, each lane's |/v connectors, and the (no tasks)
+        # Task lines, each lane's v connectors, and the (no tasks)
         # placeholder are placed on their shared rows before the gutter is
         # painted.
         $leftText = @{}
@@ -656,7 +664,7 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
                 $text[[int]$rowById[$id]] = ('  [{0}] {1}  stage {2}  attempts {3}' -f $status, $task.id, $stage, $attempts)
             }
             for ($i = 1; $i -lt $ids.Count; $i++) {
-                if ([int]$laneSpacing[$lane][$i] -ne 3) { continue }
+                if ([int]$laneSpacing[$lane][$i] -ne 2) { continue }
                 $providerRow = [int]$rowById[$ids[$i - 1]]
                 $dependentRow = [int]$rowById[$ids[$i]]
                 for ($r = $providerRow + 1; $r -lt $dependentRow; $r++) {
