@@ -319,6 +319,13 @@ impl Sidecar {
         self.session.dispatch(response);
     }
 
+    /// Deliver a scripted per-request failure to a waiting request in unit
+    /// tests.
+    #[cfg(test)]
+    pub(crate) fn dispatch_failure_for_test(&self, error: IpcError) {
+        self.session.dispatch_failure(error);
+    }
+
     /// The auth capability bits the handshake reply advertised.
     pub fn auth_capabilities(&self) -> AuthCapabilities {
         self.capabilities().auth()

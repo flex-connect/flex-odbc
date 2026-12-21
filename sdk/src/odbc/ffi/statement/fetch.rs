@@ -811,11 +811,21 @@ pub unsafe extern "system" fn SQLSetPos(
     operation: SQLUSMALLINT,
     lock_type: SQLUSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller; the call has no output buffers and
-        // the bound ARD buffers are the application's ODBC contract.
-        unsafe { set_pos(statement_handle, row_number, operation, lock_type) }
-    })
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLSetPos",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+            // SAFETY: forwarded from the caller; the call has no output buffers and
+            // the bound ARD buffers are the application's ODBC contract.
+            unsafe { set_pos(statement_handle, row_number, operation, lock_type) }
+        }),
+        move || {
+            format!(
+                "row_number={row_number} operation={operation} lock_type={lock_type}"
+            )
+        },
+    )
 }
 
 /// Returns a statement's reusable per-fetch buffers when the fetch returns,
@@ -1301,10 +1311,16 @@ fn fetch_no_data(stmt: &handles::Statement, plan: &FetchPlan) -> SQLRETURN {
 /// `SQLFetch`: `SQLFetchScroll(SQL_FETCH_NEXT)` for an open cursor.
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe { fetch_rowset(statement_handle, SQL_FETCH_NEXT, 0, FetchContract::Standard) }
-    })
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLFetch",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+            // SAFETY: forwarded from the caller.
+            unsafe { fetch_rowset(statement_handle, SQL_FETCH_NEXT, 0, FetchContract::Standard) }
+        }),
+        String::new,
+    )
 }
 
 /// `SQLFetchScroll`: position the cursor at a rowset selected by
@@ -1320,17 +1336,23 @@ pub unsafe extern "system" fn SQLFetchScroll(
     fetch_orientation: SQLSMALLINT,
     fetch_offset: SQLLEN,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            fetch_rowset(
-                statement_handle,
-                fetch_orientation,
-                fetch_offset,
-                FetchContract::Standard,
-            )
-        }
-    })
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLFetchScroll",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+            // SAFETY: forwarded from the caller.
+            unsafe {
+                fetch_rowset(
+                    statement_handle,
+                    fetch_orientation,
+                    fetch_offset,
+                    FetchContract::Standard,
+                )
+            }
+        }),
+        move || format!("fetch_orientation={fetch_orientation} fetch_offset={fetch_offset}"),
+    )
 }
 
 /// `SQLExtendedFetch`: the ODBC 2.x rowset fetch (ADR 0010 decision 7).
@@ -1347,20 +1369,32 @@ pub unsafe extern "system" fn SQLExtendedFetch(
     row_count: *mut SQLULEN,
     row_status_array: *mut SQLUSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            fetch_rowset(
-                statement_handle,
-                fetch_orientation as SQLSMALLINT,
-                fetch_offset,
-                FetchContract::Extended {
-                    row_count: row_count as usize,
-                    row_status: row_status_array as usize,
-                },
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLExtendedFetch",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+            // SAFETY: forwarded from the caller.
+            unsafe {
+                fetch_rowset(
+                    statement_handle,
+                    fetch_orientation as SQLSMALLINT,
+                    fetch_offset,
+                    FetchContract::Extended {
+                        row_count: row_count as usize,
+                        row_status: row_status_array as usize,
+                    },
+                )
+            }
+        }),
+        move || {
+            format!(
+                "fetch_orientation={fetch_orientation} fetch_offset={fetch_offset} row_count={} row_status_array={}",
+                crate::odbc::ffi::trace::pointer(row_count),
+                crate::odbc::ffi::trace::pointer(row_status_array),
             )
-        }
-    })
+        },
+    )
 }
 
 /// Shared validation and dispatch for `SQLFetch`, `SQLFetchScroll`, and
@@ -1886,7 +1920,11 @@ pub unsafe extern "system" fn SQLGetData(
     buffer_length: SQLLEN,
     length_or_indicator: *mut SQLLEN,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLGetData",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -1989,7 +2027,15 @@ pub unsafe extern "system" fn SQLGetData(
                 length_or_indicator,
             )
         }
-    })
+        }),
+        move || {
+            format!(
+                "column_number={column_number} target_type={target_type} target_value={} buffer_length={buffer_length} length_or_indicator={}",
+                crate::odbc::ffi::trace::pointer(target_value),
+                crate::odbc::ffi::trace::pointer(length_or_indicator),
+            )
+        },
+    )
 }
 
 /// Report the number of columns in the statement's result set.
@@ -2003,7 +2049,11 @@ pub unsafe extern "system" fn SQLNumResultCols(
     statement_handle: SQLHSTMT,
     column_count_ptr: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLNumResultCols",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -2029,7 +2079,9 @@ pub unsafe extern "system" fn SQLNumResultCols(
             unsafe { *column_count_ptr = count };
         }
         SQL_SUCCESS
-    })
+        }),
+        move || format!("column_count={}", crate::odbc::ffi::trace::pointer(column_count_ptr)),
+    )
 }
 
 /// Report one result column's name, concise type, size, decimal digits, and
@@ -2053,25 +2105,46 @@ pub unsafe extern "system" fn SQLDescribeCol(
     decimal_digits_ptr: *mut SQLSMALLINT,
     nullable_ptr: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: the caller guarantees `column_name` is writable for
-        // `buffer_length` bytes and each non-null output pointer is writable.
-        unsafe {
-            describe_col(
-                statement_handle,
-                column_number,
-                buffer_length,
-                data_type_ptr,
-                column_size_ptr,
-                decimal_digits_ptr,
-                nullable_ptr,
-                // SAFETY: forwarded from the caller and checked above.
-                |column| {
-                    write_output_string(column_name, buffer_length, &column.name, name_length_ptr)
-                },
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLDescribeCol",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+            // SAFETY: the caller guarantees `column_name` is writable for
+            // `buffer_length` bytes and each non-null output pointer is writable.
+            unsafe {
+                describe_col(
+                    statement_handle,
+                    column_number,
+                    buffer_length,
+                    data_type_ptr,
+                    column_size_ptr,
+                    decimal_digits_ptr,
+                    nullable_ptr,
+                    // SAFETY: forwarded from the caller and checked above.
+                    |column| {
+                        write_output_string(
+                            column_name,
+                            buffer_length,
+                            &column.name,
+                            name_length_ptr,
+                        )
+                    },
+                )
+            }
+        }),
+        move || {
+            format!(
+                "column_number={column_number} column_name={} buffer_length={buffer_length} name_length={} data_type={} column_size={} decimal_digits={} nullable={}",
+                crate::odbc::ffi::trace::pointer(column_name),
+                crate::odbc::ffi::trace::pointer(name_length_ptr),
+                crate::odbc::ffi::trace::pointer(data_type_ptr),
+                crate::odbc::ffi::trace::pointer(column_size_ptr),
+                crate::odbc::ffi::trace::pointer(decimal_digits_ptr),
+                crate::odbc::ffi::trace::pointer(nullable_ptr),
             )
-        }
-    })
+        },
+    )
 }
 
 /// The wide form of [`SQLDescribeCol`]: `ColumnName` is UTF-16LE and
@@ -2092,30 +2165,46 @@ pub unsafe extern "system" fn SQLDescribeColW(
     decimal_digits_ptr: *mut SQLSMALLINT,
     nullable_ptr: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: the caller guarantees `column_name` is writable for
-        // `buffer_length` units and each non-null output pointer is writable.
-        unsafe {
-            describe_col(
-                statement_handle,
-                column_number,
-                buffer_length,
-                data_type_ptr,
-                column_size_ptr,
-                decimal_digits_ptr,
-                nullable_ptr,
-                // SAFETY: forwarded from the caller and checked above.
-                |column| {
-                    write_wide_output_string(
-                        column_name,
-                        buffer_length,
-                        &column.name,
-                        name_length_ptr,
-                    )
-                },
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLDescribeColW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+            // SAFETY: the caller guarantees `column_name` is writable for
+            // `buffer_length` units and each non-null output pointer is writable.
+            unsafe {
+                describe_col(
+                    statement_handle,
+                    column_number,
+                    buffer_length,
+                    data_type_ptr,
+                    column_size_ptr,
+                    decimal_digits_ptr,
+                    nullable_ptr,
+                    // SAFETY: forwarded from the caller and checked above.
+                    |column| {
+                        write_wide_output_string(
+                            column_name,
+                            buffer_length,
+                            &column.name,
+                            name_length_ptr,
+                        )
+                    },
+                )
+            }
+        }),
+        move || {
+            format!(
+                "column_number={column_number} column_name={} buffer_length={buffer_length} name_length={} data_type={} column_size={} decimal_digits={} nullable={}",
+                crate::odbc::ffi::trace::pointer(column_name),
+                crate::odbc::ffi::trace::pointer(name_length_ptr),
+                crate::odbc::ffi::trace::pointer(data_type_ptr),
+                crate::odbc::ffi::trace::pointer(column_size_ptr),
+                crate::odbc::ffi::trace::pointer(decimal_digits_ptr),
+                crate::odbc::ffi::trace::pointer(nullable_ptr),
             )
-        }
-    })
+        },
+    )
 }
 
 /// Shared implementation of the ANSI and wide `SQLDescribeCol` entrypoints.
@@ -2277,22 +2366,35 @@ pub unsafe extern "system" fn SQLColAttribute(
     string_length_ptr: *mut SQLSMALLINT,
     numeric_attribute_ptr: *mut SQLLEN,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: the caller guarantees `character_attribute` is writable for
-        // `buffer_length` bytes (or null) and each non-null output pointer is
-        // writable.
-        unsafe {
-            col_attribute::<Ansi>(
-                statement_handle,
-                column_number,
-                field_identifier,
-                character_attribute,
-                buffer_length,
-                string_length_ptr,
-                numeric_attribute_ptr,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLColAttribute",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+            // SAFETY: the caller guarantees `character_attribute` is writable for
+            // `buffer_length` bytes (or null) and each non-null output pointer is
+            // writable.
+            unsafe {
+                col_attribute::<Ansi>(
+                    statement_handle,
+                    column_number,
+                    field_identifier,
+                    character_attribute,
+                    buffer_length,
+                    string_length_ptr,
+                    numeric_attribute_ptr,
+                )
+            }
+        }),
+        move || {
+            format!(
+                "column_number={column_number} field={field_identifier} character_attribute={} buffer_length={buffer_length} string_length={} numeric_attribute={}",
+                crate::odbc::ffi::trace::pointer(character_attribute),
+                crate::odbc::ffi::trace::pointer(string_length_ptr),
+                crate::odbc::ffi::trace::pointer(numeric_attribute_ptr),
             )
-        }
-    })
+        },
+    )
 }
 
 /// The wide form of [`SQLColAttribute`]: `CharacterAttributePtr` is UTF-16LE
@@ -2314,22 +2416,35 @@ pub unsafe extern "system" fn SQLColAttributeW(
     string_length_ptr: *mut SQLSMALLINT,
     numeric_attribute_ptr: *mut SQLLEN,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: the caller guarantees `character_attribute` is writable for
-        // `buffer_length` bytes (or null) and each non-null output pointer is
-        // writable.
-        unsafe {
-            col_attribute::<Wide>(
-                statement_handle,
-                column_number,
-                field_identifier,
-                character_attribute,
-                buffer_length,
-                string_length_ptr,
-                numeric_attribute_ptr,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLColAttributeW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+            // SAFETY: the caller guarantees `character_attribute` is writable for
+            // `buffer_length` bytes (or null) and each non-null output pointer is
+            // writable.
+            unsafe {
+                col_attribute::<Wide>(
+                    statement_handle,
+                    column_number,
+                    field_identifier,
+                    character_attribute,
+                    buffer_length,
+                    string_length_ptr,
+                    numeric_attribute_ptr,
+                )
+            }
+        }),
+        move || {
+            format!(
+                "column_number={column_number} field={field_identifier} character_attribute={} buffer_length={buffer_length} string_length={} numeric_attribute={}",
+                crate::odbc::ffi::trace::pointer(character_attribute),
+                crate::odbc::ffi::trace::pointer(string_length_ptr),
+                crate::odbc::ffi::trace::pointer(numeric_attribute_ptr),
             )
-        }
-    })
+        },
+    )
 }
 
 /// Shared implementation of the ANSI and wide `SQLColAttribute` entrypoints.
@@ -2500,7 +2615,11 @@ pub unsafe extern "system" fn SQLRowCount(
     statement_handle: SQLHSTMT,
     row_count_ptr: *mut SQLLEN,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLRowCount",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -2535,5 +2654,7 @@ pub unsafe extern "system" fn SQLRowCount(
             unsafe { *row_count_ptr = row_count };
         }
         SQL_SUCCESS
-    })
+        }),
+        move || format!("row_count={}", crate::odbc::ffi::trace::pointer(row_count_ptr)),
+    )
 }

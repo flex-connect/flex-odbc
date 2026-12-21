@@ -36,7 +36,11 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
     value: SQLPOINTER,
     _string_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_ENV, environment_handle, || {
+    super::trace::traced_handle(
+        "SQLSetEnvAttr",
+        SQL_HANDLE_ENV,
+        environment_handle,
+        || guard_with_handle(SQL_HANDLE_ENV, environment_handle, || {
         let Some(env_id) = handles::from_handle(environment_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -151,7 +155,9 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                 SQL_ERROR
             }
         }
-    })
+        }),
+        move || format!("attr={attribute} value={}", value as isize),
+    )
 }
 
 /// The fixed `SQL_ATTR_OUTPUT_NTS` value: `SQL_TRUE`, written at 32-bit width.
@@ -174,7 +180,11 @@ pub unsafe extern "system" fn SQLGetEnvAttr(
     _buffer_length: SQLINTEGER,
     _string_length_pointer: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_ENV, environment_handle, || {
+    super::trace::traced_handle(
+        "SQLGetEnvAttr",
+        SQL_HANDLE_ENV,
+        environment_handle,
+        || guard_with_handle(SQL_HANDLE_ENV, environment_handle, || {
         let Some(env_id) = handles::from_handle(environment_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -214,7 +224,15 @@ pub unsafe extern "system" fn SQLGetEnvAttr(
             }
         }
         SQL_SUCCESS
-    })
+        }),
+        move || {
+            format!(
+                "attr={attribute} value={} length={_buffer_length} string_length={}",
+                super::trace::pointer(value_pointer),
+                super::trace::pointer(_string_length_pointer)
+            )
+        },
+    )
 }
 
 // -------------------------------------------------------------------------
@@ -223,17 +241,35 @@ pub unsafe extern "system" fn SQLGetEnvAttr(
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLAllocEnv(output_handle: *mut SQLHENV) -> SQLRETURN {
-    // SAFETY: the application guarantees a null or writable `output_handle`
-    // pointer; `SQLAllocHandle` checks it for null before writing.
-    guard(|| unsafe {
-        super::allocation::SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, output_handle)
-    })
+    super::trace::traced_alloc_env(
+        "SQLAllocEnv",
+        output_handle,
+        // SAFETY: the application guarantees a null or writable `output_handle`
+        // pointer; `alloc_handle_impl` checks it for null before writing.
+        || {
+            guard(|| unsafe {
+                super::allocation::alloc_handle_impl(
+                    SQL_HANDLE_ENV,
+                    SQL_NULL_HANDLE,
+                    output_handle,
+                )
+            })
+        },
+        move || format!("output_handle={}", super::trace::pointer(output_handle)),
+    )
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLFreeEnv(environment_handle: SQLHENV) -> SQLRETURN {
-    // SAFETY: the handle is only used as an opaque token and never dereferenced.
-    guard(|| unsafe { super::allocation::SQLFreeHandle(SQL_HANDLE_ENV, environment_handle) })
+    super::trace::traced_handle(
+        "SQLFreeEnv",
+        SQL_HANDLE_ENV,
+        environment_handle,
+        // SAFETY: the handle is only used as an opaque token and never
+        // dereferenced.
+        || guard(|| super::allocation::free_handle_impl(SQL_HANDLE_ENV, environment_handle)),
+        String::new,
+    )
 }
 
 #[cfg(test)]

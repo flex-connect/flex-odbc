@@ -352,7 +352,11 @@ pub unsafe extern "system" fn SQLExecDirect(
     statement_text: *mut SQLCHAR,
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLExecDirect",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -381,6 +385,7 @@ pub unsafe extern "system" fn SQLExecDirect(
             Ok(bytes) => bytes,
             Err(error) => return statement_text_error(&stmt, error),
         };
+        crate::trace::note_text("statement_text", &crate::platform::decode_ansi(&bytes));
         // Decode the validated CP_ACP bytes strictly and normalize once before
         // the wire (ADR 0017 §2, §7, ADR 0022 §4). Invalid input is `22018`
         // with no request in both modes.
@@ -391,7 +396,18 @@ pub unsafe extern "system" fn SQLExecDirect(
         };
 
         exec_direct(&dbc, &stmt, stmt_id, query)
-    })
+    }),
+        move || {
+            format!(
+                "statement_text={} text_length={text_length}",
+                crate::odbc::ffi::trace::statement_ansi_arg(
+                    statement_text,
+                    text_length,
+                    "statement_text"
+                )
+            )
+        },
+    )
 }
 
 /// `SQLExecDirectW`: the wide form of `SQLExecDirect`.
@@ -407,7 +423,11 @@ pub unsafe extern "system" fn SQLExecDirectW(
     statement_text: *mut SQLWCHAR,
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLExecDirectW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -436,6 +456,7 @@ pub unsafe extern "system" fn SQLExecDirectW(
             Ok(units) => units,
             Err(error) => return statement_text_error(&stmt, error),
         };
+        crate::trace::note_text("statement_text", &String::from_utf16_lossy(&units));
         // Normalize the validated code units and convert strictly to UTF-8
         // (ADR 0017 §2, §7, ADR 0022 §4). A lone surrogate is `22018` with no
         // request in both modes.
@@ -446,7 +467,18 @@ pub unsafe extern "system" fn SQLExecDirectW(
         };
 
         exec_direct(&dbc, &stmt, stmt_id, query)
-    })
+    }),
+        move || {
+            format!(
+                "statement_text={} text_length={text_length}",
+                crate::odbc::ffi::trace::statement_wide_arg(
+                    statement_text,
+                    text_length,
+                    "statement_text"
+                )
+            )
+        },
+    )
 }
 
 /// Shared prepare path behind `SQLPrepare` and `SQLPrepareW`.
@@ -544,7 +576,11 @@ pub unsafe extern "system" fn SQLPrepare(
     statement_text: *mut SQLCHAR,
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLPrepare",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -573,6 +609,7 @@ pub unsafe extern "system" fn SQLPrepare(
             Ok(bytes) => bytes,
             Err(error) => return statement_text_error(&stmt, error),
         };
+        crate::trace::note_text("statement_text", &crate::platform::decode_ansi(&bytes));
         // The reference does not permit preparing over an open cursor, whether
         // it was fetched or not; close it first.
         if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
@@ -589,7 +626,18 @@ pub unsafe extern "system" fn SQLPrepare(
         };
 
         prepare(&dbc, &stmt, stmt_id, query)
-    })
+    }),
+        move || {
+            format!(
+                "statement_text={} text_length={text_length}",
+                crate::odbc::ffi::trace::statement_ansi_arg(
+                    statement_text,
+                    text_length,
+                    "statement_text"
+                )
+            )
+        },
+    )
 }
 
 /// `SQLPrepareW`: the wide form of `SQLPrepare`.
@@ -607,7 +655,11 @@ pub unsafe extern "system" fn SQLPrepareW(
     statement_text: *mut SQLWCHAR,
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLPrepareW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -636,6 +688,7 @@ pub unsafe extern "system" fn SQLPrepareW(
             Ok(units) => units,
             Err(error) => return statement_text_error(&stmt, error),
         };
+        crate::trace::note_text("statement_text", &String::from_utf16_lossy(&units));
         // The reference does not permit preparing over an open cursor, whether
         // it was fetched or not; close it first.
         if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
@@ -652,7 +705,18 @@ pub unsafe extern "system" fn SQLPrepareW(
         };
 
         prepare(&dbc, &stmt, stmt_id, query)
-    })
+    }),
+        move || {
+            format!(
+                "statement_text={} text_length={text_length}",
+                crate::odbc::ffi::trace::statement_wide_arg(
+                    statement_text,
+                    text_length,
+                    "statement_text"
+                )
+            )
+        },
+    )
 }
 
 /// Convert one sidecar parameter record into the descriptor's domain type.
@@ -700,7 +764,11 @@ fn parameter_metadata(parameter: flex_odbc_proto::ParameterMetadata) -> Option<P
 /// `08S01` with the sidecar shut down.
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLExecute",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -832,7 +900,9 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             values.parameters,
             values.warning,
         )
-    })
+    }),
+        String::new,
+    )
 }
 
 /// Send an `execute` request and install or map its reply.
@@ -998,7 +1068,11 @@ pub unsafe extern "system" fn SQLParamData(
     statement_handle: SQLHSTMT,
     value_ptr_ptr: *mut SQLPOINTER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLParamData",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -1082,7 +1156,9 @@ pub unsafe extern "system" fn SQLParamData(
                 finish_data_at_execution(&dbc, &stmt, stmt_id, &state)
             }
         }
-    })
+    }),
+        move || format!("value_ptr_ptr={}", crate::odbc::ffi::trace::pointer(value_ptr_ptr)),
+    )
 }
 
 /// Assemble the data-at-execution values into the parameter snapshot and run
@@ -1369,7 +1445,11 @@ pub unsafe extern "system" fn SQLPutData(
     data_ptr: SQLPOINTER,
     str_len_or_ind: SQLLEN,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLPutData",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -1397,7 +1477,14 @@ pub unsafe extern "system" fn SQLPutData(
                 SQL_ERROR
             }
         }
-    })
+    }),
+        move || {
+            format!(
+                "data={} length={str_len_or_ind}",
+                crate::odbc::ffi::trace::pointer(data_ptr)
+            )
+        },
+    )
 }
 
 /// Shared path behind `SQLMoreResults`: advance the statement to the sidecar's
@@ -1533,16 +1620,22 @@ fn more_results(
 /// `SQLMoreResults`: advance to the next result set or row count of a batch.
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
-        more_results(&dbc, &stmt, stmt_id)
-    })
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLMoreResults",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+            let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                return SQL_INVALID_HANDLE;
+            };
+            clear_statement_diags(&stmt);
+            if let Some(return_code) = need_data_gate(&stmt) {
+                return return_code;
+            }
+            more_results(&dbc, &stmt, stmt_id)
+        }),
+        String::new,
+    )
 }
 
 /// Bind a parameter to an application data buffer.
@@ -1587,7 +1680,11 @@ pub unsafe extern "system" fn SQLBindParameter(
     buffer_length: SQLLEN,
     str_len_or_ind_ptr: *mut SQLLEN,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLBindParameter",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -1607,7 +1704,15 @@ pub unsafe extern "system" fn SQLBindParameter(
             str_len_or_ind_ptr,
         };
         bind_parameter(&stmt, &target)
-    })
+    }),
+        move || {
+            format!(
+                "parameter_number={parameter_number} input_output_type={input_output_type} value_type={value_type} parameter_type={parameter_type} column_size={column_size} decimal_digits={decimal_digits} value={} buffer_length={buffer_length} indicator={}",
+                crate::odbc::ffi::trace::pointer(parameter_value_ptr),
+                crate::odbc::ffi::trace::pointer(str_len_or_ind_ptr)
+            )
+        },
+    )
 }
 
 /// The `SQLBindParameter` arguments for one parameter binding.
@@ -1935,7 +2040,11 @@ pub unsafe extern "system" fn SQLNumParams(
     statement_handle: SQLHSTMT,
     parameter_count_ptr: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLNumParams",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -1962,7 +2071,14 @@ pub unsafe extern "system" fn SQLNumParams(
             }
         }
         SQL_SUCCESS
-    })
+    }),
+        move || {
+            format!(
+                "parameter_count={}",
+                crate::odbc::ffi::trace::pointer(parameter_count_ptr)
+            )
+        },
+    )
 }
 
 /// Report one parameter's SQL type, size, decimal digits, and nullability.
@@ -1986,7 +2102,11 @@ pub unsafe extern "system" fn SQLDescribeParam(
     decimal_digits_ptr: *mut SQLSMALLINT,
     nullable_ptr: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLDescribeParam",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -2115,7 +2235,17 @@ pub unsafe extern "system" fn SQLDescribeParam(
             unsafe { *nullable_ptr = metadata.nullable };
         }
         SQL_SUCCESS
-    })
+        }),
+        move || {
+            format!(
+                "parameter_number={parameter_number} data_type={} parameter_size={} decimal_digits={} nullable={}",
+                crate::odbc::ffi::trace::pointer(data_type_ptr),
+                crate::odbc::ffi::trace::pointer(parameter_size_ptr),
+                crate::odbc::ffi::trace::pointer(decimal_digits_ptr),
+                crate::odbc::ffi::trace::pointer(nullable_ptr),
+            )
+        },
+    )
 }
 
 /// Bind a result column to an application data buffer, or unbind it.
@@ -2149,7 +2279,11 @@ pub unsafe extern "system" fn SQLBindCol(
     buffer_length: SQLLEN,
     length_or_indicator: *mut SQLLEN,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLBindCol",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -2288,5 +2422,13 @@ pub unsafe extern "system" fn SQLBindCol(
             return SQL_ERROR;
         }
         SQL_SUCCESS
-    })
+        }),
+        move || {
+            format!(
+                "column_number={column_number} target_type={target_type} target_value={} buffer_length={buffer_length} length_or_indicator={}",
+                crate::odbc::ffi::trace::pointer(target_value),
+                crate::odbc::ffi::trace::pointer(length_or_indicator),
+            )
+        },
+    )
 }

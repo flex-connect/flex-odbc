@@ -23,6 +23,7 @@ mod diagnostics;
 mod env;
 mod statement;
 mod strings;
+mod trace;
 
 #[cfg(feature = "test-trust-roots")]
 mod test_trust;

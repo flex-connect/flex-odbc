@@ -57,7 +57,11 @@ pub unsafe extern "system" fn SQLGetDiagRec(
     buffer_length: SQLSMALLINT,
     text_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(handle_type, handle, || {
+    super::trace::traced_handle(
+        "SQLGetDiagRec",
+        handle_type,
+        handle,
+        || guard_with_handle(handle_type, handle, || {
         let Some(return_code) = with_diags(handle_type, handle, |object| {
             let diags = object.diags();
             if rec_number < 1 {
@@ -92,7 +96,17 @@ pub unsafe extern "system" fn SQLGetDiagRec(
             return SQL_INVALID_HANDLE;
         };
         return_code
-    })
+        }),
+        move || {
+            format!(
+                "handle_type={handle_type} rec_number={rec_number} sql_state={} native_error={} message_text={} buffer_length={buffer_length} text_length={}",
+                super::trace::pointer(sql_state),
+                super::trace::pointer(native_error),
+                super::trace::pointer(message_text),
+                super::trace::pointer(text_length)
+            )
+        },
+    )
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -106,7 +120,11 @@ pub unsafe extern "system" fn SQLGetDiagRecW(
     buffer_length: SQLSMALLINT,
     text_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(handle_type, handle, || {
+    super::trace::traced_handle(
+        "SQLGetDiagRecW",
+        handle_type,
+        handle,
+        || guard_with_handle(handle_type, handle, || {
         let Some(return_code) = with_diags(handle_type, handle, |object| {
             let diags = object.diags();
             if rec_number < 1 {
@@ -138,7 +156,17 @@ pub unsafe extern "system" fn SQLGetDiagRecW(
             return SQL_INVALID_HANDLE;
         };
         return_code
-    })
+        }),
+        move || {
+            format!(
+                "handle_type={handle_type} rec_number={rec_number} sql_state={} native_error={} message_text={} buffer_length={buffer_length} text_length={}",
+                super::trace::pointer(sql_state),
+                super::trace::pointer(native_error),
+                super::trace::pointer(message_text),
+                super::trace::pointer(text_length)
+            )
+        },
+    )
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -152,7 +180,11 @@ pub unsafe extern "system" fn SQLGetDiagField(
     buffer_length: SQLSMALLINT,
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(handle_type, handle, || {
+    super::trace::traced_handle(
+        "SQLGetDiagField",
+        handle_type,
+        handle,
+        || guard_with_handle(handle_type, handle, || {
         let Some(return_code) = with_diags(handle_type, handle, |object| {
             let diags = object.diags();
 
@@ -292,7 +324,15 @@ pub unsafe extern "system" fn SQLGetDiagField(
             return SQL_INVALID_HANDLE;
         };
         return_code
-    })
+        }),
+        move || {
+            format!(
+                "handle_type={handle_type} rec_number={rec_number} diag_identifier={diag_identifier} diag_info={} buffer_length={buffer_length} string_length={}",
+                super::trace::pointer(diag_info),
+                super::trace::pointer(string_length)
+            )
+        },
+    )
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -305,7 +345,11 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
     buffer_length: SQLSMALLINT,
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(handle_type, handle, || {
+    super::trace::traced_handle(
+        "SQLGetDiagFieldW",
+        handle_type,
+        handle,
+        || guard_with_handle(handle_type, handle, || {
         let Some(return_code) = with_diags(handle_type, handle, |object| {
             let diags = object.diags();
 
@@ -424,7 +468,15 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
             return SQL_INVALID_HANDLE;
         };
         return_code
-    })
+    }),
+        move || {
+            format!(
+                "handle_type={handle_type} rec_number={rec_number} diag_identifier={diag_identifier} diag_info={} buffer_length={buffer_length} string_length={}",
+                super::trace::pointer(diag_info),
+                super::trace::pointer(string_length)
+            )
+        },
+    )
 }
 
 fn with_diags<T>(

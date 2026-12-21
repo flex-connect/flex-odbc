@@ -77,6 +77,8 @@ pub const REGISTRY_SIDECAR_LAUNCH_TIMEOUT: &str = "SidecarLaunchTimeoutMs";
 pub const REGISTRY_SIDECAR_IDLE_TIMEOUT: &str = "SidecarIdleTimeoutMs";
 pub const REGISTRY_SIDECAR_LAUNCH_SHA256: &str = "SidecarLaunchSha256";
 pub const REGISTRY_SQL_DIALECT: &str = "SqlDialect";
+pub const REGISTRY_TRACE_FILE: &str = "TraceFile";
+pub const REGISTRY_TRACE_MAX_BYTES: &str = "TraceMaxBytes";
 
 /// The diagnostic names used for the registry values.
 pub const PROPERTY_PROTOCOL_TYPE: &str = "protocol.type";
@@ -94,6 +96,8 @@ pub const PROPERTY_SIDECAR_LAUNCH_TIMEOUT: &str = "sidecar.launch_timeout_ms";
 pub const PROPERTY_SIDECAR_IDLE_TIMEOUT: &str = "sidecar.idle_timeout_ms";
 pub const PROPERTY_SIDECAR_LAUNCH_SHA256: &str = "sidecar.launch_sha256";
 pub const PROPERTY_SQL_DIALECT: &str = "sql.dialect";
+pub const PROPERTY_TRACE_FILE: &str = "trace.file";
+pub const PROPERTY_TRACE_MAX_BYTES: &str = "trace.max_bytes";
 
 /// The `ODBCINST.INI` base key, in production under `HKLM`.
 const ODBCINST_INI: &str = r"SOFTWARE\ODBC\ODBCINST.INI";
@@ -156,6 +160,14 @@ pub struct DriverConfig {
     pub sidecar_launch_sha256: Option<[u8; 32]>,
     /// The input SQL dialect selected by `SqlDialect` (default `tsql`).
     pub sql_dialect: SqlDialect,
+    /// Resolved call trace file path (`TraceFile`); `None` disables the
+    /// driver-owned call trace. A relative value resolves against the DLL
+    /// directory; an empty base disables it.
+    pub trace_file: Option<PathBuf>,
+    /// Effective call trace active-file cap in bytes (`TraceMaxBytes`),
+    /// clamped to `1024..=1_073_741_824`; absent, empty, invalid, or
+    /// non-positive is 10,485,760.
+    pub trace_max_bytes: usize,
     /// The resolved registry key path, used as the launcher registry key.
     pub driver_key: String,
 }
@@ -194,6 +206,8 @@ impl DriverConfig {
             sidecar_idle_timeout: None,
             sidecar_launch_sha256: None,
             sql_dialect: SqlDialect::Tsql,
+            trace_file: None,
+            trace_max_bytes: crate::trace::DEFAULT_TRACE_MAX_BYTES,
             driver_key: String::new(),
         }
     }
@@ -217,6 +231,8 @@ impl DriverConfig {
             sidecar_idle_timeout: None,
             sidecar_launch_sha256: None,
             sql_dialect: SqlDialect::Tsql,
+            trace_file: None,
+            trace_max_bytes: crate::trace::DEFAULT_TRACE_MAX_BYTES,
             driver_key: "test-launch".to_owned(),
         }
     }
@@ -441,6 +457,8 @@ struct RegistryValues {
     sidecar_idle_timeout: Option<String>,
     sidecar_launch_sha256: Option<String>,
     sql_dialect: Option<String>,
+    trace_file: Option<String>,
+    trace_max_bytes: Option<String>,
     /// Parsed `SqlGetInfo.*` overrides, sorted by InfoType.
     info_overrides: Vec<(SQLUSMALLINT, InfoValue)>,
 }
@@ -494,11 +512,10 @@ impl DriverConfig {
                 key: registry.display(),
             });
         }
-        let config = Self::resolve(&values, &registry.display())?;
-        Ok(LoadedConfig {
-            config,
-            base: platform::current_module_dir().unwrap_or_default(),
-        })
+        let mut config = Self::resolve(&values, &registry.display())?;
+        let base = platform::current_module_dir().unwrap_or_default();
+        config.trace_file = resolve_trace_file(config.trace_file, &base);
+        Ok(LoadedConfig { config, base })
     }
 
     /// Validate and merge the driver-key values. `key` is the resolved key
@@ -626,9 +643,37 @@ impl DriverConfig {
             sidecar_idle_timeout,
             sidecar_launch_sha256,
             sql_dialect,
+            trace_file: values
+                .trace_file
+                .as_deref()
+                .map(str::trim)
+                .filter(|raw| !raw.is_empty())
+                .map(PathBuf::from),
+            trace_max_bytes: crate::trace::parse_trace_max_bytes(
+                values.trace_max_bytes.as_deref(),
+            ),
             driver_key: key.to_owned(),
         })
     }
+}
+
+/// Resolve `TraceFile` against the DLL directory.
+///
+/// An absolute path is kept as is. A relative path resolves against `base`
+/// (the DLL directory); when `base` is empty the trace is disabled (`None`).
+/// The process CWD is never used.
+fn resolve_trace_file(raw: Option<PathBuf>, base: &Path) -> Option<PathBuf> {
+    let path = raw?;
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    if path.is_absolute() {
+        return Some(path);
+    }
+    if base.as_os_str().is_empty() {
+        return None;
+    }
+    Some(base.join(path))
 }
 
 /// Validate a `SidecarLaunchExecutable` path: absolute, existing, a file, and
@@ -881,6 +926,12 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         )
     };
 
+    // Trace values are diagnostic-only: a read failure or a non-string type
+    // never fails configuration (`IM001`); the value is treated as absent.
+    let read_lenient = |name: &'static str| -> Option<String> {
+        platform::registry::read_string(&key, name).ok().flatten()
+    };
+
     Ok(RegistryValues {
         protocol_type: read(REGISTRY_PROTOCOL_TYPE)?,
         transport_endpoint,
@@ -898,6 +949,8 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         sidecar_idle_timeout: read(REGISTRY_SIDECAR_IDLE_TIMEOUT)?,
         sidecar_launch_sha256,
         sql_dialect: read(REGISTRY_SQL_DIALECT)?,
+        trace_file: read_lenient(REGISTRY_TRACE_FILE),
+        trace_max_bytes: read_lenient(REGISTRY_TRACE_MAX_BYTES),
         info_overrides: read_info_overrides(&key),
     })
 }
@@ -1013,6 +1066,19 @@ fn read_setup_schema(location: &RegistryLocation) -> Option<String> {
 #[cfg(not(windows))]
 fn read_setup_schema(_location: &RegistryLocation) -> Option<String> {
     None
+}
+
+/// Parse the resolved driver's setup schema from `DriverConfig.setup_schema`.
+///
+/// The path must be absolute (as the setup engine requires); a missing,
+/// unreadable, relative, or malformed schema is `None`, so the trace redactor
+/// falls back to the seven reserved secret keys.
+pub(crate) fn setup_schema_from_config(path: Option<&Path>) -> Option<Schema> {
+    let path = path?;
+    if !path.is_absolute() {
+        return None;
+    }
+    read_setup_schema_file(path)
 }
 
 /// Read and parse a setup schema within the engine's size bound.
@@ -2061,6 +2127,209 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn registry_trace_file_absent_or_empty_disables_trace() {
+        for raw in [None, Some(""), Some("   "), Some("\t")] {
+            let key = grpc_key();
+            if let Some(raw) = raw {
+                key.set(REGISTRY_TRACE_FILE, raw);
+            }
+            let loaded = load(&key).expect("load");
+            assert_eq!(loaded.config.trace_file, None, "{raw:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_trace_file_absolute_is_kept() {
+        let key = grpc_key();
+        let path = r"C:\trace\flex-odbc.log";
+        key.set(REGISTRY_TRACE_FILE, path);
+        let loaded = load(&key).expect("load");
+        assert_eq!(loaded.config.trace_file, Some(PathBuf::from(path)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_trace_file_relative_resolves_against_base() {
+        let key = grpc_key();
+        key.set(REGISTRY_TRACE_FILE, "logs\\trace.log");
+        let loaded = load(&key).expect("load");
+        assert_eq!(
+            loaded.config.trace_file,
+            Some(loaded.base.join("logs\\trace.log"))
+        );
+        assert_ne!(
+            loaded.config.trace_file,
+            Some(std::env::current_dir().expect("cwd").join("logs\\trace.log")),
+            "the process CWD is never the base"
+        );
+    }
+
+    #[test]
+    fn registry_trace_file_relative_with_empty_base_disables_trace() {
+        assert_eq!(
+            resolve_trace_file(Some(PathBuf::from("trace.log")), Path::new("")),
+            None
+        );
+        assert_eq!(
+            resolve_trace_file(Some(PathBuf::from(r"C:\trace.log")), Path::new("")),
+            Some(PathBuf::from(r"C:\trace.log"))
+        );
+        assert_eq!(resolve_trace_file(None, Path::new(r"C:\dll")), None);
+        assert_eq!(
+            resolve_trace_file(Some(PathBuf::from("trace.log")), Path::new(r"C:\dll")),
+            Some(PathBuf::from(r"C:\dll").join("trace.log"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_trace_max_bytes_absent_empty_invalid_or_non_positive_is_default() {
+        for raw in [None, Some(""), Some("   "), Some("abc"), Some("-1"), Some("0")] {
+            let key = grpc_key();
+            if let Some(raw) = raw {
+                key.set(REGISTRY_TRACE_MAX_BYTES, raw);
+            }
+            let loaded = load(&key).expect("load");
+            assert_eq!(
+                loaded.config.trace_max_bytes,
+                crate::trace::DEFAULT_TRACE_MAX_BYTES,
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_trace_max_bytes_below_1024_is_clamped_to_1024() {
+        for raw in ["1", "1023", "1024"] {
+            let key = grpc_key();
+            key.set(REGISTRY_TRACE_MAX_BYTES, raw);
+            let loaded = load(&key).expect("load");
+            assert_eq!(loaded.config.trace_max_bytes, 1024, "{raw}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_trace_max_bytes_above_1_gib_is_clamped_to_1_gib() {
+        for raw in ["1073741825", "999999999999", "1073741824"] {
+            let key = grpc_key();
+            key.set(REGISTRY_TRACE_MAX_BYTES, raw);
+            let loaded = load(&key).expect("load");
+            assert_eq!(loaded.config.trace_max_bytes, 1_073_741_824, "{raw}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_trace_max_bytes_valid_value_is_used() {
+        for (raw, expected) in [("4096", 4096), ("10485760", 10_485_760)] {
+            let key = grpc_key();
+            key.set(REGISTRY_TRACE_MAX_BYTES, raw);
+            let loaded = load(&key).expect("load");
+            assert_eq!(loaded.config.trace_max_bytes, expected, "{raw}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_trace_values_do_not_count_as_connection_values() {
+        let key = TestDriverKey::new();
+        key.set(REGISTRY_TRACE_FILE, r"C:\trace.log");
+        key.set(REGISTRY_TRACE_MAX_BYTES, "4096");
+        let error = load(&key).expect_err("trace values are not connection values");
+        assert!(matches!(error, ConfigError::NotFound { .. }), "{error}");
+        assert_eq!(error.sql_state(), "IM002");
+
+        let key = grpc_key();
+        key.set(REGISTRY_TRACE_FILE, r"C:\trace.log");
+        key.set(REGISTRY_TRACE_MAX_BYTES, "4096");
+        let loaded = load(&key).expect("a connection value plus trace values loads");
+        assert_eq!(loaded.config.trace_file, Some(PathBuf::from(r"C:\trace.log")));
+        assert_eq!(loaded.config.trace_max_bytes, 4096);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_malformed_trace_max_bytes_never_causes_im001() {
+        let key = grpc_key();
+        key.set(REGISTRY_TRACE_MAX_BYTES, "not-a-number");
+        let loaded = load(&key).expect("a malformed TraceMaxBytes never fails configuration");
+        assert_eq!(
+            loaded.config.trace_max_bytes,
+            crate::trace::DEFAULT_TRACE_MAX_BYTES
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_trace_values_are_read_with_the_driver_config() {
+        let key = grpc_key();
+        key.set(REGISTRY_TRACE_FILE, r"C:\trace\first.log");
+        key.set(REGISTRY_TRACE_MAX_BYTES, "4096");
+        let first = load(&key).expect("load");
+        assert_eq!(
+            first.config.trace_file,
+            Some(PathBuf::from(r"C:\trace\first.log"))
+        );
+        assert_eq!(first.config.trace_max_bytes, 4096);
+
+        key.set(REGISTRY_TRACE_FILE, r"C:\trace\second.log");
+        key.set(REGISTRY_TRACE_MAX_BYTES, "8192");
+        let second = load(&key).expect("load");
+        assert_eq!(
+            second.config.trace_file,
+            Some(PathBuf::from(r"C:\trace\second.log"))
+        );
+        assert_eq!(second.config.trace_max_bytes, 8192);
+        // The earlier loaded configuration is unchanged.
+        assert_eq!(
+            first.config.trace_file,
+            Some(PathBuf::from(r"C:\trace\first.log"))
+        );
+        assert_eq!(first.config.trace_max_bytes, 4096);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_trace_file_is_not_a_dsn_or_connection_string_value() {
+        let key = grpc_key();
+        let loaded = load(&key).expect("load");
+        assert_eq!(loaded.config.trace_file, None);
+        let connection =
+            crate::connstr::ConnectionString::parse("DRIVER=flex-odbc;TraceFile=trace.log")
+                .expect("parse");
+        assert_eq!(connection.get("TraceFile"), Some("trace.log"));
+        assert_eq!(
+            loaded.config.trace_file, None,
+            "a connection-string TraceFile does not enable tracing"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_trace_file_is_not_an_environment_variable() {
+        let previous = std::env::var_os("FLEX_ODBC_TRACE_FILE");
+        // SAFETY: the SDK tests run with --test-threads=1.
+        unsafe { std::env::set_var("FLEX_ODBC_TRACE_FILE", r"C:\trace\env.log") };
+        let loaded = load(&grpc_key());
+        // SAFETY: as above.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("FLEX_ODBC_TRACE_FILE", value),
+                None => std::env::remove_var("FLEX_ODBC_TRACE_FILE"),
+            }
+        }
+        let loaded = loaded.expect("load");
+        assert_eq!(
+            loaded.config.trace_file, None,
+            "FLEX_ODBC_TRACE_FILE does not populate TraceFile"
+        );
+    }
+
+    #[cfg(windows)]
     mod launch {
         use super::*;
 
@@ -2173,6 +2442,29 @@ mod tests {
                 loaded.config.sidecar_launch_executable,
                 Some(PathBuf::from(&path))
             );
+        }
+
+        #[test]
+        fn registry_trace_file_is_read_in_launch_and_non_launch_modes() {
+            let launch = launch_key();
+            launch.set(REGISTRY_TRACE_FILE, r"C:\trace\launch.log");
+            launch.set(REGISTRY_TRACE_MAX_BYTES, "4096");
+            let loaded = load(&launch).expect("launch load");
+            assert_eq!(
+                loaded.config.trace_file,
+                Some(PathBuf::from(r"C:\trace\launch.log"))
+            );
+            assert_eq!(loaded.config.trace_max_bytes, 4096);
+
+            let grpc = grpc_key();
+            grpc.set(REGISTRY_TRACE_FILE, r"C:\trace\grpc.log");
+            grpc.set(REGISTRY_TRACE_MAX_BYTES, "8192");
+            let loaded = load(&grpc).expect("non-launch load");
+            assert_eq!(
+                loaded.config.trace_file,
+                Some(PathBuf::from(r"C:\trace\grpc.log"))
+            );
+            assert_eq!(loaded.config.trace_max_bytes, 8192);
         }
 
         #[test]

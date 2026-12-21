@@ -41,8 +41,8 @@ mod imp;
 
 use imp::split_command_line;
 pub use imp::{
-    Job, current_module_dir, decode_ansi, decode_ansi_strict, encode_ansi, host_stderr_mirror,
-    is_ansi_lead_byte, keep_child_on_host_exit, open_browser, spawn_child,
+    Job, current_module_dir, current_thread_id, decode_ansi, decode_ansi_strict, encode_ansi,
+    host_stderr_mirror, is_ansi_lead_byte, keep_child_on_host_exit, open_browser, spawn_child,
 };
 #[cfg(windows)]
 pub(crate) use imp::{PinSite, device_prompt, pin_module};
@@ -772,6 +772,37 @@ mod tests {
                 Some("café")
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn current_thread_id_is_nonzero_on_windows_and_matches_get_current_thread_id() {
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+
+        // SAFETY: GetCurrentThreadId has no preconditions.
+        let expected = unsafe { GetCurrentThreadId() };
+        assert_ne!(expected, 0);
+        assert_eq!(current_thread_id(), expected);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn current_thread_id_is_nonzero_on_windows_and_matches_get_current_thread_id() {
+        assert_eq!(current_thread_id(), 0);
+    }
+
+    #[test]
+    fn current_thread_id_is_stable_within_a_thread_and_differs_across_threads() {
+        let first = current_thread_id();
+        let second = current_thread_id();
+        assert_eq!(first, second);
+        let other = std::thread::spawn(current_thread_id)
+            .join()
+            .expect("thread");
+        #[cfg(windows)]
+        assert_ne!(first, other);
+        #[cfg(not(windows))]
+        assert_eq!(other, 0);
     }
 
     #[cfg(windows)]

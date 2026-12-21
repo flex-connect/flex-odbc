@@ -49,6 +49,16 @@ pub(crate) fn split_command_line(raw: &str) -> Result<Vec<String>, PlatformError
 
     Ok(tokens)
 }
+/// The current OS thread id (`GetCurrentThreadId`).
+///
+/// Used by the driver-owned call trace log; the value is decimal and nonzero
+/// on Windows.
+#[cfg(windows)]
+pub fn current_thread_id() -> u32 {
+    // SAFETY: GetCurrentThreadId has no preconditions.
+    unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
+}
+
 /// Directory containing this shared library.
 ///
 /// `GetModuleFileNameW(NULL, ...)` returns the *host executable*, not this

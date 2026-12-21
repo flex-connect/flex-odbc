@@ -95,6 +95,9 @@ pub struct Environment {
     seams: Seams,
     /// The default normalizer from the resolved driver key's `SqlDialect`.
     normalizer: Mutex<Arc<Normalizer>>,
+    /// The driver-owned call trace configuration read with the driver
+    /// configuration at allocation. `None` when configuration discovery failed.
+    trace_config: Mutex<Option<Arc<crate::trace::TraceConfig>>>,
 }
 
 impl Environment {
@@ -111,6 +114,7 @@ impl Environment {
             launcher_released: AtomicBool::new(false),
             seams: Seams::capture(),
             normalizer: Mutex::new(Arc::new(Normalizer::for_dialect(SqlDialect::Tsql))),
+            trace_config: Mutex::new(None),
         }
     }
 
@@ -166,6 +170,24 @@ impl Environment {
     /// configuration.
     pub(crate) fn install_info_overrides(&self, overrides: Vec<(SQLUSMALLINT, InfoValue)>) {
         *lock(&self.info_overrides) = overrides;
+    }
+
+    /// Install the driver-owned call trace configuration read with the driver
+    /// configuration at allocation, including the parsed setup schema.
+    fn install_trace_config(&self, config: &DriverConfig) {
+        let schema = crate::config::setup_schema_from_config(config.setup_schema.as_deref());
+        let trace = crate::trace::TraceConfig::new(
+            config.trace_file.clone(),
+            config.trace_max_bytes,
+            schema,
+        );
+        *lock(&self.trace_config) = Some(Arc::new(trace));
+    }
+
+    /// The driver-owned call trace configuration installed at environment
+    /// allocation, if the driver configuration loaded.
+    pub(crate) fn trace_config(&self) -> Option<Arc<crate::trace::TraceConfig>> {
+        lock(&self.trace_config).clone()
     }
 
     /// The installed override for `info_type`, if any.
@@ -227,6 +249,11 @@ impl Environment {
         // keeps it; a discovery failure above has no map and reports the
         // built-in values.
         self.install_info_overrides(loaded.config.info_overrides.clone());
+        // The call trace configuration follows a loaded configuration too: it
+        // is installed before `grpc_client_plan` and transport establishment so
+        // a material defect (`IM001`) or transport failure (`08001`/`HY000`)
+        // keeps it on the host-only environment.
+        self.install_trace_config(&loaded.config);
         let sql_dialect = loaded.config.sql_dialect;
 
         let plan = match loaded.config.grpc_client_plan(&loaded.base) {
@@ -900,7 +927,10 @@ mod tests {
         SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_WVARCHAR,
     };
     use crate::odbc::handles;
-    use crate::odbc::{SQL_GROUP_BY, SQL_HANDLE_DBC, SQL_HANDLE_ENV};
+    use crate::odbc::{
+        SQL_GROUP_BY, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
+        SQL_INVALID_HANDLE, SQL_NTS, SQL_NULL_HANDLE, SQLHANDLE, SQLPOINTER,
+    };
 
     fn plan() -> GrpcClientPlan {
         GrpcClientPlan {
@@ -1276,5 +1306,583 @@ mod tests {
             handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
             SQL_SUCCESS
         );
+    }
+
+    #[cfg(windows)]
+    fn trace_key(endpoint: &str, trace_file: &str) -> crate::config::test_support::TestDriverKey {
+        let key = crate::config::test_support::TestDriverKey::new();
+        key.set(crate::config::REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key.set(crate::config::REGISTRY_TRANSPORT_ENDPOINT, endpoint);
+        key.set(crate::config::REGISTRY_TRACE_FILE, trace_file);
+        key
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn trace_config_is_installed_at_establish_sidecar_before_transport() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let trace_path = temp.path().join("trace.log");
+
+        // A loaded configuration that fails `grpc_client_plan` (`IM001`) keeps
+        // the trace configuration on the host-only environment. A missing
+        // token file loads (the credential rule is satisfied) but fails the
+        // plan.
+        let missing_token = temp.path().join("missing-token");
+        let key = trace_key("https://127.0.0.1:1", &trace_path.display().to_string());
+        key.set(crate::config::REGISTRY_TRACE_MAX_BYTES, "4096");
+        key.set(
+            crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
+            &missing_token.display().to_string(),
+        );
+        let env = Environment::new();
+        let outcome = env.establish_sidecar().expect("establish");
+        match outcome {
+            EnvReady::HostOnly(failure) => assert_eq!(failure.sql_state, "IM001"),
+            other => panic!("expected a host-only IM001 establish, got {other:?}"),
+        }
+        let trace = env.trace_config().expect("trace config installed");
+        assert_eq!(trace.file, Some(trace_path.clone()));
+        assert_eq!(trace.max_bytes, 4096);
+
+        // A failing transport (`08001`) still leaves the trace configuration on
+        // the host-only environment.
+        let token = temp.path().join("token");
+        std::fs::write(&token, b"trace-token\n").expect("write token");
+        let key = trace_key("https://127.0.0.1:1", &trace_path.display().to_string());
+        key.set(
+            crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
+            &token.display().to_string(),
+        );
+        let env = Environment::new();
+        let outcome = env.establish_sidecar().expect("establish");
+        match outcome {
+            EnvReady::HostOnly(failure) => assert_eq!(failure.sql_state, "08001"),
+            other => panic!("expected a host-only 08001 establish, got {other:?}"),
+        }
+        let trace = env.trace_config().expect("trace config installed");
+        assert_eq!(trace.file, Some(trace_path));
+
+        // A `DriverConfig::load()` error leaves no trace configuration.
+        let key = crate::config::test_support::TestDriverKey::new();
+        key.set(crate::config::REGISTRY_TRACE_FILE, r"C:\trace.log");
+        let env = Environment::new();
+        let outcome = env.establish_sidecar().expect("establish");
+        match outcome {
+            EnvReady::HostOnly(failure) => assert_eq!(failure.sql_state, "IM002"),
+            other => panic!("expected a host-only IM002 establish, got {other:?}"),
+        }
+        assert!(env.trace_config().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn trace_config_carries_the_parsed_setup_schema() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let trace_path = temp.path().join("trace.log");
+        let missing_token = temp.path().join("missing-token");
+        let schema_path = temp.path().join("schema.json");
+        std::fs::write(
+            &schema_path,
+            r#"{"version":1,"groups":[{"name":"Connection","properties":[
+                {"key":"MyToken","label":"Token","type":"string","secret":true}
+            ]}]}"#,
+        )
+        .expect("write schema");
+
+        let key = trace_key("https://127.0.0.1:1", &trace_path.display().to_string());
+        key.set(
+            crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
+            &missing_token.display().to_string(),
+        );
+        key.set(
+            crate::config::REGISTRY_SETUP_SCHEMA,
+            &schema_path.display().to_string(),
+        );
+        let env = Environment::new();
+        let _ = env.establish_sidecar().expect("establish");
+        let trace = env.trace_config().expect("trace config");
+        assert!(trace.schema.is_some(), "a valid schema is parsed once");
+
+        // Missing, unreadable, relative, and malformed schemas fall back to
+        // the seven reserved keys.
+        let missing = temp.path().join("missing.json");
+        let malformed = temp.path().join("malformed.json");
+        std::fs::write(&malformed, b"not json").expect("write malformed");
+        let cases = [
+            missing.display().to_string(),
+            temp.path().display().to_string(),
+            "schema.json".to_owned(),
+            malformed.display().to_string(),
+        ];
+        for raw in cases {
+            let key = trace_key("https://127.0.0.1:1", &trace_path.display().to_string());
+            key.set(
+                crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
+                &missing_token.display().to_string(),
+            );
+            key.set(crate::config::REGISTRY_SETUP_SCHEMA, &raw);
+            let env = Environment::new();
+            let _ = env.establish_sidecar().expect("establish");
+            let trace = env.trace_config().expect("trace config");
+            assert!(trace.schema.is_none(), "{raw}");
+        }
+    }
+
+    #[cfg(windows)]
+    struct EnvVarGuard {
+        name: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    #[cfg(windows)]
+    impl EnvVarGuard {
+        fn set(name: &'static str, value: &std::ffi::OsStr) -> Self {
+            let previous = std::env::var_os(name);
+            // SAFETY: the SDK tests run with --test-threads=1.
+            unsafe { std::env::set_var(name, value) };
+            Self { name, previous }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            // SAFETY: the SDK tests run with --test-threads=1.
+            unsafe {
+                match &self.previous {
+                    Some(value) => std::env::set_var(self.name, value),
+                    None => std::env::remove_var(self.name),
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn trace_lines(path: &std::path::Path) -> Vec<String> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[cfg(windows)]
+    fn alloc_env_handle() -> SQLHANDLE {
+        let mut handle: SQLHANDLE = SQL_NULL_HANDLE;
+        // SAFETY: `handle` is writable and the input handle is null.
+        assert_eq!(
+            unsafe {
+                crate::odbc::ffi::SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &mut handle)
+            },
+            SQL_SUCCESS
+        );
+        handle
+    }
+
+    #[cfg(windows)]
+    fn free_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
+        // SAFETY: the handle is live for its type.
+        unsafe { crate::odbc::ffi::SQLFreeHandle(handle_type, handle) }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn driver_config_load_error_leaves_no_trace_config() {
+        {
+            let _empty = crate::config::test_support::TestDriverKey::empty();
+            let env = Environment::new();
+            let outcome = env.establish_sidecar().expect("establish");
+            match outcome {
+                EnvReady::HostOnly(failure) => assert_eq!(failure.sql_state, "IM002"),
+                other => panic!("expected a host-only IM002 establish, got {other:?}"),
+            }
+            assert!(env.trace_config().is_none());
+        }
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let trace_path = temp.path().join("trace.log");
+        let key = crate::config::test_support::TestDriverKey::unusable();
+        key.set(
+            crate::config::REGISTRY_TRACE_FILE,
+            &trace_path.display().to_string(),
+        );
+        let handle = alloc_env_handle();
+        assert!(!handle.is_null());
+        assert!(!trace_path.exists(), "a load failure is not traced");
+        let env_id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
+        assert!(env.trace_config().is_none());
+        assert_eq!(free_handle(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn loaded_config_failing_grpc_client_plan_keeps_trace_config_on_host_only_env() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let trace_path = temp.path().join("trace.log");
+        let missing_token = temp.path().join("missing-token");
+        let key = trace_key("https://127.0.0.1:1", &trace_path.display().to_string());
+        key.set(
+            crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
+            &missing_token.display().to_string(),
+        );
+        let handle = alloc_env_handle();
+        assert!(!handle.is_null());
+        let env_id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
+        assert!(env.trace_config().is_some());
+        let lines = trace_lines(&trace_path);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains(" SQLAllocHandle handle=none:null "),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].contains(" rc=SQL_SUCCESS sqlstate=-"), "{}", lines[0]);
+        assert_eq!(free_handle(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn transport_establish_failure_keeps_trace_config_on_host_only_env() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let trace_path = temp.path().join("trace.log");
+        let token = temp.path().join("token");
+        std::fs::write(&token, b"trace-token\n").expect("write token");
+        let key = trace_key("https://127.0.0.1:1", &trace_path.display().to_string());
+        key.set(
+            crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
+            &token.display().to_string(),
+        );
+        let handle = alloc_env_handle();
+        assert!(!handle.is_null());
+        let env_id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
+        assert!(env.trace_config().is_some());
+        let lines = trace_lines(&trace_path);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains(" SQLAllocHandle handle=none:null "),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].contains(" rc=SQL_SUCCESS sqlstate=-"), "{}", lines[0]);
+        assert_eq!(free_handle(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+
+        // An `alloc_env` server failure (`HY000`) also keeps the trace config
+        // on the host-only environment.
+        let env = Environment::new();
+        let config = DriverConfig::test_grpc(
+            "https://127.0.0.1:1",
+            crate::config::GrpcAuthKeys::default(),
+        );
+        env.install_trace_config(&config);
+        let (sidecar, requests) = test_sidecar();
+        let responder_sidecar = Arc::clone(&sidecar);
+        let responder = std::thread::spawn(move || {
+            let hello = requests.recv().expect("hello reaches the writer");
+            responder_sidecar.dispatch_failure_for_test(IpcError::Server {
+                request_id: hello.request_id,
+                code: "HY000".to_owned(),
+                message: "alloc_env server failure".to_owned(),
+            });
+        });
+        let outcome = env.finish_establish(sidecar, plan(), SqlDialect::Tsql);
+        responder.join().expect("responder");
+        match outcome {
+            Ok(EnvReady::HostOnly(failure)) => assert_eq!(failure.sql_state, "HY000"),
+            other => panic!("expected a host-only HY000 establish, got {other:?}"),
+        }
+        assert!(env.trace_config().is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn launch_failure_or_alloc_env_rejection_rollback_is_not_traced() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let trace_path = temp.path().join("trace.log");
+        let warning_path = temp.path().join("warning.log");
+        let _warning = EnvVarGuard::set("FLEX_ODBC_TRACE_FILE", warning_path.as_os_str());
+        let key = crate::config::test_support::TestDriverKey::new();
+        key.set(crate::config::REGISTRY_PROTOCOL_TYPE, "protobuf");
+        let cmd = std::env::var_os("ComSpec")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\System32\cmd.exe"));
+        // Copy the shell into the temp directory so the launch-path DACL check
+        // accepts it (the system copy grants write to package principals).
+        let failing = temp.path().join("failing-sidecar.exe");
+        std::fs::copy(&cmd, &failing).expect("copy the shell");
+        key.set(
+            crate::config::REGISTRY_SIDECAR_LAUNCH_EXECUTABLE,
+            &failing.display().to_string(),
+        );
+        key.set(crate::config::REGISTRY_SIDECAR_LAUNCH_ARGS, "/c exit 1");
+        key.set(crate::config::REGISTRY_SIDECAR_LAUNCH_TIMEOUT, "10000");
+        key.set(
+            crate::config::REGISTRY_TRACE_FILE,
+            &trace_path.display().to_string(),
+        );
+        let mut handle: SQLHANDLE = SQL_NULL_HANDLE;
+        // SAFETY: `handle` is writable and the input handle is null.
+        let rc = unsafe {
+            crate::odbc::ffi::SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &mut handle)
+        };
+        assert_eq!(rc, SQL_ERROR);
+        assert!(handle.is_null());
+        assert!(!trace_path.exists(), "a rolled-back launch is not traced");
+        let warning = std::fs::read_to_string(&warning_path).unwrap_or_default();
+        assert!(
+            warning.contains("SQLAllocHandle(ENV) failed"),
+            "the launch failure still emits the ADR 0026 diagnostic line"
+        );
+
+        // An `alloc_env` rejection rolls back the environment and writes no
+        // trace line.
+        let env = Environment::new();
+        let config = DriverConfig::test_grpc(
+            "https://127.0.0.1:1",
+            crate::config::GrpcAuthKeys::default(),
+        );
+        env.install_trace_config(&config);
+        let (sidecar, requests) = test_sidecar();
+        let responder_sidecar = Arc::clone(&sidecar);
+        let responder = std::thread::spawn(move || {
+            let hello = requests.recv().expect("hello reaches the writer");
+            responder_sidecar.dispatch_for_test(response(
+                hello.request_id,
+                response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    ..Default::default()
+                }),
+            ));
+            let alloc_env = requests.recv().expect("alloc_env reaches the writer");
+            responder_sidecar.dispatch_for_test(response(alloc_env.request_id, operation(false)));
+        });
+        let outcome = env.finish_establish(sidecar, plan(), SqlDialect::Tsql);
+        responder.join().expect("responder");
+        assert!(matches!(outcome, Err(EstablishFailure::Rejected(_))));
+        assert!(!trace_path.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sql_alloc_handle_env_is_traced_when_connected_or_host_only_after_loaded_config() {
+        use flex_odbc_proto::grpc::sidecar_server::Sidecar as SidecarService;
+        use flex_odbc_proto::tonic::codegen::async_trait;
+        use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
+
+        use crate::ipc::grpc::test_support::TestServer;
+        use crate::test_certs::TlsIdentity;
+
+        struct OkServer;
+
+        #[async_trait]
+        impl SidecarService for OkServer {
+            async fn call(
+                &self,
+                request: TonicRequest<Request>,
+            ) -> Result<TonicResponse<Response>, Status> {
+                let request = request.into_inner();
+                let request_id = request.request_id;
+                let body = match request.body {
+                    Some(request::Body::Hello(_)) => response::Body::Hello(HelloResponse {
+                        version: PROTOCOL_VERSION,
+                        ..Default::default()
+                    }),
+                    _ => response::Body::Operation(OperationResponse {
+                        success: true,
+                        connection_id: 1,
+                        ..Default::default()
+                    }),
+                };
+                Ok(TonicResponse::new(Response {
+                    protocol_version: PROTOCOL_VERSION,
+                    request_id,
+                    body: Some(body),
+                }))
+            }
+        }
+
+        let identity = TlsIdentity::generate();
+        let server = TestServer::start_tls(OkServer, &identity, false);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let trace_path = temp.path().join("trace.log");
+        let token = temp.path().join("token");
+        std::fs::write(&token, b"env-token\n").expect("write token");
+        let key = trace_key(server.endpoint(), &trace_path.display().to_string());
+        key.set(crate::config::REGISTRY_TRANSPORT_TLS_SERVER_NAME, "localhost");
+        key.set(
+            crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
+            &token.display().to_string(),
+        );
+        let _roots = crate::ipc::trust_roots::TrustRootsGuard::install(identity.ca_cert.as_bytes())
+            .expect("install the test trust roots");
+
+        let handle = alloc_env_handle();
+        assert!(!handle.is_null());
+        let env_id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
+        assert!(env.has_sidecar());
+        let lines = trace_lines(&trace_path);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains(" SQLAllocHandle handle=none:null "),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].contains(" rc=SQL_SUCCESS sqlstate=-"), "{}", lines[0]);
+        assert_eq!(free_handle(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sql_free_handle_env_captures_env_trace_config_and_diag_sink_before_free() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let trace_path = temp.path().join("trace.log");
+        let missing_token = temp.path().join("missing-token");
+        let key = trace_key("https://127.0.0.1:1", &trace_path.display().to_string());
+        key.set(
+            crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
+            &missing_token.display().to_string(),
+        );
+        let env_handle = alloc_env_handle();
+        let env_id = handles::from_handle(env_handle).expect("handle");
+        let token = env_id;
+        let mut dbc: SQLHANDLE = SQL_NULL_HANDLE;
+        // SAFETY: `dbc` is writable and the environment handle is live.
+        assert_eq!(
+            unsafe { crate::odbc::ffi::SQLAllocHandle(SQL_HANDLE_DBC, env_handle, &mut dbc) },
+            SQL_SUCCESS
+        );
+
+        // Freeing the environment with a live connection is HY010; the line is
+        // written after the free with the captured diagnostic sink.
+        assert_eq!(free_handle(SQL_HANDLE_ENV, env_handle), SQL_ERROR);
+        let lines = trace_lines(&trace_path);
+        let free_line = lines
+            .iter()
+            .rev()
+            .find(|line| line.contains(" SQLFreeHandle "))
+            .expect("SQLFreeHandle line");
+        assert!(
+            free_line.contains(&format!(" handle=env:{token} ")),
+            "{free_line}"
+        );
+        assert!(free_line.contains(" rc=SQL_ERROR sqlstate=HY010"), "{free_line}");
+
+        assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        // `SQLFreeHandle` does not clear diagnostics at entry; clear the
+        // pre-existing HY010 record so the successful free logs `-`.
+        let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
+        env.diags().clear();
+        assert_eq!(free_handle(SQL_HANDLE_ENV, env_handle), SQL_SUCCESS);
+        let lines = trace_lines(&trace_path);
+        let last = lines.last().expect("last line");
+        assert!(last.contains(" SQLFreeHandle "), "{last}");
+        assert!(last.contains(&format!(" handle=env:{token} ")), "{last}");
+        assert!(last.contains(" rc=SQL_SUCCESS sqlstate=-"), "{last}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invalid_stale_or_bogus_handle_is_not_traced() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let trace_path = temp.path().join("trace.log");
+        let missing_token = temp.path().join("missing-token");
+        let key = trace_key("https://127.0.0.1:1", &trace_path.display().to_string());
+        key.set(
+            crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
+            &missing_token.display().to_string(),
+        );
+        let env_handle = alloc_env_handle();
+        let before = trace_lines(&trace_path).len();
+
+        let bogus = 0xDEAD_BEEFusize as SQLHANDLE;
+        let mut text = b"SELECT 1\0".to_vec();
+        // SAFETY: the handles are null or bogus and the text is a valid buffer.
+        unsafe {
+            assert_eq!(
+                crate::odbc::ffi::SQLSetEnvAttr(
+                    SQL_NULL_HANDLE,
+                    crate::odbc::SQL_ATTR_ODBC_VERSION,
+                    crate::odbc::SQL_OV_ODBC3 as SQLPOINTER,
+                    0,
+                ),
+                SQL_INVALID_HANDLE
+            );
+            assert_eq!(
+                crate::odbc::ffi::SQLSetEnvAttr(
+                    bogus,
+                    crate::odbc::SQL_ATTR_ODBC_VERSION,
+                    crate::odbc::SQL_OV_ODBC3 as SQLPOINTER,
+                    0,
+                ),
+                SQL_INVALID_HANDLE
+            );
+            assert_eq!(
+                crate::odbc::ffi::SQLExecDirect(
+                    SQL_NULL_HANDLE,
+                    text.as_mut_ptr(),
+                    i32::from(SQL_NTS),
+                ),
+                SQL_INVALID_HANDLE
+            );
+            assert_eq!(
+                crate::odbc::ffi::SQLExecDirect(bogus, text.as_mut_ptr(), i32::from(SQL_NTS)),
+                SQL_INVALID_HANDLE
+            );
+            assert_eq!(
+                crate::odbc::ffi::SQLFreeHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE),
+                SQL_INVALID_HANDLE
+            );
+            assert_eq!(
+                crate::odbc::ffi::SQLFreeHandle(SQL_HANDLE_ENV, bogus),
+                SQL_INVALID_HANDLE
+            );
+        }
+        assert_eq!(trace_lines(&trace_path).len(), before);
+
+        // A freed handle is not traced either.
+        assert_eq!(free_handle(SQL_HANDLE_ENV, env_handle), SQL_SUCCESS);
+        let after_free = trace_lines(&trace_path).len();
+        // SAFETY: the freed token is passed as a handle; the driver rejects it.
+        unsafe {
+            assert_eq!(
+                crate::odbc::ffi::SQLSetEnvAttr(
+                    env_handle,
+                    crate::odbc::SQL_ATTR_ODBC_VERSION,
+                    crate::odbc::SQL_OV_ODBC3 as SQLPOINTER,
+                    0,
+                ),
+                SQL_INVALID_HANDLE
+            );
+        }
+        assert_eq!(trace_lines(&trace_path).len(), after_free);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn live_handle_argument_error_is_traced() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let trace_path = temp.path().join("trace.log");
+        let missing_token = temp.path().join("missing-token");
+        let key = trace_key("https://127.0.0.1:1", &trace_path.display().to_string());
+        key.set(
+            crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
+            &missing_token.display().to_string(),
+        );
+        let env_handle = alloc_env_handle();
+        let env_id = handles::from_handle(env_handle).expect("handle");
+        // SAFETY: the output handle is null; the environment handle is live.
+        let rc = unsafe {
+            crate::odbc::ffi::SQLAllocHandle(SQL_HANDLE_DBC, env_handle, std::ptr::null_mut())
+        };
+        assert_eq!(rc, SQL_INVALID_HANDLE);
+        let lines = trace_lines(&trace_path);
+        let line = lines.last().expect("line");
+        assert!(line.contains(" SQLAllocHandle "), "{line}");
+        assert!(line.contains(&format!(" handle=env:{env_id} ")), "{line}");
+        assert!(line.contains(" rc=SQL_INVALID_HANDLE sqlstate=-"), "{line}");
+        assert_eq!(free_handle(SQL_HANDLE_ENV, env_handle), SQL_SUCCESS);
     }
 }

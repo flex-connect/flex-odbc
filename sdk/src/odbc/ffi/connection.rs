@@ -52,7 +52,11 @@ pub unsafe extern "system" fn SQLConnect(
     authentication: *mut SQLCHAR,
     name_length_3: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+    super::trace::traced_handle(
+        "SQLConnect",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -85,9 +89,11 @@ pub unsafe extern "system" fn SQLConnect(
         let Some(server) = read(server_name, name_length_1, "server name") else {
             return SQL_ERROR;
         };
+        crate::trace::note_text("server_name", &server);
         let Some(user) = read(user_name, name_length_2, "user name") else {
             return SQL_ERROR;
         };
+        crate::trace::note_text("user_name", &user);
         let Some(auth) = read(authentication, name_length_3, "authentication") else {
             return SQL_ERROR;
         };
@@ -118,7 +124,16 @@ pub unsafe extern "system" fn SQLConnect(
         }
 
         connect(&dbc, &connection_string, false).0
-    })
+        }),
+        move || {
+            format!(
+                "server_name={} user_name={} auth={}",
+                super::trace::ansi_arg(server_name, i32::from(name_length_1), "server_name"),
+                super::trace::ansi_arg(user_name, i32::from(name_length_2), "user_name"),
+                super::trace::secret(authentication)
+            )
+        },
+    )
 }
 
 /// `SQLConnectW`: the wide form of `SQLConnect`.
@@ -137,7 +152,11 @@ pub unsafe extern "system" fn SQLConnectW(
     authentication: *mut SQLWCHAR,
     name_length_3: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+    super::trace::traced_handle(
+        "SQLConnectW",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -170,9 +189,11 @@ pub unsafe extern "system" fn SQLConnectW(
         let Some(server) = read(server_name, name_length_1, "server name") else {
             return SQL_ERROR;
         };
+        crate::trace::note_text("server_name", &server);
         let Some(user) = read(user_name, name_length_2, "user name") else {
             return SQL_ERROR;
         };
+        crate::trace::note_text("user_name", &user);
         let Some(auth) = read(authentication, name_length_3, "authentication") else {
             return SQL_ERROR;
         };
@@ -203,7 +224,16 @@ pub unsafe extern "system" fn SQLConnectW(
         }
 
         connect(&dbc, &connection_string, false).0
-    })
+        }),
+        move || {
+            format!(
+                "server_name={} user_name={} auth={}",
+                super::trace::wide_arg(server_name, i32::from(name_length_1), "server_name"),
+                super::trace::wide_arg(user_name, i32::from(name_length_2), "user_name"),
+                super::trace::secret(authentication)
+            )
+        },
+    )
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -217,7 +247,11 @@ pub unsafe extern "system" fn SQLDriverConnect(
     string_length_2_ptr: *mut SQLSMALLINT,
     driver_completion: SQLUSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+    super::trace::traced_handle(
+        "SQLDriverConnect",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -262,6 +296,7 @@ pub unsafe extern "system" fn SQLDriverConnect(
                     return SQL_ERROR;
                 }
             };
+        crate::trace::note_connection_string("in_connection_string", &connection_string);
 
         let plan = match plan_connect(&dbc, &connection_string, driver_completion, window_handle) {
             Ok(plan) => plan,
@@ -311,7 +346,21 @@ pub unsafe extern "system" fn SQLDriverConnect(
             return SQL_ERROR;
         }
         return_code
-    })
+        }),
+        move || {
+            format!(
+                "window_handle={} in_connection_string={} out_connection_string={} string_length_2_ptr={} driver_completion={driver_completion}",
+                super::trace::pointer(window_handle),
+                super::trace::ansi_arg(
+                    in_connection_string,
+                    i32::from(string_length_1),
+                    "in_connection_string"
+                ),
+                super::trace::pointer(out_connection_string),
+                super::trace::pointer(string_length_2_ptr)
+            )
+        },
+    )
 }
 
 /// `SQLDriverConnectW`: the wide form of `SQLDriverConnect`.
@@ -332,7 +381,11 @@ pub unsafe extern "system" fn SQLDriverConnectW(
     string_length_2_ptr: *mut SQLSMALLINT,
     driver_completion: SQLUSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+    super::trace::traced_handle(
+        "SQLDriverConnectW",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -377,6 +430,7 @@ pub unsafe extern "system" fn SQLDriverConnectW(
                     return SQL_ERROR;
                 }
             };
+        crate::trace::note_connection_string("in_connection_string", &connection_string);
 
         let plan = match plan_connect(&dbc, &connection_string, driver_completion, window_handle) {
             Ok(plan) => plan,
@@ -426,7 +480,21 @@ pub unsafe extern "system" fn SQLDriverConnectW(
             return SQL_ERROR;
         }
         return_code
-    })
+        }),
+        move || {
+            format!(
+                "window_handle={} in_connection_string={} out_connection_string={} string_length_2_ptr={} driver_completion={driver_completion}",
+                super::trace::pointer(window_handle),
+                super::trace::wide_arg(
+                    in_connection_string,
+                    i32::from(string_length_1),
+                    "in_connection_string"
+                ),
+                super::trace::pointer(out_connection_string),
+                super::trace::pointer(string_length_2_ptr)
+            )
+        },
+    )
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -437,20 +505,32 @@ pub unsafe extern "system" fn SQLGetInfo(
     buffer_length: SQLSMALLINT,
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        // SAFETY: the caller guarantees `info_value` is writable for
-        // `buffer_length` bytes (or null) and `string_length` is a writable
-        // SQLSMALLINT (or null).
-        unsafe {
-            get_info::<Ansi>(
-                connection_handle,
-                info_type,
-                info_value,
-                buffer_length,
-                string_length,
+    super::trace::traced_handle(
+        "SQLGetInfo",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+            // SAFETY: the caller guarantees `info_value` is writable for
+            // `buffer_length` bytes (or null) and `string_length` is a writable
+            // SQLSMALLINT (or null).
+            unsafe {
+                get_info::<Ansi>(
+                    connection_handle,
+                    info_type,
+                    info_value,
+                    buffer_length,
+                    string_length,
+                )
+            }
+        }),
+        move || {
+            format!(
+                "info_type={info_type} info_value={} buffer_length={buffer_length} string_length={}",
+                super::trace::pointer(info_value),
+                super::trace::pointer(string_length)
             )
-        }
-    })
+        },
+    )
 }
 
 /// `SQLGetInfoW`: the wide form of `SQLGetInfo`.
@@ -471,20 +551,32 @@ pub unsafe extern "system" fn SQLGetInfoW(
     buffer_length: SQLSMALLINT,
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        // SAFETY: the caller guarantees `info_value` is writable for
-        // `buffer_length` bytes (or null) and `string_length` is a writable
-        // SQLSMALLINT (or null).
-        unsafe {
-            get_info::<Wide>(
-                connection_handle,
-                info_type,
-                info_value,
-                buffer_length,
-                string_length,
+    super::trace::traced_handle(
+        "SQLGetInfoW",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+            // SAFETY: the caller guarantees `info_value` is writable for
+            // `buffer_length` bytes (or null) and `string_length` is a writable
+            // SQLSMALLINT (or null).
+            unsafe {
+                get_info::<Wide>(
+                    connection_handle,
+                    info_type,
+                    info_value,
+                    buffer_length,
+                    string_length,
+                )
+            }
+        }),
+        move || {
+            format!(
+                "info_type={info_type} info_value={} buffer_length={buffer_length} string_length={}",
+                super::trace::pointer(info_value),
+                super::trace::pointer(string_length)
             )
-        }
-    })
+        },
+    )
 }
 
 /// Shared implementation of the ANSI and wide `SQLGetInfo` entrypoints.
@@ -680,7 +772,11 @@ pub unsafe extern "system" fn SQLGetFunctions(
     function_id: SQLUSMALLINT,
     supported_ptr: *mut SQLUSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+    super::trace::traced_handle(
+        "SQLGetFunctions",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -749,12 +845,23 @@ pub unsafe extern "system" fn SQLGetFunctions(
                 SQL_ERROR
             }
         }
-    })
+        }),
+        move || {
+            format!(
+                "function_id={function_id} supported_ptr={}",
+                super::trace::pointer(supported_ptr)
+            )
+        },
+    )
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+    super::trace::traced_handle(
+        "SQLDisconnect",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         with_dbc(connection_handle, |cx| {
             let DbcCtx { dbc_id, dbc } = cx;
             dbc.diags().clear();
@@ -836,7 +943,9 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                 }
             }
         })
-    })
+        }),
+        String::new,
+    )
 }
 
 /// Commit or roll back all active operations on a connection or environment.
@@ -850,31 +959,37 @@ pub unsafe extern "system" fn SQLEndTran(
     handle: SQLHANDLE,
     completion_type: SQLSMALLINT,
 ) -> SQLRETURN {
-    // SAFETY: the handle is an opaque registry token and is never
-    // dereferenced; the completion type is a value.
-    guard_with_handle(handle_type, handle, || {
-        let Some(id) = handles::from_handle(handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(object) = handles::get(id) else {
-            return SQL_INVALID_HANDLE;
-        };
+    super::trace::traced_handle(
+        "SQLEndTran",
+        handle_type,
+        handle,
+        // SAFETY: the handle is an opaque registry token and is never
+        // dereferenced; the completion type is a value.
+        || guard_with_handle(handle_type, handle, || {
+            let Some(id) = handles::from_handle(handle) else {
+                return SQL_INVALID_HANDLE;
+            };
+            let Some(object) = handles::get(id) else {
+                return SQL_INVALID_HANDLE;
+            };
 
-        if handle_type != SQL_HANDLE_ENV && handle_type != SQL_HANDLE_DBC {
-            object.diags().set(
-                SqlState::InvalidAttributeIdentifier,
-                0,
-                format!("Invalid handle type {handle_type}"),
-            );
-            return SQL_ERROR;
-        }
+            if handle_type != SQL_HANDLE_ENV && handle_type != SQL_HANDLE_DBC {
+                object.diags().set(
+                    SqlState::InvalidAttributeIdentifier,
+                    0,
+                    format!("Invalid handle type {handle_type}"),
+                );
+                return SQL_ERROR;
+            }
 
-        match (handle_type, object) {
-            (SQL_HANDLE_ENV, handles::HandleObject::Env(env)) => env.end_tran(completion_type),
-            (SQL_HANDLE_DBC, handles::HandleObject::Dbc(dbc)) => dbc.end_tran(completion_type),
-            _ => SQL_INVALID_HANDLE,
-        }
-    })
+            match (handle_type, object) {
+                (SQL_HANDLE_ENV, handles::HandleObject::Env(env)) => env.end_tran(completion_type),
+                (SQL_HANDLE_DBC, handles::HandleObject::Dbc(dbc)) => dbc.end_tran(completion_type),
+                _ => SQL_INVALID_HANDLE,
+            }
+        }),
+        move || format!("handle_type={handle_type} completion_type={completion_type}"),
+    )
 }
 
 // -------------------------------------------------------------------------
@@ -886,17 +1001,42 @@ pub unsafe extern "system" fn SQLAllocConnect(
     environment_handle: SQLHENV,
     connection_handle: *mut SQLHDBC,
 ) -> SQLRETURN {
-    // SAFETY: the application guarantees a null or writable `connection_handle`
-    // pointer, and the environment handle is only used as an opaque token.
-    guard(|| unsafe {
-        super::allocation::SQLAllocHandle(SQL_HANDLE_DBC, environment_handle, connection_handle)
-    })
+    super::trace::traced_handle(
+        "SQLAllocConnect",
+        SQL_HANDLE_ENV,
+        environment_handle,
+        // SAFETY: the application guarantees a null or writable
+        // `connection_handle` pointer, and the environment handle is only used
+        // as an opaque token.
+        || {
+            guard(|| unsafe {
+                super::allocation::alloc_handle_impl(
+                    SQL_HANDLE_DBC,
+                    environment_handle,
+                    connection_handle,
+                )
+            })
+        },
+        move || {
+            format!(
+                "connection_handle={}",
+                super::trace::pointer(connection_handle)
+            )
+        },
+    )
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLFreeConnect(connection_handle: SQLHDBC) -> SQLRETURN {
-    // SAFETY: the handle is only used as an opaque token and never dereferenced.
-    guard(|| unsafe { super::allocation::SQLFreeHandle(SQL_HANDLE_DBC, connection_handle) })
+    super::trace::traced_handle(
+        "SQLFreeConnect",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        // SAFETY: the handle is only used as an opaque token and never
+        // dereferenced.
+        || guard(|| super::allocation::free_handle_impl(SQL_HANDLE_DBC, connection_handle)),
+        String::new,
+    )
 }
 
 /// Whether a `DriverCompletion` value is one of the four ODBC 3.x values.
@@ -943,12 +1083,30 @@ pub unsafe extern "system" fn SQLSetConnectAttr(
     value_pointer: SQLPOINTER,
     string_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        // SAFETY: the caller guarantees the pointer/length pair is valid.
-        unsafe {
-            set_connect_attr::<Ansi>(connection_handle, attribute, value_pointer, string_length)
-        }
-    })
+    super::trace::traced_handle(
+        "SQLSetConnectAttr",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+            // SAFETY: the caller guarantees the pointer/length pair is valid.
+            unsafe {
+                set_connect_attr::<Ansi>(
+                    connection_handle,
+                    attribute,
+                    value_pointer,
+                    string_length,
+                )
+            }
+        }),
+        move || {
+            super::trace::set_connect_attr_args(
+                attribute,
+                value_pointer,
+                string_length,
+                false,
+            )
+        },
+    )
 }
 
 /// `SQLSetConnectAttrW`: the wide form of `SQLSetConnectAttr`.
@@ -968,12 +1126,30 @@ pub unsafe extern "system" fn SQLSetConnectAttrW(
     value_pointer: SQLPOINTER,
     string_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        // SAFETY: the caller guarantees the wide pointer/length pair is valid.
-        unsafe {
-            set_connect_attr::<Wide>(connection_handle, attribute, value_pointer, string_length)
-        }
-    })
+    super::trace::traced_handle(
+        "SQLSetConnectAttrW",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+            // SAFETY: the caller guarantees the wide pointer/length pair is valid.
+            unsafe {
+                set_connect_attr::<Wide>(
+                    connection_handle,
+                    attribute,
+                    value_pointer,
+                    string_length,
+                )
+            }
+        }),
+        move || {
+            super::trace::set_connect_attr_args(
+                attribute,
+                value_pointer,
+                string_length,
+                true,
+            )
+        },
+    )
 }
 
 /// Shared body of `SQLSetConnectAttr` / `SQLSetConnectAttrW`.
@@ -1062,7 +1238,10 @@ unsafe fn set_connect_attr<E: OdbcText>(
             // SAFETY: the caller guarantees the pointer/length pair is valid.
             let read = unsafe { E::read_value(value_pointer, string_length) };
             match read {
-                Ok(text) => set_attribute_request::Value::Text(text),
+                Ok(text) => {
+                    crate::trace::note_text("value", &text);
+                    set_attribute_request::Value::Text(text)
+                }
                 Err(error) => {
                     dbc.diags().set(
                         SqlState::InvalidStringOrBufferLength,
@@ -1121,18 +1300,30 @@ pub unsafe extern "system" fn SQLGetConnectAttr(
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        // SAFETY: the caller guarantees the output buffers.
-        unsafe {
-            get_connect_attr::<Ansi>(
-                connection_handle,
-                attribute,
-                value_pointer,
-                buffer_length,
-                string_length_pointer,
+    super::trace::traced_handle(
+        "SQLGetConnectAttr",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+            // SAFETY: the caller guarantees the output buffers.
+            unsafe {
+                get_connect_attr::<Ansi>(
+                    connection_handle,
+                    attribute,
+                    value_pointer,
+                    buffer_length,
+                    string_length_pointer,
+                )
+            }
+        }),
+        move || {
+            format!(
+                "attr={attribute} value={} length={buffer_length} string_length={}",
+                super::trace::pointer(value_pointer),
+                super::trace::pointer(string_length_pointer)
             )
-        }
-    })
+        },
+    )
 }
 
 /// `SQLGetConnectAttrW`: the wide form of `SQLGetConnectAttr`.
@@ -1153,18 +1344,30 @@ pub unsafe extern "system" fn SQLGetConnectAttrW(
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        // SAFETY: the caller guarantees the output buffers.
-        unsafe {
-            get_connect_attr::<Wide>(
-                connection_handle,
-                attribute,
-                value_pointer,
-                buffer_length,
-                string_length_pointer,
+    super::trace::traced_handle(
+        "SQLGetConnectAttrW",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+            // SAFETY: the caller guarantees the output buffers.
+            unsafe {
+                get_connect_attr::<Wide>(
+                    connection_handle,
+                    attribute,
+                    value_pointer,
+                    buffer_length,
+                    string_length_pointer,
+                )
+            }
+        }),
+        move || {
+            format!(
+                "attr={attribute} value={} length={buffer_length} string_length={}",
+                super::trace::pointer(value_pointer),
+                super::trace::pointer(string_length_pointer)
             )
-        }
-    })
+        },
+    )
 }
 
 /// Shared body of `SQLGetConnectAttr` / `SQLGetConnectAttrW`.
@@ -1292,7 +1495,11 @@ pub unsafe extern "system" fn SQLNativeSql(
     buffer_length: SQLINTEGER,
     text_length_2: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+    super::trace::traced_handle(
+        "SQLNativeSql",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -1330,6 +1537,7 @@ pub unsafe extern "system" fn SQLNativeSql(
                 return SQL_ERROR;
             }
         };
+        crate::trace::note_text("in_statement_text", &crate::platform::decode_ansi(&text));
         // Return the text the host would put on the wire: the normalized ANSI
         // form of the application's CP_ACP bytes, or the raw text when the
         // sidecar opted out (ADR 0017 §2, §7, ADR 0022 §4). Invalid input is
@@ -1377,7 +1585,20 @@ pub unsafe extern "system" fn SQLNativeSql(
         } else {
             SQL_SUCCESS
         }
-    })
+        }),
+        move || {
+            format!(
+                "in_statement_text={} out_statement_text={} buffer_length={buffer_length} text_length_2={}",
+                super::trace::ansi_arg(
+                    in_statement_text,
+                    text_length_1,
+                    "in_statement_text"
+                ),
+                super::trace::pointer(out_statement_text),
+                super::trace::pointer(text_length_2)
+            )
+        },
+    )
 }
 
 /// `SQLNativeSqlW`: return the SQL text the host would put on the wire,
@@ -1407,7 +1628,11 @@ pub unsafe extern "system" fn SQLNativeSqlW(
     buffer_length: SQLINTEGER,
     text_length_2: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+    super::trace::traced_handle(
+        "SQLNativeSqlW",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -1446,6 +1671,10 @@ pub unsafe extern "system" fn SQLNativeSqlW(
                 return SQL_ERROR;
             }
         };
+        crate::trace::note_text(
+            "in_statement_text",
+            &String::from_utf16_lossy(&units),
+        );
         // Return the units the host would put on the wire: the normalized ANSI
         // form of the application's units, or the raw units when the sidecar
         // opted out (ADR 0017 §2, §7, ADR 0022 §4). Normalization preserves
@@ -1482,7 +1711,20 @@ pub unsafe extern "system" fn SQLNativeSqlW(
         } else {
             SQL_SUCCESS
         }
-    })
+        }),
+        move || {
+            format!(
+                "in_statement_text={} out_statement_text={} buffer_length={buffer_length} text_length_2={}",
+                super::trace::wide_arg(
+                    in_statement_text,
+                    text_length_1,
+                    "in_statement_text"
+                ),
+                super::trace::pointer(out_statement_text),
+                super::trace::pointer(text_length_2)
+            )
+        },
+    )
 }
 
 #[cfg(test)]

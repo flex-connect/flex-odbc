@@ -1234,6 +1234,8 @@ mod tests {
             sidecar_idle_timeout: None,
             sidecar_launch_sha256: None,
             sql_dialect: crate::odbc::sql_normalize::SqlDialect::Tsql,
+            trace_file: None,
+            trace_max_bytes: crate::trace::DEFAULT_TRACE_MAX_BYTES,
             driver_key: String::new(),
         }
     }

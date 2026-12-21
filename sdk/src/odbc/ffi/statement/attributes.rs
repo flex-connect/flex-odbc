@@ -23,7 +23,11 @@ pub unsafe extern "system" fn SQLSetCursorName(
     cursor_name: *mut SQLCHAR,
     name_length: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLSetCursorName",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -55,9 +59,17 @@ pub unsafe extern "system" fn SQLSetCursorName(
                 return SQL_ERROR;
             }
         };
+        crate::trace::note_text("cursor_name", &name);
 
         stmt.set_cursor_name(&dbc, stmt_id, &name)
-    })
+    }),
+        move || {
+            format!(
+                "cursor_name={} name_length={name_length}",
+                crate::odbc::ffi::trace::ansi_arg(cursor_name, SQLINTEGER::from(name_length), "cursor_name")
+            )
+        },
+    )
 }
 
 /// Set the name of the cursor associated with the statement, wide form.
@@ -77,7 +89,11 @@ pub unsafe extern "system" fn SQLSetCursorNameW(
     cursor_name: *mut SQLWCHAR,
     name_length: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLSetCursorNameW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -109,9 +125,17 @@ pub unsafe extern "system" fn SQLSetCursorNameW(
                 return SQL_ERROR;
             }
         };
+        crate::trace::note_text("cursor_name", &name);
 
         stmt.set_cursor_name_wide(&dbc, stmt_id, &name)
-    })
+    }),
+        move || {
+            format!(
+                "cursor_name={} name_length={name_length}",
+                crate::odbc::ffi::trace::wide_arg(cursor_name, SQLINTEGER::from(name_length), "cursor_name")
+            )
+        },
+    )
 }
 
 /// Copy a cursor name into an ANSI output buffer without splitting an encoded
@@ -221,7 +245,11 @@ pub unsafe extern "system" fn SQLGetCursorName(
     buffer_length: SQLSMALLINT,
     name_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLGetCursorName",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -255,7 +283,15 @@ pub unsafe extern "system" fn SQLGetCursorName(
             stmt.diags().truncated_warning();
         }
         return_code
-    })
+    }),
+        move || {
+            format!(
+                "cursor_name={} buffer_length={buffer_length} name_length={}",
+                crate::odbc::ffi::trace::pointer(cursor_name),
+                crate::odbc::ffi::trace::pointer(name_length)
+            )
+        },
+    )
 }
 
 /// Return the name of the cursor associated with the statement, wide form.
@@ -279,7 +315,11 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
     buffer_length: SQLSMALLINT,
     name_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLGetCursorNameW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -312,7 +352,15 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
             stmt.diags().truncated_warning();
         }
         return_code
-    })
+    }),
+        move || {
+            format!(
+                "cursor_name={} buffer_length={buffer_length} name_length={}",
+                crate::odbc::ffi::trace::pointer(cursor_name),
+                crate::odbc::ffi::trace::pointer(name_length)
+            )
+        },
+    )
 }
 
 /// Close the cursor opened on the statement and discard pending results.
@@ -324,7 +372,11 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
 /// no cursor).
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLCloseCursor",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -347,7 +399,9 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
         // Closing the cursor returns the statement to its prepared state (with
         // the prepare-time IRD) or, for a direct execute, to idle.
         release_cursor(&stmt, &dbc, &env, stmt_id)
-    })
+    }),
+        String::new,
+    )
 }
 
 /// Close the cursor, release bindings or parameters, or drop the statement
@@ -361,7 +415,11 @@ pub unsafe extern "system" fn SQLFreeStmt(
     statement_handle: SQLHSTMT,
     option: SQLUSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLFreeStmt",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -413,7 +471,9 @@ pub unsafe extern "system" fn SQLFreeStmt(
                 SQL_ERROR
             }
         }
-    })
+    }),
+        move || format!("option={option}"),
+    )
 }
 
 // -------------------------------------------------------------------------
@@ -428,10 +488,16 @@ pub unsafe extern "system" fn SQLSetStmtAttr(
     value_pointer: SQLPOINTER,
     _string_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: the caller guarantees the handle and value pointer.
-        unsafe { set_stmt_attr(statement_handle, attribute, value_pointer) }
-    })
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLSetStmtAttr",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+            // SAFETY: the caller guarantees the handle and value pointer.
+            unsafe { set_stmt_attr(statement_handle, attribute, value_pointer) }
+        }),
+        move || crate::odbc::ffi::trace::set_stmt_attr_args(attribute, value_pointer, _string_length),
+    )
 }
 
 /// `SQLSetStmtAttrW`: the wide form of `SQLSetStmtAttr`.
@@ -447,10 +513,16 @@ pub unsafe extern "system" fn SQLSetStmtAttrW(
     value_pointer: SQLPOINTER,
     _string_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: the caller guarantees the handle and value pointer.
-        unsafe { set_stmt_attr(statement_handle, attribute, value_pointer) }
-    })
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLSetStmtAttrW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+            // SAFETY: the caller guarantees the handle and value pointer.
+            unsafe { set_stmt_attr(statement_handle, attribute, value_pointer) }
+        }),
+        move || crate::odbc::ffi::trace::set_stmt_attr_args(attribute, value_pointer, _string_length),
+    )
 }
 
 /// Apply `SQLSetStmtAttr` to `SQL_ATTR_APP_ROW_DESC` or
@@ -739,18 +811,30 @@ pub unsafe extern "system" fn SQLGetStmtAttr(
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: the caller guarantees the output buffers.
-        unsafe {
-            get_stmt_attr(
-                statement_handle,
-                attribute,
-                value_pointer,
-                buffer_length,
-                string_length_pointer,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLGetStmtAttr",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+            // SAFETY: the caller guarantees the output buffers.
+            unsafe {
+                get_stmt_attr(
+                    statement_handle,
+                    attribute,
+                    value_pointer,
+                    buffer_length,
+                    string_length_pointer,
+                )
+            }
+        }),
+        move || {
+            format!(
+                "attr={attribute} value={} length={buffer_length} string_length={}",
+                crate::odbc::ffi::trace::pointer(value_pointer),
+                crate::odbc::ffi::trace::pointer(string_length_pointer)
             )
-        }
-    })
+        },
+    )
 }
 
 /// `SQLGetStmtAttrW`: the wide form of `SQLGetStmtAttr`.
@@ -767,18 +851,30 @@ pub unsafe extern "system" fn SQLGetStmtAttrW(
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: the caller guarantees the output buffers.
-        unsafe {
-            get_stmt_attr(
-                statement_handle,
-                attribute,
-                value_pointer,
-                buffer_length,
-                string_length_pointer,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLGetStmtAttrW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+            // SAFETY: the caller guarantees the output buffers.
+            unsafe {
+                get_stmt_attr(
+                    statement_handle,
+                    attribute,
+                    value_pointer,
+                    buffer_length,
+                    string_length_pointer,
+                )
+            }
+        }),
+        move || {
+            format!(
+                "attr={attribute} value={} length={buffer_length} string_length={}",
+                crate::odbc::ffi::trace::pointer(value_pointer),
+                crate::odbc::ffi::trace::pointer(string_length_pointer)
             )
-        }
-    })
+        },
+    )
 }
 
 /// Shared body of `SQLGetStmtAttr` / `SQLGetStmtAttrW`.

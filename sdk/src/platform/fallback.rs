@@ -16,6 +16,11 @@ pub(crate) fn split_command_line(raw: &str) -> Result<Vec<String>, PlatformError
 pub fn current_module_dir() -> Option<PathBuf> {
     None
 }
+/// Non-Windows hosts report thread id `0` (the call trace is Windows-only).
+#[cfg(not(windows))]
+pub fn current_thread_id() -> u32 {
+    0
+}
 #[cfg(not(windows))]
 pub fn decode_ansi(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
