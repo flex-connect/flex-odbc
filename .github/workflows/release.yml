@@ -43,6 +43,9 @@ jobs:
       - name: Derive version
         id: version
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = 'Stop'
           $cargoToml = Join-Path $PWD 'Cargo.toml'
@@ -74,9 +77,9 @@ jobs:
               throw "Cargo.toml version must be numeric x.y.z or x.y.z.w; got '$cargoVersion'."
           }
           $version = $cargoVersion
-          if ('${{ github.event_name }}' -eq 'push') {
-              $tag = '${{ github.ref_name }}'
-              if ($tag -notmatch '^v(\d+\.\d+\.\d+(?:\.\d+)?)$') {
+          if ($env:EVENT_NAME -eq 'push') {
+              $tag = $env:REF_NAME
+              if ($tag -cnotmatch '^v(\d+\.\d+\.\d+(?:\.\d+)?)$') {
                   throw "Tag '$tag' must match v<version> with a numeric x.y.z or x.y.z.w version."
               }
               $tagVersion = $Matches[1]
@@ -99,11 +102,12 @@ jobs:
       - name: Build installer
         shell: pwsh
         env:
+          VERSION: ${{ steps.version.outputs.version }}
           SIGNING_PFX_BASE64: ${{ secrets.SIGNING_PFX_BASE64 }}
           SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = '${{ steps.version.outputs.version }}'
+          $version = $env:VERSION
           $pfxBase64 = if ($env:SIGNING_PFX_BASE64) { $env:SIGNING_PFX_BASE64.Trim() } else { '' }
           $pfxPath = Join-Path $env:RUNNER_TEMP 'flex-odbc-signing.pfx'
           $thumbprintPath = Join-Path $env:RUNNER_TEMP 'flex-odbc-signing-thumbprint.txt'
@@ -167,9 +171,11 @@ jobs:
 
       - name: Build developer bundle
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = '${{ steps.version.outputs.version }}'
+          $version = $env:VERSION
           .\scripts\build-dev-bundle.ps1 -Version $version
           if ($LASTEXITCODE -ne 0) {
               throw "build-dev-bundle.ps1 failed with exit code $LASTEXITCODE."
@@ -195,9 +201,11 @@ jobs:
 
       - name: Test installer
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = '${{ steps.version.outputs.version }}'
+          $version = $env:VERSION
           .\scripts\test-installer.ps1 -Msi "target\installer\flex-odbc-$version-x64.msi" -RequireRun
           if ($LASTEXITCODE -ne 0) {
               throw "test-installer.ps1 failed with exit code $LASTEXITCODE."
@@ -205,9 +213,11 @@ jobs:
 
       - name: Stage release assets
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = '${{ steps.version.outputs.version }}'
+          $version = $env:VERSION
           $assetsDir = Join-Path $PWD 'target\release-assets'
           if (Test-Path -LiteralPath $assetsDir) {
               Remove-Item -LiteralPath $assetsDir -Recurse -Force
@@ -252,9 +262,11 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = '${{ needs.build.outputs.version }}'
+          $version = $env:VERSION
           $tag = "v$version"
           $assets = @(
               "release-assets\flex-odbc-$version-x64.msi",
@@ -268,7 +280,7 @@ jobs:
               }
           }
           gh release create $tag `
-            --repo '${{ github.repository }}' `
+            --repo $env:REPO `
             --title "flex-odbc $version" `
             --notes "flex-odbc $version: Windows installer (MSI) and developer bundle." `
             --verify-tag `
