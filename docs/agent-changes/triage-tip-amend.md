@@ -2,7 +2,7 @@
 
 - Targets: `.claude/agents/task-triage.md:37-49`,
   `.claude/agents/task-architect.md:136-144`
-- Status: open (operator-applied).
+- Status: applied 2026-12-21 by the main session.
 - Contract: `docs/queue-lanes.md` (Blocked-task recovery),
   `scripts/queue-runner/triage.ps1`, and `scripts/queue-runner/briefs.ps1`.
 - Why: the runner now accepts a pure commit-message amend of the tip commit as

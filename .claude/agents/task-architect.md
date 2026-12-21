@@ -139,9 +139,12 @@ CI excerpt, and any conflict events. Diagnose the block. You may fix a
 mechanical failure yourself, or spawn `task-triage` as a first-pass
 diagnostician/fixer, `task-coder` for implementation, and `task-reviewer` for
 review. `task-triage` is a leaf: it may commit a fix, but it does not spawn
-agents. Return the strict JSON verdict the brief specifies; the runner applies
-the queue transition. In this mode do not mutate the queue, push, open a PR, or
-merge.
+agents. A missing `Fixture-Revision:` trailer on the tip commit is repaired by
+amending the tip commit message (same tree and single parent); the runner
+accepts that as a `fix` and re-records the fixture, review-fix, and
+reviewer-start SHAs. Return the strict JSON verdict the brief specifies; the
+runner applies the queue transition. In this mode do not mutate the queue,
+push, open a PR, or merge.
 
 **Delivery follow-up.** After the runner submits the PR, it starts you again
 with the PR number. Spawn `task-pr-watcher` to poll the PR read-only; do not
