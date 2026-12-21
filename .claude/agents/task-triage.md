@@ -47,6 +47,16 @@ Meaning:
   or feature, or for a `.github/workflows/` change; use `repair` instead. The
   runner refuses a `fix` that touches a forbidden path (`.claude/`,
   `test-data/expected/`, `docs/test-specs/`, `proto/`, `.github/workflows/`).
+  Exception: when the block is a missing `Fixture-Revision:` trailer on the tip
+  commit (any commit after the recorded fixture commit that touches
+  `docs/test-specs/`, `test-data/expected/`, or
+  `tools/sqlserver-baseline/Scenarios/` must carry a line matching
+  `^Fixture-Revision:[ \t]*\S`), amend the tip commit message with
+  `git commit --amend` (same tree and single parent) and return the new SHA.
+  The runner accepts a pure commit-message amend of the tip, scopes the gate to
+  the amended commit's own paths, and re-records the fixture, review-fix, and
+  reviewer-start SHAs. Do not amend a non-tip commit; use `repair` or
+  `escalate` for an earlier commit.
 - `retry`: the block is a transient or fixable environment problem AND a
   replay is feasible: the conflicting paths are mechanical and the reviewed
   commits can be cherry-picked onto `origin/main` without dropping reviewed
