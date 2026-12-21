@@ -382,7 +382,7 @@ after it streams. Acceptance command:
 | SDK conformance | `MOCK_SIDECAR_REQUIRE_MAX_ROWS=<n>` with `ROW_ARRAY_SIZE=n` | `max_rows >= n` |
 | SDK conformance | `MOCK_SIDECAR_OVERSIZE_REPLY=1` (ignore `max_bytes`, return >64 MiB page) | `SQL_ERROR`/`HY000`; second connection executes `select 1` |
 | SDK conformance | large parameter set | `SQL_ERROR`/`HY090` (or `HY000` for the final check); environment still usable |
-| cross-impl | three samples run the query tier with a 200 KB `LONGVARCHAR` case | streamed, no transport death |
+| cross-impl | three samples run the query tier with the 200 KB `LONGVARCHAR` case `longvarchar_200kb` | streamed, no transport death |
 | perf | `mock.lob.getdata.*` before/after | failure before, streams after; every `mock.scan.*` p95 within 50% |
 
 ## Part 3 — Multi-record diagnostics

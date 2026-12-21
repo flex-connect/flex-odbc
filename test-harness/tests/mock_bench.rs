@@ -153,7 +153,7 @@ fn mock_bench_golden_rows_match() {
     config.set_mode("bench");
 
     let cases = query_baselines::query_cases().expect("query baselines load");
-    assert_eq!(cases.len(), 9, "unexpected golden query set");
+    assert_eq!(cases.len(), 10, "unexpected golden query set");
     let outcomes = query_baseline_replay::run_query_cases(&LibraryDriver::default(), &cases);
     assert_eq!(outcomes.len(), cases.len());
     for outcome in &outcomes {
@@ -292,7 +292,7 @@ fn mock_bench_default_ok_unchanged() {
     let config = mock();
 
     let cases = query_baselines::query_cases().expect("query baselines load");
-    assert_eq!(cases.len(), 9, "unexpected golden query set");
+    assert_eq!(cases.len(), 10, "unexpected golden query set");
     let outcomes = query_baseline_replay::run_query_cases(&LibraryDriver::default(), &cases);
     assert_eq!(outcomes.len(), cases.len());
     for outcome in &outcomes {

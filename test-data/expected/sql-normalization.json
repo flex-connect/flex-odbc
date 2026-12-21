@@ -920,6 +920,11 @@
         "normalized": "select 'abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij' as long_text, N'café' as accented_text"
       },
       {
+        "name": "golden.longvarchar_200kb",
+        "raw": "select cast({fn REPEAT(cast('a' as varchar(max)), 200000)} as text) as long_text",
+        "normalized": "select cast(REPEAT(cast('a' as varchar(max)), 200000) as text) as long_text"
+      },
+      {
         "name": "replay.customer_id_and_name",
         "raw": "select customer_id, name from customers order by customer_id",
         "normalized": "select customer_id, name from customers order by customer_id"

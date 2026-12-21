@@ -598,7 +598,7 @@ mod tests {
     #[test]
     fn checked_in_baselines_load_with_the_expected_cases() {
         let cases = query_cases().expect("query baselines load");
-        assert_eq!(cases.len(), 9);
+        assert_eq!(cases.len(), 10);
 
         let by_name = |name: &str| {
             cases
@@ -663,6 +663,27 @@ mod tests {
         assert_eq!(wide.read_as, ReadMode::Char);
         assert_eq!(wide.exec_as, ExecMode::Wchar);
 
+        let long = by_name("longvarchar_200kb");
+        assert_eq!(long.columns.len(), 1);
+        assert_eq!(long.columns[0].name, "long_text");
+        assert_eq!(
+            long.columns[0].metadata,
+            Some(ColumnMetadata {
+                type_code: -1,
+                column_size: 2_147_483_647,
+                decimal_digits: 0,
+                nullable: true,
+            })
+        );
+        assert_eq!(long.expected.len(), 1);
+        assert_eq!(long.expected[0].len(), 1);
+        let long_text = long.expected[0][0].as_deref().expect("long text");
+        assert_eq!(long_text.len(), 200_000);
+        assert!(
+            long_text.bytes().all(|byte| byte == b'a'),
+            "longvarchar_200kb row must be 200,000 ASCII 'a' bytes"
+        );
+
         for case in &cases {
             let expected_exec = if matches!(case.name.as_str(), "unicode_wchar" | "wide_text") {
                 ExecMode::Wchar
@@ -686,7 +707,7 @@ mod tests {
             &std::fs::read_to_string(query_baselines_path()).expect("baseline text"),
         )
         .expect("text loads");
-        assert_eq!(from_path.len(), 9);
+        assert_eq!(from_path.len(), 10);
         assert_eq!(from_path, from_text);
     }
 

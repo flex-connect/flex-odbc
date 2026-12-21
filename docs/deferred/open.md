@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type — 200 KB LONGVARCHAR query case captures SQL Server `text`/`varchar(max)` spellings — open
+- Function: cross-cutting
+- Needed: none while every sidecar backend accepts `varchar(max)`/`text`; if a backend rejects them, capture from a fixture table with a `text` column or drop the case to `SQL_VARCHAR` and revisit the cross-impl row.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-21-longvarchar-200kb-capture-uses-text-type`
+
 ### DEF-2026-12-21-column-detail-metadata-wire-rule — `.claude/rules/wire-protocol.md` lacks the `ColumnDetail` wire rule — open
 - Function: docs
 - Needed: an operator edit to `.claude/rules/wire-protocol.md` for the ADR 0029 `Column.detail = 7` / `ColumnDetail` wire contract (13 optional fields, additive with no `PROTOCOL_VERSION` bump, absent-field fallback, malformed numeric value `HY000`, `base_table_name` feeding both table names, `local_type_name` fallback); the lane cannot write `.claude/`. Draft: `docs/agent-changes/column-detail-metadata-wire-rule.md`.
