@@ -410,8 +410,10 @@ only `-Unblock` returns it to the queue. A mechanical correction the architect
 can make — a wire field-number collision with `main`, a stale field or name in
 the frozen spec or ADR — is not an escalation: the architect resumes the tester
 for a spec revision, or commits a documentation-only correction itself with the
-reason recorded. `architect-blocked` is reserved for a genuine owner decision
-(an ADR sign-off, an unresolved trade-off, a spec/reference conflict).
+reason recorded and, when the commit touches a frozen path after the fixture
+commit, a `Fixture-Revision:` trailer. `architect-blocked` is reserved for a
+genuine owner decision (an ADR sign-off, an unresolved trade-off, a
+spec/reference conflict).
 
 ### 5.2 Decision records (ADRs)
 

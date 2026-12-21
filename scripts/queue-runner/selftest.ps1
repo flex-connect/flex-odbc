@@ -2775,6 +2775,86 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual ([string]$noMapTask.progress[1].tip) $oldUnrelated 'replay-progress-records' 'nothing mapped leaves the tip'
     Write-Host 'PASS replay-progress-records'
 
+    # --- architect-brief-fixture-revision ----------------------------------
+    # The architect brief must state the Fixture-Revision trailer rule for
+    # commits that touch a frozen path after the fixture commit.
+    $briefTask = [pscustomobject]@{
+        id = 'brief-fixture-revision'; title = 'brief'; goal = 'goal'; phase = 0
+        status = 'claimed'; stage = 'implemented'; attempts = 1; last_error = ''
+        touches = @('scripts/'); depends_on = @(); branch = 'fix/brief-fixture-revision'
+        pr = $null; notes = ''
+    }
+    $brief = Build-ArchitectBrief $briefTask (Join-Path ([System.IO.Path]::GetTempPath()) 'flex-odbc-brief-tasks.json') 1
+    Assert-TlTrue ($brief -match 'Fixture-Revision:') 'architect-brief-fixture-revision' 'the brief names the Fixture-Revision trailer'
+    Assert-TlTrue ($brief -match 'Fixture-Revision:\[ \\t\]\*\\S') 'architect-brief-fixture-revision' 'the brief carries the trailer pattern'
+    Assert-TlTrue ($brief -match 'docs/test-specs/') 'architect-brief-fixture-revision' 'the brief names docs/test-specs/'
+    Assert-TlTrue ($brief -match 'test-data/expected/') 'architect-brief-fixture-revision' 'the brief names test-data/expected/'
+    Assert-TlTrue ($brief -match 'tools/sqlserver-baseline/Scenarios/') 'architect-brief-fixture-revision' 'the brief names the scenario path'
+    Assert-TlTrue ($brief -match "re-checkpoint 'fixture-committed'") 'architect-brief-fixture-revision' 'the brief says to re-checkpoint fixture-committed'
+    Write-Host 'PASS architect-brief-fixture-revision'
+
+    # --- delivery-guard-freeze-prefix --------------------------------------
+    # check-fixture-freeze.ps1 already prefixes its output with
+    # 'fixture freeze: '; Test-DeliveryGuard must not double it.
+    $prefixTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-guard-prefix-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $prefixTemp -Force | Out-Null
+    $savedPrefixRepoRoot = $script:RepoRoot
+    $savedPrefixQueuePath = $script:QueuePath
+    try {
+        $prefixRepo = Join-Path $prefixTemp 'repo'
+        New-Item -ItemType Directory -Path $prefixRepo -Force | Out-Null
+        & git -C $prefixRepo init -q -b main 2>$null
+        & git -C $prefixRepo config user.name 'selftest'
+        & git -C $prefixRepo config user.email 'selftest@example.invalid'
+        & git -C $prefixRepo config core.autocrlf false
+        Set-Content -LiteralPath (Join-Path $prefixRepo 'base.txt') -Value 'base' -Encoding utf8
+        & git -C $prefixRepo add -- base.txt
+        & git -C $prefixRepo commit -q -m 'base'
+        Set-Content -LiteralPath (Join-Path $prefixRepo 'fixture.txt') -Value 'fixture' -Encoding utf8
+        & git -C $prefixRepo add -- fixture.txt
+        & git -C $prefixRepo commit -q -m 'fixture commit'
+        $prefixFixture = ((& git -C $prefixRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $prefixRepo checkout -q -b feat/prefix
+        $prefixExpected = Join-Path $prefixRepo 'test-data\expected'
+        New-Item -ItemType Directory -Path $prefixExpected -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $prefixExpected 'function-baselines.json') -Value '{}' -Encoding utf8
+        & git -C $prefixRepo add -- test-data/expected/function-baselines.json
+        & git -C $prefixRepo commit -q -m 'baseline change'
+        $prefixQueue = Join-Path $prefixTemp 'tasks.json'
+        $prefixTask = [pscustomobject]@{
+            id = 'freeze-prefix'; title = 'freeze-prefix'; status = 'claimed'; stage = 'reviewed'
+            attempts = 1; queue = 1; branch = 'feat/prefix'; claimed_at = '2026-12-12T00:00:00Z'
+            claimed_by_pid = 1234; last_error = $null; notes = ''
+            progress = @([pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $prefixFixture })
+        }
+        $prefixQueueObject = [pscustomobject]@{ version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @($prefixTask) }
+        Set-Content -LiteralPath $prefixQueue -Value ($prefixQueueObject | ConvertTo-Json -Depth 12) -Encoding utf8
+        $script:RepoRoot = $prefixRepo
+        $script:QueuePath = $prefixQueue
+        $guard = Test-DeliveryGuard 'freeze-prefix'
+        $blocked = Find-Task (Read-Queue) 'freeze-prefix'
+        Assert-TlTrue ((-not $guard.Ok) -and ([string]$guard.Message).StartsWith('fixture freeze: ')) 'delivery-guard-freeze-prefix' ("expected a fixture-freeze block; got Ok=$($guard.Ok) Message=$($guard.Message)")
+        Assert-TlTrue (-not ([string]$guard.Message).StartsWith('fixture freeze: fixture freeze:')) 'delivery-guard-freeze-prefix' ("the message must carry one prefix; got $($guard.Message)")
+        Assert-TlTrue (-not ([string]$blocked.last_error).StartsWith('fixture freeze: fixture freeze:')) 'delivery-guard-freeze-prefix' ("last_error must carry one prefix; got $($blocked.last_error)")
+        Assert-TlEqual ([string]$blocked.progress[-1].event) 'fixture-freeze-blocked' 'delivery-guard-freeze-prefix' 'the progress event is fixture-freeze-blocked'
+
+        # A guard reason that lacks the prefix still gets one.
+        $noFixtureTask = [pscustomobject]@{
+            id = 'freeze-no-commit'; title = 'freeze-no-commit'; status = 'claimed'; stage = 'reviewed'
+            attempts = 1; queue = 1; branch = 'feat/prefix'; claimed_at = '2026-12-12T00:00:00Z'
+            claimed_by_pid = 1234; last_error = $null; notes = ''; progress = @()
+        }
+        $noFixtureQueue = [pscustomobject]@{ version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @($noFixtureTask) }
+        Set-Content -LiteralPath $prefixQueue -Value ($noFixtureQueue | ConvertTo-Json -Depth 12) -Encoding utf8
+        $guard = Test-DeliveryGuard 'freeze-no-commit'
+        Assert-TlTrue ((-not $guard.Ok) -and ([string]$guard.Message) -eq 'fixture freeze: no recorded fixture commit (fixture-committed event has no commit)') 'delivery-guard-freeze-prefix' ("expected one prefix on a bare reason; got $($guard.Message)")
+    } finally {
+        $script:RepoRoot = $savedPrefixRepoRoot
+        $script:QueuePath = $savedPrefixQueuePath
+        Remove-Item -LiteralPath $prefixTemp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS delivery-guard-freeze-prefix'
+
 }
 
 # Deterministic drain cases: the pure decision and the lane-scoped sentinel
@@ -4147,9 +4227,9 @@ function Invoke-FixtureFreezeSelfTests {
         $script:RepoRoot = $violationRepo
         $delivery = Invoke-Delivery 'freeze-violation'
         $task = Find-Task (Read-Queue) 'freeze-violation'
-        Assert-FfTrue ((-not $delivery.Ok) -and ([string]$delivery.Message).StartsWith('fixture freeze:')) 'runner-freeze-violation' ("expected fixture-freeze block; got Ok=$($delivery.Ok) Message=$($delivery.Message)")
+        Assert-FfTrue ((-not $delivery.Ok) -and ([string]$delivery.Message).StartsWith('fixture freeze:') -and (-not ([string]$delivery.Message).StartsWith('fixture freeze: fixture freeze:'))) 'runner-freeze-violation' ("expected fixture-freeze block with one prefix; got Ok=$($delivery.Ok) Message=$($delivery.Message)")
         Assert-FfEqual $task.status 'blocked' 'runner-freeze-violation' 'the task is blocked'
-        Assert-FfTrue (([string]$task.last_error).StartsWith('fixture freeze:')) 'runner-freeze-violation' ("last_error: $($task.last_error)")
+        Assert-FfTrue (([string]$task.last_error).StartsWith('fixture freeze:') -and (-not ([string]$task.last_error).StartsWith('fixture freeze: fixture freeze:'))) 'runner-freeze-violation' ("last_error: $($task.last_error)")
         Assert-FfEqual ([string]$task.progress[-1].event) 'fixture-freeze-blocked' 'runner-freeze-violation' 'the progress event is fixture-freeze-blocked'
         Write-Host 'PASS runner-freeze-violation'
 
@@ -4205,7 +4285,7 @@ function Invoke-FixtureFreezeSelfTests {
         Write-FfQueue @($violationOtherTask)
         $guard = Test-DeliveryGuard 'violation-other'
         $task = Find-Task (Read-Queue) 'violation-other'
-        Assert-FfTrue ((-not $guard.Ok) -and ([string]$guard.Message) -match 'test-data/expected/function-baselines\.json changed after fixture commit') 'runner-violation-other-branch' ("expected fixture-freeze violation; got Ok=$($guard.Ok) Message=$($guard.Message)")
+        Assert-FfTrue ((-not $guard.Ok) -and ([string]$guard.Message) -match 'test-data/expected/function-baselines\.json changed after fixture commit' -and (-not ([string]$guard.Message).StartsWith('fixture freeze: fixture freeze:'))) 'runner-violation-other-branch' ("expected fixture-freeze violation with one prefix; got Ok=$($guard.Ok) Message=$($guard.Message)")
         Assert-FfEqual $task.status 'blocked' 'runner-violation-other-branch' 'the task is blocked'
         Assert-FfEqual ([string]$task.progress[-1].event) 'fixture-freeze-blocked' 'runner-violation-other-branch' 'the progress event is fixture-freeze-blocked'
         Write-Host 'PASS runner-violation-other-branch'

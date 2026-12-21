@@ -1714,7 +1714,11 @@ function Test-DeliveryGuard([string]$TaskId, [string]$RepoRoot = $script:RepoRoo
     if (-not $task) { return [pscustomobject]@{ Ok = $false; Message = 'task missing' } }
     $freeze = Test-FixtureFreezeForTask $task $RepoRoot
     if (-not $freeze.Ok) {
-        $message = 'fixture freeze: ' + $freeze.Reason
+        # check-fixture-freeze.ps1 already prefixes its output with
+        # 'fixture freeze: '; add the prefix only when the reason lacks it so
+        # the blocked message carries a single prefix.
+        $reason = [string]$freeze.Reason
+        $message = if ($reason.StartsWith('fixture freeze:')) { $reason } else { 'fixture freeze: ' + $reason }
         Set-TaskGuardBlock $TaskId $message 'fixture-freeze-blocked'
         return [pscustomobject]@{ Ok = $false; Message = $message }
     }
