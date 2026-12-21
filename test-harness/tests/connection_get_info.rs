@@ -168,7 +168,7 @@ fn connection_get_info() {
     // SQL_DRIVER_VER is the crate version in ##.##.#### form.
     let (code, bytes, length) = get_info(dbc, SQL_DRIVER_VER, 256, false);
     assert_eq!((code, length), (SQL_SUCCESS, 10));
-    assert_eq!(text_bytes(&bytes), b"00.01.0000");
+    assert_eq!(text_bytes(&bytes), b"00.01.0001");
 
     // SQL_DRIVER_ODBC_VER is the ODBC 3.5 conformance target.
     let (code, bytes, length) = get_info(dbc, SQL_DRIVER_ODBC_VER, 256, false);

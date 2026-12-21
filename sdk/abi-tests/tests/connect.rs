@@ -2665,7 +2665,7 @@ fn get_info_w_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(length, 20);
-        assert_eq!(&buf[..11], wide("00.01.0000").as_slice());
+        assert_eq!(&buf[..11], wide("00.01.0001").as_slice());
 
         assert_eq!(
             get_info_w(

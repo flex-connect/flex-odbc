@@ -927,7 +927,7 @@ mod tests {
 
     #[test]
     fn driver_version_uses_the_odbc_field_widths() {
-        assert_eq!(driver_version(), "00.01.0000");
+        assert_eq!(driver_version(), "00.01.0001");
     }
 
     #[test]
