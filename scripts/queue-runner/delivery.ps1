@@ -771,6 +771,9 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
         $firstPushError = ($pushOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Select-Object -First 1)
         return [pscustomobject]@{ Ok = $false; Reason = ('push failed (lease {0}): {1}' -f $replaySource, $firstPushError) }
     }
+    if (Sync-TaskReplayProgress $TaskId) {
+        Write-RunnerLog ('    task {0}: re-recorded the replayed fixture/tip commits' -f $TaskId)
+    }
     [pscustomobject]@{
         Ok          = $true
         Reason      = if ($fixApplied) { 'conflict repair plus known-failure fix succeeded' } else { 'conflict repair succeeded' }
@@ -834,6 +837,132 @@ function Get-CommitSubject([string]$Commit) {
     if (-not $Commit) { return '' }
     $line = @(& git -C $script:RepoRoot show -s --format='%s' $Commit 2>$null | Select-Object -First 1)
     ([string]$line).Trim()
+}
+
+# Map a commit recorded before the runner rewrote the branch to its replayed
+# counterpart. A commit that is still an ancestor of the new tip is unchanged.
+# A replay rewrites the parent set but keeps the subject, so match exactly one
+# commit in origin/main..<new-tip> by subject; zero or several matches leave it
+# unresolved so the delivery guards fail closed.
+function Get-ReplayedCommit([string]$Commit, [string]$NewTip) {
+    if ([string]::IsNullOrWhiteSpace($Commit) -or [string]::IsNullOrWhiteSpace($NewTip)) { return '' }
+    $old = $Commit.Trim()
+    & git -C $script:RepoRoot merge-base --is-ancestor $old $NewTip 2>$null
+    if ($LASTEXITCODE -eq 0) { return $old }
+    if ($LASTEXITCODE -ne 1) { return '' }
+    $subject = Get-CommitSubject $old
+    if (-not $subject) { return '' }
+    $output = @(& git -C $script:RepoRoot log --format='%H%x09%s' "origin/main..$NewTip" 2>$null)
+    if ($LASTEXITCODE -ne 0) { return '' }
+    $hits = @()
+    foreach ($line in $output) {
+        $text = ([string]$line).Trim()
+        if (-not $text) { continue }
+        $parts = $text -split "`t", 2
+        if ($parts.Count -lt 2) { continue }
+        if ($parts[1].Trim() -eq $subject) { $hits += $parts[0].Trim() }
+    }
+    if ($hits.Count -eq 1) { return $hits[0] }
+    ''
+}
+
+# Re-record the progress SHAs a runner replay rewrote. Pure: no git or queue IO.
+# fixture-committed/fixture_committed, triage-fix, and review-fix-done commits
+# move to their mapped replayed commit; only the last reviewer-start tip (the
+# snapshot the delivery guard reads) moves to the new branch tip when its SHA
+# was rewritten. Earlier reviewer-start snapshots and anything not in the map
+# stay untouched.
+function Update-TaskReplayRecords($Task, [hashtable]$CommitMap, [string]$NewTip) {
+    if ($null -eq $Task -or -not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return $false }
+    if ($null -eq $CommitMap) { $CommitMap = @{} }
+    $entries = @($Task.progress)
+    $lastReviewerIndex = -1
+    for ($i = $entries.Count - 1; $i -ge 0; $i--) {
+        $candidate = $entries[$i]
+        if ($null -eq $candidate) { continue }
+        $candidateName = ''
+        if ($candidate.PSObject.Properties['event'] -and $null -ne $candidate.event) { $candidateName = ([string]$candidate.event).Trim() }
+        if ($candidateName -eq 'reviewer-start') { $lastReviewerIndex = $i; break }
+    }
+    $changed = $false
+    for ($i = 0; $i -lt $entries.Count; $i++) {
+        $entry = $entries[$i]
+        if ($null -eq $entry) { continue }
+        $eventName = ''
+        if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
+        if ($eventName -eq 'fixture-committed' -or $eventName -eq 'fixture_committed' -or $eventName -eq 'triage-fix' -or $eventName -eq 'review-fix-done') {
+            if (-not $entry.PSObject.Properties['commit']) { continue }
+            $old = ([string]$entry.commit).Trim()
+            if (-not $old -or -not $CommitMap.ContainsKey($old)) { continue }
+            $mapped = [string]$CommitMap[$old]
+            if (-not $mapped -or $mapped -eq $old) { continue }
+            $entry.commit = $mapped
+            $changed = $true
+            continue
+        }
+        if ($i -eq $lastReviewerIndex -and $eventName -eq 'reviewer-start') {
+            if (-not $entry.PSObject.Properties['tip']) { continue }
+            $old = ([string]$entry.tip).Trim()
+            if (-not $old -or -not $CommitMap.ContainsKey($old)) { continue }
+            if ([string]::IsNullOrWhiteSpace($NewTip) -or $NewTip -eq $old) { continue }
+            $entry.tip = $NewTip
+            $changed = $true
+        }
+    }
+    $changed
+}
+
+# Re-record the task's fixture/reviewer/triage-fix/review-fix SHAs after a
+# runner replay rewrote the branch. A failed resolution leaves the SHA stale so
+# the guards fail closed instead of breaking delivery.
+function Sync-TaskReplayProgress([string]$TaskId) {
+    $lock = $null
+    try {
+        $lock = Enter-QueueLock
+        $queue = Read-Queue
+        $task = Find-Task $queue $TaskId
+        if (-not $task) { return $false }
+        $branch = ''
+        if ($task.PSObject.Properties['branch']) { $branch = ([string]$task.branch).Trim() }
+        $tip = Get-TaskBranchTip $branch
+        if ([string]::IsNullOrWhiteSpace($tip)) { return $false }
+        $recorded = @()
+        if ($task.PSObject.Properties['progress'] -and $task.progress) {
+            foreach ($entry in @($task.progress)) {
+                if ($null -eq $entry) { continue }
+                $eventName = ''
+                if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
+                if ($eventName -eq 'fixture-committed' -or $eventName -eq 'fixture_committed' -or $eventName -eq 'triage-fix' -or $eventName -eq 'review-fix-done') {
+                    if ($entry.PSObject.Properties['commit']) {
+                        $sha = ([string]$entry.commit).Trim()
+                        if ($sha) { $recorded += $sha }
+                    }
+                } elseif ($eventName -eq 'reviewer-start') {
+                    if ($entry.PSObject.Properties['tip']) {
+                        $sha = ([string]$entry.tip).Trim()
+                        if ($sha) { $recorded += $sha }
+                    }
+                }
+            }
+        }
+        $map = @{}
+        foreach ($sha in @($recorded | Select-Object -Unique)) {
+            try {
+                $mapped = Get-ReplayedCommit $sha $tip
+            } catch { $mapped = '' }
+            if ($mapped -and $mapped -ne $sha) { $map[$sha] = $mapped }
+        }
+        if ($map.Count -eq 0) { return $false }
+        if (Update-TaskReplayRecords $task $map $tip) {
+            Save-Queue $queue
+            return $true
+        }
+        $false
+    } catch {
+        $false
+    } finally {
+        if ($null -ne $lock) { $lock.Dispose() }
+    }
 }
 
 # Remote commits whose patch already landed on origin/main. A replay
@@ -1675,6 +1804,9 @@ function Invoke-Delivery([string]$TaskId) {
             if (-not $push.Ok) { throw $push.Message }
             if ($push.Detail) {
                 Add-DeliveryProgress $TaskId 'tip-replayed' $push.Detail
+                if (Sync-TaskReplayProgress $TaskId) {
+                    Write-RunnerLog ('    task {0}: re-recorded the replayed fixture/tip commits' -f $TaskId)
+                }
             }
 
             if (-not $prNumber) {

@@ -541,6 +541,7 @@ function Invoke-RepairSelfTests {
     }
 
     $savedRoot = $script:RepoRoot
+    $savedQueuePath = $QueuePath
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-repair-' + [guid]::NewGuid().ToString('N'))
     $repo = Join-Path $temp 'repo'
     $remote = Join-Path $temp 'remote.git'
@@ -801,8 +802,281 @@ function Invoke-RepairSelfTests {
         $equivMissing = @(Get-MissingReplaySubjects -Reviewed $equivSubjects -Replayed $equivReplayed)
         Assert-RpEqual $equivMissing.Count 0 'repair-equivalent' 'the upstream-equivalent patch is not reported missing'
         Write-Host 'PASS repair-equivalent'
+
+        # --- replay-checkpoints ---------------------------------------------
+        # A runner replay onto origin/main rewrites the fixture and branch-tip
+        # SHAs. The runner re-records the fixture commit and reviewer-start tip
+        # so the delivery guards do not compare the stale SHAs with the
+        # replayed branch tip.
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/checkpoints origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints' 'git checkout -B fix/checkpoints failed'
+        New-RpCommit $repo 'ckpt-fixture.txt' 'fixture' 'checkpoint fixture change'
+        $oldFixture = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        New-RpCommit $repo 'ckpt-impl.txt' 'impl' 'checkpoint implementation change'
+        $oldTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo push --quiet -u origin fix/checkpoints
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints' 'git push fix/checkpoints failed'
+
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B main origin/main
+        New-RpCommit $other 'ckpt-main.txt' 'main' 'checkpoint main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints' 'git push main failed'
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/checkpoints origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints' 'git checkout -B fix/checkpoints origin/main failed'
+        $oldCommits = @(& git -C $repo rev-list --reverse "origin/main..$oldTip" 2>$null)
+        Assert-RpEqual $oldCommits.Count 2 'replay-checkpoints' 'the reviewed branch has the fixture and implementation commits'
+        foreach ($commit in $oldCommits) {
+            & git -C $repo -c user.name=test -c user.email=test@example.com cherry-pick $commit 2>&1 | Out-Null
+            Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints' ("git cherry-pick {0} failed" -f $commit)
+        }
+        $newTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $newFixture = ((& git -C $repo rev-parse 'HEAD^') | Select-Object -First 1).Trim()
+        Assert-RpTrue ($newFixture -ne $oldFixture -and $newTip -ne $oldTip) 'replay-checkpoints' 'the replay rewrites the fixture and tip SHAs'
+
+        $QueuePath = Join-Path $temp 'tasks-checkpoints.json'
+        $ckptTask = [pscustomobject]@{
+            id = 'replay-checkpoints'; title = 'replay-checkpoints'; status = 'claimed'
+            stage = 'pr_open'; attempts = 1; queue = 1; branch = 'fix/checkpoints'
+            last_error = $null; notes = ''; progress = @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $oldFixture },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $oldTip; status = '' }
+            )
+        }
+        $ckptQueue = [pscustomobject]@{ version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @($ckptTask) }
+        Set-Content -LiteralPath $QueuePath -Value ($ckptQueue | ConvertTo-Json -Depth 12) -Encoding utf8
+        $script:RepoRoot = $repo
+
+        $freezeBefore = Test-FixtureFreezeForTask $ckptTask $repo
+        Assert-RpTrue ((-not $freezeBefore.Ok) -and ([string]$freezeBefore.Reason) -match 'not an ancestor') 'replay-checkpoints' ("expected the stale fixture commit to fail as not an ancestor; got Ok=$($freezeBefore.Ok) Reason=$($freezeBefore.Reason)")
+        $reviewBefore = Test-ReviewerTreeUnchanged $ckptTask $repo
+        Assert-RpTrue ((-not $reviewBefore.Ok) -and ([string]$reviewBefore.Reason) -match '^tip ') 'replay-checkpoints' ("expected the stale reviewer tip mismatch; got Ok=$($reviewBefore.Ok) Reason=$($reviewBefore.Reason)")
+
+        $synced = Sync-TaskReplayProgress 'replay-checkpoints'
+        Assert-RpTrue ([bool]$synced) 'replay-checkpoints' 'the sync reports updated records'
+        $savedTask = Find-Task (Read-Queue) 'replay-checkpoints'
+        $lastFixture = @($savedTask.progress | Where-Object { $_.event -eq 'fixture-committed' })[-1]
+        Assert-RpEqual ([string]$lastFixture.commit) $newFixture 'replay-checkpoints' 'the fixture commit maps to its replayed counterpart'
+        $lastReview = @($savedTask.progress | Where-Object { $_.event -eq 'reviewer-start' })[-1]
+        Assert-RpEqual ([string]$lastReview.tip) $newTip 'replay-checkpoints' 'the reviewer-start tip moves to the replayed branch tip'
+        $freezeAfter = Test-FixtureFreezeForTask $savedTask $repo
+        Assert-RpTrue ([bool]$freezeAfter.Ok) 'replay-checkpoints' ("the fixture-freeze guard passes after the sync; reason: {0}" -f $freezeAfter.Reason)
+        $reviewAfter = Test-ReviewerTreeUnchanged $savedTask $repo
+        Assert-RpTrue ([bool]$reviewAfter.Ok) 'replay-checkpoints' ("the reviewer-tree guard passes after the sync; reason: {0}" -f $reviewAfter.Reason)
+        Write-Host 'PASS replay-checkpoints'
+
+        # --- replay-checkpoints-combined ------------------------------------
+        # A combined replay plus one gated fix commit moves the reviewer-start
+        # tip to the fix-commit branch tip, not the replayed reviewed tip.
+        & git -C $repo checkout -q -B fix/checkpoints-fix origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints-combined' 'git checkout -B fix/checkpoints-fix failed'
+        New-RpCommit $repo 'ckpt2-fixture.txt' 'fixture' 'checkpoint fixture change two'
+        $oldFixture2 = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        New-RpCommit $repo 'ckpt2-impl.txt' 'impl' 'checkpoint implementation change two'
+        $oldTip2 = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo push --quiet -u origin fix/checkpoints-fix
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints-combined' 'git push fix/checkpoints-fix failed'
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B main origin/main
+        New-RpCommit $other 'ckpt2-main.txt' 'main' 'checkpoint main advance two'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints-combined' 'git push main failed'
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/checkpoints-fix origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints-combined' 'git checkout -B fix/checkpoints-fix origin/main failed'
+        $oldCommits2 = @(& git -C $repo rev-list --reverse "origin/main..$oldTip2" 2>$null)
+        Assert-RpEqual $oldCommits2.Count 2 'replay-checkpoints-combined' 'the reviewed branch has the fixture and implementation commits'
+        foreach ($commit in $oldCommits2) {
+            & git -C $repo -c user.name=test -c user.email=test@example.com cherry-pick $commit 2>&1 | Out-Null
+            Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints-combined' ("git cherry-pick {0} failed" -f $commit)
+        }
+        $replayed2 = @(& git -C $repo rev-list --reverse "origin/main..HEAD" 2>$null)
+        Assert-RpEqual $replayed2.Count 2 'replay-checkpoints-combined' 'the replay produced the fixture and implementation commits'
+        $replayedFixture2 = ([string]$replayed2[0]).Trim()
+        New-RpCommit $repo 'ckpt2-fix.txt' 'fix' 'checkpoint gated fix'
+        $newTip2 = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+
+        $combinedTask = [pscustomobject]@{
+            id = 'replay-checkpoints-combined'; title = 'replay-checkpoints-combined'; status = 'claimed'
+            stage = 'pr_open'; attempts = 1; queue = 1; branch = 'fix/checkpoints-fix'
+            last_error = $null; notes = ''; progress = @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $oldFixture2 },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $oldTip2; status = '' }
+            )
+        }
+        $combinedQueue = [pscustomobject]@{ version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @($combinedTask) }
+        Set-Content -LiteralPath $QueuePath -Value ($combinedQueue | ConvertTo-Json -Depth 12) -Encoding utf8
+        $synced2 = Sync-TaskReplayProgress 'replay-checkpoints-combined'
+        Assert-RpTrue ([bool]$synced2) 'replay-checkpoints-combined' 'the sync reports updated records'
+        $savedTask2 = Find-Task (Read-Queue) 'replay-checkpoints-combined'
+        $lastFixture2 = @($savedTask2.progress | Where-Object { $_.event -eq 'fixture-committed' })[-1]
+        Assert-RpEqual ([string]$lastFixture2.commit) $replayedFixture2 'replay-checkpoints-combined' 'the fixture commit maps to its replayed counterpart'
+        $lastReview2 = @($savedTask2.progress | Where-Object { $_.event -eq 'reviewer-start' })[-1]
+        Assert-RpEqual ([string]$lastReview2.tip) $newTip2 'replay-checkpoints-combined' 'the reviewer-start tip moves to the fix-commit branch tip'
+        $freezeAfter2 = Test-FixtureFreezeForTask $savedTask2 $repo
+        Assert-RpTrue ([bool]$freezeAfter2.Ok) 'replay-checkpoints-combined' ("the fixture-freeze guard passes; reason: {0}" -f $freezeAfter2.Reason)
+        $reviewAfter2 = Test-ReviewerTreeUnchanged $savedTask2 $repo
+        Assert-RpTrue ([bool]$reviewAfter2.Ok) 'replay-checkpoints-combined' ("the reviewer-tree guard passes; reason: {0}" -f $reviewAfter2.Reason)
+        Write-Host 'PASS replay-checkpoints-combined'
+
+        # --- replay-checkpoints-stale ---------------------------------------
+        # A commit with no unique subject match in the replayed range is left
+        # stale, so the guards fail closed.
+        $staleTask = [pscustomobject]@{
+            id = 'replay-checkpoints-stale'; title = 'replay-checkpoints-stale'; status = 'claimed'
+            stage = 'pr_open'; attempts = 1; queue = 1; branch = 'fix/checkpoints'
+            last_error = $null; notes = ''; progress = @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $oldFixture2 },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $oldTip2; status = '' }
+            )
+        }
+        $staleQueue = [pscustomobject]@{ version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @($staleTask) }
+        Set-Content -LiteralPath $QueuePath -Value ($staleQueue | ConvertTo-Json -Depth 12) -Encoding utf8
+        $synced3 = Sync-TaskReplayProgress 'replay-checkpoints-stale'
+        Assert-RpTrue (-not [bool]$synced3) 'replay-checkpoints-stale' 'an unresolvable commit leaves no mapped records'
+        $savedTask3 = Find-Task (Read-Queue) 'replay-checkpoints-stale'
+        Assert-RpEqual ([string]$savedTask3.progress[0].commit) $oldFixture2 'replay-checkpoints-stale' 'the unmatched commit stays stale'
+        Assert-RpEqual ([string]$savedTask3.progress[1].tip) $oldTip2 'replay-checkpoints-stale' 'the unmatched tip stays stale'
+        $freezeStale = Test-FixtureFreezeForTask $savedTask3 $repo
+        Assert-RpTrue (-not [bool]$freezeStale.Ok) 'replay-checkpoints-stale' 'the fixture-freeze guard still fails closed'
+        Write-Host 'PASS replay-checkpoints-stale'
+
+        # --- replay-checkpoints-reviewfix -----------------------------------
+        # A review-fix commit recorded in review-fix-done is replayed too; its
+        # stale SHA must map so the reviewer-tree guard's review-fix exception
+        # accepts the replayed fix commit. The recorded reviewer-start base is
+        # still an ancestor of the replayed tip, so it is an unchanged no-op.
+        & git -C $repo fetch --quiet origin
+        $reviewFixBase = ((& git -C $repo rev-parse origin/main) | Select-Object -First 1).Trim()
+        & git -C $repo checkout -q -B fix/checkpoints-reviewfix origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints-reviewfix' 'git checkout -B fix/checkpoints-reviewfix failed'
+        New-RpCommit $repo 'rvfixture.txt' 'fixture' 'reviewfix fixture change'
+        $oldFixtureRf = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        New-RpCommit $repo 'rvimpl.txt' 'impl' 'reviewfix implementation change'
+        New-RpCommit $repo 'rvfix.txt' 'fix' 'reviewfix fix change'
+        $oldReviewFix = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo push --quiet -u origin fix/checkpoints-reviewfix
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints-reviewfix' 'git push fix/checkpoints-reviewfix failed'
+
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B main origin/main
+        New-RpCommit $other 'rvmain.txt' 'main' 'reviewfix main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints-reviewfix' 'git push main failed'
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/checkpoints-reviewfix origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints-reviewfix' 'git checkout -B fix/checkpoints-reviewfix origin/main failed'
+        $oldCommitsRf = @(& git -C $repo rev-list --reverse "origin/main..$oldReviewFix" 2>$null)
+        Assert-RpEqual $oldCommitsRf.Count 3 'replay-checkpoints-reviewfix' 'the reviewed branch has the fixture, implementation, and review-fix commits'
+        foreach ($commit in $oldCommitsRf) {
+            & git -C $repo -c user.name=test -c user.email=test@example.com cherry-pick $commit 2>&1 | Out-Null
+            Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints-reviewfix' ("git cherry-pick {0} failed" -f $commit)
+        }
+        $replayedRf = @(& git -C $repo rev-list --reverse "origin/main..HEAD" 2>$null)
+        Assert-RpEqual $replayedRf.Count 3 'replay-checkpoints-reviewfix' 'the replay produced the fixture, implementation, and review-fix commits'
+        $replayedFixtureRf = ([string]$replayedRf[0]).Trim()
+        $replayedReviewFix = ([string]$replayedRf[2]).Trim()
+        $newTipRf = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-RpTrue ($replayedFixtureRf -ne $oldFixtureRf -and $replayedReviewFix -ne $oldReviewFix) 'replay-checkpoints-reviewfix' 'the replay rewrites the fixture and review-fix SHAs'
+        & git -C $repo merge-base --is-ancestor $reviewFixBase $newTipRf
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-checkpoints-reviewfix' 'the recorded reviewer-start base stays an ancestor of the replayed tip'
+
+        $reviewFixTask = [pscustomobject]@{
+            id = 'replay-checkpoints-reviewfix'; title = 'replay-checkpoints-reviewfix'; status = 'claimed'
+            stage = 'pr_open'; attempts = 1; queue = 1; branch = 'fix/checkpoints-reviewfix'
+            last_error = $null; notes = ''; progress = @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $oldFixtureRf },
+                [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewFixBase; status = '' },
+                [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'review fix'; commit = $oldReviewFix }
+            )
+        }
+        $reviewFixQueue = [pscustomobject]@{ version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @($reviewFixTask) }
+        Set-Content -LiteralPath $QueuePath -Value ($reviewFixQueue | ConvertTo-Json -Depth 12) -Encoding utf8
+        $freezeBeforeRf = Test-FixtureFreezeForTask $reviewFixTask $repo
+        Assert-RpTrue ((-not $freezeBeforeRf.Ok) -and ([string]$freezeBeforeRf.Reason) -match 'not an ancestor') 'replay-checkpoints-reviewfix' ("expected the stale fixture commit to fail as not an ancestor; got Ok=$($freezeBeforeRf.Ok) Reason=$($freezeBeforeRf.Reason)")
+        $reviewBeforeRf = Test-ReviewerTreeUnchanged $reviewFixTask $repo
+        Assert-RpTrue ((-not $reviewBeforeRf.Ok) -and ([string]$reviewBeforeRf.Reason) -match '^tip ') 'replay-checkpoints-reviewfix' ("expected the stale review-fix commit to fail the reviewer guard; got Ok=$($reviewBeforeRf.Ok) Reason=$($reviewBeforeRf.Reason)")
+
+        $syncedRf = Sync-TaskReplayProgress 'replay-checkpoints-reviewfix'
+        Assert-RpTrue ([bool]$syncedRf) 'replay-checkpoints-reviewfix' 'the sync reports updated records'
+        $savedTaskRf = Find-Task (Read-Queue) 'replay-checkpoints-reviewfix'
+        $lastFixtureRf = @($savedTaskRf.progress | Where-Object { $_.event -eq 'fixture-committed' })[-1]
+        Assert-RpEqual ([string]$lastFixtureRf.commit) $replayedFixtureRf 'replay-checkpoints-reviewfix' 'the fixture commit maps to its replayed counterpart'
+        $reviewFixDone = @($savedTaskRf.progress | Where-Object { $_.event -eq 'review-fix-done' })[-1]
+        Assert-RpEqual ([string]$reviewFixDone.commit) $replayedReviewFix 'replay-checkpoints-reviewfix' 'the review-fix commit maps to its replayed counterpart'
+        $lastReviewRf = @($savedTaskRf.progress | Where-Object { $_.event -eq 'reviewer-start' })[-1]
+        Assert-RpEqual ([string]$lastReviewRf.tip) $reviewFixBase 'replay-checkpoints-reviewfix' 'the reviewer-start tip stays the unchanged ancestor'
+        $freezeAfterRf = Test-FixtureFreezeForTask $savedTaskRf $repo
+        Assert-RpTrue ([bool]$freezeAfterRf.Ok) 'replay-checkpoints-reviewfix' ("the fixture-freeze guard passes after the sync; reason: {0}" -f $freezeAfterRf.Reason)
+        $reviewAfterRf = Test-ReviewerTreeUnchanged $savedTaskRf $repo
+        Assert-RpTrue ([bool]$reviewAfterRf.Ok) 'replay-checkpoints-reviewfix' ("the reviewer-tree guard passes via the review-fix exception; reason: {0}" -f $reviewAfterRf.Reason)
+        Write-Host 'PASS replay-checkpoints-reviewfix'
+
+        # --- replay-commit-resolution ---------------------------------------
+        # Get-ReplayedCommit returns an unchanged ancestor, resolves a unique
+        # subject match, and fails closed on empty, missing, or ambiguous
+        # input. Sync-TaskReplayProgress fails closed for a missing task id or
+        # an unresolvable branch.
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/commit-resolution origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-commit-resolution' 'git checkout -B fix/commit-resolution failed'
+        $resolutionBase = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        New-RpCommit $repo 'res-unique.txt' 'unique' 'resolution unique change'
+        $uniqueTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo push --quiet -u origin fix/commit-resolution
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-commit-resolution' 'git push fix/commit-resolution failed'
+        Assert-RpEqual (Get-ReplayedCommit $resolutionBase $uniqueTip) $resolutionBase 'replay-commit-resolution' 'an unchanged ancestor returns the same SHA'
+        Assert-RpEqual (Get-ReplayedCommit '' $uniqueTip) '' 'replay-commit-resolution' 'an empty commit returns empty'
+        Assert-RpEqual (Get-ReplayedCommit $uniqueTip '') '' 'replay-commit-resolution' 'an empty new tip returns empty'
+        Assert-RpEqual (Get-ReplayedCommit ('deadbeef' * 5) $uniqueTip) '' 'replay-commit-resolution' 'a missing commit returns empty'
+
+        # Advance main so the cherry-pick has a different parent and always
+        # rewrites the SHA even when it lands in the same second.
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B main origin/main
+        New-RpCommit $other 'res-main.txt' 'main' 'resolution main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-commit-resolution' 'git push main failed'
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/commit-resolution-replayed origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-commit-resolution' 'git checkout -B fix/commit-resolution-replayed failed'
+        & git -C $repo -c user.name=test -c user.email=test@example.com cherry-pick $uniqueTip 2>&1 | Out-Null
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-commit-resolution' 'the unique commit replays'
+        $replayedUnique = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-RpTrue ($replayedUnique -ne $uniqueTip) 'replay-commit-resolution' 'the replay rewrites the unique commit'
+        Assert-RpEqual (Get-ReplayedCommit $uniqueTip $replayedUnique) $replayedUnique 'replay-commit-resolution' 'a unique subject match resolves to the replayed commit'
+
+        # Two same-subject commits in origin/main..<tip> are ambiguous; a
+        # same-subject commit on a side branch outside the range does not
+        # resolve the match, so the helper fails closed.
+        & git -C $repo checkout -q -B fix/resolution-side origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-commit-resolution' 'git checkout -B fix/resolution-side failed'
+        New-RpCommit $repo 'res-side.txt' 'side' 'resolution ambiguous subject'
+        $sideCommit = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo checkout -q -B fix/resolution-ambiguous origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-commit-resolution' 'git checkout -B fix/resolution-ambiguous failed'
+        New-RpCommit $repo 'res-a1.txt' 'one' 'resolution ambiguous subject'
+        New-RpCommit $repo 'res-a2.txt' 'two' 'resolution ambiguous subject'
+        $ambiguousTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-RpEqual (Get-ReplayedCommit $sideCommit $ambiguousTip) '' 'replay-commit-resolution' 'two subject matches are ambiguous and fail closed'
+
+        $unresolvedTask = [pscustomobject]@{
+            id = 'replay-unresolved-branch'; title = 'replay-unresolved-branch'; status = 'claimed'
+            stage = 'pr_open'; attempts = 1; queue = 1; branch = 'fix/no-such-branch'
+            last_error = $null; notes = ''; progress = @(
+                [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $uniqueTip }
+            )
+        }
+        $resolutionQueue = [pscustomobject]@{ version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @($unresolvedTask) }
+        Set-Content -LiteralPath $QueuePath -Value ($resolutionQueue | ConvertTo-Json -Depth 12) -Encoding utf8
+        Assert-RpTrue (-not [bool](Sync-TaskReplayProgress 'missing-task-id')) 'replay-commit-resolution' 'a missing task id returns false'
+        Assert-RpTrue (-not [bool](Sync-TaskReplayProgress 'replay-unresolved-branch')) 'replay-commit-resolution' 'an unresolvable branch returns false'
+        Write-Host 'PASS replay-commit-resolution'
     } finally {
         $script:RepoRoot = $savedRoot
+        $QueuePath = $savedQueuePath
         if (Test-Path -LiteralPath $temp) {
             Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -2318,6 +2592,69 @@ function Invoke-ToolingSelfTests {
     $noCommitDetail = Format-TriageFixRefusalDetail 'fix commit does not exist' '' 'fix/java-flake'
     Assert-TlEqual $noCommitDetail 'triage escalate: fix refused: fix commit does not exist' 'triage-gate-refusal-detail' 'an empty commit has no SHA clause'
     Write-Host 'PASS triage-gate-refusal-detail'
+
+    # --- replay-progress-records -------------------------------------------
+    # A runner replay rewrites the recorded fixture/triage-fix/review-fix
+    # commits and the reviewer-start tip; unrelated records and events stay
+    # untouched.
+    $oldFixture = 'a' * 40
+    $oldFixtureUnderscore = 'b' * 40
+    $oldTriage = 'c' * 40
+    $oldReviewFix = '7' * 40
+    $oldEarlierTip = '6' * 40
+    $oldTip = 'd' * 40
+    $oldUnrelated = 'e' * 40
+    $newFixture = '1' * 40
+    $newFixtureUnderscore = '2' * 40
+    $newTriage = '3' * 40
+    $newReviewFix = '8' * 40
+    $newTip = '4' * 40
+    $mappedTip = '5' * 40
+    $replayMap = @{
+        $oldFixture = $newFixture
+        $oldFixtureUnderscore = $newFixtureUnderscore
+        $oldTriage = $newTriage
+        $oldReviewFix = $newReviewFix
+        $oldEarlierTip = $mappedTip
+        $oldTip = $mappedTip
+    }
+    $replayTask = [pscustomobject]@{
+        id = 'replay'; progress = @(
+            $null,
+            [pscustomobject]@{ event = 'fixture-committed'; detail = 'f'; commit = $oldFixture },
+            [pscustomobject]@{ event = 'fixture_committed'; detail = 'f'; commit = $oldFixtureUnderscore },
+            [pscustomobject]@{ event = 'reviewer-start'; detail = 'earlier'; tip = $oldEarlierTip; status = '' },
+            [pscustomobject]@{ event = 'reviewer-start'; detail = 'no tip'; status = '' },
+            [pscustomobject]@{ event = 'reviewer-start'; detail = 'last'; tip = $oldTip; status = '' },
+            [pscustomobject]@{ event = 'triage-fix'; detail = 't'; commit = $oldTriage },
+            [pscustomobject]@{ event = 'review-fix-done'; detail = 'r'; commit = $oldReviewFix },
+            [pscustomobject]@{ event = 'fixture-committed'; detail = 'stale'; commit = $oldUnrelated },
+            [pscustomobject]@{ event = 'pr-submitted'; detail = 'PR #1'; tip = $oldTip }
+        )
+    }
+    $replayChanged = Update-TaskReplayRecords $replayTask $replayMap $newTip
+    Assert-TlTrue ([bool]$replayChanged) 'replay-progress-records' 'a rewritten record reports a change'
+    Assert-TlEqual ([string]$replayTask.progress[1].commit) $newFixture 'replay-progress-records' 'fixture-committed commit maps'
+    Assert-TlEqual ([string]$replayTask.progress[2].commit) $newFixtureUnderscore 'replay-progress-records' 'fixture_committed commit maps'
+    Assert-TlEqual ([string]$replayTask.progress[3].tip) $oldEarlierTip 'replay-progress-records' 'an earlier reviewer-start snapshot keeps its tip'
+    Assert-TlTrue (-not $replayTask.progress[4].PSObject.Properties['tip']) 'replay-progress-records' 'a reviewer-start without the field is untouched'
+    Assert-TlEqual ([string]$replayTask.progress[5].tip) $newTip 'replay-progress-records' 'the last reviewer-start tip moves to the new branch tip'
+    Assert-TlEqual ([string]$replayTask.progress[6].commit) $newTriage 'replay-progress-records' 'triage-fix commit maps'
+    Assert-TlEqual ([string]$replayTask.progress[7].commit) $newReviewFix 'replay-progress-records' 'review-fix-done commit maps'
+    Assert-TlEqual ([string]$replayTask.progress[8].commit) $oldUnrelated 'replay-progress-records' 'an unmapped commit is untouched'
+    Assert-TlEqual ([string]$replayTask.progress[9].tip) $oldTip 'replay-progress-records' 'an unrelated event field is untouched'
+
+    $noMapTask = [pscustomobject]@{
+        id = 'no-map'; progress = @(
+            [pscustomobject]@{ event = 'fixture-committed'; detail = 'f'; commit = $oldUnrelated },
+            [pscustomobject]@{ event = 'reviewer-start'; detail = 'r'; tip = $oldUnrelated; status = '' }
+        )
+    }
+    $noMapChanged = Update-TaskReplayRecords $noMapTask @{ $oldFixture = $newFixture } $newTip
+    Assert-TlTrue (-not [bool]$noMapChanged) 'replay-progress-records' 'nothing mapped returns false'
+    Assert-TlEqual ([string]$noMapTask.progress[0].commit) $oldUnrelated 'replay-progress-records' 'nothing mapped leaves the commit'
+    Assert-TlEqual ([string]$noMapTask.progress[1].tip) $oldUnrelated 'replay-progress-records' 'nothing mapped leaves the tip'
+    Write-Host 'PASS replay-progress-records'
 
 }
 
@@ -4004,7 +4341,8 @@ function Invoke-SplitSelfTests {
             'Get-ConflictingPaths', 'Get-BranchCommitSubjects', 'Get-MissingReplaySubjects',
             'Get-RepairReplayPlan', 'Get-KnownReplayFailure', 'Get-CombinedReplayFixPaths', 'Get-CombinedReplayFixRefusal',
             'Invoke-ArchitectConflictRepair', 'Invoke-ConflictRepairCycle', 'Get-CommitRewriteKey',
-            'Get-CommitSubject', 'Get-UpstreamEquivalentCommits', 'Get-DeliveryPushState',
+            'Get-CommitSubject', 'Get-ReplayedCommit', 'Update-TaskReplayRecords',
+            'Sync-TaskReplayProgress', 'Get-UpstreamEquivalentCommits', 'Get-DeliveryPushState',
             'Invoke-PlainDeliveryPush', 'Push-BranchWithLease', 'Invoke-AmendedTipReplay',
             'Sync-DeliveryBranch', 'Test-BranchBehindBase', 'Get-StaleBaseRefreshDecision',
             'Invoke-StaleBaseRefresh', 'Invoke-ArchitectPrFollowUp', 'Wait-ForChecks',
