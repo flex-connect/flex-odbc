@@ -307,7 +307,7 @@
     <div class="top-row">
       <div>
         <h1>flex-odbc backlog</h1>
-        <p class="sub">Queue tasks, deferred items, GitHub issues, and unapplied proposals in one view.</p>
+        <p class="sub">Queue tasks, deferred items, and GitHub issues in one view.</p>
       </div>
       <div class="top-actions">
         <span id="live" class="live"><span class="live-dot"></span><span id="live-text">Connecting…</span></span>
@@ -398,7 +398,6 @@
         <li><strong>Queue tasks:</strong> claimed → P0; pending with all dependencies done and lane 1 → P1; pending, ready, lane 2 → P2; pending with unmet dependencies → P3.</li>
         <li><strong>Deferred items:</strong> operator action or lane documentation lock → P1; open → P2; accepted, deferred, deviation, scheduled, or by design → P3.</li>
         <li><strong>GitHub issues:</strong> a <code>P0</code>–<code>P3</code> label if present, otherwise P2.</li>
-        <li><strong>New tasks:</strong> P2. <strong>Unapplied proposals:</strong> P3 (they may be superseded; dismiss the stale ones).</li>
       </ul>
       <div>Priority levels: <strong>P0</strong> Critical · <strong>P1</strong> High · <strong>P2</strong> Medium · <strong>P3</strong> Low.</div>
     </div>
@@ -415,9 +414,8 @@
     queue:    { label: 'Queue',     color: 'var(--series-1)' },
     deferred: { label: 'Deferred',  color: 'var(--series-2)' },
     issue:    { label: 'Issues',    color: 'var(--series-3)' },
-    proposal: { label: 'Proposals', color: 'var(--series-4)' },
   };
-  const SOURCE_ORDER = ['queue', 'deferred', 'issue', 'proposal'];
+  const SOURCE_ORDER = ['queue', 'deferred', 'issue'];
   const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
   const PRIORITY_LABELS = { P0: 'Critical', P1: 'High', P2: 'Medium', P3: 'Low' };
   const PRIORITY_COLORS = {
@@ -991,7 +989,7 @@
       if (seg.clientWidth >= 44) {
         const srcName = seg.dataset.source;
         seg.textContent = String(counts[srcName]);
-        seg.style.color = srcName === 'proposal' ? '#0b0b0b' : '#ffffff';
+        seg.style.color = '#ffffff';
         printed[srcName] = true;
       }
     }
@@ -1228,18 +1226,6 @@
       add('Milestone', d.milestone);
       add('Created', d.created_at);
       add('Updated', d.updated_at);
-    } else if (item.source === 'proposal') {
-      if (d.stale_hint) info.append(h('div', { class: 'warn-text' }, d.stale_hint));
-      add('Goal', d.goal, { pre: true });
-      add('Phase', d.phase != null ? String(d.phase) : null);
-      add('Spec', d.spec, { code: true });
-      add('Branch', d.branch, { code: true });
-      add('Lane', d.lane != null ? String(d.lane) : null);
-      add('Touches', d.touches);
-      add('Depends on', d.depends_on);
-      add('Source file', d.source_file, { code: true });
-      add('Proposal file', d.proposal_file, { code: true });
-      add('Proposal created', d.proposal_created_at);
     }
 
     if (item.notes) add('My notes', item.notes, { pre: true });
@@ -1304,7 +1290,9 @@
     ['pending', 'Pending'],
     ['accepted', 'Accepted'],
     ['deferred', 'Deferred'],
-    ['proposed', 'Proposed'],
+    ['documented', 'Documented'],
+    ['capture', 'Capture'],
+    ['other', 'Other'],
     ['open', 'Open'],
   ];
   const STATUS_LABELS = Object.fromEntries(STATUS_OPTIONS);
