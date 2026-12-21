@@ -82,13 +82,14 @@ impl MockGrpc {
             let reader = BufReader::new(stderr);
             for line in reader.lines() {
                 let Ok(line) = line else { break };
-                if line.contains("grpc listening on ") {
-                    drop(sender.send(line.clone()));
-                }
+                let listening = line.contains("grpc listening on ");
                 thread_lines
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .push(line);
+                    .push(line.clone());
+                if listening {
+                    drop(sender.send(line));
+                }
             }
         });
         let line = receiver
