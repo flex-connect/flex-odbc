@@ -4,10 +4,9 @@ use flex_odbc_proto::{
     CancelRequest, CancelResponse, Cell, Column, ColumnDetail, ConnectRequest, DecimalValue,
     Diagnostic, EnumerateRequest, EnumerateResponse, EnumerateScope, ExecDirectRequest,
     ExecuteRequest, FetchRequest, FreeStmtRequest, GetInfoValue, GetTablesRequest, HelloRequest,
-    HelloResponse,
-    MoreResultsRequest, OperationResponse, OperationStatus, Page, Parameter, Request, Response,
-    Result, Row, SetEnvAttrRequest, TimestampValue, Value, get_info_value, request, response,
-    value,
+    HelloResponse, MoreResultsRequest, OperationResponse, OperationStatus, Page, Parameter,
+    Request, Response, Result, Row, SetEnvAttrRequest, TimestampValue, Value, get_info_value,
+    request, response, value,
 };
 use prost::Message;
 
