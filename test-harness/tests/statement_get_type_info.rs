@@ -910,6 +910,80 @@ fn get_type_info_malformed_page() {
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }
 
+/// A malformed static-cursor page is `HY000` and clears local state.
+#[test]
+fn get_type_info_malformed_static_page() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_mode("type-info-malformed-static-page");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        prepare_query(
+            stmt,
+            b"select credit_limit from customers order by customer_id\0"
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_type_info(stmt, SQL_ALL_TYPES), SQL_ERROR);
+    expect_state(stmt, "HY000", "malformed static type-info page");
+    assert!(
+        diagnostics(SQL_HANDLE_STMT, stmt).contains("Malformed static cursor page"),
+        "the static-page guard must reject the reply: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(execute(stmt), SQL_ERROR);
+    expect_state(stmt, "HY010", "execute after a malformed static page");
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// An unexpected response body is `HY000` and clears local state.
+#[test]
+fn get_type_info_wrong_body() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_mode("type-info-wrong-body");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    assert_eq!(
+        prepare_query(
+            stmt,
+            b"select credit_limit from customers order by customer_id\0"
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_type_info(stmt, SQL_ALL_TYPES), SQL_ERROR);
+    expect_state(stmt, "HY000", "unexpected type-info response body");
+    assert!(
+        diagnostics(SQL_HANDLE_STMT, stmt).contains("unexpected response to get_type_info"),
+        "the unexpected-body diagnostic must name get_type_info: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(execute(stmt), SQL_ERROR);
+    expect_state(stmt, "HY010", "execute after an unexpected response body");
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
 /// A `has_more` page followed by `SQLFetch` sends `FetchRequest` and returns
 /// the remaining rows.
 #[test]

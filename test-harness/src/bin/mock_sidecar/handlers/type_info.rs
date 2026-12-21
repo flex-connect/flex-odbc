@@ -362,6 +362,17 @@ pub(crate) fn filtered_type_info(
     }
 }
 
+/// A non-empty page whose `first_row` is not the requested start (row 1 for an
+/// execute reply), so a static cursor must reject it.
+fn malformed_static_page() -> Page {
+    Page {
+        rows: vec![type_info_row(&type_info_entries(3)[0])],
+        has_more: false,
+        first_row: 5,
+        row_count: 1,
+    }
+}
+
 /// A successful reply whose column metadata carries an invalid nullability
 /// and whose page is malformed for a static cursor, so the host must reject it
 /// as `HY000` and clear its local state.
@@ -370,12 +381,6 @@ pub(crate) fn type_info_malformed_reply(request_id: u64, connection_id: u64) -> 
     if let Some(column) = result.columns.first_mut() {
         column.nullability = Some(99);
     }
-    let page = Page {
-        rows: vec![type_info_row(&type_info_entries(3)[0])],
-        has_more: false,
-        first_row: 5,
-        row_count: 1,
-    };
     operation_with_status(
         request_id,
         OperationStatus::Success,
@@ -383,7 +388,22 @@ pub(crate) fn type_info_malformed_reply(request_id: u64, connection_id: u64) -> 
         "",
         connection_id,
         Some(result),
-        Some(page),
+        Some(malformed_static_page()),
+    )
+}
+
+/// A successful reply with valid column metadata and a page that is malformed
+/// for a static cursor, so the host's static-page guard rejects it as `HY000`
+/// and clears its local state.
+pub(crate) fn type_info_malformed_static_reply(request_id: u64, connection_id: u64) -> Response {
+    operation_with_status(
+        request_id,
+        OperationStatus::Success,
+        "",
+        "",
+        connection_id,
+        Some(type_info_result()),
+        Some(malformed_static_page()),
     )
 }
 
@@ -514,6 +534,23 @@ mod tests {
         };
         let result = operation.result.expect("result");
         assert_eq!(result.columns[0].nullability, Some(99));
+        let page = operation.page.expect("page");
+        assert_eq!((page.first_row, page.row_count), (5, 1));
+    }
+
+    #[test]
+    fn malformed_static_type_info_reply_keeps_valid_columns() {
+        let response = type_info_malformed_static_reply(1, 1);
+        let Some(response::Body::Operation(operation)) = response.body else {
+            panic!("operation response");
+        };
+        let result = operation.result.expect("result");
+        assert!(
+            result
+                .columns
+                .iter()
+                .all(|column| column.nullability != Some(99))
+        );
         let page = operation.page.expect("page");
         assert_eq!((page.first_row, page.row_count), (5, 1));
     }

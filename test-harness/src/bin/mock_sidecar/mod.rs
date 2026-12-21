@@ -5,7 +5,7 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|raw-sql|bench|bench-floor|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|execute-malformed-static-page|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|type-info-fail|type-info-no-result|type-info-no-page|type-info-malformed-page|type-info-distinct|type-info-static|type-info-extra-column|type-info-warn|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|free-connect-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|disconnect-fail|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//! - `MOCK_SIDECAR_MODE=ok|raw-sql|bench|bench-floor|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|execute-malformed-static-page|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|type-info-fail|type-info-no-result|type-info-no-page|type-info-malformed-page|type-info-malformed-static-page|type-info-wrong-body|type-info-distinct|type-info-static|type-info-extra-column|type-info-warn|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|free-connect-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|disconnect-fail|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
 //!
 //! The default is `ok`. `bench` clones a prebuilt `Result` and first `Page`
 //! (and the multi-page remainder) from a process cache keyed by the exact raw
@@ -131,10 +131,13 @@
 //! datetime codes 91/92/93; ODBC 2.x reports 9/10/11 and approximate-numeric
 //! `COLUMN_SIZE` 24/53). `type-info-fail` rejects the request,
 //! `type-info-no-result` and `type-info-no-page` omit the result or first page,
-//! `type-info-malformed-page` returns a malformed page, `type-info-distinct`
-//! serves a multi-page table of distinct types, `type-info-static` serves a
-//! static/bookmark snapshot, `type-info-extra-column` appends a column after
-//! column 19, and `type-info-warn` answers `SUCCESS_WITH_INFO`.
+//! `type-info-malformed-page` returns a malformed page, `type-info-malformed-static-page`
+//! returns valid columns with a malformed static-cursor page,
+//! `type-info-wrong-body` answers with an unrelated response body,
+//! `type-info-distinct` serves a multi-page table of distinct types,
+//! `type-info-static` serves a static/bookmark snapshot,
+//! `type-info-extra-column` appends a column after column 19, and
+//! `type-info-warn` answers `SUCCESS_WITH_INFO`.
 
 #![allow(clippy::too_many_lines)]
 
@@ -4252,6 +4255,10 @@ impl MockState {
                     Some(true) if mode == "type-info-malformed-page" => {
                         type_info_malformed_reply(request_id, type_info.connection_id)
                     }
+                    Some(true) if mode == "type-info-malformed-static-page" => {
+                        type_info_malformed_static_reply(request_id, type_info.connection_id)
+                    }
+                    Some(true) if mode == "type-info-wrong-body" => unexpected_body(request_id),
                     Some(true)
                         if session.is_busy(type_info.connection_id, type_info.statement_id) =>
                     {
