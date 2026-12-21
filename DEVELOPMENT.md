@@ -811,10 +811,22 @@ path is under `docs/` or ends in `.md`. Paths under `.claude/`, `config/`,
 an all-zero `before`, a diff that cannot be computed, and any other path also
 count as code. `build`, `test`, `conformance`, the client simulator, ABI, and
 sample jobs all skip through a job-level `if:` on that output.
-`test`, `client-simulator`, `abi-test`, and the three sample jobs use
-`if: !cancelled()` so that a failed prerequisite still reports their required
-check instead of leaving it unreported; for the artifact consumers the download
-then fails and the check goes red.
+
+The fast checks gate the slow jobs so a failure stops the run early. `build`
+and `conformance` need `docs_checks` and `scripts_selftest` and skip when
+either fails; the artifact consumers (`test`, `client-simulator`, `abi-test`,
+the three sample jobs, `installer_build`, `installer_test`, and `dev_bundle`)
+need `build` and `dependency_scan` and run only when `build` succeeded and
+`dependency_scan` did not fail. The `if:` conditions use `!cancelled()` plus
+explicit `needs.<job>.result` checks instead of the implicit `success()`,
+because `scripts_selftest` is skipped when no `scripts/` path changed and the
+implicit check would skip `build` too. A skipped required check counts as a
+pass for branch protection, so `Docs checks`, `Script self-tests`, and `Build`
+are themselves required checks: a failure in one of them blocks the merge even
+though the jobs it skipped report skipped. `dependency_scan` and
+`scripts_selftest` also run when `changes` fails, so a failed change detection
+cannot silently skip a required check.
+
 The
 workflow trigger is never filtered: a skipped job is reported as skipped and
 satisfies branch protection, while a `paths-ignore` trigger would leave the

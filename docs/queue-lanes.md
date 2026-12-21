@@ -647,10 +647,10 @@ Error,Warning -Settings scripts/PSScriptAnalyzerSettings.psd1`; the settings
 file sets `Severity = @('Error','Warning')` and lists each excluded rule with
 a reason comment. The job must return no analyzer findings.
 
-`scripts_selftest` becomes a required check only after its first green run;
-the operator adds it to branch protection. The local gate does not run these
-self-tests; run the commands in `docs/ai-assisted-development.md` §10.2 or the
-job's list directly.
+`scripts_selftest` is a required check on `main`, added to branch protection
+after its first green run. The local gate does not run these self-tests; run
+the commands in `docs/ai-assisted-development.md` §10.2 or the job's list
+directly.
 
 ## CI check wait
 
