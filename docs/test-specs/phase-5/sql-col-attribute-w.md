@@ -414,7 +414,7 @@ the field values via `DescriptorRecord::numeric_attribute` and
 the wide form reuses both lookups unchanged and swaps only the character write.
 The derived values below are the fallback when the wire `Column.detail` field
 is absent (the phase-1 capture); when a `detail` field is present and valid,
-the IRD reports the supplied value verbatim instead (ADR 0029 / Phase 10
+the IRD reports the supplied value verbatim instead (ADR 0033 / Phase 10
 Slice 1, `docs/test-specs/phase-10/column-detail-metadata.md` Part 3). The
 fallback values are:
 

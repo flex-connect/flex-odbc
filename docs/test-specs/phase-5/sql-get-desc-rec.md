@@ -163,7 +163,7 @@ skipped by `step_matches`.
 
 `SQLGetDescRec` reports only its seven fixed record fields (Name, Type,
 SubType, Length, Precision, Scale, Nullable); the additive `ColumnDetail`
-fields (ADR 0029 / Phase 10 Slice 1) are not exposed by this entrypoint, and a
+fields (ADR 0033 / Phase 10 Slice 1) are not exposed by this entrypoint, and a
 result with `detail` present or absent produces identical seven-field outputs.
 The detail fields are observable through `SQLGetDescField`/`SQLColAttribute`.
 

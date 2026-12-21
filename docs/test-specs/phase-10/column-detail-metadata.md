@@ -1,6 +1,6 @@
 # Column detail metadata (`DescribeCol`, `ColAttribute`, `GetDescField`, `GetDescRec`)
 
-**Slice 0 fixture contract — effective with Slice 1 (ADR 0029).**
+**Slice 0 fixture contract — effective with Slice 1 (ADR 0033).**
 
 This is a docs-only fixture contract for additive per-column detail metadata on
 the wire, so a sidecar backend can report its own data type name, base object
@@ -348,9 +348,9 @@ write to a read-only ODBC-defined field is `HY091`; an IRD write other than
 
 ## Part 1 — Wire contract
 
-ADR 0029 fixes the exact proto shape. This fixture pins it.
+ADR 0033 fixes the exact proto shape. This fixture pins it.
 
-### Wire shape (ADR 0029)
+### Wire shape (ADR 0033)
 
 `Column` gains one additive field:
 
@@ -400,7 +400,7 @@ field alone takes the fallback.
 | `num_prec_radix` | optional int32 | `SQL_DESC_NUM_PREC_RADIX` | 0, 2, or 10 |
 
 One wire `base_table_name` supplies both `SQL_DESC_TABLE_NAME` and
-`SQL_DESC_BASE_TABLE_NAME`; there is no separate base-table field in ADR 0029.
+`SQL_DESC_BASE_TABLE_NAME`; there is no separate base-table field in ADR 0033.
 This collapses the reference's view/base-table distinction (`SQL_DESC_TABLE_NAME`
 is the table that contains the column, implementation-defined for a view;
 `SQL_DESC_BASE_TABLE_NAME` is the base table). Split rule for the future: an
@@ -604,7 +604,7 @@ Notes:
   `""` for GUID and `"datetime"` for timestamps.
 - **`local_type_name` fallback.** `local_type_name` is its own presence bit.
   When it is absent the host falls back to the supplied `type_name` if that is
-  present, else to `type_name(type_code)` (ADR 0029). Supplying
+  present, else to `type_name(type_code)` (ADR 0033). Supplying
   `local_type_name = ""` explicitly reports the empty string (no localized
   name), and a supplied `type_name` with no `local_type_name` reports the
   supplied `type_name` for `SQL_DESC_LOCAL_TYPE_NAME` as well.
@@ -616,7 +616,7 @@ Notes:
 - **View/base-table collapse.** The reference distinguishes
   `SQL_DESC_TABLE_NAME` (the table that contains the column,
   implementation-defined for a view) from `SQL_DESC_BASE_TABLE_NAME` (the base
-  table). ADR 0029 has one `base_table_name` feeding both, collapsing that
+  table). ADR 0033 has one `base_table_name` feeding both, collapsing that
   distinction. Split rule for the future: an additive `table_name` field
   supplies `SQL_DESC_TABLE_NAME` while `base_table_name` remains
   `SQL_DESC_BASE_TABLE_NAME`.
@@ -659,7 +659,7 @@ Consistent with the existing `nullability` carriage (phase-1
   `MaterializeError::Nullability` or `MaterializeError::Detail`; the existing
   `bool`-returning callers and their tests are updated to the rejection
   variants), the operation fails with `SQL_ERROR`/`HY000` (`"The sidecar
-  returned an invalid column detail"` or the ADR 0029 message), and no result
+  returned an invalid column detail"` or the ADR 0033 message), and no result
   or cursor is installed. The gate itself preserves prior IRD records, but the
   per-operation state after the failure is:
   - `SQLPrepare` clears the IRD (`clear_records`) and resets the statement
@@ -794,9 +794,9 @@ or changed; this feature is wire metadata and host derivation only.
 
 ## Staged implementation slices
 
-- **Slice 0 (this spec + ADR 0029, docs-only).** No code, proto, baseline,
+- **Slice 0 (this spec + ADR 0033, docs-only).** No code, proto, baseline,
   mock, or sample change. `docs/test-specs/phase-10/column-detail-metadata.md`
-  is the fixture contract; ADR 0029 fixes the exact proto shape and the
+  is the fixture contract; ADR 0033 fixes the exact proto shape and the
   slice list.
 - **Slice 1 (follow-up task `column-detail-metadata`).** Add `ColumnDetail`
   and `Column.detail = 7` to `proto/result.proto` (no `PROTOCOL_VERSION`
@@ -834,10 +834,10 @@ or changed; this feature is wire metadata and host derivation only.
   sidecar, server crate, and samples begin supplying real `detail` values for
   their modeled columns (including `type_name` for GUID/TIMESTAMP and base
   names) once backends can report them. A separate future follow-up covers
-  IPD/`ParameterMetadata` detail metadata; it is out of scope for ADR 0029 and
+  IPD/`ParameterMetadata` detail metadata; it is out of scope for ADR 0033 and
   this fixture.
 
-## Resolved design decisions (ADR 0029)
+## Resolved design decisions (ADR 0033)
 
 The architect resolved every open question; the fixture pins these:
 
@@ -850,7 +850,7 @@ The architect resolved every open question; the fixture pins these:
 2. **Base names.** `base_catalog_name`, `base_schema_name`,
    `base_table_name`, `base_column_name`; `base_table_name` feeds both
    `SQL_DESC_TABLE_NAME` and `SQL_DESC_BASE_TABLE_NAME` (collapsing the
-   view/base-table distinction); no separate base-table field in ADR 0029.
+   view/base-table distinction); no separate base-table field in ADR 0033.
    Split rule for the future: an additive `table_name` field supplies
    `SQL_DESC_TABLE_NAME` while `base_table_name` remains
    `SQL_DESC_BASE_TABLE_NAME`.
@@ -883,7 +883,7 @@ involved). No open questions remain.
 - `docs/test-specs/phase-10/column-detail-metadata.md` exists on the fixture
   commit with the reference digest, wire contract, per-entrypoint contract,
   fallback table, validation rule, test matrix, replay plan, slices, and
-  resolved ADR 0029 decisions above.
+  resolved ADR 0033 decisions above.
 - Slice 0 changes no code, proto, baseline, `.claude/`, `docs/deferred/`, or
   `test-data/expected/*` file.
 - Slice 1 (follow-up) makes every Part 5 test pass, keeps every existing suite

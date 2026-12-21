@@ -252,7 +252,7 @@ SidecarLaunchSha256       = <64 hex characters>   # optional
   appended; the host environment is
   inherited, the child's current directory is the executable's directory,
   stdin is the launch-material pipe, stdout is inherited, and stderr is a pipe
-  owned by the host (ADR 0026), and the child joins the process-wide
+  owned by the host (ADR 0032), and the child joins the process-wide
   kill-on-close Job Object so it dies with the host. A nesting refusal is
   reported on stderr and is not fatal. The host writes the framed payload,
   closes stdin, and then dials the chosen port, retrying connection-level

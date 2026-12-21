@@ -1,4 +1,4 @@
-# ADR 0026 grill notes
+# ADR 0032 grill notes
 
 Review record, not normative. The durable decisions belong in the ADR.
 

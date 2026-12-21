@@ -13,8 +13,8 @@ sidecar, installer, or baseline change, and no new SQLSTATE.
 This spec supersedes the inherited-stderr statements of
 [`sidecar-launch-idle-stop.md`](sidecar-launch-idle-stop.md) (ADR 0021
 decision 3 step 2 and its Consequences bullet); the replacement decision is
-ADR 0026, committed at `1255f5df`
-(`docs/adr/0026-sidecar-launch-stderr-diagnostics.md` and its grill notes).
+ADR 0032, committed at `1255f5df`
+(`docs/adr/0032-sidecar-launch-stderr-diagnostics.md` and its grill notes).
 ADR 0021 is not rewritten.
 
 ## Reference
@@ -24,8 +24,8 @@ fetch, no SQL Server scenario, no baseline capture, no `REQUIRED_SCENARIOS`
 change, and no replay. The normative sources are:
 
 - the task contract below;
-- ADR 0026 (`docs/adr/0026-sidecar-launch-stderr-diagnostics.md`) and
-  `docs/adr/0026-sidecar-launch-stderr-diagnostics-grill-notes.md`;
+- ADR 0032 (`docs/adr/0032-sidecar-launch-stderr-diagnostics.md`) and
+  `docs/adr/0032-sidecar-launch-stderr-diagnostics-grill-notes.md`;
 - ADR 0021 decisions 3, 4, 5, and 9 (`docs/adr/0021-sidecar-launch.md`);
 - `docs/user/grpc-deployment.md`, "Host-launched sidecar" (spawn, readiness,
   failure mapping) and "Failure SQLSTATEs" (`docs/grpc-deployment.md` is a
@@ -87,7 +87,7 @@ Deliverables, verbatim:
 >    #739 exits with the `--launch-material-stdin` message, which the new
 >    diagnostic now surfaces.
 
-### ADR 0026 decision 1 (verbatim, capture, mirror, drain budget, pinning)
+### ADR 0032 decision 1 (verbatim, capture, mirror, drain budget, pinning)
 
 > - Immediately after the spawn (before the stdin write), a dedicated reader
 >   thread takes the child's stderr read end and drains it for the child's whole
@@ -115,7 +115,7 @@ Deliverables, verbatim:
 >   and mirror threads start on every spawn, so a detached thread never runs
 >   unmapped host code.
 
-### ADR 0026 decision 2 (verbatim, redaction and scope)
+### ADR 0032 decision 2 (verbatim, redaction and scope)
 
 > - every occurrence of the host-minted token's exact bytes (the 43-character
 >   unpadded base64url string from `LaunchMaterial`) becomes `[redacted-token]`,
@@ -139,7 +139,7 @@ Deliverables, verbatim:
 > host's own diagnostic fields (executable, configured arguments, exit code) never
 > contain material.
 
-### ADR 0026 decision 3 (verbatim, exit code, stdin write, capture start, tail, Display)
+### ADR 0032 decision 3 (verbatim, exit code, stdin write, capture start, tail, Display)
 
 > - `exit_code` is `Some(code)` when the host observed the child exit on its own
 >   and the status carries an exit code; it is `None` when the host terminated the
@@ -173,7 +173,7 @@ Deliverables, verbatim:
 >     then, only when the tail is non-empty, `; stderr:\n{tail}`.
 >   - `{code|unknown}` is the decimal `i32`, or `unknown` for `None`.
 
-### ADR 0026 decision 4 (verbatim, emitter and attempt-bound fail_launch)
+### ADR 0032 decision 4 (verbatim, emitter and attempt-bound fail_launch)
 
 > `flex-odbc: launched sidecar failed: executable=<executable> args=<args> exit code=<code|unknown> stderr=<tail|(empty)>`
 >
@@ -195,7 +195,7 @@ Deliverables, verbatim:
 > exited child is left untouched; the stale attempt reports no exit code and an
 > empty tail rather than killing or attributing the replacement's output.
 
-### ADR 0026 decision 5 (verbatim, failure mapping and older sidecar)
+### ADR 0032 decision 5 (verbatim, failure mapping and older sidecar)
 
 > ADR 0021 decision 4 stays in force; no new SQLSTATE is introduced. An early
 > exit or an exhausted attempt cap still fails the environment allocation, and a
@@ -215,7 +215,7 @@ Deliverables, verbatim:
 > message; it captures and surfaces it like any other early exit. The fix for that
 > case remains rebuilding the sidecar; the diagnostic now names the cause.
 
-### ADR 0021 decision 3, spawn step 2 (historical verbatim; stderr sentences superseded by ADR 0026)
+### ADR 0021 decision 3, spawn step 2 (historical verbatim; stderr sentences superseded by ADR 0032)
 
 > 2. Choose a free loopback port (decision 8), append `--bind 127.0.0.1:<port>`
 >    to `SidecarLaunchArgs`, and create the child with the executable quoted as
@@ -283,7 +283,7 @@ Deliverables, verbatim:
 > does not accept the flag exits at argument parsing, which surfaces as an early
 > exit and a failed allocation, exactly like any other unusable executable.
 
-### ADR 0021 Consequences bullet (historical verbatim; stderr clause superseded by ADR 0026)
+### ADR 0021 Consequences bullet (historical verbatim; stderr clause superseded by ADR 0032)
 
 > - The child inherits the host's stdout and stderr; stdin is the launch-material
 >   pipe. A host that redirects stderr owns the sidecar's log destination; the
@@ -331,7 +331,7 @@ Deliverables, verbatim:
 
 ## Behavior rule
 
-**Diagnostic contract (ADR 0026).** The host launches the sidecar with the
+**Diagnostic contract (ADR 0032).** The host launches the sidecar with the
 executable quoted as the first command-line token, the configured arguments
 plus the host-owned `--bind 127.0.0.1:<port>` and `--launch-material-stdin`
 appended verbatim, the host environment inherited, the current directory set to
@@ -419,7 +419,7 @@ streaming matcher over the raw stderr bytes:
 - **Scope.** The guarantee covers exact contiguous token bytes and literal PEM
   blocks. A child that transforms the material (line-wraps or encodes the
   token, or prints the certificate or key body without its PEM markers) is out
-  of scope; this residual risk is recorded in ADR 0026 and the docs. The host's
+  of scope; this residual risk is recorded in ADR 0032 and the docs. The host's
   own diagnostic fields (executable, configured arguments, exit code) never
   contain material.
 
@@ -788,7 +788,7 @@ every spawned child has a kill-and-reap drop guard.
 
 The coder updates (not this tester):
 
-- `docs/adr/0026-sidecar-launch-stderr-diagnostics.md` is committed at
+- `docs/adr/0032-sidecar-launch-stderr-diagnostics.md` is committed at
   `1255f5df` (with its grill notes); do not edit it. ADR 0021 is not edited.
 - `docs/user/grpc-deployment.md`: "Host-launched sidecar" (spawn/readiness:
   stdout inherited, stderr captured through a pipe drained by a reader thread,
@@ -825,16 +825,16 @@ task, bodies not rewritten):
   contract (`spawn_child` inherits stdout and stderr), the
   `spawn_child_inherits_the_standard_handles` platform-test line, and the
   "Spawn contract" expected-outcome row are superseded by this spec (ADR
-  0026): stdout stays inherited; stderr is a drained, redacted, mirrored pipe.
+  0032): stdout stays inherited; stderr is a drained, redacted, mirrored pipe.
 - `launch-executable-pin.md`: the ADR 0021 decision 3 quote's "stdout and
   stderr stay inherited" and "inherited stdout and stderr handles" sentences
-  are superseded by ADR 0026; the rest of the quote and decision 4 stay in
+  are superseded by ADR 0032; the rest of the quote and decision 4 stay in
   force.
 - `build-sdk-register-launch-mode.md`: the ADR 0021 decision 3 step 2 quote's
   "The host creates no stdin/stdout/stderr pipes; the child inherits the
   host's standard handles" is superseded: the stdin pipe by
   `launch-owned-material.md` (ADR 0021 decision 9), the stderr pipe by this
-  spec (ADR 0026); stdout stays inherited.
+  spec (ADR 0032); stdout stays inherited.
 - `launch-owned-material.md`: its API-contract line
   `platform::spawn_child(program, args)` returning `(Child, ChildStdin)` and
   the stdin-only update of `spawn_child_inherits_the_standard_handles` are
@@ -846,9 +846,9 @@ task, bodies not rewritten):
 
 - No ODBC reference or capture conflict: this is host process diagnostics,
   not an ODBC entrypoint. No `docs/deferred/open.md` entry is added.
-- ADR 0026 is committed (`1255f5df`); the ADR 0021 quotes above are historical
+- ADR 0032 is committed (`1255f5df`); the ADR 0021 quotes above are historical
   verbatim text. The inherited-stderr clauses of ADR 0021 are superseded by
-  ADR 0026 and are not edited.
+  ADR 0032 and are not edited.
 - Failure-mapping surfaces are narrowed: an early exit or pin-mismatch
   exhaustion carries the exit code and tail in the `LaunchError` Display, so
   the host diagnostic line, the `SQLAllocHandle(ENV)` failure line, and the
@@ -860,7 +860,7 @@ task, bodies not rewritten):
 - Redaction scope is exact contiguous token bytes and literal PEM blocks only;
   transformed encodings (line-wrapped or encoded token, bare certificate or
   key bodies without PEM markers) are out of scope and recorded as residual
-  risk in ADR 0026 and the docs.
+  risk in ADR 0032 and the docs.
 - The reader- or mirror-thread start failure is a host-only `IM001`
   `ConfigError::StderrCapture` (not a fabricated early exit); the thread-start
   failure itself is not deterministically triggerable, so

@@ -28,7 +28,7 @@ message Column {
     ColumnDetail detail = 7;
 }
 
-// Sidecar-supplied column detail metadata (ADR 0029). Every field is optional
+// Sidecar-supplied column detail metadata (ADR 0033). Every field is optional
 // so presence distinguishes a supplied value from the host fallback; a present
 // empty string is a value, not an absence.
 message ColumnDetail {

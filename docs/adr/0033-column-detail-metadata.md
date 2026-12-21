@@ -1,4 +1,4 @@
-# 0029 — Additive column detail metadata on the result wire
+# 0033 — Additive column detail metadata on the result wire
 
 - **Status:** Proposed
 - **Date:** 2026-12-21
@@ -26,13 +26,13 @@
 - **Amends:** the phase-1 SQLColAttribute derived-fields table and
   SQLDescribeCol IRD-materialization description, and the phase-5
   SQLGetDescField and SQLGetDescRec IRD descriptions, effective with Slice 1
-  (ADR 0029): a result `Column` may now supply any of the thirteen detail
+  (ADR 0033): a result `Column` may now supply any of the thirteen detail
   values, which take precedence over the current host-derived value; the
   fallback for an absent value is the existing derived value, unchanged.
   `docs/test-specs/phase-10/column-detail-metadata.md` is this task's Slice 0
   fixture contract (revised with a `Fixture-Revision:` commit for the grill
   findings) and lands before this ADR commit; its contract sections are marked
-  "effective with Slice 1 (ADR 0029)". No accepted ADR decision is rewritten.
+  "effective with Slice 1 (ADR 0033)". No accepted ADR decision is rewritten.
 - **Wire impact:** additive. `Column` in `proto/result.proto` gains
   `ColumnDetail detail = 7`; new `message ColumnDetail` with thirteen proto3
   `optional` fields (`type_name = 1`, `local_type_name = 2`,
@@ -43,7 +43,7 @@
   governed operation, no `crates/flex-odbc-proto/build.rs` classification
   change, no new request or response message, and no `PROTOCOL_VERSION` bump.
   Old sidecars omit `detail`; old hosts ignore unknown field 7.
-- **Grill:** required — [notes](0029-column-detail-metadata-grill-notes.md)
+- **Grill:** required — [notes](0033-column-detail-metadata-grill-notes.md)
 
 ## Context
 
@@ -128,13 +128,13 @@ field is renumbered or reused):
 ```proto
 message Column {
     // ... existing fields 1..6 unchanged ...
-    // Optional column detail metadata (ADR 0029). Absent or absent fields
+    // Optional column detail metadata (ADR 0033). Absent or absent fields
     // fall back to the host-derived values; a present field is reported
     // verbatim. Additive, no PROTOCOL_VERSION bump.
     ColumnDetail detail = 7;
 }
 
-// One result column's sidecar-supplied descriptor metadata (ADR 0029).
+// One result column's sidecar-supplied descriptor metadata (ADR 0033).
 // Every field is optional: absence selects the host-derived fallback, and a
 // present empty string is a value, not an absence.
 message ColumnDetail {

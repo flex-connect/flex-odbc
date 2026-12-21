@@ -358,12 +358,12 @@ sidecar and holds no object lock across I/O.
 - **Source of truth:** the statement's IRD is materialized from `Result.columns`
   when `SQLExecDirect` installs a result set (ADR 0003 section 3). A record owns
   the wire `Column { name, type_code, column_size, decimal_digits, nullable,
-  nullability }`, plus the additive optional `ColumnDetail detail` (ADR 0029,
+  nullability }`, plus the additive optional `ColumnDetail detail` (ADR 0033,
   Phase 10 Slice 1).
   The host must add the derived fields the wire does not carry (ADR 0003
   section 3); the capture pins the derivation below. `name` is always the label
   the driver reported (the alias when one was used).
-- **Supplied detail values (ADR 0029 / Phase 10 Slice 1).** When a `detail`
+- **Supplied detail values (ADR 0033 / Phase 10 Slice 1).** When a `detail`
   field is present and valid, the IRD reports the supplied value verbatim in
   place of the derived/empty value below: `type_name`, `local_type_name`, the
   four source-name fields (`base_catalog_name` -> `SQL_DESC_CATALOG_NAME`,
@@ -619,7 +619,7 @@ Per-scenario outcome:
   table/schema/catalog/base names, and SQL Server returns empty strings for
   these fields on the captured simple column selects. The host returns empty
   strings, which matches both the capture and the reference's fallback. The
-  additive `ColumnDetail` (ADR 0029 / Phase 10 Slice 1) can now supply these
+  additive `ColumnDetail` (ADR 0033 / Phase 10 Slice 1) can now supply these
   names; when supplied they replace the empty fallback, and when absent the
   captures and expectations here stay unchanged (no recapture needed).
 - **Wide entrypoint.** `SQLColAttributeW` and its `SQLWCHAR` `BufferLength`/

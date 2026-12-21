@@ -301,7 +301,7 @@ sidecar and holds no object lock across I/O.
   when a prepare, execute, or catalog function installs a result set (ADR 0003
   section 3). A record owns the wire
   `Column { name, type_code, column_size, decimal_digits, nullable, nullability }`,
-  plus the additive optional `ColumnDetail detail` (ADR 0029, Phase 10 Slice 1)
+  plus the additive optional `ColumnDetail detail` (ADR 0033, Phase 10 Slice 1)
   carrying the `SQLColAttribute`/`SQLGetDescField` detail fields. `SQLDescribeCol`
   reads only the five core outputs (`name`, `type_code`, `column_size`,
   `decimal_digits`, and the IRD `SQL_DESC_NULLABLE`) and is unaffected by

@@ -10,12 +10,12 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-21-column-detail-metadata-wire-rule — `.claude/rules/wire-protocol.md` lacks the `ColumnDetail` wire rule — open
 - Function: docs
-- Needed: an operator edit to `.claude/rules/wire-protocol.md` for the ADR 0029 `Column.detail = 7` / `ColumnDetail` wire contract (13 optional fields, additive with no `PROTOCOL_VERSION` bump, absent-field fallback, malformed numeric value `HY000`, `base_table_name` feeding both table names, `local_type_name` fallback); the lane cannot write `.claude/`. Draft: `docs/agent-changes/column-detail-metadata-wire-rule.md`.
+- Needed: an operator edit to `.claude/rules/wire-protocol.md` for the ADR 0033 `Column.detail = 7` / `ColumnDetail` wire contract (13 optional fields, additive with no `PROTOCOL_VERSION` bump, absent-field fallback, malformed numeric value `HY000`, `base_table_name` feeding both table names, `local_type_name` fallback); the lane cannot write `.claude/`. Draft: `docs/agent-changes/column-detail-metadata-wire-rule.md`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-21-column-detail-metadata-wire-rule`
 
 ### DEF-2026-12-21-column-detail-metadata-behavior-rule — `.claude/rules/odbc-behavior.md` `SQLColAttribute` bullet still calls `TYPE_NAME` purely derived — open
 - Function: docs
-- Needed: an operator edit to `.claude/rules/odbc-behavior.md` for the ADR 0029 supplied `Column.detail` path (14 detail descriptor fields, phase-10 Part 3 fallback, malformed numeric value `HY000`); the lane cannot write `.claude/`. Draft: `docs/agent-changes/column-detail-metadata-behavior-rule.md`.
+- Needed: an operator edit to `.claude/rules/odbc-behavior.md` for the ADR 0033 supplied `Column.detail` path (14 detail descriptor fields, phase-10 Part 3 fallback, malformed numeric value `HY000`); the lane cannot write `.claude/`. Draft: `docs/agent-changes/column-detail-metadata-behavior-rule.md`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-21-column-detail-metadata-behavior-rule`
 
 ### DEF-2026-12-21-sql-normalization-seam-wire-rule — `.claude/rules/wire-protocol.md` SQL-text bullet still says normalization is unconditional with no capability negotiation — open
