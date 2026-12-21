@@ -1089,7 +1089,7 @@ baseline, report-only" outcome above; everything else in this spec still holds.
   deltas remain in the report. The
   `DEF-2026-12-16-the-nightly-ratio-gate-is-blind-to-a-mac` deferred entry is
   resolved; `DEF-2026-12-16-the-checked-in-mock-driver-manager-basel` is
-  extended to cover both DM baselines and the new calibrator phase.
+  resolved (it covered both DM baselines and the new calibrator phase).
 - **Gate floor.** A phase whose baseline p95 is below 100 µs is compared and
   reported with `gated: false`, and can never fail the run. At 2–99 µs the p95
   is dominated by timer granularity and syscall jitter — the 2026-12-16
