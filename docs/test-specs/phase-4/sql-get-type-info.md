@@ -119,7 +119,8 @@ for the full wire, host, backend, and mock/sample detail.
 - **Capability gate.** `HelloResponse.supports_type_info` (field 18; host
   request bit `HelloRequest.supports_type_info` = 13). Absent or false keeps
   the fallback above unchanged, with no request sent. True enables the path
-  below. No `PROTOCOL_VERSION` bump.
+  below. No `PROTOCOL_VERSION` bump. The mock sidecar advertises the bit by
+  default and withholds it with `MOCK_SIDECAR_TYPE_INFO=0`.
 - **Request and reply.** The host sends `GetTypeInfoRequest`
   (`Request.get_type_info = 44`: `connection_id`, `statement_id`, `data_type`,
   `max_rows`, `max_bytes`), with `data_type` forwarded unchanged (the host
@@ -478,26 +479,28 @@ Captured values recorded for reference only (never matched):
 
 ## Replay plan
 
-- **`DriverApi` surface.** Add a `get_type_info(statement, data_type)` method
-  that calls the entrypoint and returns the return code. The runner does not
-  need the result set: the fixture matches only `return`/`sql_state`, and the
-  recorded `result` is reference-only. Later metadata/fetch steps read the
-  cursor through the existing methods.
+- **`DriverApi` surface.** `get_type_info(statement, data_type)` calls the
+  entrypoint and returns the return code. The runner does not need the result
+  set: the fixture matches only `return`/`sql_state`, and the recorded
+  `result` is reference-only. Later metadata/fetch steps read the cursor
+  through the existing methods.
 - **Call decoding.** The step args are `handle` (`"stmt"`/`"null"`),
-  `dataType` (numeric, authoritative), `dataTypeName` (the symbol; map it to
+  `dataType` (numeric, authoritative), `dataTypeName` (the symbol; mapped to
   the same number for validation/readability), and `sqlAllTypes: true` when the
   value is 0.
-- **Registry.** `"SQLGetTypeInfo"` is in `KNOWN_CALLS` and must be added to
-  `SUPPORTED_CALLS` with an `execute_step` arm when the entrypoint lands. It is
-  deliberately not in `SUPPORTED_CALLS` in the fixture commit.
+- **Registry.** `"SQLGetTypeInfo"` is in `KNOWN_CALLS` and `SUPPORTED_CALLS`
+  with the `execute_step` arm (calls `driver.get_type_info`) and the
+  `data_type_code` helper in `test-harness/src/function_baseline_replay.rs`.
+  The replay mapping has landed; no registry change is needed.
 - **`PENDING_REPLAY`.** No explicit entries are added. The fifteen
-  flex/portable scenarios are auto-pending on the missing replay mapping (the
-  `classify_scenario` reason), and the one `flex/dm` scenario
-  (`get_type_info_null_handle`) never replays. The harness tests stay green.
-- **Golden list.** When the mapping lands and the fifteen scenarios go green,
-  add them to `replayable_scenarios_are_the_expected_set` in
-  `test-harness/src/function_baseline_replay.rs` in the same commit; that test
-  deliberately fails until the new replayable set is acknowledged.
+  flex/portable scenarios are replayable and green, and the one `flex/dm`
+  scenario (`get_type_info_null_handle`) never replays.
+- **Golden list.** The fifteen flex/portable scenarios are already in
+  `replayable_scenarios_are_the_expected_set` in
+  `test-harness/src/function_baseline_replay.rs` (lines 4653-4667). This Slice
+  1 spec revision changes no capture, scenario, `REQUIRED_SCENARIOS` entry,
+  golden-list entry, or baseline (`test-data/expected/function-baselines.json`
+  keeps its 16 `get_type_info` entries, matching `return`/`sql_state` only).
 - **Type-name parity adds no scenario.** The parity tests under "Type-name
   parity with SQLColumns" are host/mock/JUnit behavior, not replay fixtures;
   no `PENDING_REPLAY` entry, no `SUPPORTED_CALLS`/`KNOWN_CALLS` change, and the
@@ -507,33 +510,35 @@ Captured values recorded for reference only (never matched):
   fully host-local and the harness's mock sidecar is asked for nothing; the
   golden replay exercises the host's static table. With the mock's default
   `supports_type_info` advertisement the host sends `get_type_info` and the
-  mock answers the version-family table, so the same scenarios replay green
-  against the sidecar-backed path too (they match `return`/`sql_state` only).
-  The `SQL...` samples are unaffected in this spec's scope.
+  mock answers the version-family table, so the same fifteen scenarios replay
+  green against the sidecar-backed path too (they match `return`/`sql_state`
+  only). `call_attribution("SQLGetTypeInfo")` is no longer unconditionally
+  `HostLocal` (see the test plan); that attribution change does not change any
+  scenario result.
 - **Assertions.** `step_matches`; `match` is `["return"]` for every successful
   call and `["return", "sql_state"]` for the `HY004`, `24000`, and `HY010`
   errors. No `result` field is matched.
 
-Per-scenario replay outcome:
+Per-scenario replay outcome (fallback and sidecar-backed):
 
-| Scenario | Now | After `SQLGetTypeInfo` lands |
+| Scenario | Classification | Outcome |
 |---|---|---|
-| `get_type_info_all_types` | pending (no mapping) | green (`SQL_SUCCESS`) |
-| `get_type_info_integer` | pending | green |
-| `get_type_info_decimal` | pending | green |
-| `get_type_info_double` | pending | green (host returns a row for 8; only `return` matched) |
-| `get_type_info_bit` | pending | green |
-| `get_type_info_varchar` | pending | green |
-| `get_type_info_wvarchar` | pending | green |
-| `get_type_info_timestamp` | pending | green |
-| `get_type_info_unknown_type` | pending | green (host returns an empty result set for a valid unsupported type) |
-| `get_type_info_invalid_type` | pending | green (host returns `SQL_ERROR`/`HY004` for an invalid type) |
-| `get_type_info_after_disconnect` | pending | green (`SQL_INVALID_HANDLE`) |
-| `get_type_info_null_handle` | never replays (dm) | never replays; host-only test pins `SQL_INVALID_HANDLE` |
-| `get_type_info_with_open_cursor` | pending | green (`SQL_ERROR`/`24000`; the driver, not the DM, returned it) |
-| `get_type_info_after_prepare` | pending | green (`SQLExecute` `HY010`) |
-| `get_type_info_then_metadata` | pending | green (metadata reads the catalog IRD) |
-| `get_type_info_then_fetch` | pending | green (fetch/get-data read the catalog page) |
+| `get_type_info_all_types` | flex / portable (golden) | green (`SQL_SUCCESS`) in both capability states |
+| `get_type_info_integer` | flex / portable (golden) | green |
+| `get_type_info_decimal` | flex / portable (golden) | green |
+| `get_type_info_double` | flex / portable (golden) | green (host and mock return a row for 8; only `return` matched) |
+| `get_type_info_bit` | flex / portable (golden) | green |
+| `get_type_info_varchar` | flex / portable (golden) | green |
+| `get_type_info_wvarchar` | flex / portable (golden) | green |
+| `get_type_info_timestamp` | flex / portable (golden) | green |
+| `get_type_info_unknown_type` | flex / portable (golden) | green (empty result set for a valid unsupported type) |
+| `get_type_info_invalid_type` | flex / portable (golden) | green (`SQL_ERROR`/`HY004` from the host fallback or the backend) |
+| `get_type_info_after_disconnect` | flex / portable (golden) | green (`SQL_INVALID_HANDLE`, before any request) |
+| `get_type_info_null_handle` | flex / dm | never replays; host/ABI test pins `SQL_INVALID_HANDLE` |
+| `get_type_info_with_open_cursor` | flex / portable (golden) | green (`SQL_ERROR`/`24000`; the driver, not the DM, returned it) |
+| `get_type_info_after_prepare` | flex / portable (golden) | green (`SQLExecute` `HY010`) |
+| `get_type_info_then_metadata` | flex / portable (golden) | green (metadata reads the catalog IRD) |
+| `get_type_info_then_fetch` | flex / portable (golden) | green (fetch/get-data read the catalog page) |
 
 ## Host-only conformance test
 
@@ -549,20 +554,99 @@ surface the capture cannot portably assert:
 
 - `SQL_ALL_TYPES` → `SQL_SUCCESS` with exactly **19 columns** in the
   reference order and names; `SQLNumResultCols` reports 19.
-- Exactly **seven rows**, one per basic type, ordered by `DATA_TYPE`
-  (`-9, -7, 3, 4, 8, 12, 93`); each row's `DATA_TYPE` and `DATA_TYPE`-family
-  fields are consistent with the reference (`SQL_DATA_TYPE`/`SQL_DATETIME_SUB`
-  for `SQL_TYPE_TIMESTAMP`).
-- Each basic `DataType` value (−9, −7, 3, 4, 8, 12, 93) → `SQL_SUCCESS` with
-  exactly that type's row.
-- A valid ODBC type outside the seven (for example `SQL_INTERVAL_YEAR` 101, or
-  `SQL_SMALLINT` 5) → `SQL_SUCCESS` with an **empty** result set.
+- Exactly **18 rows**, one per host table row, ordered by `DATA_TYPE`
+  (`-9, -8, -7, -5, -3, 1, 3, 4, 5, 7, 8, 9, 10, 11, 12, 91, 92, 93`); each
+  row's `DATA_TYPE` and `DATA_TYPE`-family fields are consistent with the
+  reference (`SQL_DATA_TYPE`/`SQL_DATETIME_SUB` for the datetime types).
+- Each published `DataType` value (−9, −8, −7, −5, −3, 1, 3, 4, 5, 7, 8, 9,
+  10, 11, 12, 91, 92, 93) → `SQL_SUCCESS` with exactly that type's row.
+- A valid ODBC type outside the 18 (for example `SQL_INTERVAL_YEAR` 101,
+  `SQL_LONGVARBINARY` −4, or `SQL_GUID` 144) → `SQL_SUCCESS` with an
+  **empty** result set.
 - An invalid type (9999) → `SQL_ERROR`/`HY004`.
 - The result set is readable with `SQLFetch`/`SQLGetData`; a null/closed
   statement is `SQL_INVALID_HANDLE`; an open cursor is `SQL_ERROR`/`24000`; a
   prepared statement is cleared by the call (`SQLExecute` → `HY010`).
 - With the capability withheld, no sidecar is asked for the call: the test
   runs it host-locally.
+
+## ADR 0026 Slice 1 test plan (the coder's checklist)
+
+ADR 0026 remains Proposed; Slice 1 adds the wire, the capability-gated host
+branch (fallback unchanged), the server SDK classification/authorization, the
+mock handler, the Rust sample handler, the C#/Java compile arms, the tests,
+and the docs in one PR. No `PROTOCOL_VERSION` bump. The fixture commit for
+this task is this spec revision only: no capture, scenario,
+`REQUIRED_SCENARIOS`, golden-list, or baseline change. One line per test or
+scenario.
+
+### Proto and wire
+
+- `hello_request_supports_type_info_bytes_are_pinned` — `HelloRequest` field 13 (tag `0x68`) encodes `supports_type_info = true` as `[0x68, 0x01]`; absent decodes false.
+- `hello_response_supports_type_info_bytes_are_pinned` — `HelloResponse` field 18 (tag `0x90 0x01`) encodes true as `[0x90, 0x01, 0x01]`; absent decodes false, a default reply adds no bytes, and field 17 (`supports_raw_sql`) and field 19 (reserved for ADR 0027 `supports_txn_capable`) stay distinct/absent.
+- `get_type_info_request_bytes_are_pinned` — `Request.get_type_info = 44` carries `GetTypeInfoRequest { connection_id = 1, statement_id = 2, data_type = 3, max_rows = 4, max_bytes = 5 }`; field numbers/tag bytes pinned and a round-trip decodes equal.
+- `get_type_info_request_absent_fields_decode_defaults` — absent `data_type`/`max_rows`/`max_bytes` decode 0 and a default-valued request adds no bytes.
+- `schema_compat` — `PROTO_COMPAT_BASE=main; cargo test -q -p flex-odbc-proto --test schema_compat` passes: the new request and hello fields are additive with no `PROTOCOL_VERSION` bump.
+- `operation_governed_partition_is_24_and_11` — `crates/flex-odbc-proto/build.rs` `GOVERNED` gains `get_type_info` (24 governed, 11 exempt); `crates/flex-odbc-server/src/authorization.rs` `request_context` has the `GetTypeInfo` arm; `sdk/src/session.rs` `InFlight::from_body` returns `(Some(connection_id), Some(statement_id))` so a `CancelRequest` targets an in-flight type-info call and the server answers it `HY008`.
+- Exhaustive `HelloRequest`/`HelloResponse` literals gain the field: `HelloRequest` in `sdk/src/ipc/grpc.rs:1332`, `sdk/src/sidecar.rs:826`, `crates/flex-odbc-server/src/tests.rs:302`; `HelloResponse` in `sdk/src/ipc/grpc.rs:1362`, `sdk/src/odbc/connect.rs:883`, `sdk/src/odbc/ffi/cancel.rs:453`, `sdk/src/odbc/ffi/env.rs:594`, `:654`, `:852`, `test-harness/src/grpc_conformance.rs:616`, `:678`, `test-harness/src/bin/mock_sidecar/mod.rs:3673`, `tools/perf/src/mock/server.rs:343`, `samples/rust-sample/src/view/response_factory.rs:218`. `SidecarCapabilities` literals use `..Default::default()` and need no edit; the struct and `From<&HelloResponse>` add the field.
+- C#/Java compile arms — the generated builders are optional, but `samples/csharp-sample/src/Server/GrpcService.cs` (`GovernedOperation` line 261, `BuildContext` line 339) and `samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcService.java` (`governedOperation` line 238, `buildContext` line 278) gain the `get_type_info` arm; the full handlers and advertisement follow the `sample-csharp-<fn>`/`sample-java-<fn>` tasks and a sample that does not implement the request does not advertise the bit.
+- `samples/rust-sample` — `controller/mod.rs` `route` gains the `GetTypeInfo` arm; its hello advertises `supports_type_info` and its table is consistent with its own `SQLColumns` `TYPE_NAME` output.
+
+### Mock sidecar
+
+- `type_info_advertised` — the hello reply advertises `supports_type_info = true` by default; `MOCK_SIDECAR_TYPE_INFO=0` withholds it (false), mirroring `wide_decimal_advertised`.
+- Default ODBC 3.x table — 15 rows: the 12 non-datetime host rows plus 91/92/93, with the host names/attributes and `SQLColumns`-consistent `TYPE_NAME`s.
+- Default ODBC 2.x table — with `SQL_OV_ODBC2` set, 15 rows: the 12 non-datetime rows plus 9/10/11, with approximate-numeric `COLUMN_SIZE` 24 (`SQL_REAL`) and 53 (`SQL_FLOAT`/`SQL_DOUBLE`).
+- Filtering and order — `SQL_ALL_TYPES` returns all; a published `data_type` returns its row(s); valid-unsupported 101/-80/144/6/-6 return empty `success = true`; 9999 returns `success = false`/`HY004`; rows ordered by `DATA_TYPE` then `TYPE_NAME` ascending.
+- `type_info_report_line` — a successful call writes `request get_type_info` to the mock report.
+- `MOCK_SIDECAR_MODE=type-info-distinct` — a driver-specific code plus more than 500 rows (or a byte-bounded page) with `has_more = true`, forcing a real `FetchRequest`; the test proves the host installed the backend rows (not its 18-row table) and asserts `request get_type_info` and `request fetch`.
+- `MOCK_SIDECAR_MODE=type-info-fail` — failed reply (`success = false`, e.g. `HY000`) mapped through the reply; the statement's prepared state is preserved.
+- `MOCK_SIDECAR_MODE=type-info-no-result` — `success = true` without `Result` → `HY000`.
+- `MOCK_SIDECAR_MODE=type-info-no-page` — `success = true` with `Result` and no `Page` → valid empty first page (19 columns, 0 rows, row count 0).
+- `MOCK_SIDECAR_MODE=type-info-malformed-page` — invalid static-cursor `row_count`/`first_row` (or an invalid column nullability) → `HY000` and local state cleared.
+- `MOCK_SIDECAR_MODE=type-info-static` — static/bookmark catalog cursor: sets 1-based `Row.bookmark`, `Page.row_count`/`first_row`, and honors `start_row`/`bookmark`/`bookmark_offset` on `FetchRequest`.
+- `MOCK_SIDECAR_MODE=type-info-warn` — `success = true` with a warning diagnostic on the reply → host `SQL_SUCCESS_WITH_INFO` and the catalog installed.
+- `MOCK_SIDECAR_MODE=hang-get-type-info` / `cancel-get-type-info` — the existing hang/cancel modes work once `request_name` names the request; the timeout test uses `SQL_ATTR_QUERY_TIMEOUT`, the cancel test `SQLCancel` (`HY008`).
+- Mock arms — `request_name` (`mod.rs:1832`), `unimplemented_reply` (`:1876`, `SQLGetTypeInfo`), `page_bounds_violation` (`:2960`), and `CatalogCursor` bookmark/`Row.bookmark` handling.
+
+### SDK conformance (`test-harness/tests/statement_get_type_info.rs` and parity)
+
+- `get_type_info_fallback_table` — with `MOCK_SIDECAR_TYPE_INFO=0`: the host-local 18-row dual-family table, 19 columns, filtering, valid-unsupported empty, 9999 `HY004`, and no `get_type_info` request in the report.
+- `get_type_info_sidecar_odbc3` — mock default: 15 rows (12 + 91/92/93), backend rows installed verbatim, `request get_type_info` in the report.
+- `get_type_info_sidecar_odbc2` — mock default with `SQL_OV_ODBC2`: 15 rows (12 + 9/10/11), approximate-numeric `COLUMN_SIZE` 24/53, and no host remap.
+- `get_type_info_columns_data_type_parity_odbc2` — sidecar-backed `SQLGetTypeInfo` `DATA_TYPE` matches `SQLColumns` `DATA_TYPE` under ODBC 2.x.
+- `get_type_info_distinct_table` — distinct-table mode: the driver-specific code and >500 rows are installed and a second page arrives via `FetchRequest`.
+- `get_type_info_valid_unsupported_empty` — codes 101, -80, 144, 6, -6 each return `SQL_SUCCESS` with the 19 columns and zero rows.
+- `get_type_info_invalid_type` — 9999 returns `SQL_ERROR`/`HY004` from the backend.
+- `get_type_info_backend_failure` — failure mode maps the backend SQLSTATE and preserves prepared state.
+- `get_type_info_missing_result` — no-result mode is `HY000` and clears local state.
+- `get_type_info_missing_page` — no-page mode installs an empty first page (row count 0).
+- `get_type_info_malformed_page` — malformed-page mode is `HY000` and clears local state.
+- `get_type_info_multi_page_fetch` — a `has_more` page followed by `SQLFetch` sends `FetchRequest` and returns the remaining rows.
+- `get_type_info_metadata_via_ird` — `SQLNumResultCols`/`SQLDescribeCol`/`SQLColAttribute` read the sidecar-backed IRD (19 reference columns, optional columns passed through after 19).
+- `get_type_info_static_bookmarks` — static/bookmark mode: `SQLFetchScroll` bookmark positioning and column 0 bookmarks read `Row.bookmark`.
+- `get_type_info_open_cursor_24000` — an open cursor returns `SQL_ERROR`/`24000` before any request on both paths.
+- `get_type_info_state_rules` — success clears prepared state (`SQLExecute` `HY010`); backend rejection preserves it; malformed success, timeout (`HYT00`), a locally tripped cancel, and an in-flight cancel answered `HY008` clear it; `SQL_NEED_DATA` is `HY010`.
+- `get_type_info_handles` — null/stale/disconnected handles are `SQL_INVALID_HANDLE`.
+- `get_type_info_success_with_info` — a `SUCCESS_WITH_INFO` reply installs the catalog and returns the warning with its diagnostic.
+- `type_info_mock_host_table_parity` — the mock's default type-info table (per effective ODBC version) and valid-type set match the host fallback table while the fallback exists.
+- `get_type_info_w_sidecar` — the wide entrypoint shares the sidecar-backed path and installs the identical 19-column result set (detail in `docs/test-specs/phase-5/sql-get-type-info-w.md`).
+
+### Existing tests to revise
+
+- `test-harness/tests/catalog_call_template.rs:1327-1365` — keep the template/preamble assertions but allow the capability-gated request; remove the "`get_type_info` is host-local and must not send a request" assertion at line 1361.
+- `test-harness/tests/statement_get_type_info.rs` — fallback assertions on the withheld bit (`MOCK_SIDECAR_TYPE_INFO=0`); sidecar-backed assertions on the default mock.
+- `test-harness/tests/statement_catalog_type_names.rs:81` — parity for the default mock's version-family table and the fallback's 18 rows.
+- `test-harness/tests/statement_static_cursor.rs:566-620` — `static_host_catalog_is_served_locally`: withheld bit for the host-local assertion plus a sidecar-backed counterpart.
+- `test-harness/tests/statement_bookmarks.rs:393-459` — `host_local_catalog_pages_carry_bookmarks`: withheld bit plus a sidecar-backed bookmark test.
+- `test-harness/tests/stmt_state_conformance.rs:1779` — `get_type_info_resets_the_catalog_state` on the sidecar path (mock default).
+- `test-harness/tests/domain_types.rs:2516-2635` — the `type_info.rs` source scan stays while the fallback exists (reads `BASIC` at 2618-2628).
+- `test-harness/src/function_baseline_replay.rs:718` — `call_attribution`: `SQLGetTypeInfo` is no longer unconditionally host-local (sidecar-backed by default; host-local only with the capability withheld).
+- `test-harness/tests/grpc_conformance.rs:1635` — replace `assert_eq!(call_attribution("SQLGetTypeInfo"), HostLocal)` with the capability-aware attribution.
+- `sdk/abi-tests/tests/catalog_type_info.rs` — `get_type_info_through_the_dll` (line 14) and `get_type_info_w_through_the_dll` (line 222): withheld bit for the host-local assertions plus a sidecar-backed ABI check.
+- `tools/client-simulator/tests/replay_catalog.rs` — the mock-backed catalog replay (`expected_catalog_calls` at 68/78/88; test at 95) stays green with the mock's `supports_type_info` default.
+- `sdk/src/odbc/ffi/catalog.rs:850-864` — the `max_bytes` test helper gains the `GetTypeInfoRequest` arm (and the catalog-budget test covers it).
+- `sdk/src/odbc/ffi/statement/mod.rs:97-130` (`map_catalog_page`) and `sdk/src/odbc/result_set.rs:836-840` — split the catalog mapping policy from the sidecar-backed flag so type-info rows are not remapped (decision 4); the existing `SQLColumns` ODBC 2.x mapping tests stay green.
 
 ## Conflicts / pending
 
@@ -606,9 +690,14 @@ surface the capture cannot portably assert:
   driver-specific type codes such as `-150`) are recorded for reference and
   never matched.
 - **ADR 0026 sidecar path (Slice 1, pending implementation).** The capability
-  gate (`HelloResponse.supports_type_info`) and the `get_type_info` request
-  are specified in ADR 0026, not yet implemented. Until Slice 1 lands, the
-  existing behavior is the fallback. After it lands, the fallback assertions
-  run with the capability withheld (e.g. `MOCK_SIDECAR_TYPE_INFO=0`) and the
-  sidecar-backed assertions run against the mock default; the phase-10 F5
-  scenarios 2.7/2.8/2.10 remain fallback-only.
+  gate (`HelloResponse.supports_type_info`), the `get_type_info` request, and
+  the mock default table are specified in ADR 0026 and the Slice 1 test plan
+  above, not yet implemented. Until Slice 1 lands, the existing behavior is the
+  fallback. After it lands, the fallback assertions run with the capability
+  withheld (e.g. `MOCK_SIDECAR_TYPE_INFO=0`) and the sidecar-backed assertions
+  run against the mock default; the phase-10 F5 scenarios 2.7/2.8/2.10 remain
+  fallback-only. This Slice 1 fixture commit changes only this spec and the
+  phase-5/phase-10 specs: the 16 baseline entries, 15 replay scenarios, and
+  replay mapping stay unchanged. The existing Reference digest above was
+  sufficient; the Microsoft reference page was not re-fetched for this
+  revision.
