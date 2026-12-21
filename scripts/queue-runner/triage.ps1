@@ -129,11 +129,64 @@ function Get-TriageFixOwnPaths([string]$OldTip, [string]$Commit, [string[]]$Chan
     return @($own)
 }
 
+# True when NewTip is a commit-message-only amend of OldTip: same tree, same
+# single parent, and a different message. The runner accepts this as a triage
+# fix so a missing Fixture-Revision trailer on the tip commit can be added
+# without rewriting history or touching the tree.
+function Test-TipCommitAmend([string]$OldTip, [string]$NewTip) {
+    if (-not $OldTip -or -not $NewTip -or $OldTip -eq $NewTip) { return $false }
+    $oldTree = [string](& git -C $script:RepoRoot rev-parse --verify --quiet "$OldTip^{tree}" 2>$null)
+    $newTree = [string](& git -C $script:RepoRoot rev-parse --verify --quiet "$NewTip^{tree}" 2>$null)
+    if (-not $oldTree -or -not $newTree -or $oldTree.Trim() -ne $newTree.Trim()) { return $false }
+    $oldLine = @(& git -C $script:RepoRoot rev-list --parents -n 1 $OldTip 2>$null |
+        ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
+    $newLine = @(& git -C $script:RepoRoot rev-list --parents -n 1 $NewTip 2>$null |
+        ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
+    if (-not $oldLine -or -not $newLine) { return $false }
+    $oldTokens = @($oldLine -split '\s+' | Where-Object { $_ })
+    $newTokens = @($newLine -split '\s+' | Where-Object { $_ })
+    if ($oldTokens.Count -ne 2 -or $newTokens.Count -ne 2) { return $false }
+    if ($oldTokens[1] -ne $newTokens[1]) { return $false }
+    $oldMessage = @(& git -C $script:RepoRoot log -1 --format=%B $OldTip 2>$null) -join "`n"
+    $newMessage = @(& git -C $script:RepoRoot log -1 --format=%B $NewTip 2>$null) -join "`n"
+    return ($oldMessage -ne $newMessage)
+}
+
+# Re-record progress SHAs that pointed at the pre-amend tip. A pure
+# commit-message amend of the tip changes its SHA; the fixture-freeze and
+# reviewer-tree guards read the recorded fixture/review-fix/reviewer-start
+# SHAs, so they must follow the amend or the next delivery fails closed.
+function Update-TaskAmendRecords($Task, [string]$OldTip, [string]$NewTip) {
+    if ($null -eq $Task -or -not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return $false }
+    if (-not $OldTip -or -not $NewTip -or $OldTip -eq $NewTip) { return $false }
+    $changed = $false
+    foreach ($entry in @($Task.progress)) {
+        if ($null -eq $entry) { continue }
+        $eventName = if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { ([string]$entry.event).Trim() } else { '' }
+        if ($eventName -in @('fixture-committed', 'fixture_committed', 'review-fix-done', 'triage-fix')) {
+            if ($entry.PSObject.Properties['commit'] -and ([string]$entry.commit).Trim() -eq $OldTip) {
+                $entry.commit = $NewTip
+                $changed = $true
+            }
+        } elseif ($eventName -eq 'reviewer-start') {
+            if ($entry.PSObject.Properties['tip'] -and ([string]$entry.tip).Trim() -eq $OldTip) {
+                $entry.tip = $NewTip
+                $changed = $true
+            }
+        }
+    }
+    return $changed
+}
+
 # Empty string means the triage `fix` is acceptable; otherwise a one-line
 # refusal. The runner does not trust the child's word: it verifies that the
 # commit exists, is the branch tip, advanced the branch, left a clean tree,
 # and touched no forbidden path. The runner then runs the full gate itself.
-function Get-TriageFixRefusal($Task, $Verdict, [string]$OldTip, [string]$NewTip, [string[]]$ChangedPaths, [bool]$TreeClean, [bool]$CommitExists, [bool]$OldTipIsAncestor = $true, [bool]$HeadOnTaskBranch = $true, [string[]]$FixPaths = $null) {
+# A pure commit-message amend of the tip (same tree and parent) is accepted
+# even though it does not descend from the pre-triage tip and changes no
+# files; the tree is unchanged, so the forbidden-path check has nothing to
+# inspect.
+function Get-TriageFixRefusal($Task, $Verdict, [string]$OldTip, [string]$NewTip, [string[]]$ChangedPaths, [bool]$TreeClean, [bool]$CommitExists, [bool]$OldTipIsAncestor = $true, [bool]$HeadOnTaskBranch = $true, [string[]]$FixPaths = $null, [bool]$IsTipAmend = $false) {
     if ([string]$Task.stage -notin @('reviewed', 'pr_open')) {
         return ('not a delivery-stage block (stage {0})' -f $Task.stage)
     }
@@ -144,7 +197,7 @@ function Get-TriageFixRefusal($Task, $Verdict, [string]$OldTip, [string]$NewTip,
     if (-not $NewTip) { return 'the task branch has no tip after the fix' }
     if ($NewTip -eq $OldTip) { return ('the fix commit is the pre-triage tip {0}; nothing changed' -f $OldTip) }
     if ($NewTip -ne $commit) { return ('the task branch tip {0} is not the fix commit {1}' -f $NewTip, $commit) }
-    if (-not $OldTipIsAncestor) { return 'the fix does not descend from the pre-triage tip' }
+    if (-not $OldTipIsAncestor -and -not $IsTipAmend) { return 'the fix does not descend from the pre-triage tip' }
     if (-not $HeadOnTaskBranch) { return 'the worktree is not on the task branch' }
     if (-not $TreeClean) { return 'the working tree is not clean after the fix' }
     # A merge of origin/main brings in upstream paths unchanged; only the
@@ -152,9 +205,10 @@ function Get-TriageFixRefusal($Task, $Verdict, [string]$OldTip, [string]$NewTip,
     # rules. An empty FixPaths means a pure merge of origin/main. Refuse only
     # when there is no change at all: a merge-resolution delete has an empty
     # net diff but a non-empty FixPaths, and a pure merge has a non-empty net
-    # diff but an empty FixPaths.
+    # diff but an empty FixPaths. A pure commit-message amend of the tip
+    # changes no files by design; its tree is identical to the pre-triage tip.
     $checkPaths = if ($null -ne $FixPaths) { @($FixPaths) } else { @($ChangedPaths) }
-    if ((-not $ChangedPaths -or $ChangedPaths.Count -eq 0) -and (-not $checkPaths -or $checkPaths.Count -eq 0)) {
+    if (-not $IsTipAmend -and (-not $ChangedPaths -or $ChangedPaths.Count -eq 0) -and (-not $checkPaths -or $checkPaths.Count -eq 0)) {
         return 'the fix changed no files'
     }
     # The gate result is verified by the runner on the committed tip, not
@@ -781,20 +835,42 @@ function Invoke-TriageFixVerdict([string]$TaskId, $Verdict, [string]$LogPath, [s
         & git -C $script:RepoRoot merge-base --is-ancestor $TipBefore $commit 2>$null
         $oldTipIsAncestor = ($LASTEXITCODE -eq 0)
     }
+    $isTipAmend = $false
+    if ($commitExists -and $TipBefore) {
+        $isTipAmend = Test-TipCommitAmend $TipBefore $commit
+    }
+    # A pure message amend changes no files relative to the pre-triage tip, so
+    # the gate plan is scoped to the amended commit's own paths (its diff
+    # against its parent) instead of the empty net diff.
+    $amendPaths = @()
+    if ($isTipAmend) {
+        $amendParent = [string](& git -C $script:RepoRoot rev-parse --verify --quiet "$commit^" 2>$null)
+        if ($amendParent) {
+            $rawAmend = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', '--no-renames', ("{0}..{1}" -f $amendParent.Trim(), $commit))
+            if ($null -ne $rawAmend) {
+                $amendPaths = @(([string]$rawAmend) -split "`0" |
+                    ForEach-Object { ([string]$_) -replace '\\', '/' } | Where-Object { $_ })
+            }
+        }
+    }
     $headBranch = [string](& git -C $script:RepoRoot symbolic-ref --short -q HEAD 2>$null)
     $headOnTaskBranch = ($headBranch.Trim() -eq [string]$task.branch)
     # Refresh origin/main before deciding which merged paths are upstream; a
     # fetch failure is not fatal (offline), and the local ref is used.
     try { [void](& git -C $script:RepoRoot fetch origin 2>$null) } catch { }
     $fixPaths = @(Get-TriageFixOwnPaths $TipBefore $commit $changedPaths)
-    $refusal = Get-TriageFixRefusal $task $Verdict $TipBefore $newTip $changedPaths $treeClean $commitExists $oldTipIsAncestor $headOnTaskBranch $fixPaths
+    $refusal = Get-TriageFixRefusal $task $Verdict $TipBefore $newTip $changedPaths $treeClean $commitExists $oldTipIsAncestor $headOnTaskBranch $fixPaths $isTipAmend
     $gateResult = $null
     $gateRefusal = $false
     if (-not $refusal) {
         # The runner, not the child, is the gate authority. The gate is scoped
         # to the paths the fix changed, including merge-resolution changes to
         # upstream paths that diff OldTip..Commit does not show.
-        $gatePaths = @(@($changedPaths) + @($fixPaths) | Where-Object { $_ } | Select-Object -Unique)
+        $gatePaths = if ($isTipAmend) {
+            @($amendPaths)
+        } else {
+            @(@($changedPaths) + @($fixPaths) | Where-Object { $_ } | Select-Object -Unique)
+        }
         $gateResult = Invoke-TriageFixGate $commit -Paths $gatePaths
         if (-not $gateResult.Ok) {
             $refusal = 'runner gate failed: {0}' -f $gateResult.Message
@@ -820,6 +896,7 @@ function Invoke-TriageFixVerdict([string]$TaskId, $Verdict, [string]$LogPath, [s
             return
         }
         if (-not $refusal) {
+            if ($isTipAmend) { [void](Update-TaskAmendRecords $task $TipBefore $commit) }
             $task.status = 'pending'
             $task.stage = 'reviewed'
             $task.attempts = 0
@@ -830,12 +907,14 @@ function Invoke-TriageFixVerdict([string]$TaskId, $Verdict, [string]$LogPath, [s
             $short = $commit.Substring(0, [Math]::Min(12, $commit.Length))
             $gateText = if ($gateResult) { [string]$gateResult.Message } else { 'gate pass' }
             $detail = 'triage fix {0}: {1} (gate: {2})' -f $short, $reason, $gateText
-            Add-TaskProgressEvent $task 'triage-fix' $detail @{
+            $fixExtra = @{
                 commit    = $commit
                 gate      = $gateText
                 paths     = @($changedPaths)
                 diagnosis = ('{0} | {1}' -f $reason, $(if ($Verdict.Evidence) { [string]$Verdict.Evidence } else { '' }))
             }
+            if ($isTipAmend) { $fixExtra['amend'] = $true }
+            Add-TaskProgressEvent $task 'triage-fix' $detail $fixExtra
         } else {
             $task.status = 'blocked'
             # A gate-timeout or gate-failure refusal names the full commit so
