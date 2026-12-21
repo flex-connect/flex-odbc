@@ -269,14 +269,18 @@ The host validates, stores, and reads back these attributes host-locally; the
 sidecar never sees them. `SQL_ATTR_PARAMSET_SIZE` accepts
 `1..=MAX_ROW_ARRAY_SIZE` (65,535); 0 or a larger value is `HY024` and leaves
 the stored value unchanged (the repo's existing statement-attribute convention;
-the reference substitutes `01S02` for an oversized `SQL_ATTR_ROW_ARRAY_SIZE`, a
-documented deviation). The descriptor `SQL_DESC_ARRAY_SIZE` keeps its existing
+the reference substitutes `01S02` for an oversized `SQL_ATTR_ROW_ARRAY_SIZE`,
+and the `HY024` rowset cap is recorded at
+`docs/deferred/archive/2026-12.md:1049-1065`). The descriptor `SQL_DESC_ARRAY_SIZE` keeps its existing
 0-allowed behavior (0 is treated as one row at execute, phase-10 4.9).
 `SQL_ATTR_PARAM_BIND_TYPE` accepts `SQL_PARAM_BIND_BY_COLUMN` (0) or a
 non-negative row size; a negative value is `HY024` (matching
 `SQL_ATTR_ROW_BIND_TYPE`). The four pointer attributes store the application's
-address; a null pointer is allowed and means "no array" (the reference's
-default).
+address; a null pointer is allowed: `SQL_ATTR_PARAM_BIND_OFFSET_PTR` null means
+no offset, `SQL_ATTR_PARAM_OPERATION_PTR` null means every set proceeds,
+`SQL_ATTR_PARAM_STATUS_PTR` null means no status values are written, and
+`SQL_ATTR_PARAMS_PROCESSED_PTR` null means no processed count is written (the
+reference's defaults).
 
 Capability gate at set time: `SQLSetStmtAttr(SQL_ATTR_PARAMSET_SIZE)` with a
 value above one against a sidecar that did not advertise
@@ -353,8 +357,11 @@ entry is `SQL_PARAM_IGNORE` (1) or one of the row-status ignore values
 gets `SQL_PARAM_UNUSED` in the status array; a set whose entry is
 `SQL_PARAM_PROCEED` (0) or one of the row-status proceed values
 (`SQL_ROW_SUCCESS` 0, `SQL_ROW_SUCCESS_WITH_INFO` 6, `SQL_ROW_ADDED` 4)
-proceeds. The mapping is the `SQLBindParameter` "Ignoring a Set of Parameters"
-rule; the `SQL_ROW_DELETED`/`SQL_PARAM_IGNORE` and
+proceeds. Any other value (including `SQL_ROW_NOROW` 3 and an unrecognized
+value) proceeds, matching the null-pointer default; the reference defines no
+error for an out-of-set operation-array value. The mapping is the
+`SQLBindParameter` "Ignoring a Set of Parameters" rule; the
+`SQL_ROW_DELETED`/`SQL_PARAM_IGNORE` and
 `SQL_ROW_SUCCESS`/`SQL_PARAM_PROCEED` numeric collisions are harmless because
 both values in each pair mean the same thing. The host sends only the proceeded
 sets, in ascending original set order, and keeps the mapping from wire index to
@@ -452,19 +459,21 @@ host which case applied.
   `parameter_rows` carries the sets processed so far, including the error set.
 
 Bounds: the sidecar caps each `ParameterRowResult.diagnostics` at 16 records
-(the host's `MAX_RECORDS`), and stops adding sets when the encoded reply would
-exceed `MAX_MESSAGE_SIZE`, returning a partial array with the top-level
-`HY000` and the sets processed so far; the host writes the statuses and
-processed count for the reported sets. The sidecar's batch queue holds at most
-one item per set sent; the host caps the set count at `MAX_ROW_ARRAY_SIZE`
-(65,535); the sidecar may cap the queue at the same bound and reject a larger
-request with `HY000`.
+(the host's `MAX_RECORDS`), and checks the encoded reply size before executing
+each set; it stops before the set whose record would exceed
+`MAX_MESSAGE_SIZE`, returning a partial array with the top-level `HY000` and
+the sets processed so far. The unreported sets were not executed and get
+`SQL_PARAM_UNUSED`; the host writes the statuses and processed count for the
+reported sets. The sidecar's batch queue holds at most one queued item per set
+after the first; the host caps the set count at `MAX_ROW_ARRAY_SIZE` (65,535);
+the sidecar may cap the queue at the same bound and reject a larger request
+with `HY000`.
 
 Per-set result sets and row counts ride the existing batch queue
 (`more_results`): for `SQL_PAS_BATCH`/`SQL_PARC_BATCH`, the sidecar enqueues
-one batch item per set (a result set, a row count, or an error) in set order;
-the top-level `OperationResponse` carries the first item; `more_results` steps
-through the rest; `fetch` pages within a result set. The host's
+one batch item per set after the first (a result set, a row count, or an
+error) in set order; the top-level `OperationResponse` carries the first item;
+`more_results` steps through the rest; `fetch` pages within a result set. The host's
 `SQLMoreResults`/`SQLRowCount` wire behavior is unchanged; the host tracks the
 set index for `SQL_DIAG_ROW_NUMBER` and the status array. An error batch item
 is an `OperationResponse` with `success = false`, `status = ERROR`, and the
@@ -544,13 +553,16 @@ applies per set.
   duplicated; a `status` is outside the defined set; the list is longer than
   the number of sets sent; or the top-level reply claims success (`success =
   true`, `status = SUCCESS`/`SUCCESS_WITH_INFO`) while the list is shorter
-  than the number of sets sent. A short `parameter_rows` list on a top-level
-  error (`success = false`, `status = ERROR`) is a valid partial array: the
-  host writes the statuses for the reported sets and sets the processed count
-  to the error set's original set number (the last reported set's original set
-  number). A reply-size partial array (the sidecar stopped adding sets at
-  `MAX_MESSAGE_SIZE` with top-level `HY000`) is handled the same way: the host
-  writes the statuses and processed count for the reported sets.
+  than the number of sets sent. A non-empty short `parameter_rows` list on a
+  top-level error (`success = false`, `status = ERROR`) is a valid partial
+  array: the host writes the statuses for the reported sets and sets the
+  processed count to the error set's original set number (the last reported
+  set's original set number). An empty `parameter_rows` with a top-level
+  `07002`/`HY000` is a pre-execution error (no set executed, processed count 0,
+  no status entries). A reply-size partial array (the sidecar stopped before
+  the set whose record would exceed `MAX_MESSAGE_SIZE`, top-level `HY000`) is
+  handled like the partial array: the host writes the statuses and processed
+  count for the reported sets and `SQL_PARAM_UNUSED` for the unreported sets.
 - **Partial array.** A partial array is the reference's "processing stopped at
   an error set" case: the reply carries the sets processed so far (including
   the error set), the top-level error, and the host writes the status array
@@ -577,9 +589,10 @@ The sidecar owns: executing the proceeded sets in order; the `07002` count
 check; the `HY000` request validation; per-set outcomes (status, SQLSTATE,
 message, diagnostics, output parameters, result set/page); the
 stop-at-first-error default; the batch queue for per-set results (at most one
-item per set sent, capped at 65,535 sets); the reply-size bound (16 diagnostics
-per row, stop adding sets at `MAX_MESSAGE_SIZE`); and the
-`HelloResponse.supports_parameter_arrays` advertisement.
+queued item per set after the first, capped at 65,535 sets); the reply-size
+bound (16 diagnostics per row, stop before the set whose record would exceed
+`MAX_MESSAGE_SIZE`); and the `HelloResponse.supports_parameter_arrays`
+advertisement.
 
 The host never sends `values` without the sidecar's bit; a sidecar that
 receives `values` without the host's request bit rejects with `HY000`.
@@ -612,20 +625,20 @@ receives `values` without the host's request bit rejects with `HY000`.
 - **Samples.** Java (`WireBackend.java`, `AttributePolicyTest.java`) keeps the
   six ids in the forwarded `HYC00` group, handles `Parameter.values` in
   `ParameterSubstitution`, advertises `supports_parameter_arrays = 22`, and
-  updates `AttributePolicyTest`. C# (`CsvBackend.cs`, `StatementHandler.cs`,
-  `ResponseFactory.cs`) and Rust (`csv_backend.rs`) add the new fields to
-  their `HelloResponse`/`OperationResponse` literals with
-  `supports_parameter_arrays: false` (the reduced CSV starters keep the bit
-  false; the host keeps the `HYC00` gate against them); the Rust
-  `HelloResponse` literal is in
-  `samples/rust-sample/src/view/response_factory.rs:218`; the C#
-  `HelloResponse` is an object initializer
-  (`samples/csharp-sample/src/View/ResponseFactory.cs:178-206`), so no
-  exhaustive literal update is required; the CSV starters return `HYC00` for
-  every statement attribute (unchanged), and their attribute policy tests are
-  unaffected because the host no longer forwards the six ids. The Java sample
-  implements the value list and advertises the bit; the mock implements it and
-  advertises the bit.
+  updates `AttributePolicyTest`. The Rust sample's `HelloResponse` literal
+  (`samples/rust-sample/src/view/response_factory.rs:218`) gains
+  `supports_parameter_arrays: false` and its `OperationResponse` literals
+  (`response_factory.rs:55,72,88`) gain `parameter_rows: Vec::new()`; its
+  `csv_backend.rs` returns `HYC00` for every statement attribute (unchanged).
+  The C# sample uses object initializers for `HelloResponse`
+  (`samples/csharp-sample/src/View/ResponseFactory.cs:178-206`) and
+  `OperationResponse` (`ResponseFactory.cs:36`), so no exhaustive literal
+  update is required (the new fields default to absent/false); its
+  `CsvBackend.cs` returns `HYC00` for every statement attribute (unchanged).
+  The reduced CSV starters keep the bit false; the host keeps the `HYC00` gate
+  against them, and their attribute policy tests are unaffected because the
+  host no longer forwards the six ids. The Java sample implements the value
+  list and advertises the bit; the mock implements it and advertises the bit.
 - **Host capability plumbing and exhaustive literals.** `sdk/src/sidecar.rs`
   (`SidecarCapabilities`, `From<&HelloResponse>`, the `HelloRequest` literal at
   `:781-795`) gains `supports_parameter_arrays`. The exhaustive Rust literals
@@ -639,8 +652,8 @@ receives `values` without the host's request bit rejects with `HY000`.
   `tools/perf/src/mock/server.rs:343`;
   `samples/rust-sample/src/view/response_factory.rs:55,72,88,218`;
   `sdk/src/odbc/convert/parameter/mod.rs:727`;
-  `test-harness/src/bin/mock_sidecar/mod.rs:5866`;
-  `crates/flex-odbc-server/src/tests.rs:272`.
+  `test-harness/src/bin/mock_sidecar/mod.rs:3331,3398,3419,3661,5866`;
+  `crates/flex-odbc-server/src/tests.rs:169,272`.
 - **New host constants (Slice 1).** `SQL_PARAM_SUCCESS` (0),
   `SQL_PARAM_SUCCESS_WITH_INFO` (1), `SQL_PARAM_ERROR` (2),
   `SQL_PARAM_UNUSED` (3), `SQL_PARAM_DIAG_UNAVAILABLE` (4),
@@ -680,10 +693,12 @@ receives `values` without the host's request bit rejects with `HY000`.
   mock (including `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS`), Java sample,
   C#/Rust sample literals, server-crate literals, and the attribute tests; the
   host sends `values` and handles the reply when the sidecar advertises the
-  bit, and keeps the `HYC00` gate otherwise. Data-at-execution arrays and
-  output-capable arrays are gated with `HYC00` before any request until Slice
-  3 (the host checks `data_at_execution`/`has_output` with an array size above
-  one). This is the core implementation.
+  bit, and keeps the `HYC00` gate otherwise. The Slice 1 tests cover the
+  operation-array ignore/proceed values and the `SQL_ROW_NOROW`/unrecognized
+  fallback. Data-at-execution arrays and output-capable arrays are gated with
+  `HYC00` before any request until Slice 3 (the host checks
+  `data_at_execution`/`has_output` with an array size above one). This is the
+  core implementation.
 - **Slice 2 (per-set results and row counts).** `SQL_PAS_BATCH`/
   `SQL_PARC_BATCH` per-set results and row counts through the batch queue
   (`more_results`), `SQLRowCount` per set, `SQLMoreResults` stepping,
