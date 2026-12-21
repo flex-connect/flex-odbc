@@ -80,7 +80,7 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
             result_set.host_local = true;
             result_set.bookmark_mode = stmt.attributes().bookmark_mode();
             // The catalog is built host-side with known nullability.
-            let installed = stmt.ird().materialize(&columns);
+            let installed = stmt.ird().materialize(&columns).is_ok();
             debug_assert!(installed);
             stmt.attributes()
                 .substitute_for_open_cursor_with_capability(

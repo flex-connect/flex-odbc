@@ -1324,6 +1324,18 @@ pub trait DriverApi {
         null_buffer: bool,
     ) -> (SQLRETURN, Option<String>, SQLSMALLINT);
 
+    /// `SQLColAttributeW` for a character field: the return code, the decoded
+    /// UTF-16LE text (`None` for a null `CharacterAttributePtr`), and the
+    /// untruncated byte `StringLengthPtr`.
+    fn col_attribute_character_w(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        field: SQLUSMALLINT,
+        buffer_length: SQLSMALLINT,
+        null_buffer: bool,
+    ) -> (SQLRETURN, Option<String>, SQLSMALLINT);
+
     /// `SQLRowCount`: the return code and the cached row count.
     fn row_count(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLLEN);
 
@@ -2201,6 +2213,17 @@ impl DriverApi for LibraryDriver {
         col_attribute_character(stmt, column, field, buffer_length, null_buffer)
     }
 
+    fn col_attribute_character_w(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        field: SQLUSMALLINT,
+        buffer_length: SQLSMALLINT,
+        null_buffer: bool,
+    ) -> (SQLRETURN, Option<String>, SQLSMALLINT) {
+        col_attribute_character_w(stmt, column, field, buffer_length, null_buffer)
+    }
+
     fn row_count(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLLEN) {
         row_count(stmt)
     }
@@ -2895,6 +2918,7 @@ pub struct DllDriver {
     num_result_cols: NumResultColsFn,
     describe_col: DescribeColFn,
     col_attribute: ColAttributeFn,
+    col_attribute_w: ColAttributeFn,
     row_count: RowCountFn,
     get_type_info: GetTypeInfoFn,
     tables: TablesFn,
@@ -3001,6 +3025,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLDescribeCol: {error}"))?;
         let col_attribute = *unsafe { library.get::<ColAttributeFn>(b"SQLColAttribute\0") }
             .map_err(|error| format!("missing SQLColAttribute: {error}"))?;
+        let col_attribute_w = *unsafe { library.get::<ColAttributeFn>(b"SQLColAttributeW\0") }
+            .map_err(|error| format!("missing SQLColAttributeW: {error}"))?;
         let row_count = *unsafe { library.get::<RowCountFn>(b"SQLRowCount\0") }
             .map_err(|error| format!("missing SQLRowCount: {error}"))?;
         let get_type_info = *unsafe { library.get::<GetTypeInfoFn>(b"SQLGetTypeInfo\0") }
@@ -3097,6 +3123,7 @@ impl DllDriver {
             num_result_cols,
             describe_col,
             col_attribute,
+            col_attribute_w,
             row_count,
             get_type_info,
             tables,
@@ -4117,6 +4144,43 @@ impl DriverApi for DllDriver {
             )
         };
         let text = attribute_text(return_code, null_buffer, &buffer);
+        (return_code, text, string_length)
+    }
+
+    fn col_attribute_character_w(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        field: SQLUSMALLINT,
+        buffer_length: SQLSMALLINT,
+        null_buffer: bool,
+    ) -> (SQLRETURN, Option<String>, SQLSMALLINT) {
+        let units = usize::try_from(buffer_length)
+            .unwrap_or(0)
+            .div_ceil(2)
+            .max(1);
+        let mut buffer = vec![0u16; units];
+        let pointer = if null_buffer {
+            std::ptr::null_mut()
+        } else {
+            buffer.as_mut_ptr().cast()
+        };
+        let mut string_length: SQLSMALLINT = 0;
+        // SAFETY: the statement handle is live, the character buffer is
+        // writable for `buffer_length` bytes (or null), and the output
+        // pointers are valid.
+        let return_code = unsafe {
+            (self.col_attribute_w)(
+                stmt,
+                column,
+                field,
+                pointer,
+                buffer_length,
+                &mut string_length,
+                std::ptr::null_mut(),
+            )
+        };
+        let text = attribute_text_wide(return_code, null_buffer, &buffer);
         (return_code, text, string_length)
     }
 
@@ -5774,6 +5838,44 @@ pub fn col_attribute_character(
     (return_code, text, string_length)
 }
 
+/// `SQLColAttributeW` for a character field: the return code, the decoded
+/// UTF-16LE text (`None` for a null `CharacterAttributePtr`), and the
+/// untruncated byte `StringLengthPtr`.
+pub fn col_attribute_character_w(
+    stmt: SQLHSTMT,
+    column: SQLUSMALLINT,
+    field: SQLUSMALLINT,
+    buffer_length: SQLSMALLINT,
+    null_buffer: bool,
+) -> (SQLRETURN, Option<String>, SQLSMALLINT) {
+    let units = usize::try_from(buffer_length)
+        .unwrap_or(0)
+        .div_ceil(2)
+        .max(1);
+    let mut buffer = vec![0u16; units];
+    let pointer = if null_buffer {
+        std::ptr::null_mut()
+    } else {
+        buffer.as_mut_ptr().cast()
+    };
+    let mut string_length: SQLSMALLINT = 0;
+    // SAFETY: the statement handle is live, the character buffer is writable
+    // for `buffer_length` bytes (or null), and the output pointers are valid.
+    let return_code = unsafe {
+        SQLColAttributeW(
+            stmt,
+            column,
+            field,
+            pointer,
+            buffer_length,
+            &mut string_length,
+            std::ptr::null_mut(),
+        )
+    };
+    let text = attribute_text_wide(return_code, null_buffer, &buffer);
+    (return_code, text, string_length)
+}
+
 /// `SQLRowCount`: the return code and the cached row count.
 pub fn row_count(stmt: SQLHSTMT) -> (SQLRETURN, SQLLEN) {
     let mut count: SQLLEN = 0;
@@ -6171,6 +6273,23 @@ fn attribute_text(return_code: SQLRETURN, null_buffer: bool, buffer: &[u8]) -> O
         .position(|byte| *byte == 0)
         .unwrap_or(buffer.len());
     Some(decode_ansi(&buffer[..length]))
+}
+
+/// Decode a wide character attribute from its UTF-16LE buffer. A null buffer
+/// or a failed call yields no text.
+fn attribute_text_wide(
+    return_code: SQLRETURN,
+    null_buffer: bool,
+    buffer: &[u16],
+) -> Option<String> {
+    if null_buffer || (return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO) {
+        return None;
+    }
+    let length = buffer
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..length]))
 }
 
 /// `SQLGetData` for ANSI character data.

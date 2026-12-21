@@ -111,6 +111,7 @@ fn column(name: &str, type_code: i16, column_size: u64, decimal_digits: i32) -> 
         decimal_digits,
         nullable: true,
         nullability: None,
+        detail: None,
     }
 }
 

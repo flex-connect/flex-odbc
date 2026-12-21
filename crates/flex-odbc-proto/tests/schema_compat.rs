@@ -443,6 +443,44 @@ mod fixtures {
     }
 
     #[test]
+    fn adding_the_column_detail_message_and_field_passes() {
+        let base = descriptor_set(
+            vec![message(
+                "Column",
+                vec![
+                    optional("name", 1, Type::String),
+                    optional("nullability", 6, Type::Int32),
+                ],
+            )],
+            Vec::new(),
+        );
+        let mut detail_field = field("detail", 7, Type::Message, Label::Optional);
+        detail_field.type_name = Some(".test.ColumnDetail".to_owned());
+        let head = descriptor_set(
+            vec![
+                message(
+                    "Column",
+                    vec![
+                        optional("name", 1, Type::String),
+                        optional("nullability", 6, Type::Int32),
+                        detail_field,
+                    ],
+                ),
+                message(
+                    "ColumnDetail",
+                    vec![
+                        optional("type_name", 1, Type::String),
+                        optional("updatable", 7, Type::Int32),
+                        optional("num_prec_radix", 13, Type::Int32),
+                    ],
+                ),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(compare(&base, &head), Ok(()));
+    }
+
+    #[test]
     fn a_removed_message_fails() {
         let head = descriptor_set(Vec::new(), Vec::new());
         let error = compare(&base(), &head).expect_err("removed message");

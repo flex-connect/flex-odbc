@@ -366,6 +366,7 @@ fn column(name: &str, type_code: SQLSMALLINT, column_size: u64, nullable: bool) 
         } else {
             crate::odbc::SQL_NO_NULLS
         })),
+        detail: None,
     }
 }
 

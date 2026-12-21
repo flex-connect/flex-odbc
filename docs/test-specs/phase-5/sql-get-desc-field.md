@@ -138,6 +138,17 @@ absent wire value derives 0/1 from the legacy `nullable` bool. Every captured
 column is 0/1, so `get_desc_field_ird_metadata_after_execute` keeps `NULLABLE 0`
 and no scenario asserts 2.
 
+The IRD detail fields (`SQL_DESC_TYPE_NAME`, `SQL_DESC_LOCAL_TYPE_NAME`, the
+four source-name fields, `SQL_DESC_UPDATABLE`, `SQL_DESC_SEARCHABLE`,
+`SQL_DESC_CASE_SENSITIVE`, `SQL_DESC_AUTO_UNIQUE_VALUE`,
+`SQL_DESC_FIXED_PREC_SCALE`, `SQL_DESC_UNSIGNED`, and `SQL_DESC_NUM_PREC_RADIX`)
+take the Part 3 fallback in `docs/test-specs/phase-10/column-detail-metadata.md`
+when the wire `Column.detail` field is absent (the mock default), reproducing
+the values in the table above; when a detail field is present and valid, the
+IRD reports the supplied value verbatim (ADR 0029 / Phase 10 Slice 1). A
+malformed present numeric detail value is `SQL_ERROR`/`HY000` at result
+installation.
+
 Setup (non-asserted) steps: allocate ENV/DBC/STM; connect; the owning statement's SQLGetStmtAttr handle reads; SQLExecDirect / SQLPrepare / SQLCloseCursor; SQLBindCol / SQLBindParameter; SQLAllocHandle(DESC). Setup return codes are skipped by `step_matches`.
 
 ## Replay plan

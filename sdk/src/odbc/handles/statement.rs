@@ -1141,7 +1141,7 @@ impl Statement {
         if let Some(columns) = columns {
             // The prepare reply's columns were validated when they were
             // installed, so they restore unchanged.
-            let installed = self.ird.materialize(&columns);
+            let installed = self.ird.materialize(&columns).is_ok();
             debug_assert!(installed);
         } else {
             self.ird.clear_records();
@@ -1206,12 +1206,8 @@ impl Statement {
         let columns = result.columns.clone();
         match ResultSet::from_page(result, page, self.attributes.max_rows(), cursor_type) {
             Ok(result_set) => {
-                if !self.ird.materialize(&columns) {
-                    self.diags.set(
-                        SqlState::GeneralError,
-                        0,
-                        "The sidecar returned an invalid column nullability",
-                    );
+                if let Err(error) = self.ird.materialize(&columns) {
+                    self.diags.set(SqlState::GeneralError, 0, error.message());
                     return SQL_ERROR;
                 }
                 self.attributes.substitute_for_open_cursor_with_capability(
@@ -1674,16 +1670,19 @@ mod tests {
     #[test]
     fn a_successful_execute_reports_the_descriptor_count_until_it_is_reset() {
         let statement = Statement::new(StmtId::from(1), DbcId::from(2));
-        statement.ird().materialize(&[
-            flex_odbc_proto::Column {
-                name: "customer_id".to_owned(),
-                ..Default::default()
-            },
-            flex_odbc_proto::Column {
-                name: "name".to_owned(),
-                ..Default::default()
-            },
-        ]);
+        statement
+            .ird()
+            .materialize(&[
+                flex_odbc_proto::Column {
+                    name: "customer_id".to_owned(),
+                    ..Default::default()
+                },
+                flex_odbc_proto::Column {
+                    name: "name".to_owned(),
+                    ..Default::default()
+                },
+            ])
+            .expect("materialize");
 
         // A non-query execute sets the state without installing a descriptor.
         statement.mark_executed(UNKNOWN_ROW_COUNT);
@@ -1699,16 +1698,19 @@ mod tests {
     #[test]
     fn a_prepared_statement_reports_its_descriptor_without_a_row_count() {
         let statement = Statement::new(StmtId::from(1), DbcId::from(2));
-        statement.ird().materialize(&[
-            flex_odbc_proto::Column {
-                name: "customer_id".to_owned(),
-                ..Default::default()
-            },
-            flex_odbc_proto::Column {
-                name: "name".to_owned(),
-                ..Default::default()
-            },
-        ]);
+        statement
+            .ird()
+            .materialize(&[
+                flex_odbc_proto::Column {
+                    name: "customer_id".to_owned(),
+                    ..Default::default()
+                },
+                flex_odbc_proto::Column {
+                    name: "name".to_owned(),
+                    ..Default::default()
+                },
+            ])
+            .expect("materialize");
 
         statement.mark_prepared(
             "select customer_id, name".to_owned(),
@@ -1762,15 +1764,18 @@ mod tests {
                 ..Default::default()
             },
         ];
-        statement.ird().materialize(&prepared);
+        statement.ird().materialize(&prepared).expect("materialize");
         statement.mark_prepared("select customer_id, name".to_owned(), prepared);
 
         // An execution installs the executed IRD and a row count.
         statement.ird().clear_records();
-        statement.ird().materialize(&[flex_odbc_proto::Column {
-            name: "customer_id".to_owned(),
-            ..Default::default()
-        }]);
+        statement
+            .ird()
+            .materialize(&[flex_odbc_proto::Column {
+                name: "customer_id".to_owned(),
+                ..Default::default()
+            }])
+            .expect("materialize");
         statement.mark_executed(UNKNOWN_ROW_COUNT);
         assert_eq!(statement.num_result_cols(), Some(1));
         assert_eq!(statement.row_count(), Some(UNKNOWN_ROW_COUNT));
@@ -1787,10 +1792,13 @@ mod tests {
     #[test]
     fn closing_a_direct_cursor_clears_the_ird() {
         let statement = Statement::new(StmtId::from(1), DbcId::from(2));
-        statement.ird().materialize(&[flex_odbc_proto::Column {
-            name: "customer_id".to_owned(),
-            ..Default::default()
-        }]);
+        statement
+            .ird()
+            .materialize(&[flex_odbc_proto::Column {
+                name: "customer_id".to_owned(),
+                ..Default::default()
+            }])
+            .expect("materialize");
         statement.mark_executed(UNKNOWN_ROW_COUNT);
 
         statement.close_cursor();

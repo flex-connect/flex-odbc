@@ -320,9 +320,10 @@ fn parameter_reserve(body: request::Body) -> usize {
 }
 
 /// Install the execute reply's result set, recording the cursor type that was
-/// snapshotted for this cursor. A malformed static page or a column nullability
-/// outside `SQL_NO_NULLS`/`SQL_NULLABLE`/`SQL_NULLABLE_UNKNOWN` is `HY000`; in
-/// the latter case no result set or IRD record is installed.
+/// snapshotted for this cursor. A malformed static page, a column nullability
+/// outside `SQL_NO_NULLS`/`SQL_NULLABLE`/`SQL_NULLABLE_UNKNOWN`, or a malformed
+/// column detail value is `HY000`; in the latter two cases no result set or IRD
+/// record is installed.
 fn install_result(
     stmt: &handles::Statement,
     result: flex_odbc_proto::Result,
@@ -344,12 +345,8 @@ fn install_result(
             return SQL_ERROR;
         }
     };
-    if !stmt.ird().materialize(&result_set.result.columns) {
-        stmt.diags().set(
-            SqlState::GeneralError,
-            0,
-            "The sidecar returned an invalid column nullability",
-        );
+    if let Err(error) = stmt.ird().materialize(&result_set.result.columns) {
+        stmt.diags().set(SqlState::GeneralError, 0, error.message());
         return SQL_ERROR;
     }
     stmt.attributes()
@@ -471,11 +468,12 @@ mod tests {
     use flex_odbc_proto::grpc::sidecar_server::Sidecar as SidecarService;
     use flex_odbc_proto::tonic::codegen::async_trait;
     use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
-    use flex_odbc_proto::{HelloResponse, OperationResponse, Request, Response};
+    use flex_odbc_proto::{ColumnDetail, HelloResponse, OperationResponse, Request, Response};
 
     use crate::error::{IpcError, ProtocolError, ReestablishError};
     use crate::ipc::PROTOCOL_VERSION;
     use crate::ipc::grpc::test_support::{TestServer, WAIT};
+    use crate::odbc::ffi::SQLGetDiagRec;
     use crate::sidecar::Sidecar;
     use crate::transport::GrpcClientPlan;
 
@@ -799,6 +797,7 @@ mod tests {
                 decimal_digits: 0,
                 nullable: true,
                 nullability: None,
+                detail: None,
             }],
         };
         let page = Page {
@@ -1155,8 +1154,14 @@ mod tests {
             decimal_digits: 0,
             nullable: false,
             nullability: Some(i32::from(SQL_NULLABLE_UNKNOWN)),
+            detail: None,
         };
-        assert!(statement.ird().materialize(std::slice::from_ref(&column)));
+        assert!(
+            statement
+                .ird()
+                .materialize(std::slice::from_ref(&column))
+                .is_ok()
+        );
         statement.mark_executed(0);
 
         let mut name = [0u8; 64];
@@ -1251,6 +1256,7 @@ mod tests {
                 decimal_digits: 0,
                 nullable: true,
                 nullability: Some(7),
+                detail: None,
             }],
         };
 
@@ -1404,6 +1410,7 @@ mod tests {
                 decimal_digits: 0,
                 nullable: true,
                 nullability: None,
+                detail: None,
             }],
         };
         let row = |value| Row {
@@ -1472,6 +1479,7 @@ mod tests {
                 decimal_digits: 0,
                 nullable: true,
                 nullability: None,
+                detail: None,
             }],
         };
         let page = || Page {
@@ -1606,7 +1614,10 @@ mod tests {
             name: "prepared".to_owned(),
             ..Default::default()
         }];
-        assert!(stmt.ird().materialize(&prepared), "prepare-time IRD");
+        assert!(
+            stmt.ird().materialize(&prepared).is_ok(),
+            "prepare-time IRD"
+        );
 
         // A rejected static page whose reply names two columns. The host must
         // not install them: the execute failed, so the statement stays
@@ -1811,6 +1822,795 @@ mod tests {
         }
     }
 
+    /// A sidecar whose operation replies come from a test closure.
+    struct DetailStub {
+        reply: Box<dyn Fn(&Request) -> OperationResponse + Send + Sync>,
+    }
+
+    #[async_trait]
+    impl SidecarService for DetailStub {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            let request_id = request.request_id;
+            let body = match &request.body {
+                Some(request::Body::Hello(_)) => response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    implementation: "detail-test".to_owned(),
+                    ..Default::default()
+                }),
+                Some(request::Body::AllocEnv(_)) => response::Body::Operation(OperationResponse {
+                    success: true,
+                    ..Default::default()
+                }),
+                _ => response::Body::Operation((self.reply)(&request)),
+            };
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id,
+                body: Some(body),
+            }))
+        }
+    }
+
+    /// A connected statement with a plaintext test sidecar installed.
+    fn detail_environment(
+        reply: impl Fn(&Request) -> OperationResponse + Send + Sync + 'static,
+    ) -> (handles::EnvId, handles::DbcId, handles::StmtId, TestServer) {
+        let server = TestServer::start(DetailStub {
+            reply: Box::new(reply),
+        });
+        let sidecar =
+            Arc::new(Sidecar::connect_grpc_plaintext(server.endpoint()).expect("sidecar"));
+        let next_request_id = crate::sidecar::run_handshake(&sidecar, 0, WAIT).expect("handshake");
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("environment");
+        let plan = GrpcClientPlan {
+            uri_host: "127.0.0.1".to_owned(),
+            port: 1,
+            server_name: "localhost".to_owned(),
+            loopback: true,
+            cert_pem: None,
+            key_pem: None,
+            token: None,
+            token_property: None,
+            idle_timeout: None,
+            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
+            pin: None,
+            launch: None,
+        };
+        env.install_sidecar(Arc::clone(&sidecar), plan, next_request_id);
+        let dbc = handles::alloc_dbc(env_id, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc).expect("dbc").mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        (env_id, dbc, stmt, server)
+    }
+
+    fn detail_column(detail: Option<ColumnDetail>) -> Column {
+        Column {
+            name: "c".to_owned(),
+            type_code: i32::from(SQL_INTEGER),
+            column_size: 10,
+            decimal_digits: 0,
+            nullable: false,
+            nullability: None,
+            detail,
+        }
+    }
+
+    fn malformed_detail() -> ColumnDetail {
+        ColumnDetail {
+            updatable: Some(3),
+            ..Default::default()
+        }
+    }
+
+    fn operation_result(columns: Vec<Column>) -> OperationResponse {
+        OperationResponse {
+            success: true,
+            result: Some(flex_odbc_proto::Result { columns }),
+            page: Some(Page::default()),
+            ..Default::default()
+        }
+    }
+
+    fn prepare_text(stmt: handles::StmtId, sql: &str) -> SQLRETURN {
+        let mut text = sql.as_bytes().to_vec();
+        text.push(0);
+        // SAFETY: the text is NUL-terminated and the statement token is live.
+        unsafe {
+            SQLPrepare(
+                handles::to_handle(stmt.get()),
+                text.as_mut_ptr(),
+                SQL_NTS as SQLINTEGER,
+            )
+        }
+    }
+
+    fn exec_direct_text(stmt: handles::StmtId, sql: &str) -> SQLRETURN {
+        let mut text = sql.as_bytes().to_vec();
+        text.push(0);
+        // SAFETY: the text is NUL-terminated and the statement token is live.
+        unsafe {
+            SQLExecDirect(
+                handles::to_handle(stmt.get()),
+                text.as_mut_ptr(),
+                SQL_NTS as SQLINTEGER,
+            )
+        }
+    }
+
+    fn first_statement_sqlstate(stmt: handles::StmtId) -> String {
+        let mut state = [0u8; 6];
+        let mut native: SQLINTEGER = 0;
+        let mut message = [0u8; 256];
+        let mut message_length: SQLSMALLINT = 0;
+        // SAFETY: every output buffer is live for its documented length.
+        let return_code = unsafe {
+            SQLGetDiagRec(
+                SQL_HANDLE_STMT,
+                handles::to_handle(stmt.get()),
+                1,
+                state.as_mut_ptr(),
+                &mut native,
+                message.as_mut_ptr(),
+                message.len() as SQLSMALLINT,
+                &mut message_length,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS, "diagnostic record");
+        String::from_utf8_lossy(&state[..5]).into_owned()
+    }
+
+    fn first_descriptor_sqlstate(ird: SQLHDESC) -> String {
+        let mut state = [0u8; 6];
+        let mut native: SQLINTEGER = 0;
+        let mut message = [0u8; 256];
+        let mut message_length: SQLSMALLINT = 0;
+        // SAFETY: every output buffer is live for its documented length.
+        let return_code = unsafe {
+            SQLGetDiagRec(
+                SQL_HANDLE_DESC,
+                ird,
+                1,
+                state.as_mut_ptr(),
+                &mut native,
+                message.as_mut_ptr(),
+                message.len() as SQLSMALLINT,
+                &mut message_length,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS, "descriptor diagnostic record");
+        String::from_utf8_lossy(&state[..5]).into_owned()
+    }
+
+    fn assert_ird_gate_unprepared(stmt: handles::StmtId) {
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let ird = handles::to_handle(statement.descriptor_handles()[2]);
+        let mut buffer = [0u8; 16];
+        let mut length: SQLINTEGER = 0;
+        // SAFETY: the descriptor is live and the output buffers are writable.
+        let return_code = unsafe {
+            SQLGetDescField(
+                ird,
+                1,
+                SQL_DESC_TYPE_NAME as SQLSMALLINT,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as SQLINTEGER,
+                &mut length,
+            )
+        };
+        assert_eq!(return_code, SQL_NO_DATA);
+        assert_eq!(first_statement_sqlstate(stmt), "HY007");
+
+        let mut nullable: SQLSMALLINT = -1;
+        // SAFETY: the descriptor is live and every output pointer is null
+        // except `nullable`.
+        let return_code = unsafe {
+            SQLGetDescRec(
+                ird,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut nullable,
+            )
+        };
+        assert_eq!(return_code, SQL_NO_DATA);
+        assert_eq!(first_descriptor_sqlstate(ird), "HY007");
+    }
+
+    fn num_result_cols(stmt: handles::StmtId) -> (SQLRETURN, SQLSMALLINT) {
+        let mut count: SQLSMALLINT = -1;
+        // SAFETY: the statement token is live and `count` is writable.
+        let return_code = unsafe { SQLNumResultCols(handles::to_handle(stmt.get()), &mut count) };
+        (return_code, count)
+    }
+
+    fn describe_col_outputs(
+        stmt: handles::StmtId,
+        column: SQLUSMALLINT,
+    ) -> (
+        SQLRETURN,
+        Vec<u8>,
+        SQLSMALLINT,
+        SQLSMALLINT,
+        SQLULEN,
+        SQLSMALLINT,
+        SQLSMALLINT,
+    ) {
+        let mut name = [0xAAu8; 64];
+        let mut name_length: SQLSMALLINT = 0;
+        let mut data_type: SQLSMALLINT = 0;
+        let mut column_size: SQLULEN = 0;
+        let mut decimal_digits: SQLSMALLINT = 0;
+        let mut nullable: SQLSMALLINT = 0;
+        // SAFETY: every output buffer is live for its documented width.
+        let return_code = unsafe {
+            SQLDescribeCol(
+                handles::to_handle(stmt.get()),
+                column,
+                name.as_mut_ptr(),
+                name.len() as SQLSMALLINT,
+                &mut name_length,
+                &mut data_type,
+                &mut column_size,
+                &mut decimal_digits,
+                &mut nullable,
+            )
+        };
+        (
+            return_code,
+            name.to_vec(),
+            name_length,
+            data_type,
+            column_size,
+            decimal_digits,
+            nullable,
+        )
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn get_desc_rec_outputs(
+        ird: SQLHDESC,
+        record: SQLSMALLINT,
+    ) -> (
+        SQLRETURN,
+        Vec<u8>,
+        SQLSMALLINT,
+        SQLSMALLINT,
+        SQLSMALLINT,
+        SQLLEN,
+        SQLSMALLINT,
+        SQLSMALLINT,
+        SQLSMALLINT,
+    ) {
+        let mut name = [0xAAu8; 64];
+        let mut name_length: SQLSMALLINT = 0;
+        let mut data_type: SQLSMALLINT = 0;
+        let mut sub_type: SQLSMALLINT = 0;
+        let mut length: SQLLEN = 0;
+        let mut precision: SQLSMALLINT = 0;
+        let mut scale: SQLSMALLINT = 0;
+        let mut nullable: SQLSMALLINT = 0;
+        // SAFETY: every output buffer is live for its documented width.
+        let return_code = unsafe {
+            SQLGetDescRec(
+                ird,
+                record,
+                name.as_mut_ptr(),
+                name.len() as SQLSMALLINT,
+                &mut name_length,
+                &mut data_type,
+                &mut sub_type,
+                &mut length,
+                &mut precision,
+                &mut scale,
+                &mut nullable,
+            )
+        };
+        (
+            return_code,
+            name.to_vec(),
+            name_length,
+            data_type,
+            sub_type,
+            length,
+            precision,
+            scale,
+            nullable,
+        )
+    }
+
+    fn col_attribute_numeric(
+        stmt: handles::StmtId,
+        column: SQLUSMALLINT,
+        field: SQLUSMALLINT,
+    ) -> (SQLRETURN, SQLLEN) {
+        let mut value: SQLLEN = -1;
+        // SAFETY: the statement token is live and `value` is writable; the
+        // unused character arguments are null.
+        let return_code = unsafe {
+            SQLColAttribute(
+                handles::to_handle(stmt.get()),
+                column,
+                field,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut value,
+            )
+        };
+        (return_code, value)
+    }
+
+    fn col_attribute_text(
+        stmt: handles::StmtId,
+        column: SQLUSMALLINT,
+        field: SQLUSMALLINT,
+        buffer_length: SQLSMALLINT,
+    ) -> (SQLRETURN, Vec<u8>, SQLSMALLINT) {
+        let mut buffer = vec![0xAAu8; buffer_length.max(0) as usize];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: `buffer` is writable for `buffer_length` bytes and `length`
+        // is writable; the unused numeric pointer is null.
+        let return_code = unsafe {
+            SQLColAttribute(
+                handles::to_handle(stmt.get()),
+                column,
+                field,
+                buffer.as_mut_ptr().cast(),
+                buffer_length,
+                &mut length,
+                std::ptr::null_mut(),
+            )
+        };
+        (return_code, buffer, length)
+    }
+
+    fn col_attribute_wide_bytes(
+        stmt: handles::StmtId,
+        column: SQLUSMALLINT,
+        field: SQLUSMALLINT,
+        buffer_length: SQLSMALLINT,
+    ) -> (SQLRETURN, Vec<u8>, SQLSMALLINT) {
+        let mut buffer = vec![0xAAu8; buffer_length.max(0) as usize];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: `buffer` is writable for `buffer_length` bytes and `length`
+        // is writable; the unused numeric pointer is null.
+        let return_code = unsafe {
+            SQLColAttributeW(
+                handles::to_handle(stmt.get()),
+                column,
+                field,
+                buffer.as_mut_ptr().cast(),
+                buffer_length,
+                &mut length,
+                std::ptr::null_mut(),
+            )
+        };
+        (return_code, buffer, length)
+    }
+
+    fn wide_units(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    #[test]
+    fn malformed_detail_in_prepare_leaves_empty_ird_and_unprepared() {
+        let (env, dbc, stmt, _server) =
+            detail_environment(|_| operation_result(vec![detail_column(Some(malformed_detail()))]));
+        assert_eq!(prepare_text(stmt, "SELECT 1"), SQL_ERROR);
+        assert_eq!(first_statement_sqlstate(stmt), "HY000");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        assert!(!statement.is_prepared());
+        assert_eq!(statement.ird().record_count(), 0);
+        let (return_code, _) = num_result_cols(stmt);
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        let (return_code, ..) = describe_col_outputs(stmt, 1);
+        assert_eq!(return_code, SQL_ERROR);
+        assert_ird_gate_unprepared(stmt);
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn malformed_detail_in_exec_direct_leaves_no_ird() {
+        let (env, dbc, stmt, _server) =
+            detail_environment(|_| operation_result(vec![detail_column(Some(malformed_detail()))]));
+        assert_eq!(exec_direct_text(stmt, "SELECT 1"), SQL_ERROR);
+        assert_eq!(first_statement_sqlstate(stmt), "HY000");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        assert!(!statement.has_open_cursor());
+        assert_eq!(statement.ird().record_count(), 0);
+        let (return_code, _) = num_result_cols(stmt);
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        let (return_code, ..) = describe_col_outputs(stmt, 1);
+        assert_eq!(return_code, SQL_ERROR);
+        assert_ird_gate_unprepared(stmt);
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn malformed_detail_in_execute_keeps_the_prepared_ird() {
+        let execute_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&execute_calls);
+        let (env, dbc, stmt, _server) = detail_environment(move |request| match &request.body {
+            Some(request::Body::Prepare(_)) => {
+                operation_result(vec![detail_column(Some(ColumnDetail {
+                    type_name: Some("prepared_type".to_owned()),
+                    ..Default::default()
+                }))])
+            }
+            Some(request::Body::Execute(_)) => {
+                let call = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if call == 0 {
+                    operation_result(vec![detail_column(Some(malformed_detail()))])
+                } else {
+                    operation_result(vec![detail_column(Some(ColumnDetail {
+                        type_name: Some("executed_type".to_owned()),
+                        ..Default::default()
+                    }))])
+                }
+            }
+            _ => OperationResponse {
+                success: true,
+                ..Default::default()
+            },
+        });
+        assert_eq!(prepare_text(stmt, "SELECT 1"), SQL_SUCCESS);
+        let (return_code, buffer, length) = col_attribute_text(stmt, 1, SQL_DESC_TYPE_NAME, 64);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(&buffer[..length as usize], b"prepared_type");
+
+        assert_eq!(
+            unsafe { SQLExecute(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY000");
+        let (return_code, buffer, length) = col_attribute_text(stmt, 1, SQL_DESC_TYPE_NAME, 64);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(&buffer[..length as usize], b"prepared_type");
+        let (return_code, count) = num_result_cols(stmt);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(count, 1);
+
+        assert_eq!(
+            unsafe { SQLExecute(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        let (return_code, buffer, length) = col_attribute_text(stmt, 1, SQL_DESC_TYPE_NAME, 64);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(&buffer[..length as usize], b"executed_type");
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn malformed_detail_in_catalog_reply_leaves_an_empty_ird() {
+        let (env, dbc, stmt, _server) =
+            detail_environment(|_| operation_result(vec![detail_column(Some(malformed_detail()))]));
+        // SAFETY: the statement token is live and every filter is null.
+        let return_code = unsafe {
+            SQLTables(
+                handles::to_handle(stmt.get()),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(first_statement_sqlstate(stmt), "HY000");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        assert!(!statement.has_open_cursor());
+        assert_eq!(statement.ird().record_count(), 0);
+        let (return_code, _) = num_result_cols(stmt);
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(first_statement_sqlstate(stmt), "HY010");
+        assert_ird_gate_unprepared(stmt);
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn malformed_detail_in_more_results_discards_the_current_result() {
+        let (env, dbc, stmt, _server) = detail_environment(|request| match &request.body {
+            Some(request::Body::ExecDirect(_)) => {
+                operation_result(vec![detail_column(Some(ColumnDetail {
+                    type_name: Some("first".to_owned()),
+                    ..Default::default()
+                }))])
+            }
+            Some(request::Body::MoreResults(_)) => {
+                operation_result(vec![detail_column(Some(malformed_detail()))])
+            }
+            _ => OperationResponse {
+                success: true,
+                ..Default::default()
+            },
+        });
+        assert_eq!(exec_direct_text(stmt, "SELECT 1"), SQL_SUCCESS);
+        let (return_code, buffer, length) = col_attribute_text(stmt, 1, SQL_DESC_TYPE_NAME, 64);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(&buffer[..length as usize], b"first");
+
+        assert_eq!(
+            unsafe { SQLMoreResults(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "HY000");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        assert!(statement.is_executed());
+        assert!(!statement.has_open_cursor());
+        assert_eq!(statement.ird().record_count(), 1);
+        let (return_code, buffer, length) = col_attribute_text(stmt, 1, SQL_DESC_TYPE_NAME, 64);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(&buffer[..length as usize], b"first");
+        let ird = handles::to_handle(statement.descriptor_handles()[2]);
+        let record = get_desc_rec_outputs(ird, 1);
+        assert_eq!(record.0, SQL_SUCCESS);
+        assert_eq!(&record.1[..record.2 as usize], b"c");
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_statement_sqlstate(stmt), "24000");
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn get_type_info_uses_the_detail_fallbacks() {
+        let (env, dbc, stmt) = connected_statement();
+        // SAFETY: the statement token is live; SQL_ALL_TYPES is host-local.
+        let return_code = unsafe {
+            SQLGetTypeInfo(
+                handles::to_handle(stmt.get()),
+                crate::odbc::type_info::SQL_ALL_TYPES,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+
+        let (return_code, buffer, length) = col_attribute_text(stmt, 1, SQL_DESC_TYPE_NAME, 64);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(&buffer[..length as usize], b"varchar");
+        let (return_code, buffer, length) =
+            col_attribute_text(stmt, 1, SQL_DESC_LOCAL_TYPE_NAME, 64);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(&buffer[..length as usize], b"varchar");
+        for field in [
+            SQL_DESC_CATALOG_NAME,
+            SQL_DESC_SCHEMA_NAME,
+            SQL_DESC_TABLE_NAME,
+            SQL_DESC_BASE_TABLE_NAME,
+            SQL_DESC_BASE_COLUMN_NAME,
+        ] {
+            let (return_code, buffer, length) = col_attribute_text(stmt, 1, field, 64);
+            assert_eq!(return_code, SQL_SUCCESS);
+            assert_eq!(length, 0);
+            assert_eq!(buffer[0], 0);
+        }
+        for (field, expected) in [
+            (SQL_DESC_UPDATABLE, 2),
+            (SQL_DESC_SEARCHABLE, 3),
+            (SQL_DESC_CASE_SENSITIVE, 0),
+            (SQL_DESC_AUTO_UNIQUE_VALUE, 0),
+            (SQL_DESC_FIXED_PREC_SCALE, 0),
+            (SQL_DESC_UNSIGNED, 1),
+            (SQL_DESC_NUM_PREC_RADIX, 0),
+        ] {
+            let (return_code, value) = col_attribute_numeric(stmt, 1, field);
+            assert_eq!(return_code, SQL_SUCCESS, "field {field}");
+            assert_eq!(value, expected, "field {field}");
+        }
+
+        let (return_code, buffer, length) = col_attribute_text(stmt, 2, SQL_DESC_TYPE_NAME, 64);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(&buffer[..length as usize], b"smallint");
+        for (field, expected) in [
+            (SQL_DESC_SEARCHABLE, 2),
+            (SQL_DESC_UNSIGNED, 0),
+            (SQL_DESC_NUM_PREC_RADIX, 10),
+        ] {
+            let (return_code, value) = col_attribute_numeric(stmt, 2, field);
+            assert_eq!(return_code, SQL_SUCCESS, "field {field}");
+            assert_eq!(value, expected, "field {field}");
+        }
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn close_cursor_restores_prepared_detail_values() {
+        let (env, dbc, stmt, _server) = detail_environment(|request| match &request.body {
+            Some(request::Body::Prepare(_)) => {
+                operation_result(vec![detail_column(Some(ColumnDetail {
+                    type_name: Some("prepared_name".to_owned()),
+                    ..Default::default()
+                }))])
+            }
+            Some(request::Body::Execute(_)) => {
+                operation_result(vec![detail_column(Some(ColumnDetail {
+                    type_name: Some("executed_name".to_owned()),
+                    ..Default::default()
+                }))])
+            }
+            _ => OperationResponse {
+                success: true,
+                ..Default::default()
+            },
+        });
+        assert_eq!(prepare_text(stmt, "SELECT 1"), SQL_SUCCESS);
+        let (return_code, buffer, length) = col_attribute_text(stmt, 1, SQL_DESC_TYPE_NAME, 64);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(&buffer[..length as usize], b"prepared_name");
+
+        assert_eq!(
+            unsafe { SQLExecute(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        let (return_code, buffer, length) = col_attribute_text(stmt, 1, SQL_DESC_TYPE_NAME, 64);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(&buffer[..length as usize], b"executed_name");
+
+        assert_eq!(
+            unsafe { SQLFreeStmt(handles::to_handle(stmt.get()), SQL_CLOSE) },
+            SQL_SUCCESS
+        );
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        assert!(!statement.has_open_cursor());
+        let (return_code, buffer, length) = col_attribute_text(stmt, 1, SQL_DESC_TYPE_NAME, 64);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(&buffer[..length as usize], b"prepared_name");
+        let (return_code, count) = num_result_cols(stmt);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(count, 1);
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn describe_col_and_get_desc_rec_ignore_column_detail() {
+        let (env, dbc, stmt) = connected_statement();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let base = Column {
+            name: "c".to_owned(),
+            type_code: i32::from(SQL_INTEGER),
+            column_size: 10,
+            decimal_digits: 0,
+            nullable: false,
+            nullability: Some(0),
+            detail: None,
+        };
+        let detailed = Column {
+            detail: Some(ColumnDetail {
+                type_name: Some("ignored_type".to_owned()),
+                local_type_name: Some("ignored_local".to_owned()),
+                base_catalog_name: Some("ignored_catalog".to_owned()),
+                base_schema_name: Some("ignored_schema".to_owned()),
+                base_table_name: Some("ignored_table".to_owned()),
+                base_column_name: Some("ignored_column".to_owned()),
+                updatable: Some(1),
+                searchable: Some(1),
+                case_sensitive: Some(true),
+                auto_unique_value: Some(true),
+                fixed_prec_scale: Some(true),
+                unsigned: Some(true),
+                num_prec_radix: Some(2),
+            }),
+            ..base.clone()
+        };
+        statement
+            .ird()
+            .materialize(&[base, detailed])
+            .expect("materialize");
+        statement.mark_executed(0);
+
+        let plain = describe_col_outputs(stmt, 1);
+        let described = describe_col_outputs(stmt, 2);
+        assert_eq!(plain.0, SQL_SUCCESS);
+        assert_eq!(plain, described);
+
+        let ird = handles::to_handle(statement.descriptor_handles()[2]);
+        let plain_record = get_desc_rec_outputs(ird, 1);
+        let detailed_record = get_desc_rec_outputs(ird, 2);
+        assert_eq!(plain_record.0, SQL_SUCCESS);
+        assert_eq!(plain_record, detailed_record);
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn non_ascii_type_name_ansi_and_wide_use_their_code_pages() {
+        let (env, dbc, stmt, _server) = detail_environment(|request| match &request.body {
+            Some(request::Body::ExecDirect(_)) => {
+                operation_result(vec![detail_column(Some(ColumnDetail {
+                    type_name: Some("a😀b".to_owned()),
+                    local_type_name: Some("l😀z".to_owned()),
+                    ..Default::default()
+                }))])
+            }
+            _ => OperationResponse {
+                success: true,
+                ..Default::default()
+            },
+        });
+        assert_eq!(exec_direct_text(stmt, "SELECT 1"), SQL_SUCCESS);
+
+        for (field, text) in [
+            (SQL_DESC_TYPE_NAME, "a😀b"),
+            (SQL_DESC_LOCAL_TYPE_NAME, "l😀z"),
+        ] {
+            let expected = crate::platform::encode_ansi(text);
+            assert!(
+                expected.contains(&b'?'),
+                "the active code page must replace the unrepresentable character"
+            );
+            let (return_code, buffer, length) = col_attribute_text(stmt, 1, field, 64);
+            assert_eq!(return_code, SQL_SUCCESS, "field {field}");
+            assert_eq!(length as usize, expected.len(), "field {field}");
+            assert_eq!(&buffer[..expected.len()], expected.as_slice());
+            assert_eq!(buffer[expected.len()], 0);
+
+            let units = wide_units(text);
+            let (return_code, wide, wide_length) = col_attribute_wide_bytes(stmt, 1, field, 64);
+            assert_eq!(return_code, SQL_SUCCESS, "field {field}");
+            assert_eq!(wide_length, (units.len() * 2) as SQLSMALLINT);
+            let wide_units: Vec<u16> = wide[..wide_length as usize]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
+                .collect();
+            assert_eq!(wide_units, units);
+            assert_eq!(
+                &wide[wide_length as usize..wide_length as usize + 2],
+                &[0, 0]
+            );
+        }
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn wide_column_detail_truncation_is_pair_safe() {
+        let (env, dbc, stmt, _server) = detail_environment(|request| match &request.body {
+            Some(request::Body::ExecDirect(_)) => {
+                operation_result(vec![detail_column(Some(ColumnDetail {
+                    type_name: Some("a😀b".to_owned()),
+                    ..Default::default()
+                }))])
+            }
+            _ => OperationResponse {
+                success: true,
+                ..Default::default()
+            },
+        });
+        assert_eq!(exec_direct_text(stmt, "SELECT 1"), SQL_SUCCESS);
+
+        // Six bytes leave four bytes for text: "a" plus the high surrogate
+        // would split the pair, so the writer backs off to "a" and the NUL.
+        let (return_code, buffer, length) =
+            col_attribute_wide_bytes(stmt, 1, SQL_DESC_TYPE_NAME, 6);
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(length, 8);
+        assert_eq!(&buffer[..4], &[b'a', 0, 0, 0]);
+        assert_eq!(first_statement_sqlstate(stmt), "01004");
+
+        // An odd byte length is rejected before anything is written.
+        let (return_code, buffer, _) = col_attribute_wide_bytes(stmt, 1, SQL_DESC_TYPE_NAME, 5);
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(first_statement_sqlstate(stmt), "HY090");
+        assert!(buffer.iter().all(|byte| *byte == 0xAA));
+        free_connected_statement(env, dbc, stmt);
+    }
+
     /// A sidecar that answers the handshake and fails every `free_cursor` with
     /// a non-fatal server rejection or a fatal unavailable status.
     struct FailingFreeCursor {
@@ -1896,6 +2696,7 @@ mod tests {
                 decimal_digits: 0,
                 nullable: true,
                 nullability: None,
+                detail: None,
             }],
         };
         let page = Page {

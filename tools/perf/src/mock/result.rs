@@ -183,6 +183,7 @@ fn column_nullable(
         decimal_digits,
         nullable,
         nullability: None,
+        detail: None,
     }
 }
 
@@ -519,6 +520,7 @@ pub fn catalog() -> (ResultMeta, Page) {
         decimal_digits: 0,
         nullable: true,
         nullability: None,
+        detail: None,
     };
     let result = ResultMeta {
         columns: vec![

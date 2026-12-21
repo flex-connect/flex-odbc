@@ -273,6 +273,7 @@ pub(crate) fn known_result(query: &str) -> Option<ResultMeta> {
                     decimal_digits: column.decimal_digits,
                     nullable: column.nullable,
                     nullability: known_nullability(column.nullable),
+                    detail: None,
                 })
                 .collect(),
         });

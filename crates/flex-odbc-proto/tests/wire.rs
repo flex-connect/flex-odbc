@@ -1,9 +1,9 @@
 //! Pins the live envelope encoding so a file split cannot change the wire.
 
 use flex_odbc_proto::{
-    CancelRequest, CancelResponse, Cell, Column, ConnectRequest, DecimalValue, Diagnostic,
-    EnumerateRequest, EnumerateResponse, EnumerateScope, ExecDirectRequest, ExecuteRequest,
-    FetchRequest, FreeStmtRequest, GetTablesRequest, HelloRequest, HelloResponse,
+    CancelRequest, CancelResponse, Cell, Column, ColumnDetail, ConnectRequest, DecimalValue,
+    Diagnostic, EnumerateRequest, EnumerateResponse, EnumerateScope, ExecDirectRequest,
+    ExecuteRequest, FetchRequest, FreeStmtRequest, GetTablesRequest, HelloRequest, HelloResponse,
     MoreResultsRequest, OperationResponse, OperationStatus, Page, Parameter, Request, Response,
     Result, Row, SetEnvAttrRequest, TimestampValue, Value, request, response, value,
 };
@@ -176,10 +176,107 @@ fn result_round_trips() {
             decimal_digits: 0,
             nullable: false,
             nullability: None,
+            detail: None,
         }],
     };
     let encoded = result.encode_to_vec();
     assert_eq!(Result::decode(encoded.as_slice()).expect("decode"), result);
+}
+
+#[test]
+fn column_detail_round_trips_with_every_field_present() {
+    let detail = ColumnDetail {
+        type_name: Some("uniqueidentifier".to_owned()),
+        local_type_name: Some("uuid".to_owned()),
+        base_catalog_name: Some("catalog".to_owned()),
+        base_schema_name: Some("dbo".to_owned()),
+        base_table_name: Some("customers".to_owned()),
+        base_column_name: Some("customer_id".to_owned()),
+        updatable: Some(1),
+        searchable: Some(3),
+        case_sensitive: Some(true),
+        auto_unique_value: Some(true),
+        fixed_prec_scale: Some(true),
+        unsigned: Some(false),
+        num_prec_radix: Some(10),
+    };
+    let column = Column {
+        name: "customer_id".to_owned(),
+        type_code: 4,
+        column_size: 10,
+        decimal_digits: 0,
+        nullable: false,
+        nullability: Some(0),
+        detail: Some(detail.clone()),
+    };
+    let encoded = column.encode_to_vec();
+    let decoded = Column::decode(encoded.as_slice()).expect("decode");
+    assert_eq!(decoded, column);
+    assert_eq!(decoded.detail, Some(detail));
+}
+
+#[test]
+fn column_detail_preserves_absent_and_present_fields() {
+    // A column with no detail carries no field 7.
+    let plain = Column {
+        name: "a".to_owned(),
+        ..Default::default()
+    };
+    assert_eq!(plain.encode_to_vec(), [0x0A, 0x01, b'a']);
+    assert_eq!(
+        Column::decode(plain.encode_to_vec().as_slice())
+            .expect("decode")
+            .detail,
+        None
+    );
+
+    // A present empty detail is a present message, distinct from an absent one.
+    let empty_detail = Column {
+        name: "a".to_owned(),
+        detail: Some(ColumnDetail::default()),
+        ..Default::default()
+    };
+    assert_eq!(empty_detail.encode_to_vec(), [0x0A, 0x01, b'a', 0x3A, 0x00]);
+    assert_eq!(
+        Column::decode(empty_detail.encode_to_vec().as_slice())
+            .expect("decode")
+            .detail,
+        Some(ColumnDetail::default())
+    );
+
+    // Presence is per field: a supplied empty string and a zero integer stay
+    // present, and every other field stays absent.
+    let partial = ColumnDetail {
+        type_name: Some(String::new()),
+        updatable: Some(0),
+        case_sensitive: Some(false),
+        ..Default::default()
+    };
+    let column = Column {
+        name: "a".to_owned(),
+        detail: Some(partial.clone()),
+        ..Default::default()
+    };
+    let decoded = Column::decode(column.encode_to_vec().as_slice()).expect("decode");
+    assert_eq!(decoded.detail, Some(partial));
+}
+
+#[test]
+fn unknown_fields_from_a_newer_sidecar_decode_on_the_older_schema() {
+    let column = Column {
+        name: "a".to_owned(),
+        detail: Some(ColumnDetail {
+            type_name: Some("int".to_owned()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut encoded = column.encode_to_vec();
+    // Append an unknown length-delimited field 8 and an unknown varint field 9.
+    encoded.extend_from_slice(&[0x42, 0x04, b'f', b'u', b't', b'u']);
+    encoded.extend_from_slice(&[0x48, 0x01]);
+    let decoded = Column::decode(encoded.as_slice()).expect("decode");
+    assert_eq!(decoded, column);
 }
 
 #[test]
@@ -503,6 +600,7 @@ fn pinned_result() -> Result {
             decimal_digits: 0,
             nullable: true,
             nullability: None,
+            detail: None,
         }],
     }
 }
@@ -546,6 +644,7 @@ fn operation_response_carries_result_and_page() {
             decimal_digits: 0,
             nullable: true,
             nullability: None,
+            detail: None,
         }],
     };
     let page = Page {

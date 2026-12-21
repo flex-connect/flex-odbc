@@ -89,7 +89,7 @@ const STATEMENT_ENTRYPOINTS: [&str; 63] = [
     "SQLCopyDesc",
 ];
 
-const STATEMENT_TESTS: [&str; 24] = [
+const STATEMENT_TESTS: [&str; 34] = [
     "header_field_ignores_rec_number_on_ard_and_explicit_descriptor",
     "cursor_name_copy_keeps_whole_encoded_characters",
     "catalog_pages_map_datetime_codes_and_binary_precision",
@@ -114,6 +114,16 @@ const STATEMENT_TESTS: [&str; 24] = [
     "need_data_blocks_the_statement_entrypoints",
     "invalid_statement_encoding_posts_22018",
     "a_release_failure_keeps_the_page_for_every_error_class",
+    "malformed_detail_in_prepare_leaves_empty_ird_and_unprepared",
+    "malformed_detail_in_exec_direct_leaves_no_ird",
+    "malformed_detail_in_execute_keeps_the_prepared_ird",
+    "malformed_detail_in_catalog_reply_leaves_an_empty_ird",
+    "malformed_detail_in_more_results_discards_the_current_result",
+    "get_type_info_uses_the_detail_fallbacks",
+    "close_cursor_restores_prepared_detail_values",
+    "describe_col_and_get_desc_rec_ignore_column_detail",
+    "non_ascii_type_name_ansi_and_wide_use_their_code_pages",
+    "wide_column_detail_truncation_is_pair_safe",
 ];
 
 const EXPORTED_SYMBOL_COUNT: usize = 92;

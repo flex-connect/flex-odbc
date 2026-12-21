@@ -64,6 +64,7 @@ fn integer_column(name: &str, nullable: bool, nullability: Option<i32>) -> Colum
         decimal_digits: 0,
         nullable,
         nullability,
+        detail: None,
     }
 }
 

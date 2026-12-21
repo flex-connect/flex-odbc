@@ -176,6 +176,12 @@ SQLBindParameter; the owning statement's SQLGetStmtAttr handle reads. Setup
 return codes are skipped by `step_matches`. The two aliased scenarios use
 SQLExecDirectW because the ANSI code page cannot encode U+1F600.
 
+`SQLGetDescRecW` reports only its seven fixed record fields (Name, Type,
+SubType, Length, Precision, Scale, Nullable); the additive `ColumnDetail`
+fields (ADR 0029 / Phase 10 Slice 1) are not exposed by this entrypoint, and a
+result with `detail` present or absent produces identical seven-field outputs.
+The detail fields are observable through `SQLGetDescFieldW`/`SQLColAttributeW`.
+
 ## Replay plan
 - Units decision: the reference page says `BufferLength` and `StringLengthPtr`
   count "characters", and the capture agrees that `SQLGetDescRecW` counts

@@ -867,6 +867,40 @@ rows without resending descriptors.
   for `SQL_NULLABLE`, so a host that predates the field never reports a
   nullable column as not nullable. Send the result once, with the prepare,
   execute, or catalog reply.
+- `Column.detail` is an optional `ColumnDetail` carrying per-column descriptor
+  detail as proto3 `optional` fields: `type_name`, `local_type_name`,
+  `base_catalog_name`, `base_schema_name`, `base_table_name`,
+  `base_column_name`, `updatable`, `searchable`, `case_sensitive`,
+  `auto_unique_value`, `fixed_prec_scale`, `unsigned`, and `num_prec_radix`.
+  The field is additive with no `PROTOCOL_VERSION` bump: an old sidecar omits
+  `detail` and an old host ignores field 7. An absent `detail` or an absent
+  field uses the host fallback; a present empty string is a value, not
+  absence. A supplied value is stored verbatim (no cross-validation against
+  `type_code`). `base_table_name` supplies both `SQL_DESC_TABLE_NAME` and
+  `SQL_DESC_BASE_TABLE_NAME`; `local_type_name` falls back to the supplied
+  `type_name`, then `type_name(type_code)`. The host fallbacks when a field is
+  absent are:
+
+  | Descriptor field | Fallback |
+  |---|---|
+  | `SQL_DESC_TYPE_NAME` | `type_name(type_code)`: `char`, `varchar`, `nchar`, `nvarchar`, `numeric`, `decimal`, `int`, `smallint`, `tinyint`, `bigint`, `float`, `real`, `double`, `bit`, `date`, `time`, `datetime` (timestamps), `binary`, `varbinary`; otherwise `""` (including `SQL_GUID`) |
+  | `SQL_DESC_LOCAL_TYPE_NAME` | supplied `local_type_name`, else supplied `type_name`, else `type_name(type_code)` |
+  | `SQL_DESC_CATALOG_NAME`, `SQL_DESC_SCHEMA_NAME`, `SQL_DESC_TABLE_NAME`, `SQL_DESC_BASE_TABLE_NAME`, `SQL_DESC_BASE_COLUMN_NAME` | `""` |
+  | `SQL_DESC_UPDATABLE` | `2` (`SQL_ATTR_READWRITE_UNKNOWN`) |
+  | `SQL_DESC_SEARCHABLE` | `3` for the character family, else `2` |
+  | `SQL_DESC_CASE_SENSITIVE`, `SQL_DESC_AUTO_UNIQUE_VALUE`, `SQL_DESC_FIXED_PREC_SCALE` | `0` |
+  | `SQL_DESC_UNSIGNED` | `0` for exact or approximate numeric, else `1` (including `SQL_BIT`) |
+  | `SQL_DESC_NUM_PREC_RADIX` | `2` for approximate numeric, `10` for exact numeric or `SQL_BIT`, else `0` |
+
+  Malformed present values are `updatable` outside `{0,1,2}`, `searchable`
+  outside `{0,1,2,3}`, and `num_prec_radix` outside `{0,2,10}` (including
+  negative); strings and booleans have no malformed case. A malformed detail
+  value in any column rejects the whole result through the materialize gate:
+  the operation returns `SQL_ERROR`/`HY000` ("The sidecar returned an invalid
+  column detail"), no result or cursor is installed, and no partial fallback is
+  applied. `SQLDescribeCol`/`W` and `SQLGetDescRec`/`W` do not expose detail
+  fields; `SQLColAttribute`/`W` and `SQLGetDescField`/`W` do. The mock
+  sidecar's default replies omit `detail`.
 - `OperationResponse.page` is a `Page` with `rows`, `has_more`, `first_row`,
   and `row_count`. `first_row` is the 1-based row number of `rows[0]` and
   `row_count` is the total snapshot size. A forward-only cursor ignores both;

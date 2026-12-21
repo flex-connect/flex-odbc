@@ -82,6 +82,29 @@ pub struct DescriptorRecord {
     pub binding: RecordBinding,
     /// Fields the application set directly with `SQLSetDescField`.
     pub overrides: RecordOverrides,
+    /// The column detail metadata resolved once when the record is created:
+    /// each supplied wire value, or the host's derived fallback when absent.
+    detail: ResolvedColumnDetail,
+}
+
+/// Why a result's column metadata could not be materialized into the IRD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaterializeError {
+    /// `Column.nullability` is present outside `SQL_NO_NULLS`/`SQL_NULLABLE`/
+    /// `SQL_NULLABLE_UNKNOWN`.
+    Nullability,
+    /// A present `ColumnDetail` numeric field is outside its valid value set.
+    Detail,
+}
+
+impl MaterializeError {
+    /// The diagnostic message for the malformed reply.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Nullability => "The sidecar returned an invalid column nullability",
+            Self::Detail => "The sidecar returned an invalid column detail",
+        }
+    }
 }
 
 /// The ODBC nullability a wire `Column` carries, or `None` when field 6 is
@@ -99,13 +122,111 @@ pub fn column_nullability(column: &Column) -> Option<SQLSMALLINT> {
     }
 }
 
+/// Whether a wire `Column`'s present detail values are all within their valid
+/// value sets. Strings and booleans have no malformed case; `updatable` must
+/// be 0/1/2, `searchable` 0/1/2/3, and `num_prec_radix` 0/2/10.
+pub fn column_detail_valid(column: &Column) -> bool {
+    let Some(detail) = &column.detail else {
+        return true;
+    };
+    detail.updatable.is_none_or(|value| matches!(value, 0..=2))
+        && detail.searchable.is_none_or(|value| matches!(value, 0..=3))
+        && detail
+            .num_prec_radix
+            .is_none_or(|value| matches!(value, 0 | 2 | 10))
+}
+
+/// The column detail descriptor values resolved once per record: the supplied
+/// wire value when present, otherwise the host's derived fallback.
+#[derive(Debug, Clone)]
+struct ResolvedColumnDetail {
+    type_name: String,
+    local_type_name: String,
+    catalog_name: String,
+    schema_name: String,
+    table_name: String,
+    base_column_name: String,
+    updatable: SQLLEN,
+    searchable: SQLLEN,
+    case_sensitive: SQLLEN,
+    auto_unique_value: SQLLEN,
+    fixed_prec_scale: SQLLEN,
+    unsigned: SQLLEN,
+    num_prec_radix: SQLLEN,
+}
+
+impl ResolvedColumnDetail {
+    fn resolve(column: &Column) -> Self {
+        let type_code = concise_type(column.type_code);
+        let family = ColumnFamily::of(type_code);
+        let detail = column.detail.as_ref();
+        let supplied_type_name = detail.and_then(|detail| detail.type_name.clone());
+        let fallback_type_name = || type_name(type_code).to_owned();
+        let type_name_value = supplied_type_name
+            .clone()
+            .unwrap_or_else(fallback_type_name);
+        let local_type_name = detail
+            .and_then(|detail| detail.local_type_name.clone())
+            .or(supplied_type_name)
+            .unwrap_or_else(fallback_type_name);
+        let text = |value: Option<&String>| value.cloned().unwrap_or_default();
+        let flag = |value: bool| if value { 1 } else { 0 };
+        let number = |value: i32| value as SQLLEN;
+        Self {
+            type_name: type_name_value,
+            local_type_name,
+            catalog_name: text(detail.and_then(|detail| detail.base_catalog_name.as_ref())),
+            schema_name: text(detail.and_then(|detail| detail.base_schema_name.as_ref())),
+            table_name: text(detail.and_then(|detail| detail.base_table_name.as_ref())),
+            base_column_name: text(detail.and_then(|detail| detail.base_column_name.as_ref())),
+            updatable: detail.and_then(|detail| detail.updatable).map_or(2, number),
+            searchable: detail
+                .and_then(|detail| detail.searchable)
+                .map_or_else(|| if family.is_character() { 3 } else { 2 }, number),
+            case_sensitive: detail
+                .and_then(|detail| detail.case_sensitive)
+                .map_or(0, flag),
+            auto_unique_value: detail
+                .and_then(|detail| detail.auto_unique_value)
+                .map_or(0, flag),
+            fixed_prec_scale: detail
+                .and_then(|detail| detail.fixed_prec_scale)
+                .map_or(0, flag),
+            unsigned: detail.and_then(|detail| detail.unsigned).map_or_else(
+                || {
+                    if matches!(
+                        family,
+                        ColumnFamily::ExactNumeric | ColumnFamily::ApproximateNumeric
+                    ) {
+                        0
+                    } else {
+                        1
+                    }
+                },
+                flag,
+            ),
+            num_prec_radix: detail.and_then(|detail| detail.num_prec_radix).map_or_else(
+                || match family {
+                    ColumnFamily::ApproximateNumeric => 2,
+                    ColumnFamily::ExactNumeric | ColumnFamily::Bit => 10,
+                    _ => 0,
+                },
+                number,
+            ),
+        }
+    }
+}
+
 impl DescriptorRecord {
-    /// A record with no application binding (the IRD's shape).
+    /// A record with no application binding (the IRD's shape). The column
+    /// detail fields are resolved once here from the wire `Column`.
     pub fn metadata(column: Column) -> Self {
+        let detail = ResolvedColumnDetail::resolve(&column);
         Self {
             column,
             binding: RecordBinding::None,
             overrides: RecordOverrides::default(),
+            detail,
         }
     }
 
@@ -217,40 +338,13 @@ impl DescriptorRecord {
             SQL_DESC_LENGTH => self.length(type_code, family),
             SQL_COLUMN_LENGTH | SQL_DESC_OCTET_LENGTH => self.octet_length(type_code, family),
             SQL_DESC_DISPLAY_SIZE => self.display_size(type_code, family),
-            // Unsigned applies to nonnumeric types; the signed numeric types
-            // this driver reports are SQL_FALSE.
-            SQL_DESC_UNSIGNED => {
-                if matches!(
-                    family,
-                    ColumnFamily::ExactNumeric | ColumnFamily::ApproximateNumeric
-                ) {
-                    0
-                } else {
-                    1
-                }
-            }
-            // A simple base-column select is `SQL_ATTR_READWRITE_UNKNOWN`; the
-            // wire carries no updatability information.
-            SQL_DESC_UPDATABLE => 2,
-            SQL_DESC_SEARCHABLE => {
-                if family.is_character() {
-                    3
-                } else {
-                    2
-                }
-            }
-            // The fixture's collation is case-insensitive and the wire carries
-            // no collation information.
-            SQL_DESC_CASE_SENSITIVE => 0,
-            SQL_DESC_AUTO_UNIQUE_VALUE => 0,
-            // SQL_BIT is grouped with the exact numeric types by the column
-            // size appendix and SQL Server reports radix 10 for it.
-            SQL_DESC_NUM_PREC_RADIX => match family {
-                ColumnFamily::ApproximateNumeric => 2,
-                ColumnFamily::ExactNumeric | ColumnFamily::Bit => 10,
-                _ => 0,
-            },
-            SQL_DESC_FIXED_PREC_SCALE => 0,
+            SQL_DESC_UNSIGNED => self.detail.unsigned,
+            SQL_DESC_UPDATABLE => self.detail.updatable,
+            SQL_DESC_SEARCHABLE => self.detail.searchable,
+            SQL_DESC_CASE_SENSITIVE => self.detail.case_sensitive,
+            SQL_DESC_AUTO_UNIQUE_VALUE => self.detail.auto_unique_value,
+            SQL_DESC_NUM_PREC_RADIX => self.detail.num_prec_radix,
+            SQL_DESC_FIXED_PREC_SCALE => self.detail.fixed_prec_scale,
             SQL_DESC_UNNAMED => {
                 if self.column.name.is_empty() {
                     1
@@ -274,14 +368,12 @@ impl DescriptorRecord {
                 .clone()
                 .unwrap_or_else(|| self.column.name.clone()),
             SQL_DESC_LABEL => self.column.name.clone(),
-            SQL_DESC_TYPE_NAME | SQL_DESC_LOCAL_TYPE_NAME => type_name(type_code).to_owned(),
-            // The wire carries no source names for a simple column select, so
-            // the reference's "cannot be determined" fallback is empty.
-            SQL_DESC_TABLE_NAME
-            | SQL_DESC_BASE_COLUMN_NAME
-            | SQL_DESC_BASE_TABLE_NAME
-            | SQL_DESC_SCHEMA_NAME
-            | SQL_DESC_CATALOG_NAME => String::new(),
+            SQL_DESC_TYPE_NAME => self.detail.type_name.clone(),
+            SQL_DESC_LOCAL_TYPE_NAME => self.detail.local_type_name.clone(),
+            SQL_DESC_TABLE_NAME | SQL_DESC_BASE_TABLE_NAME => self.detail.table_name.clone(),
+            SQL_DESC_BASE_COLUMN_NAME => self.detail.base_column_name.clone(),
+            SQL_DESC_SCHEMA_NAME => self.detail.schema_name.clone(),
+            SQL_DESC_CATALOG_NAME => self.detail.catalog_name.clone(),
             SQL_DESC_LITERAL_PREFIX => literal_prefix(family).to_owned(),
             SQL_DESC_LITERAL_SUFFIX => literal_suffix(family).to_owned(),
             _ => return None,

@@ -1671,3 +1671,246 @@ fn col_attribute_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 }
+
+/// `SQLColAttribute`/`W` through the real DLL for the column detail fields:
+/// numeric fields report the Part 3 fallbacks, character fields report
+/// `StringLengthPtr` in bytes, and the wide form counts `BufferLength` in
+/// bytes with pair-safe truncation and `HY090` on an odd byte length.
+#[test]
+fn column_detail_col_attribute_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let col_attribute: Symbol<'_, ColAttributeFn> =
+        unsafe { library.get(b"SQLColAttribute\0") }.expect("SQLColAttribute");
+    let col_attribute_w: Symbol<'_, ColAttributeFn> =
+        unsafe { library.get(b"SQLColAttributeW\0") }.expect("SQLColAttributeW");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        let mut sql = b"select customer_id, name from customers order by customer_id\0".to_vec();
+        assert_eq!(exec_direct(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
+
+        for (column, fields) in [
+            (
+                1,
+                [
+                    (SQL_DESC_UNSIGNED, 0),
+                    (SQL_DESC_SEARCHABLE, 2),
+                    (SQL_DESC_FIXED_PREC_SCALE, 0),
+                    (SQL_DESC_UPDATABLE, 2),
+                    (SQL_DESC_CASE_SENSITIVE, 0),
+                    (SQL_DESC_AUTO_UNIQUE_VALUE, 0),
+                    (SQL_DESC_NUM_PREC_RADIX, 10),
+                ],
+            ),
+            (
+                2,
+                [
+                    (SQL_DESC_UNSIGNED, 1),
+                    (SQL_DESC_SEARCHABLE, 3),
+                    (SQL_DESC_FIXED_PREC_SCALE, 0),
+                    (SQL_DESC_UPDATABLE, 2),
+                    (SQL_DESC_CASE_SENSITIVE, 0),
+                    (SQL_DESC_AUTO_UNIQUE_VALUE, 0),
+                    (SQL_DESC_NUM_PREC_RADIX, 0),
+                ],
+            ),
+        ] {
+            for (field, expected) in fields {
+                let mut value: isize = -1;
+                assert_eq!(
+                    col_attribute(
+                        stmt,
+                        column,
+                        field,
+                        std::ptr::null_mut(),
+                        0,
+                        std::ptr::null_mut(),
+                        &mut value,
+                    ),
+                    SQL_SUCCESS,
+                    "SQLColAttribute column {column} field {field}"
+                );
+                assert_eq!(value, expected, "column {column} field {field}");
+                let mut wide_value: isize = -1;
+                assert_eq!(
+                    col_attribute_w(
+                        stmt,
+                        column,
+                        field,
+                        std::ptr::null_mut(),
+                        0,
+                        std::ptr::null_mut(),
+                        &mut wide_value,
+                    ),
+                    SQL_SUCCESS,
+                    "SQLColAttributeW column {column} field {field}"
+                );
+                assert_eq!(wide_value, expected, "wide column {column} field {field}");
+            }
+        }
+
+        let mut ansi = [0u8; 64];
+        let mut ansi_length: i16 = -1;
+        for (field, expected) in [
+            (SQL_DESC_TYPE_NAME, &b"nvarchar"[..]),
+            (SQL_DESC_LOCAL_TYPE_NAME, &b"nvarchar"[..]),
+            (SQL_DESC_CATALOG_NAME, &b""[..]),
+            (SQL_DESC_SCHEMA_NAME, &b""[..]),
+            (SQL_DESC_TABLE_NAME, &b""[..]),
+            (SQL_DESC_BASE_TABLE_NAME, &b""[..]),
+            (SQL_DESC_BASE_COLUMN_NAME, &b""[..]),
+        ] {
+            ansi.fill(0xAA);
+            assert_eq!(
+                col_attribute(
+                    stmt,
+                    2,
+                    field,
+                    ansi.as_mut_ptr().cast(),
+                    ansi.len() as i16,
+                    &mut ansi_length,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS,
+                "field {field}"
+            );
+            assert_eq!(ansi_length as usize, expected.len(), "field {field}");
+            assert_eq!(&ansi[..expected.len()], expected, "field {field}");
+            assert_eq!(ansi[expected.len()], 0, "field {field}");
+        }
+
+        let mut wide_buffer = [0xABCDu16; 64];
+        let mut wide_length: i16 = -1;
+        for (field, expected) in [
+            (SQL_DESC_TYPE_NAME, &b"nvarchar"[..]),
+            (SQL_DESC_LOCAL_TYPE_NAME, &b"nvarchar"[..]),
+            (SQL_DESC_TABLE_NAME, &b""[..]),
+            (SQL_DESC_BASE_TABLE_NAME, &b""[..]),
+        ] {
+            wide_buffer.fill(0xABCD);
+            assert_eq!(
+                col_attribute_w(
+                    stmt,
+                    2,
+                    field,
+                    wide_buffer.as_mut_ptr().cast(),
+                    (wide_buffer.len() * 2) as i16,
+                    &mut wide_length,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS,
+                "field {field}"
+            );
+            let expected_units: Vec<u16> = std::str::from_utf8(expected)
+                .expect("ASCII")
+                .encode_utf16()
+                .collect();
+            assert_eq!(
+                wide_length as usize,
+                expected_units.len() * 2,
+                "field {field}"
+            );
+            assert_eq!(
+                &wide_buffer[..expected_units.len()],
+                expected_units.as_slice(),
+                "field {field}"
+            );
+            assert_eq!(wide_buffer[expected_units.len()], 0, "field {field}");
+        }
+
+        // Six bytes keep two units plus the NUL and report the full 16-byte
+        // count; an odd byte length is HY090.
+        wide_buffer.fill(0xABCD);
+        assert_eq!(
+            col_attribute_w(
+                stmt,
+                2,
+                SQL_DESC_TYPE_NAME,
+                wide_buffer.as_mut_ptr().cast(),
+                6,
+                &mut wide_length,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(wide_length, 16);
+        assert_eq!(&wide_buffer[..3], &[b'n' as u16, b'v' as u16, 0]);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01004"
+        );
+        assert_eq!(
+            col_attribute_w(
+                stmt,
+                2,
+                SQL_DESC_TYPE_NAME,
+                wide_buffer.as_mut_ptr().cast(),
+                7,
+                &mut wide_length,
+                std::ptr::null_mut(),
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY090"
+        );
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
