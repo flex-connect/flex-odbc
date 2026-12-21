@@ -869,6 +869,21 @@ mod tests {
     }
 
     #[test]
+    fn a_host_only_or_idle_closed_environment_does_not_support_raw_sql() {
+        let env = Environment::new();
+        assert!(
+            !env.supports_raw_sql(),
+            "a host-only environment reports the default false"
+        );
+
+        env.channel.mark_idle_closed();
+        assert!(
+            !env.supports_raw_sql(),
+            "an idle-closed environment reports the default false"
+        );
+    }
+
+    #[test]
     fn the_app_sql_type_follows_the_odbc_version() {
         let env = Environment::new();
         // The default is SQL_OV_ODBC3: the 3.x datetime codes are unchanged.

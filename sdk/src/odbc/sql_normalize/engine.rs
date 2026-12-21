@@ -429,6 +429,39 @@ mod tests {
     }
 
     #[test]
+    fn bracket_identifiers_off_treats_bracket_as_text() {
+        let rules = ScanRules {
+            bracket_identifiers: false,
+        };
+        let units: Vec<u16> = "SELECT [col] FROM [t]".encode_utf16().collect();
+        let tokens = scan_units(&units, &rules);
+        assert_eq!(tokens.len(), 1, "the whole input is one ordinary text span");
+        assert_eq!(tokens[0].kind, TokenKind::Text);
+        assert_eq!((tokens[0].start, tokens[0].end), (0, units.len()));
+        assert!(tokens[0].terminated);
+
+        // `starts_construct` agrees: `[` opens no construct when the rule is
+        // off, and still opens one when it is on.
+        assert!(!starts_construct(&units, 7, &rules));
+        assert!(starts_construct(
+            &units,
+            7,
+            &ScanRules {
+                bracket_identifiers: true,
+            }
+        ));
+
+        // Other preserved constructs are still recognized with brackets off.
+        let mixed: Vec<u16> = "SELECT 'a' FROM [t]".encode_utf16().collect();
+        let tokens = scan_units(&mixed, &rules);
+        let kinds: Vec<TokenKind> = tokens.iter().map(|token| token.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![TokenKind::Text, TokenKind::StringLiteral, TokenKind::Text]
+        );
+    }
+
+    #[test]
     fn bracket_identifier_context_boundaries() {
         let allowed = [
             "", " ", "\t", "\r", "\n", "(", ",", ".", ";", "+", "-", "*", "/", "%", "=", "<", ">",

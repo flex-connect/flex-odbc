@@ -187,7 +187,21 @@ impl Normalizer {
     /// invalid bytes return `None`. The decoded text is normalized once and
     /// returned directly, with no re-encode/decode round trip.
     pub(crate) fn normalize_ansi(&self, bytes: &[u8], mode: Mode) -> Option<String> {
-        let text = crate::platform::decode_ansi_strict(bytes)?;
+        self.normalize_ansi_with(bytes, mode, crate::platform::decode_ansi_strict)
+    }
+
+    /// The `normalize_ansi` pipeline with an injected strict decoder.
+    ///
+    /// Production passes `platform::decode_ansi_strict`; the
+    /// code-page-parameterized tests pass a decoder for a code page that has
+    /// invalid bytes so the decode-failure path runs on any active code page.
+    fn normalize_ansi_with(
+        &self,
+        bytes: &[u8],
+        mode: Mode,
+        decode: fn(&[u8]) -> Option<String>,
+    ) -> Option<String> {
+        let text = decode(bytes)?;
         let units: Vec<u16> = text.encode_utf16().collect();
         let normalized = self.normalize_units(&units, mode);
         String::from_utf16(&normalized).ok()
@@ -700,6 +714,33 @@ mod tests {
             None
         );
         assert_eq!(normalizer.normalize_ansi(&[invalid], Mode::Raw), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn normalize_ansi_decode_failure_both_modes_on_any_code_page() {
+        use windows_sys::Win32::Globalization::CP_UTF8;
+
+        // CP1252 defines every byte, so exercise the strict-decode `None`
+        // path through the code-page-parameterized decoder with UTF-8 and an
+        // invalid byte.
+        let decode = |bytes: &[u8]| crate::platform::decode_code_page_strict(CP_UTF8, bytes);
+        let normalizer = Normalizer::for_dialect(SqlDialect::Tsql);
+        assert_eq!(
+            normalizer.normalize_ansi_with(&[0xFF], Mode::Normalized, decode),
+            None
+        );
+        assert_eq!(
+            normalizer.normalize_ansi_with(&[0xFF], Mode::Raw, decode),
+            None
+        );
+        // Valid bytes still decode and pass through in raw mode.
+        assert_eq!(
+            normalizer
+                .normalize_ansi_with("café".as_bytes(), Mode::Raw, decode)
+                .as_deref(),
+            Some("café")
+        );
     }
 
     #[test]
