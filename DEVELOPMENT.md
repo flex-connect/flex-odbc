@@ -810,23 +810,26 @@ against `sha` on `push` to `main`, and sets `docs_only` only when every changed
 path is under `docs/` or ends in `.md`. Paths under `.claude/`, `config/`,
 `scripts/`, and `.github/` always count as code even when they hold markdown;
 an all-zero `before`, a diff that cannot be computed, and any other path also
-count as code. `build`, `test`, `conformance`, the client simulator, ABI, and
-sample jobs all skip through a job-level `if:` on that output.
+count as code. `build` and `conformance` skip through a job-level `if:` on that
+output, and the artifact consumers skip because `build` is skipped.
 
-The fast checks gate the slow jobs so a failure stops the run early. `build`
-and `conformance` need `docs_checks` and `scripts_selftest` and skip when
-either fails; the artifact consumers (`test`, `client-simulator`, `abi-test`,
-the three sample jobs, `installer_build`, `installer_test`, and `dev_bundle`)
-need `build` and `dependency_scan` and run only when `build` succeeded and
-`dependency_scan` did not fail. The `if:` conditions use `!cancelled()` plus
-explicit `needs.<job>.result` checks instead of the implicit `success()`,
-because `scripts_selftest` is skipped when no `scripts/` path changed and the
-implicit check would skip `build` too. A skipped required check counts as a
-pass for branch protection, so `Docs checks`, `Script self-tests`, and `Build`
-are themselves required checks: a failure in one of them blocks the merge even
-though the jobs it skipped report skipped. `dependency_scan` and
-`scripts_selftest` also run when `changes` fails, so a failed change detection
-cannot silently skip a required check.
+`build` needs only `changes` and skips on a documentation-only diff or a
+scheduled run; the artifact consumers (`test`, `client-simulator`, `abi-test`,
+the three sample jobs, `installer_build`, and `dev_bundle`) need only `build`,
+and `installer_test` needs only `installer_build`. Those jobs keep the implicit
+`success()` check, so a failed or skipped prerequisite skips them without a
+hand-written condition. `docs_checks`, `scripts_selftest`, `dependency_scan`,
+and `conformance` are independent parallel checks that gate nothing:
+`docs_checks` and `scripts_selftest` each take minutes on their own runners,
+so the build does not wait for them; `conformance` compiles from the shared
+Cargo cache, consumes no Build artifact, and is the long pole, so gating it on
+other jobs would only lengthen the run; `dependency_scan` produces no artifact.
+A skipped required check counts as a pass for branch protection, so
+`Docs checks`, `Script self-tests`, `Build`, `Conformance tests`, and
+`Dependency scan` are themselves required checks: a failure in one of them
+blocks the merge even though the jobs it skipped report skipped.
+`dependency_scan` and `scripts_selftest` also run when `changes` fails, so a
+failed change detection cannot silently skip a required check.
 
 The
 workflow trigger is never filtered: a skipped job is reported as skipped and
