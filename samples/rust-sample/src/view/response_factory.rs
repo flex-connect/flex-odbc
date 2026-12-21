@@ -244,6 +244,8 @@ impl ResponseFactory {
             supports_enumeration: false,
             // The CSV backend accepts and emits the 128-bit decimal wire form.
             supports_wide_decimal: true,
+            // The sample stays on the host-normalized path (ADR 0022 §8).
+            supports_raw_sql: false,
             unimplemented_functions: UNIMPLEMENTED_FUNCTIONS
                 .iter()
                 .map(|function| (*function).to_owned())

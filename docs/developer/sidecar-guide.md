@@ -483,27 +483,66 @@ The policy is synchronous and in-process, and must be cheap and non-blocking;
 an external decision service is out of scope. The SDKs ship no policy language,
 role model, or configuration file.
 
-# 5b. SQL text on the wire: normalized ANSI
+# 5b. SQL text on the wire: normalized ANSI or raw opt-out
 
-SQL text is always normalized before the wire (ADR 0017). Every SQL-bearing
-host entrypoint normalizes the application's text before it builds the request,
-so `ExecDirectRequest.query` and `PrepareRequest.query` carry the ANSI subset
-below, and `SQLNativeSql`/`SQLNativeSqlW` return that same normalized text
-host-locally with no round trip. There is no capability bit, no driver-key
-opt-in, and no raw branch: normalization is unconditional, and text the
-normalizer does not recognize passes through unchanged.
+By default the host normalizes SQL text before the wire (ADR 0022). Every
+SQL-bearing host entrypoint applies the connection's dialect profile before it
+builds the request, so `ExecDirectRequest.query` and `PrepareRequest.query`
+carry the host-normalized text, and `SQLNativeSql`/`SQLNativeSqlW` return the
+same text host-locally with no round trip. The target is strict
+ANSI/non-ODBC; text the normalizer does not recognize passes through unchanged.
+
+A sidecar that owns dialect handling can opt out with
+`HelloResponse.supports_raw_sql = 17` (proto3 default false = normalized; no
+`HelloRequest` mirror and no `PROTOCOL_VERSION` bump). When the bit is true the
+host forwards the application's raw SQL text and the profile's rewrites and
+translator are skipped, but the strict encoding validation still runs: invalid
+`CP_ACP` bytes in an ANSI entrypoint and a lone surrogate in a wide wire
+entrypoint are still `SQL_ERROR`/`22018` with no request. `SQLNativeSql`/
+`SQLNativeSqlW` return the raw text in that mode; `SQLNativeSqlW` still
+preserves lone surrogates.
 
 The protocol version stays 1. `HelloResponse` field 12 formerly carried
 `supports_normalized_sql`; it is removed and reserved, so a sidecar must neither
 read nor advertise it.
 
+## Dialect profiles and `SqlDialect`
+
+The `SqlDialect` key selects the connection's input profile. The driver key
+`SqlDialect` (absent, empty, or whitespace-only = `tsql`) is validated at
+configuration load; a connection-string or DSN `SqlDialect` value (ASCII
+case-insensitive key, explicit wins over the DSN) overrides it per connection.
+Values are `tsql`, `postgres`, and `ansi` (trimmed, ASCII case-insensitive).
+An unknown non-empty value at either place is `SQL_ERROR`/`IM001` with no
+`connect` request.
+
+| Profile | Rewrites | Translator | Bracketed identifiers |
+|---|---|---|---|
+| `tsql` (default) | T-SQL/ODBC mappings below | none | preserved (`[...]`) |
+| `postgres` | none (stage 1 pass-through) | none | not preserved |
+| `ansi` | none (stage 1 pass-through) | none | not preserved |
+
+Stage 1 registers the `postgres` and `ansi` profiles with no rewrites, so they
+forward the application text unchanged (including `[col]`, `TOP`, `COUNT_BIG`,
+and `{fn CONVERT}`); the ANSI/ODBC and PostgreSQL rewrites are later stages.
+Under a profile that does not preserve bracketed identifiers, `[` is ordinary
+text, so `SQLNumParams` counts a `?` after it as a marker.
+
+`SQLNumParams` uses the same preserved-construct rules as the connection's
+profile: literals, double-quoted identifiers, comments, and — only when the
+profile preserves bracketed identifiers and the `bracket_starts_identifier`
+predicate holds — bracketed identifiers are skipped. `select [?] from t`
+therefore reports 0 under `tsql` and 1 under `postgres`/`ansi`;
+`select ARRAY[?] from t` reports 1 under `tsql` because the `[` is a subscript.
+
 ## What the host normalizes
 
-Every SQL-bearing host entrypoint normalizes its text before building a
-request: `SQLExecDirect`/`SQLExecDirectW`, `SQLPrepare`/`SQLPrepareW`,
-`SQLNativeSql`/`SQLNativeSqlW`, and any future path that forwards SQL text.
+Every SQL-bearing host entrypoint applies the connection's profile before
+building a request: `SQLExecDirect`/`SQLExecDirectW`,
+`SQLPrepare`/`SQLPrepareW`, `SQLNativeSql`/`SQLNativeSqlW`, and any future path
+that forwards SQL text.
 
-The normalizer is conservative, not a translator or validator:
+The `tsql` normalizer is conservative, not a translator or validator:
 
 - It rewrites only the constructs in the tables below. Anything it does not
   recognize passes through unchanged, byte for byte; it never rejects or

@@ -122,12 +122,14 @@ message HelloResponse {
     bool supports_bookmarks = 10; // the sidecar can serve bookmark fetches (with static)
     bool supports_set_pos = 11; // the sidecar can serve positioned update/delete/refresh
     // Field 12 held the removed negotiated-normalization capability; the host
-    // now normalizes unconditionally (ADR 0017 §7). Do not reuse this number.
+    // normalizes by default and the sidecar opts out with supports_raw_sql
+    // (ADR 0022 §4). Do not reuse this number.
     reserved 12;
     repeated string unimplemented_functions = 13; // ODBC functions the sidecar does not implement (ADR 0015)
     bool supports_certificate_auth = 14; // the sidecar can load a certificate
     bool supports_enumeration = 15; // the sidecar can answer EnumerateRequest
     bool supports_wide_decimal = 16; // the sidecar reads/writes DecimalValue.unscaled_be
+    bool supports_raw_sql = 17; // the sidecar accepts raw SQL text and owns dialect handling
 }
 
 // Out-of-band cancellation of one in-flight data request (ADR 0002).

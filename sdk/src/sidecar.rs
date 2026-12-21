@@ -117,6 +117,7 @@ pub struct SidecarCapabilities {
     pub supports_set_pos: bool,
     pub supports_enumeration: bool,
     pub supports_wide_decimal: bool,
+    pub supports_raw_sql: bool,
     pub unimplemented: FunctionBitmap,
 }
 
@@ -158,6 +159,7 @@ impl From<&HelloResponse> for SidecarCapabilities {
             supports_set_pos: hello.supports_set_pos,
             supports_enumeration: hello.supports_enumeration,
             supports_wide_decimal: hello.supports_wide_decimal,
+            supports_raw_sql: hello.supports_raw_sql,
             unimplemented: FunctionBitmap::from_names(&hello.unimplemented_functions),
         }
     }
@@ -1281,6 +1283,16 @@ mod tests {
             "{text}"
         );
         assert!(text.ends_with(expected), "{text}");
+    }
+
+    #[test]
+    fn sidecar_capabilities_copies_supports_raw_sql() {
+        let hello = HelloResponse {
+            supports_raw_sql: true,
+            ..Default::default()
+        };
+        assert!(SidecarCapabilities::from(&hello).supports_raw_sql);
+        assert!(!SidecarCapabilities::from(&HelloResponse::default()).supports_raw_sql);
     }
 
     #[test]

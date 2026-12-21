@@ -31,6 +31,24 @@ fn read_unimplemented_functions() -> Vec<String> {
     functions
 }
 
+/// Allocate an environment, read the decoded `supports_raw_sql` bit, then
+/// free it.
+fn read_supports_raw_sql() -> bool {
+    let env = alloc_env();
+    let supports_raw_sql = {
+        let environment =
+            flex_odbc::odbc::handles::get_env(flex_odbc::odbc::handles::EnvId::from(env as usize))
+                .expect("environment");
+        environment.capabilities().supports_raw_sql
+    };
+    assert_eq!(
+        free_handle(SQL_HANDLE_ENV, env),
+        SQL_SUCCESS,
+        "SQLFreeHandle(ENV)"
+    );
+    supports_raw_sql
+}
+
 #[test]
 fn sidecar_capabilities() {
     let config = SidecarConfig::new(std::path::Path::new(MOCK));
@@ -48,4 +66,12 @@ fn sidecar_capabilities() {
     // Clearing the list returns it to the empty report.
     config.set_unimplemented_functions(&[]);
     assert!(read_unimplemented_functions().is_empty());
+
+    // `supports_raw_sql` is false by default (proto3 omits field 17), true in
+    // the `raw-sql` mode, and false again after clearing the mode.
+    assert!(!read_supports_raw_sql());
+    config.set_mode("raw-sql");
+    assert!(read_supports_raw_sql());
+    config.clear_mode();
+    assert!(!read_supports_raw_sql());
 }
