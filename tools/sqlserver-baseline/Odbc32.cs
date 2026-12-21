@@ -223,6 +223,9 @@ internal static class Odbc
     // SQL_GETDATA_EXTENSIONS is an SQLUINTEGER bitmask.
     internal const ushort SQL_ACTIVE_STATEMENTS = 1;
     internal const ushort SQL_MAX_CONCURRENT_ACTIVITIES = 1;
+    // SQL_TXN_CAPABLE (um/sqlext.h): an SQLUSMALLINT describing transaction
+    // support (SQL_TC_NONE 0 through SQL_TC_DDL_IGNORE 4).
+    internal const ushort SQL_TXN_CAPABLE = 46;
     internal const ushort SQL_DRIVER_NAME = 6;
     internal const ushort SQL_DRIVER_VER = 7;
     internal const ushort SQL_DBMS_NAME = 17;

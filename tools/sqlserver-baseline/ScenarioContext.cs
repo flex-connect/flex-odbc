@@ -1718,6 +1718,7 @@ internal sealed class ScenarioContext
             // SQL_ACTIVE_STATEMENTS and SQL_MAX_CONCURRENT_ACTIVITIES are the
             // same ODBC value (1), so one arm covers both.
             Odbc.SQL_MAX_CONCURRENT_ACTIVITIES
+                or Odbc.SQL_TXN_CAPABLE
                 or Odbc.SQL_MAX_DRIVER_CONNECTIONS
                 or Odbc.SQL_CURSOR_COMMIT_BEHAVIOR
                 or Odbc.SQL_CURSOR_ROLLBACK_BEHAVIOR
@@ -7171,6 +7172,7 @@ internal sealed class ScenarioContext
             // SQL_ACTIVE_STATEMENTS and SQL_MAX_CONCURRENT_ACTIVITIES have the
             // same value; the canonical ODBC 3.x name is reported here.
             Odbc.SQL_MAX_CONCURRENT_ACTIVITIES => "SQL_MAX_CONCURRENT_ACTIVITIES",
+            Odbc.SQL_TXN_CAPABLE => "SQL_TXN_CAPABLE",
             Odbc.SQL_DRIVER_NAME => "SQL_DRIVER_NAME",
             Odbc.SQL_DRIVER_VER => "SQL_DRIVER_VER",
             Odbc.SQL_DBMS_NAME => "SQL_DBMS_NAME",
