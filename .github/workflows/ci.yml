@@ -180,6 +180,8 @@ jobs:
     # no diff base, so change detection reports it as code and the scan runs.
     # A skipped required check counts as a pass for branch protection, so a
     # failed change detection still runs the scan.
+    # The scan is independent of Build and produces no artifact, so no job
+    # needs it; branch protection requires the check directly.
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && (github.event_name != 'schedule' || github.event.schedule == '17 4 * * 1') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -201,13 +203,11 @@ jobs:
 
   build:
     name: Build
-    # The fast checks gate the nine-minute build: a failure in either skips
-    # Build and every job downstream of it. Both are required checks, so a
-    # skipped required check cannot let the pull request merge. The explicit
-    # result checks replace the implicit success(), which would also skip
-    # Build when Script self-tests is skipped for an unchanged scripts/ tree.
-    needs: [changes, docs_checks, scripts_selftest]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' && needs.docs_checks.result != 'failure' && needs.scripts_selftest.result != 'failure' }}
+    # Build waits only for change detection. Docs checks and Script self-tests
+    # are required checks that run in parallel on their own runners; gating
+    # the nine-minute build on them would only delay the whole run.
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
     # The Build job builds three profiles (debug, release, test-dll) and is the
     # only job that saves the shared Cargo cache, so a cache-key change adds a
@@ -314,8 +314,7 @@ jobs:
 
   installer_build:
     name: Installer build
-    needs: [changes, build, dependency_scan]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' && needs.build.result == 'success' && needs.dependency_scan.result != 'failure' }}
+    needs: build
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -379,8 +378,7 @@ jobs:
 
   installer_test:
     name: Installer test
-    needs: [changes, build, installer_build, dependency_scan]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' && needs.build.result == 'success' && needs.dependency_scan.result != 'failure' }}
+    needs: installer_build
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -422,8 +420,7 @@ jobs:
 
   dev_bundle:
     name: Developer bundle build
-    needs: [changes, build, dependency_scan]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' && needs.build.result == 'success' && needs.dependency_scan.result != 'failure' }}
+    needs: build
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -464,8 +461,7 @@ jobs:
 
   test:
     name: Unit tests
-    needs: [changes, build, dependency_scan]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' && needs.build.result == 'success' && needs.dependency_scan.result != 'failure' }}
+    needs: build
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -611,8 +607,7 @@ jobs:
 
   client-simulator:
     name: E2E tests
-    needs: [changes, build, dependency_scan]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' && needs.build.result == 'success' && needs.dependency_scan.result != 'failure' }}
+    needs: build
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -656,8 +651,7 @@ jobs:
 
   abi_test:
     name: ABI tests
-    needs: [changes, build, dependency_scan]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' && needs.build.result == 'success' && needs.dependency_scan.result != 'failure' }}
+    needs: build
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -746,8 +740,12 @@ jobs:
 
   conformance:
     name: Conformance tests
-    needs: [changes, docs_checks, scripts_selftest]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' && needs.docs_checks.result != 'failure' && needs.scripts_selftest.result != 'failure' }}
+    # Conformance stays independent of Build and of the fast checks: it
+    # compiles the harness suite from the shared Cargo cache, consumes no
+    # Build artifact, and is the long pole, so waiting on other jobs would
+    # only lengthen the run. It starts as soon as change detection finishes.
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -777,8 +775,7 @@ jobs:
   # job is reported as skipped, which branch protection accepts.
   samples_rust:
     name: Rust sample
-    needs: [changes, build, dependency_scan]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' && needs.build.result == 'success' && needs.dependency_scan.result != 'failure' }}
+    needs: build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -821,8 +818,7 @@ jobs:
 
   samples_csharp:
     name: C# sample
-    needs: [changes, build, dependency_scan]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' && needs.build.result == 'success' && needs.dependency_scan.result != 'failure' }}
+    needs: build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -860,8 +856,7 @@ jobs:
 
   samples_java:
     name: Java sample
-    needs: [changes, build, dependency_scan]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' && needs.build.result == 'success' && needs.dependency_scan.result != 'failure' }}
+    needs: build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
