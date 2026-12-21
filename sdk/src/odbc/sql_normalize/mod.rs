@@ -611,6 +611,8 @@ mod tests {
             "SELECT {d 2020-01-31} FROM t",
             "SELECT {fn UCASE} FROM t",
             "SELECT {fn UCASE(x FROM t",
+            "SELECT {fn UCASE(x} FROM t",
+            "SELECT {fn UCASE(x} ) FROM t",
             "SELECT {fn UCASE(x) y} FROM t",
             "SELECT {fn (x)} FROM t",
             "SELECT {fn} FROM t",
@@ -634,6 +636,8 @@ mod tests {
             "SELECT {fn CONVERT(c, SQL_INTERVAL_YEAR_TO_MONTH)} FROM t",
             "SELECT {fn CONVERT(c, SQL_ORACLE)} FROM t",
             "SELECT {fn CONVERT(c)} FROM t",
+            "SELECT {fn CONVERT(, SQL_INTEGER)} FROM t",
+            "SELECT {fn CONVERT(c, )} FROM t",
             "SELECT {fn CONVERT(c, SQL_INTEGER, 1)} FROM t",
         ] {
             assert_eq!(

@@ -706,7 +706,44 @@ normalized): `ASCII`, `CHAR`, `CONCAT`, `DIFFERENCE`, `INSERT`, `LEFT`,
 `LENGTH`, `LOCATE`, `LTRIM`, `REPEAT`, `REPLACE`, `RIGHT`, `RTRIM`, `SOUNDEX`,
 `SPACE`, `RAND`, `TRUNCATE`, `DAYNAME`, `DAYOFMONTH`, `DAYOFWEEK`, `DAYOFYEAR`,
 `HOUR`, `MINUTE`, `MONTH`, `MONTHNAME`, `QUARTER`, `SECOND`, `TIMESTAMPADD`,
-`TIMESTAMPDIFF`, `WEEK`, `YEAR`, and `DATABASE`. `{call ...}`,
+`TIMESTAMPDIFF`, `WEEK`, `YEAR`, and `DATABASE`. Per-function rationale:
+
+| Function | Pass-through rationale |
+| --- | --- |
+| `ASCII(expr)` | No ANSI/ODBC scalar name of the same shape; driver-defined Appendix E string function. |
+| `CHAR(code)` | No ANSI/ODBC scalar name of the same shape. |
+| `CONCAT(a, b)` | ANSI SQL uses the `||` operator, not a same-shape function. |
+| `DIFFERENCE(a, b)` | Soundex-specific; no ANSI SQL equivalent. |
+| `INSERT(s, start, len, t)` | ANSI has `OVERLAY`, different name and argument semantics. |
+| `LEFT(s, n)` | No ANSI/ODBC same-shape scalar name; driver-defined. |
+| `LENGTH(s)` | ANSI uses `CHAR_LENGTH`/`OCTET_LENGTH`; no ANSI `LENGTH` scalar. |
+| `LOCATE(a, b, start)` | ANSI uses `POSITION`, with different argument order and optional start. |
+| `LTRIM(s)` | ANSI SQL `TRIM(LEADING FROM s)` has a different shape. |
+| `REPEAT(s, n)` | No ANSI SQL same-shape function; driver-defined. |
+| `REPLACE(a, b, c)` | No ANSI/ODBC same-shape scalar name; driver-defined. |
+| `RIGHT(s, n)` | No ANSI/ODBC same-shape scalar name; driver-defined. |
+| `RTRIM(s)` | ANSI SQL `TRIM(TRAILING FROM s)` has a different shape. |
+| `SOUNDEX(s)` | Soundex-specific; no ANSI SQL equivalent. |
+| `SPACE(n)` | No ANSI SQL same-shape function; driver-defined. |
+| `RAND([n])` | Random-value semantics are driver-defined; no ANSI SQL equivalent. |
+| `TRUNCATE(x, n)` | No ANSI SQL same-shape scalar name; driver-defined. |
+| `DAYNAME(d)` | Locale-specific name; no ANSI SQL equivalent. |
+| `DAYOFMONTH(d)` | ANSI uses `EXTRACT(DAY FROM d)`; different shape. |
+| `DAYOFWEEK(d)` | No ANSI SQL equivalent; driver-defined week start. |
+| `DAYOFYEAR(d)` | No ANSI SQL equivalent. |
+| `HOUR(t)` | ANSI uses `EXTRACT(HOUR FROM t)`; different shape. |
+| `MINUTE(t)` | ANSI uses `EXTRACT(MINUTE FROM t)`; different shape. |
+| `MONTH(d)` | ANSI uses `EXTRACT(MONTH FROM d)`; different shape. |
+| `MONTHNAME(d)` | Locale-specific name; no ANSI SQL equivalent. |
+| `QUARTER(d)` | No ANSI SQL equivalent. |
+| `SECOND(t)` | ANSI uses `EXTRACT(SECOND FROM t)`; different shape. |
+| `TIMESTAMPADD(i, n, ts)` | ODBC interval extension; no ANSI SQL same-shape function. |
+| `TIMESTAMPDIFF(i, a, b)` | ODBC interval extension; no ANSI SQL same-shape function. |
+| `WEEK(d)` | Driver-defined week rules; no ANSI SQL equivalent. |
+| `YEAR(d)` | ANSI uses `EXTRACT(YEAR FROM d)`; different shape. |
+| `DATABASE()` | Driver-defined system function; no ANSI SQL equivalent. |
+
+`{call ...}`,
 `{? = call ...}`, `{escape 'c'}`, `{guid '...'}`, unknown escapes
 (`{foo ...}`), and malformed escapes (unterminated `{...}`, missing or
 malformed arguments, trailing text before `}`, empty or non-word function

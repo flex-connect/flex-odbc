@@ -1018,6 +1018,7 @@ fn sql_native_sql_ansi_profile() {
     assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
     assert_eq!(text.as_deref(), Some(&mapped[..9]));
     assert_eq!(length, mapped.len() as SQLINTEGER);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "01004", "ansi native_sql truncation");
 
     let mut input = ansi("SELECT {fn UCASE(name)} FROM t");
     let (return_code, text, length) = native_sql(dbc, Some(input.as_mut_slice()), NTS, 0, true);
@@ -1096,6 +1097,7 @@ fn sql_native_sql_w_ansi_profile() {
     assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
     assert_eq!(text.as_deref(), Some(&mapped[..9]));
     assert_eq!(reported, mapped.encode_utf16().count() as SQLINTEGER);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "01004", "ansi native_sql_w truncation");
 
     let mut input_units = wide("SELECT {fn UCASE(");
     input_units.push(0xD800);
