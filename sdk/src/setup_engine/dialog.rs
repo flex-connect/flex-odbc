@@ -4666,12 +4666,11 @@ mod win32 {
                     let tab = state.tab.get();
                     assert!(is_visible(tab), "multi-group schema shows the tab control");
                     assert_eq!(class_name_of(tab), "SysTabControl32");
-                    // The SysTabControl32 page area paints with COLOR_BTNFACE.
-                    let page_color = unsafe { GetSysColor(COLOR_BTNFACE) };
+                    // The SysTabControl32 page area paints with COLOR_BTNFACE, so
+                    // the dialog class brush must be the same system color.
                     // SAFETY: hwnd is live.
                     let class_brush = unsafe { GetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND) };
                     assert_eq!(class_brush, COLOR_BTNFACE as usize + 1);
-                    assert_eq!(page_color, unsafe { GetSysColor(COLOR_BTNFACE) });
                     // SAFETY: GetSysColorBrush has no preconditions.
                     let background = unsafe { GetSysColorBrush(COLOR_BTNFACE) };
                     assert!(!background.is_null());
