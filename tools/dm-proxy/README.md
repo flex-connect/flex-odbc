@@ -1,0 +1,74 @@
+# dmproxy
+
+Dev-only forwarding proxy for the Windows ODBC Driver Manager (`odbc32.dll`).
+Use it to see exactly which ODBC calls the DM makes on the driver and what
+the driver returns — `SQL.log` only shows DM-level entries.
+
+This crate is a standalone workspace (like `fuzz/`): it is not built by
+`scripts/gate.ps1` or CI, and it is not part of the driver or the MSI.
+
+It forwards every exported call to the real driver DLL and appends one line
+per call to a log:
+
+```
+SQLDriverConnectW args=[2, 0, ..., fffffffd, ..., 800, 0, ...] -> -1
+SQLGetDiagRecW args=[2, 2, 1, ..., 0, 0, 0, ...] -> 0
+SQLGetDiagFieldW args=[2, 2, 1, 9, ..., ...] -> -1
+```
+
+Arguments are logged as raw hex values only; pointers are never dereferenced,
+so connection strings and passwords never reach the log.
+
+## Build
+
+```powershell
+cargo build --release
+# target\release\dmproxy.dll
+```
+
+## Use
+
+1. Register a scratch driver key and DSN in HKCU (never modify the installed
+   HKLM driver or the real DSN):
+
+   ```powershell
+   $proxy = (Resolve-Path .\target\release\dmproxy.dll).Path
+   New-Item 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc-proxy' -Force | Out-Null
+   Copy-ItemProperty 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc' 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc-proxy'
+   Set-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc-proxy' Driver $proxy
+   Set-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc-proxy' Setup $proxy
+   New-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers' -Name 'flex-odbc-proxy' -Value 'Installed' -Force | Out-Null
+
+   New-Item 'HKCU:\SOFTWARE\ODBC\ODBC.INI\testproxy' -Force | Out-Null
+   Copy-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBC.INI\test' 'HKCU:\SOFTWARE\ODBC\ODBC.INI\testproxy'
+   Set-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBC.INI\testproxy' DSN 'testproxy'
+   Set-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBC.INI\testproxy' Driver $proxy
+   New-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBC.INI\ODBC Data Sources' -Name 'testproxy' -Value 'flex-odbc-proxy' -Force | Out-Null
+   ```
+
+   The DM loads the driver from the DSN's `Driver` value, so it must be the
+   full proxy DLL path. (Registering the driver name alone is not enough:
+   the DM resolves the name to the HKLM `Driver` path.)
+
+2. Run the app (ODBC Test, ODBC Data Sources, your own harness) against
+   `testproxy` and read `%TEMP%\dmproxy.log`.
+
+3. Clean up when done:
+
+   ```powershell
+   Remove-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers' 'flex-odbc-proxy'
+   Remove-Item 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc-proxy' -Recurse
+   Remove-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBC.INI\ODBC Data Sources' 'testproxy'
+   Remove-Item 'HKCU:\SOFTWARE\ODBC\ODBC.INI\testproxy' -Recurse
+   ```
+
+## Environment variables
+
+- `DMPROXY_TARGET_DLL` — real driver DLL (default:
+  `C:\Program Files\flex-odbc\flex_odbc.dll`). Point it at a locally built
+  `flex_odbc.dll` to test a fix without installing.
+- `DMPROXY_LOG` — log path (default: `%TEMP%\dmproxy.log`).
+- `DMPROXY_SHIM_DIAG_FIELDS=1` — experiment only: answer
+  `SQL_DIAG_SUBCLASS_ORIGIN` (9) with the class origin and
+  `SQL_DIAG_CONNECTION_NAME`/`SQL_DIAG_SERVER_NAME` (10/11) with an empty
+  string. Off by default; otherwise the proxy is a pure forwarder.
