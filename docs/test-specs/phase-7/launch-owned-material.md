@@ -301,6 +301,13 @@ impl LaunchMaterial {
   updates `spawn_child_inherits_the_standard_handles` (stdin is now a pipe) and
   adds a platform test that the write end accepts the framed payload and closes.
 
+  Note (2026-12-20, `launch-failure-diagnostics`): the `spawn_child` return
+  type here and the stdin-only update of
+  `spawn_child_inherits_the_standard_handles` are superseded by
+  `SpawnedChild { child, stdin, stderr }` and the stderr pipe in
+  `launch-failure-diagnostics.md` (ADR 0026). The material framing, minting,
+  pinning, and stdin-only rules stay in force.
+
 ### `sdk/src/transport.rs`
 
 ```rust
