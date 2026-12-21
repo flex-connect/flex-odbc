@@ -145,10 +145,13 @@ those problems inline, spawn nothing, and leave the dialog open.
 `SQLDriverConnect` with `SQL_DRIVER_NOPROMPT` and a connection string built
 from the current declared values -> free the environment whether the connect
 succeeded or failed (reaps the sidecar). No registry write, no DSN creation, no
-dialog submission. The result is shown inline (status line/static), not a
-modal: success text, or a failure text carrying the driver SQLSTATE and message
-when available. A configuration/discovery failure is an inline failure, not a
-panic; allocated handles are still freed.
+dialog submission. The result is shown inline in a multi-line, word-wrapped,
+read-only status area sized to its content (scrollable when longer than the
+maximum), not a modal: success text, or a failure text carrying the driver
+SQLSTATE and message when available. The complete text is shown, including
+multi-line launch-failure diagnostics and validation problems appended by
+`show_test_status`. A configuration/discovery failure is an inline failure, not
+a panic; allocated handles are still freed.
 
 **E. Provider contract.** The host sets `SetupFlags.test = true` for every
 provider request it sends (`add`, `configure`, `connect_prompt`). A provider
@@ -343,9 +346,14 @@ provider.
   construct `HostConnectionTester`. The two production callers,
   `sdk/src/odbc/connect.rs` (`run_prompt`) and `setup/src/config_dsn.rs`
   (`config_dsn`), construct and pass `HostConnectionTester`.
-- Render `test_status_text()` and any `problems()` in a `STATIC` status area
-  inline. No `MessageBoxW` for Test success, failure, or validation problems.
-  The window stays open and the same button remains enabled.
+- Render `test_status_text()` and any `problems()` in a multi-line,
+  word-wrapped, read-only status area inline (the complete text; each problem
+  on its own line; sized to its content up to a maximum height and vertically
+  scrollable past it). No `MessageBoxW` for Test success, failure, or validation
+  problems. The window stays open and the same button remains enabled. The
+  status area is a full-width row above the button row and does not overlap the
+  enumeration band or the buttons. The exact display rules are frozen in
+  `docs/test-specs/phase-6/setup-dialog-layout-polish.md` §6.
 - Do not change the existing terminal-button or Cancel behavior; the terminal
   button still calls `try_submit` and shows submission problems as before.
 
@@ -416,9 +424,12 @@ provider.
     its own `HostConnectionTester` (the coder adds a testable seam for this).
 
 Tests 1–14 and 21 run without a window. Tests 15–20 use the mock sidecar and
-`--test-threads=1`. The Win32 control layout/status rendering has no headless
-test; the model tests, the injected-tester test, and the manual smoke cover the
-button.
+`--test-threads=1`. The Win32 control layout/status rendering is covered by the
+headless seam tests in `docs/test-specs/phase-6/setup-dialog-layout-polish.md`
+(`status_area_shows_the_complete_long_failure_text`,
+`status_area_shows_validation_problems_inline`,
+`status_area_grows_for_long_text_and_scrolls_past_the_max`); the model tests,
+the injected-tester test, and the manual smoke cover the button.
 
 ## Opt-in DM smoke (`scripts/test-dm.ps1`)
 

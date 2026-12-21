@@ -95,6 +95,18 @@ The parenthetical "(integer fields use `ES_NUMBER`)" in that frozen quote is
 superseded by the numeric-input decision below; the rest of §B remains
 normative.
 
+**Amendment 2026-12-20 — layout and status polish.** Task
+`setup-dialog-layout-polish` (frozen contract:
+`docs/test-specs/phase-6/setup-dialog-layout-polish.md`) changes the control
+mapping/geometry as follows: a bool field carries its label on the
+`BS_AUTOCHECKBOX` (no separate `STATIC` label) and sits at the input column;
+`EDIT`, `COMBOBOX`, and `LISTBOX` share `WS_BORDER` and no `WS_EX_CLIENTEDGE`;
+`EDIT`, closed `COMBOBOX`, push buttons, and checkboxes share `CONTROL_HEIGHT`;
+the label column is content-aware; the enum drop-down shows multiple items; the
+status areas are multi-line wrapped complete text. The `control_style` contract
+(`WS_BORDER | ES_AUTOHSCROLL`, plus `ES_PASSWORD` for Password, no `ES_NUMBER`)
+is unchanged.
+
 Verbatim from the edit-control styles page:
 
 > | **ES\_AUTOHSCROLL** | Automatically scrolls text to the right by 10 characters when the user types a character at the end of the line. When the user presses the ENTER key, the control scrolls all text back to position zero. |
@@ -159,17 +171,21 @@ field. The control kind is selected from the field, in this precedence:
 
 | Field condition | Win32 control | Style |
 |---|---|---|
-| `kind == Bool` | `BUTTON` | `BS_AUTOCHECKBOX`; `BM_SETCHECK(BST_CHECKED)` when `checked`, else cleared |
-| `kind == Enum` | `COMBOBOX` | `CBS_DROPDOWNLIST \| CBS_HASSTRINGS`; one `CB_ADDSTRING` per choice; `CB_SETCURSEL` to the choice equal to `text`, else no selection |
+| `kind == Bool` | `BUTTON` | `BS_AUTOCHECKBOX`; the field label is the button text (no separate `STATIC` label); `BM_SETCHECK(BST_CHECKED)` when `checked`, else cleared |
+| `kind == Enum` | `COMBOBOX` | `CBS_DROPDOWNLIST \| CBS_HASSTRINGS \| WS_BORDER`; one `CB_ADDSTRING` per choice; `CB_SETCURSEL` to the choice equal to `text`, else no selection; drop-down shows multiple items (`setup-dialog-layout-polish.md` §4) |
 | `kind == Int` | `EDIT` | `WS_BORDER \| ES_AUTOHSCROLL` (no `ES_NUMBER`; see "Numeric input") |
 | `secret` (password type, `secret: true`, or key `PWD`) | `EDIT` | `WS_BORDER \| ES_AUTOHSCROLL \| ES_PASSWORD` |
 | `kind` String or Path | `EDIT` | `WS_BORDER \| ES_AUTOHSCROLL` |
 
-Every field also gets a `STATIC` label and, when `help` is present, a `STATIC`
-help line. `secret` takes precedence over the plain-text style and never over
-the Bool/Enum branches; schema validation rejects `secret` on Int, Bool, and
-Enum (`SchemaError::SecretNotAllowed`), so no schema-valid property is both an
-Enum and secret. A password type is always secret (`Property::is_secret()`).
+Every non-bool field gets a `STATIC` label; a bool field carries its label on
+the checkbox. Help text is not rendered (per the 2026-12-08 amendment in
+`setup-configdsn-dialog.md`), so no help `STATIC` is created. The label column
+is content-aware and shared by the name row and field rows
+(`setup-dialog-layout-polish.md` §2). `secret` takes precedence over the
+plain-text style and never over the Bool/Enum branches; schema validation
+rejects `secret` on Int, Bool, and Enum (`SchemaError::SecretNotAllowed`), so no
+schema-valid property is both an Enum and secret. A password type is always
+secret (`Property::is_secret()`).
 
 The mapping must be pure and window-free in `sdk/src/setup/dialog.rs` (outside
 the `win32` submodule) so unit tests pin it without creating a window: a
@@ -409,3 +425,7 @@ of that name would persist a second, conflicting description under the DSN key.
 - A unit test that parses the shipped `config/setup-schema.json` and asserts the
   representative types, so the shipped schema cannot regress to the empty-dialog
   state.
+- The layout-polish tests named in
+  `docs/test-specs/phase-6/setup-dialog-layout-polish.md` (checkbox label
+  placement, consistent edge/height, content-aware label column, multi-item
+  combo drop-down, and the status display).
