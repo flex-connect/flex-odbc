@@ -114,7 +114,7 @@
 //! `exec_direct` returns a `Result` and a `Page`. The three golden query cases
 //! carry the rows captured from SQL Server in
 //! `test-data/expected/query-baselines.json`; the Power BI DirectQuery shapes
-//! come from `test-data/power-bi/direct-query/direct-query-cases.json`; the
+//! come from `tools/client-simulator/power-bi/direct-query/direct-query-cases.json`; the
 //! synthetic single-column shapes answer the function-replay scenarios. `fetch` returns
 //! the next `Page`, or an empty one when nothing remains.
 //!
@@ -1726,7 +1726,7 @@ static DIRECT_QUERY_CASES: OnceLock<DirectQueryCases> = OnceLock::new();
 fn direct_query_cases() -> &'static DirectQueryCases {
     DIRECT_QUERY_CASES.get_or_init(|| {
         serde_json::from_str(include_str!(
-            "../../../../test-data/power-bi/direct-query/direct-query-cases.json"
+            "../../../../tools/client-simulator/power-bi/direct-query/direct-query-cases.json"
         ))
         .expect("the DirectQuery cases file parses")
     })

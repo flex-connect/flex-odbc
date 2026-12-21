@@ -12,7 +12,7 @@ The simulator has two halves:
   or built DLL) or through the Driver Manager, and reports PASS / DIFF /
   PENDING / FAIL per call.
 
-Scenarios are named fixtures in `test-data/power-bi/scenarios.json`. The
+Scenarios are named fixtures in `tools/client-simulator/power-bi/scenarios.json`. The
 registry holds Power BI Desktop's Import-mode load of `customers` and `orders`
 (`power-bi-import`) and its DirectQuery analytics workload
 (`power-bi-direct-query`, nine parameterized aggregate statements). The tool
@@ -34,7 +34,7 @@ parallel without sharing the process-global sidecar configuration.
    ```powershell
    cargo run -p client-simulator -- extract `
        --trace "$env:TEMP\SQL.LOG" `
-       --out test-data\power-bi\import\power-bi-import.json
+       --out tools\client-simulator\power-bi\import\power-bi-import.json
    ```
 
 The extractor selects the **last two sessions that execute a table SELECT**
@@ -54,7 +54,7 @@ rule in `docs/test-specs/phase-4/power-bi-directquery-trace.md`.
 
 ## Scenarios
 
-`test-data/power-bi/scenarios.json` is the scenario registry:
+`tools/client-simulator/power-bi/scenarios.json` is the scenario registry:
 
 ```json
 {
@@ -240,7 +240,7 @@ the CSV sample catalog rather than SQL Server.
 
 ## DirectQuery scenario
 
-`test-data/power-bi/direct-query/direct-query-cases.json` models the nine
+`tools/client-simulator/power-bi/direct-query/direct-query-cases.json` models the nine
 DirectQuery statements for the mock sidecar. Each entry has a `name`, a list of
 lowercase `contains` fragments, reference-style `columns`
 (`name`, `typeCode`, `columnSize`, `decimalDigits`, `nullable`), and `rows` of
@@ -258,7 +258,7 @@ sequence, the two selected threads, and the query table.
 
 ## DirectQuery catalog scenario
 
-`test-data/power-bi/direct-query/power-bi-directquery-catalog.json` is the
+`tools/client-simulator/power-bi/direct-query/power-bi-directquery-catalog.json` is the
 distilled metadata fixture from the same raw trace. It holds three sessions —
 `68dc-3d10`, `1d78-701c`, and `be4-1f34` — and 257 steps (111/79/67). Each kept
 group is one `SQLAllocHandle(STMT)`, one catalog call, `SQLNumResultCols`,
@@ -346,7 +346,7 @@ Run:
 
 ```powershell
 cargo run -p client-simulator -- replay `
-    --fixture test-data\power-bi\import\power-bi-import.json `
+    --fixture tools\client-simulator\power-bi\import\power-bi-import.json `
     --dm --dsn flex-odbc-trace --summary
 ```
 

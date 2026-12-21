@@ -6,7 +6,7 @@
 #   .\scripts\replay-scenarios.ps1                       # all scenarios, serial
 #   .\scripts\replay-scenarios.ps1 -Parallel             # all scenarios at once
 #   .\scripts\replay-scenarios.ps1 -Scenario power-bi-import
-#   .\scripts\replay-scenarios.ps1 -Manifest .\test-data\power-bi\scenarios.json
+#   .\scripts\replay-scenarios.ps1 -Manifest .\tools\client-simulator\power-bi\scenarios.json
 #
 # Builds the simulator and the mock once, writes one log per scenario under
 # .local\client-simulator\, and exits non-zero if any replay fails. Each replay
@@ -31,7 +31,7 @@ function Fail([string]$Message) {
 }
 
 if (-not $Manifest) {
-    $Manifest = Join-Path $RepoRoot 'test-data\power-bi\scenarios.json'
+    $Manifest = Join-Path $RepoRoot 'tools\client-simulator\power-bi\scenarios.json'
 } elseif (-not [System.IO.Path]::IsPathRooted($Manifest)) {
     $Manifest = Join-Path (Get-Location) $Manifest
 }

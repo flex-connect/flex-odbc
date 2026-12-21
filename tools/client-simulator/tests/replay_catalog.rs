@@ -47,9 +47,6 @@ fn mock_sidecar() -> PathBuf {
 
 fn catalog_fixture_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("test-data")
         .join("power-bi")
         .join("direct-query")
         .join("power-bi-directquery-catalog.json")

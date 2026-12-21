@@ -949,9 +949,9 @@ library/DLL, or opt-in `--dm`). `tools/dm-proxy/` is a dev-only forwarding
 proxy that traces the Windows Driver Manager's calls to the driver (see
 `tools/dm-proxy/README.md`); it is not built by the gate, CI, or the MSI.
 Power BI scenarios live in
-`test-data/power-bi/scenarios.json`: Import
-(`test-data/power-bi/import/power-bi-import.json`) and DirectQuery
-(`test-data/power-bi/direct-query/power-bi-directquery.json`, modeled for the
+`tools/client-simulator/power-bi/scenarios.json`: Import
+(`tools/client-simulator/power-bi/import/power-bi-import.json`) and DirectQuery
+(`tools/client-simulator/power-bi/direct-query/power-bi-directquery.json`, modeled for the
 mock by `direct-query-cases.json`), specified by
 `docs/test-specs/phase-4/power-bi-import-trace.md` and
 `docs/test-specs/phase-4/power-bi-directquery-trace.md`. Samples share `model` /

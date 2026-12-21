@@ -2,8 +2,6 @@
 paths:
   - "tools/client-simulator/**"
   - "tools/client-simulator/**/*"
-  - "test-data/power-bi/**"
-  - "test-data/power-bi/**/*"
   - "docs/test-specs/phase-4/**"
   - "docs/test-specs/phase-4/**/*"
 ---
@@ -21,6 +19,6 @@ error path, or handle reuse. No assertion encodes the raw trace's call counts.
 The fixture must stay reviewable and reproducible by the mock; a real
 application repeating a call is not itself specified behavior. Worked examples:
 the distilled catalog fixture
-`test-data/power-bi/direct-query/power-bi-directquery-catalog.json` and the
+`tools/client-simulator/power-bi/direct-query/power-bi-directquery-catalog.json` and the
 Power BI DirectQuery spec
 `docs/test-specs/phase-4/power-bi-directquery-trace.md`.

@@ -47,9 +47,6 @@ fn mock_sidecar() -> PathBuf {
 
 fn fixture_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("test-data")
         .join("power-bi")
         .join("import")
         .join("power-bi-import.json")
@@ -57,9 +54,6 @@ fn fixture_path() -> PathBuf {
 
 fn direct_query_fixture_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("test-data")
         .join("power-bi")
         .join("direct-query")
         .join("power-bi-directquery.json")
