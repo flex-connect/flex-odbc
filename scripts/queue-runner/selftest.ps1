@@ -1032,6 +1032,14 @@ function Invoke-RepairSelfTests {
         Assert-RpEqual (Get-ReplayedCommit $uniqueTip '') '' 'replay-commit-resolution' 'an empty new tip returns empty'
         Assert-RpEqual (Get-ReplayedCommit ('deadbeef' * 5) $uniqueTip) '' 'replay-commit-resolution' 'a missing commit returns empty'
 
+        # Advance main so the cherry-pick has a different parent and always
+        # rewrites the SHA even when it lands in the same second.
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B main origin/main
+        New-RpCommit $other 'res-main.txt' 'main' 'resolution main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-commit-resolution' 'git push main failed'
+        & git -C $repo fetch --quiet origin
         & git -C $repo checkout -q -B fix/commit-resolution-replayed origin/main
         Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-commit-resolution' 'git checkout -B fix/commit-resolution-replayed failed'
         & git -C $repo -c user.name=test -c user.email=test@example.com cherry-pick $uniqueTip 2>&1 | Out-Null
