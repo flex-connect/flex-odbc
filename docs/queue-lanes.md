@@ -476,11 +476,15 @@ alone never implies a dependency. A cross-lane dependency is drawn in the
 gutter between the columns: a `+` branch on the provider row, `|` risers
 through the rows between, and a `+` corner with a `>`/`<` arrowhead beside the
 dependent; when both endpoints share one row it is a single bare `-` run with
-no riser. The drawing uses only ASCII `|`, `+`, `-`, `<`, and `>`. The
+no riser. Only non-redundant cross-lane edges are drawn: when a dependent lists
+both a provider and another dependency that already waits on that provider, the
+implied edge is dropped and only the nearest provider on the path is linked.
+The drawing uses only ASCII `|`, `+`, `-`, `<`, and `>`. The
 `CROSS-LANE` text section survives only for an edge whose other endpoint is not
 rendered, for example a dependency that `-QueueNumber` left out of the chains.
-By default the diagram shows unfinished tasks plus the dependencies they
-transitively wait on; `-All` includes finished tasks, and `-QueueNumber N` keeps
+By default the diagram shows unfinished tasks plus the unfinished dependencies
+they transitively wait on; a finished dependency is satisfied and hidden.
+`-All` includes finished tasks and their edges, and `-QueueNumber N` keeps
 the single-column lane N chain.
 
 ### Queue proposer

@@ -69,9 +69,10 @@ its provider is pushed down to the provider's row when that row is free in its
 own lane, otherwise to the nearest free row below (one already below stays
 below), so its ASCII connector is a short run or bend (only `|`, `+`, `-`, `<`,
 and `>`); a within-lane dependency keeps the `|`/`v` connector. Status badges
-stay on each task. A cross-lane edge is listed as text only when one endpoint is
-not rendered. Without `-All` it shows unfinished tasks and the dependencies they
-transitively wait on.
+stay on each task. A cross-lane edge implied by another dependency path is not
+drawn, so only the nearest provider on each path is linked. A cross-lane edge is
+listed as text only when one endpoint is not rendered. Without `-All` it shows
+unfinished tasks and the unfinished dependencies they transitively wait on.
 
 Every operator queue write outside a run lives in `scripts/queue-control.ps1`:
 `-AddTask`, `-ApplyProposal`, `-Remove`, `-SetLane`, `-Block`, `-Unblock`,

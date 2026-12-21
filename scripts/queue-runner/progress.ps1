@@ -476,6 +476,9 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
                 $depId = [string]$dependency
                 if ($selected.ContainsKey($depId)) { continue }
                 if (-not $byId.ContainsKey($depId)) { continue }
+                # A finished dependency is already satisfied and irrelevant to
+                # the default unfinished-task view.
+                if ([string]$byId[$depId].status -eq 'done') { continue }
                 $selected[$depId] = $true
                 [void]$selectedIds.Add($depId)
                 $pending.Enqueue($depId)
@@ -497,8 +500,19 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
             $depId = [string]$dependency
             if (-not $byId.ContainsKey($depId)) { continue }
             $depTask = $byId[$depId]
+            if (-not $All -and [string]$depTask.status -eq 'done') { continue }
             $depLane = Get-TaskLane $depTask
             if ($depLane -eq $lane) { continue }
+            # Transitive reduction: when another dependency of this task already
+            # waits on the provider, this edge is implied by that path and is
+            # not drawn (only the nearest provider on the path is).
+            $redundant = $false
+            foreach ($other in @($task.depends_on)) {
+                $otherId = [string]$other
+                if ($otherId -eq $depId -or -not $byId.ContainsKey($otherId)) { continue }
+                if (Test-TransitivelyDepends $otherId $depId $byId) { $redundant = $true; break }
+            }
+            if ($redundant) { continue }
             $providerRendered = $selected.ContainsKey($depId) -and ($lanes -contains $depLane)
             [void]$crossEdges.Add([pscustomobject]@{
                 Dependent = $task
