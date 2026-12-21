@@ -235,7 +235,7 @@ The host's implemented InfoTypes and their categories (from
 | `SQLUINTEGER` bitmask | `SQL_GETDATA_EXTENSIONS` 81 | `SQLUINTEGER *` (32-bit) | ignored | 4 (the C width) |
 
 The host's value table returns `SQL_DRIVER_NAME` `"flex_odbc.dll"`,
-`SQL_DRIVER_VER` `"00.01.0000"` (the crate version in `##.##.####` form),
+`SQL_DRIVER_VER` `"00.01.0001"` (the crate version in `##.##.####` form),
 `SQL_DRIVER_ODBC_VER` `"03.50"` (the ODBC 3.5 conformance target),
 `SQL_MAX_CONCURRENT_ACTIVITIES` /
 `SQL_ACTIVE_STATEMENTS` `1`, and `SQL_GETDATA_EXTENSIONS`
@@ -452,7 +452,7 @@ connects with `DSN=mock`; the mock's DBMS values are `"Microsoft SQL Server"`
 | `SQLGetInfoW` | allocated but unconnected DBC, `SQL_DRIVER_NAME` | `SQL_SUCCESS` | — | `flex_odbc.dll` + NUL (13 units); length **26** (host-owned exception) |
 | `SQLGetInfoW` | allocated but unconnected DBC, `SQL_DBMS_NAME` | `SQL_ERROR` | `08003` | nothing written |
 | `SQLGetInfoW` | `SQL_DRIVER_NAME` 6, `BufferLength` 64 | `SQL_SUCCESS` | — | `flex_odbc.dll` + NUL (13 units); length **26** |
-| `SQLGetInfoW` | `SQL_DRIVER_VER` 7 | `SQL_SUCCESS` | — | `00.01.0000` + NUL (10 units); length **20** |
+| `SQLGetInfoW` | `SQL_DRIVER_VER` 7 | `SQL_SUCCESS` | — | `00.01.0001` + NUL (10 units); length **20** |
 | `SQLGetInfoW` | `SQL_DRIVER_ODBC_VER` 77 | `SQL_SUCCESS` | — | `03.50` + NUL (5 units); length **10** |
 | `SQLGetInfoW` | `SQL_DBMS_NAME` 17 | `SQL_SUCCESS` | — | `Microsoft SQL Server` + NUL (20 units); length **40** |
 | `SQLGetInfoW` | `SQL_DBMS_VER` 18 | `SQL_SUCCESS` | — | `16.00.4245` + NUL (10 units); length **20** |
@@ -510,7 +510,7 @@ leave it unconnected for step 1. Connect with `DSN=mock;` (`SQL_NTS` -3,
 2. **Driver name.** After connect: InfoType 6 with a 64-byte buffer ->
    `SQL_SUCCESS`; the first 14 cells equal `wide("flex_odbc.dll")` (13 units +
    NUL); `length == 26` (not 13); the cell after the NUL is still `0xABCD`.
-3. **Host strings.** InfoType 7 -> `SQL_SUCCESS`, `wide("00.01.0000")`,
+3. **Host strings.** InfoType 7 -> `SQL_SUCCESS`, `wide("00.01.0001")`,
    `length == 20`; InfoType 77 -> `SQL_SUCCESS`, `wide("03.50")`,
    `length == 10` (the capture's `"03.52"` is SQL Server's value and is never
    an expectation here).

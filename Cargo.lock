@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "client-simulator"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flex-odbc",
  "flex-odbc-test-harness",
@@ -400,7 +400,7 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "flex-odbc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "flex-odbc-proto",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "flex-odbc-abi-tests"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flex-odbc",
  "flex-odbc-setup",
@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "flex-odbc-perf"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flex-odbc",
  "flex-odbc-proto",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "flex-odbc-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "prost",
  "prost-build",
@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "flex-odbc-rust-sample"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flex-odbc-proto",
  "flex-odbc-server",
@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "flex-odbc-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flex-odbc-proto",
  "prost",
@@ -500,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "flex-odbc-setup"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flex-odbc",
  "flex-odbc-test-support",
@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "flex-odbc-test-harness"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flex-odbc",
  "flex-odbc-proto",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "flex-odbc-test-support"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libloading",
  "rcgen",
