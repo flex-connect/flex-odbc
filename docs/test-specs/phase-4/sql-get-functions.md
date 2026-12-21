@@ -248,10 +248,11 @@ InfoTypes) and is not declarable; it stays `SQL_TRUE`.
   1007/1014/1016/1020 never appear there).
 
 **No-op cases.** An empty list, a host-only or idle-closed environment (no
-sidecar), or an unknown/undefined name in the list changes nothing. Names are
-matched case-insensitively with or without the `SQL_API_` prefix (existing
-`FunctionBitmap::from_names` behavior: `SQLColumns` and `SQL_API_SQLCOLUMNS`
-both map to id 40).
+sidecar), or an unknown/undefined name in the list changes nothing. Bare names
+are matched case-insensitively (`SQLColumns`, `sqlcolumns`), and an uppercase
+`SQL_API_` prefix is accepted (`SQL_API_SQLCOLUMNS`); the prefix check is
+case-sensitive, so `sql_api_sqlcolumns` does not map (existing
+`FunctionBitmap::from_names` behavior).
 
 ## Scenarios
 
