@@ -15,19 +15,23 @@ C4-22 (F5), and C4-23 (F6):
    Entry conformance, and an ODBCINST.INI override that reaches defaulted
    InfoTypes.
 4. **B4 + F2 (Medium)** — separate indicator and octet-length buffers, ARD
-   record bindings written through `SQLSetDescRec`/`SQLSetDescField`, and a
-   rejection of an effective APD `SQL_DESC_ARRAY_SIZE > 1`.
+   record bindings written through `SQLSetDescRec`/`SQLSetDescField`, and the
+   APD `SQL_DESC_ARRAY_SIZE` gate: an effective array size above one with a
+   bound parameter is `HYC00` before any request against a sidecar without
+   `HelloResponse.supports_parameter_arrays`, and executes as a parameter
+   array with the capability (ADR 0029; see
+   `docs/test-specs/phase-3/sql-bind-parameter.md`).
 5. **`SQL_ARD_TYPE` / `SQL_APD_TYPE`** — the descriptor-driven pseudo C types
    for `SQLGetData` and `SQLBindParameter`.
 
 There are **no new SQL Server baseline scenarios** for this task. Every
 behavior here is host-defined (the C-type gate, the ODBC-version type mapping,
 the host fallback type table, the `SQLGetInfo` capability defaults, descriptor
-bookkeeping, and the APD array-size gate). The sidecar-backed catalog functions
-only carry the sidecar's value through the host mapping, which is what the
-scenarios below pin. `test-data/expected/*`, `tools/sqlserver-baseline/`, and
-`REQUIRED_SCENARIOS` are unchanged, and no capture is the oracle for any
-expectation in this spec.
+bookkeeping, and the capability-gated APD array path from ADR 0029). The
+sidecar-backed catalog functions only carry the sidecar's value through the
+host mapping, which is what the scenarios below pin. `test-data/expected/*`,
+`tools/sqlserver-baseline/`, and `REQUIRED_SCENARIOS` are unchanged, and no
+capture is the oracle for any expectation in this spec.
 
 ## Reference
 
@@ -393,10 +397,10 @@ see the phase-4 ADR 0026 test plan).
 | 4.4 | `SQLSetDescRec(ARD, 2, SQL_C_CHAR, 0, 64, 0, 0, data, null, indicator)` and `SQL_DESC_COUNT` = 2 | `SQL_SUCCESS`; fetch writes `Alice` into the descriptor-bound buffer, indicator 5 |
 | 4.5 | `SQLSetDescField(ARD, 2, SQL_DESC_DATA_PTR, ptr)` on a complete record | accepted; the binding is fetched (no write is accepted and ignored) |
 | 4.6 | ARD record 0 (bookmark) via `SQLSetDescRec` | unchanged (ADR 0010 decision 12 single-cell binding); covered by the existing `statement_bookmarks` assertions, not re-pinned here |
-| 4.7 | Explicit APD with `SQL_DESC_ARRAY_SIZE` = 2, one bound parameter, `SQLExecDirect` | `SQL_ERROR`/`HYC00` **before any request**; `config.reported()` unchanged |
-| 4.8 | Same with `SQLExecute` on a prepared statement | `SQL_ERROR`/`HYC00` before any request |
-| 4.9 | APD `SQL_DESC_ARRAY_SIZE` = 1 or 0 | unchanged: one row executes |
-| 4.10 | APD `SQL_DESC_ARRAY_SIZE` = 10 with **no bound parameter**, `SQLExecDirect`/`SQLPrepare`+`SQLExecute` a statement with no markers | `SQL_SUCCESS`: the reference says the attribute is ignored when there is no bound parameter |
+| 4.7 | Explicit APD with `SQL_DESC_ARRAY_SIZE` = 2, one bound parameter, `SQLExecDirect` | with `HelloResponse.supports_parameter_arrays` (the mock default): `SQL_SUCCESS`; the request carries `Parameter.values` and the reply carries `parameter_rows`; without the capability (`MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS`): `SQL_ERROR`/`HYC00` **before any request**; `config.reported()` unchanged |
+| 4.8 | Same with `SQLExecute` on a prepared statement | with the capability: `SQL_SUCCESS` and the array executes; without: `SQL_ERROR`/`HYC00` before any request |
+| 4.9 | APD `SQL_DESC_ARRAY_SIZE` = 1 or 0 | unchanged: one row executes (0 is treated as one row at execute) |
+| 4.10 | APD `SQL_DESC_ARRAY_SIZE` = 10 with **no bound parameter**, `SQLExecDirect`/`SQLPrepare`+`SQLExecute` a statement with no markers | `SQL_SUCCESS`: the reference says the attribute is ignored when there is no bound parameter; no `values` is sent |
 | 4.11 | Descriptor-bound column 1 (`SQLSetDescRec`/`SQLSetDescField(SQL_DESC_DATA_PTR)`), column 2 bound with `SQLBindCol` so record 1 is not trimmed, then `SQLBindCol(column 1, NULL)` | unbind succeeds; the next fetch leaves column 1's buffer and indicator untouched and reads `SQL_DESC_DATA_PTR` back as null |
 | 4.12 | Descriptor-bound column 1 with one C type, then `SQLBindCol` the same column with a different C type | the fetch uses the `SQLBindCol` C type and buffer; the stale descriptor override does not win |
 
@@ -411,9 +415,16 @@ with a valid `StrLen_or_IndPtr`); the host keeps the length/indicator binding
 and writes the converted length or `SQL_NULL_DATA` with no data buffer (task
 `2-sql-bind-col-indicator-only`).
 
-Chosen disposition for 4.7/4.8: reject with `HYC00` before the round trip. No
-processed-count or status array is written because no set is processed. The
-forwarded `SQL_ATTR_PARAM*` group keeps its existing `HYC00` behavior.
+Chosen disposition for 4.7/4.8 (revised by ADR 0029): the array path is
+capability-gated. With `HelloResponse.supports_parameter_arrays` the array
+executes (`Parameter.values` on the request, `parameter_rows` on the reply);
+without the capability the host rejects with `HYC00` before the round trip and
+writes no processed-count or status array because no set is processed. The six
+`SQL_ATTR_PARAM*` attributes are host-owned APD/IPD header state (ADR 0029
+amends ADR 0012 decision 3); the sidecar's forwarded `HYC00` group keeps the
+six ids so an old host still sees `HYC00`, and the new host never forwards
+them. The Rust and C# CSV starters keep the bit false and return `HYC00` for
+every statement attribute.
 
 ## Part 5 — SQL_ARD_TYPE and SQL_APD_TYPE
 
@@ -520,7 +531,7 @@ that a Driver Manager or another server cannot reproduce. No scenario is
 | --- | --- |
 | `statement_get_data` | 1.1–1.3, 1.7–1.9, 1.11, 5.1–5.4 |
 | `statement_bind_col` | 1.4–1.6, 1.10, 4.1–4.5, 4.11–4.12 |
-| `statement_attributes` | 4.7–4.10 |
+| `statement_attributes` | 4.7–4.10 (capability-gated array path; 4.7/4.8 also with `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS`) |
 | `statement_bookmarks` (existing) | 4.6; its catalog bookmark rows move with the 18-row table |
 | `statement_static_cursor` (existing) | catalog positions move with the 18-row table (3.1 fallout) |
 | `statement_describe_col` | 2.1–2.2 |
