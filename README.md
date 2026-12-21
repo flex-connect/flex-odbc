@@ -1,8 +1,15 @@
 # 🚀 Flex-ODBC: High-Performance Polyglot Driver Framework
 
-**Flex-ODBC** is a modern, high-performance framework for building native ODBC drivers. By decoupling the platform ODBC API from your database logic, it lets you implement a fully functional driver in **C#, Java, or any language** without touching a single line of raw Win32/ODBC boilerplate.
+**Flex-ODBC** is a modern, high-performance framework and SDK for building native ODBC drivers. By decoupling the platform ODBC API from your database logic, it lets a sidecar implementer build a fully functional driver in **C#, Java, Rust, or any language** without touching a single line of raw Win32/ODBC boilerplate.
 
 The host layer is written in Rust: safe handle management, bounded message decoding, and panic containment at the C ABI boundary.
+
+The repository serves two audiences:
+
+- **Sidecar implementers** who use flex-odbc as an SDK and implement their own ODBC driver in the language of their choice.
+- **Developers and contributors** who work on the host DLL, wire protocol, setup DLL, test harness, reference samples, and tests in this repository.
+
+flex-odbc does not ship an end-user driver of its own. The samples are reference sidecars and starting points; each driver built on flex-odbc owns its own installation, configuration, and end-user documentation.
 
 The repository is developed with a queue-driven multi-agent workflow. The operating model — roles, boundaries, allowed and denied actions, blocked-task recovery, and the validation checklist — is in [docs/ai-assisted-development.md](./docs/ai-assisted-development.md).
 
@@ -64,7 +71,7 @@ There is no `driver.properties` or `FLEX_ODBC_CONFIG`.
 
 ## 🛠️ Getting Started as an External SDK
 
-We recommend referencing this repository as a submodule or external dependency rather than forking it. This allows you to receive updates to the driver host without merge conflicts.
+We recommend referencing this repository as a submodule or external dependency rather than forking it. This allows you to receive updates to the driver host without merge conflicts. The implementer-facing contract — lifecycle, wire protocol, paging, SQLSTATEs, and configuration — is in [docs/developer/sidecar-guide.md](./docs/developer/sidecar-guide.md).
 
 ### 1. Prerequisite: Environment Setup
 
@@ -84,7 +91,7 @@ py .\scripts\setup-env.py --with-sqlserver   # also Docker Desktop + SQL Server 
 
 ## 🧪 Testing a sidecar
 
-`test-harness` is a reusable conformance harness for your implementation. Build
+[`test-harness`](./test-harness/README.md) is a reusable conformance harness for your implementation. Build
 the driver and point the CLI at your sidecar's gRPC server command:
 
 ```powershell
@@ -115,22 +122,26 @@ Server, never hand-written; see [BUILD.md](./BUILD.md) for the baseline tool.
 
 ## 📚 Documentation
 
-The full documentation index is [docs/README.md](./docs/README.md), split into
-end-user and developer guides.
+The full documentation index is [docs/README.md](./docs/README.md), organized
+for the repository's two audiences: sidecar implementers and contributors.
+flex-odbc does not ship an end-user driver, so there is no separate end-user
+guide; each driver built on flex-odbc owns its own user documentation.
 
-**Using flex-odbc (end-user docs)**
-
-- [BUILD.md](./BUILD.md) — prerequisites, building the driver, and running the tests.
-- [docs/user/odbc-support.md](./docs/user/odbc-support.md) — supported ODBC entrypoints by use case, with status and known gaps.
-- [docs/user/grpc-deployment.md](./docs/user/grpc-deployment.md) — TLS gRPC deployment, certificates, tokens, and configuration.
-- [docs/user/java-power-bi-demo.md](./docs/user/java-power-bi-demo.md) — Power BI Desktop walkthrough with the Java sidecar.
-- [docs/user/power-bi-connector-oauth-discovery.md](./docs/user/power-bi-connector-oauth-discovery.md) — OAuth2 discovery for a Power Query connector.
-
-**Writing a sidecar or contributing (developer docs)**
+**Sidecar implementers (build your own driver)**
 
 - [docs/developer/sidecar-guide.md](./docs/developer/sidecar-guide.md) — how to write a sidecar: lifecycle, protocol, paging, SQLSTATEs, timeouts, configuration, and testing.
 - [docs/developer/conformance-matrix.md](./docs/developer/conformance-matrix.md) — per-export host-verified behavior and test of record.
 - [docs/developer/conversion-matrix.md](./docs/developer/conversion-matrix.md) — data type conversion matrix.
+- [docs/user/odbc-support.md](./docs/user/odbc-support.md) — supported ODBC entrypoints by use case, with status and known gaps.
+- [docs/user/grpc-deployment.md](./docs/user/grpc-deployment.md) — TLS gRPC deployment, certificates, tokens, and configuration.
+- [docs/user/java-power-bi-demo.md](./docs/user/java-power-bi-demo.md) — Power BI Desktop walkthrough with the Java sidecar.
+- [docs/user/power-bi-connector-oauth-discovery.md](./docs/user/power-bi-connector-oauth-discovery.md) — OAuth2 discovery for a Power Query connector.
+- [test-harness/README.md](./test-harness/README.md) — reusable conformance harness for a sidecar.
+- [samples/](./samples/) — reference sidecars in Rust, C#, and Java.
+
+**Contributors (develop this repository)**
+
+- [BUILD.md](./BUILD.md) — prerequisites, building the driver, and running the tests.
 - [DEVELOPMENT.md](./DEVELOPMENT.md) — repository layout, layers, and test strategy.
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — branch/PR process and code style.
 - [docs/ai-assisted-development.md](./docs/ai-assisted-development.md) — the agentic development workflow: roles, queue, boundaries, and blocked-task recovery.

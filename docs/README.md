@@ -1,17 +1,23 @@
 # flex-odbc documentation
 
-This index splits the guides by audience. The end-user docs cover installing,
-configuring, and using the driver as shipped. The developer docs cover writing
-a sidecar and contributing to the repository.
+This index is organized for the repository's two audiences: **sidecar
+implementers** who use flex-odbc as an SDK to build their own ODBC driver, and
+**developers and contributors** who work on flex-odbc itself.
 
-A sidecar implementer extends the end-user docs to fit their own sidecar: the
-end-user guides describe the driver and the reference sidecars, and your
-sidecar's own install, configuration, and usage notes belong alongside them.
+flex-odbc does not ship an end-user driver. The guides below describe the host
+and the reference sidecars; each driver built on flex-odbc owns its own
+installation, configuration, and end-user documentation.
 
-## End-user documentation
+## Sidecar implementer guides
 
-Installing, configuring, and using the driver:
+Writing, deploying, and checking a sidecar:
 
+- [sidecar-guide.md](./developer/sidecar-guide.md) — how to write a sidecar:
+  lifecycle, protocol, paging, SQLSTATEs, timeouts, configuration, and testing.
+- [conformance-matrix.md](./developer/conformance-matrix.md) — per-export
+  host-verified behavior and test of record.
+- [conversion-matrix.md](./developer/conversion-matrix.md) — data type
+  conversion matrix for `SQLGetData`, `SQLBindCol`, and `SQLBindParameter`.
 - [odbc-support.md](./user/odbc-support.md) — supported ODBC entrypoints by use
   case, with status and known gaps.
 - [grpc-deployment.md](./user/grpc-deployment.md) — TLS gRPC deployment,
@@ -20,19 +26,13 @@ Installing, configuring, and using the driver:
   walkthrough with the H2-backed Java sidecar.
 - [power-bi-connector-oauth-discovery.md](./user/power-bi-connector-oauth-discovery.md)
   — OAuth2 discovery design note for a Power Query connector.
+- [test-harness/README.md](../test-harness/README.md) — reusable conformance
+  harness for a sidecar.
+- [samples/](../samples/) — reference sidecars in Rust, C#, and Java.
 
-## Developer documentation
+## Contributor guides
 
-Sidecar implementers and contributors:
-
-- [sidecar-guide.md](./developer/sidecar-guide.md) — how to write a sidecar:
-  lifecycle, protocol, paging, SQLSTATEs, timeouts, configuration, and testing.
-- [conformance-matrix.md](./developer/conformance-matrix.md) — per-export
-  host-verified behavior and test of record.
-- [conversion-matrix.md](./developer/conversion-matrix.md) — data type
-  conversion matrix for `SQLGetData`, `SQLBindCol`, and `SQLBindParameter`.
-
-## Other references
+Working on the flex-odbc repository itself:
 
 - [BUILD.md](../BUILD.md) — prerequisites, building the driver, and running the
   tests.
@@ -44,6 +44,8 @@ Sidecar implementers and contributors:
 - [roadmap.md](./roadmap.md) — implementation roadmap and phase ledger.
 - [deferred.md](./deferred.md) — deferred-work index.
 - [queue-lanes.md](./queue-lanes.md) — task queue lanes and control.
+- [strategic-direction.md](./strategic-direction.md) — next bets and data-source
+  gap analysis.
 - [adr/](./adr/) — architecture decisions (historical records).
 - [test-specs/README.md](./test-specs/README.md) — frozen per-function test
   specs.
