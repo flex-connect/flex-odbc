@@ -298,9 +298,17 @@ the zip with every entry at the zip root (no wrapper directory) plus a
 
 The zip contains `flex-odbc-test-harness.exe`, `flex-odbc-mock-sidecar.exe`,
 `flex_odbc_test.dll` (the debug `test-trust-roots` build renamed),
-`README.md`, the whole `test-data/` directory, `samples/` source (excluding
-`target/`, `bin/`, and `obj/`), `proto/`, and
-`docs/developer/sidecar-guide.md`. It does not contain the release
+`README.md`, a generated workspace `Cargo.toml`, the whole `test-data/`
+directory, `samples/` source (excluding `target/`, `bin/`, and `obj/`),
+`proto/`, `docs/developer/sidecar-guide.md`, and the two crates the Rust
+sample path-depends on: `crates/flex-odbc-proto/` and
+`crates/flex-odbc-server/` (whole source, excluding `target/`). The root
+`Cargo.toml` is derived from the repository manifest with only the three
+shipped workspace members (`crates/flex-odbc-proto`,
+`crates/flex-odbc-server`, `samples/rust-sample`) and no `exclude`. From the
+extracted root, `cargo build -p flex-odbc-rust-sample` builds
+`target\debug\rust-sidecar.exe` (it needs a Rust toolchain and fetches crates
+from crates.io). No other crate ships. The zip does not contain the release
 `flex_odbc.dll`, `flex_odbc_setup.dll`, or `setup-schema.json`; the MSI
 installs those.
 
@@ -320,7 +328,9 @@ JDK 21 + Maven and .NET 10; the Rust sample needs a Rust toolchain.
 
 `.\scripts\test-dev-bundle.ps1` unpacks the newest
 `target\dev-bundle\flex-odbc-*-dev-x64.zip` (or `-Zip <path>`) into a scratch
-directory, asserts the extracted layout, and runs the extracted harness with
+directory, asserts the extracted layout (including a cargo-free check of the
+Rust sample's workspace manifest and crate path dependencies), and runs the
+extracted harness with
 `--dll flex_odbc_test.dll --sidecar "<extracted>\flex-odbc-mock-sidecar.exe"`
 from the extracted root with `FLEX_ODBC_TEST_DATA` and
 `FLEX_ODBC_CONFORMANCE_SIDECARS` cleared; it requires exit 0 and the four
