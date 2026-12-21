@@ -22,6 +22,29 @@ message Column {
     // the three is a malformed reply. A sidecar that sets it keeps `nullable`
     // true only for SQL_NULLABLE (1).
     optional int32 nullability = 6;
+    // Additive per-column detail metadata. When the message is absent, or an
+    // individual field is absent, the host derives the ODBC default for that
+    // descriptor field; a present value is reported verbatim.
+    ColumnDetail detail = 7;
+}
+
+// Sidecar-supplied column detail metadata (ADR 0029). Every field is optional
+// so presence distinguishes a supplied value from the host fallback; a present
+// empty string is a value, not an absence.
+message ColumnDetail {
+    optional string type_name = 1;
+    optional string local_type_name = 2;
+    optional string base_catalog_name = 3;
+    optional string base_schema_name = 4;
+    optional string base_table_name = 5;
+    optional string base_column_name = 6;
+    optional int32 updatable = 7;
+    optional int32 searchable = 8;
+    optional bool case_sensitive = 9;
+    optional bool auto_unique_value = 10;
+    optional bool fixed_prec_scale = 11;
+    optional bool unsigned = 12;
+    optional int32 num_prec_radix = 13;
 }
 
 message Result {

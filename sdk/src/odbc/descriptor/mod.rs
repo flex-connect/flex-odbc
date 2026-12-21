@@ -632,21 +632,27 @@ impl Descriptor {
 
     /// Replace the records with one per result column. The IRD uses this when
     /// a result set is installed; a new result replaces the previous columns.
+    /// Each column's detail metadata is resolved once here.
     ///
-    /// Returns false, leaving the existing records untouched, when a column's
-    /// nullability is malformed (present outside the three ODBC values). The
+    /// Returns `Err(MaterializeError::Nullability)` when a column's nullability
+    /// is malformed (present outside the three ODBC values), or
+    /// `Err(MaterializeError::Detail)` when a present column detail value is
+    /// outside its valid set. Both leave the existing records untouched; the
     /// caller reports such a reply as `HY000` and installs no result.
-    pub fn materialize(&self, columns: &[Column]) -> bool {
+    pub fn materialize(&self, columns: &[Column]) -> Result<(), MaterializeError> {
         if columns
             .iter()
             .any(|column| column_nullability(column).is_none())
         {
-            return false;
+            return Err(MaterializeError::Nullability);
+        }
+        if columns.iter().any(|column| !column_detail_valid(column)) {
+            return Err(MaterializeError::Detail);
         }
         let mut records = lock(&self.records);
         records.clear();
         records.extend(columns.iter().cloned().map(DescriptorRecord::metadata));
-        true
+        Ok(())
     }
 
     /// Bind one column to an application buffer, replacing an earlier binding
@@ -1758,19 +1764,19 @@ impl Descriptor {
 
 #[cfg(test)]
 mod tests {
-    use flex_odbc_proto::Column;
+    use flex_odbc_proto::{Column, ColumnDetail};
 
     use super::{
         ColumnBinding, Descriptor, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
-        DescriptorSetError, HeaderSnapshot, MAX_IDENTIFIER_LEN, NUMERIC_SOURCE_PRECISION_DEFAULT,
-        ParameterBinding, RecordBinding, SQL_INTERVAL_TYPE_CODE, SQL_INTERVAL_YEAR,
-        SQL_TYPE_TIMESTAMP, set_field_value_kind,
+        DescriptorSetError, HeaderSnapshot, MAX_IDENTIFIER_LEN, MaterializeError,
+        NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding, RecordBinding, SQL_INTERVAL_TYPE_CODE,
+        SQL_INTERVAL_YEAR, SQL_TYPE_TIMESTAMP, set_field_value_kind,
     };
     use crate::odbc::convert::types::{
         SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT,
         SQL_C_NUMERIC, SQL_C_SLONG, SQL_C_TYPE_DATE, SQL_C_TYPE_TIMESTAMP, SQL_C_ULONG, SQL_CHAR,
         SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP, SQL_DATE, SQL_DATETIME, SQL_DECIMAL,
-        SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER, SQL_INTERVAL_DAY_TO_SECOND,
+        SQL_DOUBLE, SQL_FLOAT, SQL_GUID, SQL_INTEGER, SQL_INTERVAL_DAY_TO_SECOND,
         SQL_INTERVAL_HOUR_TO_SECOND, SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_MONTH,
         SQL_INTERVAL_SECOND, SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL,
         SQL_SMALLINT, SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME,
@@ -1792,6 +1798,7 @@ mod tests {
             decimal_digits: 0,
             nullable: false,
             nullability: None,
+            detail: None,
         }
     }
 
@@ -1826,7 +1833,8 @@ mod tests {
                 name: "second".to_owned(),
                 ..Default::default()
             },
-        ]);
+        ])
+        .expect("materialize");
 
         assert_eq!(ird.record_count(), 2);
         assert_eq!(ird.record(1).expect("first").column.name, "first");
@@ -1847,11 +1855,12 @@ mod tests {
             ..Default::default()
         };
 
-        ird.materialize(std::slice::from_ref(&first));
+        ird.materialize(std::slice::from_ref(&first))
+            .expect("materialize");
         assert_eq!(ird.records().len(), 1);
         assert_eq!(ird.records()[0].column.name, "customer_id");
 
-        ird.materialize(&[second, first]);
+        ird.materialize(&[second, first]).expect("materialize");
         let records = ird.records();
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].column.name, "name");
@@ -1939,6 +1948,7 @@ mod tests {
             decimal_digits: 0,
             nullable: false,
             nullability: None,
+            detail: None,
         });
 
         assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(2));
@@ -1975,6 +1985,7 @@ mod tests {
             decimal_digits: 0,
             nullable: false,
             nullability: None,
+            detail: None,
         });
 
         assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(64));
@@ -2009,6 +2020,7 @@ mod tests {
             decimal_digits: 2,
             nullable: false,
             nullability: None,
+            detail: None,
         });
 
         assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(10));
@@ -2036,6 +2048,7 @@ mod tests {
             decimal_digits: 3,
             nullable: false,
             nullability: None,
+            detail: None,
         });
 
         assert_eq!(record.numeric_attribute(SQL_DESC_CONCISE_TYPE), Some(93));
@@ -2075,6 +2088,7 @@ mod tests {
             decimal_digits: 0,
             nullable: false,
             nullability: None,
+            detail: None,
         });
         assert_eq!(
             date.numeric_attribute(SQL_DESC_CONCISE_TYPE),
@@ -2104,6 +2118,7 @@ mod tests {
             decimal_digits: 3,
             nullable: false,
             nullability: None,
+            detail: None,
         });
         assert_eq!(
             time.numeric_attribute(SQL_DESC_CONCISE_TYPE),
@@ -2132,6 +2147,7 @@ mod tests {
             decimal_digits: 3,
             nullable: false,
             nullability: None,
+            detail: None,
         });
         assert_eq!(
             timestamp.numeric_attribute(SQL_DESC_CONCISE_TYPE),
@@ -2178,7 +2194,8 @@ mod tests {
                 type_code: i32::from(SQL_INTEGER),
                 ..Default::default()
             },
-        ]);
+        ])
+        .expect("materialize");
         for (index, expected) in [
             (1, SQL_CODE_DATE),
             (2, SQL_CODE_TIME),
@@ -2207,6 +2224,7 @@ mod tests {
             decimal_digits: 0,
             nullable: false,
             nullability: None,
+            detail: None,
         });
 
         assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(1));
@@ -2237,6 +2255,7 @@ mod tests {
             decimal_digits: 0,
             nullable: false,
             nullability: None,
+            detail: None,
         });
 
         assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(53));
@@ -2262,6 +2281,7 @@ mod tests {
             decimal_digits: 0,
             nullable: true,
             nullability: None,
+            detail: None,
         });
         assert_eq!(record.numeric_attribute(SQL_DESC_NULLABLE), Some(1));
         assert_eq!(record.numeric_attribute(SQL_DESC_UNNAMED), Some(0));
@@ -2287,6 +2307,7 @@ mod tests {
                 decimal_digits: 0,
                 nullable,
                 nullability,
+                detail: None,
             })
         };
 
@@ -2319,15 +2340,438 @@ mod tests {
     #[test]
     fn materialize_rejects_a_malformed_nullability_without_touching_records() {
         let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
-        assert!(ird.materialize(std::slice::from_ref(&integer())));
+        assert_eq!(ird.materialize(std::slice::from_ref(&integer())), Ok(()));
 
-        assert!(!ird.materialize(&[Column {
-            nullability: Some(7),
-            ..integer()
-        }]));
+        assert_eq!(
+            ird.materialize(&[Column {
+                nullability: Some(7),
+                ..integer()
+            }]),
+            Err(MaterializeError::Nullability)
+        );
 
         assert_eq!(ird.record_count(), 1);
         assert_eq!(ird.record(1).expect("record").column.name, "customer_id");
+    }
+
+    fn detail_record(type_code: i32, detail: Option<ColumnDetail>) -> super::DescriptorRecord {
+        record_for(Column {
+            name: "c".to_owned(),
+            type_code,
+            column_size: 10,
+            decimal_digits: 0,
+            nullable: false,
+            nullability: None,
+            detail,
+        })
+    }
+
+    const NUMERIC_DETAIL_FIELDS: [SQLUSMALLINT; 7] = [
+        SQL_DESC_UPDATABLE,
+        SQL_DESC_SEARCHABLE,
+        SQL_DESC_CASE_SENSITIVE,
+        SQL_DESC_AUTO_UNIQUE_VALUE,
+        SQL_DESC_FIXED_PREC_SCALE,
+        SQL_DESC_UNSIGNED,
+        SQL_DESC_NUM_PREC_RADIX,
+    ];
+    const CHARACTER_DETAIL_FIELDS: [SQLUSMALLINT; 7] = [
+        SQL_DESC_TYPE_NAME,
+        SQL_DESC_LOCAL_TYPE_NAME,
+        SQL_DESC_CATALOG_NAME,
+        SQL_DESC_SCHEMA_NAME,
+        SQL_DESC_TABLE_NAME,
+        SQL_DESC_BASE_TABLE_NAME,
+        SQL_DESC_BASE_COLUMN_NAME,
+    ];
+
+    #[test]
+    fn materialize_stores_supplied_detail_values_verbatim() {
+        let detail = ColumnDetail {
+            type_name: Some("custom_type".to_owned()),
+            local_type_name: Some("local_type".to_owned()),
+            base_catalog_name: Some("catalog".to_owned()),
+            base_schema_name: Some("schema".to_owned()),
+            base_table_name: Some("table".to_owned()),
+            base_column_name: Some("column".to_owned()),
+            updatable: Some(0),
+            searchable: Some(1),
+            case_sensitive: Some(true),
+            auto_unique_value: Some(true),
+            fixed_prec_scale: Some(true),
+            unsigned: Some(true),
+            num_prec_radix: Some(2),
+        };
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
+        ird.materialize(&[Column {
+            name: "c".to_owned(),
+            type_code: i32::from(SQL_INTEGER),
+            column_size: 10,
+            decimal_digits: 0,
+            nullable: false,
+            nullability: None,
+            detail: Some(detail),
+        }])
+        .expect("materialize");
+        let record = ird.record(1).expect("record");
+
+        assert_eq!(
+            record.character_attribute(SQL_DESC_TYPE_NAME).as_deref(),
+            Some("custom_type")
+        );
+        assert_eq!(
+            record
+                .character_attribute(SQL_DESC_LOCAL_TYPE_NAME)
+                .as_deref(),
+            Some("local_type")
+        );
+        assert_eq!(
+            record.character_attribute(SQL_DESC_CATALOG_NAME).as_deref(),
+            Some("catalog")
+        );
+        assert_eq!(
+            record.character_attribute(SQL_DESC_SCHEMA_NAME).as_deref(),
+            Some("schema")
+        );
+        assert_eq!(
+            record.character_attribute(SQL_DESC_TABLE_NAME).as_deref(),
+            Some("table")
+        );
+        assert_eq!(
+            record
+                .character_attribute(SQL_DESC_BASE_TABLE_NAME)
+                .as_deref(),
+            Some("table")
+        );
+        assert_eq!(
+            record
+                .character_attribute(SQL_DESC_BASE_COLUMN_NAME)
+                .as_deref(),
+            Some("column")
+        );
+        let numeric = [
+            (SQL_DESC_UPDATABLE, 0),
+            (SQL_DESC_SEARCHABLE, 1),
+            (SQL_DESC_CASE_SENSITIVE, 1),
+            (SQL_DESC_AUTO_UNIQUE_VALUE, 1),
+            (SQL_DESC_FIXED_PREC_SCALE, 1),
+            (SQL_DESC_UNSIGNED, 1),
+            (SQL_DESC_NUM_PREC_RADIX, 2),
+        ];
+        for (field, value) in numeric {
+            assert_eq!(
+                record.numeric_attribute(field),
+                Some(value),
+                "field {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn absent_detail_reproduces_every_fallback() {
+        let cases = [
+            (SQL_INTEGER, "int", 2, 0, 10),
+            (SQL_VARCHAR, "varchar", 3, 1, 0),
+            (SQL_WVARCHAR, "nvarchar", 3, 1, 0),
+            (SQL_DOUBLE, "double", 2, 0, 2),
+            (SQL_BIT, "bit", 2, 1, 10),
+            (SQL_TYPE_TIMESTAMP, "datetime", 2, 1, 0),
+            (SQL_GUID, "", 2, 1, 0),
+            (SQL_BINARY, "binary", 2, 1, 0),
+        ];
+        for (type_code, type_name, searchable, unsigned, radix) in cases {
+            let record = detail_record(i32::from(type_code), None);
+            assert_eq!(
+                record.character_attribute(SQL_DESC_TYPE_NAME).as_deref(),
+                Some(type_name),
+                "type_name for {type_code}"
+            );
+            assert_eq!(
+                record
+                    .character_attribute(SQL_DESC_LOCAL_TYPE_NAME)
+                    .as_deref(),
+                Some(type_name),
+                "local_type_name for {type_code}"
+            );
+            for field in [
+                SQL_DESC_CATALOG_NAME,
+                SQL_DESC_SCHEMA_NAME,
+                SQL_DESC_TABLE_NAME,
+                SQL_DESC_BASE_TABLE_NAME,
+                SQL_DESC_BASE_COLUMN_NAME,
+            ] {
+                assert_eq!(
+                    record.character_attribute(field).as_deref(),
+                    Some(""),
+                    "field {field} for {type_code}"
+                );
+            }
+            assert_eq!(
+                record.numeric_attribute(SQL_DESC_UPDATABLE),
+                Some(2),
+                "updatable for {type_code}"
+            );
+            assert_eq!(
+                record.numeric_attribute(SQL_DESC_SEARCHABLE),
+                Some(searchable),
+                "searchable for {type_code}"
+            );
+            assert_eq!(
+                record.numeric_attribute(SQL_DESC_CASE_SENSITIVE),
+                Some(0),
+                "case_sensitive for {type_code}"
+            );
+            assert_eq!(
+                record.numeric_attribute(SQL_DESC_AUTO_UNIQUE_VALUE),
+                Some(0),
+                "auto_unique_value for {type_code}"
+            );
+            assert_eq!(
+                record.numeric_attribute(SQL_DESC_FIXED_PREC_SCALE),
+                Some(0),
+                "fixed_prec_scale for {type_code}"
+            );
+            assert_eq!(
+                record.numeric_attribute(SQL_DESC_UNSIGNED),
+                Some(unsigned),
+                "unsigned for {type_code}"
+            );
+            assert_eq!(
+                record.numeric_attribute(SQL_DESC_NUM_PREC_RADIX),
+                Some(radix),
+                "num_prec_radix for {type_code}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_type_name_falls_back_to_supplied_type_name_then_type_name_of_type_code() {
+        let only_type = detail_record(
+            i32::from(SQL_INTEGER),
+            Some(ColumnDetail {
+                type_name: Some("supplied".to_owned()),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            only_type.character_attribute(SQL_DESC_TYPE_NAME).as_deref(),
+            Some("supplied")
+        );
+        assert_eq!(
+            only_type
+                .character_attribute(SQL_DESC_LOCAL_TYPE_NAME)
+                .as_deref(),
+            Some("supplied")
+        );
+
+        let both = detail_record(
+            i32::from(SQL_INTEGER),
+            Some(ColumnDetail {
+                type_name: Some("supplied".to_owned()),
+                local_type_name: Some("local".to_owned()),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            both.character_attribute(SQL_DESC_TYPE_NAME).as_deref(),
+            Some("supplied")
+        );
+        assert_eq!(
+            both.character_attribute(SQL_DESC_LOCAL_TYPE_NAME)
+                .as_deref(),
+            Some("local")
+        );
+
+        let only_local = detail_record(
+            i32::from(SQL_INTEGER),
+            Some(ColumnDetail {
+                local_type_name: Some("local".to_owned()),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            only_local
+                .character_attribute(SQL_DESC_TYPE_NAME)
+                .as_deref(),
+            Some("int")
+        );
+        assert_eq!(
+            only_local
+                .character_attribute(SQL_DESC_LOCAL_TYPE_NAME)
+                .as_deref(),
+            Some("local")
+        );
+
+        let neither = detail_record(i32::from(SQL_INTEGER), None);
+        assert_eq!(
+            neither.character_attribute(SQL_DESC_TYPE_NAME).as_deref(),
+            Some("int")
+        );
+        assert_eq!(
+            neither
+                .character_attribute(SQL_DESC_LOCAL_TYPE_NAME)
+                .as_deref(),
+            Some("int")
+        );
+    }
+
+    #[test]
+    fn supplied_type_name_overrides_guid_and_timestamp() {
+        let guid = detail_record(
+            i32::from(SQL_GUID),
+            Some(ColumnDetail {
+                type_name: Some("uniqueidentifier".to_owned()),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            guid.character_attribute(SQL_DESC_TYPE_NAME).as_deref(),
+            Some("uniqueidentifier")
+        );
+        assert_eq!(
+            guid.character_attribute(SQL_DESC_LOCAL_TYPE_NAME)
+                .as_deref(),
+            Some("uniqueidentifier")
+        );
+
+        let timestamp = detail_record(
+            i32::from(SQL_TYPE_TIMESTAMP),
+            Some(ColumnDetail {
+                type_name: Some("timestamp_custom".to_owned()),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            timestamp.character_attribute(SQL_DESC_TYPE_NAME).as_deref(),
+            Some("timestamp_custom")
+        );
+        assert_eq!(
+            timestamp
+                .character_attribute(SQL_DESC_LOCAL_TYPE_NAME)
+                .as_deref(),
+            Some("timestamp_custom")
+        );
+    }
+
+    #[test]
+    fn empty_string_detail_is_not_absent() {
+        let detail = ColumnDetail {
+            type_name: Some(String::new()),
+            local_type_name: Some(String::new()),
+            base_catalog_name: Some(String::new()),
+            base_schema_name: Some(String::new()),
+            base_table_name: Some(String::new()),
+            base_column_name: Some(String::new()),
+            ..Default::default()
+        };
+        let record = detail_record(i32::from(SQL_INTEGER), Some(detail));
+        for field in CHARACTER_DETAIL_FIELDS {
+            assert_eq!(
+                record.character_attribute(field).as_deref(),
+                Some(""),
+                "field {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_detail_values_are_rejected_without_touching_records() {
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
+        ird.materialize(std::slice::from_ref(&integer()))
+            .expect("materialize");
+        let malformed = [
+            ColumnDetail {
+                updatable: Some(3),
+                ..Default::default()
+            },
+            ColumnDetail {
+                updatable: Some(-1),
+                ..Default::default()
+            },
+            ColumnDetail {
+                searchable: Some(4),
+                ..Default::default()
+            },
+            ColumnDetail {
+                searchable: Some(-1),
+                ..Default::default()
+            },
+            ColumnDetail {
+                num_prec_radix: Some(1),
+                ..Default::default()
+            },
+            ColumnDetail {
+                num_prec_radix: Some(5),
+                ..Default::default()
+            },
+            ColumnDetail {
+                num_prec_radix: Some(-1),
+                ..Default::default()
+            },
+        ];
+        for detail in malformed {
+            let column = Column {
+                detail: Some(detail.clone()),
+                ..integer()
+            };
+            assert_eq!(
+                ird.materialize(&[column]),
+                Err(MaterializeError::Detail),
+                "detail {detail:?}"
+            );
+            assert_eq!(ird.record_count(), 1);
+            assert_eq!(ird.record(1).expect("record").column.name, "customer_id");
+        }
+    }
+
+    #[test]
+    fn absent_detail_equals_present_detail_with_every_field_absent() {
+        for type_code in [
+            SQL_INTEGER,
+            SQL_VARCHAR,
+            SQL_DOUBLE,
+            SQL_BIT,
+            SQL_TYPE_TIMESTAMP,
+            SQL_GUID,
+        ] {
+            let absent = detail_record(i32::from(type_code), None);
+            let empty = detail_record(i32::from(type_code), Some(ColumnDetail::default()));
+            for field in NUMERIC_DETAIL_FIELDS {
+                assert_eq!(
+                    absent.numeric_attribute(field),
+                    empty.numeric_attribute(field),
+                    "numeric field {field} for {type_code}"
+                );
+            }
+            for field in CHARACTER_DETAIL_FIELDS {
+                assert_eq!(
+                    absent.character_attribute(field),
+                    empty.character_attribute(field),
+                    "character field {field} for {type_code}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn base_table_name_feeds_both_table_name_fields() {
+        let record = detail_record(
+            i32::from(SQL_INTEGER),
+            Some(ColumnDetail {
+                base_table_name: Some("orders".to_owned()),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            record.character_attribute(SQL_DESC_TABLE_NAME).as_deref(),
+            Some("orders")
+        );
+        assert_eq!(
+            record
+                .character_attribute(SQL_DESC_BASE_TABLE_NAME)
+                .as_deref(),
+            Some("orders")
+        );
     }
 
     #[test]
@@ -2881,7 +3325,7 @@ mod tests {
         };
         descriptor.bind_column(2, binding).expect("bind column 2");
 
-        descriptor.materialize(&[integer()]);
+        descriptor.materialize(&[integer()]).expect("materialize");
         assert_eq!(descriptor.record_count(), 1);
         assert_eq!(
             descriptor.record(1).expect("column 1").binding,
@@ -3964,8 +4408,10 @@ mod tests {
                 decimal_digits: 3,
                 nullable: false,
                 nullability: None,
+                detail: None,
             },
-        ]);
+        ])
+        .expect("materialize");
 
         let count = ird.record(1).expect("integer record");
         assert_eq!(ird.desc_rec_numeric(&count, SQL_DESC_OCTET_LENGTH), Some(4));
@@ -4001,8 +4447,10 @@ mod tests {
                 decimal_digits: 3,
                 nullable: false,
                 nullability: None,
+                detail: None,
             },
-        ]);
+        ])
+        .expect("materialize");
         let integer_record = ird.record(1).expect("integer record");
         assert_eq!(
             ird.desc_rec_numeric(&integer_record, SQL_DESC_TYPE),
@@ -4069,7 +4517,8 @@ mod tests {
                 type_code: 92,
                 ..Default::default()
             },
-        ]);
+        ])
+        .expect("materialize");
         let date = ird.record(1).expect("date record");
         assert_eq!(
             ird.desc_rec_numeric(&date, SQL_DESC_DATETIME_INTERVAL_CODE),
@@ -5170,8 +5619,9 @@ mod tests {
             decimal_digits: 0,
             nullable: true,
             nullability: None,
+            detail: None,
         };
-        ird.materialize(&[integer(), second]);
+        ird.materialize(&[integer(), second]).expect("materialize");
         assert_eq!(ird.record_count(), 2);
 
         let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));

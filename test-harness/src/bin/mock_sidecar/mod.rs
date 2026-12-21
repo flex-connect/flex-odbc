@@ -1702,6 +1702,7 @@ fn direct_query_result(case: &DirectQueryCase) -> ResultMeta {
                 decimal_digits: column.decimal_digits,
                 nullable: column.nullable,
                 nullability: known_nullability(column.nullable),
+                detail: None,
             })
             .collect(),
     }
@@ -2390,6 +2391,7 @@ fn demo_result(query: &str) -> ResultMeta {
                 decimal_digits: 0,
                 nullable: false,
                 nullability: known_nullability(false),
+                detail: None,
             }],
         };
     }
@@ -2408,6 +2410,7 @@ fn demo_result(query: &str) -> ResultMeta {
                     decimal_digits: column.decimal_digits,
                     nullable: column.nullable,
                     nullability: known_nullability(column.nullable),
+                    detail: None,
                 })
                 .collect(),
         };
@@ -2426,6 +2429,7 @@ fn demo_result(query: &str) -> ResultMeta {
                 decimal_digits: 0,
                 nullable: false,
                 nullability: Some(SQL_NULLABLE_UNKNOWN),
+                detail: None,
             }],
         };
     }
@@ -2458,6 +2462,7 @@ fn demo_result(query: &str) -> ResultMeta {
             decimal_digits: 0,
             nullable,
             nullability: known_nullability(nullable),
+            detail: None,
         }],
     }
 }
@@ -2472,6 +2477,7 @@ fn batch_select_result(query: &str) -> ResultMeta {
         decimal_digits: 0,
         nullable: false,
         nullability: known_nullability(false),
+        detail: None,
     };
     let columns = match normalize_sql(query).as_str() {
         "select customer_id, name from customers where customer_id <= 2 order by customer_id" => {
@@ -2484,6 +2490,7 @@ fn batch_select_result(query: &str) -> ResultMeta {
                     decimal_digits: 0,
                     nullable: false,
                     nullability: known_nullability(false),
+                    detail: None,
                 },
             ]
         }
@@ -2502,6 +2509,7 @@ fn batch_select_result(query: &str) -> ResultMeta {
                     decimal_digits: 2,
                     nullable: false,
                     nullability: known_nullability(false),
+                    detail: None,
                 },
             ]
         }

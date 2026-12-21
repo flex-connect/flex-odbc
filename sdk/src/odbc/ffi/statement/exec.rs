@@ -498,13 +498,10 @@ fn prepare(
             // an unknown statement returns no result and therefore no
             // columns. Server-side validation stays deferred to execute.
             // The columns are retained so a later cursor close restores
-            // the prepared IRD. A malformed nullability installs nothing.
-            if !stmt.ird().materialize(&result.columns) {
-                stmt.diags().set(
-                    SqlState::GeneralError,
-                    0,
-                    "The sidecar returned an invalid column nullability",
-                );
+            // the prepared IRD. A malformed nullability or detail installs
+            // nothing.
+            if let Err(error) = stmt.ird().materialize(&result.columns) {
+                stmt.diags().set(SqlState::GeneralError, 0, error.message());
                 return SQL_ERROR;
             }
             stmt.mark_prepared(query, result.columns);

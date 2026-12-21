@@ -9,6 +9,7 @@ pub(crate) fn tables_result() -> ResultMeta {
         decimal_digits: 0,
         nullable: true,
         nullability: known_nullability(true),
+        detail: None,
     };
     ResultMeta {
         columns: vec![
@@ -228,6 +229,7 @@ pub(crate) fn columns_result() -> ResultMeta {
         decimal_digits: 0,
         nullable,
         nullability: known_nullability(nullable),
+        detail: None,
     };
     ResultMeta {
         columns: vec![
@@ -423,6 +425,7 @@ pub(crate) fn primary_keys_result() -> ResultMeta {
         decimal_digits: 0,
         nullable,
         nullability: known_nullability(nullable),
+        detail: None,
     };
     ResultMeta {
         columns: vec![
@@ -483,6 +486,7 @@ pub(crate) fn statistics_result() -> ResultMeta {
         decimal_digits: 0,
         nullable,
         nullability: known_nullability(nullable),
+        detail: None,
     };
     ResultMeta {
         columns: vec![
@@ -593,6 +597,7 @@ pub(crate) fn special_columns_result() -> ResultMeta {
         decimal_digits: 0,
         nullable,
         nullability: known_nullability(nullable),
+        detail: None,
     };
     ResultMeta {
         columns: vec![
@@ -666,6 +671,7 @@ pub(crate) fn procedures_result() -> ResultMeta {
         decimal_digits: 0,
         nullable,
         nullability: known_nullability(nullable),
+        detail: None,
     };
     ResultMeta {
         columns: vec![
@@ -731,6 +737,7 @@ pub(crate) fn table_privileges_result() -> ResultMeta {
         decimal_digits: 0,
         nullable,
         nullability: known_nullability(nullable),
+        detail: None,
     };
     ResultMeta {
         columns: vec![
@@ -773,6 +780,7 @@ pub(crate) fn column_privileges_result() -> ResultMeta {
         decimal_digits: 0,
         nullable,
         nullability: known_nullability(nullable),
+        detail: None,
     };
     ResultMeta {
         columns: vec![
@@ -888,6 +896,7 @@ pub(crate) fn procedure_columns_result() -> ResultMeta {
         decimal_digits: 0,
         nullable,
         nullability: known_nullability(nullable),
+        detail: None,
     };
     ResultMeta {
         columns: vec![
@@ -981,6 +990,7 @@ pub(crate) fn foreign_keys_result() -> ResultMeta {
         decimal_digits: 0,
         nullable,
         nullability: known_nullability(nullable),
+        detail: None,
     };
     ResultMeta {
         columns: vec![

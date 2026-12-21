@@ -7065,3 +7065,221 @@ fn datetime_descriptor_fields_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 }
+
+/// `SQLGetDescField`/`W` through the real DLL for the column detail fields:
+/// integer fields write only their documented width (`SQLUSMALLINT` for
+/// unsigned/searchable/fixed-prec-scale; `SQLUINTEGER` for updatable,
+/// case-sensitive, auto-unique, and num-prec-radix — the updatable width is the
+/// existing host deviation), and character fields count `BufferLength` in bytes
+/// in the wide form.
+#[test]
+fn column_detail_descriptor_fields_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let get_stmt_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
+    let get_desc_field: Symbol<'_, GetDescFieldFn> =
+        unsafe { library.get(b"SQLGetDescField\0") }.expect("SQLGetDescField");
+    let get_desc_field_w: Symbol<'_, GetDescFieldWFn> =
+        unsafe { library.get(b"SQLGetDescFieldW\0") }.expect("SQLGetDescFieldW");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut ird: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates; every handle is freed
+    // below (the statement before the connection).
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_IMP_ROW_DESC,
+                (&mut ird as *mut SqlHandle).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert!(!ird.is_null());
+
+        let mut sql = b"select customer_id, name from customers order by customer_id\0".to_vec();
+        assert_eq!(exec_direct(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
+
+        for (field, width, expected) in [
+            (SQL_DESC_UNSIGNED, 2, 0),
+            (SQL_DESC_SEARCHABLE, 2, 2),
+            (SQL_DESC_FIXED_PREC_SCALE, 2, 0),
+            (SQL_DESC_UPDATABLE, 4, 2),
+            (SQL_DESC_CASE_SENSITIVE, 4, 0),
+            (SQL_DESC_AUTO_UNIQUE_VALUE, 4, 0),
+            (SQL_DESC_NUM_PREC_RADIX, 4, 10),
+        ] {
+            for wide_form in [false, true] {
+                let mut buffer = [0xAAu8; 8];
+                let return_code = if wide_form {
+                    get_desc_field_w(
+                        ird,
+                        1,
+                        field,
+                        buffer.as_mut_ptr().cast(),
+                        0,
+                        std::ptr::null_mut(),
+                    )
+                } else {
+                    get_desc_field(
+                        ird,
+                        1,
+                        field,
+                        buffer.as_mut_ptr().cast(),
+                        0,
+                        std::ptr::null_mut(),
+                    )
+                };
+                assert_eq!(return_code, SQL_SUCCESS, "field {field}");
+                let value = match width {
+                    2 => u16::from_le_bytes([buffer[0], buffer[1]]) as isize,
+                    4 => i32::from_le_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]) as isize,
+                    _ => unreachable!(),
+                };
+                assert_eq!(value, expected, "field {field}");
+                assert!(
+                    buffer[width..].iter().all(|byte| *byte == 0xAA),
+                    "field {field} wrote beyond its {width}-byte width"
+                );
+            }
+        }
+
+        // Character fields report byte lengths in the wide form.
+        let mut ansi = [0u8; 64];
+        let mut ansi_length: i32 = -1;
+        assert_eq!(
+            get_desc_field(
+                ird,
+                2,
+                SQL_DESC_TYPE_NAME,
+                ansi.as_mut_ptr().cast(),
+                ansi.len() as i32,
+                &mut ansi_length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(ansi_length, 8);
+        assert_eq!(&ansi[..9], b"nvarchar\0");
+        let mut wide_buffer = [0u16; 64];
+        let mut wide_length: i32 = -1;
+        assert_eq!(
+            get_desc_field_w(
+                ird,
+                2,
+                SQL_DESC_TYPE_NAME,
+                wide_buffer.as_mut_ptr().cast(),
+                (wide_buffer.len() * 2) as i32,
+                &mut wide_length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(wide_length, 16);
+        assert_eq!(&wide_buffer[..9], wide("nvarchar").as_slice());
+        assert_eq!(wide_buffer[8], 0);
+        let mut short = [0u16; 8];
+        assert_eq!(
+            get_desc_field_w(
+                ird,
+                2,
+                SQL_DESC_TYPE_NAME,
+                short.as_mut_ptr().cast(),
+                6,
+                &mut wide_length,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(wide_length, 16);
+        assert_eq!(&short[..3], &[b'n' as u16, b'v' as u16, 0]);
+
+        assert_eq!(
+            get_desc_field(
+                ird,
+                2,
+                SQL_DESC_LOCAL_TYPE_NAME,
+                ansi.as_mut_ptr().cast(),
+                ansi.len() as i32,
+                &mut ansi_length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(ansi_length, 8);
+        assert_eq!(&ansi[..9], b"nvarchar\0");
+        for field in [
+            SQL_DESC_CATALOG_NAME,
+            SQL_DESC_SCHEMA_NAME,
+            SQL_DESC_TABLE_NAME,
+            SQL_DESC_BASE_TABLE_NAME,
+            SQL_DESC_BASE_COLUMN_NAME,
+        ] {
+            assert_eq!(
+                get_desc_field(
+                    ird,
+                    1,
+                    field,
+                    ansi.as_mut_ptr().cast(),
+                    ansi.len() as i32,
+                    &mut ansi_length,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(ansi_length, 0, "field {field}");
+            assert_eq!(ansi[0], 0, "field {field}");
+        }
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
