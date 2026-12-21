@@ -943,7 +943,10 @@ Rust or a test. It is the system around the model:
 
 See `DEVELOPMENT.md` for the tree. `tools/client-simulator/` builds a
 credential-free fixture from a Driver Manager `SQL.LOG` and replays it (direct
-library/DLL, or opt-in `--dm`). Power BI scenarios live in
+library/DLL, or opt-in `--dm`). `tools/dm-proxy/` is a dev-only forwarding
+proxy that traces the Windows Driver Manager's calls to the driver (see
+`tools/dm-proxy/README.md`); it is not built by the gate, CI, or the MSI.
+Power BI scenarios live in
 `test-data/power-bi/scenarios.json`: Import
 (`test-data/power-bi/import/power-bi-import.json`) and DirectQuery
 (`test-data/power-bi/direct-query/power-bi-directquery.json`, modeled for the
