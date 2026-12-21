@@ -42,6 +42,10 @@ E2E replay — `.\scripts\replay-scenarios.ps1 -Parallel` (DM-backed:
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup -ClientSimulator`).
 Full table: `DEVELOPMENT.md`.
 
+DM-only failures: when a Driver Manager failure differs from direct FFI or a
+diagnostic is missing through `odbc32.dll`, trace the DM→driver calls with
+`tools/dm-proxy/` (see its README).
+
 ## Architecture and invariants
 
 Layers: `sdk/src/odbc/ffi/` → `sdk/src/odbc/handles/` → `sdk/src/sidecar.rs` →
