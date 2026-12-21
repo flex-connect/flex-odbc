@@ -13,7 +13,7 @@
 > are inherited"), the `sdk/src/platform.rs` API contract for `spawn_child`,
 > the `spawn_child_inherits_the_standard_handles` platform-test line, and the
 > "Spawn contract" expected-outcome row — are superseded by
-> [`launch-failure-diagnostics.md`](launch-failure-diagnostics.md) (ADR 0026):
+> [`launch-failure-diagnostics.md`](launch-failure-diagnostics.md) (ADR 0032):
 > stdout stays inherited; stderr is a drained, redacted, mirrored pipe.
 
 ## Reference

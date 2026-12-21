@@ -70,16 +70,16 @@ const LAUNCH_BIND_HOST: &str = "127.0.0.1";
 /// its authentication material from stdin (ADR 0021 decision 9).
 const LAUNCH_MATERIAL_FLAG: &str = "--launch-material-stdin";
 
-/// The newest redacted stderr bytes kept in the tail ring (ADR 0026 decision 3).
+/// The newest redacted stderr bytes kept in the tail ring (ADR 0032 decision 3).
 const STDERR_TAIL_MAX_BYTES: usize = 4096;
 
-/// The newest lines kept in a stderr snapshot (ADR 0026 decision 3).
+/// The newest lines kept in a stderr snapshot (ADR 0032 decision 3).
 const STDERR_TAIL_MAX_LINES: usize = 20;
 
-/// The largest read one stderr reader iteration takes (ADR 0026 decision 1).
+/// The largest read one stderr reader iteration takes (ADR 0032 decision 1).
 const STDERR_READ_CHUNK_BYTES: usize = 4096;
 
-/// The bounded mirror queue depth in chunks (ADR 0026 decision 1).
+/// The bounded mirror queue depth in chunks (ADR 0032 decision 1).
 const STDERR_MIRROR_QUEUE_CHUNKS: usize = 16;
 
 /// The one shared drain budget for a finish or non-consuming snapshot.
@@ -235,7 +235,7 @@ fn spki_sha256_of(cert_pem: &[u8]) -> Result<[u8; 32], SidecarError> {
     Ok(pin)
 }
 
-/// The bounded ring of newest redacted stderr bytes (ADR 0026 decision 3).
+/// The bounded ring of newest redacted stderr bytes (ADR 0032 decision 3).
 struct StderrTail {
     bytes: Vec<u8>,
 }
@@ -292,7 +292,7 @@ enum PemScan {
     SeekClose { hyphens: usize },
 }
 
-/// Streaming redactor for the host-minted token and PEM blocks (ADR 0026
+/// Streaming redactor for the host-minted token and PEM blocks (ADR 0032
 /// decision 2).
 struct StderrRedactor {
     token: Zeroizing<Vec<u8>>,
@@ -450,7 +450,7 @@ where
     }
 }
 
-/// The host's stderr capture for one launched child (ADR 0026 decision 1).
+/// The host's stderr capture for one launched child (ADR 0032 decision 1).
 struct StderrCapture {
     shared: Arc<CaptureShared>,
     reader: Option<JoinHandle<()>>,
@@ -585,7 +585,7 @@ enum StdinWriteFailure {
 }
 
 /// Classify a stdin write failure by checking whether the child already
-/// exited (ADR 0026 decision 3).
+/// exited (ADR 0032 decision 3).
 fn classify_stdin_write_failure(child: &mut Child) -> StdinWriteFailure {
     match child.try_wait() {
         Ok(Some(status)) => StdinWriteFailure::ChildExited {
@@ -1157,7 +1157,7 @@ impl Entry {
     }
 }
 
-/// The one host diagnostic line for a failed launch attempt (ADR 0026
+/// The one host diagnostic line for a failed launch attempt (ADR 0032
 /// decision 4), without the trailing newline.
 fn launch_failure_diagnostic(spec: &LaunchSpec, exit_code: Option<i32>, tail: &str) -> String {
     let args = spec

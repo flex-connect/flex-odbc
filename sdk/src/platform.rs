@@ -52,7 +52,7 @@ pub(crate) use imp::{decode_code_page_strict, pinned_sites};
 /// A launched child with its stdin write end and its captured stderr read end.
 ///
 /// Stdout stays inherited; the host writes the launch material to `stdin` and
-/// drains `stderr` through the launch capture (ADR 0026).
+/// drains `stderr` through the launch capture (ADR 0032).
 pub struct SpawnedChild {
     pub child: std::process::Child,
     pub stdin: std::process::ChildStdin,

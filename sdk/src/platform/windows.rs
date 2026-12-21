@@ -415,7 +415,7 @@ impl Drop for Job {
     }
 }
 /// Spawn a sidecar process for host-launched mode (ADR 0021 decision 3,
-/// ADR 0026 decision 1).
+/// ADR 0032 decision 1).
 ///
 /// The executable is the program (quoted as the first command-line token by
 /// the platform layer) and `args` is appended verbatim as one raw tail: no
@@ -466,7 +466,7 @@ pub fn spawn_child(
     })
 }
 
-/// A writer over a duplicated copy of this process's stderr handle (ADR 0026
+/// A writer over a duplicated copy of this process's stderr handle (ADR 0032
 /// decision 1).
 ///
 /// The mirror takes its own `DuplicateHandle` copy of `STD_ERROR_HANDLE` at

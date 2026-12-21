@@ -145,7 +145,7 @@ four source-name fields, `SQL_DESC_UPDATABLE`, `SQL_DESC_SEARCHABLE`,
 take the Part 3 fallback in `docs/test-specs/phase-10/column-detail-metadata.md`
 when the wire `Column.detail` field is absent (the mock default), reproducing
 the values in the table above; when a detail field is present and valid, the
-IRD reports the supplied value verbatim (ADR 0029 / Phase 10 Slice 1). A
+IRD reports the supplied value verbatim (ADR 0033 / Phase 10 Slice 1). A
 malformed present numeric detail value is `SQL_ERROR`/`HY000` at result
 installation.
 

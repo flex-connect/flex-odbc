@@ -1,7 +1,7 @@
 # Wire-protocol `ColumnDetail` rule — applyable proposal
 
 - Target: `.claude/rules/wire-protocol.md` (the path-scoped wire-protocol rule)
-- Status: proposed 2026-12-21 by `column-detail-metadata` (ADR 0029); the lane
+- Status: proposed 2026-12-21 by `column-detail-metadata` (ADR 0033); the lane
   cannot write `.claude/`, so the operator applies it.
 - Scope: one inserted bullet. No other rule text changes; do not reflow or
   renumber the surrounding bullets.
@@ -22,7 +22,7 @@ below immediately after that bullet, before the bullet that begins
   `base_catalog_name = 3`, `base_schema_name = 4`, `base_table_name = 5`,
   `base_column_name = 6`, `updatable = 7`, `searchable = 8`,
   `case_sensitive = 9`, `auto_unique_value = 10`, `fixed_prec_scale = 11`,
-  `unsigned = 12`, and `num_prec_radix = 13` (ADR 0029). The message and every
+  `unsigned = 12`, and `num_prec_radix = 13` (ADR 0033). The message and every
   field are additive with no `PROTOCOL_VERSION` bump: an absent `detail` or an
   absent field takes the host's current derived fallback, a present value is
   reported verbatim by `SQLColAttribute`/`SQLGetDescField` (no cross-validation

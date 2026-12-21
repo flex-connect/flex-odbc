@@ -244,7 +244,7 @@ does (`sdk/src/odbc/ffi/statement/fetch.rs::SQLDescribeCol` and
 `sdk/src/odbc/ffi/strings.rs::write_bytes`); the wide form reuses the same IRD
 lookup and `write_wide_output_string`. Like `SQLDescribeCol`, it reads only the
 five core outputs and is unaffected by the additive `ColumnDetail detail`
-fields (ADR 0029 / Phase 10 Slice 1); a result with `detail` present or absent
+fields (ADR 0033 / Phase 10 Slice 1); a result with `detail` present or absent
 describes identically.
 
 Validation and call order, checked in this order:
