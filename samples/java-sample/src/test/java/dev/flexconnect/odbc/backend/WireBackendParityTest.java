@@ -6,6 +6,8 @@ import dev.flexconnect.odbc.backend.seam.ConnectionFactory;
 import dev.flexconnect.odbc.backend.seam.InfoValue;
 import dev.flexconnect.odbc.backend.seam.QueryResult;
 import dev.flexconnect.odbc.backend.seam.Statement;
+import dev.flexconnect.odbc.controller.RequestRouter;
+import dev.flexconnect.odbc.controller.RoutingResult;
 import dev.flexconnect.odbc.controller.SessionBackend;
 import dev.flexconnect.odbc.model.ColumnFilters;
 import dev.flexconnect.odbc.model.ColumnPrivilegeFilters;
@@ -28,10 +30,12 @@ import dev.flexconnect.odbc.proto.BasicAuth;
 import dev.flexconnect.odbc.proto.Cell;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
+import dev.flexconnect.odbc.proto.HelloRequest;
 import dev.flexconnect.odbc.proto.IntegratedAuth;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.OperationStatus;
 import dev.flexconnect.odbc.proto.Parameter;
+import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Value;
 import dev.flexconnect.odbc.support.TestData;
 import java.util.ArrayList;
@@ -470,6 +474,60 @@ class WireBackendParityTest {
         } finally {
             backend.close();
         }
+    }
+
+    @Test
+    void parameterArrayCapabilityAndRows() {
+        onWire(wire -> {
+            long connectionId = wire.connectionId;
+            Request hello = Request.newBuilder()
+                .setProtocolVersion(1)
+                .setRequestId(1)
+                .setHello(HelloRequest.newBuilder().setSupportsParameterArrays(true))
+                .build();
+            RoutingResult routed = RequestRouter.route(hello, wire.backend());
+            assertTrue(routed.response().getHello().getSupportsParameterArrays());
+
+            Parameter array = Parameter.newBuilder()
+                .setNumber(1)
+                .setSqlType(4)
+                .addValues(Cell.newBuilder()
+                    .setNull(false)
+                    .setValue(Value.newBuilder().setInteger(1)))
+                .addValues(Cell.newBuilder()
+                    .setNull(false)
+                    .setValue(Value.newBuilder().setInteger(2)))
+                .addValues(Cell.newBuilder()
+                    .setNull(false)
+                    .setValue(Value.newBuilder().setInteger(3)))
+                .build();
+            OperationResponse first = wire.backend().execDirect(
+                connectionId, STATEMENT_ID,
+                "select name from customers where customer_id = ?",
+                List.of(array), MAX_ROWS, false, 0);
+            assertTrue(first.getSuccess(), first.getSqlState());
+            assertEquals("Alice",
+                first.getPage().getRows(0).getCells(0).getValue().getText());
+            assertEquals(3, first.getParameterRowsCount());
+            for (int index = 0; index < 3; index++) {
+                assertEquals(index + 1, first.getParameterRows(index).getRowNumber());
+                assertTrue(first.getParameterRows(index).getSuccess());
+            }
+            OperationResponse second = wire.backend().moreResults(
+                connectionId, STATEMENT_ID, MAX_ROWS);
+            assertTrue(second.getSuccess(), second.getSqlState());
+            assertEquals("Bob",
+                second.getPage().getRows(0).getCells(0).getValue().getText());
+            OperationResponse third = wire.backend().moreResults(
+                connectionId, STATEMENT_ID, MAX_ROWS);
+            assertTrue(third.getSuccess(), third.getSqlState());
+            assertEquals("Carol",
+                third.getPage().getRows(0).getCells(0).getValue().getText());
+            assertEquals(OperationStatus.OPERATION_STATUS_NO_DATA,
+                wire.backend().moreResults(
+                    connectionId, STATEMENT_ID, MAX_ROWS).getStatus());
+            return List.of();
+        });
     }
 
     /** Run a wire-only scenario over one fresh H2 backend and free it. */

@@ -258,10 +258,23 @@ transport failure and leaves a host-only environment whose connect reports
 | `supports_get_info_advertisement` | The sidecar populates `HelloResponse.get_info_values` (field 21) with environment-scoped `SQLGetInfo` capability values; the host reads the list only when the request bit and the response bit are true |
 | `supports_type_info` | The sidecar answers `GetTypeInfoRequest` (field 44) with its own type catalog; absent or false keeps the host-local 18-row fallback |
 | `supports_txn_capable` | The sidecar answers `get_info` InfoType 46 (`SQL_TXN_CAPABLE`) with the connection's true value; advertise only when it does, and not for a non-`SQL_TC_NONE` value until the H2 transaction-policy ADR forwards transaction control |
+| `supports_parameter_arrays` | The sidecar executes `Parameter.values` and returns `OperationResponse.parameter_rows` (field 22); the host sets `HelloRequest.supports_parameter_arrays` (field 16) unconditionally and sends `values` only when the response bit is true |
 
 Advertise a capability only when the behavior is implemented. A false bit is
 always safe; a true bit that is not honored produces a host-side failure or a
 degraded cursor.
+
+**Parameter arrays (ADR 0029).** The host sets
+`HelloRequest.supports_parameter_arrays = 16` unconditionally. A sidecar that
+executes a `Parameter.values` list and returns `OperationResponse.parameter_rows`
+sets `HelloResponse.supports_parameter_arrays = 22`. The host sends `values`
+only when the response bit is true; without it,
+`SQLSetStmtAttr(SQL_ATTR_PARAMSET_SIZE)` above one is `HYC00` at set time and a
+descriptor-set `SQL_DESC_ARRAY_SIZE` above one with a bound parameter is `HYC00`
+at execute, before any request. A sidecar that receives `values` without the
+host's request bit rejects with `HY000`. The six `SQL_ATTR_PARAM*` attributes
+are host-owned and never cross the wire; the mock and the Java sample keep them
+in the forwarded `HYC00` group for an old host.
 
 `HelloResponse.unimplemented_functions` is an additive, non-boolean field: the
 list of ODBC functions this sidecar does not implement. A starter sample
@@ -917,6 +930,42 @@ carries both. When
 the sidecar advertised `supports_static_cursor`, execute requests may also
 carry `static_cursor` and a nonzero `row_limit` (from `SQL_ATTR_MAX_ROWS`).
 
+**Parameter arrays (ADR 0029).** When the statement's parameter-set size is
+above one, at least one parameter is bound, and the sidecar advertised
+`supports_parameter_arrays`, each `Parameter` in
+`ExecuteRequest.parameters`/`ExecDirectRequest.parameters` carries
+`repeated Cell values = 5` instead of `value = 3`: one cell per proceeded set in
+ascending original set order (sets the application marked `SQL_PARAM_IGNORE` or
+a row-status ignore value are omitted host-side and mapped back from the dense
+reply). A request carries either `value` or `values` for a parameter number,
+never both; an empty `values` list is forbidden. The sidecar checks the number
+of parameter numbers (records with `value` or `values`) against the `?` marker
+count before executing any set; a mismatch is `07002` with no `parameter_rows`
+(the count is per parameter number, not per set). The sidecar rejects with
+`HY000` before executing any set when a `Parameter` carries both `value` and
+`values`, `values` is present without the host's request bit, `values` lists
+have differing lengths across parameter numbers, `values` is present on an
+output-only parameter, a `values` list is empty, or the request's total
+parameter bytes exceed the message bound (the host rejects the last before
+enqueue). The sidecar executes the sets in ascending order and stops at the
+first error set by default; a backend that can continue may do so. The reply's
+`OperationResponse.parameter_rows` carries one `ParameterRowResult` per executed
+set, dense, in the order the sets were sent; the top-level `OperationResponse`
+carries the overall outcome and the first set's
+`result`/`page`/`affected_rows`/`output_parameters`. Per-set result sets and row
+counts ride the existing batch queue (`more_results`): one queued item per set
+after the first (a result set, a row count, or an error), capped at 65,535 sets;
+a larger request is `HY000`. The sidecar caps each
+`ParameterRowResult.diagnostics` at 16 records and checks the encoded reply size
+before executing each set; it stops before the set whose record would exceed
+`MAX_MESSAGE_SIZE`, returning a partial array with the top-level `HY000` and the
+sets processed so far. The mock's test hooks are
+`MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS` (withholds the response bit),
+`MOCK_SIDECAR_PARAMETER_ARRAY_MALFORMED_REPLY` (`non-array`, `row-zero`,
+`row-out-of-range`, `row-duplicate`, `status-invalid`, `list-too-long`,
+`short-success`), and `MOCK_SIDECAR_PARAMETER_ARRAY_REPLY_LIMIT=<n>` (reports
+the first n sets and returns the top-level `HY000` partial array).
+
 # 7. Result, Page, Cell, and the type families
 
 A result set is split into metadata and bounded pages so the host can pull
@@ -1046,7 +1095,34 @@ without the capability is `SQL_ERROR`/`22003`.
 - `affected_rows`: the row count for a searched DML, absent otherwise;
 - `affected_rows_unavailable`: set for a searched DML whose count the backend
   cannot report; the host then caches `-1` for `SQLRowCount`;
-- `diagnostics`: an optional `repeated Diagnostic` of full records.
+- `diagnostics`: an optional `repeated Diagnostic` of full records;
+- `parameter_rows`: an optional `repeated ParameterRowResult` on a
+  parameter-array execute reply (ADR 0029), one record per executed set in the
+  order the sets were sent: `{ row_number, success, sql_state, error_message,
+  status, output_parameters, diagnostics }`. `row_number` is the 1-based set
+  number in the request's value list; the host maps it to the application's set
+  number. The top-level `OperationResponse` carries the overall outcome and the
+  first set's `result`/`page`/`affected_rows`/`output_parameters`; per-set row
+  counts ride the batch queue (`more_results`), not `ParameterRowResult`. All
+  sets succeed: `success = true`, `status = SUCCESS` (or `SUCCESS_WITH_INFO` if
+  any set warned). Some sets fail and processing continues: `success = true`,
+  `status = SUCCESS_WITH_INFO`, with the failed sets' records carrying
+  `success = false`, `status = ERROR`, and their
+  `sql_state`/`error_message`/`diagnostics`. Processing stops on an error:
+  `success = false`, `status = ERROR`, with the stopping error at the top level
+  and `parameter_rows` carrying the sets processed so far including the error
+  set. A non-empty short `parameter_rows` list on a top-level error is a valid
+  partial array; an empty `parameter_rows` with a top-level `07002`/`HY000` is a
+  pre-execution error (no set executed). The host treats a reply as malformed
+  (`HY000`, statement state unchanged) when `parameter_rows` is present on a
+  non-array execute, a `row_number` is 0 or out of range, a `row_number` is
+  duplicated, a `status` is outside the defined set, the list is longer than the
+  number of sets sent, or the top-level reply claims success while the list is
+  shorter than the number of sets sent. The host writes the status array
+  (`SQL_PARAM_SUCCESS`/`SUCCESS_WITH_INFO`/`ERROR`/`UNUSED`/`DIAG_UNAVAILABLE`)
+  and the processed count from `parameter_rows` and the operation array, posts
+  per-row diagnostics with `SQL_DIAG_ROW_NUMBER` set to the original set number,
+  and writes each set's `output_parameters` back into that set's bound buffers.
 
 A `Diagnostic` is `{ sql_state, native_error, message, row_number,
 column_number, class_origin }`. When `diagnostics` is non-empty it replaces the

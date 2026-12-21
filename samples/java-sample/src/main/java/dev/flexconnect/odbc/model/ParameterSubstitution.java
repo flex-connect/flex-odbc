@@ -3,6 +3,7 @@ package dev.flexconnect.odbc.model;
 import com.google.protobuf.ByteString;
 import dev.flexconnect.odbc.proto.Cell;
 import dev.flexconnect.odbc.proto.DecimalValue;
+import dev.flexconnect.odbc.proto.Diagnostic;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.OutputParameter;
 import dev.flexconnect.odbc.proto.Parameter;
@@ -24,6 +25,15 @@ public final class ParameterSubstitution {
         "create procedure dbo.usp_parameter_echo @in int, @out int output as begin"
             + " set nocount on; set @out = @in + 1; end";
     private static final String ECHO_DROP_DDL = "drop procedure dbo.usp_parameter_echo";
+
+    /** The largest parameter-set count (the host's MAX_ROW_ARRAY_SIZE). */
+    public static final int MAX_PARAMETER_SETS = 65_535;
+    /** The maximum diagnostic records per parameter-array row (the host's MAX_RECORDS). */
+    public static final int MAX_ROW_DIAGNOSTICS = 16;
+    /** The number of warning diagnostics a WARN set produces before the cap. */
+    private static final int WARN_DIAGNOSTIC_COUNT = 20;
+    /** The protocol message bound (64 MiB). */
+    public static final int MAX_MESSAGE_SIZE = 64 * 1024 * 1024;
 
     private ParameterSubstitution() {
     }
@@ -166,6 +176,215 @@ public final class ParameterSubstitution {
         }
         substituted.append(query, start, query.length());
         return substituted.toString();
+    }
+
+    /** Whether any parameter carries a non-empty {@code values} list (ADR 0029). */
+    public static boolean isParameterArray(List<Parameter> parameters) {
+        if (parameters == null) {
+            return false;
+        }
+        for (Parameter parameter : parameters) {
+            if (parameter.getValuesCount() > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Validate a parameter-array request before executing any set (ADR 0029).
+     * Returns the set count; throws {@code HY000} on a malformed request.
+     */
+    public static int validateParameterArray(
+            List<Parameter> parameters, boolean capability) {
+        if (!capability) {
+            throw new ParameterSubstitutionException(
+                "HY000", "the host did not advertise parameter-array support");
+        }
+        int setCount = -1;
+        for (Parameter parameter : parameters) {
+            boolean hasValues = parameter.getValuesCount() > 0;
+            if (hasValues && parameter.hasValue()) {
+                throw new ParameterSubstitutionException(
+                    "HY000",
+                    String.format(
+                        Locale.ROOT,
+                        "parameter %d carries both value and values",
+                        parameter.getNumber()));
+            }
+            if (hasValues && parameter.getInputOutputType() == 4) {
+                throw new ParameterSubstitutionException(
+                    "HY000",
+                    String.format(
+                        Locale.ROOT,
+                        "parameter %d is output-only and cannot carry values",
+                        parameter.getNumber()));
+            }
+            if (isInputCapable(parameter) && !parameter.hasValue() && !hasValues) {
+                throw new ParameterSubstitutionException(
+                    "HY000",
+                    String.format(
+                        Locale.ROOT,
+                        "parameter %d has an empty values list",
+                        parameter.getNumber()));
+            }
+            if (hasValues) {
+                int length = parameter.getValuesCount();
+                if (length > MAX_PARAMETER_SETS) {
+                    throw new ParameterSubstitutionException(
+                        "HY000",
+                        String.format(
+                            Locale.ROOT,
+                            "parameter %d has %d sets, above the %d-set cap",
+                            parameter.getNumber(),
+                            length,
+                            MAX_PARAMETER_SETS));
+                }
+                if (setCount == -1) {
+                    setCount = length;
+                } else if (setCount != length) {
+                    throw new ParameterSubstitutionException(
+                        "HY000",
+                        String.format(
+                            Locale.ROOT,
+                            "parameter %d has %d values, expected %d",
+                            parameter.getNumber(),
+                            length,
+                            setCount));
+                }
+            }
+        }
+        if (setCount <= 0) {
+            throw new ParameterSubstitutionException(
+                "HY000", "the parameter array has no values");
+        }
+        return setCount;
+    }
+
+    /**
+     * Check the parameter-number count against the {@code ?} marker count
+     * before executing any set (ADR 0029). The count is per parameter number,
+     * not per set; a mismatch is {@code 07002}.
+     */
+    public static void validateArrayMarkerCount(
+            String query, List<Parameter> parameters) {
+        if (isEchoProcedureDdl(query)) {
+            return;
+        }
+        List<Parameter> inputParameters = new ArrayList<>();
+        for (Parameter parameter : parameters) {
+            if (isInputCapable(parameter)) {
+                inputParameters.add(parameter);
+            }
+        }
+        List<Integer> markers = markerPositions(query);
+        if (markers.size() == inputParameters.size() && inOrder(inputParameters)) {
+            return;
+        }
+        List<Parameter> ordered = new ArrayList<>(parameters);
+        ordered.sort(Comparator.comparingInt(Parameter::getNumber));
+        if (markers.size() == ordered.size() && inOrder(ordered)) {
+            return;
+        }
+        throw new ParameterSubstitutionException(
+            "07002",
+            String.format(
+                Locale.ROOT,
+                "wrong number of parameters: %d markers, %d bound",
+                markers.size(),
+                inputParameters.size()));
+    }
+
+    private static boolean inOrder(List<Parameter> parameters) {
+        for (int index = 0; index < parameters.size(); index++) {
+            if (parameters.get(index).getNumber() != index + 1) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * One set's parameters: the input-capable parameters take that set's cell
+     * (or the constant {@code value} when the parameter carries no list); an
+     * output-only parameter carries no input value.
+     */
+    public static List<Parameter> setParameters(
+            List<Parameter> parameters, int setIndex) {
+        List<Parameter> set = new ArrayList<>(parameters.size());
+        for (Parameter parameter : parameters) {
+            Parameter.Builder builder = Parameter.newBuilder()
+                .setNumber(parameter.getNumber())
+                .setSqlType(parameter.getSqlType())
+                .setInputOutputType(parameter.getInputOutputType());
+            if (isInputCapable(parameter)) {
+                if (parameter.getValuesCount() == 0) {
+                    if (parameter.hasValue()) {
+                        builder.setValue(parameter.getValue());
+                    }
+                } else {
+                    builder.setValue(parameter.getValues(setIndex));
+                }
+            }
+            set.add(builder.build());
+        }
+        return set;
+    }
+
+    /** Substitute one parameter-array set's markers. */
+    public static String substituteSet(
+            String query, List<Parameter> parameters, int setIndex) {
+        return substitute(query, setParameters(parameters, setIndex));
+    }
+
+    /** The output records for one parameter-array set. */
+    public static List<OutputParameter> outputParametersForSet(
+            String query, List<Parameter> parameters, int setIndex) {
+        return outputParameters(query, setParameters(parameters, setIndex));
+    }
+
+    /** The per-set token on input parameter 1 ({@code FAIL}, {@code FAIL_CONTINUE}, {@code WARN}). */
+    public static String arraySetToken(List<Parameter> setParameters) {
+        for (Parameter parameter : setParameters) {
+            if (parameter.getNumber() == 1 && isInputCapable(parameter)) {
+                if (!parameter.hasValue()) {
+                    return null;
+                }
+                Cell cell = parameter.getValue();
+                if (cell.getNull() || !cell.hasValue()) {
+                    return null;
+                }
+                Value value = cell.getValue();
+                if (value.getKindCase() != Value.KindCase.TEXT) {
+                    return null;
+                }
+                String text = value.getText();
+                if (text.equals("FAIL") || text.equals("FAIL_CONTINUE")
+                        || text.equals("WARN")) {
+                    return text;
+                }
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /** The capped warning diagnostics a {@code WARN} set reports. */
+    public static List<Diagnostic> warnDiagnostics() {
+        List<Diagnostic> diagnostics = new ArrayList<>(MAX_ROW_DIAGNOSTICS);
+        for (int index = 0;
+                index < WARN_DIAGNOSTIC_COUNT && index < MAX_ROW_DIAGNOSTICS;
+                index++) {
+            diagnostics.add(Diagnostic.newBuilder()
+                .setSqlState("01S02")
+                .setNativeError(0)
+                .setMessage("Option value changed (" + (index + 1) + ")")
+                .setRowNumber(0)
+                .setColumnNumber(1)
+                .setClassOrigin("")
+                .build());
+        }
+        return diagnostics;
     }
 
     /** Whether the statement is the modeled {@code usp_parameter_echo} call. */

@@ -64,6 +64,7 @@ impl ResponseFactory {
             affected_rows_unavailable: None,
             output_parameters: Vec::new(),
             diagnostics: Vec::new(),
+            parameter_rows: Vec::new(),
         }
     }
 
@@ -81,6 +82,7 @@ impl ResponseFactory {
             affected_rows_unavailable: None,
             output_parameters: Vec::new(),
             diagnostics: Vec::new(),
+            parameter_rows: Vec::new(),
         }
     }
 
@@ -97,6 +99,7 @@ impl ResponseFactory {
             affected_rows_unavailable: None,
             output_parameters: Vec::new(),
             diagnostics: Vec::new(),
+            parameter_rows: Vec::new(),
         }
     }
 
@@ -253,6 +256,7 @@ impl ResponseFactory {
             // The sample does not advertise SQLGetInfo capability values
             // (ADR 0028 Slice 2 adopts).
             supports_get_info_advertisement: false,
+            supports_parameter_arrays: false,
             get_info_values: Vec::new(),
             unimplemented_functions: UNIMPLEMENTED_FUNCTIONS
                 .iter()

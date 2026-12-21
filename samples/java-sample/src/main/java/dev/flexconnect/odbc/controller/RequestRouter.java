@@ -44,6 +44,8 @@ public final class RequestRouter {
         boolean close = false;
         switch (request.getBodyCase()) {
             case HELLO:
+                backend.setHostSupportsParameterArrays(
+                    request.getHello().getSupportsParameterArrays());
                 return new RoutingResult(
                     ResponseFactory.hello(request.getRequestId(), "java-sidecar"),
                     false);

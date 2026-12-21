@@ -496,6 +496,7 @@ mod tests {
                     supports_type_info: false,
                     supports_txn_capable: false,
                     supports_get_info_advertisement: false,
+                    supports_parameter_arrays: false,
                     get_info_values: Vec::new(),
                     unimplemented_functions: Vec::new(),
                 }),

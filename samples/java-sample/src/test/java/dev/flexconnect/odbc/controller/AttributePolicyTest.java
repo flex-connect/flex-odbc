@@ -22,7 +22,11 @@ class AttributePolicyTest {
     private static final int SQL_ATTR_SIMULATE_CURSOR = 10;
     private static final int SQL_ATTR_USE_BOOKMARKS = 12;
     private static final int SQL_ATTR_ENABLE_AUTO_IPD = 15;
+    private static final int SQL_ATTR_PARAM_BIND_OFFSET_PTR = 17;
     private static final int SQL_ATTR_PARAM_BIND_TYPE = 18;
+    private static final int SQL_ATTR_PARAM_OPERATION_PTR = 19;
+    private static final int SQL_ATTR_PARAM_STATUS_PTR = 20;
+    private static final int SQL_ATTR_PARAMS_PROCESSED_PTR = 21;
     private static final int SQL_ATTR_PARAMSET_SIZE = 22;
     private static final int SQL_ATTR_METADATA_ID = 10014;
 
@@ -115,7 +119,11 @@ class AttributePolicyTest {
             SQL_ATTR_METADATA_ID,
             SQL_ATTR_MAX_LENGTH,
             SQL_ATTR_SIMULATE_CURSOR,
+            SQL_ATTR_PARAM_BIND_OFFSET_PTR,
             SQL_ATTR_PARAM_BIND_TYPE,
+            SQL_ATTR_PARAM_OPERATION_PTR,
+            SQL_ATTR_PARAM_STATUS_PTR,
+            SQL_ATTR_PARAMS_PROCESSED_PTR,
             SQL_ATTR_PARAMSET_SIZE,
         };
         for (int attribute : forwarded) {

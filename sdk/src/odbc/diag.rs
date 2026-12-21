@@ -524,6 +524,33 @@ impl DiagSink {
         }
     }
 
+    /// Append a prepared record, evicting the oldest when the sink is full.
+    ///
+    /// A record appended after an operation failed does not downgrade the
+    /// operation's `SQL_ERROR` to `SQL_SUCCESS_WITH_INFO`.
+    pub fn push_record(&self, record: DiagRecord) {
+        let mut state = self.lock();
+        push_bounded(&mut state.records, record);
+        if state.last_return_code != SQL_ERROR {
+            state.last_return_code = SQL_SUCCESS_WITH_INFO;
+        }
+    }
+
+    /// Associate every unassociated record with `row_number` (the original
+    /// parameter-set number) and `SQL_COLUMN_NUMBER_UNKNOWN`, as
+    /// `SQLMoreResults` does for an error batch item (ADR 0029).
+    pub fn associate_row(&self, row_number: i64) {
+        let mut state = self.lock();
+        for record in &mut state.records {
+            if record.row_number == 0 {
+                record.row_number = row_number;
+                if record.column_number == 0 {
+                    record.column_number = crate::odbc::SQL_COLUMN_NUMBER_UNKNOWN;
+                }
+            }
+        }
+    }
+
     /// The return code of the last `clear`, `set`, `set_warning`, `push`, or
     /// `record_return` on this handle.
     pub fn last_return_code(&self) -> SQLRETURN {

@@ -889,34 +889,40 @@ fn statement_attributes_forwarded() {
         (SQL_SUCCESS, 1234)
     );
 
-    // The parameter-array group is HYC00 on both.
+    // The six parameter-array attributes are host-owned (ADR 0029): set/get
+    // round-trip without a sidecar frame. `SQL_ATTR_ROW_OPERATION_PTR` stays
+    // forwarded and is HYC00 on both.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 3), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAMSET_SIZE), (SQL_SUCCESS, 3));
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAM_BIND_TYPE, 16),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAM_BIND_TYPE), (SQL_SUCCESS, 16));
     for attribute in [
         SQL_ATTR_PARAM_BIND_OFFSET_PTR,
-        SQL_ATTR_PARAM_BIND_TYPE,
         SQL_ATTR_PARAM_OPERATION_PTR,
         SQL_ATTR_PARAM_STATUS_PTR,
         SQL_ATTR_PARAMS_PROCESSED_PTR,
-        SQL_ATTR_PARAMSET_SIZE,
-        SQL_ATTR_ROW_OPERATION_PTR,
     ] {
         assert_eq!(
-            set_attribute(stmt, attribute, 0),
-            SQL_ERROR,
+            set_pointer(stmt, attribute, 0x1234 as SQLPOINTER),
+            SQL_SUCCESS,
             "set {attribute}"
         );
-        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "parameter array attribute");
         assert_eq!(
-            get_uinteger(stmt, attribute).0,
-            SQL_ERROR,
+            get_pointer(stmt, attribute),
+            (SQL_SUCCESS, 0x1234 as SQLPOINTER),
             "get {attribute}"
         );
-        expect_sqlstate(
-            SQL_HANDLE_STMT,
-            stmt,
-            "HYC00",
-            "parameter array attribute get",
-        );
     }
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ROW_OPERATION_PTR, 0),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "row operation pointer");
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_ROW_OPERATION_PTR).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "row operation pointer get");
 
     // An out-of-set value is HY024 on set.
     for (attribute, value) in [
@@ -1297,6 +1303,29 @@ fn descriptor_handle(stmt: SQLHSTMT, attribute: SQLINTEGER) -> SQLHDESC {
     let (return_code, handle) = get_stmt_attr_handle(stmt, attribute);
     assert_eq!(return_code, SQL_SUCCESS, "read attribute {attribute}");
     handle
+}
+
+/// `SQLGetDescField` for a pointer header field: the return code and the raw
+/// pointer value.
+fn get_desc_pointer_value(
+    desc: SQLHDESC,
+    rec: SQLSMALLINT,
+    field: SQLSMALLINT,
+) -> (SQLRETURN, SQLPOINTER) {
+    let mut value: SQLPOINTER = std::ptr::null_mut();
+    // SAFETY: the descriptor handle is live and the output buffer is valid for
+    // a pointer.
+    let return_code = unsafe {
+        SQLGetDescField(
+            desc,
+            rec,
+            field,
+            (&mut value as *mut SQLPOINTER).cast(),
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    (return_code, value)
 }
 
 fn free_statement_connection(env: SQLHENV, dbc: SQLHDBC, stmt: SQLHSTMT) {
@@ -1775,12 +1804,14 @@ fn retrieve_data_invalid_value() {
 }
 
 /// An effective APD `SQL_DESC_ARRAY_SIZE` above one is refused with `HYC00`
-/// before any request; the host does not silently execute one row.
+/// before any request when the sidecar withholds `supports_parameter_arrays`;
+/// the host does not silently execute one row.
 #[test]
-fn apd_array_size_above_one_is_rejected_before_any_request() {
+fn apd_array_size_above_one_is_rejected_without_the_capability() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
+    config.set_env("MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS", "1");
     let env = alloc_env();
     let dbc = alloc_connect(env);
     connect_dbc(dbc);
@@ -1841,6 +1872,590 @@ fn apd_array_size_above_one_is_rejected_before_any_request() {
     assert_eq!(config.reported(), before, "no request for the refused set");
 
     assert_eq!(free_handle(SQL_HANDLE_DESC, apd), SQL_SUCCESS);
+    free_statement_connection(env, dbc, stmt);
+}
+
+/// With the capability advertised, a descriptor-set `SQL_DESC_ARRAY_SIZE`
+/// above one with a bound parameter executes against the mock; the request
+/// carries `values`.
+#[test]
+fn apd_array_size_above_one_executes_with_the_capability() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+    let apd = new_descriptor(dbc);
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_PARAM_DESC, Some(apd)),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_desc_field_numeric(apd, 0, SQL_DESC_ARRAY_SIZE as SQLSMALLINT, 2, 0),
+        SQL_SUCCESS
+    );
+
+    let mut values: [i32; 2] = [1, 2];
+    let mut indicators: [SQLLEN; 2] = [4, 4];
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_LONG,
+            SQL_INTEGER,
+            10,
+            0,
+            values.as_mut_ptr().cast(),
+            std::mem::size_of::<i32>() as SQLLEN,
+            indicators.as_mut_ptr(),
+        ),
+        SQL_SUCCESS
+    );
+
+    let mut query = b"select name from customers where customer_id = ?\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "array execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert!(
+        config
+            .reported()
+            .contains("parameter_array sets=2 value=0 values=1"),
+        "the request carries values, not value: {}",
+        config.reported()
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (return_code, text, _) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("Alice"));
+
+    assert_eq!(free_handle(SQL_HANDLE_DESC, apd), SQL_SUCCESS);
+    free_statement_connection(env, dbc, stmt);
+}
+
+/// The six parameter-array attributes are host-owned APD/IPD header state:
+/// they round-trip locally, validate their values, and write the documented
+/// output widths.
+#[test]
+fn parameter_array_attributes_are_host_owned_and_round_trip() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+
+    // Defaults.
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAMSET_SIZE), (SQL_SUCCESS, 1));
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAM_BIND_TYPE), (SQL_SUCCESS, 0));
+    for attribute in [
+        SQL_ATTR_PARAM_BIND_OFFSET_PTR,
+        SQL_ATTR_PARAM_OPERATION_PTR,
+        SQL_ATTR_PARAM_STATUS_PTR,
+        SQL_ATTR_PARAMS_PROCESSED_PTR,
+    ] {
+        assert_eq!(
+            get_pointer(stmt, attribute),
+            (SQL_SUCCESS, std::ptr::null_mut()),
+            "default {attribute}"
+        );
+    }
+
+    // The six ids set/get host-locally with no sidecar frame.
+    let before = config.reported();
+    assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 3), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAMSET_SIZE), (SQL_SUCCESS, 3));
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAM_BIND_TYPE, 32),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAM_BIND_TYPE), (SQL_SUCCESS, 32));
+    for attribute in [
+        SQL_ATTR_PARAM_BIND_OFFSET_PTR,
+        SQL_ATTR_PARAM_OPERATION_PTR,
+        SQL_ATTR_PARAM_STATUS_PTR,
+        SQL_ATTR_PARAMS_PROCESSED_PTR,
+    ] {
+        assert_eq!(
+            set_pointer(stmt, attribute, 0x2000 as SQLPOINTER),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_pointer(stmt, attribute),
+            (SQL_SUCCESS, 0x2000 as SQLPOINTER)
+        );
+        assert_eq!(
+            set_pointer(stmt, attribute, std::ptr::null_mut()),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_pointer(stmt, attribute),
+            (SQL_SUCCESS, std::ptr::null_mut())
+        );
+    }
+    assert_eq!(
+        config.reported(),
+        before,
+        "no sidecar frame for the six ids"
+    );
+
+    // SQL_ATTR_PARAMSET_SIZE accepts 1..=65535 and rejects 0 and 65536 with
+    // HY024, leaving the stored value unchanged.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 1), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAMSET_SIZE), (SQL_SUCCESS, 1));
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 65535),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAMSET_SIZE), (SQL_SUCCESS, 65535));
+    assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 3), SQL_SUCCESS);
+    for invalid in [0, 65536] {
+        assert_eq!(
+            set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, invalid),
+            SQL_ERROR
+        );
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "invalid paramset size");
+        assert_eq!(get_ulen(stmt, SQL_ATTR_PARAMSET_SIZE), (SQL_SUCCESS, 3));
+    }
+
+    // SQL_ATTR_PARAM_BIND_TYPE accepts 0 and a non-negative row size, rejects
+    // a negative value with HY024, leaving the stored value unchanged.
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAM_BIND_TYPE, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAM_BIND_TYPE), (SQL_SUCCESS, 0));
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAM_BIND_TYPE, 64),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAM_BIND_TYPE), (SQL_SUCCESS, 64));
+    assert_eq!(set_attribute(stmt, SQL_ATTR_PARAM_BIND_TYPE, -1), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "negative bind type");
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAM_BIND_TYPE), (SQL_SUCCESS, 64));
+
+    // SQLGetStmtAttr writes the documented width (SQLULEN for the two integer
+    // attributes, SQLPOINTER for the four pointer attributes) and a null output
+    // pointer writes nothing and succeeds.
+    for attribute in [
+        SQL_ATTR_PARAMSET_SIZE,
+        SQL_ATTR_PARAM_BIND_TYPE,
+        SQL_ATTR_PARAM_BIND_OFFSET_PTR,
+        SQL_ATTR_PARAM_OPERATION_PTR,
+        SQL_ATTR_PARAM_STATUS_PTR,
+        SQL_ATTR_PARAMS_PROCESSED_PTR,
+    ] {
+        let mut buffer = [0xAAu8; 16];
+        let mut length: SQLINTEGER = 0;
+        // SAFETY: the statement handle is live and the buffer is writable for
+        // its length.
+        let return_code = unsafe {
+            SQLGetStmtAttr(
+                stmt,
+                attribute,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as SQLINTEGER,
+                &mut length,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS, "get {attribute}");
+        assert!(
+            buffer[8..].iter().all(|byte| *byte == 0xAA),
+            "attribute {attribute} wrote past its 8-byte width"
+        );
+        // SAFETY: the statement handle is live; the null output pointer writes
+        // nothing.
+        assert_eq!(
+            unsafe {
+                SQLGetStmtAttr(
+                    stmt,
+                    attribute,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_SUCCESS,
+            "null output for {attribute}"
+        );
+    }
+
+    free_statement_connection(env, dbc, stmt);
+}
+
+/// The descriptor-field behavior of the APD/IPD headers is unchanged, the
+/// statement attribute and descriptor header share one store, and the
+/// `rows_processed_width` tag distinguishes the IPD descriptor field
+/// (`SQLUINTEGER`) from the statement attribute and IRD (`SQLULEN`).
+#[test]
+fn parameter_array_attributes_keep_descriptor_field_behavior() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+    let apd = descriptor_handle(stmt, SQL_ATTR_APP_PARAM_DESC);
+    let ipd = descriptor_handle(stmt, SQL_ATTR_IMP_PARAM_DESC);
+    let ird = descriptor_handle(stmt, SQL_ATTR_IMP_ROW_DESC);
+
+    // SQL_DESC_ARRAY_SIZE on the IPD is HY091.
+    assert_eq!(
+        set_desc_field_numeric(ipd, 0, SQL_DESC_ARRAY_SIZE as SQLSMALLINT, 2, 0),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_DESC, ipd, "HY091", "IPD array size");
+
+    // SQL_DESC_BIND_TYPE and SQL_DESC_BIND_OFFSET_PTR are application-descriptor
+    // only: the IPD rejects them as unknown fields (HY091), and the read-only
+    // IRD rejects every field except its two pointer headers (HY016).
+    for (descriptor, expected) in [(ipd, "HY091"), (ird, "HY016")] {
+        assert_eq!(
+            set_desc_field_numeric(descriptor, 0, SQL_DESC_BIND_TYPE as SQLSMALLINT, 8, 0),
+            SQL_ERROR
+        );
+        expect_sqlstate(
+            SQL_HANDLE_DESC,
+            descriptor,
+            expected,
+            "bind type on implementation descriptor",
+        );
+        assert_eq!(
+            set_desc_field_pointer(
+                descriptor,
+                0,
+                SQL_DESC_BIND_OFFSET_PTR as SQLSMALLINT,
+                Some(0x1000 as SQLPOINTER),
+            ),
+            SQL_ERROR
+        );
+        expect_sqlstate(
+            SQL_HANDLE_DESC,
+            descriptor,
+            expected,
+            "bind offset on implementation descriptor",
+        );
+    }
+    assert_eq!(
+        set_desc_field_numeric(apd, 0, SQL_DESC_BIND_TYPE as SQLSMALLINT, 8, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_desc_field_pointer(
+            apd,
+            0,
+            SQL_DESC_BIND_OFFSET_PTR as SQLSMALLINT,
+            Some(0x1000 as SQLPOINTER),
+        ),
+        SQL_SUCCESS
+    );
+
+    // SQL_DESC_ARRAY_SIZE allows 0 and caps at 65,535.
+    assert_eq!(
+        set_desc_field_numeric(apd, 0, SQL_DESC_ARRAY_SIZE as SQLSMALLINT, 0, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_array_size(apd), 0);
+    assert_eq!(
+        set_desc_field_numeric(apd, 0, SQL_DESC_ARRAY_SIZE as SQLSMALLINT, 65535, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_array_size(apd), 65535);
+    assert_eq!(
+        set_desc_field_numeric(apd, 0, SQL_DESC_ARRAY_SIZE as SQLSMALLINT, 65536, 0),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_DESC, apd, "HY092", "array size above cap");
+    assert_eq!(descriptor_array_size(apd), 65535);
+
+    // The statement attribute and descriptor header share the store.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 4), SQL_SUCCESS);
+    assert_eq!(descriptor_array_size(apd), 4);
+    assert_eq!(
+        set_desc_field_numeric(apd, 0, SQL_DESC_ARRAY_SIZE as SQLSMALLINT, 2, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAMSET_SIZE), (SQL_SUCCESS, 2));
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAM_BIND_TYPE, 24),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_desc_field_numeric(apd, 0, SQL_DESC_BIND_TYPE as SQLSMALLINT),
+        (SQL_SUCCESS, 24)
+    );
+    assert_eq!(
+        set_desc_field_numeric(apd, 0, SQL_DESC_BIND_TYPE as SQLSMALLINT, 16, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAM_BIND_TYPE), (SQL_SUCCESS, 16));
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAM_BIND_OFFSET_PTR, 0x2000),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_desc_pointer_value(apd, 0, SQL_DESC_BIND_OFFSET_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, 0x2000 as SQLPOINTER)
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAM_OPERATION_PTR, 0x3000),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_desc_pointer_value(apd, 0, SQL_DESC_ARRAY_STATUS_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, 0x3000 as SQLPOINTER)
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAM_STATUS_PTR, 0x4000),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_desc_pointer_value(ipd, 0, SQL_DESC_ARRAY_STATUS_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, 0x4000 as SQLPOINTER)
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAMS_PROCESSED_PTR, 0x5000),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_desc_pointer_value(ipd, 0, SQL_DESC_ROWS_PROCESSED_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, 0x5000 as SQLPOINTER)
+    );
+
+    // Reset the pointer headers and bind type before executing.
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAM_BIND_TYPE, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAM_BIND_OFFSET_PTR, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAM_OPERATION_PTR, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAM_STATUS_PTR, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAMS_PROCESSED_PTR, 0),
+        SQL_SUCCESS
+    );
+
+    let mut values: [i32; 2] = [1, 2];
+    let mut indicators: [SQLLEN; 2] = [4, 4];
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_LONG,
+            SQL_INTEGER,
+            10,
+            0,
+            values.as_mut_ptr().cast(),
+            std::mem::size_of::<i32>() as SQLLEN,
+            indicators.as_mut_ptr(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 2), SQL_SUCCESS);
+    let mut query = b"select name from customers where customer_id = ?\0".to_vec();
+
+    // SQLUINTEGER width through the IPD descriptor field.
+    let mut processed_u32: [u32; 2] = [u32::MAX, 0xDEAD_BEEF];
+    assert_eq!(
+        set_desc_field_pointer(
+            ipd,
+            0,
+            SQL_DESC_ROWS_PROCESSED_PTR as SQLSMALLINT,
+            Some(processed_u32.as_mut_ptr().cast()),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "array execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(processed_u32[0], 2, "SQLUINTEGER processed count");
+    assert_eq!(processed_u32[1], 0xDEAD_BEEF, "no write past SQLUINTEGER");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // SQLULEN width through SQL_ATTR_PARAMS_PROCESSED_PTR.
+    let mut processed_u64: u64 = u64::MAX;
+    assert_eq!(
+        set_attribute(
+            stmt,
+            SQL_ATTR_PARAMS_PROCESSED_PTR,
+            std::ptr::addr_of_mut!(processed_u64) as isize,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "array execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(processed_u64, 2, "SQLULEN processed count");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // The IRD SQL_DESC_ROWS_PROCESSED_PTR stays SQLULEN *.
+    let mut rows_fetched: u64 = u64::MAX;
+    assert_eq!(
+        set_desc_field_pointer(
+            ird,
+            0,
+            SQL_DESC_ROWS_PROCESSED_PTR as SQLSMALLINT,
+            Some(std::ptr::addr_of_mut!(rows_fetched).cast()),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 1), SQL_SUCCESS);
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "single-row execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(rows_fetched, 1, "SQLULEN rows-fetched count");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    free_statement_connection(env, dbc, stmt);
+}
+
+/// `SQLSetStmtAttr(SQL_ATTR_PARAMSET_SIZE, 10)` with no bound parameter
+/// succeeds host-side with no sidecar frame, and an execute with no bound
+/// parameter succeeds.
+#[test]
+fn parameter_array_set_size_with_no_bound_parameter_succeeds_host_side() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+
+    let before = config.reported();
+    assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 10), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAMSET_SIZE), (SQL_SUCCESS, 10));
+    assert_eq!(config.reported(), before, "no sidecar frame for the set");
+
+    let mut query = b"select name from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "execute with no bound parameter: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert!(
+        !config.reported().contains("parameter_array"),
+        "no values sent: {}",
+        config.reported()
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    free_statement_connection(env, dbc, stmt);
+}
+
+/// `SQLSetStmtAttr(SQL_ATTR_PARAMSET_SIZE, 2)` requires the sidecar's
+/// `supports_parameter_arrays` bit at set time; without it the set is `HYC00`
+/// and leaves the stored value unchanged.
+#[test]
+fn parameter_array_set_size_requires_the_capability_at_set_time() {
+    {
+        let config = SidecarConfig::new(std::path::Path::new(env!(
+            "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+        )));
+        config.set_env("MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS", "1");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        connect_dbc(dbc);
+        let stmt = new_statement(dbc);
+
+        let before = config.reported();
+        assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 2), SQL_ERROR);
+        expect_sqlstate(
+            SQL_HANDLE_STMT,
+            stmt,
+            "HYC00",
+            "paramset size without capability",
+        );
+        assert_eq!(get_ulen(stmt, SQL_ATTR_PARAMSET_SIZE), (SQL_SUCCESS, 1));
+        assert_eq!(
+            config.reported(),
+            before,
+            "no sidecar frame for the refused set"
+        );
+        assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 1), SQL_SUCCESS);
+        assert_eq!(get_ulen(stmt, SQL_ATTR_PARAMSET_SIZE), (SQL_SUCCESS, 1));
+
+        free_statement_connection(env, dbc, stmt);
+    }
+
+    // With the capability, value 2 succeeds.
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+    assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 2), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAMSET_SIZE), (SQL_SUCCESS, 2));
+    free_statement_connection(env, dbc, stmt);
+}
+
+/// Set/get of the six parameter-array ids sends no `set_attribute` or
+/// `get_attribute` frame.
+#[test]
+fn parameter_array_attributes_are_not_forwarded_to_the_sidecar() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+
+    let before = config.reported();
+    assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 2), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAMSET_SIZE), (SQL_SUCCESS, 2));
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_PARAM_BIND_TYPE, 8),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_PARAM_BIND_TYPE), (SQL_SUCCESS, 8));
+    for attribute in [
+        SQL_ATTR_PARAM_BIND_OFFSET_PTR,
+        SQL_ATTR_PARAM_OPERATION_PTR,
+        SQL_ATTR_PARAM_STATUS_PTR,
+        SQL_ATTR_PARAMS_PROCESSED_PTR,
+    ] {
+        assert_eq!(
+            set_pointer(stmt, attribute, 0x1000 as SQLPOINTER),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_pointer(stmt, attribute),
+            (SQL_SUCCESS, 0x1000 as SQLPOINTER)
+        );
+    }
+    assert_eq!(config.reported(), before, "no attribute frame");
+
     free_statement_connection(env, dbc, stmt);
 }
 

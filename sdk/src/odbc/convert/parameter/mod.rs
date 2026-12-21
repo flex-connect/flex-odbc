@@ -50,11 +50,13 @@ use crate::odbc::{
 };
 use crate::platform::{decode_ansi, encode_ansi, is_ansi_lead_byte};
 
+mod array;
 mod binary;
 mod character;
 mod interval;
 mod numeric;
 
+pub use array::*;
 pub use binary::*;
 pub(super) use character::current_date;
 pub use character::*;
@@ -729,6 +731,7 @@ pub unsafe fn parameter_values_with_data_at_execution(
             sql_type: i32::from(binding.parameter_type),
             value,
             input_output_type: input_output_type(binding.parameter_kind),
+            values: Vec::new(),
         };
         let element_len = parameter
             .encoded_len()
@@ -763,30 +766,38 @@ pub fn apply_wide_decimal(
     wide_decimal: bool,
 ) -> Result<(), ConvertError> {
     for parameter in parameters {
-        let Some(cell) = parameter.value.as_mut() else {
-            continue;
-        };
-        let Some(Value {
-            kind: Some(value::Kind::DecimalValue(decimal)),
-        }) = cell.value.as_mut()
-        else {
-            continue;
-        };
-        if decimal.unscaled_be.is_empty() {
-            continue;
+        if let Some(cell) = parameter.value.as_mut() {
+            apply_wide_decimal_cell(cell, wide_decimal)?;
         }
-        let unscaled = super::decimal::decode_unscaled_be(&decimal.unscaled_be)
-            .map_err(|_| ConvertError::out_of_range("a decimal parameter is outside i128"))?;
-        if wide_decimal {
-            decimal.unscaled = i64::try_from(unscaled).unwrap_or(0);
-        } else {
-            decimal.unscaled = i64::try_from(unscaled).map_err(|_| {
-                ConvertError::out_of_range(
-                    "a decimal parameter is outside the sidecar's 64-bit decimal range",
-                )
-            })?;
-            decimal.unscaled_be.clear();
+        for cell in &mut parameter.values {
+            apply_wide_decimal_cell(cell, wide_decimal)?;
         }
+    }
+    Ok(())
+}
+
+/// Apply the negotiated wide-decimal capability to one materialized cell.
+pub fn apply_wide_decimal_cell(cell: &mut Cell, wide_decimal: bool) -> Result<(), ConvertError> {
+    let Some(Value {
+        kind: Some(value::Kind::DecimalValue(decimal)),
+    }) = cell.value.as_mut()
+    else {
+        return Ok(());
+    };
+    if decimal.unscaled_be.is_empty() {
+        return Ok(());
+    }
+    let unscaled = super::decimal::decode_unscaled_be(&decimal.unscaled_be)
+        .map_err(|_| ConvertError::out_of_range("a decimal parameter is outside i128"))?;
+    if wide_decimal {
+        decimal.unscaled = i64::try_from(unscaled).unwrap_or(0);
+    } else {
+        decimal.unscaled = i64::try_from(unscaled).map_err(|_| {
+            ConvertError::out_of_range(
+                "a decimal parameter is outside the sidecar's 64-bit decimal range",
+            )
+        })?;
+        decimal.unscaled_be.clear();
     }
     Ok(())
 }
@@ -1112,7 +1123,7 @@ unsafe fn read_unaligned<T: Copy>(pointer: *const u8) -> T {
 
 /// One converted parameter cell and any conversion warning the caller surfaces
 /// as `SQL_SUCCESS_WITH_INFO`.
-struct Converted {
+pub(super) struct Converted {
     cell: Cell,
     warning: Option<&'static str>,
 }
