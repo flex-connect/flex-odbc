@@ -198,11 +198,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: none for the host. The DM tier accepts `01004` or no record and prints a `NOTE`…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-the-dm-posts-no-01004-for-a-truncated-sq`
 
-### DEF-2026-12-08-a-driver-side-sqldriverconnectw-error-le — A driver-side SQLDriverConnectW error l… — open
-- Function: cross-cutting
-- Needed: none for the host; the tier's teardown follows the DM's state.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-a-driver-side-sqldriverconnectw-error-le`
-
 ### DEF-2026-12-08-sqlsrv32-s-default-cursor-sensitivity-is — SQLSRV32's default cursor sensitivity i… — open
 - Function: SQLFetchScroll, SQLExtendedFetch
 - Needed: nothing; the host behavior is correct and the scenario stays in `PENDING_REPLAY…

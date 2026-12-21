@@ -285,11 +285,20 @@ pub unsafe extern "system" fn SQLDriverConnect(
         let echo_source = completed.as_deref().unwrap_or(&connection_string);
         let echo = auth::echo_connection_string(&ConnectionString::parse_lenient(echo_source));
 
+        // A negative `BufferLength` (any negative value, not only `SQL_NTS`)
+        // is treated as no output buffer: no text is written, `StringLength2Ptr`
+        // is still set, and the connection result is returned. The shared
+        // writer keeps rejecting a negative length for its other callers.
+        let output_length = if string_length_2 < 0 {
+            0
+        } else {
+            string_length_2
+        };
         // SAFETY: the caller owns the output buffer; null is tolerated.
         let write_return = unsafe {
             write_output_string(
                 out_connection_string,
-                string_length_2,
+                output_length,
                 &echo,
                 string_length_2_ptr,
             )
@@ -391,11 +400,20 @@ pub unsafe extern "system" fn SQLDriverConnectW(
         let echo_source = completed.as_deref().unwrap_or(&connection_string);
         let echo = auth::echo_connection_string(&ConnectionString::parse_lenient(echo_source));
 
+        // A negative `BufferLength` (any negative value, not only `SQL_NTS`)
+        // is treated as no output buffer: no text is written, `StringLength2Ptr`
+        // is still set, and the connection result is returned. The shared
+        // writer keeps rejecting a negative length for its other callers.
+        let output_length = if string_length_2 < 0 {
+            0
+        } else {
+            string_length_2
+        };
         // SAFETY: the caller owns the output buffer; null is tolerated.
         let write_return = unsafe {
             write_wide_output_string(
                 out_connection_string,
-                string_length_2,
+                output_length,
                 &echo,
                 string_length_2_ptr,
             )

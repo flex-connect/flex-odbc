@@ -199,10 +199,15 @@ Validation and call order, checked in this order:
    - `BufferLength == 0` is `SQL_SUCCESS`: no text is written, and
      `StringLength2Ptr` still reports the full WCHAR count (the architect's
      confirmed parity rule).
-   - A negative `BufferLength` is `SQL_ERROR` with **no diagnostic**, matching
-     the landed ANSI host. The reference marks this `HY090` as (DM), and changing
-     the landed ANSI behavior is not part of this function (architect decision,
-     2026-12-03).
+   - A negative `BufferLength` (any negative value, not only `SQL_NTS`) is
+     treated as no output buffer: no text is written, `StringLength2Ptr` is
+     still set when non-null, and the connection result
+     (`SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO`) is returned so the connection
+     stays open. The ANSI and wide entrypoints share this rule; the reference's
+     `HY090` for a negative `BufferLength` is marked (DM). The shared
+     `write_output_string`/`write_wide_output_string` helpers keep rejecting a
+     negative length for their other callers; the connect entrypoints handle it
+     themselves (architect decision, 2026-12-20).
 6. **Ignore** `WindowHandle` and `DriverCompletion`, as the ANSI entrypoint does
    (the existing deferred entry in `docs/deferred.md`: prompting and connection
    completion are out of scope, so every completion value behaves as
@@ -244,7 +249,7 @@ available. Each row below is a host test scenario, classified for replay.
 | `driver_connect_w_truncation` | `BufferLength` counts `SQLWCHAR`s: a 5-unit buffer copies 4 units + NUL, reports the full unit count, and posts `01004`; truncation is pair-safe. | none / portable | ABI |
 | `driver_connect_w_null_output_buffer` | A null output pointer still writes the full unit count and succeeds. | none / portable | ABI |
 | `driver_connect_w_bad_input_length` | A negative `StringLength1` other than `SQL_NTS` is `SQL_ERROR`/`HY090`. | none / portable | ABI |
-| `driver_connect_w_negative_output_length` | A negative `BufferLength` is `SQL_ERROR` with no diagnostic (ANSI parity; the reference `HY090` is (DM)). | none / portable | ABI |
+| `driver_connect_w_negative_output_length` | A negative `BufferLength` (any negative value, including `SQL_NTS`) writes no text, still sets `StringLength2Ptr`, and returns the connection result so the connection stays open (ANSI and wide share the rule; the reference `HY090` is (DM)). | none / portable | ABI |
 | `driver_connect_w_zero_output_length` | `BufferLength == 0` writes no text, sets the length, and succeeds. | none / portable | ABI |
 | `driver_connect_w_second_connect_while_open` | Reconnecting an open DBC is `SQL_ERROR`/`08002`. | none / portable | ABI |
 | `driver_connect_w_empty_string` | An empty UTF-16 string is `SQL_ERROR`/`08001` (ANSI parity). | none / portable | ABI |
@@ -276,7 +281,7 @@ table and the pinned flex/portable set do not change.
 | `SQLDriverConnectW` | null output pointer | `SQL_SUCCESS` | — | no text; length 9 |
 | `SQLDriverConnectW` | `BufferLength` 0 | `SQL_SUCCESS` | — | no text; length 9 |
 | `SQLDriverConnectW` | `StringLength1` = -5 | `SQL_ERROR` | `HY090` | none |
-| `SQLDriverConnectW` | `BufferLength` = -1 | `SQL_ERROR` | none (ANSI parity; reference `HY090` is (DM)) | none |
+| `SQLDriverConnectW` | `BufferLength` = -1 or -3 (`SQL_NTS`) | `SQL_SUCCESS` | — | no text; length 9; connection stays open |
 | `SQLDriverConnectW` | second connect on an open DBC | `SQL_ERROR` | `08002` | none |
 | `SQLDriverConnectW` | empty connection string | `SQL_ERROR` | `08001` | none |
 | `SQLDriverConnectW` | null / stale DBC | `SQL_INVALID_HANDLE` | — | none |
@@ -313,8 +318,10 @@ connects, or two DBCs):
    first 4 units `DSN=` and unit 5 NUL, `StringLength2Ptr == 9`.
 5. Null output pointer, length pointer non-null -> `SQL_SUCCESS`, length 9.
 6. `StringLength1 = -5` -> `SQL_ERROR` and diagnostic `HY090`.
-7. `BufferLength = -1` -> `SQL_ERROR` with no diagnostic (ANSI parity; the
-   reference `HY090` is (DM)).
+7. `BufferLength = -1` and `BufferLength = SQL_NTS` (`-3`) -> `SQL_SUCCESS`,
+   no text written (output buffer untouched), `StringLength2Ptr == 9`, and the
+   connection stays open (the next call is `08002`; disconnect succeeds). The
+   ANSI and wide entrypoints share the rule; the reference `HY090` is (DM).
 8. Second call on the open DBC -> `SQL_ERROR` and diagnostic `08002`.
 9. Empty UTF-16 string with `SQL_NTS` -> `SQL_ERROR` and diagnostic `08001`.
 10. Null DBC, then a freed DBC, -> `SQL_INVALID_HANDLE`.
@@ -352,7 +359,10 @@ Mirror the ANSI tests by name and shape:
   `IM002`.
 - `sdk/abi-tests/tests/connect.rs::allocates_sets_env_attr_and_frees_through_the_dll`:
   the ANSI `SQLDriverConnect` call with `-3` (`SQL_NTS`), 128-byte output, and
-  `SQL_SUCCESS`.
+  `SQL_SUCCESS`; a negative `BufferLength` (`-1` and `-3`) connects with no
+  text written, sets `StringLength2Ptr`, and leaves the connection open.
+- `test-harness/tests/connection_driver_connect_negative_buffer.rs`: the SDK
+  harness pins the same negative-`BufferLength` rule for ANSI and wide.
 - Replay scenarios in `tools/sqlserver-baseline/Scenarios/ConnectionScenarios.cs`:
   `connect_reconnect`, `connect_truncated_output`, and
   `connect_empty_connection_string` (the last stays `PENDING_REPLAY` for the
@@ -405,8 +415,9 @@ Mirror the ANSI tests by name and shape:
 
 ## Resolved decisions / deferred
 
-All four items below were confirmed by the architect on 2026-12-03 against the
-reference. There is no open question for this spec.
+Items 1, 2, and 4 below were confirmed by the architect on 2026-12-03 against
+the reference; item 3 was revised on 2026-12-20. There is no open question for
+this spec.
 
 1. **Units: WCHAR counts.** `StringLength1`, `BufferLength`, and
    `StringLength2Ptr` are `SQLWCHAR` (16-bit word) counts. The function page
@@ -420,9 +431,15 @@ reference. There is no open question for this spec.
 2. **Null input: ANSI parity, no `HY009`.** A null `InConnectionString` is an
    empty string and returns `08001`. The `SQLDriverConnect` SQLSTATE table has
    no `HY009` row; do not invent one.
-3. **Negative output `BufferLength`: ANSI parity.** `SQL_ERROR` with no
-   diagnostic. The reference's `HY090` is marked (DM), and changing the landed
-   ANSI behavior is not part of this function.
+3. **Negative output `BufferLength`: no output buffer.** Any negative
+   `BufferLength` (not only `SQL_NTS`) is treated as no output buffer: no text
+   is written, `StringLength2Ptr` is still set when non-null, and the
+   connection result (`SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO`) is returned so the
+   connection stays open. The ANSI and wide entrypoints share the rule; the
+   reference's `HY090` is marked (DM). The shared `write_output_string`/
+   `write_wide_output_string` helpers keep rejecting a negative length for
+   their other callers; the connect entrypoints handle it themselves (architect
+   decision, 2026-12-20).
 4. **`SQL_NTS` stays.** The ANSI path accepts it and the W form must match.
    `SQL_NTS` is `-3` in `um/sql.h`; the HY090 row accepts it by excluding it.
    The function page has no Unicode section and no `SQL_NTS` prose; the unit

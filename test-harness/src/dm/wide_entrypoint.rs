@@ -94,12 +94,12 @@ fn connect_checks(manager: &DriverManager, env: SQLHANDLE, dsn: &str) -> Result<
         scenario_negative_input_length(manager, env, &input),
         &mut failures,
     );
-    record(
-        scenario_negative_buffer_length(manager, env, &input),
-        &mut failures,
-    );
 
     if let Some(completed) = completed.as_deref() {
+        record(
+            scenario_negative_buffer_length(manager, env, &input, completed),
+            &mut failures,
+        );
         record(
             scenario_zero_buffer_length(manager, env, &input, completed),
             &mut failures,
@@ -434,56 +434,54 @@ fn scenario_negative_input_length(
 }
 
 /// Scenario 6: a negative `BufferLength` is either DM-screened with `HY090` or
-/// reaches the driver, which connects and then rejects the output buffer
-/// without a diagnostic.
+/// reaches the driver, which treats it as no output buffer: the connection
+/// opens, no text is written, the full unit count is reported, and the
+/// connection stays open.
 fn scenario_negative_buffer_length(
     manager: &DriverManager,
     env: SQLHANDLE,
     input: &str,
+    completed: &str,
 ) -> Result<(), Failure> {
     let step = "SQLDriverConnectW (negative buffer length)";
+    let full_units = completed.encode_utf16().count();
+    let mut output = vec![0xFFFFu16; full_units + 1];
     let mut probe = Probe::allocate(manager, env)?;
-    let (return_code, text, _) =
-        manager.driver_connect_w_units(probe.dbc, Some(input), SQL_NTS, None, -1);
+    let (return_code, _text, length) =
+        manager.driver_connect_w_units(probe.dbc, Some(input), SQL_NTS, Some(&mut output), -1);
     let record = first_record(manager, SQL_HANDLE_DBC, probe.dbc);
-    if return_code != SQL_ERROR {
-        probe.connected = passed(return_code);
+
+    if return_code == SQL_ERROR && first_state(record.as_ref()) == Some("HY090") {
+        println!(
+            "NOTE {step}: the Driver Manager screened the negative BufferLength with HY090; the host rule is SQL_SUCCESS with no output text and StringLength2Ptr {full_units}"
+        );
+        return probe.free(step);
+    }
+
+    if !passed(return_code) {
         return Err(return_problem(
             step,
             record.as_ref(),
-            "SQL_ERROR",
+            "SQL_SUCCESS or SQL_SUCCESS_WITH_INFO",
             return_code,
         ));
     }
-    if text.is_some() {
+    probe.connected = true;
+    if output != vec![0xFFFFu16; full_units + 1] {
         return Err(mismatch(
             step,
-            format!("expected no output text, got {text:?}"),
+            format!("expected the output buffer untouched, got {output:?}"),
+        ));
+    }
+    if usize::try_from(length).ok() != Some(full_units) {
+        return Err(mismatch(
+            step,
+            format!("expected StringLength2Ptr {full_units}, got {length}"),
         ));
     }
 
-    match first_state(record.as_ref()) {
-        Some("HY090") => {
-            println!(
-                "NOTE {step}: the Driver Manager screened the negative BufferLength with HY090; the host rule is SQL_ERROR with no diagnostic (ANSI parity)"
-            );
-            probe.free(step)
-        }
-        None => {
-            // The driver connected before validating its output buffer, but the
-            // Driver Manager saw SQL_ERROR and keeps the DBC closed, so a
-            // SQLDisconnect is 08003; the DBC free tears the driver connection
-            // down.
-            println!(
-                "NOTE {step}: the Driver Manager did not screen the negative BufferLength; the driver connected and then rejected the output buffer (ANSI parity), and the DM keeps the DBC closed"
-            );
-            probe.free(step)
-        }
-        Some(other) => Err(mismatch(
-            step,
-            format!("expected HY090 or no diagnostic, got {other:?}"),
-        )),
-    }
+    probe.disconnect(step)?;
+    probe.free(step)
 }
 
 /// Scenario 7: `BufferLength` 0 writes no text and reports the full count.
