@@ -840,8 +840,10 @@ pub unsafe extern "system" fn SQLGetFunctions(
                 match function_id {
                     SQL_API_ALL_FUNCTIONS => {
                         for index in 0..SQL_API_ALL_FUNCTIONS_SIZE {
-                            let value =
-                                functions::all_functions_entry(index as SQLUSMALLINT, &capabilities);
+                            let value = functions::all_functions_entry(
+                                index as SQLUSMALLINT,
+                                &capabilities,
+                            );
                             // SAFETY: the caller supplies a 100-element SQLUSMALLINT
                             // array for this selector; unaligned writes tolerate an
                             // application buffer that is not naturally aligned.
