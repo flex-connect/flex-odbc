@@ -607,6 +607,8 @@ mod tests {
                     supports_enumeration: false,
                     supports_wide_decimal: false,
                     supports_raw_sql: false,
+                    supports_get_info_advertisement: false,
+                    get_info_values: Vec::new(),
                     unimplemented_functions: Vec::new(),
                 }),
                 Some(request::Body::FreeEnv(_)) => {
@@ -665,6 +667,8 @@ mod tests {
                     supports_enumeration: false,
                     supports_wide_decimal: false,
                     supports_raw_sql: false,
+                    supports_get_info_advertisement: false,
+                    get_info_values: Vec::new(),
                     unimplemented_functions: Vec::new(),
                 }),
                 Some(request::Body::Connect(_)) if !self.reject_hello => {
@@ -861,6 +865,8 @@ mod tests {
                     supports_enumeration: false,
                     supports_wide_decimal: false,
                     supports_raw_sql: false,
+                    supports_get_info_advertisement: false,
+                    get_info_values: Vec::new(),
                     unimplemented_functions: Vec::new(),
                 }),
                 Some(request::Body::ExecDirect(_))

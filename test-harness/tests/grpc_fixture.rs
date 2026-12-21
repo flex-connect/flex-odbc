@@ -326,6 +326,130 @@ fn mock_rejects_an_unknown_authz_deny_operation() {
 }
 
 #[test]
+fn mock_rejects_a_bad_get_info_values_fixture_at_startup() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let ca = temp.path().join("server.pem");
+    let key = temp.path().join("server-key.pem");
+    let token = temp.path().join("token");
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+            .expect("mint the test certificate");
+    std::fs::write(&ca, cert.pem()).expect("write certificate");
+    std::fs::write(&key, signing_key.serialize_pem()).expect("write key");
+    std::fs::write(&token, "fixture-token\n").expect("write token");
+    let ca = ca.to_str().expect("cert path");
+    let key = key.to_str().expect("key path");
+    let token = token.to_str().expect("token path");
+
+    let run = |value: &str| {
+        Command::new(mock())
+            .args([
+                "--tls-cert",
+                ca,
+                "--tls-key",
+                key,
+                "--token-file",
+                token,
+                "--bind",
+                "127.0.0.1:0",
+            ])
+            .env("MOCK_SIDECAR_GET_INFO_VALUES", value)
+            .output()
+            .expect("run the mock")
+    };
+
+    let unknown = run("SQL_NOT_A_TYPE=1");
+    assert!(
+        !unknown.status.success(),
+        "an unknown name is a fixture error"
+    );
+    let stderr = String::from_utf8_lossy(&unknown.stderr);
+    assert!(
+        stderr.contains("SQL_NOT_A_TYPE") && stderr.contains("MOCK_SIDECAR_GET_INFO_VALUES"),
+        "stderr: {stderr}"
+    );
+
+    let unparsable = run("SQL_GROUP_BY=not-a-number");
+    assert!(
+        !unparsable.status.success(),
+        "an unparsable numeric payload is a fixture error"
+    );
+    let stderr = String::from_utf8_lossy(&unparsable.stderr);
+    assert!(
+        stderr.contains("SQL_GROUP_BY") && stderr.contains("unsigned decimal"),
+        "stderr: {stderr}"
+    );
+
+    let out_of_width = run("SQL_GROUP_BY=65536");
+    assert!(
+        !out_of_width.status.success(),
+        "a payload above the InfoType width is a fixture error"
+    );
+    let stderr = String::from_utf8_lossy(&out_of_width.stderr);
+    assert!(
+        stderr.contains("SQL_GROUP_BY") && stderr.contains("InfoType width"),
+        "stderr: {stderr}"
+    );
+
+    let overflowing = run("SQL_GROUP_BY=18446744073709551616");
+    assert!(
+        !overflowing.status.success(),
+        "a payload that overflows the integer parser is a fixture error"
+    );
+    let stderr = String::from_utf8_lossy(&overflowing.stderr);
+    assert!(
+        stderr.contains("SQL_GROUP_BY") && stderr.contains("InfoType width"),
+        "stderr: {stderr}"
+    );
+
+    let empty_payload = run("SQL_GROUP_BY=");
+    assert!(
+        !empty_payload.status.success(),
+        "an empty payload is a fixture error"
+    );
+    let stderr = String::from_utf8_lossy(&empty_payload.stderr);
+    assert!(
+        stderr.contains("SQL_GROUP_BY") && stderr.contains("unsigned decimal"),
+        "stderr: {stderr}"
+    );
+
+    let missing_separator = run("SQL_GROUP_BY");
+    assert!(
+        !missing_separator.status.success(),
+        "an entry without '=' is a fixture error"
+    );
+    let stderr = String::from_utf8_lossy(&missing_separator.stderr);
+    assert!(
+        stderr.contains("SQL_GROUP_BY") && stderr.contains("<InfoTypeName>=<payload>"),
+        "stderr: {stderr}"
+    );
+
+    let bogus_malformed = Command::new(mock())
+        .args([
+            "--tls-cert",
+            ca,
+            "--tls-key",
+            key,
+            "--token-file",
+            token,
+            "--bind",
+            "127.0.0.1:0",
+        ])
+        .env("MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED", "not-a-case")
+        .output()
+        .expect("run the mock");
+    assert!(
+        !bogus_malformed.status.success(),
+        "an unknown malformed case is a fixture error"
+    );
+    let stderr = String::from_utf8_lossy(&bogus_malformed.stderr);
+    assert!(
+        stderr.contains("MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED") && stderr.contains("not-a-case"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
 fn mock_honors_the_sqlstate_switches() {
     let env = EnvGuard::new();
     env.set("MOCK_SIDECAR_MODE", "fail");

@@ -1720,3 +1720,54 @@ fn skip_predicate_attribution_and_state() {
         Some("HYC00")
     ));
 }
+
+#[test]
+fn raw_hello_without_get_info_bit_receives_no_advertisement() {
+    let env = flex_odbc_test_support::EnvGuard::new();
+    env.set("MOCK_SIDECAR_GET_INFO_VALUES", "SQL_GROUP_BY=1");
+    env.remove("MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES");
+    env.remove("MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED");
+    let server = flex_odbc_test_support::GrpcCommandServer::start(&mock_sidecar())
+        .expect("start the gRPC mock");
+    let pem = std::fs::read(server.ca_path()).expect("read the fixture certificate");
+    let token = std::fs::read_to_string(server.token_path()).expect("read the fixture token");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+
+    runtime.block_on(async {
+        let endpoint = Endpoint::from_shared(server.endpoint())
+            .expect("gRPC endpoint")
+            .tls_config(
+                ClientTlsConfig::new()
+                    .ca_certificate(Certificate::from_pem(pem))
+                    .domain_name("localhost"),
+            )
+            .expect("client TLS");
+        let mut client =
+            SidecarClient::new(endpoint.connect().await.expect("connect the test channel"));
+        // HelloRequest::default() omits supports_get_info_advertisement, like an
+        // old host.
+        let hello = call_sidecar(
+            &mut client,
+            token.trim(),
+            envelope(1, request::Body::Hello(HelloRequest::default())),
+        )
+        .await;
+        match hello.body {
+            Some(response::Body::Hello(hello)) => {
+                assert!(
+                    !hello.supports_get_info_advertisement,
+                    "the response bit is set only for a host that asked"
+                );
+                assert!(
+                    hello.get_info_values.is_empty(),
+                    "the list is omitted for an old host: {:?}",
+                    hello.get_info_values
+                );
+            }
+            other => panic!("expected a hello reply, got {other:?}"),
+        }
+    });
+}

@@ -203,6 +203,9 @@ public static class ResponseFactory
             SupportsEnumeration = false,
             // Decimal values travel in the 128-bit unscaled_be wire form.
             SupportsWideDecimal = true,
+            // The sample does not advertise SQLGetInfo capability values
+            // (ADR 0028 Slice 2 adopts).
+            SupportsGetInfoAdvertisement = false,
         };
         hello.UnimplementedFunctions.AddRange(UnimplementedFunctions);
         return new Response

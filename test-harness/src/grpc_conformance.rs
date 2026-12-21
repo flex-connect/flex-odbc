@@ -630,6 +630,8 @@ impl SessionHandler for StubSession {
                 supports_enumeration: false,
                 supports_wide_decimal: false,
                 supports_raw_sql: false,
+                supports_get_info_advertisement: false,
+                get_info_values: Vec::new(),
                 unimplemented_functions: Vec::new(),
             }),
             Some(StubCall::AllocConnect) => response::Body::Operation(OperationResponse {
@@ -689,6 +691,8 @@ impl SessionHandler for StubSession {
                     supports_enumeration: false,
                     supports_wide_decimal: false,
                     supports_raw_sql: false,
+                    supports_get_info_advertisement: false,
+                    get_info_values: Vec::new(),
                     unimplemented_functions: Vec::new(),
                 });
             }

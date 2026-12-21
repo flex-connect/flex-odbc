@@ -13,7 +13,11 @@
 //! an ODBC-reserved value ODBC 3.5 does not define is `HY096`, and an
 //! unsupported driver-specific value is `HYC00`.
 
-use flex_odbc_proto::{Diagnostic, GetInfoRequest, get_info_response, request, response};
+use std::collections::{BTreeMap, BTreeSet};
+
+use flex_odbc_proto::{
+    Diagnostic, GetInfoRequest, GetInfoValue, get_info_response, get_info_value, request, response,
+};
 
 use crate::error::IpcError;
 use crate::odbc::handles::{self, Connection};
@@ -113,10 +117,14 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
         _ => match defined_format(info_type) {
             // A per-driver `ODBCINST.INI` override replaces only the value; the
             // InfoType's classification, format, and availability are
-            // unchanged. It is consulted before the host-owned and default
-            // values, so it reaches every defined InfoType the driver answers.
+            // unchanged. It is consulted before the hello advertisement, the
+            // host-owned value, and the default, so it reaches every defined
+            // InfoType the driver answers (ADR 0028).
             Some(format) => Ok(handles::get_env(dbc.env())
-                .and_then(|env| env.info_override(info_type))
+                .and_then(|env| {
+                    env.info_override(info_type)
+                        .or_else(|| env.advertised_info(info_type))
+                })
                 .or_else(|| host_value(info_type))
                 .unwrap_or_else(|| format.default_value())),
             None => Err(range_error(info_type)),
@@ -648,6 +656,92 @@ fn capability_value(info_type: SQLUSMALLINT) -> Option<InfoValue> {
     })
 }
 
+/// The maximum UTF-8 byte length of an advertised character value.
+const MAX_ADVERTISED_TEXT_BYTES: usize = 128;
+
+/// Whether `info_type` is in the 61-id advertisable set: every capability
+/// value except the four ids the hello advertisement excludes (ADR 0028).
+fn advertisable_info_type(info_type: SQLUSMALLINT) -> bool {
+    capability_value(info_type).is_some()
+        && !matches!(
+            info_type,
+            SQL_MAX_IDENTIFIER_LEN
+                | SQL_MAX_STATEMENT_LEN
+                | SQL_SQL_CONFORMANCE
+                | SQL_ODBC_INTERFACE_CONFORMANCE
+        )
+}
+
+/// Validate `HelloResponse.get_info_values` into the environment-scoped map.
+///
+/// A false or absent response bit ignores the list in full. Otherwise the list
+/// is scanned once: entries outside the advertisable set are dropped, an entry
+/// that fails validation is malformed-as-absent, and a duplicated advertisable
+/// id is malformed-as-absent regardless of list order.
+pub(crate) fn advertised_info_values(
+    supports_get_info_advertisement: bool,
+    values: &[GetInfoValue],
+) -> BTreeMap<SQLUSMALLINT, InfoValue> {
+    let mut accepted = BTreeMap::new();
+    if !supports_get_info_advertisement {
+        return accepted;
+    }
+    let mut seen = BTreeSet::new();
+    for entry in values {
+        let Ok(info_type) = SQLUSMALLINT::try_from(entry.info_type) else {
+            continue;
+        };
+        if !advertisable_info_type(info_type) {
+            continue;
+        }
+        if !seen.insert(info_type) {
+            accepted.remove(&info_type);
+            continue;
+        }
+        if let Some(value) = validate_advertised_value(info_type, entry) {
+            accepted.insert(info_type, value);
+        }
+    }
+    accepted
+}
+
+/// Validate one advertisable entry against its InfoType's format and bounds.
+fn validate_advertised_value(info_type: SQLUSMALLINT, entry: &GetInfoValue) -> Option<InfoValue> {
+    let format = defined_format(info_type)?;
+    match (format, entry.value.as_ref()?) {
+        (InfoFormat::Text | InfoFormat::YesNo, get_info_value::Value::Text(text)) => {
+            if text.len() > MAX_ADVERTISED_TEXT_BYTES {
+                return None;
+            }
+            if format == InfoFormat::YesNo && !matches!(text.as_str(), "Y" | "N") {
+                return None;
+            }
+            Some(InfoValue::Text(text.clone()))
+        }
+        (InfoFormat::SmallInt, get_info_value::Value::Number(number)) => {
+            let number = SQLUSMALLINT::try_from(*number).ok()?;
+            let name_len_id = matches!(
+                info_type,
+                SQL_MAX_CATALOG_NAME_LEN
+                    | SQL_MAX_SCHEMA_NAME_LEN
+                    | SQL_MAX_TABLE_NAME_LEN
+                    | SQL_MAX_COLUMN_NAME_LEN
+            );
+            if name_len_id && number > descriptor::MAX_IDENTIFIER_LEN as SQLUSMALLINT {
+                return None;
+            }
+            Some(InfoValue::SmallInt(number))
+        }
+        (InfoFormat::Integer, get_info_value::Value::Number(number)) => {
+            SQLUINTEGER::try_from(*number).ok().map(InfoValue::Integer)
+        }
+        (InfoFormat::Size, get_info_value::Value::Number(number)) => {
+            SQLULEN::try_from(*number).ok().map(InfoValue::Size)
+        }
+        _ => None,
+    }
+}
+
 /// The crate version in the `##.##.####` form ODBC specifies.
 fn driver_version() -> String {
     let mut parts = env!("CARGO_PKG_VERSION").split('.');
@@ -1063,10 +1157,18 @@ mod tests {
     }
 
     fn with_env_and_dbc(overrides: Vec<(SQLUSMALLINT, InfoValue)>, body: impl FnOnce(&Connection)) {
+        with_env_and_dbc_advertised(overrides, &[], body);
+    }
+
+    fn with_env_and_dbc_advertised(
+        overrides: Vec<(SQLUSMALLINT, InfoValue)>,
+        advertised: &[GetInfoValue],
+        body: impl FnOnce(&Connection),
+    ) {
         let env = handles::alloc_env();
-        handles::get_env(env)
-            .expect("env")
-            .install_info_overrides(overrides);
+        let environment = handles::get_env(env).expect("env");
+        environment.install_info_overrides(overrides);
+        environment.install_advertised_info_values(true, advertised);
         let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
         body(&handles::get_dbc(dbc).expect("dbc"));
         assert_eq!(
@@ -1077,6 +1179,20 @@ mod tests {
             handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
             SQL_SUCCESS
         );
+    }
+
+    fn advertised_number(info_type: SQLUSMALLINT, number: u64) -> GetInfoValue {
+        GetInfoValue {
+            info_type: u32::from(info_type),
+            value: Some(get_info_value::Value::Number(number)),
+        }
+    }
+
+    fn advertised_text(info_type: SQLUSMALLINT, text: &str) -> GetInfoValue {
+        GetInfoValue {
+            info_type: u32::from(info_type),
+            value: Some(get_info_value::Value::Text(text.to_owned())),
+        }
     }
 
     #[test]
@@ -1306,6 +1422,305 @@ mod tests {
         assert_eq!(
             InfoValue::SmallInt(7).numeric_width(),
             Some(std::mem::size_of::<SQLUSMALLINT>())
+        );
+    }
+
+    #[test]
+    fn advertisable_set_is_the_61_capability_ids_minus_four() {
+        use std::collections::BTreeSet;
+
+        let capability: BTreeSet<SQLUSMALLINT> = (0..=u16::MAX)
+            .filter(|info_type| capability_value(*info_type).is_some())
+            .collect();
+        let advertisable: BTreeSet<SQLUSMALLINT> = (0..=u16::MAX)
+            .filter(|info_type| advertisable_info_type(*info_type))
+            .collect();
+        let excluded = [
+            SQL_MAX_IDENTIFIER_LEN,
+            SQL_MAX_STATEMENT_LEN,
+            SQL_SQL_CONFORMANCE,
+            SQL_ODBC_INTERFACE_CONFORMANCE,
+        ];
+        assert_eq!(capability.len(), 65);
+        assert_eq!(advertisable.len(), 61);
+        let excluded_set: BTreeSet<SQLUSMALLINT> = excluded.iter().copied().collect();
+        assert_eq!(
+            advertisable,
+            capability
+                .difference(&excluded_set)
+                .copied()
+                .collect::<BTreeSet<_>>()
+        );
+        for info_type in &advertisable {
+            assert!(
+                is_host_owned(*info_type),
+                "advertisable InfoType {info_type} is host-owned"
+            );
+        }
+        for info_type in [
+            SQL_DRIVER_NAME,
+            SQL_DRIVER_VER,
+            SQL_DRIVER_ODBC_VER,
+            SQL_ODBC_VER,
+            SQL_MAX_CONCURRENT_ACTIVITIES,
+            SQL_GETDATA_EXTENSIONS,
+            SQL_DBMS_NAME,
+            SQL_DBMS_VER,
+            SQL_ROW_UPDATES,
+            SQL_SCROLL_OPTIONS,
+            46,
+            999,
+            1000,
+            20000,
+        ] {
+            assert!(
+                !advertisable_info_type(info_type),
+                "InfoType {info_type} is not advertisable"
+            );
+        }
+    }
+
+    #[test]
+    fn advertised_values_validate_per_format_and_width() {
+        let accepted =
+            |entry: GetInfoValue| advertised_info_values(true, std::slice::from_ref(&entry));
+
+        // Text/Number variant must match the InfoType's format.
+        assert!(accepted(advertised_text(SQL_GROUP_BY, "1")).is_empty());
+        assert!(accepted(advertised_number(SQL_CATALOG_TERM, 1)).is_empty());
+
+        // Oneof presence is required.
+        let missing = GetInfoValue {
+            info_type: u32::from(SQL_GROUP_BY),
+            value: None,
+        };
+        assert!(accepted(missing).is_empty());
+
+        // SmallInt width.
+        assert_eq!(
+            accepted(advertised_number(SQL_GROUP_BY, u64::from(u16::MAX))).get(&SQL_GROUP_BY),
+            Some(&InfoValue::SmallInt(SQLUSMALLINT::MAX))
+        );
+        assert!(accepted(advertised_number(SQL_GROUP_BY, 65_536)).is_empty());
+
+        // Integer width.
+        assert_eq!(
+            accepted(advertised_number(SQL_STRING_FUNCTIONS, u64::from(u32::MAX)))
+                .get(&SQL_STRING_FUNCTIONS),
+            Some(&InfoValue::Integer(SQLUINTEGER::MAX))
+        );
+        assert!(
+            accepted(advertised_number(
+                SQL_STRING_FUNCTIONS,
+                u64::from(u32::MAX) + 1
+            ))
+            .is_empty()
+        );
+
+        // Y/N values are exactly uppercase "Y" or "N".
+        for text in ["Y", "N"] {
+            assert_eq!(
+                accepted(advertised_text(SQL_COLUMN_ALIAS, text)).get(&SQL_COLUMN_ALIAS),
+                Some(&InfoValue::Text(text.to_owned()))
+            );
+        }
+        for text in ["y", "n", "yes", "", " Y"] {
+            assert!(
+                accepted(advertised_text(SQL_COLUMN_ALIAS, text)).is_empty(),
+                "{text:?} is not a Y/N value"
+            );
+        }
+
+        // Text is capped at 128 UTF-8 bytes, not characters.
+        let text_128 = "x".repeat(128);
+        assert_eq!(
+            accepted(advertised_text(SQL_CATALOG_TERM, &text_128)).get(&SQL_CATALOG_TERM),
+            Some(&InfoValue::Text(text_128.clone()))
+        );
+        assert!(accepted(advertised_text(SQL_CATALOG_TERM, &"x".repeat(129))).is_empty());
+        let multibyte_128 = "é".repeat(64);
+        assert_eq!(multibyte_128.len(), 128);
+        assert!(
+            accepted(advertised_text(SQL_CATALOG_TERM, &multibyte_128))
+                .contains_key(&SQL_CATALOG_TERM)
+        );
+        assert!(accepted(advertised_text(SQL_CATALOG_TERM, &"é".repeat(65))).is_empty());
+
+        // The four name-length ids are capped at MAX_IDENTIFIER_LEN (128).
+        for info_type in [
+            SQL_MAX_CATALOG_NAME_LEN,
+            SQL_MAX_SCHEMA_NAME_LEN,
+            SQL_MAX_TABLE_NAME_LEN,
+            SQL_MAX_COLUMN_NAME_LEN,
+        ] {
+            assert_eq!(
+                accepted(advertised_number(
+                    info_type,
+                    descriptor::MAX_IDENTIFIER_LEN as u64
+                ))
+                .get(&info_type),
+                Some(&InfoValue::SmallInt(
+                    descriptor::MAX_IDENTIFIER_LEN as SQLUSMALLINT
+                ))
+            );
+            assert!(accepted(advertised_number(info_type, 129)).is_empty());
+        }
+    }
+
+    #[test]
+    fn advertised_values_gate_on_the_response_bit_and_accept_presence() {
+        assert!(
+            advertised_info_values(false, &[advertised_number(SQL_GROUP_BY, 1)]).is_empty(),
+            "a false or absent response bit ignores the list in full"
+        );
+        assert!(advertised_info_values(true, &[]).is_empty());
+
+        let map = advertised_info_values(
+            true,
+            &[
+                advertised_number(SQL_GROUP_BY, 0),
+                advertised_text(SQL_CATALOG_TERM, ""),
+            ],
+        );
+        assert_eq!(map.get(&SQL_GROUP_BY), Some(&InfoValue::SmallInt(0)));
+        assert_eq!(
+            map.get(&SQL_CATALOG_TERM),
+            Some(&InfoValue::Text(String::new()))
+        );
+    }
+
+    #[test]
+    fn advertised_values_ignore_non_advertisable_ids() {
+        let entries = [
+            advertised_number(46, 4),
+            advertised_number(SQL_SQL_CONFORMANCE, 0),
+            advertised_number(SQL_ODBC_INTERFACE_CONFORMANCE, 0),
+            advertised_text(SQL_DRIVER_NAME, "advertised.dll"),
+            advertised_number(SQL_DRIVER_NAME, 1),
+            advertised_text(SQL_DBMS_NAME, "db"),
+            advertised_number(SQL_MAX_STATEMENT_LEN, 1),
+            advertised_number(SQL_MAX_IDENTIFIER_LEN, 200),
+            advertised_number(180, 0),
+            GetInfoValue {
+                info_type: 70_000,
+                value: Some(get_info_value::Value::Number(0)),
+            },
+        ];
+        assert!(advertised_info_values(true, &entries).is_empty());
+    }
+
+    #[test]
+    fn advertised_values_reject_duplicate_ids_in_any_order() {
+        let other = advertised_text(SQL_CATALOG_TERM, "db");
+        for duplicate in [
+            vec![
+                advertised_number(SQL_GROUP_BY, 1),
+                advertised_number(SQL_GROUP_BY, 2),
+            ],
+            vec![
+                advertised_text(SQL_GROUP_BY, "1"),
+                advertised_number(SQL_GROUP_BY, 1),
+            ],
+            vec![
+                advertised_number(SQL_GROUP_BY, 1),
+                advertised_text(SQL_GROUP_BY, "1"),
+            ],
+        ] {
+            let mut entries = duplicate;
+            entries.push(other.clone());
+            let map = advertised_info_values(true, &entries);
+            assert!(!map.contains_key(&SQL_GROUP_BY));
+            assert_eq!(
+                map.get(&SQL_CATALOG_TERM),
+                Some(&InfoValue::Text("db".to_owned()))
+            );
+        }
+    }
+
+    #[test]
+    fn override_beats_advertisement_beats_built_in() {
+        with_env_and_dbc_advertised(
+            vec![(SQL_GROUP_BY, InfoValue::SmallInt(2))],
+            &[
+                advertised_number(SQL_GROUP_BY, 1),
+                advertised_text(SQL_CATALOG_TERM, "db"),
+            ],
+            |connection| {
+                assert_eq!(
+                    get_info(connection, SQL_GROUP_BY).unwrap(),
+                    InfoValue::SmallInt(2),
+                    "the ODBCINST override wins over the advertisement"
+                );
+                assert_eq!(
+                    get_info(connection, SQL_CATALOG_TERM).unwrap(),
+                    InfoValue::Text("db".to_owned()),
+                    "the advertisement wins over the built-in default"
+                );
+                assert_eq!(
+                    get_info(connection, SQL_STRING_FUNCTIONS).unwrap(),
+                    InfoValue::Integer(6_225),
+                    "an omitted id keeps the built-in default"
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn malformed_override_or_advertisement_falls_through() {
+        // A malformed override parses to None; conflicting aliases resolve to
+        // no override (config tests). The resulting empty override map falls
+        // through to the advertisement.
+        assert_eq!(parse_override("SQL_GROUP_BY", "65536"), None);
+        with_env_and_dbc_advertised(
+            Vec::new(),
+            &[advertised_number(SQL_GROUP_BY, 1)],
+            |connection| {
+                assert_eq!(
+                    get_info(connection, SQL_GROUP_BY).unwrap(),
+                    InfoValue::SmallInt(1)
+                );
+            },
+        );
+
+        // A malformed advertisement falls through to the built-in default.
+        with_env_and_dbc_advertised(
+            Vec::new(),
+            &[advertised_number(SQL_GROUP_BY, 65_536)],
+            |connection| {
+                assert_eq!(
+                    get_info(connection, SQL_GROUP_BY).unwrap(),
+                    InfoValue::SmallInt(SQL_GB_NO_RELATION)
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn non_advertisable_hello_entries_keep_the_existing_behavior() {
+        with_env_and_dbc_advertised(
+            Vec::new(),
+            &[
+                advertised_number(46, 4),
+                advertised_number(SQL_SQL_CONFORMANCE, 0),
+                advertised_text(SQL_DRIVER_NAME, "advertised.dll"),
+            ],
+            |connection| {
+                assert_eq!(
+                    get_info(connection, 46).unwrap(),
+                    InfoValue::SmallInt(0),
+                    "SQL_TXN_CAPABLE ignores a hello entry"
+                );
+                assert_eq!(
+                    get_info(connection, SQL_SQL_CONFORMANCE).unwrap(),
+                    InfoValue::Integer(SQL_SC_SQL92_ENTRY),
+                    "SQL_SQL_CONFORMANCE ignores a hello entry"
+                );
+                assert_eq!(
+                    get_info(connection, SQL_DRIVER_NAME).unwrap(),
+                    InfoValue::Text("flex_odbc.dll".to_owned()),
+                    "SQL_DRIVER_NAME keeps the host identity"
+                );
+            },
         );
     }
 }

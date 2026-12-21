@@ -8,6 +8,7 @@
 #![allow(clippy::too_many_lines)]
 
 use flex_odbc_test_harness::*;
+use flex_odbc_test_support::DriverConfigFixture;
 
 /// The ODBC 3.5 InfoType ids the SDK does not export yet (Windows SDK
 /// `sql.h` values).
@@ -519,4 +520,241 @@ fn connection_get_info() {
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc after transport");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free env after transport");
     config.clear_mode();
+}
+
+fn mock_sidecar_path() -> &'static std::path::Path {
+    std::path::Path::new(env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar"))
+}
+
+fn report_count(report: &str, line: &str) -> usize {
+    report
+        .lines()
+        .filter(|candidate| *candidate == line)
+        .count()
+}
+
+fn assert_u16_info(dbc: SQLHDBC, info_type: SQLUSMALLINT, expected: u16) {
+    let (code, bytes, length) = get_info(dbc, info_type, 2, false);
+    assert_eq!((code, length), (SQL_SUCCESS, 2));
+    assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), expected);
+}
+
+fn assert_u32_info(dbc: SQLHDBC, info_type: SQLUSMALLINT, expected: u32) {
+    let (code, bytes, length) = get_info(dbc, info_type, 4, false);
+    assert_eq!((code, length), (SQL_SUCCESS, 4));
+    assert_eq!(
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        expected
+    );
+}
+
+fn assert_text_info(dbc: SQLHDBC, info_type: SQLUSMALLINT, expected: &[u8]) {
+    let (code, bytes, length) = get_info(dbc, info_type, 256, false);
+    assert_eq!(code, SQL_SUCCESS);
+    assert_eq!(length as usize, expected.len());
+    assert_eq!(text_bytes(&bytes), expected);
+}
+
+/// The default mock advertises the bit with an empty list, so the host
+/// built-in defaults apply everywhere.
+#[test]
+fn get_info_hello_advertisement_defaults() {
+    let _sidecar = SidecarConfig::new(mock_sidecar_path());
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    assert_u16_info(dbc, SQL_GROUP_BY, 3);
+    assert_u16_info(dbc, SQL_MAX_TABLE_NAME_LEN, 128);
+    assert_text_info(dbc, SQL_CATALOG_TERM, b"catalog");
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_hello_advertisement_values_and_lifetime() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_env(
+        "MOCK_SIDECAR_GET_INFO_VALUES",
+        "SQL_GROUP_BY=1,SQL_CATALOG_TERM=db,SQL_COLUMN_ALIAS=N,SQL_MAX_TABLE_NAME_LEN=64",
+    );
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    // Host-owned advertised values answer on an allocated-but-never-connected
+    // DBC, like the host defaults and the override map.
+    assert_u16_info(dbc, SQL_GROUP_BY, 1);
+    assert_u16_info(dbc, SQL_MAX_TABLE_NAME_LEN, 64);
+    assert_text_info(dbc, SQL_CATALOG_TERM, b"db");
+    assert_text_info(dbc, SQL_COLUMN_ALIAS, b"N");
+
+    connect(dbc);
+    assert_u16_info(dbc, SQL_GROUP_BY, 1);
+    assert_text_info(dbc, SQL_CATALOG_TERM, b"db");
+
+    // SQLGetInfoW writes the same advertised text as UTF-16LE with byte
+    // counts, and numeric output at the InfoType's ANSI width.
+    let mut wide_text = [0u8; 32];
+    let mut wide_length: SQLSMALLINT = -7;
+    // SAFETY: the connection handle is live, the buffer is writable for 32
+    // bytes, and the length pointer is valid.
+    let code = unsafe {
+        SQLGetInfoW(
+            dbc,
+            SQL_CATALOG_TERM,
+            wide_text.as_mut_ptr().cast(),
+            32,
+            &mut wide_length,
+        )
+    };
+    assert_eq!((code, wide_length), (SQL_SUCCESS, 4));
+    assert_eq!(&wide_text[..6], &[b'd', 0, b'b', 0, 0, 0]);
+
+    let mut wide_number = [0u8; 2];
+    let mut wide_length: SQLSMALLINT = -7;
+    // SAFETY: the connection handle is live, the destination is an
+    // SQLUSMALLINT, and the length pointer is valid.
+    let code = unsafe {
+        SQLGetInfoW(
+            dbc,
+            SQL_GROUP_BY,
+            wide_number.as_mut_ptr().cast(),
+            2,
+            &mut wide_length,
+        )
+    };
+    assert_eq!((code, wide_length), (SQL_SUCCESS, 2));
+    assert_eq!(u16::from_le_bytes(wide_number), 1);
+
+    // The advertisement is environment configuration: it does not change the
+    // connection rule, so a capability value is 08003 after disconnect.
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(get_info(dbc, SQL_GROUP_BY, 2, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "advertised value after disconnect",
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_override_beats_hello_advertisement() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_env(
+        "MOCK_SIDECAR_GET_INFO_VALUES",
+        "SQL_GROUP_BY=1,SQL_CATALOG_TERM=db",
+    );
+    sidecar.set_driver_value("SqlGetInfo.SQL_GROUP_BY", "2");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    // The ODBCINST override is highest; an id with no override still takes
+    // the advertised value.
+    assert_u16_info(dbc, SQL_GROUP_BY, 2);
+    assert_text_info(dbc, SQL_CATALOG_TERM, b"db");
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_withheld_advertisement_ignores_the_list_without_a_request() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_env("MOCK_SIDECAR_GET_INFO_VALUES", "SQL_GROUP_BY=1");
+    sidecar.set_env("MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES", "1");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    assert_u16_info(dbc, SQL_GROUP_BY, 3);
+    assert_text_info(dbc, SQL_CATALOG_TERM, b"catalog");
+
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        0,
+        "host-owned capability values never cross the wire"
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_malformed_hello_advertisement_entries_are_absent() {
+    for case in [
+        "non-advertisable",
+        "wrong-variant",
+        "out-of-width",
+        "missing-value",
+        "duplicate",
+        "bad-yes-no",
+        "long-text",
+        "name-len-over-128",
+        "txn-capable",
+        "driver-name",
+    ] {
+        let sidecar = SidecarConfig::new(mock_sidecar_path());
+        sidecar.set_env("MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED", case);
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        connect(dbc);
+
+        match case {
+            "non-advertisable" => assert_u32_info(dbc, SQL_SQL_CONFORMANCE, 1),
+            "wrong-variant" | "out-of-width" | "missing-value" | "duplicate" => {
+                assert_u16_info(dbc, SQL_GROUP_BY, 3);
+            }
+            "bad-yes-no" => assert_text_info(dbc, SQL_COLUMN_ALIAS, b"Y"),
+            "long-text" => assert_text_info(dbc, SQL_CATALOG_TERM, b"catalog"),
+            "name-len-over-128" => assert_u16_info(dbc, SQL_MAX_TABLE_NAME_LEN, 128),
+            "txn-capable" => assert_u16_info(dbc, 46, 0),
+            "driver-name" => assert_text_info(dbc, SQL_DRIVER_NAME, b"flex_odbc.dll"),
+            other => panic!("unexpected malformed case {other}"),
+        }
+
+        expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+        expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+    }
+}
+
+#[test]
+fn get_info_unknown_malformed_hello_entry_keeps_the_reserved_range() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_env("MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED", "unknown");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    assert_eq!(get_info(dbc, 180, 4, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "HY096",
+        "unknown advertised id stays in the reserved range",
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_host_only_environment_returns_the_defaults() {
+    let _config = DriverConfigFixture::empty();
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    assert_u16_info(dbc, SQL_GROUP_BY, 3);
+    assert_u16_info(dbc, SQL_MAX_TABLE_NAME_LEN, 128);
+    assert_text_info(dbc, SQL_CATALOG_TERM, b"catalog");
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }

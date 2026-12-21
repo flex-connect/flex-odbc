@@ -251,6 +251,7 @@ transport failure and leaves a host-only environment whose connect reports
 | `supports_certificate_auth` | The sidecar can load a client certificate from a store thumbprint or file and use it for the data-source TLS handshake; meaningful only with `supports_auth_material` |
 | `supports_bookmarks` | The sidecar sets `Row.bookmark` and resolves `FetchRequest.bookmark`; meaningful only with `supports_static_cursor` |
 | `supports_enumeration` | The sidecar answers the setup-only `EnumerateRequest` (field 15); `EnumerateResponse.supported` decides each scope |
+| `supports_get_info_advertisement` | The sidecar populates `HelloResponse.get_info_values` (field 21) with environment-scoped `SQLGetInfo` capability values; the host reads the list only when the request bit and the response bit are true |
 
 Advertise a capability only when the behavior is implemented. A false bit is
 always safe; a true bit that is not honored produces a host-side failure or a
@@ -264,6 +265,35 @@ every function it supports, and the sidecar answers a declared gap with
 `HYC00` (never `IM001`, which is the Driver Manager's "function not supported"
 classification). The harness reads the list for skip attribution only (§11).
 A version-1 sidecar that predates the field simply omits it.
+
+**`SQLGetInfo` capability advertisement (ADR 0028).** The host sets
+`HelloRequest.supports_get_info_advertisement = 15` unconditionally. A sidecar
+that implements the advertisement sets
+`HelloResponse.supports_get_info_advertisement = 20` and populates
+`repeated GetInfoValue get_info_values = 21` only when the request bit is true;
+set the response bit even with an empty list ("I advertise, with no overrides;
+use the host defaults"). The host reads `get_info_values` only when the
+response bit is true; a false or absent bit ignores the list in full, even if
+non-empty. Each `GetInfoValue { info_type, oneof value { text = 2;
+number = 3 } }` carries a numeric ODBC InfoType id (aliases share an id) and
+one typed value; the oneof arm is required (`text: ""` and `number: 0` are
+valid). Only the 61 advertisable capability InfoTypes (the host-owned
+capability defaults, excluding `SQL_MAX_IDENTIFIER_LEN`, `SQL_MAX_STATEMENT_LEN`,
+`SQL_SQL_CONFORMANCE`, and `SQL_ODBC_INTERFACE_CONFORMANCE`) are accepted. The
+host validates the list once when the channel is installed: the variant must
+match the InfoType's format (`text` for character and Y/N, `number` for the
+numeric widths), a Y/N value is exactly `"Y"` or `"N"`, text is at most 128
+UTF-8 bytes, a number fits the C width, the four `SQL_MAX_*_NAME_LEN` ids are
+at most 128, and a duplicated id is malformed. A malformed or non-advertisable
+entry is ignored for that id (malformed-as-absent, no diagnostic), and the host
+falls back to its built-in default. Per-call precedence is the per-driver
+ODBCINST `SqlGetInfo.<InfoTypeName>` override, then the hello advertisement,
+then the host built-in default, then the connector-side override.
+`SQL_TXN_CAPABLE` (46) and other non-advertisable ids are unchanged and an
+entry for one is ignored. The advertisement is environment configuration
+installed with the channel and kept across an idle close; a reopen replaces it,
+and a failed establish or reopen leaves the previous map. A sidecar that
+predates the fields omits them and the host uses its built-in defaults.
 
 The data-source authentication exchange (ADR 0009) is gated by the same
 handshake:
@@ -774,7 +804,7 @@ error. Every operation below is sent by the current host.
 
 | Operation | Request message | Reply message | Owner and notes |
 |---|---|---|---|
-| `hello` | `HelloRequest` | `HelloResponse` | Environment; request id 0, fixed 30 s deadline |
+| `hello` | `HelloRequest` | `HelloResponse` | Environment; request id 0, fixed 30 s deadline; `supports_get_info_advertisement` gates `HelloResponse.get_info_values` (§5) |
 | `alloc_env` | `AllocEnvRequest` | `OperationResponse` | Environment; request id 1, fixed 30 s deadline |
 | `free_env` | `FreeEnvRequest` | `OperationResponse` | Environment; the reply closes the session |
 | `set_env_attr` | `SetEnvAttrRequest` | `OperationResponse` | Environment; `SQL_ATTR_ODBC_VERSION` |
@@ -829,6 +859,11 @@ Field-level definitions:
   https://github.com/flex-connect/flex-odbc/blob/main/proto/row.proto
 - data-source authentication:
   https://github.com/flex-connect/flex-odbc/blob/main/proto/auth.proto
+
+`HelloRequest`/`HelloResponse` carry the version negotiation (`min_version`/
+`max_version` and `version`), the capability bits in §5, the
+`unimplemented_functions` list, and the `supports_get_info_advertisement` /
+`get_info_values` pair described in §5.
 
 Presence carries meaning in the catalog requests. A proto3 `optional` filter
 field that is unset is the application's null pointer (unconstrained); a set
