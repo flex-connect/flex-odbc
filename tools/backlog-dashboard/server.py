@@ -2,9 +2,8 @@
 """Local backlog dashboard for flex-odbc.
 
 Reads the local task queue (.local/queue/tasks.json), the deferred log
-(docs/deferred/open.md), open GitHub issues (via `gh`), and unapplied
-proposals (.local/queue/{new-tasks,proposed,intake,proposals}), and serves a
-live single-page dashboard on localhost.
+(docs/deferred/open.md), and open GitHub issues (via `gh`); serves a live
+single-page dashboard on localhost.
 
 Stdlib only (Python 3.10+). Manual priority/category/notes overrides are
 stored in .local/queue/backlog-meta.json; source files are never modified.
@@ -34,7 +33,7 @@ GITHUB_BLOB = "https://github.com/flex-connect/flex-odbc/blob/main/"
 GITHUB_PR = "https://github.com/flex-connect/flex-odbc/pull/"
 
 PRIORITIES = ("P0", "P1", "P2", "P3")
-SOURCE_ORDER = ("queue", "deferred", "issue", "proposal")
+SOURCE_ORDER = ("queue", "deferred", "issue")
 
 VERBOSE = False
 
@@ -230,6 +229,22 @@ def load_deferred():
     return result
 
 
+def _deferred_status_group(state: str) -> str:
+    """Map a deferred item's raw state label to a canonical filter group."""
+    lowered = (state or "").strip().lower()
+    if lowered.startswith("accepted"):
+        return "accepted"
+    if lowered.startswith("deferred") or "deferred" in lowered:
+        return "deferred"
+    if lowered.startswith("open") or lowered.endswith(" open"):
+        return "open"
+    if lowered.startswith("documented"):
+        return "documented"
+    if lowered.startswith("capture"):
+        return "capture"
+    return "other"
+
+
 _issues_lock = threading.Lock()
 _issues_cache = {"at": 0.0, "data": [], "error": None}
 
@@ -271,111 +286,6 @@ def load_issues(ttl: float = 60.0):
     with _issues_lock:
         _issues_cache.update(at=time.time(), data=data, error=error)
     return data, error
-
-
-def _rel(path: Path) -> str:
-    try:
-        return path.relative_to(ROOT).as_posix()
-    except ValueError:
-        return path.as_posix()
-
-
-def load_proposals(queue_ids: set[str]):
-    """Unapplied proposal/new-task records, deduped by id against the queue."""
-    items = []
-    seen: set[str] = set()
-
-    def add_record(rec, path: Path, kind: str, category: str, status_label: str):
-        tid = rec.get("id")
-        if not tid or tid in queue_ids or tid in seen:
-            return
-        seen.add(tid)
-        items.append(
-            {
-                "id": tid,
-                "task": rec,
-                "kind": kind,
-                "category": category,
-                "status_label": status_label,
-                "source_file": _rel(path),
-                "proposal_file": None,
-                "created_at": None,
-                "stale_hint": None,
-            }
-        )
-
-    # new-tasks: keep the newest file per id.
-    new_tasks: dict[str, tuple[float, Path, dict]] = {}
-    for path in sorted((QUEUE_DIR / "new-tasks").glob("*.json")):
-        try:
-            rec = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001
-            continue
-        if not isinstance(rec, dict) or not rec.get("id"):
-            continue
-        mtime = path.stat().st_mtime
-        prev = new_tasks.get(rec["id"])
-        if prev is None or mtime > prev[0]:
-            new_tasks[rec["id"]] = (mtime, path, rec)
-    for _mtime, path, rec in sorted(new_tasks.values(), key=lambda x: x[1].name):
-        add_record(rec, path, "new-task", "New task", "New task (not queued)")
-
-    for dirname, category, label in (
-        ("proposed", "Proposed", "Proposed (not queued)"),
-        ("intake", "Intake", "Intake (not queued)"),
-    ):
-        for path in sorted((QUEUE_DIR / dirname).glob("*.json")):
-            try:
-                rec = json.loads(path.read_text(encoding="utf-8"))
-            except Exception:  # noqa: BLE001
-                continue
-            if isinstance(rec, dict):
-                add_record(rec, path, dirname, category, label)
-
-    # proposals: add operations whose task id is not in the queue; keep the
-    # latest proposal per id.
-    adds: dict[str, tuple[str, dict, Path]] = {}
-    for path in sorted((QUEUE_DIR / "proposals").glob("*.json")):
-        try:
-            prop = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001
-            continue
-        if not isinstance(prop, dict):
-            continue
-        created = prop.get("created_at") or ""
-        for op in prop.get("operations") or []:
-            if not isinstance(op, dict) or op.get("op") != "add":
-                continue
-            task = op.get("task") or {}
-            tid = task.get("id") if isinstance(task, dict) else None
-            if not tid or tid in queue_ids or tid in seen:
-                continue
-            prev = adds.get(tid)
-            if prev is None or created >= prev[0]:
-                adds[tid] = (created, task, path)
-    now = _now()
-    for tid, (created, task, path) in sorted(adds.items()):
-        if tid in seen:
-            continue
-        seen.add(tid)
-        age = _age_days(created, now)
-        stale = None
-        if age is not None and age > 7:
-            stale = f"proposal from {created[:10]} — may be superseded"
-        items.append(
-            {
-                "id": tid,
-                "task": task,
-                "kind": "proposal",
-                "category": "Proposal",
-                "status_label": "Proposed (unapplied)",
-                "source_file": _rel(path),
-                "proposal_file": _rel(path),
-                "created_at": created or None,
-                "stale_hint": stale,
-            }
-        )
-    return items
 
 
 # --------------------------------------------------------------------------
@@ -473,8 +383,6 @@ def auto_priority(item: dict) -> str:
             if match:
                 return "P" + match.group(1)
         return "P2"
-    if source == "proposal":
-        return "P3" if item.get("detail", {}).get("kind") == "proposal" else "P2"
     return "P2"
 
 
@@ -594,13 +502,7 @@ def build_backlog() -> dict:
                 age_days = None
         detail_path = (fields.get("detail") or "").strip().strip("`").strip()
         url = GITHUB_BLOB + detail_path if detail_path else GITHUB_BLOB + "docs/deferred/open.md"
-        lowered = state.lower()
-        if "accepted" in lowered:
-            group = "accepted"
-        elif "open" in lowered:
-            group = "open"
-        else:
-            group = "deferred"
+        group = _deferred_status_group(state)
         items.append(
             {
                 "key": f"deferred:{entry['id']}",
@@ -675,45 +577,6 @@ def build_backlog() -> dict:
             }
         )
 
-    # --- unapplied proposals / new tasks ----------------------------------
-    for prop in load_proposals(all_ids):
-        task = prop["task"]
-        phase = task.get("phase")
-        items.append(
-            {
-                "key": f"proposal:{prop['id']}",
-                "source": "proposal",
-                "id": prop["id"],
-                "title": task.get("title") or prop["id"],
-                "category": prop["category"],
-                "status": "proposed",
-                "status_label": prop["status_label"],
-                "status_group": "proposed",
-                "state": "proposed",
-                "ready": None,
-                "blocked_by": [],
-                "missing_deps": [],
-                "age_days": _age_days(prop.get("created_at"), now),
-                "lane": task.get("queue"),
-                "phase": phase,
-                "url": None,
-                "detail": {
-                    "kind": prop["kind"],
-                    "goal": task.get("goal"),
-                    "phase": phase,
-                    "spec": task.get("spec"),
-                    "branch": task.get("branch"),
-                    "lane": task.get("queue"),
-                    "touches": task.get("touches") or [],
-                    "depends_on": task.get("depends_on") or [],
-                    "source_file": prop["source_file"],
-                    "proposal_file": prop.get("proposal_file"),
-                    "proposal_created_at": prop.get("created_at"),
-                    "stale_hint": prop.get("stale_hint"),
-                },
-            }
-        )
-
     # --- apply auto priority + manual overlay -----------------------------
     for item in items:
         item["auto_category"] = item["category"]
@@ -758,11 +621,6 @@ def build_backlog() -> dict:
             "ok": issue_error is None,
             "count": source_counts["issue"],
             "error": issue_error,
-        },
-        "proposals": {
-            "ok": True,
-            "count": source_counts["proposal"],
-            "error": None,
         },
     }
 

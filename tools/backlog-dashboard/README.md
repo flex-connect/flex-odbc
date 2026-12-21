@@ -1,8 +1,8 @@
 # Backlog dashboard
 
-A local, live view of the flex-odbc backlog: queue tasks, deferred items,
-GitHub issues, and unapplied proposals in one page, with totals, charts,
-filters, and manual priority/category/notes overrides.
+A local, live view of the flex-odbc backlog: queue tasks, deferred items, and
+GitHub issues in one page, with totals, charts, filters, and manual
+priority/category/notes overrides.
 
 Stdlib-only Python 3.10+; no packages to install. `gh` is optional (used for
 open GitHub issues; the page shows a banner if it is unavailable).
@@ -52,11 +52,11 @@ one that owns `.local/queue/`) automatically.
 | Queue | `.local/queue/tasks.json` (status != `done`) | pending + claimed tasks |
 | Deferred | `docs/deferred/open.md` | one item per `### DEF-…` heading |
 | Issues | `gh issue list --state open` (cached 60 s) | open GitHub issues |
-| Proposals | `.local/queue/{new-tasks,proposed,intake,proposals}` | records whose id is not in the queue |
 
-Proposal records are deduped by id against the queue and against each other;
-proposal `add` operations keep the latest proposal per id. Unapplied proposals
-older than 7 days carry a "may be superseded" hint — dismiss the stale ones.
+Deferred items show their raw state label in the Status column; the status
+filter groups them into `open`, `deferred`, `accepted`, `documented`,
+`capture`, and `other`. The archive (`docs/deferred/archive/YYYY-MM.md`) is
+not loaded; each item's Detail link points at its archive entry.
 
 ## Priority
 
@@ -67,7 +67,6 @@ Every item gets an automatic priority; a manual override always wins.
 - **Deferred items:** operator action or lane documentation lock → P1; open →
   P2; accepted, deferred, deviation, scheduled, or by design → P3.
 - **GitHub issues:** a `P0`–`P3` label if present, otherwise P2.
-- **New tasks:** P2. **Unapplied proposals:** P3.
 
 Levels: **P0** Critical · **P1** High · **P2** Medium · **P3** Low.
 
@@ -76,8 +75,7 @@ Levels: **P0** Critical · **P1** High · **P2** Medium · **P3** Low.
 Each row shows the item's ID under the title with a **Copy** button (the
 expanded detail repeats it). The copied value is the queue task ID for queue
 items (for example `perf-calibration-phase`, usable with `queue-control.ps1`),
-the `DEF-…` ID for deferred items, `#<n>` for issues, and the proposal ID for
-proposals.
+the `DEF-…` ID for deferred items, and `#<n>` for issues.
 
 Expand a row to:
 
