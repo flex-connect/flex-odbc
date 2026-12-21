@@ -379,6 +379,74 @@ fn mock_rejects_a_bad_get_info_values_fixture_at_startup() {
         stderr.contains("SQL_GROUP_BY") && stderr.contains("unsigned decimal"),
         "stderr: {stderr}"
     );
+
+    let out_of_width = run("SQL_GROUP_BY=65536");
+    assert!(
+        !out_of_width.status.success(),
+        "a payload above the InfoType width is a fixture error"
+    );
+    let stderr = String::from_utf8_lossy(&out_of_width.stderr);
+    assert!(
+        stderr.contains("SQL_GROUP_BY") && stderr.contains("InfoType width"),
+        "stderr: {stderr}"
+    );
+
+    let overflowing = run("SQL_GROUP_BY=18446744073709551616");
+    assert!(
+        !overflowing.status.success(),
+        "a payload that overflows the integer parser is a fixture error"
+    );
+    let stderr = String::from_utf8_lossy(&overflowing.stderr);
+    assert!(
+        stderr.contains("SQL_GROUP_BY") && stderr.contains("InfoType width"),
+        "stderr: {stderr}"
+    );
+
+    let empty_payload = run("SQL_GROUP_BY=");
+    assert!(
+        !empty_payload.status.success(),
+        "an empty payload is a fixture error"
+    );
+    let stderr = String::from_utf8_lossy(&empty_payload.stderr);
+    assert!(
+        stderr.contains("SQL_GROUP_BY") && stderr.contains("unsigned decimal"),
+        "stderr: {stderr}"
+    );
+
+    let missing_separator = run("SQL_GROUP_BY");
+    assert!(
+        !missing_separator.status.success(),
+        "an entry without '=' is a fixture error"
+    );
+    let stderr = String::from_utf8_lossy(&missing_separator.stderr);
+    assert!(
+        stderr.contains("SQL_GROUP_BY") && stderr.contains("<InfoTypeName>=<payload>"),
+        "stderr: {stderr}"
+    );
+
+    let bogus_malformed = Command::new(mock())
+        .args([
+            "--tls-cert",
+            ca,
+            "--tls-key",
+            key,
+            "--token-file",
+            token,
+            "--bind",
+            "127.0.0.1:0",
+        ])
+        .env("MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED", "not-a-case")
+        .output()
+        .expect("run the mock");
+    assert!(
+        !bogus_malformed.status.success(),
+        "an unknown malformed case is a fixture error"
+    );
+    let stderr = String::from_utf8_lossy(&bogus_malformed.stderr);
+    assert!(
+        stderr.contains("MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED") && stderr.contains("not-a-case"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]
