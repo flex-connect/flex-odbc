@@ -251,6 +251,17 @@ list is updated to `flex-odbc-mock-sidecar.exe`, `flex_odbc_test.dll`,
 `docs/developer/sidecar-guide.md`, the whole `test-data/` directory, `samples/`
 source, `proto/`, and the README. The decision is unchanged.
 
+**Amendment (2026-12-21).** The bundle also ships a generated workspace
+`Cargo.toml` at the zip root (derived from the repository-root manifest with
+only the shipped members `crates/flex-odbc-proto`, `crates/flex-odbc-server`,
+and `samples/rust-sample`, no `exclude`, and the root's
+`[workspace.package]`, `[workspace.lints.*]`, `[workspace.dependencies]`, and
+`[profile.*]` sections preserved) and the two crates
+`crates/flex-odbc-proto/` and `crates/flex-odbc-server/`, so the Rust sample
+builds standalone from the extracted root with
+`cargo build -p flex-odbc-rust-sample`. No other crate ships. The decision is
+unchanged.
+
 **Amendment (2026-12-20).** The release workflow
 `.github/workflows/release.yml` builds the MSI and the developer bundle from
 the same `v<version>` tag and attaches both artifacts and their `.sha256`

@@ -91,6 +91,10 @@ try {
     if ($problems.Count -gt 0) {
         throw "the extracted bundle layout is invalid: $($problems -join '; ')"
     }
+    $layoutProblems = @(Test-RustSampleLayout -Root $scratch)
+    if ($layoutProblems.Count -gt 0) {
+        throw "the extracted Rust sample layout is invalid: $($layoutProblems -join '; ')"
+    }
     $harness = Join-Path $scratch 'flex-odbc-test-harness.exe'
     $dll = Join-Path $scratch 'flex_odbc_test.dll'
     $sidecarPath = Join-Path $scratch 'flex-odbc-mock-sidecar.exe'
