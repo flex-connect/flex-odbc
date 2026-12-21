@@ -262,8 +262,8 @@ function Invoke-RebalanceSelfTests {
         }
     }
 
-    function New-RbTask([string]$Id, [int]$Lane, [string]$Status, $Touches, [string[]]$DependsOn = @()) {
-        $task = [pscustomobject]@{ id = $Id; status = $Status; queue = $Lane; stage = 'fixture'; attempts = 0 }
+    function New-RbTask([string]$Id, [int]$Lane, [string]$Status, $Touches, [string[]]$DependsOn = @(), [int]$Attempts = 0) {
+        $task = [pscustomobject]@{ id = $Id; status = $Status; queue = $Lane; stage = 'fixture'; attempts = $Attempts }
         if ($null -ne $Touches) { $task | Add-Member -NotePropertyName touches -NotePropertyValue @($Touches) }
         if ($DependsOn.Count -gt 0) { $task | Add-Member -NotePropertyName depends_on -NotePropertyValue @($DependsOn) }
         $task
@@ -347,6 +347,52 @@ function Invoke-RebalanceSelfTests {
     $pick = Get-StealableTask $q 1
     Assert-RbTrue ($null -ne $pick) 'done-source-ignored' 'finished tasks do not conflict'
     Write-Host 'PASS done-source-ignored'
+
+    # --- retry-before-fresh -------------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'fresh' 2 'pending' @('sdk/a.rs')),
+        (New-RbTask 'retry' 2 'pending' @('sdk/b.rs') @() 1)
+    )
+    $pick = Get-RunnableTask $q 2
+    Assert-RbEqual $pick.id 'retry' 'retry-before-fresh' 'a pending retry is claimed before a fresh task'
+    Write-Host 'PASS retry-before-fresh'
+
+    # --- fresh-when-no-retry ------------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'fresh' 2 'pending' @('sdk/a.rs')),
+        (New-RbTask 'other' 2 'pending' @('sdk/b.rs'))
+    )
+    $pick = Get-RunnableTask $q 2
+    Assert-RbEqual $pick.id 'fresh' 'fresh-when-no-retry' 'queue order is kept when no task is a retry'
+    Write-Host 'PASS fresh-when-no-retry'
+
+    # --- retry-blocked-by-dependency ----------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'fresh' 2 'pending' @('sdk/a.rs')),
+        (New-RbTask 'retry' 2 'pending' @('sdk/b.rs') @('dep') 1),
+        (New-RbTask 'dep' 1 'pending' @('sdk/c.rs'))
+    )
+    $pick = Get-RunnableTask $q 2
+    Assert-RbEqual $pick.id 'fresh' 'retry-blocked-by-dependency' 'a retry whose dependency is unfinished is skipped'
+    Write-Host 'PASS retry-blocked-by-dependency'
+
+    # --- retry-other-lane-ignored -------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'fresh' 2 'pending' @('sdk/a.rs')),
+        (New-RbTask 'retry' 1 'pending' @('sdk/b.rs') @() 1)
+    )
+    $pick = Get-RunnableTask $q 2
+    Assert-RbEqual $pick.id 'fresh' 'retry-other-lane-ignored' 'a retry in another lane is not claimed'
+    Write-Host 'PASS retry-other-lane-ignored'
+
+    # --- retry-not-pending --------------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'fresh' 2 'pending' @('sdk/a.rs')),
+        (New-RbTask 'retry' 2 'blocked' @('sdk/b.rs') @() 1)
+    )
+    $pick = Get-RunnableTask $q 2
+    Assert-RbEqual $pick.id 'fresh' 'retry-not-pending' 'a blocked retry is not claimed'
+    Write-Host 'PASS retry-not-pending'
 }
 
 # Deterministic lane-worktree cases: a throwaway repo under %TEMP%, no queue

@@ -28,7 +28,11 @@ is checkpointed to the queue, a stale claim is reclaimed after
 `lease_minutes`, a task is killed after `task_timeout_minutes` (default 150),
 a stage with no queue checkpoint for `stage_timeout_minutes` (default 60) is
 killed and retried, and a `blocked` task never stops the queue; resume one
-with `scripts\queue-control.ps1 -Unblock <id>` or `/queue unblock <id>`. Each
+with `scripts\queue-control.ps1 -Unblock <id>` or `/queue unblock <id>`. A task
+that returns to `pending` after a failed attempt (a timeout, an exit failure,
+or a stale claim) is claimed again before a fresh task in the same lane, so it
+is retried immediately until its attempts are exhausted instead of waiting
+behind the rest of the lane's queue. Each
 attempt logs to `.local/queue/logs/`. The per-machine, git-ignored
 `.claude/settings.local.json` must allow `Agent`, `Skill`, repo-scoped
 `Write`/`Edit`, `git add`/`commit`/`checkout`/`fetch`/`pull`, and the queue
