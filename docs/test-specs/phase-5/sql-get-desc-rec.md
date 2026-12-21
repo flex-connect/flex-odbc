@@ -161,6 +161,12 @@ SQLExecDirect / SQLExecute / SQLCloseCursor; SQLBindCol / SQLBindParameter;
 the owning statement's SQLGetStmtAttr handle reads. Setup return codes are
 skipped by `step_matches`.
 
+`SQLGetDescRec` reports only its seven fixed record fields (Name, Type,
+SubType, Length, Precision, Scale, Nullable); the additive `ColumnDetail`
+fields (ADR 0029 / Phase 10 Slice 1) are not exposed by this entrypoint, and a
+result with `detail` present or absent produces identical seven-field outputs.
+The detail fields are observable through `SQLGetDescField`/`SQLColAttribute`.
+
 ## Replay plan
 - `DriverApi` method needed in `test-harness/src/lib.rs`:
   - `get_desc_rec(&self, desc: SQLHDESC, rec: SQLSMALLINT, name: Option<&mut [u8]>, buffer_length: SQLSMALLINT, string_length: Option<&mut SQLSMALLINT>, type_: Option<&mut SQLSMALLINT>, sub_type: Option<&mut SQLSMALLINT>, length: Option<&mut SQLLEN>, precision: Option<&mut SQLSMALLINT>, scale: Option<&mut SQLSMALLINT>, nullable: Option<&mut SQLSMALLINT>) -> SQLRETURN`. `None` passes a null output pointer; `buffer_length` is the recorded `bufferLength`. Implement it on both `DriverApi` impls with the matching FFI call.

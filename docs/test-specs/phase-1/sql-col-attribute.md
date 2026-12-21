@@ -358,10 +358,26 @@ sidecar and holds no object lock across I/O.
 - **Source of truth:** the statement's IRD is materialized from `Result.columns`
   when `SQLExecDirect` installs a result set (ADR 0003 section 3). A record owns
   the wire `Column { name, type_code, column_size, decimal_digits, nullable,
-  nullability }`.
+  nullability }`, plus the additive optional `ColumnDetail detail` (ADR 0029,
+  Phase 10 Slice 1).
   The host must add the derived fields the wire does not carry (ADR 0003
   section 3); the capture pins the derivation below. `name` is always the label
   the driver reported (the alias when one was used).
+- **Supplied detail values (ADR 0029 / Phase 10 Slice 1).** When a `detail`
+  field is present and valid, the IRD reports the supplied value verbatim in
+  place of the derived/empty value below: `type_name`, `local_type_name`, the
+  four source-name fields (`base_catalog_name` -> `SQL_DESC_CATALOG_NAME`,
+  `base_schema_name` -> `SQL_DESC_SCHEMA_NAME`, `base_table_name` -> both
+  `SQL_DESC_TABLE_NAME` and `SQL_DESC_BASE_TABLE_NAME`, `base_column_name` ->
+  `SQL_DESC_BASE_COLUMN_NAME`), and the numeric attributes `updatable`,
+  `searchable`, `case_sensitive`, `auto_unique_value`, `fixed_prec_scale`,
+  `unsigned`, and `num_prec_radix`. When a field is absent the derivation below
+  is unchanged, so every capture and test stays green with the mock omitting
+  `detail` by default. `local_type_name` falls back to the supplied `type_name`
+  and then `type_name(type_code)`; a supplied empty string is not absent. A
+  present malformed numeric value (`updatable` outside 0-2, `searchable`
+  outside 0-3, `num_prec_radix` outside 0/2/10) is `SQL_ERROR`/`HY000` at
+  result installation. See `docs/test-specs/phase-10/column-detail-metadata.md`.
 - **Numeric derivation** (all captured values; `column_size` is the wire value,
   e.g. 53 for FLOAT, not the ODBC 2.x display precision 15):
 
@@ -599,11 +615,13 @@ Per-scenario outcome:
   (SQL Server treats the expression as nullable). This confirms the host's
   derivation of `SQL_UNNAMED` from an empty wire name; no host change is
   needed.
-- **Source names are empty.** The wire carries no table/schema/catalog/base
-  names, and SQL Server returns empty strings for these fields on the captured
-  simple column selects. The host returns empty strings, which matches both the
-  capture and the reference's fallback. If a later wire or SQL-parsing change
-  supplies source names, capture it first.
+- **Source names are empty by default.** The legacy wire `Column` carries no
+  table/schema/catalog/base names, and SQL Server returns empty strings for
+  these fields on the captured simple column selects. The host returns empty
+  strings, which matches both the capture and the reference's fallback. The
+  additive `ColumnDetail` (ADR 0029 / Phase 10 Slice 1) can now supply these
+  names; when supplied they replace the empty fallback, and when absent the
+  captures and expectations here stay unchanged (no recapture needed).
 - **Wide entrypoint.** `SQLColAttributeW` and its `SQLWCHAR` `BufferLength`/
   `StringLengthPtr` are Phase 5; only the ANSI entrypoint is in scope.
 - **No timeout/cancel test.** `SQLColAttribute` reads host-local metadata and

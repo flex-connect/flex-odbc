@@ -300,7 +300,16 @@ sidecar and holds no object lock across I/O.
 - **Source of truth:** the statement's IRD is materialized from `Result.columns`
   when a prepare, execute, or catalog function installs a result set (ADR 0003
   section 3). A record owns the wire
-  `Column { name, type_code, column_size, decimal_digits, nullable, nullability }`.
+  `Column { name, type_code, column_size, decimal_digits, nullable, nullability }`,
+  plus the additive optional `ColumnDetail detail` (ADR 0029, Phase 10 Slice 1)
+  carrying the `SQLColAttribute`/`SQLGetDescField` detail fields. `SQLDescribeCol`
+  reads only the five core outputs (`name`, `type_code`, `column_size`,
+  `decimal_digits`, and the IRD `SQL_DESC_NULLABLE`) and is unaffected by
+  `detail`: a result with `detail` present or absent describes identically.
+  When a detail field is absent, the host keeps the derived/empty fallback
+  values of `docs/test-specs/phase-10/column-detail-metadata.md` Part 3; a
+  present malformed numeric detail value is `SQL_ERROR`/`HY000` at result
+  installation, before the statement becomes describeable.
   The IRD's `SQL_DESC_NULLABLE` is the ODBC tri-state `SQL_NO_NULLS` (0),
   `SQL_NULLABLE` (1), or `SQL_NULLABLE_UNKNOWN` (2), materialized once when the
   result is installed: a present `nullability` is used verbatim and must be 0,

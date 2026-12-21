@@ -117,6 +117,15 @@ descriptor handles, SQLExecDirect or SQLExecDirectW, SQLBindCol, SQLCloseCursor.
 Setup return codes are skipped by `step_matches`. The two aliased scenarios use
 SQLExecDirectW because the ANSI code page cannot encode U+1F600.
 
+The wide IRD detail fields follow the same source as ANSI: when the wire
+`Column.detail` field is absent (the mock default), the Part 3 fallback in
+`docs/test-specs/phase-10/column-detail-metadata.md` reproduces the table
+above; when a detail field is present and valid, the IRD reports the supplied
+value verbatim (ADR 0029 / Phase 10 Slice 1), with the wide character fields
+using the byte-count `BufferLength`/`StringLengthPtr` rules in the replay plan
+below. A malformed present numeric detail value is `SQL_ERROR`/`HY000` at
+result installation.
+
 ## Replay plan
 - Units decision: the reference is clear and the capture agrees that
   SQLGetDescFieldW counts `BufferLength` and `StringLengthPtr` in **bytes** for a

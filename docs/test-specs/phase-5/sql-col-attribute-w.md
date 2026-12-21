@@ -408,10 +408,15 @@ that ignores `ColumnNumber`.
 
 ## Host behavior contract
 
-The ANSI host (`statement.rs::SQLColAttribute`) supplies the field values via
-`DescriptorRecord::numeric_attribute` and `DescriptorRecord::character_attribute`
-(`sdk/src/odbc/descriptor.rs`); the wide form reuses both lookups unchanged and
-swaps only the character write. The derived values (the phase-1 capture) are:
+The ANSI host (`sdk/src/odbc/ffi/statement/fetch.rs::SQLColAttribute`) supplies
+the field values via `DescriptorRecord::numeric_attribute` and
+`DescriptorRecord::character_attribute` (`sdk/src/odbc/descriptor/record.rs`);
+the wide form reuses both lookups unchanged and swaps only the character write.
+The derived values below are the fallback when the wire `Column.detail` field
+is absent (the phase-1 capture); when a `detail` field is present and valid,
+the IRD reports the supplied value verbatim instead (ADR 0029 / Phase 10
+Slice 1, `docs/test-specs/phase-10/column-detail-metadata.md` Part 3). The
+fallback values are:
 
 - INTEGER column 1 of `select customer_id, name from customers order by
   customer_id`: CONCISE_TYPE 4, TYPE 4, NULLABLE 0, PRECISION 10,
