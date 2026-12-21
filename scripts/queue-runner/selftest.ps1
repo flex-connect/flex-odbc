@@ -1130,7 +1130,9 @@ function Invoke-RepairSelfTests {
 }
 
 # Deterministic tooling cases: diagram lines, attempt summary, merge-conflict
-# classification, and setting precedence. No queue file, gh, git, or network.
+# classification, setting precedence, the architect brief, and the delivery
+# guard. No real queue file, gh, or network; the delivery-guard case uses a
+# temp git repo and temp queue file.
 function Invoke-ToolingSelfTests {
     function Assert-TlTrue {
         param([bool]$Condition, [string]$Case, [string]$Detail)
