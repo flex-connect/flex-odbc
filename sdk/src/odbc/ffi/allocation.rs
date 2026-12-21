@@ -15,6 +15,7 @@ use std::cell::Cell;
 #[cfg(test)]
 thread_local! {
     static PANIC_AFTER_ESTABLISH: Cell<bool> = const { Cell::new(false) };
+    static PANIC_ON_FREE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Arm or disarm the test-only panic injected before `establish_sidecar`.
@@ -26,6 +27,17 @@ pub(crate) fn set_panic_after_establish(armed: bool) {
 #[cfg(test)]
 fn panic_after_establish() -> bool {
     PANIC_AFTER_ESTABLISH.with(Cell::get)
+}
+
+/// Arm or disarm the test-only panic injected at the start of `free_handle_impl`.
+#[cfg(test)]
+pub(crate) fn set_panic_on_free(armed: bool) {
+    PANIC_ON_FREE.with(|flag| flag.set(armed));
+}
+
+#[cfg(test)]
+fn panic_on_free() -> bool {
+    PANIC_ON_FREE.with(Cell::get)
 }
 
 /// Frees a freshly allocated environment token unless it is committed to the
@@ -53,6 +65,96 @@ impl Drop for EnvRollback {
     }
 }
 
+/// The body of `SQLAllocHandle`, shared with the ODBC 2.x wrappers.
+///
+/// # Safety
+///
+/// `output_handle` must be null or writable for one `SQLHANDLE`.
+pub(super) unsafe fn alloc_handle_impl(
+    handle_type: SQLSMALLINT,
+    input_handle: SQLHANDLE,
+    output_handle: *mut SQLHANDLE,
+) -> SQLRETURN {
+    if output_handle.is_null() {
+        return SQL_INVALID_HANDLE;
+    }
+    // SAFETY: checked non-null above.
+    unsafe { *output_handle = SQL_NULL_HANDLE };
+
+    match handle_type {
+        SQL_HANDLE_ENV => {
+            let env_id = handles::alloc_env();
+            let mut rollback = EnvRollback::new(env_id);
+            let Some(env) = handles::get_env(env_id) else {
+                return SQL_INVALID_HANDLE;
+            };
+            #[cfg(test)]
+            if panic_after_establish() {
+                panic!("test panic before establish_sidecar");
+            }
+            if let Err(error) = env.establish_sidecar() {
+                // Environment allocation has no handle to carry a
+                // diagnostic, so the details go to stderr.
+                crate::trace::warn(format_args!(
+                    "flex-odbc: SQLAllocHandle(ENV) failed: {error}"
+                ));
+                return SQL_ERROR;
+            }
+            rollback.commit();
+            // SAFETY: checked non-null above.
+            unsafe { *output_handle = handles::to_handle(env_id.get()) };
+            SQL_SUCCESS
+        }
+        SQL_HANDLE_DBC => {
+            let Some(env_id) = handles::from_handle(input_handle).map(handles::EnvId::from) else {
+                return SQL_INVALID_HANDLE;
+            };
+            let Some(env) = handles::get_env(env_id) else {
+                return SQL_INVALID_HANDLE;
+            };
+            match alloc_connect(env_id, &env) {
+                Ok(allocated) => {
+                    // SAFETY: checked non-null above.
+                    unsafe { *output_handle = handles::to_handle(allocated.id.get()) };
+                    finish(env.diags(), &env, Ok(allocated.outcome))
+                }
+                Err(error) => finish_alloc_connect_error(&env, error),
+            }
+        }
+        SQL_HANDLE_STMT | SQL_HANDLE_DESC => {
+            let Some(dbc_id) = handles::from_handle(input_handle).map(handles::DbcId::from) else {
+                return SQL_INVALID_HANDLE;
+            };
+            let Some(dbc) = handles::get_dbc(dbc_id) else {
+                return SQL_INVALID_HANDLE;
+            };
+            // Diagnostics belong on the parent handle this call operates on.
+            dbc.diags().clear();
+            if !dbc.is_connected() {
+                dbc.diags()
+                    .set(SqlState::ConnectionNotOpen, 0, "Connection not open");
+                return SQL_ERROR;
+            }
+            // Statements and descriptors share the connection's
+            // allocation gate and diagnostic behavior.
+            let allocated = if handle_type == SQL_HANDLE_STMT {
+                handles::alloc_stmt(dbc_id).map(handles::StmtId::get)
+            } else {
+                handles::alloc_desc(dbc_id).map(handles::DescId::get)
+            };
+            match allocated {
+                Some(id) => {
+                    // SAFETY: checked non-null above.
+                    unsafe { *output_handle = handles::to_handle(id) };
+                    SQL_SUCCESS
+                }
+                None => SQL_INVALID_HANDLE,
+            }
+        }
+        _ => SQL_ERROR,
+    }
+}
+
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLAllocHandle(
     handle_type: SQLSMALLINT,
@@ -65,89 +167,99 @@ pub unsafe extern "system" fn SQLAllocHandle(
         SQL_HANDLE_STMT | SQL_HANDLE_DESC => SQL_HANDLE_DBC,
         _ => 0,
     };
+    let body = || {
+        guard_with_handle(parent_type, input_handle, || {
+            // SAFETY: the application guarantees a null or writable
+            // `output_handle`; `alloc_handle_impl` checks it for null.
+            unsafe { alloc_handle_impl(handle_type, input_handle, output_handle) }
+        })
+    };
+    let format_args = move || {
+        format!(
+            "handle_type={handle_type} output_handle={}",
+            super::trace::pointer(output_handle)
+        )
+    };
+    if handle_type == SQL_HANDLE_ENV {
+        super::trace::traced_alloc_env("SQLAllocHandle", output_handle, body, format_args)
+    } else {
+        super::trace::traced_handle(
+            "SQLAllocHandle",
+            parent_type,
+            input_handle,
+            body,
+            format_args,
+        )
+    }
+}
 
-    guard_with_handle(parent_type, input_handle, || {
-        if output_handle.is_null() {
-            return SQL_INVALID_HANDLE;
-        }
-        // SAFETY: checked non-null above.
-        unsafe { *output_handle = SQL_NULL_HANDLE };
+/// The body of `SQLFreeHandle`, shared with the ODBC 2.x wrappers.
+pub(super) fn free_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
+    #[cfg(test)]
+    if panic_on_free() {
+        panic!("test panic in free_handle_impl");
+    }
+    let Some(id) = handles::from_handle(handle) else {
+        return SQL_INVALID_HANDLE;
+    };
 
-        match handle_type {
-            SQL_HANDLE_ENV => {
-                let env_id = handles::alloc_env();
-                let mut rollback = EnvRollback::new(env_id);
-                let Some(env) = handles::get_env(env_id) else {
-                    return SQL_INVALID_HANDLE;
-                };
-                #[cfg(test)]
-                if panic_after_establish() {
-                    panic!("test panic before establish_sidecar");
-                }
-                if let Err(error) = env.establish_sidecar() {
-                    // Environment allocation has no handle to carry a
-                    // diagnostic, so the details go to stderr.
-                    crate::trace::warn(format_args!(
-                        "flex-odbc: SQLAllocHandle(ENV) failed: {error}"
-                    ));
+    match handle_type {
+        SQL_HANDLE_DBC => {
+            if let Some(dbc) = handles::get_dbc(handles::DbcId::from(id)) {
+                if !handles::lock(dbc.statements()).is_empty() {
+                    dbc.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error: the connection still has allocated statements",
+                    );
                     return SQL_ERROR;
                 }
-                rollback.commit();
-                // SAFETY: checked non-null above.
-                unsafe { *output_handle = handles::to_handle(env_id.get()) };
-                SQL_SUCCESS
-            }
-            SQL_HANDLE_DBC => {
-                let Some(env_id) = handles::from_handle(input_handle).map(handles::EnvId::from)
-                else {
-                    return SQL_INVALID_HANDLE;
-                };
-                let Some(env) = handles::get_env(env_id) else {
-                    return SQL_INVALID_HANDLE;
-                };
-                match alloc_connect(env_id, &env) {
-                    Ok(allocated) => {
-                        // SAFETY: checked non-null above.
-                        unsafe { *output_handle = handles::to_handle(allocated.id.get()) };
-                        finish(env.diags(), &env, Ok(allocated.outcome))
-                    }
-                    Err(error) => finish_alloc_connect_error(&env, error),
-                }
-            }
-            SQL_HANDLE_STMT | SQL_HANDLE_DESC => {
-                let Some(dbc_id) = handles::from_handle(input_handle).map(handles::DbcId::from)
-                else {
-                    return SQL_INVALID_HANDLE;
-                };
-                let Some(dbc) = handles::get_dbc(dbc_id) else {
-                    return SQL_INVALID_HANDLE;
-                };
-                // Diagnostics belong on the parent handle this call operates on.
-                dbc.diags().clear();
-                if !dbc.is_connected() {
-                    dbc.diags()
-                        .set(SqlState::ConnectionNotOpen, 0, "Connection not open");
+                if !handles::lock(dbc.descriptors()).is_empty() {
+                    dbc.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error: the connection still has allocated descriptors",
+                    );
                     return SQL_ERROR;
                 }
-                // Statements and descriptors share the connection's
-                // allocation gate and diagnostic behavior.
-                let allocated = if handle_type == SQL_HANDLE_STMT {
-                    handles::alloc_stmt(dbc_id).map(handles::StmtId::get)
-                } else {
-                    handles::alloc_desc(dbc_id).map(handles::DescId::get)
-                };
-                match allocated {
-                    Some(id) => {
-                        // SAFETY: checked non-null above.
-                        unsafe { *output_handle = handles::to_handle(id) };
-                        SQL_SUCCESS
-                    }
-                    None => SQL_INVALID_HANDLE,
-                }
+                dbc.release();
             }
-            _ => SQL_ERROR,
         }
-    })
+        SQL_HANDLE_ENV => {
+            if let Some(env) = handles::get_env(handles::EnvId::from(id)) {
+                if !handles::lock(env.connections()).is_empty() {
+                    env.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error: the environment still has allocated connections",
+                    );
+                    return SQL_ERROR;
+                }
+                // Stop and join the idle timer, then send `free_env` only
+                // to a channel that is still open. An idle-closed channel
+                // already ended its server session and sends nothing.
+                env.dissolve(env_handshake_deadline());
+            }
+        }
+        SQL_HANDLE_STMT => {
+            // A statement in `SQL_NEED_DATA` cannot be freed; the handle
+            // stays valid so the sequence can continue or be cancelled.
+            if let Some(stmt) = handles::get_stmt(handles::StmtId::from(id))
+                && stmt.has_data_at_execution()
+            {
+                stmt.diags().set(
+                    SqlState::FunctionSequenceError,
+                    0,
+                    "Function sequence error: the statement is in SQL_NEED_DATA",
+                );
+                return SQL_ERROR;
+            }
+            notify_free_stmt(id);
+        }
+        _ => {}
+    }
+
+    handles::free(handle_type, handle)
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -155,69 +267,17 @@ pub unsafe extern "system" fn SQLFreeHandle(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
 ) -> SQLRETURN {
-    guard_with_handle(handle_type, handle, || {
-        let Some(id) = handles::from_handle(handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-
-        match handle_type {
-            SQL_HANDLE_DBC => {
-                if let Some(dbc) = handles::get_dbc(handles::DbcId::from(id)) {
-                    if !handles::lock(dbc.statements()).is_empty() {
-                        dbc.diags().set(
-                            SqlState::FunctionSequenceError,
-                            0,
-                            "Function sequence error: the connection still has allocated statements",
-                        );
-                        return SQL_ERROR;
-                    }
-                    if !handles::lock(dbc.descriptors()).is_empty() {
-                        dbc.diags().set(
-                            SqlState::FunctionSequenceError,
-                            0,
-                            "Function sequence error: the connection still has allocated descriptors",
-                        );
-                        return SQL_ERROR;
-                    }
-                    dbc.release();
-                }
-            }
-            SQL_HANDLE_ENV => {
-                if let Some(env) = handles::get_env(handles::EnvId::from(id)) {
-                    if !handles::lock(env.connections()).is_empty() {
-                        env.diags().set(
-                            SqlState::FunctionSequenceError,
-                            0,
-                            "Function sequence error: the environment still has allocated connections",
-                        );
-                        return SQL_ERROR;
-                    }
-                    // Stop and join the idle timer, then send `free_env` only
-                    // to a channel that is still open. An idle-closed channel
-                    // already ended its server session and sends nothing.
-                    env.dissolve(env_handshake_deadline());
-                }
-            }
-            SQL_HANDLE_STMT => {
-                // A statement in `SQL_NEED_DATA` cannot be freed; the handle
-                // stays valid so the sequence can continue or be cancelled.
-                if let Some(stmt) = handles::get_stmt(handles::StmtId::from(id))
-                    && stmt.has_data_at_execution()
-                {
-                    stmt.diags().set(
-                        SqlState::FunctionSequenceError,
-                        0,
-                        "Function sequence error: the statement is in SQL_NEED_DATA",
-                    );
-                    return SQL_ERROR;
-                }
-                notify_free_stmt(id);
-            }
-            _ => {}
-        }
-
-        handles::free(handle_type, handle)
-    })
+    super::trace::traced_handle(
+        "SQLFreeHandle",
+        handle_type,
+        handle,
+        || {
+            guard_with_handle(handle_type, handle, || {
+                free_handle_impl(handle_type, handle)
+            })
+        },
+        move || format!("handle_type={handle_type}"),
+    )
 }
 
 #[cfg(test)]

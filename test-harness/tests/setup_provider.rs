@@ -62,6 +62,8 @@ fn config_with(provider: Option<&str>) -> DriverConfig {
         sidecar_launch_sha256: None,
         sql_dialect: flex_odbc::odbc::sql_normalize::SqlDialect::Tsql,
         driver_key: String::new(),
+        trace_file: None,
+        trace_max_bytes: 10 * 1024 * 1024,
     }
 }
 

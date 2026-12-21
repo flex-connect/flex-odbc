@@ -315,11 +315,17 @@ unsafe fn read_wide_filter(
 unsafe fn read_optional<E: OdbcText>(
     raw: &RawArgs,
     index: usize,
+    key: &'static str,
 ) -> Result<Option<String>, OdbcError> {
     let (pointer, length) = raw.arg(index);
     // SAFETY: forwarded from the caller.
     match unsafe { E::read(pointer, length) } {
-        Ok(value) => Ok(value),
+        Ok(value) => {
+            if let Some(text) = &value {
+                crate::trace::note_text(key, text);
+            }
+            Ok(value)
+        }
         Err(()) => Err(OdbcError::new(
             SqlState::InvalidStringOrBufferLength,
             0,
@@ -338,6 +344,7 @@ unsafe fn read_required<E: OdbcText>(
     raw: &RawArgs,
     index: usize,
     name: &str,
+    key: &'static str,
 ) -> Result<String, OdbcError> {
     let (pointer, length) = raw.arg(index);
     if pointer.is_null() {
@@ -349,7 +356,10 @@ unsafe fn read_required<E: OdbcText>(
     }
     // SAFETY: forwarded from the caller.
     match unsafe { E::read(pointer, length) } {
-        Ok(Some(value)) => Ok(value),
+        Ok(Some(value)) => {
+            crate::trace::note_text(key, &value);
+            Ok(value)
+        }
         _ => Err(OdbcError::new(
             SqlState::InvalidStringOrBufferLength,
             0,
@@ -435,10 +445,10 @@ impl CatalogCall for TablesCall {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::TableFilters {
-                catalog: read_optional::<E>(raw, 0)?,
-                schema: read_optional::<E>(raw, 1)?,
-                table: read_optional::<E>(raw, 2)?,
-                table_type: read_optional::<E>(raw, 3)?,
+                catalog: read_optional::<E>(raw, 0, "catalog_name")?,
+                schema: read_optional::<E>(raw, 1, "schema_name")?,
+                table: read_optional::<E>(raw, 2, "table_name")?,
+                table_type: read_optional::<E>(raw, 3, "table_type")?,
             })
         }
     }
@@ -474,10 +484,10 @@ impl CatalogCall for ColumnsCall {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::ColumnFilters {
-                catalog: read_optional::<E>(raw, 0)?,
-                schema: read_optional::<E>(raw, 1)?,
-                table: read_optional::<E>(raw, 2)?,
-                column: read_optional::<E>(raw, 3)?,
+                catalog: read_optional::<E>(raw, 0, "catalog_name")?,
+                schema: read_optional::<E>(raw, 1, "schema_name")?,
+                table: read_optional::<E>(raw, 2, "table_name")?,
+                column: read_optional::<E>(raw, 3, "column_name")?,
             })
         }
     }
@@ -513,9 +523,9 @@ impl CatalogCall for PrimaryKeysCall {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::PrimaryKeyFilters {
-                catalog: read_optional::<E>(raw, 0)?,
-                schema: read_optional::<E>(raw, 1)?,
-                table: read_required::<E>(raw, 2, "TableName")?,
+                catalog: read_optional::<E>(raw, 0, "catalog_name")?,
+                schema: read_optional::<E>(raw, 1, "schema_name")?,
+                table: read_required::<E>(raw, 2, "TableName", "table_name")?,
             })
         }
     }
@@ -550,9 +560,9 @@ impl CatalogCall for StatisticsCall {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::StatisticsFilters {
-                catalog: read_optional::<E>(raw, 0)?,
-                schema: read_optional::<E>(raw, 1)?,
-                table: read_required::<E>(raw, 2, "TableName")?,
+                catalog: read_optional::<E>(raw, 0, "catalog_name")?,
+                schema: read_optional::<E>(raw, 1, "schema_name")?,
+                table: read_required::<E>(raw, 2, "TableName", "table_name")?,
                 unique: raw.unique,
                 reserved: raw.reserved,
             })
@@ -601,9 +611,9 @@ impl CatalogCall for SpecialColumnsCall {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::SpecialColumnFilters {
-                catalog: read_optional::<E>(raw, 0)?,
-                schema: read_optional::<E>(raw, 1)?,
-                table: read_required::<E>(raw, 2, "TableName")?,
+                catalog: read_optional::<E>(raw, 0, "catalog_name")?,
+                schema: read_optional::<E>(raw, 1, "schema_name")?,
+                table: read_required::<E>(raw, 2, "TableName", "table_name")?,
                 identifier_type: raw.identifier_type as u16,
                 scope: raw.scope as u16,
                 nullable: raw.nullable as u16,
@@ -643,12 +653,12 @@ impl CatalogCall for ForeignKeysCall {
     unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, OdbcError> {
         // SAFETY: forwarded from the caller.
         unsafe {
-            let pk_catalog = read_optional::<E>(raw, 0)?;
-            let pk_schema = read_optional::<E>(raw, 1)?;
-            let pk_table = read_optional::<E>(raw, 2)?;
-            let fk_catalog = read_optional::<E>(raw, 3)?;
-            let fk_schema = read_optional::<E>(raw, 4)?;
-            let fk_table = read_optional::<E>(raw, 5)?;
+            let pk_catalog = read_optional::<E>(raw, 0, "pk_catalog_name")?;
+            let pk_schema = read_optional::<E>(raw, 1, "pk_schema_name")?;
+            let pk_table = read_optional::<E>(raw, 2, "pk_table_name")?;
+            let fk_catalog = read_optional::<E>(raw, 3, "fk_catalog_name")?;
+            let fk_schema = read_optional::<E>(raw, 4, "fk_schema_name")?;
+            let fk_table = read_optional::<E>(raw, 5, "fk_table_name")?;
             // The reference makes at least one table name required: two null
             // pointers are HY009, while a single null table selects a mode.
             if pk_table.is_none() && fk_table.is_none() {
@@ -702,9 +712,9 @@ impl CatalogCall for ProceduresCall {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::ProceduresFilters {
-                catalog: read_optional::<E>(raw, 0)?,
-                schema: read_optional::<E>(raw, 1)?,
-                proc: read_optional::<E>(raw, 2)?,
+                catalog: read_optional::<E>(raw, 0, "catalog_name")?,
+                schema: read_optional::<E>(raw, 1, "schema_name")?,
+                proc: read_optional::<E>(raw, 2, "procedure_name")?,
             })
         }
     }
@@ -739,9 +749,9 @@ impl CatalogCall for TablePrivilegesCall {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::TablePrivilegeFilters {
-                catalog: read_optional::<E>(raw, 0)?,
-                schema: read_optional::<E>(raw, 1)?,
-                table: read_optional::<E>(raw, 2)?,
+                catalog: read_optional::<E>(raw, 0, "catalog_name")?,
+                schema: read_optional::<E>(raw, 1, "schema_name")?,
+                table: read_optional::<E>(raw, 2, "table_name")?,
             })
         }
     }
@@ -776,10 +786,10 @@ impl CatalogCall for ColumnPrivilegesCall {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::ColumnPrivilegeFilters {
-                catalog: read_optional::<E>(raw, 0)?,
-                schema: read_optional::<E>(raw, 1)?,
-                table: read_required::<E>(raw, 2, "TableName")?,
-                column: read_optional::<E>(raw, 3)?,
+                catalog: read_optional::<E>(raw, 0, "catalog_name")?,
+                schema: read_optional::<E>(raw, 1, "schema_name")?,
+                table: read_required::<E>(raw, 2, "TableName", "table_name")?,
+                column: read_optional::<E>(raw, 3, "column_name")?,
             })
         }
     }
@@ -815,10 +825,10 @@ impl CatalogCall for ProcedureColumnsCall {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::ProcedureColumnFilters {
-                catalog: read_optional::<E>(raw, 0)?,
-                schema: read_optional::<E>(raw, 1)?,
-                proc: read_optional::<E>(raw, 2)?,
-                column: read_optional::<E>(raw, 3)?,
+                catalog: read_optional::<E>(raw, 0, "catalog_name")?,
+                schema: read_optional::<E>(raw, 1, "schema_name")?,
+                proc: read_optional::<E>(raw, 2, "procedure_name")?,
+                column: read_optional::<E>(raw, 3, "column_name")?,
             })
         }
     }

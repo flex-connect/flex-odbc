@@ -21,9 +21,17 @@ use super::common::guard_with_handle;
 /// Delegates to the statement form of `SQLCancelHandle`.
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLCancel(statement_handle: SQLHSTMT) -> SQLRETURN {
-    // SAFETY: the handle is an opaque token; `SQLCancelHandle` validates it and
-    // never dereferences it.
-    unsafe { SQLCancelHandle(SQL_HANDLE_STMT, statement_handle) }
+    super::trace::traced_handle(
+        "SQLCancel",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                cancel_handle_impl(SQL_HANDLE_STMT, statement_handle)
+            })
+        },
+        String::new,
+    )
 }
 
 /// `SQLCancelHandle`: cancel an operation in flight on a connection or
@@ -61,7 +69,22 @@ pub unsafe extern "system" fn SQLCancelHandle(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
 ) -> SQLRETURN {
-    guard_with_handle(handle_type, handle, || match handle_type {
+    super::trace::traced_handle(
+        "SQLCancelHandle",
+        handle_type,
+        handle,
+        || {
+            guard_with_handle(handle_type, handle, || {
+                cancel_handle_impl(handle_type, handle)
+            })
+        },
+        move || format!("handle_type={handle_type}"),
+    )
+}
+
+/// The body of `SQLCancelHandle`, shared with `SQLCancel`.
+fn cancel_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
+    match handle_type {
         SQL_HANDLE_DBC => {
             let Some(id) = handles::from_handle(handle) else {
                 return SQL_INVALID_HANDLE;
@@ -179,7 +202,7 @@ pub unsafe extern "system" fn SQLCancelHandle(
             SQL_ERROR
         }
         _ => SQL_INVALID_HANDLE,
-    })
+    }
 }
 
 /// Map a cancel outcome onto the ODBC SQLSTATE this layer reports.

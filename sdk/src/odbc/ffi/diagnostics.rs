@@ -57,42 +57,58 @@ pub unsafe extern "system" fn SQLGetDiagRec(
     buffer_length: SQLSMALLINT,
     text_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(handle_type, handle, || {
-        let Some(return_code) = with_diags(handle_type, handle, |object| {
-            let diags = object.diags();
-            if rec_number < 1 {
-                return SQL_ERROR;
-            }
-            let Some(record) = diags.record((rec_number - 1) as usize) else {
-                return SQL_NO_DATA;
-            };
+    super::trace::traced_handle(
+        "SQLGetDiagRec",
+        handle_type,
+        handle,
+        || {
+            guard_with_handle(handle_type, handle, || {
+                let Some(return_code) = with_diags(handle_type, handle, |object| {
+                    let diags = object.diags();
+                    if rec_number < 1 {
+                        return SQL_ERROR;
+                    }
+                    let Some(record) = diags.record((rec_number - 1) as usize) else {
+                        return SQL_NO_DATA;
+                    };
 
-            if !sql_state.is_null() {
-                // SAFETY: ODBC requires a 6-byte buffer here: five SQLSTATE
-                // characters plus a NUL terminator.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        record.sql_state.as_ptr(),
-                        sql_state,
-                        SQL_STATE_LEN,
-                    );
-                    *sql_state.add(SQL_STATE_LEN) = 0;
-                }
-            }
-            if !native_error.is_null() {
-                // SAFETY: checked non-null above.
-                unsafe { *native_error = record.native_error };
-            }
-            // SAFETY: the caller owns the message buffer.
-            unsafe {
-                let message = encode_ansi(&record.message);
-                write_bytes(message_text, buffer_length, &message, text_length)
-            }
-        }) else {
-            return SQL_INVALID_HANDLE;
-        };
-        return_code
-    })
+                    if !sql_state.is_null() {
+                        // SAFETY: ODBC requires a 6-byte buffer here: five SQLSTATE
+                        // characters plus a NUL terminator.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                record.sql_state.as_ptr(),
+                                sql_state,
+                                SQL_STATE_LEN,
+                            );
+                            *sql_state.add(SQL_STATE_LEN) = 0;
+                        }
+                    }
+                    if !native_error.is_null() {
+                        // SAFETY: checked non-null above.
+                        unsafe { *native_error = record.native_error };
+                    }
+                    // SAFETY: the caller owns the message buffer.
+                    unsafe {
+                        let message = encode_ansi(&record.message);
+                        write_bytes(message_text, buffer_length, &message, text_length)
+                    }
+                }) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                return_code
+            })
+        },
+        move || {
+            format!(
+                "handle_type={handle_type} rec_number={rec_number} sql_state={} native_error={} message_text={} buffer_length={buffer_length} text_length={}",
+                super::trace::pointer(sql_state),
+                super::trace::pointer(native_error),
+                super::trace::pointer(message_text),
+                super::trace::pointer(text_length)
+            )
+        },
+    )
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -106,39 +122,60 @@ pub unsafe extern "system" fn SQLGetDiagRecW(
     buffer_length: SQLSMALLINT,
     text_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(handle_type, handle, || {
-        let Some(return_code) = with_diags(handle_type, handle, |object| {
-            let diags = object.diags();
-            if rec_number < 1 {
-                return SQL_ERROR;
-            }
-            let Some(record) = diags.record((rec_number - 1) as usize) else {
-                return SQL_NO_DATA;
-            };
-
-            if !sql_state.is_null() {
-                // SAFETY: ODBC requires a 6-unit buffer here: five SQLSTATE
-                // characters plus a NUL terminator.
-                unsafe {
-                    for (index, byte) in record.sql_state.iter().enumerate() {
-                        *sql_state.add(index) = SQLWCHAR::from(*byte);
+    super::trace::traced_handle(
+        "SQLGetDiagRecW",
+        handle_type,
+        handle,
+        || {
+            guard_with_handle(handle_type, handle, || {
+                let Some(return_code) = with_diags(handle_type, handle, |object| {
+                    let diags = object.diags();
+                    if rec_number < 1 {
+                        return SQL_ERROR;
                     }
-                    *sql_state.add(SQL_STATE_LEN) = 0;
-                }
-            }
-            if !native_error.is_null() {
-                // SAFETY: checked non-null above.
-                unsafe { *native_error = record.native_error };
-            }
-            // SAFETY: the caller owns the message buffer.
-            unsafe {
-                write_wide_output_string(message_text, buffer_length, &record.message, text_length)
-            }
-        }) else {
-            return SQL_INVALID_HANDLE;
-        };
-        return_code
-    })
+                    let Some(record) = diags.record((rec_number - 1) as usize) else {
+                        return SQL_NO_DATA;
+                    };
+
+                    if !sql_state.is_null() {
+                        // SAFETY: ODBC requires a 6-unit buffer here: five SQLSTATE
+                        // characters plus a NUL terminator.
+                        unsafe {
+                            for (index, byte) in record.sql_state.iter().enumerate() {
+                                *sql_state.add(index) = SQLWCHAR::from(*byte);
+                            }
+                            *sql_state.add(SQL_STATE_LEN) = 0;
+                        }
+                    }
+                    if !native_error.is_null() {
+                        // SAFETY: checked non-null above.
+                        unsafe { *native_error = record.native_error };
+                    }
+                    // SAFETY: the caller owns the message buffer.
+                    unsafe {
+                        write_wide_output_string(
+                            message_text,
+                            buffer_length,
+                            &record.message,
+                            text_length,
+                        )
+                    }
+                }) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                return_code
+            })
+        },
+        move || {
+            format!(
+                "handle_type={handle_type} rec_number={rec_number} sql_state={} native_error={} message_text={} buffer_length={buffer_length} text_length={}",
+                super::trace::pointer(sql_state),
+                super::trace::pointer(native_error),
+                super::trace::pointer(message_text),
+                super::trace::pointer(text_length)
+            )
+        },
+    )
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -152,147 +189,165 @@ pub unsafe extern "system" fn SQLGetDiagField(
     buffer_length: SQLSMALLINT,
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(handle_type, handle, || {
-        let Some(return_code) = with_diags(handle_type, handle, |object| {
-            let diags = object.diags();
+    super::trace::traced_handle(
+        "SQLGetDiagField",
+        handle_type,
+        handle,
+        || {
+            guard_with_handle(handle_type, handle, || {
+                let Some(return_code) = with_diags(handle_type, handle, |object| {
+                    let diags = object.diags();
 
-            // SAFETY: `diag_info` is interpreted according to the requested
-            // diagnostic field; the Driver Manager guarantees a matching type
-            // and buffer size.
-            unsafe {
-                match diag_identifier {
-                    SQL_DIAG_NUMBER => {
-                        let Some(count) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                            return SQL_ERROR;
-                        };
-                        *count = i32::try_from(diags.len()).unwrap_or(i32::MAX);
-                        SQL_SUCCESS
-                    }
-                    SQL_DIAG_RETURNCODE => {
-                        let Some(return_code) = diag_info.cast::<SQLRETURN>().as_mut() else {
-                            return SQL_ERROR;
-                        };
-                        *return_code = diags.last_return_code();
-                        SQL_SUCCESS
-                    }
-                    SQL_DIAG_CURSOR_ROW_COUNT => {
-                        let HandleObject::Stmt(stmt) = object else {
-                            return SQL_ERROR;
-                        };
-                        let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
-                            return SQL_ERROR;
-                        };
-                        *count = stmt.cursor_row_count();
-                        SQL_SUCCESS
-                    }
-                    SQL_DIAG_ROW_COUNT => {
-                        let HandleObject::Stmt(stmt) = object else {
-                            return SQL_ERROR;
-                        };
-                        let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
-                            return SQL_ERROR;
-                        };
-                        let Some(value) = stmt.diag_row_count() else {
-                            return SQL_ERROR;
-                        };
-                        *count = value;
-                        SQL_SUCCESS
-                    }
-                    _ => {
-                        if rec_number < 1 {
-                            return SQL_ERROR;
-                        }
-                        let Some(record) = diags.record((rec_number - 1) as usize) else {
-                            return SQL_NO_DATA;
-                        };
+                    // SAFETY: `diag_info` is interpreted according to the requested
+                    // diagnostic field; the Driver Manager guarantees a matching type
+                    // and buffer size.
+                    unsafe {
                         match diag_identifier {
-                            SQL_DIAG_SQLSTATE => {
-                                if buffer_length < 0 {
-                                    return SQL_ERROR;
-                                }
-                                if !string_length.is_null() {
-                                    *string_length = SQL_STATE_LEN as SQLSMALLINT;
-                                }
-                                let capacity = buffer_length as usize;
-                                if capacity == 0 {
-                                    return SQL_SUCCESS;
-                                }
-                                if diag_info.is_null() {
-                                    return SQL_ERROR;
-                                }
-                                // One byte is reserved for the NUL terminator.
-                                let copied = SQL_STATE_LEN.min(capacity - 1);
-                                if copied > 0 {
-                                    std::ptr::copy_nonoverlapping(
-                                        record.sql_state.as_ptr(),
-                                        diag_info.cast::<SQLCHAR>(),
-                                        copied,
-                                    );
-                                }
-                                *diag_info.cast::<SQLCHAR>().add(copied) = 0;
-                                if copied < SQL_STATE_LEN {
-                                    SQL_SUCCESS_WITH_INFO
-                                } else {
-                                    SQL_SUCCESS
-                                }
-                            }
-                            SQL_DIAG_NATIVE => {
-                                let Some(native) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                            SQL_DIAG_NUMBER => {
+                                let Some(count) = diag_info.cast::<SQLINTEGER>().as_mut() else {
                                     return SQL_ERROR;
                                 };
-                                *native = record.native_error;
+                                *count = i32::try_from(diags.len()).unwrap_or(i32::MAX);
                                 SQL_SUCCESS
                             }
-                            SQL_DIAG_MESSAGE_TEXT => {
-                                let message = encode_ansi(&record.message);
-                                write_bytes(
-                                    diag_info.cast::<SQLCHAR>(),
-                                    buffer_length,
-                                    &message,
-                                    string_length,
-                                )
-                            }
-                            SQL_DIAG_CLASS_ORIGIN => {
-                                let origin = encode_ansi(class_origin(&record));
-                                write_bytes(
-                                    diag_info.cast::<SQLCHAR>(),
-                                    buffer_length,
-                                    &origin,
-                                    string_length,
-                                )
-                            }
-                            SQL_DIAG_ROW_NUMBER => {
-                                let Some(row) = diag_info.cast::<SQLLEN>().as_mut() else {
+                            SQL_DIAG_RETURNCODE => {
+                                let Some(return_code) = diag_info.cast::<SQLRETURN>().as_mut()
+                                else {
                                     return SQL_ERROR;
                                 };
-                                *row = if record.row_number == 0 {
-                                    SQL_NO_ROW_NUMBER
-                                } else {
-                                    SQLLEN::try_from(record.row_number).unwrap_or(SQL_NO_ROW_NUMBER)
-                                };
+                                *return_code = diags.last_return_code();
                                 SQL_SUCCESS
                             }
-                            SQL_DIAG_COLUMN_NUMBER => {
-                                let Some(column) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                            SQL_DIAG_CURSOR_ROW_COUNT => {
+                                let HandleObject::Stmt(stmt) = object else {
                                     return SQL_ERROR;
                                 };
-                                *column = if record.column_number == 0 {
-                                    SQL_NO_COLUMN_NUMBER
-                                } else {
-                                    record.column_number
+                                let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
+                                    return SQL_ERROR;
                                 };
+                                *count = stmt.cursor_row_count();
                                 SQL_SUCCESS
                             }
-                            _ => SQL_ERROR,
+                            SQL_DIAG_ROW_COUNT => {
+                                let HandleObject::Stmt(stmt) = object else {
+                                    return SQL_ERROR;
+                                };
+                                let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
+                                    return SQL_ERROR;
+                                };
+                                let Some(value) = stmt.diag_row_count() else {
+                                    return SQL_ERROR;
+                                };
+                                *count = value;
+                                SQL_SUCCESS
+                            }
+                            _ => {
+                                if rec_number < 1 {
+                                    return SQL_ERROR;
+                                }
+                                let Some(record) = diags.record((rec_number - 1) as usize) else {
+                                    return SQL_NO_DATA;
+                                };
+                                match diag_identifier {
+                                    SQL_DIAG_SQLSTATE => {
+                                        if buffer_length < 0 {
+                                            return SQL_ERROR;
+                                        }
+                                        if !string_length.is_null() {
+                                            *string_length = SQL_STATE_LEN as SQLSMALLINT;
+                                        }
+                                        let capacity = buffer_length as usize;
+                                        if capacity == 0 {
+                                            return SQL_SUCCESS;
+                                        }
+                                        if diag_info.is_null() {
+                                            return SQL_ERROR;
+                                        }
+                                        // One byte is reserved for the NUL terminator.
+                                        let copied = SQL_STATE_LEN.min(capacity - 1);
+                                        if copied > 0 {
+                                            std::ptr::copy_nonoverlapping(
+                                                record.sql_state.as_ptr(),
+                                                diag_info.cast::<SQLCHAR>(),
+                                                copied,
+                                            );
+                                        }
+                                        *diag_info.cast::<SQLCHAR>().add(copied) = 0;
+                                        if copied < SQL_STATE_LEN {
+                                            SQL_SUCCESS_WITH_INFO
+                                        } else {
+                                            SQL_SUCCESS
+                                        }
+                                    }
+                                    SQL_DIAG_NATIVE => {
+                                        let Some(native) = diag_info.cast::<SQLINTEGER>().as_mut()
+                                        else {
+                                            return SQL_ERROR;
+                                        };
+                                        *native = record.native_error;
+                                        SQL_SUCCESS
+                                    }
+                                    SQL_DIAG_MESSAGE_TEXT => {
+                                        let message = encode_ansi(&record.message);
+                                        write_bytes(
+                                            diag_info.cast::<SQLCHAR>(),
+                                            buffer_length,
+                                            &message,
+                                            string_length,
+                                        )
+                                    }
+                                    SQL_DIAG_CLASS_ORIGIN => {
+                                        let origin = encode_ansi(class_origin(&record));
+                                        write_bytes(
+                                            diag_info.cast::<SQLCHAR>(),
+                                            buffer_length,
+                                            &origin,
+                                            string_length,
+                                        )
+                                    }
+                                    SQL_DIAG_ROW_NUMBER => {
+                                        let Some(row) = diag_info.cast::<SQLLEN>().as_mut() else {
+                                            return SQL_ERROR;
+                                        };
+                                        *row = if record.row_number == 0 {
+                                            SQL_NO_ROW_NUMBER
+                                        } else {
+                                            SQLLEN::try_from(record.row_number)
+                                                .unwrap_or(SQL_NO_ROW_NUMBER)
+                                        };
+                                        SQL_SUCCESS
+                                    }
+                                    SQL_DIAG_COLUMN_NUMBER => {
+                                        let Some(column) = diag_info.cast::<SQLINTEGER>().as_mut()
+                                        else {
+                                            return SQL_ERROR;
+                                        };
+                                        *column = if record.column_number == 0 {
+                                            SQL_NO_COLUMN_NUMBER
+                                        } else {
+                                            record.column_number
+                                        };
+                                        SQL_SUCCESS
+                                    }
+                                    _ => SQL_ERROR,
+                                }
+                            }
                         }
                     }
-                }
-            }
-        }) else {
-            return SQL_INVALID_HANDLE;
-        };
-        return_code
-    })
+                }) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                return_code
+            })
+        },
+        move || {
+            format!(
+                "handle_type={handle_type} rec_number={rec_number} diag_identifier={diag_identifier} diag_info={} buffer_length={buffer_length} string_length={}",
+                super::trace::pointer(diag_info),
+                super::trace::pointer(string_length)
+            )
+        },
+    )
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -305,126 +360,158 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
     buffer_length: SQLSMALLINT,
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(handle_type, handle, || {
-        let Some(return_code) = with_diags(handle_type, handle, |object| {
-            let diags = object.diags();
+    super::trace::traced_handle(
+        "SQLGetDiagFieldW",
+        handle_type,
+        handle,
+        || {
+            guard_with_handle(handle_type, handle, || {
+                let Some(return_code) = with_diags(handle_type, handle, |object| {
+                    get_diag_field_w(
+                        object,
+                        rec_number,
+                        diag_identifier,
+                        diag_info,
+                        buffer_length,
+                        string_length,
+                    )
+                }) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                return_code
+            })
+        },
+        move || {
+            format!(
+                "handle_type={handle_type} rec_number={rec_number} diag_identifier={diag_identifier} diag_info={} buffer_length={buffer_length} string_length={}",
+                super::trace::pointer(diag_info),
+                super::trace::pointer(string_length)
+            )
+        },
+    )
+}
 
-            // SAFETY: `diag_info` is interpreted according to the requested
-            // diagnostic field; the Driver Manager guarantees a matching type
-            // and buffer size.
-            unsafe {
+fn get_diag_field_w(
+    object: &HandleObject,
+    rec_number: SQLSMALLINT,
+    diag_identifier: SQLSMALLINT,
+    diag_info: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    let diags = object.diags();
+
+    // SAFETY: `diag_info` is interpreted according to the requested
+    // diagnostic field; the Driver Manager guarantees a matching type
+    // and buffer size.
+    unsafe {
+        match diag_identifier {
+            SQL_DIAG_NUMBER => {
+                let Some(count) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *count = i32::try_from(diags.len()).unwrap_or(i32::MAX);
+                SQL_SUCCESS
+            }
+            SQL_DIAG_RETURNCODE => {
+                let Some(return_code) = diag_info.cast::<SQLRETURN>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *return_code = diags.last_return_code();
+                SQL_SUCCESS
+            }
+            SQL_DIAG_CURSOR_ROW_COUNT => {
+                let HandleObject::Stmt(stmt) = object else {
+                    return SQL_ERROR;
+                };
+                let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *count = stmt.cursor_row_count();
+                SQL_SUCCESS
+            }
+            SQL_DIAG_ROW_COUNT => {
+                let HandleObject::Stmt(stmt) = object else {
+                    return SQL_ERROR;
+                };
+                let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                let Some(value) = stmt.diag_row_count() else {
+                    return SQL_ERROR;
+                };
+                *count = value;
+                SQL_SUCCESS
+            }
+            _ => {
+                if rec_number < 1 {
+                    return SQL_ERROR;
+                }
+                let Some(record) = diags.record((rec_number - 1) as usize) else {
+                    return SQL_NO_DATA;
+                };
                 match diag_identifier {
-                    SQL_DIAG_NUMBER => {
-                        let Some(count) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                    SQL_DIAG_SQLSTATE => {
+                        // Widen the five stored bytes verbatim; a NUL
+                        // pad byte becomes a NUL unit.
+                        let state: String = record
+                            .sql_state
+                            .iter()
+                            .map(|&byte| char::from(byte))
+                            .collect();
+                        write_wide_output_string_bytes(
+                            diag_info.cast::<SQLWCHAR>(),
+                            buffer_length,
+                            &state,
+                            string_length,
+                        )
+                    }
+                    SQL_DIAG_NATIVE => {
+                        let Some(native) = diag_info.cast::<SQLINTEGER>().as_mut() else {
                             return SQL_ERROR;
                         };
-                        *count = i32::try_from(diags.len()).unwrap_or(i32::MAX);
+                        *native = record.native_error;
                         SQL_SUCCESS
                     }
-                    SQL_DIAG_RETURNCODE => {
-                        let Some(return_code) = diag_info.cast::<SQLRETURN>().as_mut() else {
+                    SQL_DIAG_MESSAGE_TEXT => write_wide_output_string_bytes(
+                        diag_info.cast::<SQLWCHAR>(),
+                        buffer_length,
+                        &record.message,
+                        string_length,
+                    ),
+                    SQL_DIAG_CLASS_ORIGIN => write_wide_output_string_bytes(
+                        diag_info.cast::<SQLWCHAR>(),
+                        buffer_length,
+                        class_origin(&record),
+                        string_length,
+                    ),
+                    SQL_DIAG_ROW_NUMBER => {
+                        let Some(row) = diag_info.cast::<SQLLEN>().as_mut() else {
                             return SQL_ERROR;
                         };
-                        *return_code = diags.last_return_code();
+                        *row = if record.row_number == 0 {
+                            SQL_NO_ROW_NUMBER
+                        } else {
+                            SQLLEN::try_from(record.row_number).unwrap_or(SQL_NO_ROW_NUMBER)
+                        };
                         SQL_SUCCESS
                     }
-                    SQL_DIAG_CURSOR_ROW_COUNT => {
-                        let HandleObject::Stmt(stmt) = object else {
+                    SQL_DIAG_COLUMN_NUMBER => {
+                        let Some(column) = diag_info.cast::<SQLINTEGER>().as_mut() else {
                             return SQL_ERROR;
                         };
-                        let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
-                            return SQL_ERROR;
+                        *column = if record.column_number == 0 {
+                            SQL_NO_COLUMN_NUMBER
+                        } else {
+                            record.column_number
                         };
-                        *count = stmt.cursor_row_count();
                         SQL_SUCCESS
                     }
-                    SQL_DIAG_ROW_COUNT => {
-                        let HandleObject::Stmt(stmt) = object else {
-                            return SQL_ERROR;
-                        };
-                        let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
-                            return SQL_ERROR;
-                        };
-                        let Some(value) = stmt.diag_row_count() else {
-                            return SQL_ERROR;
-                        };
-                        *count = value;
-                        SQL_SUCCESS
-                    }
-                    _ => {
-                        if rec_number < 1 {
-                            return SQL_ERROR;
-                        }
-                        let Some(record) = diags.record((rec_number - 1) as usize) else {
-                            return SQL_NO_DATA;
-                        };
-                        match diag_identifier {
-                            SQL_DIAG_SQLSTATE => {
-                                // Widen the five stored bytes verbatim; a NUL
-                                // pad byte becomes a NUL unit.
-                                let state: String = record
-                                    .sql_state
-                                    .iter()
-                                    .map(|&byte| char::from(byte))
-                                    .collect();
-                                write_wide_output_string_bytes(
-                                    diag_info.cast::<SQLWCHAR>(),
-                                    buffer_length,
-                                    &state,
-                                    string_length,
-                                )
-                            }
-                            SQL_DIAG_NATIVE => {
-                                let Some(native) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                                    return SQL_ERROR;
-                                };
-                                *native = record.native_error;
-                                SQL_SUCCESS
-                            }
-                            SQL_DIAG_MESSAGE_TEXT => write_wide_output_string_bytes(
-                                diag_info.cast::<SQLWCHAR>(),
-                                buffer_length,
-                                &record.message,
-                                string_length,
-                            ),
-                            SQL_DIAG_CLASS_ORIGIN => write_wide_output_string_bytes(
-                                diag_info.cast::<SQLWCHAR>(),
-                                buffer_length,
-                                class_origin(&record),
-                                string_length,
-                            ),
-                            SQL_DIAG_ROW_NUMBER => {
-                                let Some(row) = diag_info.cast::<SQLLEN>().as_mut() else {
-                                    return SQL_ERROR;
-                                };
-                                *row = if record.row_number == 0 {
-                                    SQL_NO_ROW_NUMBER
-                                } else {
-                                    SQLLEN::try_from(record.row_number).unwrap_or(SQL_NO_ROW_NUMBER)
-                                };
-                                SQL_SUCCESS
-                            }
-                            SQL_DIAG_COLUMN_NUMBER => {
-                                let Some(column) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                                    return SQL_ERROR;
-                                };
-                                *column = if record.column_number == 0 {
-                                    SQL_NO_COLUMN_NUMBER
-                                } else {
-                                    record.column_number
-                                };
-                                SQL_SUCCESS
-                            }
-                            _ => SQL_ERROR,
-                        }
-                    }
+                    _ => SQL_ERROR,
                 }
             }
-        }) else {
-            return SQL_INVALID_HANDLE;
-        };
-        return_code
-    })
+        }
+    }
 }
 
 fn with_diags<T>(

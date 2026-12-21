@@ -352,46 +352,65 @@ pub unsafe extern "system" fn SQLExecDirect(
     statement_text: *mut SQLCHAR,
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLExecDirect",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
 
-        if statement_text.is_null() {
-            stmt.diags().set(
-                SqlState::InvalidUseOfNullPointer,
-                0,
-                "Invalid use of null pointer",
-            );
-            return SQL_ERROR;
-        }
+                if statement_text.is_null() {
+                    stmt.diags().set(
+                        SqlState::InvalidUseOfNullPointer,
+                        0,
+                        "Invalid use of null pointer",
+                    );
+                    return SQL_ERROR;
+                }
 
-        if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
-            stmt.diags().invalid_length();
-            return SQL_ERROR;
-        }
+                if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
+                    stmt.diags().invalid_length();
+                    return SQL_ERROR;
+                }
 
-        // SAFETY: the caller guarantees the buffer is readable for
-        // `text_length` bytes, or NUL-terminated for SQL_NTS.
-        let bytes = match unsafe { read_statement_bytes(statement_text, text_length) } {
-            Ok(bytes) => bytes,
-            Err(error) => return statement_text_error(&stmt, error),
-        };
-        // Decode the validated CP_ACP bytes strictly and normalize once before
-        // the wire (ADR 0017 §2, §7, ADR 0022 §4). Invalid input is `22018`
-        // with no request in both modes.
-        let query = match normalize_ansi_statement(&dbc.normalizer(), &bytes, statement_mode(&dbc))
-        {
-            Ok(query) => query,
-            Err(error) => return finish_statement_error(&stmt, &dbc, error),
-        };
+                // SAFETY: the caller guarantees the buffer is readable for
+                // `text_length` bytes, or NUL-terminated for SQL_NTS.
+                let bytes = match unsafe { read_statement_bytes(statement_text, text_length) } {
+                    Ok(bytes) => bytes,
+                    Err(error) => return statement_text_error(&stmt, error),
+                };
+                crate::trace::note_text("statement_text", &crate::platform::decode_ansi(&bytes));
+                // Decode the validated CP_ACP bytes strictly and normalize once before
+                // the wire (ADR 0017 §2, §7, ADR 0022 §4). Invalid input is `22018`
+                // with no request in both modes.
+                let query =
+                    match normalize_ansi_statement(&dbc.normalizer(), &bytes, statement_mode(&dbc))
+                    {
+                        Ok(query) => query,
+                        Err(error) => return finish_statement_error(&stmt, &dbc, error),
+                    };
 
-        exec_direct(&dbc, &stmt, stmt_id, query)
-    })
+                exec_direct(&dbc, &stmt, stmt_id, query)
+            })
+        },
+        move || {
+            format!(
+                "statement_text={} text_length={text_length}",
+                crate::odbc::ffi::trace::statement_ansi_arg(
+                    statement_text,
+                    text_length,
+                    "statement_text"
+                )
+            )
+        },
+    )
 }
 
 /// `SQLExecDirectW`: the wide form of `SQLExecDirect`.
@@ -407,46 +426,66 @@ pub unsafe extern "system" fn SQLExecDirectW(
     statement_text: *mut SQLWCHAR,
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLExecDirectW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
 
-        if statement_text.is_null() {
-            stmt.diags().set(
-                SqlState::InvalidUseOfNullPointer,
-                0,
-                "Invalid use of null pointer",
-            );
-            return SQL_ERROR;
-        }
+                if statement_text.is_null() {
+                    stmt.diags().set(
+                        SqlState::InvalidUseOfNullPointer,
+                        0,
+                        "Invalid use of null pointer",
+                    );
+                    return SQL_ERROR;
+                }
 
-        if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
-            stmt.diags().invalid_length();
-            return SQL_ERROR;
-        }
+                if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
+                    stmt.diags().invalid_length();
+                    return SQL_ERROR;
+                }
 
-        // SAFETY: the caller guarantees the buffer is readable for
-        // `text_length` units, or NUL-terminated for SQL_NTS.
-        let units = match unsafe { read_statement_wide_units(statement_text, text_length) } {
-            Ok(units) => units,
-            Err(error) => return statement_text_error(&stmt, error),
-        };
-        // Normalize the validated code units and convert strictly to UTF-8
-        // (ADR 0017 §2, §7, ADR 0022 §4). A lone surrogate is `22018` with no
-        // request in both modes.
-        let query = match normalize_wide_statement(&dbc.normalizer(), &units, statement_mode(&dbc))
-        {
-            Ok(query) => query,
-            Err(error) => return finish_statement_error(&stmt, &dbc, error),
-        };
+                // SAFETY: the caller guarantees the buffer is readable for
+                // `text_length` units, or NUL-terminated for SQL_NTS.
+                let units = match unsafe { read_statement_wide_units(statement_text, text_length) }
+                {
+                    Ok(units) => units,
+                    Err(error) => return statement_text_error(&stmt, error),
+                };
+                crate::trace::note_text("statement_text", &String::from_utf16_lossy(&units));
+                // Normalize the validated code units and convert strictly to UTF-8
+                // (ADR 0017 §2, §7, ADR 0022 §4). A lone surrogate is `22018` with no
+                // request in both modes.
+                let query =
+                    match normalize_wide_statement(&dbc.normalizer(), &units, statement_mode(&dbc))
+                    {
+                        Ok(query) => query,
+                        Err(error) => return finish_statement_error(&stmt, &dbc, error),
+                    };
 
-        exec_direct(&dbc, &stmt, stmt_id, query)
-    })
+                exec_direct(&dbc, &stmt, stmt_id, query)
+            })
+        },
+        move || {
+            format!(
+                "statement_text={} text_length={text_length}",
+                crate::odbc::ffi::trace::statement_wide_arg(
+                    statement_text,
+                    text_length,
+                    "statement_text"
+                )
+            )
+        },
+    )
 }
 
 /// Shared prepare path behind `SQLPrepare` and `SQLPrepareW`.
@@ -544,52 +583,71 @@ pub unsafe extern "system" fn SQLPrepare(
     statement_text: *mut SQLCHAR,
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLPrepare",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
 
-        if statement_text.is_null() {
-            stmt.diags().set(
-                SqlState::InvalidUseOfNullPointer,
-                0,
-                "Invalid use of null pointer",
-            );
-            return SQL_ERROR;
-        }
+                if statement_text.is_null() {
+                    stmt.diags().set(
+                        SqlState::InvalidUseOfNullPointer,
+                        0,
+                        "Invalid use of null pointer",
+                    );
+                    return SQL_ERROR;
+                }
 
-        if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
-            stmt.diags().invalid_length();
-            return SQL_ERROR;
-        }
+                if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
+                    stmt.diags().invalid_length();
+                    return SQL_ERROR;
+                }
 
-        // SAFETY: the caller guarantees the buffer is readable for
-        // `text_length` bytes, or NUL-terminated for SQL_NTS.
-        let bytes = match unsafe { read_statement_bytes(statement_text, text_length) } {
-            Ok(bytes) => bytes,
-            Err(error) => return statement_text_error(&stmt, error),
-        };
-        // The reference does not permit preparing over an open cursor, whether
-        // it was fetched or not; close it first.
-        if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-            return SQL_ERROR;
-        }
+                // SAFETY: the caller guarantees the buffer is readable for
+                // `text_length` bytes, or NUL-terminated for SQL_NTS.
+                let bytes = match unsafe { read_statement_bytes(statement_text, text_length) } {
+                    Ok(bytes) => bytes,
+                    Err(error) => return statement_text_error(&stmt, error),
+                };
+                crate::trace::note_text("statement_text", &crate::platform::decode_ansi(&bytes));
+                // The reference does not permit preparing over an open cursor, whether
+                // it was fetched or not; close it first.
+                if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+                    return SQL_ERROR;
+                }
 
-        // Decode the validated CP_ACP bytes strictly and normalize once before
-        // the wire (ADR 0017 §2, §7, ADR 0022 §4). Invalid input is `22018`
-        // with no request in both modes.
-        let query = match normalize_ansi_statement(&dbc.normalizer(), &bytes, statement_mode(&dbc))
-        {
-            Ok(query) => query,
-            Err(error) => return finish_statement_error(&stmt, &dbc, error),
-        };
+                // Decode the validated CP_ACP bytes strictly and normalize once before
+                // the wire (ADR 0017 §2, §7, ADR 0022 §4). Invalid input is `22018`
+                // with no request in both modes.
+                let query =
+                    match normalize_ansi_statement(&dbc.normalizer(), &bytes, statement_mode(&dbc))
+                    {
+                        Ok(query) => query,
+                        Err(error) => return finish_statement_error(&stmt, &dbc, error),
+                    };
 
-        prepare(&dbc, &stmt, stmt_id, query)
-    })
+                prepare(&dbc, &stmt, stmt_id, query)
+            })
+        },
+        move || {
+            format!(
+                "statement_text={} text_length={text_length}",
+                crate::odbc::ffi::trace::statement_ansi_arg(
+                    statement_text,
+                    text_length,
+                    "statement_text"
+                )
+            )
+        },
+    )
 }
 
 /// `SQLPrepareW`: the wide form of `SQLPrepare`.
@@ -607,52 +665,72 @@ pub unsafe extern "system" fn SQLPrepareW(
     statement_text: *mut SQLWCHAR,
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLPrepareW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
 
-        if statement_text.is_null() {
-            stmt.diags().set(
-                SqlState::InvalidUseOfNullPointer,
-                0,
-                "Invalid use of null pointer",
-            );
-            return SQL_ERROR;
-        }
+                if statement_text.is_null() {
+                    stmt.diags().set(
+                        SqlState::InvalidUseOfNullPointer,
+                        0,
+                        "Invalid use of null pointer",
+                    );
+                    return SQL_ERROR;
+                }
 
-        if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
-            stmt.diags().invalid_length();
-            return SQL_ERROR;
-        }
+                if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
+                    stmt.diags().invalid_length();
+                    return SQL_ERROR;
+                }
 
-        // SAFETY: the caller guarantees the buffer is readable for
-        // `text_length` units, or NUL-terminated for SQL_NTS.
-        let units = match unsafe { read_statement_wide_units(statement_text, text_length) } {
-            Ok(units) => units,
-            Err(error) => return statement_text_error(&stmt, error),
-        };
-        // The reference does not permit preparing over an open cursor, whether
-        // it was fetched or not; close it first.
-        if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-            return SQL_ERROR;
-        }
+                // SAFETY: the caller guarantees the buffer is readable for
+                // `text_length` units, or NUL-terminated for SQL_NTS.
+                let units = match unsafe { read_statement_wide_units(statement_text, text_length) }
+                {
+                    Ok(units) => units,
+                    Err(error) => return statement_text_error(&stmt, error),
+                };
+                crate::trace::note_text("statement_text", &String::from_utf16_lossy(&units));
+                // The reference does not permit preparing over an open cursor, whether
+                // it was fetched or not; close it first.
+                if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+                    return SQL_ERROR;
+                }
 
-        // Normalize the validated code units and convert strictly to UTF-8
-        // (ADR 0017 §2, §7, ADR 0022 §4). A lone surrogate is `22018` with no
-        // request in both modes.
-        let query = match normalize_wide_statement(&dbc.normalizer(), &units, statement_mode(&dbc))
-        {
-            Ok(query) => query,
-            Err(error) => return finish_statement_error(&stmt, &dbc, error),
-        };
+                // Normalize the validated code units and convert strictly to UTF-8
+                // (ADR 0017 §2, §7, ADR 0022 §4). A lone surrogate is `22018` with no
+                // request in both modes.
+                let query =
+                    match normalize_wide_statement(&dbc.normalizer(), &units, statement_mode(&dbc))
+                    {
+                        Ok(query) => query,
+                        Err(error) => return finish_statement_error(&stmt, &dbc, error),
+                    };
 
-        prepare(&dbc, &stmt, stmt_id, query)
-    })
+                prepare(&dbc, &stmt, stmt_id, query)
+            })
+        },
+        move || {
+            format!(
+                "statement_text={} text_length={text_length}",
+                crate::odbc::ffi::trace::statement_wide_arg(
+                    statement_text,
+                    text_length,
+                    "statement_text"
+                )
+            )
+        },
+    )
 }
 
 /// Convert one sidecar parameter record into the descriptor's domain type.
@@ -700,139 +778,147 @@ fn parameter_metadata(parameter: flex_odbc_proto::ParameterMetadata) -> Option<P
 /// `08S01` with the sidecar shut down.
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLExecute",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
 
-        // The reference requires a successful prepare; the check comes before
-        // the cursor check so a directly executed SELECT (which has an open
-        // cursor but no prepared query) reports HY010, as captured.
-        if !stmt.is_prepared() {
-            stmt.diags().set(
-                SqlState::FunctionSequenceError,
-                0,
-                "Function sequence error: the statement has not been prepared",
-            );
-            return SQL_ERROR;
-        }
+                // The reference requires a successful prepare; the check comes before
+                // the cursor check so a directly executed SELECT (which has an open
+                // cursor but no prepared query) reports HY010, as captured.
+                if !stmt.is_prepared() {
+                    stmt.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error: the statement has not been prepared",
+                    );
+                    return SQL_ERROR;
+                }
 
-        // A SELECT's cursor must be closed before it is executed again; a
-        // non-query opens no cursor, so a second execute is not this path.
-        if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-            return SQL_ERROR;
-        }
+                // A SELECT's cursor must be closed before it is executed again; a
+                // non-query opens no cursor, so a second execute is not this path.
+                if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+                    return SQL_ERROR;
+                }
 
-        let Some(env) = handles::get_env(dbc.env()) else {
-            stmt.diags().set(
-                SqlState::UnableToConnect,
-                0,
-                "The environment is not available",
-            );
-            return SQL_ERROR;
-        };
+                let Some(env) = handles::get_env(dbc.env()) else {
+                    stmt.diags().set(
+                        SqlState::UnableToConnect,
+                        0,
+                        "The environment is not available",
+                    );
+                    return SQL_ERROR;
+                };
 
-        // Snapshot the APD before resetting execution state: a conversion
-        // failure is a validation failure and leaves the previous state alone.
-        let apd = stmt.effective_apd();
-        let bindings = apd.bound_parameters();
-        // Multi-row parameter arrays are not implemented: a set size above one
-        // would make the APD pointers arrays. Reject before any request or
-        // state change. The reference ignores the parameter-set size when no
-        // parameter is bound, so an unused APD array size keeps the single-row
-        // behavior; a size of 0 or 1 does too.
-        if apd.array_size() > 1 && !bindings.is_empty() {
-            stmt.diags().set(
-                SqlState::OptionalFeatureNotImplemented,
-                0,
-                "Optional feature not implemented: multi-row parameter arrays",
-            );
-            return SQL_ERROR;
-        }
-        // The streamed-kind rules run before the output-capability check and
-        // the data-at-execution path: a kind-8 input bound buffer is 07007,
-        // and any streamed-kind binding is the unimplemented streaming slice
-        // (HYC00).
-        // SAFETY: SQLBindParameter requires the application buffers to remain
-        // valid until the statement is executed.
-        if let Err(error) = unsafe { parameter::validate_streamed_parameters(&bindings) } {
-            stmt.diags().set(error.sql_state, 0, error.message);
-            return SQL_ERROR;
-        }
-        let has_output = bindings
-            .iter()
-            .any(|(_, binding)| parameter::is_output_capable(binding));
-        // SAFETY: SQLBindParameter requires the application buffers to remain
-        // valid until the statement is executed.
-        let data_at_execution = unsafe { parameter::data_at_execution_numbers(&bindings) };
-        if !data_at_execution.is_empty() {
-            // Validate every other binding now; the data-at-execution buffers
-            // are not read until their SQLPutData chunks arrive.
-            // SAFETY: forwarded from the caller; only non-assembled buffers are
-            // read.
-            if let Err(error) = unsafe { parameter::validate_parameter_values(&bindings) } {
-                stmt.diags().set(error.sql_state, 0, error.message);
-                return SQL_ERROR;
-            }
-            // An output-capable binding needs a sidecar that returns output
-            // values; reject before entering the need-data state.
-            if has_output && !env.capabilities().supports_output_parameters {
-                stmt.diags().set(
+                // Snapshot the APD before resetting execution state: a conversion
+                // failure is a validation failure and leaves the previous state alone.
+                let apd = stmt.effective_apd();
+                let bindings = apd.bound_parameters();
+                // Multi-row parameter arrays are not implemented: a set size above one
+                // would make the APD pointers arrays. Reject before any request or
+                // state change. The reference ignores the parameter-set size when no
+                // parameter is bound, so an unused APD array size keeps the single-row
+                // behavior; a size of 0 or 1 does too.
+                if apd.array_size() > 1 && !bindings.is_empty() {
+                    stmt.diags().set(
+                        SqlState::OptionalFeatureNotImplemented,
+                        0,
+                        "Optional feature not implemented: multi-row parameter arrays",
+                    );
+                    return SQL_ERROR;
+                }
+                // The streamed-kind rules run before the output-capability check and
+                // the data-at-execution path: a kind-8 input bound buffer is 07007,
+                // and any streamed-kind binding is the unimplemented streaming slice
+                // (HYC00).
+                // SAFETY: SQLBindParameter requires the application buffers to remain
+                // valid until the statement is executed.
+                if let Err(error) = unsafe { parameter::validate_streamed_parameters(&bindings) } {
+                    stmt.diags().set(error.sql_state, 0, error.message);
+                    return SQL_ERROR;
+                }
+                let has_output = bindings
+                    .iter()
+                    .any(|(_, binding)| parameter::is_output_capable(binding));
+                // SAFETY: SQLBindParameter requires the application buffers to remain
+                // valid until the statement is executed.
+                let data_at_execution = unsafe { parameter::data_at_execution_numbers(&bindings) };
+                if !data_at_execution.is_empty() {
+                    // Validate every other binding now; the data-at-execution buffers
+                    // are not read until their SQLPutData chunks arrive.
+                    // SAFETY: forwarded from the caller; only non-assembled buffers are
+                    // read.
+                    if let Err(error) = unsafe { parameter::validate_parameter_values(&bindings) } {
+                        stmt.diags().set(error.sql_state, 0, error.message);
+                        return SQL_ERROR;
+                    }
+                    // An output-capable binding needs a sidecar that returns output
+                    // values; reject before entering the need-data state.
+                    if has_output && !env.capabilities().supports_output_parameters {
+                        stmt.diags().set(
                     SqlState::OptionalFeatureNotImplemented,
                     0,
                     "Optional feature not implemented: the sidecar does not support output parameters",
                 );
-                return SQL_ERROR;
-            }
-            stmt.begin_data_at_execution(handles::DataAtExecutionState::new(
-                handles::DataAtExecutionTarget::Prepared,
-                bindings,
-                data_at_execution,
-            ));
-            return finish(stmt.diags(), &env, Ok(SqlOk::NeedData));
-        }
+                        return SQL_ERROR;
+                    }
+                    stmt.begin_data_at_execution(handles::DataAtExecutionState::new(
+                        handles::DataAtExecutionTarget::Prepared,
+                        bindings,
+                        data_at_execution,
+                    ));
+                    return finish(stmt.diags(), &env, Ok(SqlOk::NeedData));
+                }
 
-        // The execute request carries no query text; reserve the envelope and
-        // fixed fields in the parameter budget.
-        let reserve = parameter_reserve(request::Body::Execute(ExecuteRequest {
-            connection_id: dbc.connection_id().get(),
-            statement_id: WireStmtId::from(stmt_id).get(),
-            max_rows: stmt.page_rows(),
-            max_bytes: HOST_PAGE_BYTES,
-            parameters: Vec::new(),
-            static_cursor: static_cursor_requested(&env, &stmt),
-            row_limit: stmt.attributes().max_rows() as u64,
-        }));
+                // The execute request carries no query text; reserve the envelope and
+                // fixed fields in the parameter budget.
+                let reserve = parameter_reserve(request::Body::Execute(ExecuteRequest {
+                    connection_id: dbc.connection_id().get(),
+                    statement_id: WireStmtId::from(stmt_id).get(),
+                    max_rows: stmt.page_rows(),
+                    max_bytes: HOST_PAGE_BYTES,
+                    parameters: Vec::new(),
+                    static_cursor: static_cursor_requested(&env, &stmt),
+                    row_limit: stmt.attributes().max_rows() as u64,
+                }));
 
-        // SAFETY: SQLBindParameter requires the application buffers to remain
-        // valid until the statement is executed.
-        let values = match unsafe {
-            parameter::parameter_values_with_capabilities(
-                &bindings,
-                env.capabilities().supports_wide_decimal,
-                reserve,
-            )
-        } {
-            Ok(values) => values,
-            Err(error) => {
-                stmt.diags().set(error.sql_state, 0, error.message);
-                return SQL_ERROR;
-            }
-        };
+                // SAFETY: SQLBindParameter requires the application buffers to remain
+                // valid until the statement is executed.
+                let values = match unsafe {
+                    parameter::parameter_values_with_capabilities(
+                        &bindings,
+                        env.capabilities().supports_wide_decimal,
+                        reserve,
+                    )
+                } {
+                    Ok(values) => values,
+                    Err(error) => {
+                        stmt.diags().set(error.sql_state, 0, error.message);
+                        return SQL_ERROR;
+                    }
+                };
 
-        run_execute(
-            &dbc,
-            &stmt,
-            stmt_id,
-            &bindings,
-            values.parameters,
-            values.warning,
-        )
-    })
+                run_execute(
+                    &dbc,
+                    &stmt,
+                    stmt_id,
+                    &bindings,
+                    values.parameters,
+                    values.warning,
+                )
+            })
+        },
+        String::new,
+    )
 }
 
 /// Send an `execute` request and install or map its reply.
@@ -998,91 +1084,105 @@ pub unsafe extern "system" fn SQLParamData(
     statement_handle: SQLHSTMT,
     value_ptr_ptr: *mut SQLPOINTER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLParamData",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
 
-        // A null output pointer is an invalid argument while a value token
-        // must be reported; outside the session the sequence error wins.
-        if stmt.has_data_at_execution() && value_ptr_ptr.is_null() {
-            stmt.diags().set(
-                SqlState::InvalidUseOfNullPointer,
-                0,
-                "Invalid use of null pointer: ValuePtrPtr is null",
-            );
-            return SQL_ERROR;
-        }
-
-        // A second `SQLParamData` without an intervening `SQLPutData` is a
-        // function sequence error. The final parameter is validated before the
-        // session is taken out so a rejected call leaves the need-data state
-        // intact.
-        let flags = stmt.with_data_at_execution(|dae| {
-            (
-                dae.is_reported(),
-                dae.is_supplied(),
-                dae.is_last_parameter(),
-            )
-        });
-        if let Some((reported, supplied, is_last)) = flags {
-            if reported && !supplied {
-                stmt.diags().set(
-                    SqlState::FunctionSequenceError,
-                    0,
-                    "Function sequence error: SQLParamData was called twice in a row",
-                );
-                return SQL_ERROR;
-            }
-            if reported && supplied && is_last {
-                let validation = stmt.with_data_at_execution(|dae| {
-                    let assembled = dae.pending_assembled_values();
-                    let env = handles::get_env(dbc.env());
-                    let wide_decimal = env
-                        .as_ref()
-                        .is_some_and(|env| env.capabilities().supports_wide_decimal);
-                    let reserve = data_at_execution_reserve(&dbc, &stmt, stmt_id, &dae.target);
-                    // SAFETY: the state machine validated each chunk and the
-                    // binding contract keeps the application buffers valid
-                    // until execution completes.
-                    unsafe {
-                        parameter::parameter_values_with_data_at_execution(
-                            &dae.bindings,
-                            Some(&assembled),
-                            wide_decimal,
-                            reserve,
-                        )
-                    }
-                });
-                if let Some(Err(error)) = validation {
-                    stmt.diags().set(error.sql_state, 0, error.message);
+                // A null output pointer is an invalid argument while a value token
+                // must be reported; outside the session the sequence error wins.
+                if stmt.has_data_at_execution() && value_ptr_ptr.is_null() {
+                    stmt.diags().set(
+                        SqlState::InvalidUseOfNullPointer,
+                        0,
+                        "Invalid use of null pointer: ValuePtrPtr is null",
+                    );
                     return SQL_ERROR;
                 }
-            }
-        }
 
-        let outcome = stmt.advance_data_at_execution();
+                // A second `SQLParamData` without an intervening `SQLPutData` is a
+                // function sequence error. The final parameter is validated before the
+                // session is taken out so a rejected call leaves the need-data state
+                // intact.
+                let flags = stmt.with_data_at_execution(|dae| {
+                    (
+                        dae.is_reported(),
+                        dae.is_supplied(),
+                        dae.is_last_parameter(),
+                    )
+                });
+                if let Some((reported, supplied, is_last)) = flags {
+                    if reported && !supplied {
+                        stmt.diags().set(
+                            SqlState::FunctionSequenceError,
+                            0,
+                            "Function sequence error: SQLParamData was called twice in a row",
+                        );
+                        return SQL_ERROR;
+                    }
+                    if reported && supplied && is_last {
+                        let validation = stmt.with_data_at_execution(|dae| {
+                            let assembled = dae.pending_assembled_values();
+                            let env = handles::get_env(dbc.env());
+                            let wide_decimal = env
+                                .as_ref()
+                                .is_some_and(|env| env.capabilities().supports_wide_decimal);
+                            let reserve =
+                                data_at_execution_reserve(&dbc, &stmt, stmt_id, &dae.target);
+                            // SAFETY: the state machine validated each chunk and the
+                            // binding contract keeps the application buffers valid
+                            // until execution completes.
+                            unsafe {
+                                parameter::parameter_values_with_data_at_execution(
+                                    &dae.bindings,
+                                    Some(&assembled),
+                                    wide_decimal,
+                                    reserve,
+                                )
+                            }
+                        });
+                        if let Some(Err(error)) = validation {
+                            stmt.diags().set(error.sql_state, 0, error.message);
+                            return SQL_ERROR;
+                        }
+                    }
+                }
 
-        match outcome {
-            None => {
-                stmt.diags().set(
-                    SqlState::FunctionSequenceError,
-                    0,
-                    "Function sequence error: no SQL_NEED_DATA",
-                );
-                SQL_ERROR
-            }
-            Some(handles::ParamDataOutcome::NeedData(token)) => {
-                // SAFETY: the output pointer was checked non-null above.
-                unsafe { *value_ptr_ptr = token as SQLPOINTER };
-                SQL_NEED_DATA
-            }
-            Some(handles::ParamDataOutcome::Execute(state)) => {
-                finish_data_at_execution(&dbc, &stmt, stmt_id, &state)
-            }
-        }
-    })
+                let outcome = stmt.advance_data_at_execution();
+
+                match outcome {
+                    None => {
+                        stmt.diags().set(
+                            SqlState::FunctionSequenceError,
+                            0,
+                            "Function sequence error: no SQL_NEED_DATA",
+                        );
+                        SQL_ERROR
+                    }
+                    Some(handles::ParamDataOutcome::NeedData(token)) => {
+                        // SAFETY: the output pointer was checked non-null above.
+                        unsafe { *value_ptr_ptr = token as SQLPOINTER };
+                        SQL_NEED_DATA
+                    }
+                    Some(handles::ParamDataOutcome::Execute(state)) => {
+                        finish_data_at_execution(&dbc, &stmt, stmt_id, &state)
+                    }
+                }
+            })
+        },
+        move || {
+            format!(
+                "value_ptr_ptr={}",
+                crate::odbc::ffi::trace::pointer(value_ptr_ptr)
+            )
+        },
+    )
 }
 
 /// Assemble the data-at-execution values into the parameter snapshot and run
@@ -1369,35 +1469,48 @@ pub unsafe extern "system" fn SQLPutData(
     data_ptr: SQLPOINTER,
     str_len_or_ind: SQLLEN,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLPutData",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
 
-        let outcome = stmt.with_data_at_execution(|state| {
-            if !state.is_reported() {
-                return Err(crate::odbc::convert::ConvertError::function_sequence(
-                    "Function sequence error: SQLParamData has not reported a parameter",
-                ));
-            }
-            put_data_chunk(state, data_ptr, str_len_or_ind)
-        });
-        match outcome {
-            None => {
-                let error = crate::odbc::convert::ConvertError::function_sequence(
-                    "Function sequence error: no SQL_NEED_DATA",
-                );
-                stmt.diags().set(error.sql_state, 0, error.message);
-                SQL_ERROR
-            }
-            Some(Ok(())) => SQL_SUCCESS,
-            Some(Err(error)) => {
-                stmt.diags().set(error.sql_state, 0, error.message);
-                SQL_ERROR
-            }
-        }
-    })
+                let outcome = stmt.with_data_at_execution(|state| {
+                    if !state.is_reported() {
+                        return Err(crate::odbc::convert::ConvertError::function_sequence(
+                            "Function sequence error: SQLParamData has not reported a parameter",
+                        ));
+                    }
+                    put_data_chunk(state, data_ptr, str_len_or_ind)
+                });
+                match outcome {
+                    None => {
+                        let error = crate::odbc::convert::ConvertError::function_sequence(
+                            "Function sequence error: no SQL_NEED_DATA",
+                        );
+                        stmt.diags().set(error.sql_state, 0, error.message);
+                        SQL_ERROR
+                    }
+                    Some(Ok(())) => SQL_SUCCESS,
+                    Some(Err(error)) => {
+                        stmt.diags().set(error.sql_state, 0, error.message);
+                        SQL_ERROR
+                    }
+                }
+            })
+        },
+        move || {
+            format!(
+                "data={} length={str_len_or_ind}",
+                crate::odbc::ffi::trace::pointer(data_ptr)
+            )
+        },
+    )
 }
 
 /// Shared path behind `SQLMoreResults`: advance the statement to the sidecar's
@@ -1533,16 +1646,24 @@ fn more_results(
 /// `SQLMoreResults`: advance to the next result set or row count of a batch.
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
-        more_results(&dbc, &stmt, stmt_id)
-    })
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLMoreResults",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
+                more_results(&dbc, &stmt, stmt_id)
+            })
+        },
+        String::new,
+    )
 }
 
 /// Bind a parameter to an application data buffer.
@@ -1587,27 +1708,41 @@ pub unsafe extern "system" fn SQLBindParameter(
     buffer_length: SQLLEN,
     str_len_or_ind_ptr: *mut SQLLEN,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
-        let target = BindTarget {
-            parameter_number,
-            input_output_type,
-            value_type,
-            parameter_type,
-            column_size,
-            decimal_digits,
-            parameter_value_ptr,
-            buffer_length,
-            str_len_or_ind_ptr,
-        };
-        bind_parameter(&stmt, &target)
-    })
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLBindParameter",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
+                let target = BindTarget {
+                    parameter_number,
+                    input_output_type,
+                    value_type,
+                    parameter_type,
+                    column_size,
+                    decimal_digits,
+                    parameter_value_ptr,
+                    buffer_length,
+                    str_len_or_ind_ptr,
+                };
+                bind_parameter(&stmt, &target)
+            })
+        },
+        move || {
+            format!(
+                "parameter_number={parameter_number} input_output_type={input_output_type} value_type={value_type} parameter_type={parameter_type} column_size={column_size} decimal_digits={decimal_digits} value={} buffer_length={buffer_length} indicator={}",
+                crate::odbc::ffi::trace::pointer(parameter_value_ptr),
+                crate::odbc::ffi::trace::pointer(str_len_or_ind_ptr)
+            )
+        },
+    )
 }
 
 /// The `SQLBindParameter` arguments for one parameter binding.
@@ -1935,34 +2070,49 @@ pub unsafe extern "system" fn SQLNumParams(
     statement_handle: SQLHSTMT,
     parameter_count_ptr: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLNumParams",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
 
-        if !stmt.is_prepared() {
-            stmt.diags().set(
-                SqlState::FunctionSequenceError,
-                0,
-                "Function sequence error: the statement has not been prepared",
-            );
-            return SQL_ERROR;
-        }
+                if !stmt.is_prepared() {
+                    stmt.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error: the statement has not been prepared",
+                    );
+                    return SQL_ERROR;
+                }
 
-        if !parameter_count_ptr.is_null() {
-            let rules = dbc.normalizer().scan_rules();
-            // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
-            unsafe {
-                *parameter_count_ptr =
-                    parameters::prepared_parameter_count(stmt.prepared_query().as_deref(), &rules);
-            }
-        }
-        SQL_SUCCESS
-    })
+                if !parameter_count_ptr.is_null() {
+                    let rules = dbc.normalizer().scan_rules();
+                    // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
+                    unsafe {
+                        *parameter_count_ptr = parameters::prepared_parameter_count(
+                            stmt.prepared_query().as_deref(),
+                            &rules,
+                        );
+                    }
+                }
+                SQL_SUCCESS
+            })
+        },
+        move || {
+            format!(
+                "parameter_count={}",
+                crate::odbc::ffi::trace::pointer(parameter_count_ptr)
+            )
+        },
+    )
 }
 
 /// Report one parameter's SQL type, size, decimal digits, and nullability.
@@ -1986,136 +2136,170 @@ pub unsafe extern "system" fn SQLDescribeParam(
     decimal_digits_ptr: *mut SQLSMALLINT,
     nullable_ptr: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLDescribeParam",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(ctx) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                describe_param(
+                    ctx,
+                    parameter_number,
+                    data_type_ptr,
+                    parameter_size_ptr,
+                    decimal_digits_ptr,
+                    nullable_ptr,
+                )
+            })
+        },
+        move || {
+            format!(
+                "parameter_number={parameter_number} data_type={} parameter_size={} decimal_digits={} nullable={}",
+                crate::odbc::ffi::trace::pointer(data_type_ptr),
+                crate::odbc::ffi::trace::pointer(parameter_size_ptr),
+                crate::odbc::ffi::trace::pointer(decimal_digits_ptr),
+                crate::odbc::ffi::trace::pointer(nullable_ptr),
+            )
+        },
+    )
+}
 
-        if !stmt.can_describe() {
-            stmt.diags().set(
-                SqlState::FunctionSequenceError,
-                0,
-                "Function sequence error: the statement has not been prepared or executed",
-            );
-            return SQL_ERROR;
-        }
+fn describe_param(
+    ctx: StmtCtx,
+    parameter_number: SQLUSMALLINT,
+    data_type_ptr: *mut SQLSMALLINT,
+    parameter_size_ptr: *mut SQLULEN,
+    decimal_digits_ptr: *mut SQLSMALLINT,
+    nullable_ptr: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    let StmtCtx { stmt_id, stmt, dbc } = ctx;
+    clear_statement_diags(&stmt);
+    if let Some(return_code) = need_data_gate(&stmt) {
+        return return_code;
+    }
 
-        if parameter_number < 1 {
-            stmt.diags().set(
-                SqlState::InvalidDescriptorIndex,
-                0,
-                "Invalid descriptor index",
-            );
-            return SQL_ERROR;
-        }
+    if !stmt.can_describe() {
+        stmt.diags().set(
+            SqlState::FunctionSequenceError,
+            0,
+            "Function sequence error: the statement has not been prepared or executed",
+        );
+        return SQL_ERROR;
+    }
 
-        let Some(env) = handles::get_env(dbc.env()) else {
-            stmt.diags().set(
-                SqlState::UnableToConnect,
-                0,
-                "The environment is not available",
-            );
-            return SQL_ERROR;
-        };
+    if parameter_number < 1 {
+        stmt.diags().set(
+            SqlState::InvalidDescriptorIndex,
+            0,
+            "Invalid descriptor index",
+        );
+        return SQL_ERROR;
+    }
 
-        let metadata = match env.request_with_connection(
-            &dbc,
-            |connection_id| {
-                request::Body::DescribeParam(DescribeParamRequest {
-                    connection_id,
-                    statement_id: WireStmtId::from(stmt_id).get(),
-                    parameter_number: u32::from(parameter_number),
-                })
-            },
-            stmt.attributes().query_timeout(),
-        ) {
-            Ok(response::Body::DescribeParam(reply)) if reply.success => match reply.parameter {
-                Some(parameter) => match parameter_metadata(parameter) {
-                    Some(metadata) => metadata,
-                    None => {
-                        stmt.diags().set(
-                            SqlState::GeneralError,
-                            0,
-                            "The sidecar returned malformed parameter metadata",
-                        );
-                        return SQL_ERROR;
-                    }
-                },
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags().set(
+            SqlState::UnableToConnect,
+            0,
+            "The environment is not available",
+        );
+        return SQL_ERROR;
+    };
+
+    let metadata = match env.request_with_connection(
+        &dbc,
+        |connection_id| {
+            request::Body::DescribeParam(DescribeParamRequest {
+                connection_id,
+                statement_id: WireStmtId::from(stmt_id).get(),
+                parameter_number: u32::from(parameter_number),
+            })
+        },
+        stmt.attributes().query_timeout(),
+    ) {
+        Ok(response::Body::DescribeParam(reply)) if reply.success => match reply.parameter {
+            Some(parameter) => match parameter_metadata(parameter) {
+                Some(metadata) => metadata,
                 None => {
                     stmt.diags().set(
                         SqlState::GeneralError,
                         0,
-                        "The sidecar returned no parameter metadata",
+                        "The sidecar returned malformed parameter metadata",
                     );
                     return SQL_ERROR;
                 }
             },
-            Ok(response::Body::DescribeParam(reply)) => {
-                let state = if reply.sql_state.is_empty() {
-                    "HY000"
-                } else {
-                    reply.sql_state.as_str()
-                };
-                let message = if reply.error_message.is_empty() {
-                    "The sidecar rejected SQLDescribeParam"
-                } else {
-                    reply.error_message.as_str()
-                };
-                stmt.diags().set_reply(
-                    &reply.diagnostics,
-                    crate::odbc::diag::DiagRecord::new(state, 0, message),
-                    SQL_ERROR,
+            None => {
+                stmt.diags().set(
+                    SqlState::GeneralError,
+                    0,
+                    "The sidecar returned no parameter metadata",
                 );
                 return SQL_ERROR;
             }
-            Ok(_) => {
-                stmt.diags()
-                    .unexpected_reply(SqlState::GeneralError, "describe_param");
-                return SQL_ERROR;
-            }
-            Err(error) => {
-                return finish(
-                    stmt.diags(),
-                    &env,
-                    Err(request_failure(
-                        error,
-                        SqlState::TimeoutExpired,
-                        SqlState::CommunicationLinkFailure,
-                        "",
-                    )),
-                );
-            }
-        };
+        },
+        Ok(response::Body::DescribeParam(reply)) => {
+            let state = if reply.sql_state.is_empty() {
+                "HY000"
+            } else {
+                reply.sql_state.as_str()
+            };
+            let message = if reply.error_message.is_empty() {
+                "The sidecar rejected SQLDescribeParam"
+            } else {
+                reply.error_message.as_str()
+            };
+            stmt.diags().set_reply(
+                &reply.diagnostics,
+                crate::odbc::diag::DiagRecord::new(state, 0, message),
+                SQL_ERROR,
+            );
+            return SQL_ERROR;
+        }
+        Ok(_) => {
+            stmt.diags()
+                .unexpected_reply(SqlState::GeneralError, "describe_param");
+            return SQL_ERROR;
+        }
+        Err(error) => {
+            return finish(
+                stmt.diags(),
+                &env,
+                Err(request_failure(
+                    error,
+                    SqlState::TimeoutExpired,
+                    SqlState::CommunicationLinkFailure,
+                    "",
+                )),
+            );
+        }
+    };
 
-        if !data_type_ptr.is_null() {
-            // The ODBC 2.x environment reports the 2.x datetime concise codes.
-            // SAFETY: checked non-null above.
-            unsafe { *data_type_ptr = env.sql_type_for_app(metadata.data_type) };
+    if !data_type_ptr.is_null() {
+        // The ODBC 2.x environment reports the 2.x datetime concise codes.
+        // SAFETY: checked non-null above.
+        unsafe { *data_type_ptr = env.sql_type_for_app(metadata.data_type) };
+    }
+    if !parameter_size_ptr.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe {
+            *parameter_size_ptr = SQLULEN::try_from(metadata.column_size).unwrap_or(SQLULEN::MAX);
         }
-        if !parameter_size_ptr.is_null() {
-            // SAFETY: checked non-null above.
-            unsafe {
-                *parameter_size_ptr =
-                    SQLULEN::try_from(metadata.column_size).unwrap_or(SQLULEN::MAX);
-            }
+    }
+    if !decimal_digits_ptr.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe {
+            *decimal_digits_ptr =
+                SQLSMALLINT::try_from(metadata.decimal_digits).unwrap_or(SQLSMALLINT::MAX);
         }
-        if !decimal_digits_ptr.is_null() {
-            // SAFETY: checked non-null above.
-            unsafe {
-                *decimal_digits_ptr =
-                    SQLSMALLINT::try_from(metadata.decimal_digits).unwrap_or(SQLSMALLINT::MAX);
-            }
-        }
-        if !nullable_ptr.is_null() {
-            // SAFETY: checked non-null above.
-            unsafe { *nullable_ptr = metadata.nullable };
-        }
-        SQL_SUCCESS
-    })
+    }
+    if !nullable_ptr.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe { *nullable_ptr = metadata.nullable };
+    }
+    SQL_SUCCESS
 }
 
 /// Bind a result column to an application data buffer, or unbind it.
@@ -2149,116 +2333,83 @@ pub unsafe extern "system" fn SQLBindCol(
     buffer_length: SQLLEN,
     length_or_indicator: *mut SQLLEN,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLBindCol",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(ctx) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                bind_col(
+                    ctx,
+                    column_number,
+                    target_type,
+                    target_value,
+                    buffer_length,
+                    length_or_indicator,
+                )
+            })
+        },
+        move || {
+            format!(
+                "column_number={column_number} target_type={target_type} target_value={} buffer_length={buffer_length} length_or_indicator={}",
+                crate::odbc::ffi::trace::pointer(target_value),
+                crate::odbc::ffi::trace::pointer(length_or_indicator),
+            )
+        },
+    )
+}
 
-        // A null target with a null indicator is a full unbind: the reference
-        // ignores TargetType and BufferLength and succeeds even when the column
-        // was not bound. Column 0 releases the bookmark binding regardless of
-        // StrLen_or_IndPtr (there is no indicator-only bookmark binding). A
-        // null target with a non-null indicator is an indicator-only binding
-        // and runs the same validation as a real bind below.
-        let ard = stmt.effective_ard();
-        if target_value.is_null() && column_number == 0 {
-            ard.unbind_bookmark();
-            return SQL_SUCCESS;
-        }
-        if target_value.is_null() && length_or_indicator.is_null() {
-            ard.unbind_column(column_number);
-            return SQL_SUCCESS;
-        }
+fn bind_col(
+    ctx: StmtCtx,
+    column_number: SQLUSMALLINT,
+    target_type: SQLSMALLINT,
+    target_value: SQLPOINTER,
+    buffer_length: SQLLEN,
+    length_or_indicator: *mut SQLLEN,
+) -> SQLRETURN {
+    let StmtCtx { stmt, .. } = ctx;
+    clear_statement_diags(&stmt);
+    if let Some(return_code) = need_data_gate(&stmt) {
+        return return_code;
+    }
 
-        // Column 0 is the bookmark. For a real or indicator-only bind, the ARD
-        // `SQL_DESC_COUNT` header is a `SQLSMALLINT`, so a bindable column
-        // number above `SQLSMALLINT::MAX` is an invalid descriptor index. The
-        // cap is independent of the result set, so it applies before an
-        // execute, and it runs before any record growth so one high bind cannot
-        // size the list.
-        if column_number > SQLSMALLINT::MAX as SQLUSMALLINT {
-            stmt.diags().set(
-                SqlState::InvalidDescriptorIndex,
-                0,
-                "Invalid descriptor index",
-            );
-            return SQL_ERROR;
-        }
+    // A null target with a null indicator is a full unbind: the reference
+    // ignores TargetType and BufferLength and succeeds even when the column
+    // was not bound. Column 0 releases the bookmark binding regardless of
+    // StrLen_or_IndPtr (there is no indicator-only bookmark binding). A
+    // null target with a non-null indicator is an indicator-only binding
+    // and runs the same validation as a real bind below.
+    let ard = stmt.effective_ard();
+    if target_value.is_null() && column_number == 0 {
+        ard.unbind_bookmark();
+        return SQL_SUCCESS;
+    }
+    if target_value.is_null() && length_or_indicator.is_null() {
+        ard.unbind_column(column_number);
+        return SQL_SUCCESS;
+    }
 
-        // Column 0 is the bookmark column. It is valid only with bookmarks
-        // enabled and takes the C target its mode names (ADR 0010 decision 12).
-        if column_number == 0 {
-            if CType::try_from(target_type).is_err() {
-                stmt.diags().set(
-                    SqlState::InvalidApplicationBufferType,
-                    0,
-                    format!("Invalid application buffer type: C type {target_type}"),
-                );
-                return SQL_ERROR;
-            }
-            if buffer_length < 0 {
-                stmt.diags().invalid_length();
-                return SQL_ERROR;
-            }
-            match stmt.attributes().bookmark_mode() {
-                result_set::BookmarkMode::Off => {
-                    stmt.diags().set(
-                        SqlState::InvalidDescriptorIndex,
-                        0,
-                        "Invalid descriptor index",
-                    );
-                    return SQL_ERROR;
-                }
-                result_set::BookmarkMode::Variable => {
-                    if target_type != SQL_C_VARBOOKMARK {
-                        stmt.diags().set(
-                            SqlState::RestrictedDataTypeAttribute,
-                            0,
-                            "Restricted data type attribute violation: a variable bookmark requires SQL_C_VARBOOKMARK",
-                        );
-                        return SQL_ERROR;
-                    }
-                    if buffer_length != 8 {
-                        stmt.diags()
-                            .invalid_length_detail("a variable bookmark buffer must be 8 bytes");
-                        return SQL_ERROR;
-                    }
-                }
-                result_set::BookmarkMode::Fixed => {
-                    if target_type != SQL_C_BOOKMARK {
-                        stmt.diags().set(
-                            SqlState::RestrictedDataTypeAttribute,
-                            0,
-                            "Restricted data type attribute violation: a fixed bookmark requires SQL_C_BOOKMARK",
-                        );
-                        return SQL_ERROR;
-                    }
-                }
-            }
-            ard.bind_bookmark(ColumnBinding {
-                target_type,
-                target_value: target_value as usize,
-                buffer_length,
-                indicator: length_or_indicator as usize,
-                octet_length: 0,
-            });
-            return SQL_SUCCESS;
-        }
-        if let Some(count) = stmt.num_result_cols()
-            && usize::from(column_number) > usize::try_from(count).unwrap_or(0)
-        {
-            stmt.diags().set(
-                SqlState::InvalidDescriptorIndex,
-                0,
-                "Invalid descriptor index",
-            );
-            return SQL_ERROR;
-        }
+    // Column 0 is the bookmark. For a real or indicator-only bind, the ARD
+    // `SQL_DESC_COUNT` header is a `SQLSMALLINT`, so a bindable column
+    // number above `SQLSMALLINT::MAX` is an invalid descriptor index. The
+    // cap is independent of the result set, so it applies before an
+    // execute, and it runs before any record growth so one high bind cannot
+    // size the list.
+    if column_number > SQLSMALLINT::MAX as SQLUSMALLINT {
+        stmt.diags().set(
+            SqlState::InvalidDescriptorIndex,
+            0,
+            "Invalid descriptor index",
+        );
+        return SQL_ERROR;
+    }
 
+    // Column 0 is the bookmark column. It is valid only with bookmarks
+    // enabled and takes the C target its mode names (ADR 0010 decision 12).
+    if column_number == 0 {
         if CType::try_from(target_type).is_err() {
             stmt.diags().set(
                 SqlState::InvalidApplicationBufferType,
@@ -2271,22 +2422,88 @@ pub unsafe extern "system" fn SQLBindCol(
             stmt.diags().invalid_length();
             return SQL_ERROR;
         }
-
-        // A failed bind leaves the earlier binding and SQL_DESC_COUNT alone;
-        // only a validated bind replaces the column's entry.
-        if let Err(error) = ard.bind_column(
-            column_number,
-            ColumnBinding {
-                target_type,
-                target_value: target_value as usize,
-                buffer_length,
-                indicator: length_or_indicator as usize,
-                octet_length: length_or_indicator as usize,
-            },
-        ) {
-            set_descriptor_set_error(stmt.diags(), error);
-            return SQL_ERROR;
+        match stmt.attributes().bookmark_mode() {
+            result_set::BookmarkMode::Off => {
+                stmt.diags().set(
+                    SqlState::InvalidDescriptorIndex,
+                    0,
+                    "Invalid descriptor index",
+                );
+                return SQL_ERROR;
+            }
+            result_set::BookmarkMode::Variable => {
+                if target_type != SQL_C_VARBOOKMARK {
+                    stmt.diags().set(
+                        SqlState::RestrictedDataTypeAttribute,
+                        0,
+                        "Restricted data type attribute violation: a variable bookmark requires SQL_C_VARBOOKMARK",
+                    );
+                    return SQL_ERROR;
+                }
+                if buffer_length != 8 {
+                    stmt.diags()
+                        .invalid_length_detail("a variable bookmark buffer must be 8 bytes");
+                    return SQL_ERROR;
+                }
+            }
+            result_set::BookmarkMode::Fixed => {
+                if target_type != SQL_C_BOOKMARK {
+                    stmt.diags().set(
+                        SqlState::RestrictedDataTypeAttribute,
+                        0,
+                        "Restricted data type attribute violation: a fixed bookmark requires SQL_C_BOOKMARK",
+                    );
+                    return SQL_ERROR;
+                }
+            }
         }
-        SQL_SUCCESS
-    })
+        ard.bind_bookmark(ColumnBinding {
+            target_type,
+            target_value: target_value as usize,
+            buffer_length,
+            indicator: length_or_indicator as usize,
+            octet_length: 0,
+        });
+        return SQL_SUCCESS;
+    }
+    if let Some(count) = stmt.num_result_cols()
+        && usize::from(column_number) > usize::try_from(count).unwrap_or(0)
+    {
+        stmt.diags().set(
+            SqlState::InvalidDescriptorIndex,
+            0,
+            "Invalid descriptor index",
+        );
+        return SQL_ERROR;
+    }
+
+    if CType::try_from(target_type).is_err() {
+        stmt.diags().set(
+            SqlState::InvalidApplicationBufferType,
+            0,
+            format!("Invalid application buffer type: C type {target_type}"),
+        );
+        return SQL_ERROR;
+    }
+    if buffer_length < 0 {
+        stmt.diags().invalid_length();
+        return SQL_ERROR;
+    }
+
+    // A failed bind leaves the earlier binding and SQL_DESC_COUNT alone;
+    // only a validated bind replaces the column's entry.
+    if let Err(error) = ard.bind_column(
+        column_number,
+        ColumnBinding {
+            target_type,
+            target_value: target_value as usize,
+            buffer_length,
+            indicator: length_or_indicator as usize,
+            octet_length: length_or_indicator as usize,
+        },
+    ) {
+        set_descriptor_set_error(stmt.diags(), error);
+        return SQL_ERROR;
+    }
+    SQL_SUCCESS
 }

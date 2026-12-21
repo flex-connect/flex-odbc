@@ -84,20 +84,34 @@ pub unsafe extern "system" fn SQLGetDescField(
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
-        // SAFETY: the caller guarantees the output buffers.
-        unsafe {
-            get_desc_field(DescFieldRequest {
-                descriptor_handle,
-                rec_number,
-                field_identifier,
-                value_pointer,
-                buffer_length,
-                string_length_pointer,
-                text_width: DescriptorTextWidth::Ansi,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLGetDescField",
+        SQL_HANDLE_DESC,
+        descriptor_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+                // SAFETY: the caller guarantees the output buffers.
+                unsafe {
+                    get_desc_field(DescFieldRequest {
+                        descriptor_handle,
+                        rec_number,
+                        field_identifier,
+                        value_pointer,
+                        buffer_length,
+                        string_length_pointer,
+                        text_width: DescriptorTextWidth::Ansi,
+                    })
+                }
             })
-        }
-    })
+        },
+        move || {
+            format!(
+                "rec={rec_number} field={field_identifier} value={} length={buffer_length} string_length={}",
+                crate::odbc::ffi::trace::pointer(value_pointer),
+                crate::odbc::ffi::trace::pointer(string_length_pointer)
+            )
+        },
+    )
 }
 
 /// `SQLGetDescFieldW`: the wide form of `SQLGetDescField`.
@@ -119,20 +133,34 @@ pub unsafe extern "system" fn SQLGetDescFieldW(
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
-        // SAFETY: the caller guarantees the output buffers.
-        unsafe {
-            get_desc_field(DescFieldRequest {
-                descriptor_handle,
-                rec_number,
-                field_identifier,
-                value_pointer,
-                buffer_length,
-                string_length_pointer,
-                text_width: DescriptorTextWidth::Wide,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLGetDescFieldW",
+        SQL_HANDLE_DESC,
+        descriptor_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+                // SAFETY: the caller guarantees the output buffers.
+                unsafe {
+                    get_desc_field(DescFieldRequest {
+                        descriptor_handle,
+                        rec_number,
+                        field_identifier,
+                        value_pointer,
+                        buffer_length,
+                        string_length_pointer,
+                        text_width: DescriptorTextWidth::Wide,
+                    })
+                }
             })
-        }
-    })
+        },
+        move || {
+            format!(
+                "rec={rec_number} field={field_identifier} value={} length={buffer_length} string_length={}",
+                crate::odbc::ffi::trace::pointer(value_pointer),
+                crate::odbc::ffi::trace::pointer(string_length_pointer)
+            )
+        },
+    )
 }
 
 /// How a character descriptor field is encoded at the output boundary.
@@ -468,24 +496,44 @@ pub unsafe extern "system" fn SQLGetDescRec(
     scale_pointer: *mut SQLSMALLINT,
     nullable_pointer: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
-        // SAFETY: the caller guarantees the output buffers.
-        unsafe {
-            get_desc_rec::<Ansi>(
-                descriptor_handle,
-                rec_number,
-                name,
-                buffer_length,
-                string_length_pointer,
-                type_pointer,
-                sub_type_pointer,
-                length_pointer,
-                precision_pointer,
-                scale_pointer,
-                nullable_pointer,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLGetDescRec",
+        SQL_HANDLE_DESC,
+        descriptor_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+                // SAFETY: the caller guarantees the output buffers.
+                unsafe {
+                    get_desc_rec::<Ansi>(
+                        descriptor_handle,
+                        rec_number,
+                        name,
+                        buffer_length,
+                        string_length_pointer,
+                        type_pointer,
+                        sub_type_pointer,
+                        length_pointer,
+                        precision_pointer,
+                        scale_pointer,
+                        nullable_pointer,
+                    )
+                }
+            })
+        },
+        move || {
+            format!(
+                "rec={rec_number} name={} buffer_length={buffer_length} string_length={} type={} sub_type={} length={} precision={} scale={} nullable={}",
+                crate::odbc::ffi::trace::pointer(name),
+                crate::odbc::ffi::trace::pointer(string_length_pointer),
+                crate::odbc::ffi::trace::pointer(type_pointer),
+                crate::odbc::ffi::trace::pointer(sub_type_pointer),
+                crate::odbc::ffi::trace::pointer(length_pointer),
+                crate::odbc::ffi::trace::pointer(precision_pointer),
+                crate::odbc::ffi::trace::pointer(scale_pointer),
+                crate::odbc::ffi::trace::pointer(nullable_pointer)
             )
-        }
-    })
+        },
+    )
 }
 
 /// `SQLGetDescRecW`: the wide form of `SQLGetDescRec`.
@@ -516,24 +564,44 @@ pub unsafe extern "system" fn SQLGetDescRecW(
     scale_pointer: *mut SQLSMALLINT,
     nullable_pointer: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
-        // SAFETY: the caller guarantees the output buffers.
-        unsafe {
-            get_desc_rec::<Wide>(
-                descriptor_handle,
-                rec_number,
-                name,
-                buffer_length,
-                string_length_pointer,
-                type_pointer,
-                sub_type_pointer,
-                length_pointer,
-                precision_pointer,
-                scale_pointer,
-                nullable_pointer,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLGetDescRecW",
+        SQL_HANDLE_DESC,
+        descriptor_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+                // SAFETY: the caller guarantees the output buffers.
+                unsafe {
+                    get_desc_rec::<Wide>(
+                        descriptor_handle,
+                        rec_number,
+                        name,
+                        buffer_length,
+                        string_length_pointer,
+                        type_pointer,
+                        sub_type_pointer,
+                        length_pointer,
+                        precision_pointer,
+                        scale_pointer,
+                        nullable_pointer,
+                    )
+                }
+            })
+        },
+        move || {
+            format!(
+                "rec={rec_number} name={} buffer_length={buffer_length} string_length={} type={} sub_type={} length={} precision={} scale={} nullable={}",
+                crate::odbc::ffi::trace::pointer(name),
+                crate::odbc::ffi::trace::pointer(string_length_pointer),
+                crate::odbc::ffi::trace::pointer(type_pointer),
+                crate::odbc::ffi::trace::pointer(sub_type_pointer),
+                crate::odbc::ffi::trace::pointer(length_pointer),
+                crate::odbc::ffi::trace::pointer(precision_pointer),
+                crate::odbc::ffi::trace::pointer(scale_pointer),
+                crate::odbc::ffi::trace::pointer(nullable_pointer)
             )
-        }
-    })
+        },
+    )
 }
 
 /// Shared body of `SQLGetDescRec` and `SQLGetDescRecW`.
@@ -737,20 +805,35 @@ pub unsafe extern "system" fn SQLSetDescRec(
     string_length_pointer: *mut SQLLEN,
     indicator_pointer: *mut SQLLEN,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
-        set_desc_rec(
-            descriptor_handle,
-            rec_number,
-            type_code,
-            sub_type,
-            length,
-            precision,
-            scale,
-            data_pointer,
-            string_length_pointer,
-            indicator_pointer,
-        )
-    })
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLSetDescRec",
+        SQL_HANDLE_DESC,
+        descriptor_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+                set_desc_rec(
+                    descriptor_handle,
+                    rec_number,
+                    type_code,
+                    sub_type,
+                    length,
+                    precision,
+                    scale,
+                    data_pointer,
+                    string_length_pointer,
+                    indicator_pointer,
+                )
+            })
+        },
+        move || {
+            format!(
+                "rec={rec_number} type={type_code} sub_type={sub_type} length={length} precision={precision} scale={scale} data={} string_length={} indicator={}",
+                crate::odbc::ffi::trace::pointer(data_pointer),
+                crate::odbc::ffi::trace::pointer(string_length_pointer),
+                crate::odbc::ffi::trace::pointer(indicator_pointer)
+            )
+        },
+    )
 }
 
 /// Shared body of `SQLSetDescRec`.
@@ -818,19 +901,32 @@ pub unsafe extern "system" fn SQLSetDescField(
     value_pointer: SQLPOINTER,
     buffer_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
-        // SAFETY: the caller guarantees the input buffer.
-        unsafe {
-            set_desc_field(
-                descriptor_handle,
-                rec_number,
-                field_identifier,
-                value_pointer,
-                buffer_length,
-                DescriptorTextWidth::Ansi,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLSetDescField",
+        SQL_HANDLE_DESC,
+        descriptor_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+                // SAFETY: the caller guarantees the input buffer.
+                unsafe {
+                    set_desc_field(
+                        descriptor_handle,
+                        rec_number,
+                        field_identifier,
+                        value_pointer,
+                        buffer_length,
+                        DescriptorTextWidth::Ansi,
+                    )
+                }
+            })
+        },
+        move || {
+            format!(
+                "rec={rec_number} field={field_identifier} value={} length={buffer_length}",
+                crate::odbc::ffi::trace::pointer(value_pointer)
             )
-        }
-    })
+        },
+    )
 }
 
 /// `SQLSetDescFieldW`: the wide form of `SQLSetDescField`.
@@ -849,19 +945,32 @@ pub unsafe extern "system" fn SQLSetDescFieldW(
     value_pointer: SQLPOINTER,
     buffer_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
-        // SAFETY: the caller guarantees the input buffer.
-        unsafe {
-            set_desc_field(
-                descriptor_handle,
-                rec_number,
-                field_identifier,
-                value_pointer,
-                buffer_length,
-                DescriptorTextWidth::Wide,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLSetDescFieldW",
+        SQL_HANDLE_DESC,
+        descriptor_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+                // SAFETY: the caller guarantees the input buffer.
+                unsafe {
+                    set_desc_field(
+                        descriptor_handle,
+                        rec_number,
+                        field_identifier,
+                        value_pointer,
+                        buffer_length,
+                        DescriptorTextWidth::Wide,
+                    )
+                }
+            })
+        },
+        move || {
+            format!(
+                "rec={rec_number} field={field_identifier} value={} length={buffer_length}",
+                crate::odbc::ffi::trace::pointer(value_pointer)
             )
-        }
-    })
+        },
+    )
 }
 
 /// `SQLCopyDesc` (ANSI): copy every descriptor field from the source to the
@@ -879,9 +988,23 @@ pub unsafe extern "system" fn SQLCopyDesc(
     source_desc_handle: SQLHDESC,
     target_desc_handle: SQLHDESC,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DESC, target_desc_handle, || {
-        copy_desc(source_desc_handle, target_desc_handle)
-    })
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLCopyDesc",
+        SQL_HANDLE_DESC,
+        target_desc_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, target_desc_handle, || {
+                copy_desc(source_desc_handle, target_desc_handle)
+            })
+        },
+        move || {
+            format!(
+                "source={} target={}",
+                crate::odbc::ffi::trace::format_handle_arg(SQL_HANDLE_DESC, source_desc_handle),
+                crate::odbc::ffi::trace::format_handle_arg(SQL_HANDLE_DESC, target_desc_handle)
+            )
+        },
+    )
 }
 
 /// Shared body of `SQLCopyDesc`.

@@ -202,7 +202,11 @@ Rules every sidecar must honor:
 - Log to stderr only. `stdout` carries no protocol traffic; keeping logs off
   it preserves the existing deployment guidance and keeps the process usable
   under a supervisor. In launch mode the host captures, drains, redacts, and
-  mirrors that stderr; stdout stays inherited.
+  mirrors that stderr; stdout stays inherited. The host's own opt-in call trace
+  (`TraceFile`/`TraceMaxBytes` in the driver key; see
+  [odbc-support.md](odbc-support.md#diagnostics-and-tracing)) is separate from
+  the sidecar's stderr logs and records only the ODBC boundary, never wire
+  frames or sidecar internals.
 - Do not put secrets in `error_message`. The host never logs a token, key
   bytes, or PEM contents, and a sidecar should follow the same rule.
 

@@ -52,73 +52,90 @@ pub unsafe extern "system" fn SQLConnect(
     authentication: *mut SQLCHAR,
     name_length_3: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(_window) = dbc.begin_connect() else {
-            dbc.diags().clear();
-            dbc.diags().set(
-                SqlState::FunctionSequenceError,
-                0,
-                "Function sequence error",
-            );
-            return SQL_ERROR;
-        };
-        dbc.diags().clear();
-
-        let read = |ptr: *mut SQLCHAR, length: SQLSMALLINT, what: &str| -> Option<String> {
-            // SAFETY: the caller guarantees the pointer/length pair is valid.
-            match unsafe { read_string(ptr, i32::from(length)) } {
-                Ok(value) => Some(value),
-                Err(error) => {
+    super::trace::traced_handle(
+        "SQLConnect",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                let Some(_window) = dbc.begin_connect() else {
+                    dbc.diags().clear();
                     dbc.diags().set(
-                        SqlState::InvalidStringOrBufferLength,
+                        SqlState::FunctionSequenceError,
                         0,
-                        format!("Invalid {what} length or buffer: {error}"),
+                        "Function sequence error",
                     );
-                    None
+                    return SQL_ERROR;
+                };
+                dbc.diags().clear();
+
+                let read = |ptr: *mut SQLCHAR, length: SQLSMALLINT, what: &str| -> Option<String> {
+                    // SAFETY: the caller guarantees the pointer/length pair is valid.
+                    match unsafe { read_string(ptr, i32::from(length)) } {
+                        Ok(value) => Some(value),
+                        Err(error) => {
+                            dbc.diags().set(
+                                SqlState::InvalidStringOrBufferLength,
+                                0,
+                                format!("Invalid {what} length or buffer: {error}"),
+                            );
+                            None
+                        }
+                    }
+                };
+
+                let Some(server) = read(server_name, name_length_1, "server name") else {
+                    return SQL_ERROR;
+                };
+                crate::trace::note_text("server_name", &server);
+                let Some(user) = read(user_name, name_length_2, "user name") else {
+                    return SQL_ERROR;
+                };
+                crate::trace::note_text("user_name", &user);
+                let Some(auth) = read(authentication, name_length_3, "authentication") else {
+                    return SQL_ERROR;
+                };
+
+                if report_config_failure(&dbc) {
+                    return SQL_ERROR;
                 }
-            }
-        };
 
-        let Some(server) = read(server_name, name_length_1, "server name") else {
-            return SQL_ERROR;
-        };
-        let Some(user) = read(user_name, name_length_2, "user name") else {
-            return SQL_ERROR;
-        };
-        let Some(auth) = read(authentication, name_length_3, "authentication") else {
-            return SQL_ERROR;
-        };
+                if server.trim().is_empty() {
+                    dbc.diags().set(
+                        SqlState::DataSourceNameNotFound,
+                        0,
+                        "The data source name is empty",
+                    );
+                    return SQL_ERROR;
+                }
 
-        if report_config_failure(&dbc) {
-            return SQL_ERROR;
-        }
+                // SQLConnect has no output buffer; build the equivalent connection
+                // string and use the same path as SQLDriverConnect.
+                let mut connection_string = String::new();
+                for (key, value) in [("DSN", server), ("UID", user), ("PWD", auth)] {
+                    if !value.is_empty() {
+                        connection_string.push_str(key);
+                        connection_string.push('=');
+                        connection_string.push_str(&quote_value(&value));
+                        connection_string.push(';');
+                    }
+                }
 
-        if server.trim().is_empty() {
-            dbc.diags().set(
-                SqlState::DataSourceNameNotFound,
-                0,
-                "The data source name is empty",
-            );
-            return SQL_ERROR;
-        }
-
-        // SQLConnect has no output buffer; build the equivalent connection
-        // string and use the same path as SQLDriverConnect.
-        let mut connection_string = String::new();
-        for (key, value) in [("DSN", server), ("UID", user), ("PWD", auth)] {
-            if !value.is_empty() {
-                connection_string.push_str(key);
-                connection_string.push('=');
-                connection_string.push_str(&quote_value(&value));
-                connection_string.push(';');
-            }
-        }
-
-        connect(&dbc, &connection_string, false).0
-    })
+                connect(&dbc, &connection_string, false).0
+            })
+        },
+        move || {
+            format!(
+                "server_name={} user_name={} auth={}",
+                super::trace::ansi_arg(server_name, i32::from(name_length_1), "server_name"),
+                super::trace::ansi_arg(user_name, i32::from(name_length_2), "user_name"),
+                super::trace::secret(authentication)
+            )
+        },
+    )
 }
 
 /// `SQLConnectW`: the wide form of `SQLConnect`.
@@ -137,73 +154,91 @@ pub unsafe extern "system" fn SQLConnectW(
     authentication: *mut SQLWCHAR,
     name_length_3: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(_window) = dbc.begin_connect() else {
-            dbc.diags().clear();
-            dbc.diags().set(
-                SqlState::FunctionSequenceError,
-                0,
-                "Function sequence error",
-            );
-            return SQL_ERROR;
-        };
-        dbc.diags().clear();
-
-        let read = |ptr: *mut SQLWCHAR, length: SQLSMALLINT, what: &str| -> Option<String> {
-            // SAFETY: the caller guarantees the pointer/length pair is valid.
-            match unsafe { read_wide_string(ptr, i32::from(length)) } {
-                Ok(value) => Some(value),
-                Err(error) => {
+    super::trace::traced_handle(
+        "SQLConnectW",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                let Some(_window) = dbc.begin_connect() else {
+                    dbc.diags().clear();
                     dbc.diags().set(
-                        SqlState::InvalidStringOrBufferLength,
+                        SqlState::FunctionSequenceError,
                         0,
-                        format!("Invalid {what} length or buffer: {error}"),
+                        "Function sequence error",
                     );
-                    None
+                    return SQL_ERROR;
+                };
+                dbc.diags().clear();
+
+                let read =
+                    |ptr: *mut SQLWCHAR, length: SQLSMALLINT, what: &str| -> Option<String> {
+                        // SAFETY: the caller guarantees the pointer/length pair is valid.
+                        match unsafe { read_wide_string(ptr, i32::from(length)) } {
+                            Ok(value) => Some(value),
+                            Err(error) => {
+                                dbc.diags().set(
+                                    SqlState::InvalidStringOrBufferLength,
+                                    0,
+                                    format!("Invalid {what} length or buffer: {error}"),
+                                );
+                                None
+                            }
+                        }
+                    };
+
+                let Some(server) = read(server_name, name_length_1, "server name") else {
+                    return SQL_ERROR;
+                };
+                crate::trace::note_text("server_name", &server);
+                let Some(user) = read(user_name, name_length_2, "user name") else {
+                    return SQL_ERROR;
+                };
+                crate::trace::note_text("user_name", &user);
+                let Some(auth) = read(authentication, name_length_3, "authentication") else {
+                    return SQL_ERROR;
+                };
+
+                if report_config_failure(&dbc) {
+                    return SQL_ERROR;
                 }
-            }
-        };
 
-        let Some(server) = read(server_name, name_length_1, "server name") else {
-            return SQL_ERROR;
-        };
-        let Some(user) = read(user_name, name_length_2, "user name") else {
-            return SQL_ERROR;
-        };
-        let Some(auth) = read(authentication, name_length_3, "authentication") else {
-            return SQL_ERROR;
-        };
+                if server.trim().is_empty() {
+                    dbc.diags().set(
+                        SqlState::DataSourceNameNotFound,
+                        0,
+                        "The data source name is empty",
+                    );
+                    return SQL_ERROR;
+                }
 
-        if report_config_failure(&dbc) {
-            return SQL_ERROR;
-        }
+                // SQLConnectW has no output buffer; build the equivalent connection
+                // string and use the same path as SQLConnect.
+                let mut connection_string = String::new();
+                for (key, value) in [("DSN", server), ("UID", user), ("PWD", auth)] {
+                    if !value.is_empty() {
+                        connection_string.push_str(key);
+                        connection_string.push('=');
+                        connection_string.push_str(&quote_value(&value));
+                        connection_string.push(';');
+                    }
+                }
 
-        if server.trim().is_empty() {
-            dbc.diags().set(
-                SqlState::DataSourceNameNotFound,
-                0,
-                "The data source name is empty",
-            );
-            return SQL_ERROR;
-        }
-
-        // SQLConnectW has no output buffer; build the equivalent connection
-        // string and use the same path as SQLConnect.
-        let mut connection_string = String::new();
-        for (key, value) in [("DSN", server), ("UID", user), ("PWD", auth)] {
-            if !value.is_empty() {
-                connection_string.push_str(key);
-                connection_string.push('=');
-                connection_string.push_str(&quote_value(&value));
-                connection_string.push(';');
-            }
-        }
-
-        connect(&dbc, &connection_string, false).0
-    })
+                connect(&dbc, &connection_string, false).0
+            })
+        },
+        move || {
+            format!(
+                "server_name={} user_name={} auth={}",
+                super::trace::wide_arg(server_name, i32::from(name_length_1), "server_name"),
+                super::trace::wide_arg(user_name, i32::from(name_length_2), "user_name"),
+                super::trace::secret(authentication)
+            )
+        },
+    )
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -217,101 +252,130 @@ pub unsafe extern "system" fn SQLDriverConnect(
     string_length_2_ptr: *mut SQLSMALLINT,
     driver_completion: SQLUSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(_window) = dbc.begin_connect() else {
-            dbc.diags().clear();
-            dbc.diags().set(
-                SqlState::FunctionSequenceError,
-                0,
-                "Function sequence error",
-            );
-            return SQL_ERROR;
-        };
-        dbc.diags().clear();
-
-        if !driver_completion_is_valid(driver_completion) {
-            dbc.diags().set(
-                SqlState::InvalidDriverCompletion,
-                0,
-                "Invalid driver completion value",
-            );
-            return SQL_ERROR;
-        }
-        if driver_completion != SQL_DRIVER_NOPROMPT && window_handle.is_null() {
-            dbc.diags().set(
-                SqlState::DialogFailed,
-                0,
-                "Dialog failed: a prompting mode requires a window handle",
-            );
-            return SQL_ERROR;
-        }
-
-        // SAFETY: the caller guarantees the pointer/length pair is valid.
-        let connection_string =
-            match unsafe { read_string(in_connection_string, i32::from(string_length_1)) } {
-                Ok(value) => value,
-                Err(error) => {
+    super::trace::traced_handle(
+        "SQLDriverConnect",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                let Some(_window) = dbc.begin_connect() else {
+                    dbc.diags().clear();
                     dbc.diags().set(
-                        SqlState::InvalidStringOrBufferLength,
+                        SqlState::FunctionSequenceError,
                         0,
-                        format!("Invalid connection string length or buffer: {error}"),
+                        "Function sequence error",
+                    );
+                    return SQL_ERROR;
+                };
+                dbc.diags().clear();
+
+                if !driver_completion_is_valid(driver_completion) {
+                    dbc.diags().set(
+                        SqlState::InvalidDriverCompletion,
+                        0,
+                        "Invalid driver completion value",
                     );
                     return SQL_ERROR;
                 }
-            };
+                if driver_completion != SQL_DRIVER_NOPROMPT && window_handle.is_null() {
+                    dbc.diags().set(
+                        SqlState::DialogFailed,
+                        0,
+                        "Dialog failed: a prompting mode requires a window handle",
+                    );
+                    return SQL_ERROR;
+                }
 
-        let plan = match plan_connect(&dbc, &connection_string, driver_completion, window_handle) {
-            Ok(plan) => plan,
-            Err(error) => return finish_connection_error(&dbc, error),
-        };
-        let allow_interactive = crate::oauth::interactive::interactive_allowed(driver_completion);
+                // SAFETY: the caller guarantees the pointer/length pair is valid.
+                let connection_string = match unsafe {
+                    read_string(in_connection_string, i32::from(string_length_1))
+                } {
+                    Ok(value) => value,
+                    Err(error) => {
+                        dbc.diags().set(
+                            SqlState::InvalidStringOrBufferLength,
+                            0,
+                            format!("Invalid connection string length or buffer: {error}"),
+                        );
+                        return SQL_ERROR;
+                    }
+                };
+                crate::trace::note_connection_string("in_connection_string", &connection_string);
 
-        let (return_code, completed) = match plan {
-            ConnectPlan::Cancel => return SQL_NO_DATA,
-            ConnectPlan::Raw => connect(&dbc, &connection_string, allow_interactive),
-            ConnectPlan::Completed(completed) => {
-                let return_code = connect_forwarded(&dbc, &completed, allow_interactive);
-                (return_code, Some(completed))
-            }
-        };
-        // A warning connect still echoes the connection string; only a failure
-        // skips the output buffer.
-        if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
-            return return_code;
-        }
-        let echo_source = completed.as_deref().unwrap_or(&connection_string);
-        let echo = auth::echo_connection_string(&ConnectionString::parse_lenient(echo_source));
+                let plan = match plan_connect(
+                    &dbc,
+                    &connection_string,
+                    driver_completion,
+                    window_handle,
+                ) {
+                    Ok(plan) => plan,
+                    Err(error) => return finish_connection_error(&dbc, error),
+                };
+                let allow_interactive =
+                    crate::oauth::interactive::interactive_allowed(driver_completion);
 
-        // A negative `BufferLength` (any negative value, not only `SQL_NTS`)
-        // is treated as no output buffer: no text is written, `StringLength2Ptr`
-        // is still set, and the connection result is returned. The shared
-        // writer keeps rejecting a negative length for its other callers.
-        let output_length = if string_length_2 < 0 {
-            0
-        } else {
-            string_length_2
-        };
-        // SAFETY: the caller owns the output buffer; null is tolerated.
-        let write_return = unsafe {
-            write_output_string(
-                out_connection_string,
-                output_length,
-                &echo,
-                string_length_2_ptr,
+                let (return_code, completed) = match plan {
+                    ConnectPlan::Cancel => return SQL_NO_DATA,
+                    ConnectPlan::Raw => connect(&dbc, &connection_string, allow_interactive),
+                    ConnectPlan::Completed(completed) => {
+                        let return_code = connect_forwarded(&dbc, &completed, allow_interactive);
+                        (return_code, Some(completed))
+                    }
+                };
+                // A warning connect still echoes the connection string; only a failure
+                // skips the output buffer.
+                if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
+                    return return_code;
+                }
+                let echo_source = completed.as_deref().unwrap_or(&connection_string);
+                let echo =
+                    auth::echo_connection_string(&ConnectionString::parse_lenient(echo_source));
+
+                // A negative `BufferLength` (any negative value, not only `SQL_NTS`)
+                // is treated as no output buffer: no text is written, `StringLength2Ptr`
+                // is still set, and the connection result is returned. The shared
+                // writer keeps rejecting a negative length for its other callers.
+                let output_length = if string_length_2 < 0 {
+                    0
+                } else {
+                    string_length_2
+                };
+                // SAFETY: the caller owns the output buffer; null is tolerated.
+                let write_return = unsafe {
+                    write_output_string(
+                        out_connection_string,
+                        output_length,
+                        &echo,
+                        string_length_2_ptr,
+                    )
+                };
+                if write_return == SQL_SUCCESS_WITH_INFO {
+                    dbc.diags().truncated();
+                    return SQL_SUCCESS_WITH_INFO;
+                }
+                if write_return == SQL_ERROR {
+                    return SQL_ERROR;
+                }
+                return_code
+            })
+        },
+        move || {
+            format!(
+                "window_handle={} in_connection_string={} out_connection_string={} string_length_2_ptr={} driver_completion={driver_completion}",
+                super::trace::pointer(window_handle),
+                super::trace::ansi_arg(
+                    in_connection_string,
+                    i32::from(string_length_1),
+                    "in_connection_string"
+                ),
+                super::trace::pointer(out_connection_string),
+                super::trace::pointer(string_length_2_ptr)
             )
-        };
-        if write_return == SQL_SUCCESS_WITH_INFO {
-            dbc.diags().truncated();
-            return SQL_SUCCESS_WITH_INFO;
-        }
-        if write_return == SQL_ERROR {
-            return SQL_ERROR;
-        }
-        return_code
-    })
+        },
+    )
 }
 
 /// `SQLDriverConnectW`: the wide form of `SQLDriverConnect`.
@@ -332,101 +396,130 @@ pub unsafe extern "system" fn SQLDriverConnectW(
     string_length_2_ptr: *mut SQLSMALLINT,
     driver_completion: SQLUSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(_window) = dbc.begin_connect() else {
-            dbc.diags().clear();
-            dbc.diags().set(
-                SqlState::FunctionSequenceError,
-                0,
-                "Function sequence error",
-            );
-            return SQL_ERROR;
-        };
-        dbc.diags().clear();
-
-        if !driver_completion_is_valid(driver_completion) {
-            dbc.diags().set(
-                SqlState::InvalidDriverCompletion,
-                0,
-                "Invalid driver completion value",
-            );
-            return SQL_ERROR;
-        }
-        if driver_completion != SQL_DRIVER_NOPROMPT && window_handle.is_null() {
-            dbc.diags().set(
-                SqlState::DialogFailed,
-                0,
-                "Dialog failed: a prompting mode requires a window handle",
-            );
-            return SQL_ERROR;
-        }
-
-        // SAFETY: the caller guarantees the pointer/length pair is valid.
-        let connection_string =
-            match unsafe { read_wide_string(in_connection_string, i32::from(string_length_1)) } {
-                Ok(value) => value,
-                Err(error) => {
+    super::trace::traced_handle(
+        "SQLDriverConnectW",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                let Some(_window) = dbc.begin_connect() else {
+                    dbc.diags().clear();
                     dbc.diags().set(
-                        SqlState::InvalidStringOrBufferLength,
+                        SqlState::FunctionSequenceError,
                         0,
-                        format!("Invalid connection string length or buffer: {error}"),
+                        "Function sequence error",
+                    );
+                    return SQL_ERROR;
+                };
+                dbc.diags().clear();
+
+                if !driver_completion_is_valid(driver_completion) {
+                    dbc.diags().set(
+                        SqlState::InvalidDriverCompletion,
+                        0,
+                        "Invalid driver completion value",
                     );
                     return SQL_ERROR;
                 }
-            };
+                if driver_completion != SQL_DRIVER_NOPROMPT && window_handle.is_null() {
+                    dbc.diags().set(
+                        SqlState::DialogFailed,
+                        0,
+                        "Dialog failed: a prompting mode requires a window handle",
+                    );
+                    return SQL_ERROR;
+                }
 
-        let plan = match plan_connect(&dbc, &connection_string, driver_completion, window_handle) {
-            Ok(plan) => plan,
-            Err(error) => return finish_connection_error(&dbc, error),
-        };
-        let allow_interactive = crate::oauth::interactive::interactive_allowed(driver_completion);
+                // SAFETY: the caller guarantees the pointer/length pair is valid.
+                let connection_string = match unsafe {
+                    read_wide_string(in_connection_string, i32::from(string_length_1))
+                } {
+                    Ok(value) => value,
+                    Err(error) => {
+                        dbc.diags().set(
+                            SqlState::InvalidStringOrBufferLength,
+                            0,
+                            format!("Invalid connection string length or buffer: {error}"),
+                        );
+                        return SQL_ERROR;
+                    }
+                };
+                crate::trace::note_connection_string("in_connection_string", &connection_string);
 
-        let (return_code, completed) = match plan {
-            ConnectPlan::Cancel => return SQL_NO_DATA,
-            ConnectPlan::Raw => connect(&dbc, &connection_string, allow_interactive),
-            ConnectPlan::Completed(completed) => {
-                let return_code = connect_forwarded(&dbc, &completed, allow_interactive);
-                (return_code, Some(completed))
-            }
-        };
-        // A warning connect still echoes the connection string; only a failure
-        // skips the output buffer.
-        if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
-            return return_code;
-        }
-        let echo_source = completed.as_deref().unwrap_or(&connection_string);
-        let echo = auth::echo_connection_string(&ConnectionString::parse_lenient(echo_source));
+                let plan = match plan_connect(
+                    &dbc,
+                    &connection_string,
+                    driver_completion,
+                    window_handle,
+                ) {
+                    Ok(plan) => plan,
+                    Err(error) => return finish_connection_error(&dbc, error),
+                };
+                let allow_interactive =
+                    crate::oauth::interactive::interactive_allowed(driver_completion);
 
-        // A negative `BufferLength` (any negative value, not only `SQL_NTS`)
-        // is treated as no output buffer: no text is written, `StringLength2Ptr`
-        // is still set, and the connection result is returned. The shared
-        // writer keeps rejecting a negative length for its other callers.
-        let output_length = if string_length_2 < 0 {
-            0
-        } else {
-            string_length_2
-        };
-        // SAFETY: the caller owns the output buffer; null is tolerated.
-        let write_return = unsafe {
-            write_wide_output_string(
-                out_connection_string,
-                output_length,
-                &echo,
-                string_length_2_ptr,
+                let (return_code, completed) = match plan {
+                    ConnectPlan::Cancel => return SQL_NO_DATA,
+                    ConnectPlan::Raw => connect(&dbc, &connection_string, allow_interactive),
+                    ConnectPlan::Completed(completed) => {
+                        let return_code = connect_forwarded(&dbc, &completed, allow_interactive);
+                        (return_code, Some(completed))
+                    }
+                };
+                // A warning connect still echoes the connection string; only a failure
+                // skips the output buffer.
+                if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
+                    return return_code;
+                }
+                let echo_source = completed.as_deref().unwrap_or(&connection_string);
+                let echo =
+                    auth::echo_connection_string(&ConnectionString::parse_lenient(echo_source));
+
+                // A negative `BufferLength` (any negative value, not only `SQL_NTS`)
+                // is treated as no output buffer: no text is written, `StringLength2Ptr`
+                // is still set, and the connection result is returned. The shared
+                // writer keeps rejecting a negative length for its other callers.
+                let output_length = if string_length_2 < 0 {
+                    0
+                } else {
+                    string_length_2
+                };
+                // SAFETY: the caller owns the output buffer; null is tolerated.
+                let write_return = unsafe {
+                    write_wide_output_string(
+                        out_connection_string,
+                        output_length,
+                        &echo,
+                        string_length_2_ptr,
+                    )
+                };
+                if write_return == SQL_SUCCESS_WITH_INFO {
+                    dbc.diags().truncated();
+                    return SQL_SUCCESS_WITH_INFO;
+                }
+                if write_return == SQL_ERROR {
+                    return SQL_ERROR;
+                }
+                return_code
+            })
+        },
+        move || {
+            format!(
+                "window_handle={} in_connection_string={} out_connection_string={} string_length_2_ptr={} driver_completion={driver_completion}",
+                super::trace::pointer(window_handle),
+                super::trace::wide_arg(
+                    in_connection_string,
+                    i32::from(string_length_1),
+                    "in_connection_string"
+                ),
+                super::trace::pointer(out_connection_string),
+                super::trace::pointer(string_length_2_ptr)
             )
-        };
-        if write_return == SQL_SUCCESS_WITH_INFO {
-            dbc.diags().truncated();
-            return SQL_SUCCESS_WITH_INFO;
-        }
-        if write_return == SQL_ERROR {
-            return SQL_ERROR;
-        }
-        return_code
-    })
+        },
+    )
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -437,20 +530,34 @@ pub unsafe extern "system" fn SQLGetInfo(
     buffer_length: SQLSMALLINT,
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        // SAFETY: the caller guarantees `info_value` is writable for
-        // `buffer_length` bytes (or null) and `string_length` is a writable
-        // SQLSMALLINT (or null).
-        unsafe {
-            get_info::<Ansi>(
-                connection_handle,
-                info_type,
-                info_value,
-                buffer_length,
-                string_length,
+    super::trace::traced_handle(
+        "SQLGetInfo",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                // SAFETY: the caller guarantees `info_value` is writable for
+                // `buffer_length` bytes (or null) and `string_length` is a writable
+                // SQLSMALLINT (or null).
+                unsafe {
+                    get_info::<Ansi>(
+                        connection_handle,
+                        info_type,
+                        info_value,
+                        buffer_length,
+                        string_length,
+                    )
+                }
+            })
+        },
+        move || {
+            format!(
+                "info_type={info_type} info_value={} buffer_length={buffer_length} string_length={}",
+                super::trace::pointer(info_value),
+                super::trace::pointer(string_length)
             )
-        }
-    })
+        },
+    )
 }
 
 /// `SQLGetInfoW`: the wide form of `SQLGetInfo`.
@@ -471,20 +578,34 @@ pub unsafe extern "system" fn SQLGetInfoW(
     buffer_length: SQLSMALLINT,
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        // SAFETY: the caller guarantees `info_value` is writable for
-        // `buffer_length` bytes (or null) and `string_length` is a writable
-        // SQLSMALLINT (or null).
-        unsafe {
-            get_info::<Wide>(
-                connection_handle,
-                info_type,
-                info_value,
-                buffer_length,
-                string_length,
+    super::trace::traced_handle(
+        "SQLGetInfoW",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                // SAFETY: the caller guarantees `info_value` is writable for
+                // `buffer_length` bytes (or null) and `string_length` is a writable
+                // SQLSMALLINT (or null).
+                unsafe {
+                    get_info::<Wide>(
+                        connection_handle,
+                        info_type,
+                        info_value,
+                        buffer_length,
+                        string_length,
+                    )
+                }
+            })
+        },
+        move || {
+            format!(
+                "info_type={info_type} info_value={} buffer_length={buffer_length} string_length={}",
+                super::trace::pointer(info_value),
+                super::trace::pointer(string_length)
             )
-        }
-    })
+        },
+    )
 }
 
 /// Shared implementation of the ANSI and wide `SQLGetInfo` entrypoints.
@@ -680,163 +801,188 @@ pub unsafe extern "system" fn SQLGetFunctions(
     function_id: SQLUSMALLINT,
     supported_ptr: *mut SQLUSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        dbc.diags().clear();
+    super::trace::traced_handle(
+        "SQLGetFunctions",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                dbc.diags().clear();
 
-        // The reference reports a sequence error before the connection is
-        // opened; the host enforces it for direct-FFI callers, which the
-        // Driver Manager screens in the capture.
-        if !dbc.is_connected() {
-            dbc.diags().set(
-                SqlState::FunctionSequenceError,
-                0,
-                "Function sequence error",
-            );
-            return SQL_ERROR;
-        }
-
-        // A null output pointer is undefined by the reference; guard it and
-        // write nothing, as the other output pointers are guarded.
-        if supported_ptr.is_null() {
-            return SQL_SUCCESS;
-        }
-
-        // The sidecar's `unimplemented_functions` advertisement rides the
-        // handshake; a missing, host-only, or idle-closed environment yields
-        // the default (empty) capabilities, so no override applies.
-        let capabilities = handles::get_env(dbc.env())
-            .map(|env| env.capabilities())
-            .unwrap_or_default();
-
-        match function_id {
-            SQL_API_ALL_FUNCTIONS => {
-                for index in 0..SQL_API_ALL_FUNCTIONS_SIZE {
-                    let value =
-                        functions::all_functions_entry(index as SQLUSMALLINT, &capabilities);
-                    // SAFETY: the caller supplies a 100-element SQLUSMALLINT
-                    // array for this selector; unaligned writes tolerate an
-                    // application buffer that is not naturally aligned.
-                    unsafe { supported_ptr.add(index).write_unaligned(value) };
+                // The reference reports a sequence error before the connection is
+                // opened; the host enforces it for direct-FFI callers, which the
+                // Driver Manager screens in the capture.
+                if !dbc.is_connected() {
+                    dbc.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error",
+                    );
+                    return SQL_ERROR;
                 }
-                SQL_SUCCESS
-            }
-            SQL_API_ODBC3_ALL_FUNCTIONS => {
-                for word in 0..SQL_API_ODBC3_ALL_FUNCTIONS_SIZE {
-                    let value = functions::odbc3_all_functions_word(word, &capabilities);
-                    // SAFETY: the caller supplies a 250-word SQLUSMALLINT
-                    // array for this selector; unaligned writes tolerate an
-                    // application buffer that is not naturally aligned.
-                    unsafe { supported_ptr.add(word).write_unaligned(value) };
+
+                // A null output pointer is undefined by the reference; guard it and
+                // write nothing, as the other output pointers are guarded.
+                if supported_ptr.is_null() {
+                    return SQL_SUCCESS;
                 }
-                SQL_SUCCESS
-            }
-            id if functions::is_defined(id) => {
-                let value = functions::individual(id, &capabilities);
-                // SAFETY: the caller supplies one writable SQLUSMALLINT for
-                // an individual selector.
-                unsafe { supported_ptr.write_unaligned(value) };
-                SQL_SUCCESS
-            }
-            _ => {
-                dbc.diags().set(
-                    SqlState::FunctionTypeOutOfRange,
-                    0,
-                    "Function type out of range",
-                );
-                SQL_ERROR
-            }
-        }
-    })
+
+                // The sidecar's `unimplemented_functions` advertisement rides the
+                // handshake; a missing, host-only, or idle-closed environment yields
+                // the default (empty) capabilities, so no override applies.
+                let capabilities = handles::get_env(dbc.env())
+                    .map(|env| env.capabilities())
+                    .unwrap_or_default();
+
+                match function_id {
+                    SQL_API_ALL_FUNCTIONS => {
+                        for index in 0..SQL_API_ALL_FUNCTIONS_SIZE {
+                            let value = functions::all_functions_entry(
+                                index as SQLUSMALLINT,
+                                &capabilities,
+                            );
+                            // SAFETY: the caller supplies a 100-element SQLUSMALLINT
+                            // array for this selector; unaligned writes tolerate an
+                            // application buffer that is not naturally aligned.
+                            unsafe { supported_ptr.add(index).write_unaligned(value) };
+                        }
+                        SQL_SUCCESS
+                    }
+                    SQL_API_ODBC3_ALL_FUNCTIONS => {
+                        for word in 0..SQL_API_ODBC3_ALL_FUNCTIONS_SIZE {
+                            let value = functions::odbc3_all_functions_word(word, &capabilities);
+                            // SAFETY: the caller supplies a 250-word SQLUSMALLINT
+                            // array for this selector; unaligned writes tolerate an
+                            // application buffer that is not naturally aligned.
+                            unsafe { supported_ptr.add(word).write_unaligned(value) };
+                        }
+                        SQL_SUCCESS
+                    }
+                    id if functions::is_defined(id) => {
+                        let value = functions::individual(id, &capabilities);
+                        // SAFETY: the caller supplies one writable SQLUSMALLINT for
+                        // an individual selector.
+                        unsafe { supported_ptr.write_unaligned(value) };
+                        SQL_SUCCESS
+                    }
+                    _ => {
+                        dbc.diags().set(
+                            SqlState::FunctionTypeOutOfRange,
+                            0,
+                            "Function type out of range",
+                        );
+                        SQL_ERROR
+                    }
+                }
+            })
+        },
+        move || {
+            format!(
+                "function_id={function_id} supported_ptr={}",
+                super::trace::pointer(supported_ptr)
+            )
+        },
+    )
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        with_dbc(connection_handle, |cx| {
-            let DbcCtx { dbc_id, dbc } = cx;
-            dbc.diags().clear();
+    super::trace::traced_handle(
+        "SQLDisconnect",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                with_dbc(connection_handle, |cx| {
+                    let DbcCtx { dbc_id, dbc } = cx;
+                    dbc.diags().clear();
 
-            if !dbc.is_connected() {
-                dbc.diags()
-                    .set(SqlState::ConnectionNotOpen, 0, "Connection not open");
-                return SQL_ERROR;
-            }
-
-            if has_pending_need_data(&dbc) {
-                dbc.diags().set(
-                    SqlState::FunctionSequenceError,
-                    0,
-                    "Function sequence error: a statement is in SQL_NEED_DATA",
-                );
-                return SQL_ERROR;
-            }
-
-            let Some(env) = handles::get_env(dbc.env()) else {
-                dbc.diags().set(
-                    SqlState::UnableToConnect,
-                    0,
-                    "The environment is not available",
-                );
-                return SQL_ERROR;
-            };
-
-            // Tear the connection down locally; the sidecar notice is
-            // notification-only and never decides the host state.
-            let teardown = || {
-                if dbc.take_connected() {
-                    env.connection_disconnected();
-                }
-                dbc.clear_refresh_context();
-                dbc.clear_dbms_cache();
-                handles::free_statements(handles::DbcId::from(dbc_id));
-                handles::free_descriptors(handles::DbcId::from(dbc_id));
-            };
-
-            match env.notify(
-                "disconnect",
-                &dbc,
-                |connection_id| request::Body::Disconnect(DisconnectRequest { connection_id }),
-                dbc.attributes().connection_timeout(),
-            ) {
-                NotifyOutcome::Sent | NotifyOutcome::Deferred => {
-                    teardown();
-                    SQL_SUCCESS
-                }
-                NotifyOutcome::Failed(error @ IpcError::Timeout { .. }) => {
-                    // The reference's HYT01 row: the connection is still active.
-                    // Keep the DBC connected and its children for a retry.
-                    finish(
-                        dbc.diags(),
-                        &env,
-                        Err(request_failure(
-                            error,
-                            SqlState::ConnectionTimeoutExpired,
-                            SqlState::CommunicationLinkFailure,
-                            " during disconnect",
-                        )),
-                    )
-                }
-                NotifyOutcome::Failed(error) => {
-                    // The reference's `01002` row: an error occurred during the
-                    // disconnect, but the disconnect succeeded locally. The
-                    // sidecar's own SQLSTATE is superseded by the warning.
-                    if !error.transport_applied_fate() {
-                        env.shutdown();
+                    if !dbc.is_connected() {
+                        dbc.diags()
+                            .set(SqlState::ConnectionNotOpen, 0, "Connection not open");
+                        return SQL_ERROR;
                     }
-                    teardown();
-                    dbc.diags().set(
+
+                    if has_pending_need_data(&dbc) {
+                        dbc.diags().set(
+                            SqlState::FunctionSequenceError,
+                            0,
+                            "Function sequence error: a statement is in SQL_NEED_DATA",
+                        );
+                        return SQL_ERROR;
+                    }
+
+                    let Some(env) = handles::get_env(dbc.env()) else {
+                        dbc.diags().set(
+                            SqlState::UnableToConnect,
+                            0,
+                            "The environment is not available",
+                        );
+                        return SQL_ERROR;
+                    };
+
+                    // Tear the connection down locally; the sidecar notice is
+                    // notification-only and never decides the host state.
+                    let teardown = || {
+                        if dbc.take_connected() {
+                            env.connection_disconnected();
+                        }
+                        dbc.clear_refresh_context();
+                        dbc.clear_dbms_cache();
+                        handles::free_statements(handles::DbcId::from(dbc_id));
+                        handles::free_descriptors(handles::DbcId::from(dbc_id));
+                    };
+
+                    match env.notify(
+                        "disconnect",
+                        &dbc,
+                        |connection_id| {
+                            request::Body::Disconnect(DisconnectRequest { connection_id })
+                        },
+                        dbc.attributes().connection_timeout(),
+                    ) {
+                        NotifyOutcome::Sent | NotifyOutcome::Deferred => {
+                            teardown();
+                            SQL_SUCCESS
+                        }
+                        NotifyOutcome::Failed(error @ IpcError::Timeout { .. }) => {
+                            // The reference's HYT01 row: the connection is still active.
+                            // Keep the DBC connected and its children for a retry.
+                            finish(
+                                dbc.diags(),
+                                &env,
+                                Err(request_failure(
+                                    error,
+                                    SqlState::ConnectionTimeoutExpired,
+                                    SqlState::CommunicationLinkFailure,
+                                    " during disconnect",
+                                )),
+                            )
+                        }
+                        NotifyOutcome::Failed(error) => {
+                            // The reference's `01002` row: an error occurred during the
+                            // disconnect, but the disconnect succeeded locally. The
+                            // sidecar's own SQLSTATE is superseded by the warning.
+                            if !error.transport_applied_fate() {
+                                env.shutdown();
+                            }
+                            teardown();
+                            dbc.diags().set(
                         SqlState::DisconnectError,
                         0,
                         format!("An error occurred during the disconnect, but the disconnect succeeded: {error}"),
                     );
-                    SQL_SUCCESS_WITH_INFO
-                }
-            }
-        })
-    })
+                            SQL_SUCCESS_WITH_INFO
+                        }
+                    }
+                })
+            })
+        },
+        String::new,
+    )
 }
 
 /// Commit or roll back all active operations on a connection or environment.
@@ -850,31 +996,43 @@ pub unsafe extern "system" fn SQLEndTran(
     handle: SQLHANDLE,
     completion_type: SQLSMALLINT,
 ) -> SQLRETURN {
-    // SAFETY: the handle is an opaque registry token and is never
-    // dereferenced; the completion type is a value.
-    guard_with_handle(handle_type, handle, || {
-        let Some(id) = handles::from_handle(handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(object) = handles::get(id) else {
-            return SQL_INVALID_HANDLE;
-        };
+    super::trace::traced_handle(
+        "SQLEndTran",
+        handle_type,
+        handle,
+        // SAFETY: the handle is an opaque registry token and is never
+        // dereferenced; the completion type is a value.
+        || {
+            guard_with_handle(handle_type, handle, || {
+                let Some(id) = handles::from_handle(handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                let Some(object) = handles::get(id) else {
+                    return SQL_INVALID_HANDLE;
+                };
 
-        if handle_type != SQL_HANDLE_ENV && handle_type != SQL_HANDLE_DBC {
-            object.diags().set(
-                SqlState::InvalidAttributeIdentifier,
-                0,
-                format!("Invalid handle type {handle_type}"),
-            );
-            return SQL_ERROR;
-        }
+                if handle_type != SQL_HANDLE_ENV && handle_type != SQL_HANDLE_DBC {
+                    object.diags().set(
+                        SqlState::InvalidAttributeIdentifier,
+                        0,
+                        format!("Invalid handle type {handle_type}"),
+                    );
+                    return SQL_ERROR;
+                }
 
-        match (handle_type, object) {
-            (SQL_HANDLE_ENV, handles::HandleObject::Env(env)) => env.end_tran(completion_type),
-            (SQL_HANDLE_DBC, handles::HandleObject::Dbc(dbc)) => dbc.end_tran(completion_type),
-            _ => SQL_INVALID_HANDLE,
-        }
-    })
+                match (handle_type, object) {
+                    (SQL_HANDLE_ENV, handles::HandleObject::Env(env)) => {
+                        env.end_tran(completion_type)
+                    }
+                    (SQL_HANDLE_DBC, handles::HandleObject::Dbc(dbc)) => {
+                        dbc.end_tran(completion_type)
+                    }
+                    _ => SQL_INVALID_HANDLE,
+                }
+            })
+        },
+        move || format!("handle_type={handle_type} completion_type={completion_type}"),
+    )
 }
 
 // -------------------------------------------------------------------------
@@ -886,17 +1044,45 @@ pub unsafe extern "system" fn SQLAllocConnect(
     environment_handle: SQLHENV,
     connection_handle: *mut SQLHDBC,
 ) -> SQLRETURN {
-    // SAFETY: the application guarantees a null or writable `connection_handle`
-    // pointer, and the environment handle is only used as an opaque token.
-    guard(|| unsafe {
-        super::allocation::SQLAllocHandle(SQL_HANDLE_DBC, environment_handle, connection_handle)
-    })
+    super::trace::traced_handle(
+        "SQLAllocConnect",
+        SQL_HANDLE_ENV,
+        environment_handle,
+        // SAFETY: the application guarantees a null or writable
+        // `connection_handle` pointer, and the environment handle is only used
+        // as an opaque token.
+        || {
+            guard(|| unsafe {
+                // SAFETY: the application guarantees a null or writable
+                // `connection_handle` pointer, and the environment handle is
+                // only used as an opaque token.
+                super::allocation::alloc_handle_impl(
+                    SQL_HANDLE_DBC,
+                    environment_handle,
+                    connection_handle,
+                )
+            })
+        },
+        move || {
+            format!(
+                "connection_handle={}",
+                super::trace::pointer(connection_handle)
+            )
+        },
+    )
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLFreeConnect(connection_handle: SQLHDBC) -> SQLRETURN {
-    // SAFETY: the handle is only used as an opaque token and never dereferenced.
-    guard(|| unsafe { super::allocation::SQLFreeHandle(SQL_HANDLE_DBC, connection_handle) })
+    super::trace::traced_handle(
+        "SQLFreeConnect",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        // SAFETY: the handle is only used as an opaque token and never
+        // dereferenced.
+        || guard(|| super::allocation::free_handle_impl(SQL_HANDLE_DBC, connection_handle)),
+        String::new,
+    )
 }
 
 /// Whether a `DriverCompletion` value is one of the four ODBC 3.x values.
@@ -943,12 +1129,25 @@ pub unsafe extern "system" fn SQLSetConnectAttr(
     value_pointer: SQLPOINTER,
     string_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        // SAFETY: the caller guarantees the pointer/length pair is valid.
-        unsafe {
-            set_connect_attr::<Ansi>(connection_handle, attribute, value_pointer, string_length)
-        }
-    })
+    super::trace::traced_handle(
+        "SQLSetConnectAttr",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                // SAFETY: the caller guarantees the pointer/length pair is valid.
+                unsafe {
+                    set_connect_attr::<Ansi>(
+                        connection_handle,
+                        attribute,
+                        value_pointer,
+                        string_length,
+                    )
+                }
+            })
+        },
+        move || super::trace::set_connect_attr_args(attribute, value_pointer, string_length, false),
+    )
 }
 
 /// `SQLSetConnectAttrW`: the wide form of `SQLSetConnectAttr`.
@@ -968,12 +1167,25 @@ pub unsafe extern "system" fn SQLSetConnectAttrW(
     value_pointer: SQLPOINTER,
     string_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        // SAFETY: the caller guarantees the wide pointer/length pair is valid.
-        unsafe {
-            set_connect_attr::<Wide>(connection_handle, attribute, value_pointer, string_length)
-        }
-    })
+    super::trace::traced_handle(
+        "SQLSetConnectAttrW",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                // SAFETY: the caller guarantees the wide pointer/length pair is valid.
+                unsafe {
+                    set_connect_attr::<Wide>(
+                        connection_handle,
+                        attribute,
+                        value_pointer,
+                        string_length,
+                    )
+                }
+            })
+        },
+        move || super::trace::set_connect_attr_args(attribute, value_pointer, string_length, true),
+    )
 }
 
 /// Shared body of `SQLSetConnectAttr` / `SQLSetConnectAttrW`.
@@ -1062,7 +1274,10 @@ unsafe fn set_connect_attr<E: OdbcText>(
             // SAFETY: the caller guarantees the pointer/length pair is valid.
             let read = unsafe { E::read_value(value_pointer, string_length) };
             match read {
-                Ok(text) => set_attribute_request::Value::Text(text),
+                Ok(text) => {
+                    crate::trace::note_text("value", &text);
+                    set_attribute_request::Value::Text(text)
+                }
                 Err(error) => {
                     dbc.diags().set(
                         SqlState::InvalidStringOrBufferLength,
@@ -1121,18 +1336,32 @@ pub unsafe extern "system" fn SQLGetConnectAttr(
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        // SAFETY: the caller guarantees the output buffers.
-        unsafe {
-            get_connect_attr::<Ansi>(
-                connection_handle,
-                attribute,
-                value_pointer,
-                buffer_length,
-                string_length_pointer,
+    super::trace::traced_handle(
+        "SQLGetConnectAttr",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                // SAFETY: the caller guarantees the output buffers.
+                unsafe {
+                    get_connect_attr::<Ansi>(
+                        connection_handle,
+                        attribute,
+                        value_pointer,
+                        buffer_length,
+                        string_length_pointer,
+                    )
+                }
+            })
+        },
+        move || {
+            format!(
+                "attr={attribute} value={} length={buffer_length} string_length={}",
+                super::trace::pointer(value_pointer),
+                super::trace::pointer(string_length_pointer)
             )
-        }
-    })
+        },
+    )
 }
 
 /// `SQLGetConnectAttrW`: the wide form of `SQLGetConnectAttr`.
@@ -1153,18 +1382,32 @@ pub unsafe extern "system" fn SQLGetConnectAttrW(
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        // SAFETY: the caller guarantees the output buffers.
-        unsafe {
-            get_connect_attr::<Wide>(
-                connection_handle,
-                attribute,
-                value_pointer,
-                buffer_length,
-                string_length_pointer,
+    super::trace::traced_handle(
+        "SQLGetConnectAttrW",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                // SAFETY: the caller guarantees the output buffers.
+                unsafe {
+                    get_connect_attr::<Wide>(
+                        connection_handle,
+                        attribute,
+                        value_pointer,
+                        buffer_length,
+                        string_length_pointer,
+                    )
+                }
+            })
+        },
+        move || {
+            format!(
+                "attr={attribute} value={} length={buffer_length} string_length={}",
+                super::trace::pointer(value_pointer),
+                super::trace::pointer(string_length_pointer)
             )
-        }
-    })
+        },
+    )
 }
 
 /// Shared body of `SQLGetConnectAttr` / `SQLGetConnectAttrW`.
@@ -1292,92 +1535,108 @@ pub unsafe extern "system" fn SQLNativeSql(
     buffer_length: SQLINTEGER,
     text_length_2: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        dbc.diags().clear();
+    super::trace::traced_handle(
+        "SQLNativeSql",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                dbc.diags().clear();
 
-        if !dbc.is_connected() {
-            dbc.diags()
-                .set(SqlState::ConnectionNotOpen, 0, "Connection not open");
-            return SQL_ERROR;
-        }
+                if !dbc.is_connected() {
+                    dbc.diags()
+                        .set(SqlState::ConnectionNotOpen, 0, "Connection not open");
+                    return SQL_ERROR;
+                }
 
-        if in_statement_text.is_null() {
-            dbc.diags().set(
-                SqlState::InvalidUseOfNullPointer,
-                0,
-                "Invalid use of null pointer",
-            );
-            return SQL_ERROR;
-        }
-        if text_length_1 < 0 && text_length_1 != SQL_NTS as SQLINTEGER {
-            dbc.diags().invalid_length();
-            return SQL_ERROR;
-        }
-        if !out_statement_text.is_null() && buffer_length < 0 {
-            dbc.diags().invalid_length();
-            return SQL_ERROR;
-        }
+                if in_statement_text.is_null() {
+                    dbc.diags().set(
+                        SqlState::InvalidUseOfNullPointer,
+                        0,
+                        "Invalid use of null pointer",
+                    );
+                    return SQL_ERROR;
+                }
+                if text_length_1 < 0 && text_length_1 != SQL_NTS as SQLINTEGER {
+                    dbc.diags().invalid_length();
+                    return SQL_ERROR;
+                }
+                if !out_statement_text.is_null() && buffer_length < 0 {
+                    dbc.diags().invalid_length();
+                    return SQL_ERROR;
+                }
 
-        // SAFETY: the caller guarantees the input pointer/length pair is
-        // readable.
-        let text = match unsafe { read_bytes(in_statement_text, text_length_1) } {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                dbc.diags().invalid_length();
-                return SQL_ERROR;
-            }
-        };
-        // Return the text the host would put on the wire: the normalized ANSI
-        // form of the application's CP_ACP bytes, or the raw text when the
-        // sidecar opted out (ADR 0017 §2, §7, ADR 0022 §4). Invalid input is
-        // `22018` in both modes and writes neither output nor length.
-        let mode = native_sql_mode(&dbc);
-        let text = match dbc.normalizer().normalize_ansi(&text, mode) {
-            Some(text) => text,
-            None => {
-                dbc.diags().set(
-                    SqlState::InvalidCharacterValueForCast,
-                    0,
-                    "Invalid character value for cast specification",
-                );
-                return SQL_ERROR;
-            }
-        };
-        let text = encode_ansi(&text);
+                // SAFETY: the caller guarantees the input pointer/length pair is
+                // readable.
+                let text = match unsafe { read_bytes(in_statement_text, text_length_1) } {
+                    Ok(bytes) => bytes,
+                    Err(_) => {
+                        dbc.diags().invalid_length();
+                        return SQL_ERROR;
+                    }
+                };
+                crate::trace::note_text("in_statement_text", &crate::platform::decode_ansi(&text));
+                // Return the text the host would put on the wire: the normalized ANSI
+                // form of the application's CP_ACP bytes, or the raw text when the
+                // sidecar opted out (ADR 0017 §2, §7, ADR 0022 §4). Invalid input is
+                // `22018` in both modes and writes neither output nor length.
+                let mode = native_sql_mode(&dbc);
+                let text = match dbc.normalizer().normalize_ansi(&text, mode) {
+                    Some(text) => text,
+                    None => {
+                        dbc.diags().set(
+                            SqlState::InvalidCharacterValueForCast,
+                            0,
+                            "Invalid character value for cast specification",
+                        );
+                        return SQL_ERROR;
+                    }
+                };
+                let text = encode_ansi(&text);
 
-        let full_length = text.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER;
-        if !text_length_2.is_null() {
-            // SAFETY: the caller supplies a writable SQLINTEGER (or null).
-            unsafe { text_length_2.write_unaligned(full_length) };
-        }
+                let full_length = text.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER;
+                if !text_length_2.is_null() {
+                    // SAFETY: the caller supplies a writable SQLINTEGER (or null).
+                    unsafe { text_length_2.write_unaligned(full_length) };
+                }
 
-        if out_statement_text.is_null() {
-            return SQL_SUCCESS;
-        }
+                if out_statement_text.is_null() {
+                    return SQL_SUCCESS;
+                }
 
-        let capacity = (buffer_length as usize).saturating_sub(1);
-        let copied = text.len().min(capacity);
-        // SAFETY: the caller guarantees `BufferLength` writable bytes; the
-        // copied prefix plus the terminator fit within that buffer.
-        unsafe {
-            if copied > 0 {
-                std::ptr::copy_nonoverlapping(text.as_ptr(), out_statement_text, copied);
-            }
-            if buffer_length > 0 {
-                out_statement_text.add(copied).write_unaligned(0);
-            }
-        }
+                let capacity = (buffer_length as usize).saturating_sub(1);
+                let copied = text.len().min(capacity);
+                // SAFETY: the caller guarantees `BufferLength` writable bytes; the
+                // copied prefix plus the terminator fit within that buffer.
+                unsafe {
+                    if copied > 0 {
+                        std::ptr::copy_nonoverlapping(text.as_ptr(), out_statement_text, copied);
+                    }
+                    if buffer_length > 0 {
+                        out_statement_text.add(copied).write_unaligned(0);
+                    }
+                }
 
-        if full_length >= buffer_length {
-            dbc.diags().truncated_warning();
-            SQL_SUCCESS_WITH_INFO
-        } else {
-            SQL_SUCCESS
-        }
-    })
+                if full_length >= buffer_length {
+                    dbc.diags().truncated_warning();
+                    SQL_SUCCESS_WITH_INFO
+                } else {
+                    SQL_SUCCESS
+                }
+            })
+        },
+        move || {
+            format!(
+                "in_statement_text={} out_statement_text={} buffer_length={buffer_length} text_length_2={}",
+                super::trace::ansi_arg(in_statement_text, text_length_1, "in_statement_text"),
+                super::trace::pointer(out_statement_text),
+                super::trace::pointer(text_length_2)
+            )
+        },
+    )
 }
 
 /// `SQLNativeSqlW`: return the SQL text the host would put on the wire,
@@ -1407,82 +1666,98 @@ pub unsafe extern "system" fn SQLNativeSqlW(
     buffer_length: SQLINTEGER,
     text_length_2: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        dbc.diags().clear();
+    super::trace::traced_handle(
+        "SQLNativeSqlW",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                dbc.diags().clear();
 
-        if !dbc.is_connected() {
-            dbc.diags()
-                .set(SqlState::ConnectionNotOpen, 0, "Connection not open");
-            return SQL_ERROR;
-        }
+                if !dbc.is_connected() {
+                    dbc.diags()
+                        .set(SqlState::ConnectionNotOpen, 0, "Connection not open");
+                    return SQL_ERROR;
+                }
 
-        if in_statement_text.is_null() {
-            dbc.diags().set(
-                SqlState::InvalidUseOfNullPointer,
-                0,
-                "Invalid use of null pointer",
-            );
-            return SQL_ERROR;
-        }
-        if text_length_1 < 0 && text_length_1 != SQL_NTS as SQLINTEGER {
-            dbc.diags().invalid_length();
-            return SQL_ERROR;
-        }
-        if !out_statement_text.is_null() && buffer_length < 0 {
-            dbc.diags().invalid_length();
-            return SQL_ERROR;
-        }
+                if in_statement_text.is_null() {
+                    dbc.diags().set(
+                        SqlState::InvalidUseOfNullPointer,
+                        0,
+                        "Invalid use of null pointer",
+                    );
+                    return SQL_ERROR;
+                }
+                if text_length_1 < 0 && text_length_1 != SQL_NTS as SQLINTEGER {
+                    dbc.diags().invalid_length();
+                    return SQL_ERROR;
+                }
+                if !out_statement_text.is_null() && buffer_length < 0 {
+                    dbc.diags().invalid_length();
+                    return SQL_ERROR;
+                }
 
-        // SAFETY: the caller guarantees the input pointer/length pair is
-        // readable. The units are kept as supplied so a lone surrogate is
-        // preserved, matching the captured unit-boundary behavior.
-        let units = match unsafe { read_wide_units(in_statement_text, text_length_1) } {
-            Ok(units) => units,
-            Err(_) => {
-                dbc.diags().invalid_length();
-                return SQL_ERROR;
-            }
-        };
-        // Return the units the host would put on the wire: the normalized ANSI
-        // form of the application's units, or the raw units when the sidecar
-        // opted out (ADR 0017 §2, §7, ADR 0022 §4). Normalization preserves
-        // lone surrogates in both modes.
-        let mode = native_sql_mode(&dbc);
-        let units = dbc.normalizer().normalize_units(&units, mode);
+                // SAFETY: the caller guarantees the input pointer/length pair is
+                // readable. The units are kept as supplied so a lone surrogate is
+                // preserved, matching the captured unit-boundary behavior.
+                let units = match unsafe { read_wide_units(in_statement_text, text_length_1) } {
+                    Ok(units) => units,
+                    Err(_) => {
+                        dbc.diags().invalid_length();
+                        return SQL_ERROR;
+                    }
+                };
+                crate::trace::note_text("in_statement_text", &String::from_utf16_lossy(&units));
+                // Return the units the host would put on the wire: the normalized ANSI
+                // form of the application's units, or the raw units when the sidecar
+                // opted out (ADR 0017 §2, §7, ADR 0022 §4). Normalization preserves
+                // lone surrogates in both modes.
+                let mode = native_sql_mode(&dbc);
+                let units = dbc.normalizer().normalize_units(&units, mode);
 
-        let full_length = units.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER;
-        if !text_length_2.is_null() {
-            // SAFETY: the caller supplies a writable SQLINTEGER (or null).
-            unsafe { text_length_2.write_unaligned(full_length) };
-        }
+                let full_length = units.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER;
+                if !text_length_2.is_null() {
+                    // SAFETY: the caller supplies a writable SQLINTEGER (or null).
+                    unsafe { text_length_2.write_unaligned(full_length) };
+                }
 
-        if out_statement_text.is_null() {
-            return SQL_SUCCESS;
-        }
+                if out_statement_text.is_null() {
+                    return SQL_SUCCESS;
+                }
 
-        let capacity = (buffer_length as usize).saturating_sub(1);
-        let copied = units.len().min(capacity);
-        // SAFETY: the caller guarantees `BufferLength` writable units; the
-        // copied prefix plus the terminator fit within that buffer.
-        unsafe {
-            if copied > 0 {
-                std::ptr::copy_nonoverlapping(units.as_ptr(), out_statement_text, copied);
-            }
-            if buffer_length > 0 {
-                out_statement_text.add(copied).write_unaligned(0);
-            }
-        }
+                let capacity = (buffer_length as usize).saturating_sub(1);
+                let copied = units.len().min(capacity);
+                // SAFETY: the caller guarantees `BufferLength` writable units; the
+                // copied prefix plus the terminator fit within that buffer.
+                unsafe {
+                    if copied > 0 {
+                        std::ptr::copy_nonoverlapping(units.as_ptr(), out_statement_text, copied);
+                    }
+                    if buffer_length > 0 {
+                        out_statement_text.add(copied).write_unaligned(0);
+                    }
+                }
 
-        if full_length >= buffer_length {
-            dbc.diags().truncated_warning();
-            SQL_SUCCESS_WITH_INFO
-        } else {
-            SQL_SUCCESS
-        }
-    })
+                if full_length >= buffer_length {
+                    dbc.diags().truncated_warning();
+                    SQL_SUCCESS_WITH_INFO
+                } else {
+                    SQL_SUCCESS
+                }
+            })
+        },
+        move || {
+            format!(
+                "in_statement_text={} out_statement_text={} buffer_length={buffer_length} text_length_2={}",
+                super::trace::wide_arg(in_statement_text, text_length_1, "in_statement_text"),
+                super::trace::pointer(out_statement_text),
+                super::trace::pointer(text_length_2)
+            )
+        },
+    )
 }
 
 #[cfg(test)]

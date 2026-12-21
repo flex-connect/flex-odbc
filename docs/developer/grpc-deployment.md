@@ -78,6 +78,8 @@ its `%VAR%` references expanded by the host.
 | `SidecarLaunchTimeoutMs` | no | decimal milliseconds; absent or empty is 10000, `0` disables the readiness deadline |
 | `SidecarIdleTimeoutMs` | no | decimal milliseconds; absent or empty is 300000, `0` disables the idle stop; read only in launch mode |
 | `SidecarLaunchSha256` | no | optional SHA-256 pin of the launch executable: 64 hexadecimal characters (case-insensitive), ASCII-trimmed; absent, empty, or whitespace-only means no pin; read only in launch mode |
+| `TraceFile` | no | path to the driver-owned call trace file; absolute or relative to the DLL directory; absent or empty disables tracing; read in launch and non-launch modes; diagnostic-only |
+| `TraceMaxBytes` | no | decimal bytes; absent, empty, malformed, or non-positive is 10485760; clamped to 1024..=1073741824; read in launch and non-launch modes; diagnostic-only |
 
 Paths are absolute, or relative to the DLL directory. The CWD is never the
 base, and there is no `~` expansion; a path value stored in a `REG_EXPAND_SZ`
@@ -86,11 +88,11 @@ value has its `%VAR%` references expanded as stated above. Outside launch mode,
 `transport.token` or `transport.token.env` is ignored.
 
 Launch mode reads only `ProtocolType`, `SidecarLaunchExecutable`,
-`SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, `SidecarIdleTimeoutMs`, and
-`SidecarLaunchSha256`. A present value of any
-other transport key is ignored there, even when it is malformed, so a key
-switched to launch mode does not need its old endpoint or material values
-removed.
+`SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, `SidecarIdleTimeoutMs`,
+`SidecarLaunchSha256`, and the diagnostic-only `TraceFile`/`TraceMaxBytes`. A
+present value of any other transport key is ignored there, even when it is
+malformed, so a key switched to launch mode does not need its old endpoint or
+material values removed.
 
 `TransportIdleTimeoutMs` bounds the host's idle close: with no request in
 flight and no connected connection, the channel closes after that interval and

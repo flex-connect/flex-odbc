@@ -23,41 +23,60 @@ pub unsafe extern "system" fn SQLSetCursorName(
     cursor_name: *mut SQLCHAR,
     name_length: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLSetCursorName",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
 
-        if cursor_name.is_null() {
-            stmt.diags().set(
-                SqlState::InvalidUseOfNullPointer,
-                0,
-                "Invalid use of null pointer",
-            );
-            return SQL_ERROR;
-        }
+                if cursor_name.is_null() {
+                    stmt.diags().set(
+                        SqlState::InvalidUseOfNullPointer,
+                        0,
+                        "Invalid use of null pointer",
+                    );
+                    return SQL_ERROR;
+                }
 
-        if name_length < 0 && name_length != SQL_NTS {
-            stmt.diags().invalid_length();
-            return SQL_ERROR;
-        }
+                if name_length < 0 && name_length != SQL_NTS {
+                    stmt.diags().invalid_length();
+                    return SQL_ERROR;
+                }
 
-        // SAFETY: the caller guarantees the buffer is readable for
-        // `name_length` bytes, or NUL-terminated for SQL_NTS.
-        let name = match unsafe { read_string(cursor_name, SQLINTEGER::from(name_length)) } {
-            Ok(name) => name,
-            Err(error) => {
-                stmt.diags().invalid_length_detail(error);
-                return SQL_ERROR;
-            }
-        };
+                // SAFETY: the caller guarantees the buffer is readable for
+                // `name_length` bytes, or NUL-terminated for SQL_NTS.
+                let name = match unsafe { read_string(cursor_name, SQLINTEGER::from(name_length)) }
+                {
+                    Ok(name) => name,
+                    Err(error) => {
+                        stmt.diags().invalid_length_detail(error);
+                        return SQL_ERROR;
+                    }
+                };
+                crate::trace::note_text("cursor_name", &name);
 
-        stmt.set_cursor_name(&dbc, stmt_id, &name)
-    })
+                stmt.set_cursor_name(&dbc, stmt_id, &name)
+            })
+        },
+        move || {
+            format!(
+                "cursor_name={} name_length={name_length}",
+                crate::odbc::ffi::trace::ansi_arg(
+                    cursor_name,
+                    SQLINTEGER::from(name_length),
+                    "cursor_name"
+                )
+            )
+        },
+    )
 }
 
 /// Set the name of the cursor associated with the statement, wide form.
@@ -77,41 +96,60 @@ pub unsafe extern "system" fn SQLSetCursorNameW(
     cursor_name: *mut SQLWCHAR,
     name_length: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLSetCursorNameW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
 
-        if cursor_name.is_null() {
-            stmt.diags().set(
-                SqlState::InvalidUseOfNullPointer,
-                0,
-                "Invalid use of null pointer",
-            );
-            return SQL_ERROR;
-        }
+                if cursor_name.is_null() {
+                    stmt.diags().set(
+                        SqlState::InvalidUseOfNullPointer,
+                        0,
+                        "Invalid use of null pointer",
+                    );
+                    return SQL_ERROR;
+                }
 
-        if name_length < 0 && name_length != SQL_NTS {
-            stmt.diags().invalid_length();
-            return SQL_ERROR;
-        }
+                if name_length < 0 && name_length != SQL_NTS {
+                    stmt.diags().invalid_length();
+                    return SQL_ERROR;
+                }
 
-        // SAFETY: the caller guarantees the buffer is readable for
-        // `name_length` units, or NUL-terminated for SQL_NTS.
-        let name = match unsafe { read_wide_string(cursor_name, SQLINTEGER::from(name_length)) } {
-            Ok(name) => name,
-            Err(error) => {
-                stmt.diags().invalid_length_detail(error);
-                return SQL_ERROR;
-            }
-        };
+                // SAFETY: the caller guarantees the buffer is readable for
+                // `name_length` units, or NUL-terminated for SQL_NTS.
+                let name =
+                    match unsafe { read_wide_string(cursor_name, SQLINTEGER::from(name_length)) } {
+                        Ok(name) => name,
+                        Err(error) => {
+                            stmt.diags().invalid_length_detail(error);
+                            return SQL_ERROR;
+                        }
+                    };
+                crate::trace::note_text("cursor_name", &name);
 
-        stmt.set_cursor_name_wide(&dbc, stmt_id, &name)
-    })
+                stmt.set_cursor_name_wide(&dbc, stmt_id, &name)
+            })
+        },
+        move || {
+            format!(
+                "cursor_name={} name_length={name_length}",
+                crate::odbc::ffi::trace::wide_arg(
+                    cursor_name,
+                    SQLINTEGER::from(name_length),
+                    "cursor_name"
+                )
+            )
+        },
+    )
 }
 
 /// Copy a cursor name into an ANSI output buffer without splitting an encoded
@@ -221,41 +259,57 @@ pub unsafe extern "system" fn SQLGetCursorName(
     buffer_length: SQLSMALLINT,
     name_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLGetCursorName",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
 
-        if buffer_length < 0 {
-            stmt.diags().invalid_length();
-            return SQL_ERROR;
-        }
+                if buffer_length < 0 {
+                    stmt.diags().invalid_length();
+                    return SQL_ERROR;
+                }
 
-        let name = stmt.effective_cursor_name();
-        // `NameLengthPtr` counts characters, excluding the terminator; the
-        // ANSI buffer is encoded in the active code page.
-        let full_length = name.chars().count().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
-        if !name_length.is_null() {
-            // SAFETY: checked non-null above.
-            unsafe { *name_length = full_length };
-        }
+                let name = stmt.effective_cursor_name();
+                // `NameLengthPtr` counts characters, excluding the terminator; the
+                // ANSI buffer is encoded in the active code page.
+                let full_length =
+                    name.chars().count().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
+                if !name_length.is_null() {
+                    // SAFETY: checked non-null above.
+                    unsafe { *name_length = full_length };
+                }
 
-        if cursor_name.is_null() {
-            return SQL_SUCCESS;
-        }
+                if cursor_name.is_null() {
+                    return SQL_SUCCESS;
+                }
 
-        // SAFETY: the caller guarantees `buffer_length` writable bytes and the
-        // null pointer was handled above.
-        let return_code = unsafe { write_ansi_whole_chars(cursor_name, buffer_length, &name) };
-        if return_code == SQL_SUCCESS_WITH_INFO {
-            stmt.diags().truncated_warning();
-        }
-        return_code
-    })
+                // SAFETY: the caller guarantees `buffer_length` writable bytes and the
+                // null pointer was handled above.
+                let return_code =
+                    unsafe { write_ansi_whole_chars(cursor_name, buffer_length, &name) };
+                if return_code == SQL_SUCCESS_WITH_INFO {
+                    stmt.diags().truncated_warning();
+                }
+                return_code
+            })
+        },
+        move || {
+            format!(
+                "cursor_name={} buffer_length={buffer_length} name_length={}",
+                crate::odbc::ffi::trace::pointer(cursor_name),
+                crate::odbc::ffi::trace::pointer(name_length)
+            )
+        },
+    )
 }
 
 /// Return the name of the cursor associated with the statement, wide form.
@@ -279,40 +333,56 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
     buffer_length: SQLSMALLINT,
     name_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLGetCursorNameW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
 
-        if buffer_length < 0 {
-            stmt.diags().invalid_length();
-            return SQL_ERROR;
-        }
+                if buffer_length < 0 {
+                    stmt.diags().invalid_length();
+                    return SQL_ERROR;
+                }
 
-        let name = stmt.effective_cursor_name();
-        // `NameLengthPtr` counts SQLWCHAR units, excluding the terminator.
-        let full_length = name.encode_utf16().count().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
-        if !name_length.is_null() {
-            // SAFETY: checked non-null above.
-            unsafe { *name_length = full_length };
-        }
+                let name = stmt.effective_cursor_name();
+                // `NameLengthPtr` counts SQLWCHAR units, excluding the terminator.
+                let full_length =
+                    name.encode_utf16().count().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
+                if !name_length.is_null() {
+                    // SAFETY: checked non-null above.
+                    unsafe { *name_length = full_length };
+                }
 
-        if cursor_name.is_null() {
-            return SQL_SUCCESS;
-        }
+                if cursor_name.is_null() {
+                    return SQL_SUCCESS;
+                }
 
-        // SAFETY: the caller guarantees `buffer_length` writable units and the
-        // null pointer was handled above.
-        let return_code = unsafe { write_wide_cursor_name(cursor_name, buffer_length, &name) };
-        if return_code == SQL_SUCCESS_WITH_INFO {
-            stmt.diags().truncated_warning();
-        }
-        return_code
-    })
+                // SAFETY: the caller guarantees `buffer_length` writable units and the
+                // null pointer was handled above.
+                let return_code =
+                    unsafe { write_wide_cursor_name(cursor_name, buffer_length, &name) };
+                if return_code == SQL_SUCCESS_WITH_INFO {
+                    stmt.diags().truncated_warning();
+                }
+                return_code
+            })
+        },
+        move || {
+            format!(
+                "cursor_name={} buffer_length={buffer_length} name_length={}",
+                crate::odbc::ffi::trace::pointer(cursor_name),
+                crate::odbc::ffi::trace::pointer(name_length)
+            )
+        },
+    )
 }
 
 /// Close the cursor opened on the statement and discard pending results.
@@ -324,30 +394,38 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
 /// no cursor).
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLCloseCursor",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
 
-        if !stmt.has_open_cursor() {
-            stmt.diags().set(
-                SqlState::InvalidCursorState,
-                0,
-                "Invalid cursor state: the statement has no open cursor",
-            );
-            return SQL_ERROR;
-        }
-        let Some(env) = handles::get_env(dbc.env()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // Closing the cursor returns the statement to its prepared state (with
-        // the prepare-time IRD) or, for a direct execute, to idle.
-        release_cursor(&stmt, &dbc, &env, stmt_id)
-    })
+                if !stmt.has_open_cursor() {
+                    stmt.diags().set(
+                        SqlState::InvalidCursorState,
+                        0,
+                        "Invalid cursor state: the statement has no open cursor",
+                    );
+                    return SQL_ERROR;
+                }
+                let Some(env) = handles::get_env(dbc.env()) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                // Closing the cursor returns the statement to its prepared state (with
+                // the prepare-time IRD) or, for a direct execute, to idle.
+                release_cursor(&stmt, &dbc, &env, stmt_id)
+            })
+        },
+        String::new,
+    )
 }
 
 /// Close the cursor, release bindings or parameters, or drop the statement
@@ -361,59 +439,67 @@ pub unsafe extern "system" fn SQLFreeStmt(
     statement_handle: SQLHSTMT,
     option: SQLUSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
-
-        match option {
-            SQL_CLOSE => {
-                // Closing an open cursor releases the sidecar cursor state and
-                // discards pending results; a later SQLFetch finds no open
-                // cursor (`HY010`). A prepared statement keeps its query and
-                // returns to the prepared IRD. With no cursor open the option
-                // has no effect and sends nothing.
-                if !stmt.has_open_cursor() {
-                    return SQL_SUCCESS;
-                }
-                let Some(env) = handles::get_env(dbc.env()) else {
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLFreeStmt",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
-                release_cursor(&stmt, &dbc, &env, stmt_id)
-            }
-            // Unbind the ordinary columns and reset SQL_DESC_COUNT to 0; the
-            // bookmark record and its binding are kept. With nothing bound this
-            // still succeeds.
-            SQL_UNBIND => {
-                stmt.effective_ard().clear_bindings();
-                SQL_SUCCESS
-            }
-            // Release every parameter binding; with nothing bound this still
-            // succeeds. `SQL_DESC_COUNT` of the APD returns to 0.
-            SQL_RESET_PARAMS => {
-                stmt.effective_apd().clear_parameters();
-                stmt.ipd().clear_parameters();
-                SQL_SUCCESS
-            }
-            SQL_DROP => {
-                // Release the sidecar statement and invalidate the token.
-                notify_free_stmt(stmt_id);
-                handles::free(SQL_HANDLE_STMT, statement_handle)
-            }
-            _ => {
-                stmt.diags().set(
-                    SqlState::InvalidAttributeIdentifier,
-                    0,
-                    "Option type out of range",
-                );
-                SQL_ERROR
-            }
-        }
-    })
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
+
+                match option {
+                    SQL_CLOSE => {
+                        // Closing an open cursor releases the sidecar cursor state and
+                        // discards pending results; a later SQLFetch finds no open
+                        // cursor (`HY010`). A prepared statement keeps its query and
+                        // returns to the prepared IRD. With no cursor open the option
+                        // has no effect and sends nothing.
+                        if !stmt.has_open_cursor() {
+                            return SQL_SUCCESS;
+                        }
+                        let Some(env) = handles::get_env(dbc.env()) else {
+                            return SQL_INVALID_HANDLE;
+                        };
+                        release_cursor(&stmt, &dbc, &env, stmt_id)
+                    }
+                    // Unbind the ordinary columns and reset SQL_DESC_COUNT to 0; the
+                    // bookmark record and its binding are kept. With nothing bound this
+                    // still succeeds.
+                    SQL_UNBIND => {
+                        stmt.effective_ard().clear_bindings();
+                        SQL_SUCCESS
+                    }
+                    // Release every parameter binding; with nothing bound this still
+                    // succeeds. `SQL_DESC_COUNT` of the APD returns to 0.
+                    SQL_RESET_PARAMS => {
+                        stmt.effective_apd().clear_parameters();
+                        stmt.ipd().clear_parameters();
+                        SQL_SUCCESS
+                    }
+                    SQL_DROP => {
+                        // Release the sidecar statement and invalidate the token.
+                        notify_free_stmt(stmt_id);
+                        handles::free(SQL_HANDLE_STMT, statement_handle)
+                    }
+                    _ => {
+                        stmt.diags().set(
+                            SqlState::InvalidAttributeIdentifier,
+                            0,
+                            "Option type out of range",
+                        );
+                        SQL_ERROR
+                    }
+                }
+            })
+        },
+        move || format!("option={option}"),
+    )
 }
 
 // -------------------------------------------------------------------------
@@ -428,10 +514,20 @@ pub unsafe extern "system" fn SQLSetStmtAttr(
     value_pointer: SQLPOINTER,
     _string_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: the caller guarantees the handle and value pointer.
-        unsafe { set_stmt_attr(statement_handle, attribute, value_pointer) }
-    })
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLSetStmtAttr",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: the caller guarantees the handle and value pointer.
+                unsafe { set_stmt_attr(statement_handle, attribute, value_pointer) }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::set_stmt_attr_args(attribute, value_pointer, _string_length)
+        },
+    )
 }
 
 /// `SQLSetStmtAttrW`: the wide form of `SQLSetStmtAttr`.
@@ -447,10 +543,20 @@ pub unsafe extern "system" fn SQLSetStmtAttrW(
     value_pointer: SQLPOINTER,
     _string_length: SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: the caller guarantees the handle and value pointer.
-        unsafe { set_stmt_attr(statement_handle, attribute, value_pointer) }
-    })
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLSetStmtAttrW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: the caller guarantees the handle and value pointer.
+                unsafe { set_stmt_attr(statement_handle, attribute, value_pointer) }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::set_stmt_attr_args(attribute, value_pointer, _string_length)
+        },
+    )
 }
 
 /// Apply `SQLSetStmtAttr` to `SQL_ATTR_APP_ROW_DESC` or
@@ -739,18 +845,32 @@ pub unsafe extern "system" fn SQLGetStmtAttr(
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: the caller guarantees the output buffers.
-        unsafe {
-            get_stmt_attr(
-                statement_handle,
-                attribute,
-                value_pointer,
-                buffer_length,
-                string_length_pointer,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLGetStmtAttr",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: the caller guarantees the output buffers.
+                unsafe {
+                    get_stmt_attr(
+                        statement_handle,
+                        attribute,
+                        value_pointer,
+                        buffer_length,
+                        string_length_pointer,
+                    )
+                }
+            })
+        },
+        move || {
+            format!(
+                "attr={attribute} value={} length={buffer_length} string_length={}",
+                crate::odbc::ffi::trace::pointer(value_pointer),
+                crate::odbc::ffi::trace::pointer(string_length_pointer)
             )
-        }
-    })
+        },
+    )
 }
 
 /// `SQLGetStmtAttrW`: the wide form of `SQLGetStmtAttr`.
@@ -767,18 +887,32 @@ pub unsafe extern "system" fn SQLGetStmtAttrW(
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: the caller guarantees the output buffers.
-        unsafe {
-            get_stmt_attr(
-                statement_handle,
-                attribute,
-                value_pointer,
-                buffer_length,
-                string_length_pointer,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLGetStmtAttrW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: the caller guarantees the output buffers.
+                unsafe {
+                    get_stmt_attr(
+                        statement_handle,
+                        attribute,
+                        value_pointer,
+                        buffer_length,
+                        string_length_pointer,
+                    )
+                }
+            })
+        },
+        move || {
+            format!(
+                "attr={attribute} value={} length={buffer_length} string_length={}",
+                crate::odbc::ffi::trace::pointer(value_pointer),
+                crate::odbc::ffi::trace::pointer(string_length_pointer)
             )
-        }
-    })
+        },
+    )
 }
 
 /// Shared body of `SQLGetStmtAttr` / `SQLGetStmtAttrW`.

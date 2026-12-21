@@ -259,9 +259,17 @@ pub unsafe extern "system" fn SQLGetTypeInfo(
     statement_handle: SQLHSTMT,
     data_type: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        get_type_info(statement_handle, data_type)
-    })
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLGetTypeInfo",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                get_type_info(statement_handle, data_type)
+            })
+        },
+        move || format!("data_type={data_type}"),
+    )
 }
 
 /// Return information about the SQL data types the driver supports.
@@ -275,9 +283,17 @@ pub unsafe extern "system" fn SQLGetTypeInfoW(
     statement_handle: SQLHSTMT,
     data_type: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        get_type_info(statement_handle, data_type)
-    })
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLGetTypeInfoW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                get_type_info(statement_handle, data_type)
+            })
+        },
+        move || format!("data_type={data_type}"),
+    )
 }
 
 /// Return the tables in the data source that match the four catalog filters.
@@ -344,20 +360,38 @@ pub unsafe extern "system" fn SQLTables(
     table_type: *mut SQLCHAR,
     name_length4: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            tables::<Ansi>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (table_name.cast(), name_length3),
-                    (table_type.cast(), name_length4),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLTables",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    tables::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                            (table_type.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                false,
+                &[
+                    ("catalog_name", catalog_name.cast(), name_length1),
+                    ("schema_name", schema_name.cast(), name_length2),
+                    ("table_name", table_name.cast(), name_length3),
+                    ("table_type", table_type.cast(), name_length4),
                 ],
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the tables in the data source that match the four wide filters.
@@ -376,20 +410,38 @@ pub unsafe extern "system" fn SQLTablesW(
     table_type: *mut SQLWCHAR,
     name_length4: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            tables::<Wide>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (table_name.cast(), name_length3),
-                    (table_type.cast(), name_length4),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLTablesW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    tables::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                            (table_type.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                true,
+                &[
+                    ("catalog_name", catalog_name.cast(), name_length1),
+                    ("schema_name", schema_name.cast(), name_length2),
+                    ("table_name", table_name.cast(), name_length3),
+                    ("table_type", table_type.cast(), name_length4),
                 ],
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the columns in the data source that match the four catalog filters.
@@ -457,20 +509,38 @@ pub unsafe extern "system" fn SQLColumns(
     column_name: *mut SQLCHAR,
     name_length4: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            columns::<Ansi>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (table_name.cast(), name_length3),
-                    (column_name.cast(), name_length4),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLColumns",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    columns::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                            (column_name.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                false,
+                &[
+                    ("catalog_name", catalog_name.cast(), name_length1),
+                    ("schema_name", schema_name.cast(), name_length2),
+                    ("table_name", table_name.cast(), name_length3),
+                    ("column_name", column_name.cast(), name_length4),
                 ],
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the columns in the data source that match the four wide filters.
@@ -491,20 +561,38 @@ pub unsafe extern "system" fn SQLColumnsW(
     column_name: *mut SQLWCHAR,
     name_length4: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            columns::<Wide>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (table_name.cast(), name_length3),
-                    (column_name.cast(), name_length4),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLColumnsW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    columns::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                            (column_name.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                true,
+                &[
+                    ("catalog_name", catalog_name.cast(), name_length1),
+                    ("schema_name", schema_name.cast(), name_length2),
+                    ("table_name", table_name.cast(), name_length3),
+                    ("column_name", column_name.cast(), name_length4),
                 ],
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the primary-key columns of one table.
@@ -573,19 +661,36 @@ pub unsafe extern "system" fn SQLPrimaryKeys(
     table_name: *mut SQLCHAR,
     name_length3: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            primary_keys::<Ansi>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (table_name.cast(), name_length3),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLPrimaryKeys",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    primary_keys::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                false,
+                &[
+                    ("catalog_name", catalog_name.cast(), name_length1),
+                    ("schema_name", schema_name.cast(), name_length2),
+                    ("table_name", table_name.cast(), name_length3),
                 ],
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the primary-key columns of one wide table.
@@ -604,19 +709,36 @@ pub unsafe extern "system" fn SQLPrimaryKeysW(
     table_name: *mut SQLWCHAR,
     name_length3: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            primary_keys::<Wide>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (table_name.cast(), name_length3),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLPrimaryKeysW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    primary_keys::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                true,
+                &[
+                    ("catalog_name", catalog_name.cast(), name_length1),
+                    ("schema_name", schema_name.cast(), name_length2),
+                    ("table_name", table_name.cast(), name_length3),
                 ],
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the statistics and indexes of one table.
@@ -690,21 +812,41 @@ pub unsafe extern "system" fn SQLStatistics(
     unique: SQLUSMALLINT,
     reserved: SQLUSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            statistics::<Ansi>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (table_name.cast(), name_length3),
-                ],
-                unique,
-                reserved,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLStatistics",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    statistics::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                        unique,
+                        reserved,
+                    )
+                }
+            })
+        },
+        move || {
+            format!(
+                "{} unique={unique} reserved={reserved}",
+                crate::odbc::ffi::trace::catalog_filter_args(
+                    false,
+                    &[
+                        ("catalog_name", catalog_name.cast(), name_length1),
+                        ("schema_name", schema_name.cast(), name_length2),
+                        ("table_name", table_name.cast(), name_length3),
+                    ],
+                )
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the statistics and indexes of one wide table.
@@ -726,21 +868,41 @@ pub unsafe extern "system" fn SQLStatisticsW(
     unique: SQLUSMALLINT,
     reserved: SQLUSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            statistics::<Wide>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (table_name.cast(), name_length3),
-                ],
-                unique,
-                reserved,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLStatisticsW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    statistics::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                        unique,
+                        reserved,
+                    )
+                }
+            })
+        },
+        move || {
+            format!(
+                "{} unique={unique} reserved={reserved}",
+                crate::odbc::ffi::trace::catalog_filter_args(
+                    true,
+                    &[
+                        ("catalog_name", catalog_name.cast(), name_length1),
+                        ("schema_name", schema_name.cast(), name_length2),
+                        ("table_name", table_name.cast(), name_length3),
+                    ],
+                )
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the special columns of one table.
@@ -820,22 +982,42 @@ pub unsafe extern "system" fn SQLSpecialColumns(
     scope: SQLSMALLINT,
     nullable: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            special_columns::<Ansi>(
-                statement_handle,
-                identifier_type,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (table_name.cast(), name_length3),
-                ],
-                scope,
-                nullable,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLSpecialColumns",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    special_columns::<Ansi>(
+                        statement_handle,
+                        identifier_type,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                        scope,
+                        nullable,
+                    )
+                }
+            })
+        },
+        move || {
+            format!(
+                "identifier_type={identifier_type} {} scope={scope} nullable={nullable}",
+                crate::odbc::ffi::trace::catalog_filter_args(
+                    false,
+                    &[
+                        ("catalog_name", catalog_name.cast(), name_length1),
+                        ("schema_name", schema_name.cast(), name_length2),
+                        ("table_name", table_name.cast(), name_length3),
+                    ],
+                )
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the special columns of one wide table.
@@ -858,22 +1040,42 @@ pub unsafe extern "system" fn SQLSpecialColumnsW(
     scope: SQLSMALLINT,
     nullable: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            special_columns::<Wide>(
-                statement_handle,
-                identifier_type,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (table_name.cast(), name_length3),
-                ],
-                scope,
-                nullable,
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLSpecialColumnsW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    special_columns::<Wide>(
+                        statement_handle,
+                        identifier_type,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                        scope,
+                        nullable,
+                    )
+                }
+            })
+        },
+        move || {
+            format!(
+                "identifier_type={identifier_type} {} scope={scope} nullable={nullable}",
+                crate::odbc::ffi::trace::catalog_filter_args(
+                    true,
+                    &[
+                        ("catalog_name", catalog_name.cast(), name_length1),
+                        ("schema_name", schema_name.cast(), name_length2),
+                        ("table_name", table_name.cast(), name_length3),
+                    ],
+                )
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the foreign keys that relate the primary-key and foreign-key tables.
@@ -948,22 +1150,42 @@ pub unsafe extern "system" fn SQLForeignKeys(
     fk_table_name: *mut SQLCHAR,
     name_length6: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            foreign_keys::<Ansi>(
-                statement_handle,
-                [
-                    (pk_catalog_name.cast(), name_length1),
-                    (pk_schema_name.cast(), name_length2),
-                    (pk_table_name.cast(), name_length3),
-                    (fk_catalog_name.cast(), name_length4),
-                    (fk_schema_name.cast(), name_length5),
-                    (fk_table_name.cast(), name_length6),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLForeignKeys",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    foreign_keys::<Ansi>(
+                        statement_handle,
+                        [
+                            (pk_catalog_name.cast(), name_length1),
+                            (pk_schema_name.cast(), name_length2),
+                            (pk_table_name.cast(), name_length3),
+                            (fk_catalog_name.cast(), name_length4),
+                            (fk_schema_name.cast(), name_length5),
+                            (fk_table_name.cast(), name_length6),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                false,
+                &[
+                    ("pk_catalog_name", pk_catalog_name.cast(), name_length1),
+                    ("pk_schema_name", pk_schema_name.cast(), name_length2),
+                    ("pk_table_name", pk_table_name.cast(), name_length3),
+                    ("fk_catalog_name", fk_catalog_name.cast(), name_length4),
+                    ("fk_schema_name", fk_schema_name.cast(), name_length5),
+                    ("fk_table_name", fk_table_name.cast(), name_length6),
                 ],
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the foreign keys that relate the two wide tables.
@@ -988,22 +1210,42 @@ pub unsafe extern "system" fn SQLForeignKeysW(
     fk_table_name: *mut SQLWCHAR,
     name_length6: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            foreign_keys::<Wide>(
-                statement_handle,
-                [
-                    (pk_catalog_name.cast(), name_length1),
-                    (pk_schema_name.cast(), name_length2),
-                    (pk_table_name.cast(), name_length3),
-                    (fk_catalog_name.cast(), name_length4),
-                    (fk_schema_name.cast(), name_length5),
-                    (fk_table_name.cast(), name_length6),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLForeignKeysW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    foreign_keys::<Wide>(
+                        statement_handle,
+                        [
+                            (pk_catalog_name.cast(), name_length1),
+                            (pk_schema_name.cast(), name_length2),
+                            (pk_table_name.cast(), name_length3),
+                            (fk_catalog_name.cast(), name_length4),
+                            (fk_schema_name.cast(), name_length5),
+                            (fk_table_name.cast(), name_length6),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                true,
+                &[
+                    ("pk_catalog_name", pk_catalog_name.cast(), name_length1),
+                    ("pk_schema_name", pk_schema_name.cast(), name_length2),
+                    ("pk_table_name", pk_table_name.cast(), name_length3),
+                    ("fk_catalog_name", fk_catalog_name.cast(), name_length4),
+                    ("fk_schema_name", fk_schema_name.cast(), name_length5),
+                    ("fk_table_name", fk_table_name.cast(), name_length6),
                 ],
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the procedures that match the three catalog filters.
@@ -1072,19 +1314,36 @@ pub unsafe extern "system" fn SQLProcedures(
     proc_name: *mut SQLCHAR,
     name_length3: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            procedures::<Ansi>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (proc_name.cast(), name_length3),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLProcedures",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    procedures::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (proc_name.cast(), name_length3),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                false,
+                &[
+                    ("catalog_name", catalog_name.cast(), name_length1),
+                    ("schema_name", schema_name.cast(), name_length2),
+                    ("procedure_name", proc_name.cast(), name_length3),
                 ],
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the procedures that match the three wide catalog filters.
@@ -1104,19 +1363,36 @@ pub unsafe extern "system" fn SQLProceduresW(
     proc_name: *mut SQLWCHAR,
     name_length3: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            procedures::<Wide>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (proc_name.cast(), name_length3),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLProceduresW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    procedures::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (proc_name.cast(), name_length3),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                true,
+                &[
+                    ("catalog_name", catalog_name.cast(), name_length1),
+                    ("schema_name", schema_name.cast(), name_length2),
+                    ("procedure_name", proc_name.cast(), name_length3),
                 ],
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the table privileges that match the three catalog filters.
@@ -1189,19 +1465,36 @@ pub unsafe extern "system" fn SQLTablePrivileges(
     table_name: *mut SQLCHAR,
     name_length3: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            table_privileges::<Ansi>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (table_name.cast(), name_length3),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLTablePrivileges",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    table_privileges::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                false,
+                &[
+                    ("catalog_name", catalog_name.cast(), name_length1),
+                    ("schema_name", schema_name.cast(), name_length2),
+                    ("table_name", table_name.cast(), name_length3),
                 ],
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the table privileges that match the three wide catalog filters.
@@ -1221,19 +1514,36 @@ pub unsafe extern "system" fn SQLTablePrivilegesW(
     table_name: *mut SQLWCHAR,
     name_length3: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            table_privileges::<Wide>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (table_name.cast(), name_length3),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLTablePrivilegesW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    table_privileges::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                true,
+                &[
+                    ("catalog_name", catalog_name.cast(), name_length1),
+                    ("schema_name", schema_name.cast(), name_length2),
+                    ("table_name", table_name.cast(), name_length3),
                 ],
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the column privileges that match the four catalog filters.
@@ -1309,20 +1619,38 @@ pub unsafe extern "system" fn SQLColumnPrivileges(
     column_name: *mut SQLCHAR,
     name_length4: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            column_privileges::<Ansi>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (table_name.cast(), name_length3),
-                    (column_name.cast(), name_length4),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLColumnPrivileges",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    column_privileges::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                            (column_name.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                false,
+                &[
+                    ("catalog_name", catalog_name.cast(), name_length1),
+                    ("schema_name", schema_name.cast(), name_length2),
+                    ("table_name", table_name.cast(), name_length3),
+                    ("column_name", column_name.cast(), name_length4),
                 ],
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the column privileges that match the four wide catalog filters.
@@ -1345,20 +1673,38 @@ pub unsafe extern "system" fn SQLColumnPrivilegesW(
     column_name: *mut SQLWCHAR,
     name_length4: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            column_privileges::<Wide>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (table_name.cast(), name_length3),
-                    (column_name.cast(), name_length4),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLColumnPrivilegesW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    column_privileges::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                            (column_name.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                true,
+                &[
+                    ("catalog_name", catalog_name.cast(), name_length1),
+                    ("schema_name", schema_name.cast(), name_length2),
+                    ("table_name", table_name.cast(), name_length3),
+                    ("column_name", column_name.cast(), name_length4),
                 ],
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the procedure columns that match the four catalog filters.
@@ -1433,20 +1779,38 @@ pub unsafe extern "system" fn SQLProcedureColumns(
     column_name: *mut SQLCHAR,
     name_length4: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            procedure_columns::<Ansi>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (proc_name.cast(), name_length3),
-                    (column_name.cast(), name_length4),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLProcedureColumns",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    procedure_columns::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (proc_name.cast(), name_length3),
+                            (column_name.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                false,
+                &[
+                    ("catalog_name", catalog_name.cast(), name_length1),
+                    ("schema_name", schema_name.cast(), name_length2),
+                    ("procedure_name", proc_name.cast(), name_length3),
+                    ("column_name", column_name.cast(), name_length4),
                 ],
             )
-        }
-    })
+        },
+    )
 }
 
 /// Return the procedure columns that match the four wide catalog filters.
@@ -1468,18 +1832,36 @@ pub unsafe extern "system" fn SQLProcedureColumnsW(
     column_name: *mut SQLWCHAR,
     name_length4: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            procedure_columns::<Wide>(
-                statement_handle,
-                [
-                    (catalog_name.cast(), name_length1),
-                    (schema_name.cast(), name_length2),
-                    (proc_name.cast(), name_length3),
-                    (column_name.cast(), name_length4),
+    crate::odbc::ffi::trace::traced_handle(
+        "SQLProcedureColumnsW",
+        SQL_HANDLE_STMT,
+        statement_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    procedure_columns::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (proc_name.cast(), name_length3),
+                            (column_name.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
+        move || {
+            crate::odbc::ffi::trace::catalog_filter_args(
+                true,
+                &[
+                    ("catalog_name", catalog_name.cast(), name_length1),
+                    ("schema_name", schema_name.cast(), name_length2),
+                    ("procedure_name", proc_name.cast(), name_length3),
+                    ("column_name", column_name.cast(), name_length4),
                 ],
             )
-        }
-    })
+        },
+    )
 }
