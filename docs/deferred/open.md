@@ -50,28 +50,23 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-17-sqlgettypeinfo-is-host-only-a-backend-s — `SQLGetTypeInfo` is host-only; a backen… — open
 - Function: cross-cutting
-- Needed: an additive type-info request (per-type or all-types, with `max_rows` and later…
+- Needed: ADR 0026 (`docs/adr/0026-type-info-request.md`) is Proposed (PR #863, commit `3ab6e18b`): an additive capability-gated type-info request (`Request.get_type_info = 44`, `HelloRequest.supports_type_info = 13`, `HelloResponse.supports_type_info = 18`, `max_rows` plus `fetch` pages, host-local fallback when absent or false); owner approval, then the follow-up Slice 1 implementation task.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-sqlgettypeinfo-is-host-only-a-backend-s`
 
 ### DEF-2026-12-17-parameter-arrays-are-single-row-an-apd-a — Parameter arrays are single-row; an APD… — open
 - Function: cross-cutting
-- Needed: an ADR and wire support for a value list per parameter number (`SQL_ATTR_PARAMS…
+- Needed: ADR 0029 (`docs/adr/0029-parameter-arrays.md`) is Proposed (PR #874, commit `0cf3d1c4`): `HelloRequest.supports_parameter_arrays = 16`, `HelloResponse.supports_parameter_arrays = 22`, `Parameter.values = 5`, `OperationResponse.parameter_rows = 13`, and the `SQL_ATTR_PARAMSET_SIZE` set-time policy; owner approval, then the follow-up `parameter-arrays` implementation task.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-parameter-arrays-are-single-row-an-apd-a`
 
 ### DEF-2026-12-17-sql-txn-capable-stays-at-the-reference-d — `SQL_TXN_CAPABLE` stays at the referenc… — open
 - Function: cross-cutting
-- Needed: a forwarding decision — a `get_info` extension or a capability bit in `HelloRes…
+- Needed: ADR 0027 (`docs/adr/0027-sql-txn-capable-forwarding.md`) is Proposed (PR #865, commit `076937f1`): `HelloResponse.supports_txn_capable = 19` gates forwarding `SQL_TXN_CAPABLE` (InfoType 46) through the existing connection-scoped `get_info` request, keeping `SQL_TC_NONE` when absent or false; owner approval, then the follow-up Slice 1 implementation task.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-sql-txn-capable-stays-at-the-reference-d`
 
 ### DEF-2026-12-17-secrets-auth-hardening-accepted-limitati — Secrets/auth hardening accepted limitat… — accepted
 - Function: cross-cutting
 - Needed: accepted limitation: bearer metadata has no `Zeroize` in tonic; keys drop…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-secrets-auth-hardening-accepted-limitati`
-
-### DEF-2026-12-17-launch-executable-signature-pin — Launch executable signature pin — deferred
-- Function: cross-cutting
-- Needed: a separate change adds a signature or hash pin; the per-child SPKI pin and toke…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-launch-executable-signature-pin`
 
 ### DEF-2026-12-17-end-to-end-30x-no-resend-over-a-real-htt — End-to-end 30x no-resend over a real HT… — deferred
 - Function: cross-cutting
@@ -105,7 +100,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-15-sidecar-hello-capability-advertisement-f — Sidecar hello capability advertisement … — open
 - Function: SQLGetInfo
-- Needed: an ADR and a separately queued slice. Not started; this task changes no proto, …
+- Needed: ADR 0028 (`docs/adr/0028-hello-capability-advertisement.md`) is Proposed (PR #869, commit `c5d73bf4`): `HelloRequest.supports_get_info_advertisement = 15`, `HelloResponse.supports_get_info_advertisement = 20`, and `repeated GetInfoValue get_info_values = 21`, keeping the ODBCINST > hello > built-in > connector precedence; owner approval, then the follow-up Slice 1 implementation task.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-sidecar-hello-capability-advertisement-f`
 
 ### DEF-2026-12-15-sqlsrv32-rejects-the-sql-type-date-sql-t — SQLSRV32 rejects the SQL_TYPE_DATE/SQL_… — open (capture limitation)
