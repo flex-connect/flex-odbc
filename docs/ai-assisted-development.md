@@ -364,7 +364,7 @@ the set of files the task may touch. A typical record looks like this:
   "branch": "feat/sql-fetch-scroll",
   "depends_on": [],
   "queue": 1,
-  "touches": ["sdk/src/odbc/", "test-harness/tests/", "docs/user/odbc-support.md"]
+  "touches": ["sdk/src/odbc/", "test-harness/tests/", "docs/developer/odbc-support.md"]
 }
 ```
 

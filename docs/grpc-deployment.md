@@ -1,3 +1,3 @@
 # gRPC transport deployment and operator guide
 
-This page moved to [docs/user/grpc-deployment.md](./user/grpc-deployment.md).
+This page moved to [docs/developer/grpc-deployment.md](./developer/grpc-deployment.md).

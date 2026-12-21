@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        The [README](https://github.com/flex-connect/flex-odbc/blob/main/README.md), [BUILD.md](https://github.com/flex-connect/flex-odbc/blob/main/BUILD.md), [DEVELOPMENT.md](https://github.com/flex-connect/flex-odbc/blob/main/DEVELOPMENT.md), [sidecar guide](https://github.com/flex-connect/flex-odbc/blob/main/docs/developer/sidecar-guide.md), and [supported-entrypoint matrix](https://github.com/flex-connect/flex-odbc/blob/main/docs/user/odbc-support.md) answer many questions.
+        The [README](https://github.com/flex-connect/flex-odbc/blob/main/README.md), [BUILD.md](https://github.com/flex-connect/flex-odbc/blob/main/BUILD.md), [DEVELOPMENT.md](https://github.com/flex-connect/flex-odbc/blob/main/DEVELOPMENT.md), [sidecar guide](https://github.com/flex-connect/flex-odbc/blob/main/docs/developer/sidecar-guide.md), and [supported-entrypoint matrix](https://github.com/flex-connect/flex-odbc/blob/main/docs/developer/odbc-support.md) answer many questions.
   - type: textarea
     id: question
     attributes:

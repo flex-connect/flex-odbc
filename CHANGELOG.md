@@ -14,7 +14,7 @@ are made on `main`.
 This version is an ODBC driver host. A sidecar process implements the database.
 Transactions are autocommit-only; bulk operations, `SQLBrowseConnect`, and
 asynchronous execution are outside 0.1.0.
-The entrypoint matrix is [docs/user/odbc-support.md](docs/user/odbc-support.md).
+The entrypoint matrix is [docs/developer/odbc-support.md](docs/developer/odbc-support.md).
 
 ### Added
 

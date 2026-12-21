@@ -12,8 +12,8 @@ The normative sources are:
   https://github.com/flex-connect/flex-odbc/blob/main/proto/service.proto
 - the Rust server SDK, `crates/flex-odbc-server`:
   https://github.com/flex-connect/flex-odbc/blob/main/crates/flex-odbc-server/src/lib.rs
-- the operator guide, `docs/user/grpc-deployment.md`:
-  https://github.com/flex-connect/flex-odbc/blob/main/docs/user/grpc-deployment.md
+- the operator guide, `docs/developer/grpc-deployment.md`:
+  https://github.com/flex-connect/flex-odbc/blob/main/docs/developer/grpc-deployment.md
 - ADR 0002 (cancellation and concurrency), ADR 0004 (typed values), ADR 0007
   (gRPC transport), ADR 0008 (transport authentication), and ADR 0009
   (data-source authentication):
@@ -1088,7 +1088,7 @@ trust is the Windows system store). The full key
 reference, endpoint
 grammar, TLS provisioning, and
 the configuration and transport failure SQLSTATE table are in
-https://github.com/flex-connect/flex-odbc/blob/main/docs/user/grpc-deployment.md.
+https://github.com/flex-connect/flex-odbc/blob/main/docs/developer/grpc-deployment.md.
 
 # 11. Testing a sidecar
 

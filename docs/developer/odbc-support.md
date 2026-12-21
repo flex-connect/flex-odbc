@@ -5,7 +5,7 @@ Programmer's Reference). The host DLL exports 92 entrypoints; a sidecar
 supplies the database-specific work over the configured transport. This page
 groups the entrypoints by use case and records what is supported, partial, or
 not supported. The per-function SQLSTATE rules and test of record are in
-[`conformance-matrix.md`](../developer/conformance-matrix.md); the export list
+[`conformance-matrix.md`](conformance-matrix.md); the export list
 itself is
 [`sdk/abi-tests/exported-symbols.txt`](../../sdk/abi-tests/exported-symbols.txt).
 The wire contract behind these calls — `Result`/`Column` metadata and

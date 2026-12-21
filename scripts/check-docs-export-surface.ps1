@@ -419,7 +419,7 @@ function Invoke-Scan {
 
         # (b) ODBC support matrix: documented entrypoints are exports; the Not
         # supported table lists only non-exports.
-        $SupportPath = Join-Path $Root "docs\user\odbc-support.md"
+        $SupportPath = Join-Path $Root "docs\developer\odbc-support.md"
         $SupportLines = Read-DocLines $SupportPath
         if ($null -ne $SupportLines) {
             $InNotSupported = $false
@@ -479,7 +479,7 @@ function Invoke-Scan {
         # (c) Stated counts in the narrative must match the export list.
         $CountFiles = @(
             "docs\developer\conformance-matrix.md",
-            "docs\user\odbc-support.md",
+            "docs\developer\odbc-support.md",
             "docs\roadmap.md",
             "README.md",
             "DEVELOPMENT.md"
@@ -599,7 +599,7 @@ function Invoke-SelfTest {
             'sdk/abi-tests/exported-symbols.txt' = "SQLGetData`nSQLBindCol`nSQLBindParameter`n"
             'sdk/src/lib.rs'                     = 'fn existing_test() {}'
             'test-data/expected/function-baselines.json' = '{"name": "existing_replay"}'
-            'docs/user/odbc-support.md'          = "# ODBC support`n`n| Function | Status |`n|---|---|`n| ``SQLGetData`` | supported |`n`n## Not supported`n`n| Function | Reason |`n|---|---|`n| ``SQLBogus`` | not implemented |`n"
+            'docs/developer/odbc-support.md' = "# ODBC support`n`n| Function | Status |`n|---|---|`n| ``SQLGetData`` | supported |`n`n## Not supported`n`n| Function | Reason |`n|---|---|`n| ``SQLBogus`` | not implemented |`n"
             'docs/roadmap.md'                    = '# Roadmap'
             'README.md'                          = '# Readme'
             'DEVELOPMENT.md'                     = '# Development'
