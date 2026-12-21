@@ -549,7 +549,11 @@ numbers. A driver-specific value the driver actually supports would return its
 own value, but this driver supports none in that range.
 
 `SQL_DBMS_NAME` and `SQL_DBMS_VER` cross the process boundary through the
-`get_info` request; everything else is host-local.
+`get_info` request; everything else is host-local. Effective with Slice 1
+(ADR 0028), the 61 advertisable capability ids may also arrive in the hello
+handshake as an environment-scoped advertisement (see "Hello capability
+advertisement (effective with Slice 1 (ADR 0028))" below); they still never
+cross the wire as a `get_info` request.
 
 The capability slice below adds 57 host-owned values, and those InfoTypes stop
 returning the inapplicable default. The three-way classification above still
@@ -565,6 +569,19 @@ host now reports an ANSI-sidecar capability default for the set below and keeps
 the three-way classification unchanged for every other InfoType (defined
 default, `HY096`, `HYC00`). The values are host-designed: the SQL Server
 capture is a checklist and the scenarios match only the return code.
+
+**Effective with Slice 1 (ADR 0028).** The 61 advertisable capability ids (the
+65 `capability_value` ids minus `SQL_MAX_IDENTIFIER_LEN` 10005,
+`SQL_MAX_STATEMENT_LEN` 105, `SQL_SQL_CONFORMANCE` 118, and
+`SQL_ODBC_INTERFACE_CONFORMANCE` 152) become host defaults that a sidecar hello
+advertisement can override (see "Hello capability advertisement (effective with
+Slice 1 (ADR 0028))" below); the host built-in value in the table stays the
+default when no valid advertisement or override is present. The four
+`SQL_MAX_*_NAME_LEN` advertised values are bounded by 128
+(`descriptor::MAX_IDENTIFIER_LEN`), consistent with the fixed
+`SQL_MAX_IDENTIFIER_LEN = 128`. The four excluded ids stay host-only:
+`SQL_MAX_IDENTIFIER_LEN`, `SQL_MAX_STATEMENT_LEN`, `SQL_SQL_CONFORMANCE`, and
+`SQL_ODBC_INTERFACE_CONFORMANCE` are not advertisable (see Scope below).
 
 **Host values.** Numeric values are `SQLUINTEGER` bitmasks unless the format
 says `SQLUSMALLINT` or `SQLUINTEGER`. The `SQL_CVT_*` bit values are
@@ -717,8 +734,10 @@ themselves.
 
 This slice adds a host-local, per-driver override for the values the host
 answers itself without the sidecar. It is configuration only: no wire change,
-no sidecar change, no new SQL Server capture, and no `test-data/expected` edit.
-The [SQLGetInfo
+no sidecar change, no new SQL Server capture, and no `test-data/expected` edit
+(the hello capability advertisement is a separate wire contract, effective
+with Slice 1 (ADR 0028), in "Hello capability advertisement" below). The
+[SQLGetInfo
 reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
 describes no configuration-supplied value mechanism, so validation and
 fallback are explicitly driver-defined; the rules below are the frozen
@@ -739,16 +758,49 @@ One chain, highest first:
 
 1. **Per-driver `ODBCINST.INI` override** - a `SqlGetInfo.<InfoTypeName>`
    value on the resolved driver key (this slice).
-2. **Host built-in default** - the driver identity values and the capability
+2. **Hello advertisement (effective with Slice 1 (ADR 0028))** - a valid
+   `GetInfoValue` entry for that `info_type` in the environment's hello reply,
+   for the 61 advertisable capability ids only (see "Hello capability
+   advertisement" below). For every other value this step is absent.
+3. **Host built-in default** - the driver identity values and the capability
    defaults table above (the current `host_value`/`capability_value` answers).
-3. **Connector-side `SQLGetInfo` override** - last resort, implemented in
+4. **Connector-side `SQLGetInfo` override** - last resort, implemented in
    flex-powerbi-connector outside this repository; the host never sees it.
 
 The override replaces only the value. It never changes the InfoType's
 classification or output format and never crosses the process boundary; when
-absent or unappliable it falls through to the next source in the chain (the
-host built-in default for the host-owned values, or the sidecar
-value/fallback for `SQL_TXN_CAPABLE`, effective with Slice 1 (ADR 0027)).
+absent or unappliable it falls through to the next source in the chain (for the
+61 advertisable capability ids, the hello advertisement, then the host built-in
+default; for the other host-owned values, the host built-in default; or the
+sidecar value/fallback for `SQL_TXN_CAPABLE`, effective with Slice 1
+(ADR 0027)).
+
+**Advertisable capability precedence (effective with Slice 1 (ADR 0028)).**
+For the 61 advertisable capability InfoTypes (Scope below), one chain, highest
+first:
+
+1. **Per-driver `ODBCINST.INI` `SqlGetInfo.<InfoTypeName>` override** - the
+   existing registry spelling, case-insensitivity, empty-as-absent,
+   malformed-as-absent, alias rules, and payload formats apply unchanged. An
+   absent, malformed, or ambiguous override is not applied and falls through to
+   the advertisement, then the built-in default. All spellings resolving to one
+   InfoType are parsed together; if any spelling is malformed or their values
+   disagree, the override is ambiguous (for example
+   `SqlGetInfo.SQL_CATALOG_TERM` and `SqlGetInfo.SQL_QUALIFIER_TERM`).
+2. **Hello advertisement** - a valid `GetInfoValue` entry for that `info_type`
+   in the environment's hello reply (validated per "Hello capability
+   advertisement - Validation and fallback" below).
+3. **Host built-in default** - the `capability_value` answer (the Capability
+   defaults table above).
+4. **Connector-side `SQLGetInfo` override** - last resort, implemented in
+   flex-powerbi-connector outside this repository; the host never sees it;
+   unchanged.
+
+`SQL_TXN_CAPABLE` (46) is not advertisable and its chain is unchanged from
+ADR 0027: override > sidecar `get_info` when `supports_txn_capable` >
+`SQL_TC_NONE` fallback > connector-side. ADR 0028 adds no second gate for it
+and keeps `supports_txn_capable = 19` as decided. Non-advertisable InfoTypes
+are unchanged; a hello entry for one is ignored.
 
 **`SQL_TXN_CAPABLE` precedence (effective with Slice 1 (ADR 0027)).** One
 chain, highest first:
@@ -860,6 +912,95 @@ name is undefined, numeric, a value symbol such as `SQL_CL_START`, or a defined
 InfoType the driver does not answer itself (other than `SQL_TXN_CAPABLE`, which
 is in the set effective with Slice 1 (ADR 0027)).
 
+**Advertisable capability ids (effective with Slice 1 (ADR 0028)).** The
+override scope above (`INFO_OVERRIDE_NAMES`) is unchanged: the 61 advertisable
+ids are all already override names and no name joins or leaves the table (76
+spellings / 71 distinct ids today; 77 / 72 after ADR 0027 Slice 1). A separate
+set, the 61 **advertisable** capability ids, is the 65 InfoType ids
+`capability_value` answers minus four host-enforced or conformance ids; an
+entry for one of the 61 in the hello advertisement can override the host
+built-in default, and an entry for any other id is ignored:
+
+- The 7 early capability arms other than `SQL_MAX_STATEMENT_LEN`:
+  `SQL_AGGREGATE_FUNCTIONS`, `SQL_CORRELATION_NAME`, `SQL_IDENTIFIER_CASE`,
+  `SQL_QUOTED_IDENTIFIER_CASE`, `SQL_MULT_RESULT_SETS`,
+  `SQL_SEARCH_PATTERN_ESCAPE`, `SQL_SQL92_PREDICATES`.
+- The 54 rows of the Capability defaults table other than
+  `SQL_MAX_IDENTIFIER_LEN`, `SQL_SQL_CONFORMANCE`, and
+  `SQL_ODBC_INTERFACE_CONFORMANCE`: `SQL_GROUP_BY`,
+  `SQL_MAX_COLUMNS_IN_GROUP_BY`, `SQL_MAX_COLUMNS_IN_ORDER_BY`,
+  `SQL_MAX_COLUMNS_IN_SELECT`, `SQL_OJ_CAPABILITIES`, `SQL_COLUMN_ALIAS`,
+  `SQL_IDENTIFIER_QUOTE_CHAR`, `SQL_SQL92_RELATIONAL_JOIN_OPERATORS`,
+  `SQL_SQL92_VALUE_EXPRESSIONS`, `SQL_CONVERT_FUNCTIONS`, the 25
+  `SQL_CONVERT_*` ids (`BIGINT`, `BINARY`, `BIT`, `CHAR`, `DATE`, `DECIMAL`,
+  `DOUBLE`, `FLOAT`, `INTEGER`, `LONGVARCHAR`, `NUMERIC`, `REAL`, `SMALLINT`,
+  `TIME`, `TIMESTAMP`, `TINYINT`, `VARBINARY`, `VARCHAR`, `LONGVARBINARY`,
+  `WCHAR`, `INTERVAL_DAY_TIME`, `INTERVAL_YEAR_MONTH`, `WLONGVARCHAR`,
+  `WVARCHAR`, `GUID`), `SQL_STRING_FUNCTIONS`, `SQL_NUMERIC_FUNCTIONS`,
+  `SQL_TIMEDATE_FUNCTIONS`, `SQL_SYSTEM_FUNCTIONS`,
+  `SQL_TIMEDATE_ADD_INTERVALS`, `SQL_TIMEDATE_DIFF_INTERVALS`,
+  `SQL_ORDER_BY_COLUMNS_IN_SELECT`, `SQL_CATALOG_NAME`,
+  `SQL_CATALOG_NAME_SEPARATOR`, `SQL_CATALOG_LOCATION`, `SQL_CATALOG_USAGE`,
+  `SQL_SCHEMA_USAGE`, `SQL_MAX_CATALOG_NAME_LEN`,
+  `SQL_MAX_SCHEMA_NAME_LEN`, `SQL_MAX_TABLE_NAME_LEN`,
+  `SQL_MAX_COLUMN_NAME_LEN`, `SQL_CATALOG_TERM`, `SQL_SCHEMA_TERM`,
+  `SQL_TABLE_TERM`.
+
+The four excluded capability ids, and everything else outside the set, is not
+advertisable; a hello entry for one is ignored:
+
+- **Host-enforced limits.** `SQL_MAX_IDENTIFIER_LEN` (10005): the host declares
+  and enforces `descriptor::MAX_IDENTIFIER_LEN = 128` (`SQLSetDescField`
+  `SQL_DESC_NAME` returns `22001` past it). `SQL_MAX_STATEMENT_LEN` (105): the
+  host enforces its own statement-text cap (`MAX_STATEMENT_UNITS`). A
+  sidecar-advertised value would contradict the host's enforcement. The four
+  `SQL_MAX_*_NAME_LEN` rows stay advertisable, bounded by
+  `descriptor::MAX_IDENTIFIER_LEN` (128), so they cannot exceed the fixed
+  `SQL_MAX_IDENTIFIER_LEN = 128`.
+- **Conformance claims.** `SQL_SQL_CONFORMANCE` (118): the SQL-92 Entry claim
+  and the transaction policy are the H2 ADR's (ADR 0027 decision 3).
+  `SQL_ODBC_INTERFACE_CONFORMANCE` (152): the host's ODBC 3.5 interface
+  conformance, a host ABI property.
+- **Driver identity:** `SQL_DRIVER_NAME` (6), `SQL_DRIVER_VER` (7),
+  `SQL_DRIVER_ODBC_VER` (77).
+- **Driver-Manager-only value:** `SQL_ODBC_VER` (10), which the reference
+  implements only in the Driver Manager and the host answers at the
+  inapplicable empty default.
+- **Host ABI properties:** `SQL_MAX_CONCURRENT_ACTIVITIES`/
+  `SQL_ACTIVE_STATEMENTS` (1; roadmap D17 one activity),
+  `SQL_GETDATA_EXTENSIONS` (81; the host's `SQLGetData`).
+- **Cursor values** (ADR 0010 §8; all non-advertisable):
+  - bit-derived from `supports_static_cursor`/`supports_bookmarks`/
+    `supports_set_pos`: `SQL_SCROLL_OPTIONS`, `SQL_SCROLL_CONCURRENCY`,
+    `SQL_FETCH_DIRECTION`, `SQL_STATIC_CURSOR_ATTRIBUTES1`,
+    `SQL_STATIC_CURSOR_ATTRIBUTES2`;
+  - fixed host constants in `cursor_value`: `SQL_STATIC_SENSITIVITY`,
+    `SQL_ROW_UPDATES`, the four keyset/dynamic cursor-attribute InfoTypes
+    (`SQL_KEYSET_CURSOR_ATTRIBUTES1/2`, `SQL_DYNAMIC_CURSOR_ATTRIBUTES1/2`),
+    `SQL_CURSOR_COMMIT_BEHAVIOR`, `SQL_CURSOR_ROLLBACK_BEHAVIOR`;
+  - `SQL_BOOKMARK_PERSISTENCE` (82), answered at the defined `Integer(0)`
+    default.
+  Together that is the four cursor-attribute families (eight InfoTypes) plus
+  the other cursor values.
+- **Connection-scoped/data-source values:** `SQL_DBMS_NAME` (17),
+  `SQL_DBMS_VER` (18), `SQL_TXN_CAPABLE` (46; ADR 0027),
+  `SQL_DEFAULT_TXN_ISOLATION` (26), `SQL_TXN_ISOLATION_OPTION` (72) (H2-owned;
+  ADR 0027 decisions 2-3).
+- **Everything else:** DM-owned handle values (`SQL_DRIVER_HDBC`, etc.),
+  every other ODBC 3.5-defined InfoType (stays at the reference inapplicable
+  default), and the `HY096`/`HYC00` ranges.
+
+**Widening.** The advertisable set can widen in a later ADR without a wire
+change (the wire carries numeric ids and the host validates against its own
+set); it does not narrow without a new ADR. Slice 1 is limited to the
+capability-default table. The named widening candidates are the
+driver/implementation SQL-feature InfoTypes the host currently answers at the
+inapplicable default and a sidecar can state environment-wide:
+`SQL_PROCEDURES` (21), `SQL_CONCAT_NULL_BEHAVIOR` (22), `SQL_SUBQUERIES` (95),
+`SQL_UNION` (96), `SQL_BATCH_SUPPORT` (121), `SQL_ASYNC_MODE` (10021), and
+`SQL_DESCRIBE_PARAMETER` (10002). A widening ADR extends the host's
+advertisable-set predicate and the sidecar contract; the wire does not change.
+
 ### Availability
 
 - The override map is read at `SQLAllocHandle(SQL_HANDLE_ENV)` as part of the
@@ -887,14 +1028,49 @@ is in the set effective with Slice 1 (ADR 0027)).
   value, written as UTF-16LE with byte-counted `BufferLength`/
   `StringLengthPtr` for character output and at the InfoType's ANSI width for
   numeric output.
+- **Hello advertisement lifetime (effective with Slice 1 (ADR 0028)).** The
+  advertisement is read from the `HelloResponse` of the handshake, validated
+  once, and stored on the `Environment` beside the override map as an
+  environment-scoped `info_type -> InfoValue` map. It is installed when the
+  channel is installed, not at handshake success:
+  - establish: `install_sidecar`, called from `finish_establish` after
+    `run_handshake` succeeds; a failed establish (`08001`, `HY000`) shuts the
+    sidecar down and installs nothing;
+  - reopen: the reopen path's `Ok` arm after `finish_reopen` returns `Some`; a
+    failed `restore_connections` shuts the new sidecar down and installs no
+    channel, so the previous map stays.
+  The map is known before `SQLConnect`, like the override map. It is replaced
+  when a reopened channel is installed and kept across an idle close/reopen: it
+  is environment configuration, not per-session state. The idle close shuts the
+  `Sidecar` down and moves the channel to `IdleClosed`, while
+  `Environment::capabilities()` returns the default when idle-closed; the
+  advertisement must not live on the `Sidecar` session, or a host-owned
+  `SQLGetInfo` on a never-connected DBC would flip to the host default after an
+  idle timeout and back after reopen. A host-only environment (configuration
+  discovery failed, `IM002`/`IM001`) has no handshake and no advertisement and
+  answers the host built-in defaults; an environment whose configuration loaded
+  but whose establishment failed (`08001` or `HY000`) stores the failure, stays
+  host-only, reports that stored failure on every connect precheck, and has no
+  advertisement and no later handshake (a new `SQLAllocHandle(SQL_HANDLE_ENV)`
+  is required). Availability and the C ABI are unchanged: all 61 ids are
+  host-owned, answer on an allocated-but-never-connected DBC from the
+  advertisement installed at ENV allocation, are `08003` after a later
+  disconnect, and a stale or unknown handle is `SQL_INVALID_HANDLE`. The
+  advertisement never relaxes the connection rule, the C-width/`HY090`/
+  truncation rules, or the `HY096`/`HYC00` range rules. `SQLGetInfoW` shares the
+  path: the same value is written as UTF-16LE with byte-counted
+  `BufferLength`/`StringLengthPtr` for character output and at the InfoType's
+  ANSI width for numeric output.
 
 ### Validation and fallback
 
 Validation is driver-defined (the reference is silent). An override that
-cannot be applied is ignored and the built-in path applies (the host default
-for the host-owned values; for `SQL_TXN_CAPABLE`, the sidecar value or the
-fallback, effective with Slice 1 (ADR 0027)): no SQLSTATE, no diagnostic
-record, and no connection failure. The cases are:
+cannot be applied is ignored and the built-in path applies (for the 61
+advertisable capability ids, the hello advertisement, then the host built-in
+default, effective with Slice 1 (ADR 0028); the host default for the other
+host-owned values; for `SQL_TXN_CAPABLE`, the sidecar value or the fallback,
+effective with Slice 1 (ADR 0027)): no SQLSTATE, no diagnostic record, and no
+connection failure. The cases are:
 
 - unknown/undefined InfoType name;
 - a defined InfoType that is not an override name: a forwarded
@@ -911,8 +1087,41 @@ record, and no connection failure. The cases are:
   malformed or their values disagree (ambiguous).
 
 All spellings that resolve to one InfoType are parsed together: if every one
-parses and they are equal, that value applies; otherwise the built-in default
-applies. Different InfoTypes are independent.
+parses and they are equal, that value applies; otherwise the next source in the
+chain applies (for the 61 advertisable capability ids, the hello advertisement,
+then the host built-in default; otherwise the host built-in default). Different
+InfoTypes are independent.
+
+**Hello advertisement validation and fallback (effective with Slice 1
+(ADR 0028)).** For the 61 advertisable capability ids the fall-through after a
+malformed or ambiguous override is the hello advertisement, then the host
+built-in default. The advertisement itself is validated once when the
+handshake's channel is installed (establish or reopen), and only when
+`HelloResponse.supports_get_info_advertisement` is true; a false or absent
+response bit ignores the list in full. An entry is accepted only
+when its `info_type` is in the 61-id advertisable set, its oneof `value` is
+present, its variant matches the InfoType's `defined_format` (`text` for a
+`Text` format, `number` for `SmallInt`/`Integer`/`Size`), a Y/N InfoType
+(`SQL_COLUMN_ALIAS`, `SQL_CATALOG_NAME`, `SQL_ORDER_BY_COLUMNS_IN_SELECT`,
+`SQL_MULT_RESULT_SETS`) carries exactly `"Y"` or `"N"` (uppercase), any `Text`
+value is at most 128 UTF-8 bytes, the number fits the InfoType's C width
+(`SmallInt` <= 65535, `Integer` <= 4294967295, `Size` any `uint64`), the four
+`SQL_MAX_*_NAME_LEN` ids (`SQL_MAX_CATALOG_NAME_LEN` 34,
+`SQL_MAX_SCHEMA_NAME_LEN` 32, `SQL_MAX_TABLE_NAME_LEN` 35,
+`SQL_MAX_COLUMN_NAME_LEN` 30) are <= 128
+(`descriptor::MAX_IDENTIFIER_LEN`), and no other entry has the same `info_type`
+(a duplicated id is malformed-as-absent, independent of list order). An entry
+that fails is ignored for that id: malformed-as-absent, no SQLSTATE, no
+diagnostic record, it does not fail `SQLAllocHandle(SQL_HANDLE_ENV)`, does not
+shut the sidecar down, and leaves the remaining valid entries in effect; the id
+falls through to the host built-in default (the override above it still wins if
+present). A non-advertisable, unknown, undefined, or inapplicable `info_type`,
+a DM-owned id, or an id in the `HY096`/`HYC00` ranges is ignored. The host
+scans the decoded list once and keeps a map keyed by the 61 advertisable ids
+(at most 61 accepted entries); the list is bounded by the existing 64 MiB
+`MAX_MESSAGE_SIZE` envelope check and the 128-byte text cap bounds what the
+environment retains. The host does not validate numeric values against an
+enumerated set (semantic correctness is the sidecar's, as for the override).
 
 ### Implementation touch points
 
@@ -927,7 +1136,11 @@ applies. Different InfoTypes are independent.
   `host_value`/`capability_value` stay the built-in default. Effective with
   Slice 1 (ADR 0027), `SQL_TXN_CAPABLE` joins the name table, its payload is
   validated against 0-4, and the module gains the numeric forward/validate/
-  cache/fallback path (see "SQL_TXN_CAPABLE forwarding" below).
+  cache/fallback path (see "SQL_TXN_CAPABLE forwarding" below). Effective with
+  Slice 1 (ADR 0028), the hello advertisement joins the precedence between the
+  override and the built-in default for the 61 advertisable capability ids, and
+  the module gains the advertisable-set predicate and the validation helper
+  (see "Hello capability advertisement" below).
 - `sdk/src/odbc/handles/env.rs`: store the parsed override map on
   `Environment` at allocation and expose it to `info::get_info`.
 - `sdk/src/odbc/ffi/`: no behavior change beyond reading the resolved value;
@@ -1039,14 +1252,20 @@ re-captures the baseline (baselines are never hand-edited), the replay matches
 default `SQL_TC_NONE` need not match SQL Server's value. No `PENDING_REPLAY`
 entry is added.
 
-The sidecar hello capability advertisement for these overrides is DEFERRED:
-this slice changes no proto, mock, server crate, sample, or `PROTOCOL_VERSION`;
-the architect records the deferral in `docs/deferred.md`. The queued
-`hello-capability-adr` extends ADR 0027 decision 1: it reuses
-`supports_txn_capable` or explicitly supersedes it, adds no second independent
-gate for `SQL_TXN_CAPABLE`, and must not carry `SQL_TXN_CAPABLE` (or other
-data-source values) in `hello`; hello advertisement is limited to
-driver/implementation values.
+**ADR 0028 (effective with Slice 1).** Slice 0 (this spec revision) adds no
+scenario, capture, `REQUIRED_SCENARIOS`, or `test-data/expected` change. The
+mock advertises the mechanism by default with an empty list, so every existing
+scenario keeps the host built-in defaults and stays green; no `PENDING_REPLAY`
+entry is added or removed.
+
+The sidecar hello capability advertisement is no longer deferred: ADR 0028
+defines the contract, effective with Slice 1 (ADR 0028) (see "Hello capability
+advertisement (effective with Slice 1 (ADR 0028))" below). This spec revision
+changes no proto, mock, server crate, sample, or `PROTOCOL_VERSION`. ADR 0028
+extends ADR 0027 decision 1: it reuses `supports_txn_capable = 19`, adds no
+second independent gate for `SQL_TXN_CAPABLE`, exercises ADR 0027's delegated
+scope decision for environment-wide values, carries no connection-scoped
+data-source values in `hello`, and is limited to environment-wide values.
 
 ## SQL_TXN_CAPABLE forwarding (effective with Slice 1 (ADR 0027))
 
@@ -1184,6 +1403,372 @@ disconnect), and an override does not relax that.
   operator re-captures (baselines are never hand-edited); the replay matches
   `return` only; the captured value is recorded, not asserted, so the mock's
   default `SQL_TC_NONE` need not match SQL Server's value.
+
+## Hello capability advertisement (effective with Slice 1 (ADR 0028))
+
+Effective with Slice 1 (ADR 0028), this section is the phase-4 contract for the
+environment-scoped SQLGetInfo capability advertisement carried in the hello
+handshake. Slice 0 (this spec revision) changes only this spec: no proto, SDK,
+mock, sample, server-crate, scenario, capture, or baseline change lands until
+Slice 1. Until Slice 1 lands, the host answers the Capability defaults table
+above and the current-slice override rules and tests remain the contract.
+
+### Wire (effective with Slice 1 (ADR 0028))
+
+- Additive optional bool `HelloRequest.supports_get_info_advertisement = 15`
+  (field 13 is claimed by the pending ADR 0026 draft, field 14 is
+  `supports_certificate_auth`) and, in `HelloResponse`,
+  `bool supports_get_info_advertisement = 20` and
+  `repeated GetInfoValue get_info_values = 21` (field 17 is claimed by the
+  pending ADR 0022 draft, 18 by the pending ADR 0026 draft, 19 by ADR 0027).
+  The host sets the request bit unconditionally, like every other
+  `HelloRequest` bit.
+- New message in `proto/connection.proto` beside `GetInfoRequest`/
+  `GetInfoResponse` (`driver.proto` already imports `connection.proto`):
+
+  ```proto
+  message GetInfoValue {
+      uint32 info_type = 1;
+      oneof value {
+          string text = 2;
+          uint64 number = 3;
+      }
+  }
+  ```
+
+  `info_type` is the numeric ODBC InfoType id (aliases share an id; the wire
+  carries no name strings). `oneof value` presence is required: `text: ""` and
+  `number: 0` are valid advertised values, and a `GetInfoValue` with no `value`
+  arm is malformed. `uint64 number` covers every unsigned ODBC numeric width
+  (`SQLUSMALLINT` 0-65535, `SQLUINTEGER` 0-4294967295, `SQLULEN`); a negative
+  number is not representable. `GetInfoResponse.number` (int64) is unchanged.
+- Additive, no `PROTOCOL_VERSION` bump. `hello` stays exempt and ungoverned in
+  `crates/flex-odbc-proto/build.rs`: no new `Request.body` entry, no governed
+  operation, no `authorization.rs` or `ServerConfig` change.
+- Handshake rules:
+  - The host sets `HelloRequest.supports_get_info_advertisement = true`
+    unconditionally and sends no new request.
+  - A sidecar populates `HelloResponse.get_info_values` only when the host's
+    request bit is true. An old host omits field 15 and reads nothing; a
+    sidecar talking to an old host omits field 21 and leaves the response bit
+    false.
+  - The sidecar sets `HelloResponse.supports_get_info_advertisement = true`
+    when it implements this advertisement, including when the list is empty
+    ("I advertise, with no overrides; use the host defaults"). The host reads
+    `get_info_values` only when the response bit is true; a false or absent bit
+    ignores the list in full, even if non-empty.
+  - Absent or false is the absence semantics: an old sidecar omits fields 20-21
+    and the host uses its built-in defaults; an old host ignores fields 20-21
+    and never sets field 15.
+- The request/response bit pair mirrors ADR 0019 (`supports_enumeration`) and
+  ADR 0026 (`supports_type_info`): the request bit lets a sidecar omit a
+  potentially long list for an old host, and the response bit gates the list
+  and distinguishes "no advertisement" from "advertised, no overrides".
+
+### Precedence (effective with Slice 1 (ADR 0028))
+
+For the 61 advertisable capability InfoTypes (defined in "Per-driver ODBCINST
+override - Scope" above), highest first:
+
+1. **Per-driver ODBCINST `SqlGetInfo.<InfoTypeName>` override** - existing
+   registry spelling, case-insensitivity, empty-as-absent, malformed-as-absent,
+   alias rules, and payload formats unchanged; an absent, malformed, or
+   ambiguous override (all spellings resolving to one InfoType are parsed
+   together; if any spelling is malformed or their values disagree, the
+   override is ambiguous and not applied) falls through to the advertisement,
+   then the built-in default.
+2. **Hello advertisement** - a valid `GetInfoValue` entry for that `info_type`
+   in the environment's hello reply (validated below).
+3. **Host built-in default** - the `capability_value` answer (the Capability
+   defaults table above).
+4. **Connector-side `SQLGetInfo` override** - last resort, implemented in
+   flex-powerbi-connector outside this repository; the host never sees it;
+   unchanged.
+
+`SQL_TXN_CAPABLE` (46) is not advertisable and its chain is unchanged from
+ADR 0027 decision 2: override > sidecar `get_info` when
+`supports_txn_capable` > `SQL_TC_NONE` fallback > connector-side. ADR 0028
+adds no second gate for it and keeps `supports_txn_capable = 19` as decided.
+Non-advertisable InfoTypes are unchanged; a hello entry for one is ignored.
+The override table (`INFO_OVERRIDE_NAMES`) and `is_host_owned` are unchanged:
+all 61 advertisable ids are already override names, all are host-owned, and the
+host still answers them without IPC.
+
+### Sidecar contract (effective with Slice 1 (ADR 0028))
+
+- Advertise a value only when it is the sidecar implementation's
+  environment-wide truth: it holds for every connection the sidecar will serve
+  under this environment. Omit a value that varies per connection or per data
+  source (for example `SQL_IDENTIFIER_CASE` when it depends on the connected
+  backend's collation, or a `SQL_CONVERT_*` mask that differs by server
+  version); the host built-in default then applies.
+- Advertise only ids the sidecar knows; omit ids it wants the host default for.
+  Omission is not an error and falls through to the host built-in default.
+- Semantic correctness (enumerated values, bitmask bits, text semantics) is
+  owned by the sidecar, the same rule as the ODBCINST override: the host does
+  not validate numeric values against the InfoType's enumerated value set (for
+  example `SQL_GROUP_BY` accepts any `SQLUSMALLINT` in range). The host
+  validates wire well-formedness, widths, and the advertisable set only.
+- Where the reference states an implication from the host's fixed
+  `SQL_SQL_CONFORMANCE = SQL_SC_SQL92_ENTRY` /
+  `SQL_ODBC_INTERFACE_CONFORMANCE = SQL_OIC_CORE` claims to a capability value
+  (for example an SQL-92 Entry driver returns `SQL_IC_SENSITIVE` for
+  `SQL_QUOTED_IDENTIFIER_CASE`), a sidecar is expected to advertise a value
+  consistent with the claim; the host does not validate this. The existing
+  tension between the Entry claim and the host's own defaults (for example
+  `SQL_GROUP_BY = SQL_GB_NO_RELATION`) is the H2 ADR's (ADR 0027 decision 3)
+  and is not changed here.
+- Advertised text is UTF-8 (proto `string`). The sidecar sends typed values
+  (`text` or `number`), not the ODBCINST override's string payload; the
+  override's Y/N and ASCII-decimal text grammar does not apply to the wire
+  advertisement (only the Y/N exact-`"Y"`/`"N"` value check and the text-length
+  cap apply). ANSI/UTF-16 conversion at the `SQLGetInfo`/`SQLGetInfoW` boundary
+  is unchanged.
+
+### Validation and fallback (effective with Slice 1 (ADR 0028))
+
+The host validates `HelloResponse.get_info_values` once when the handshake's
+channel is installed (establish or reopen), when
+`HelloResponse.supports_get_info_advertisement` is true. An entry is accepted
+only when all of the following hold:
+
+- `info_type` is in the 61-id advertisable set (Scope above);
+- `value` is present (oneof set);
+- the variant matches the InfoType's `defined_format`: `Text` for a `Text`
+  format (Y/N char and other char), `Number` for `SmallInt`, `Integer`, and
+  `Size`;
+- for a Y/N InfoType (`SQL_COLUMN_ALIAS`, `SQL_CATALOG_NAME`,
+  `SQL_ORDER_BY_COLUMNS_IN_SELECT`, `SQL_MULT_RESULT_SETS`), the text is
+  exactly `"Y"` or `"N"` (uppercase); any other text is malformed;
+- for any `Text` InfoType, the text is at most 128 UTF-8 bytes; a longer text
+  is malformed;
+- the number fits the InfoType's C width: `SmallInt` <= 65535, `Integer` <=
+  4294967295, `Size` any `uint64` (no advertisable id is `Size` today; the
+  width check is defined for completeness);
+- for the four `SQL_MAX_*_NAME_LEN` ids (`SQL_MAX_CATALOG_NAME_LEN` 34,
+  `SQL_MAX_SCHEMA_NAME_LEN` 32, `SQL_MAX_TABLE_NAME_LEN` 35,
+  `SQL_MAX_COLUMN_NAME_LEN` 30), the number is <= 128
+  (`descriptor::MAX_IDENTIFIER_LEN`); a larger number is malformed (consistent
+  with the fixed `SQL_MAX_IDENTIFIER_LEN = 128`);
+- no other entry in the list has the same `info_type`: a duplicated id makes
+  that id malformed-as-absent, so the result does not depend on list order.
+
+**Bounded.** The host scans the decoded list once and keeps a map keyed by the
+61 advertisable ids (at most 61 accepted entries); non-advertisable entries are
+not stored, and an id seen twice is marked malformed and removed. The list
+itself is bounded by the existing 64 MiB `MAX_MESSAGE_SIZE` envelope check; the
+61-entry map and the 128-byte text cap bound what the environment retains.
+
+**Malformed-as-absent.** An entry that fails validation is ignored for that id:
+it posts no SQLSTATE and no diagnostic record, it does not fail
+`SQLAllocHandle(SQL_HANDLE_ENV)`, it does not shut the sidecar down, and it
+leaves the remaining valid entries in effect. The id falls through to the host
+built-in default (the override above it still wins if present). This mirrors
+the ODBCINST override's malformed-as-absent rule.
+
+- A non-advertisable, unknown, undefined, or inapplicable `info_type`, a
+  DM-owned id, or an id in the `HY096`/`HYC00` ranges is ignored: the id is
+  outside the advertisable set, and `SQLGetInfo` behavior for it is unchanged.
+- A whole-list gate: `supports_get_info_advertisement` false or absent ignores
+  `get_info_values` in full.
+- The host trusts well-formed advertised values as it trusts the sidecar's
+  other capability bits; it does not validate enumerated sets.
+- `supports_txn_capable` and the `get_info` InfoType 46 path are unchanged
+  (ADR 0027 decision 2); an entry with `info_type = 46` is non-advertisable
+  and ignored.
+
+### Availability and lifetime (effective with Slice 1 (ADR 0028))
+
+- The advertisement is read from the `HelloResponse` of the handshake
+  (`sdk/src/sidecar.rs`), validated once, and stored on the `Environment`
+  beside `Environment.info_overrides` as an environment-scoped
+  `info_type -> InfoValue` map. It is installed when the channel is installed,
+  not at handshake success:
+  - establish: `install_sidecar`, called from `finish_establish` after
+    `run_handshake` succeeds; a failed establish (`08001`, `HY000`) shuts the
+    sidecar down and installs nothing;
+  - reopen: the reopen path's `Ok` arm after `finish_reopen` returns `Some`; a
+    failed `restore_connections` shuts the new sidecar down and installs no
+    channel, so the previous map stays.
+  The map is known before `SQLConnect`, like the override map.
+- It is replaced when a reopened channel is installed and kept across an idle
+  close/reopen: it is environment configuration, like the override map, not
+  per-session state. The idle close shuts the `Sidecar` down and moves the
+  channel to `IdleClosed`, while `Environment::capabilities()` returns the
+  default when idle-closed; the advertisement must not live on the `Sidecar`
+  session, or a host-owned `SQLGetInfo` on a never-connected DBC would flip to
+  the host default after an idle timeout and back after reopen.
+- A host-only environment (configuration discovery failed, `IM002`/`IM001`) has
+  no handshake and no advertisement and answers the host built-in defaults. An
+  environment whose configuration loaded but whose establishment failed
+  (`08001` or `HY000`) stores the failure, stays host-only, reports that stored
+  failure on every connect precheck, and has no advertisement and no later
+  handshake (a new `SQLAllocHandle(SQL_HANDLE_ENV)` is required).
+- Availability and the C ABI are unchanged: all 61 are host-owned
+  (`is_host_owned`), answer on an allocated-but-never-connected DBC from the
+  advertisement installed at ENV allocation, are `08003` after a later
+  disconnect, and a stale or unknown handle is `SQL_INVALID_HANDLE`. That
+  pre-connect answer is the existing documented host deviation from the
+  reference's `08003` row; the advertisement leaves the host's availability
+  rule unchanged and never relaxes the connection rule, the
+  C-width/`HY090`/truncation rules, or the `HY096`/`HYC00` range rules.
+  `SQLGetInfoW` shares the path: the same value is written as UTF-16LE with
+  byte-counted `BufferLength`/`StringLengthPtr` for character output and at
+  the InfoType's ANSI width for numeric output.
+- Per-call precedence, no new cache: override (read at ENV allocation) ->
+  advertisement (installed when the channel is installed) -> built-in default.
+  No per-connection cache is added for advertised values (they are
+  environment-scoped constants); `DbmsCache` for forwarded values and ADR
+  0027's per-connection `SQL_TXN_CAPABLE` cache are unchanged.
+
+### Host implementation shape (Slice 1)
+
+- `SidecarCapabilities` (`sdk/src/sidecar.rs`) gains the boolean
+  `supports_get_info_advertisement` (it stays `Clone`, no map).
+- The handshake records the response bit and the raw `get_info_values` list on
+  the `Sidecar`; the `Environment` validates the list through a helper in
+  `sdk/src/odbc/info.rs` (where `defined_format` and the advertisable set
+  live) and installs the resulting map when the channel is installed.
+- `get_info` (`sdk/src/odbc/info.rs`) becomes
+  `env.info_override(info_type)` `.or_else(|| env.advertised_info(info_type))`
+  `.or_else(|| host_value(...))` `.unwrap_or_else(||
+  format.default_value())`.
+- `sdk/src/config.rs`, `INFO_OVERRIDE_NAMES`, and `is_host_owned` are
+  unchanged.
+
+### Mock fixture switches (Slice 1)
+
+- The mock hello reads `HelloRequest.supports_get_info_advertisement`; it sets
+  `HelloResponse.supports_get_info_advertisement` and populates
+  `get_info_values` only when the request bit is true. The response bit comes
+  from a helper in `handlers/info.rs` beside `wide_decimal_advertised` and
+  `enumeration_advertised`: advertised by default with an empty
+  `get_info_values` list, so every existing test keeps the host defaults;
+  withheld by `MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES=1` (response bit false,
+  list empty) so the no-advertisement path stays testable.
+- `MOCK_SIDECAR_GET_INFO_VALUES=<InfoTypeName>=<payload>[,<InfoTypeName>=<payload>...]`
+  (for example `MOCK_SIDECAR_GET_INFO_VALUES=SQL_GROUP_BY=1,SQL_CATALOG_TERM=db`).
+  The mock has its own `const` table of the 61 advertisable names (canonical
+  ODBC 3.x names, no aliases), ids, and formats in `handlers/info.rs`; it does
+  not import the host's `info` module and needs no host visibility change. An
+  unknown name, or a numeric payload that does not parse as ASCII decimal per
+  the ODBCINST override grammar, is a fixture error: the mock prints a stderr
+  message and exits non-zero at startup. An empty payload for a `Text` InfoType
+  emits `text: ""` (the oneof-presence case); a text payload must not contain a
+  comma. For a Y/N InfoType any payload is emitted as the text (including a
+  lowercase value, so the host's malformed-as-absent path is reachable through
+  this switch too).
+- `MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED=<case>` appends one malformed entry
+  to the list: `unknown` (an undefined id such as 180), `non-advertisable`
+  (`SQL_SQL_CONFORMANCE` 118; ignored, the host default 1 applies),
+  `txn-capable` (`SQL_TXN_CAPABLE` 46; ignored, ADR 0027 behavior unchanged),
+  `driver-name` (`SQL_DRIVER_NAME` 6; ignored, the host identity
+  `flex_odbc.dll` applies), `wrong-variant` (a number for a text InfoType or
+  text for a numeric one), `out-of-width` (65536 for a `SmallInt`),
+  `missing-value` (a `GetInfoValue` with no oneof arm), `duplicate` (two
+  entries for the same id), `bad-yes-no` (`"y"` for a Y/N InfoType),
+  `long-text` (129 bytes of text), or `name-len-over-128` (129 for
+  `SQL_MAX_TABLE_NAME_LEN`).
+- The three fixed variable names join the removal list in
+  `SidecarConfig::with_config` (`test-harness/src/lib.rs`); no
+  `flex-odbc-test-support` change is needed. The `get_info` dispatch and
+  `request_name` are unchanged: advertised capability values never cross the
+  wire as a `get_info` request.
+
+### Test plan for Slice 1
+
+- **Host unit tests** in `sdk/src/odbc/info.rs`: the advertisable-set predicate
+  (61 ids accepted; the 4 excluded capability ids and the identity/ABI,
+  cursor, forwarded, and H2-owned ids rejected); per-format validation
+  (`Text`/`Number` mismatch, missing oneof, `SmallInt` 65535 vs 65536,
+  `Integer` 4294967295 vs 4294967296, Y/N exact vs lowercase, text of 128 bytes
+  accepted vs 129 rejected, `SQL_MAX_TABLE_NAME_LEN` 128 accepted vs 129
+  rejected, duplicate id); precedence (override beats advertisement;
+  advertisement beats built-in default; malformed or ambiguous-alias override
+  falls through to the advertisement; malformed advertisement falls through to
+  the built-in default); an advertised `SQL_GROUP_BY = 0` and an advertised
+  empty string are accepted (oneof presence); `SQL_TXN_CAPABLE` and
+  `SQL_SQL_CONFORMANCE` entries ignored; non-advertisable ids keep their
+  behavior.
+- **Handshake and environment tests** (`sdk/src/sidecar.rs` and
+  `sdk/src/odbc/handles/env.rs`): the host hello sets
+  `supports_get_info_advertisement = true`; a reply with the bit true and a
+  list installs the validated map; a reply with the bit absent/false leaves it
+  empty even with a non-empty list; an idle close keeps the last map and a
+  never-connected DBC still answers the advertised value; a reopen replaces the
+  map; a failed reopen (handshake or `restore_connections` failure) keeps the
+  previous map; a failed establish (`08001`) has no map and a later connect
+  reports the stored failure.
+- **SDK conformance** (`test-harness/tests/connection_get_info.rs`): the
+  default mock (bit true, empty list) returns the host defaults; an advertised
+  value (`MOCK_SIDECAR_GET_INFO_VALUES=SQL_GROUP_BY=1`) is returned;
+  `SqlGetInfo.SQL_GROUP_BY=2` beats the advertised 1; the withheld bit
+  (`MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES=1`) returns the default with no
+  `get_info` request (report line absent); the malformed cases
+  `non-advertisable` (118), `wrong-variant`, `out-of-width`, `missing-value`,
+  `duplicate`, `bad-yes-no`, `long-text`, and `name-len-over-128` are ignored
+  and the host default applies with `SQL_SUCCESS`, while `unknown` (180) is
+  ignored and answers `HY096` (the reserved-range response; the normal
+  classification applies); `txn-capable` (46) asserts
+  ADR 0027's unchanged behavior (connected fallback `SmallInt` 0 when
+  `supports_txn_capable` is absent) and `driver-name` (6) asserts the host
+  identity `flex_odbc.dll`; an advertised value on an
+  allocated-but-never-connected DBC is returned (the host-owned rule) and is
+  `08003` after disconnect; a host-only environment returns the defaults;
+  `SQLGetInfoW` returns the same value with UTF-16LE text and the InfoType's
+  ANSI numeric width. The override test needs
+  `SidecarConfig::set_driver_value(name, value)` in `test-harness/src/lib.rs`;
+  Slice 1 adds it if ADR 0027 Slice 1 has not landed (the ABI tier already has
+  `DriverConfigFixture::set`).
+- **`grpc_conformance`** (`test-harness/src/grpc_conformance.rs`): a raw hello
+  with `HelloRequest.supports_get_info_advertisement` false receives a response
+  without the response bit and with an empty list, even when the mock's
+  `MOCK_SIDECAR_GET_INFO_VALUES` is set.
+- **ABI** (`sdk/abi-tests/tests/connect.rs`): an advertised value and the
+  override-over-advertisement precedence at the C ABI (via
+  `DriverConfigFixture::set`).
+- **Proto** (`crates/flex-odbc-proto/tests/wire.rs`): pin
+  `HelloRequest.supports_get_info_advertisement` field 15 (tag `(15 << 3) | 0 =
+  120`, varint `0x78`), `HelloResponse.supports_get_info_advertisement` field
+  20 (tag `(20 << 3) | 0 = 160`, varint `0xA0 0x01`), and
+  `HelloResponse.get_info_values` field 21 (tag `(21 << 3) | 2 = 170`, varint
+  `0xAA 0x01`); a `GetInfoValue` round trip with `text` (including `""`) and
+  `number` (including `0`) and the absent-value case; absent fields decode to
+  false/empty; the new fields collide with no existing field (fields 17-19 are
+  not required to stay unclaimed, since ADR 0027 Slice 1 claims 19); the
+  schema compatibility guard (`PROTO_COMPAT_BASE=main; cargo test -q -p
+  flex-odbc-proto --test schema_compat`) must pass.
+- **Exhaustive `HelloResponse` literals** gain
+  `supports_get_info_advertisement: false, get_info_values: Vec::new()`:
+  `sdk/src/ipc/grpc.rs`, `sdk/src/odbc/connect.rs`,
+  `sdk/src/odbc/ffi/cancel.rs`, `sdk/src/odbc/ffi/env.rs` (three literals),
+  `crates/flex-odbc-server/src/tests.rs`,
+  `test-harness/src/grpc_conformance.rs` (two literals),
+  `tools/perf/src/mock/server.rs`,
+  `samples/rust-sample/src/view/response_factory.rs`. The mock's literal
+  (`test-harness/src/bin/mock_sidecar/mod.rs`) is excluded from that
+  false/empty rule: it sets `supports_get_info_advertisement` from the helper
+  and `get_info_values` from the fixture. The host hello gains
+  `supports_get_info_advertisement: true`, and the exhaustive `HelloRequest`
+  literals in `sdk/src/ipc/grpc.rs` and `crates/flex-odbc-server/src/tests.rs`
+  gain the field. The server crate's `hello` is exempt and ungoverned; the
+  pending ADR 0023 `Capabilities` struct and hello mapping gain the fields if
+  ADR 0023 lands first. The samples leave the bits false/empty (Slice 2
+  adopts).
+- **Baseline:** no scenario, capture, `REQUIRED_SCENARIOS`, or
+  `test-data/expected` change; the advertised values are host/sidecar contract
+  values, not SQL Server captures.
+
+### Docs impact (Slice 1)
+
+`docs/developer/sidecar-guide.md` §5 (capability table row for
+`supports_get_info_advertisement` and the `get_info_values` contract) and §6
+(hello request/response table); `docs/developer/conformance-matrix.md`
+(SQLGetInfo row: hello advertisement precedence); `docs/test-specs/phase-4/
+sql-get-info.md` (this contract, marked "effective with Slice 1 (ADR 0028)").
+The wire-protocol and ODBC-behavior rule updates are delivered as an
+operator-applied draft under `docs/agent-changes/` if the implementation lane
+cannot write `.claude/`. No `test-data/expected` edit.
 
 ## Scenarios
 
@@ -1570,7 +2155,10 @@ Values recorded for reference only (never matched):
   numeric ids; for the new numeric ids it falls back to the character shape,
   which is harmless because `result` is never in `match`.
 - **Mock/sidecar.** The capability values are host-local and never cross the
-  wire; the forwarded `SQL_DBMS_NAME`/`SQL_DBMS_VER` path is unchanged.
+  wire as a `get_info` request; effective with Slice 1 (ADR 0028) the 61
+  advertisable ids may cross the hello handshake as an environment-scoped
+  advertisement (see "Hello capability advertisement" above), and the forwarded
+  `SQL_DBMS_NAME`/`SQL_DBMS_VER` path is unchanged.
 - **Mock/sidecar.** `SQL_DBMS_NAME`/`SQL_DBMS_VER` are forwarded; the mock
   sidecar answers the `get_info` request. Defaults, `HY096`, and `HYC00` are
   host-local and never cross the wire.
@@ -1977,9 +2565,11 @@ the Scenarios, Expected-outcomes, and Replay-plan sections above.
   override, so validation and fallback are explicitly driver-defined and frozen
   in "Per-driver ODBCINST override" above. There is no scenario, no
   `PENDING_REPLAY` change, and no baseline edit in Slice 0. The sidecar hello
-  capability advertisement is deferred with no proto, mock, server-crate,
-  sample, or `PROTOCOL_VERSION` change. The queued `hello-capability-adr`
-  extends ADR 0027 decision 1: it reuses `supports_txn_capable` or explicitly
-  supersedes it, adds no second independent gate for `SQL_TXN_CAPABLE`, and
-  must not carry `SQL_TXN_CAPABLE` (or other data-source values) in `hello`;
-  hello advertisement is limited to driver/implementation values.
+  capability advertisement is no longer deferred: ADR 0028 defines the contract,
+  effective with Slice 1 (ADR 0028), in "Hello capability advertisement
+  (effective with Slice 1 (ADR 0028))" above. It extends ADR 0027 decision 1:
+  it reuses `supports_txn_capable = 19`, adds no second independent gate for
+  `SQL_TXN_CAPABLE`, exercises ADR 0027's delegated scope decision for
+  environment-wide values, carries no connection-scoped data-source values in
+  `hello`, and is limited to environment-wide values. Slice 0 (ADR 0028) adds
+  no scenario, capture, or `test-data/expected` change.

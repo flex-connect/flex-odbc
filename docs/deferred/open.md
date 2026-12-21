@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-21-sql-normalization-seam-wire-rule — `.claude/rules/wire-protocol.md` SQL-text bullet still says normalization is unconditional with no capability negotiation — open
+- Function: docs
+- Needed: an operator edit to `.claude/rules/wire-protocol.md` for the ADR 0022 stage-1 contract (field 17 `supports_raw_sql`, default normalized, raw opt-out keeps encoding validation, `SqlDialect` profiles/key/override, profile-aware `SQLNumParams`); the lane cannot write `.claude/`. Draft: `docs/agent-changes/sql-normalization-seam-wire-rule.md`.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-21-sql-normalization-seam-wire-rule`
+
 ### DEF-2026-12-20-driver-owned-call-trace-log — No driver-owned ODBC call trace log — open
 - Function: cross-cutting
 - Needed: decide whether flex-odbc should ship a driver-owned call trace (DSN/registry switch, credential redaction, bounded file) or document the existing `FLEX_ODBC_TRACE_FILE` host-warning channel and rely on the Driver Manager `SQL.LOG` for call-level traces; if accepted, an ADR and a queued task.

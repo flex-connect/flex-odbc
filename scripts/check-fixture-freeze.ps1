@@ -62,6 +62,33 @@ function Test-FixtureTrailer([string]$Commit) {
     return [bool]($message -match '(?m)^Fixture-Revision:[ \t]*\S')
 }
 
+function Get-PathTreeEntry([string]$Commit, [string]$Path) {
+    $output = @(& git -C $RepoRoot ls-tree $Commit -- $Path 2>$null)
+    if ($LASTEXITCODE -ne 0) { return $null }
+    return ((@($output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join "`n")
+}
+
+function Test-UpstreamMergeCommit([string]$Commit, [string]$Path, [string]$UpstreamRef) {
+    # A merge commit that only brings the upstream version of the path is not
+    # the task's fixture revision. A conflict resolution (the merge's entry
+    # differs from every upstream parent) is the task's own change.
+    if (-not $UpstreamRef) { return $false }
+    $parentsLine = @(& git -C $RepoRoot rev-list --parents -n 1 $Commit 2>$null |
+        ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
+    if (-not $parentsLine) { return $false }
+    $tokens = @($parentsLine -split '\s+' | Where-Object { $_ })
+    if ($tokens.Count -lt 3) { return $false }
+    $mergeEntry = Get-PathTreeEntry $Commit $Path
+    if ($null -eq $mergeEntry) { return $false }
+    foreach ($parent in @($tokens | Select-Object -Skip 1)) {
+        & git -C $RepoRoot merge-base --is-ancestor $parent $UpstreamRef 2>$null
+        if ($LASTEXITCODE -ne 0) { continue }
+        $parentEntry = Get-PathTreeEntry $parent $Path
+        if ($null -ne $parentEntry -and $mergeEntry -eq $parentEntry) { return $true }
+    }
+    return $false
+}
+
 function Invoke-FixtureCommitMode {
     if ([string]::IsNullOrWhiteSpace($FixtureCommit)) {
         Write-Output 'fixture freeze: fixture commit SHA is required (no merge-base fallback)'
@@ -85,17 +112,31 @@ function Invoke-FixtureCommitMode {
     }
     $paths = @(Get-NormalizedPaths $diff.Output)
     $short = $resolved.Substring(0, [Math]::Min(12, $resolved.Length))
+    # Commits reachable from origin/main are upstream, not the task's fixture
+    # revisions: a merge of origin/main brings upstream frozen-path changes
+    # into the range and must not require a Fixture-Revision trailer. Without
+    # origin/main nothing is excluded (fail closed).
+    $upstreamRef = ''
+    $resolveUpstream = Invoke-FixtureGit @('rev-parse', '--verify', '--quiet', 'origin/main^{commit}')
+    if ($resolveUpstream.ExitCode -eq 0 -and $resolveUpstream.Output.Count -gt 0) {
+        $upstreamRef = ([string]$resolveUpstream.Output[0]).Trim()
+    }
     $violations = [System.Collections.Generic.List[string]]::new()
     foreach ($path in $paths) {
         if (-not (Test-FrozenPath $path)) { continue }
-        $log = Invoke-FixtureGit @('log', '--format=%H', "$resolved..$Head", '--', $path)
+        $logArgs = @('log', '--format=%H', "$resolved..$Head")
+        if ($upstreamRef) { $logArgs += @('--not', $upstreamRef) }
+        $logArgs += @('--', $path)
+        $log = Invoke-FixtureGit $logArgs
         if ($log.ExitCode -ne 0) {
             $violations.Add($path)
             continue
         }
         $commits = @($log.Output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
-        $exempt = $commits.Count -gt 0
+        $exempt = $true
+        if ($commits.Count -eq 0 -and -not $upstreamRef) { $exempt = $false }
         foreach ($commit in $commits) {
+            if ($upstreamRef -and (Test-UpstreamMergeCommit $commit $path $upstreamRef)) { continue }
             if (-not (Test-FixtureTrailer $commit)) { $exempt = $false; break }
         }
         if (-not $exempt) { $violations.Add($path) }
@@ -281,6 +322,78 @@ function Invoke-FixtureFreezeSelfTests {
         Add-TestCommit $repo 'test-data/expected/function-baselines.json' '{}' 'baseline change' | Out-Null
         $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-Head', 'feat/ff', '-RepoRoot', $repo)
         Assert-Case 'head-ref-violation' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'test-data/expected/function-baselines\.json changed after fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- upstream-merge -------------------------------------------------
+        # A merge of origin/main brings upstream frozen-path changes into the
+        # range; they are not the task's fixture revisions and need no trailer.
+        $repo = New-TestRepo 'upstream-merge'
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
+        Add-TestCommit $repo 'sdk/impl.rs' 'impl' 'implementation' | Out-Null
+        & git -C $repo checkout -q main
+        $mainTip = Add-TestCommit $repo 'docs/test-specs/phase-7/x.md' '# upstream spec' 'upstream spec change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
+        & git -C $repo checkout -q feat/ff
+        & git -C $repo merge -q --no-edit main 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'upstream-merge: git merge failed' }
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'upstream-merge' ($r.Code -eq 0) ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- upstream-merge-own-violation -----------------------------------
+        Add-TestCommit $repo 'docs/test-specs/phase-4/spec.md' '# own spec' 'own spec change' | Out-Null
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'upstream-merge-own-violation' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'docs/test-specs/phase-4/spec\.md changed after fixture commit' -and ($r.Output -join "`n") -notmatch 'phase-7/x\.md') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- upstream-merge-own-trailer -------------------------------------
+        $repo = New-TestRepo 'upstream-merge-trailer'
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
+        & git -C $repo checkout -q main
+        $mainTip = Add-TestCommit $repo 'docs/test-specs/phase-7/x.md' '# upstream spec' 'upstream spec change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
+        & git -C $repo checkout -q feat/ff
+        & git -C $repo merge -q --no-edit main 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'upstream-merge-trailer: git merge failed' }
+        Add-TestCommit $repo 'docs/test-specs/phase-4/spec.md' '# own spec' 'own spec change' @('Fixture-Revision: spec correction') | Out-Null
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'upstream-merge-own-trailer' ($r.Code -eq 0) ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- upstream-merge-conflict ----------------------------------------
+        # A merge resolution that changes a frozen path is the task's own
+        # change and still needs a trailer.
+        $repo = New-TestRepo 'upstream-merge-conflict'
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# base' 'base' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
+        Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# feat' 'feat spec change' @('Fixture-Revision: feat spec change') | Out-Null
+        & git -C $repo checkout -q main
+        $mainTip = Add-TestCommit $repo 'docs/test-specs/phase-1/x.md' '# main' 'main spec change'
+        & git -C $repo update-ref refs/remotes/origin/main $mainTip
+        & git -C $repo checkout -q feat/ff
+        & git -C $repo merge -q --no-edit main *> $null
+        if ($LASTEXITCODE -eq 0) { throw 'upstream-merge-conflict: expected a merge conflict' }
+        Set-Content -LiteralPath (Join-Path $repo 'docs/test-specs/phase-1/x.md') -Value '# resolved' -Encoding utf8
+        & git -C $repo add -- 'docs/test-specs/phase-1/x.md' 2>$null
+        & git -C $repo commit -q -m 'merge main' 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'upstream-merge-conflict: resolution commit failed' }
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'upstream-merge-conflict' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'docs/test-specs/phase-1/x\.md changed after fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
+
+        # --- upstream-merge-no-origin ---------------------------------------
+        # Without origin/main nothing is excluded (fail closed).
+        $repo = New-TestRepo 'upstream-merge-no-origin'
+        Add-TestCommit $repo 'sdk/base.txt' 'base' 'base' | Out-Null
+        & git -C $repo checkout -q -b feat/ff
+        $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'
+        & git -C $repo checkout -q main
+        Add-TestCommit $repo 'docs/test-specs/phase-7/x.md' '# upstream spec' 'upstream spec change' | Out-Null
+        & git -C $repo checkout -q feat/ff
+        & git -C $repo merge -q --no-edit main 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'upstream-merge-no-origin: git merge failed' }
+        $r = Invoke-Freeze @('-FixtureCommit', $fixture, '-RepoRoot', $repo)
+        Assert-Case 'upstream-merge-no-origin' ($r.Code -eq 1 -and ($r.Output -join "`n") -match 'docs/test-specs/phase-7/x\.md changed after fixture commit') ("exit $($r.Code): $($r.Output -join ' | ')")
 
         # --- fixture-equals-head -------------------------------------------
         $repo = New-TestRepo 'head'

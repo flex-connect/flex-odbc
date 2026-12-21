@@ -1,5 +1,6 @@
 use super::*;
 use crate::error::DriverError;
+use crate::odbc::sql_normalize::{Mode, Normalizer};
 
 /// Shared execution path behind `SQLExecDirect` and `SQLExecDirectW`.
 ///
@@ -290,15 +291,39 @@ pub(super) fn invalid_statement_encoding() -> OdbcError {
     )
 }
 
+/// Whether the host forwards raw SQL text for this connection's sidecar.
+///
+/// A sidecar that advertises `supports_raw_sql` opts out of host rewrites and
+/// the translator; a missing or host-only environment keeps the normalized
+/// default.
+fn statement_mode(dbc: &handles::Connection) -> Mode {
+    match handles::get_env(dbc.env()) {
+        Some(env) if env.supports_raw_sql() => Mode::Raw,
+        _ => Mode::Normalized,
+    }
+}
+
 /// Normalize ANSI statement text, returning `22018` on invalid `CP_ACP` bytes.
-fn normalize_ansi_statement(bytes: &[u8]) -> Result<String, OdbcError> {
-    mappings::normalize_ansi(bytes).ok_or_else(invalid_statement_encoding)
+///
+/// The strict decode and the `22018` validation run in `Mode::Raw` too.
+fn normalize_ansi_statement(
+    normalizer: &Normalizer,
+    bytes: &[u8],
+    mode: Mode,
+) -> Result<String, OdbcError> {
+    normalizer
+        .normalize_ansi(bytes, mode)
+        .ok_or_else(invalid_statement_encoding)
 }
 
 /// Normalize wide statement units and convert to a `String`, returning `22018`
-/// on a lone surrogate.
-pub(super) fn normalize_wide_statement(units: &[u16]) -> Result<String, OdbcError> {
-    let normalized = mappings::normalize_units(units);
+/// on a lone surrogate in both modes.
+pub(super) fn normalize_wide_statement(
+    normalizer: &Normalizer,
+    units: &[u16],
+    mode: Mode,
+) -> Result<String, OdbcError> {
+    let normalized = normalizer.normalize_units(units, mode);
     String::from_utf16(&normalized).map_err(|_| invalid_statement_encoding())
 }
 
@@ -357,8 +382,10 @@ pub unsafe extern "system" fn SQLExecDirect(
             Err(error) => return statement_text_error(&stmt, error),
         };
         // Decode the validated CP_ACP bytes strictly and normalize once before
-        // the wire (ADR 0017 §2, §7). Invalid input is `22018` with no request.
-        let query = match normalize_ansi_statement(&bytes) {
+        // the wire (ADR 0017 §2, §7, ADR 0022 §4). Invalid input is `22018`
+        // with no request in both modes.
+        let query = match normalize_ansi_statement(&dbc.normalizer(), &bytes, statement_mode(&dbc))
+        {
             Ok(query) => query,
             Err(error) => return finish_statement_error(&stmt, &dbc, error),
         };
@@ -410,8 +437,10 @@ pub unsafe extern "system" fn SQLExecDirectW(
             Err(error) => return statement_text_error(&stmt, error),
         };
         // Normalize the validated code units and convert strictly to UTF-8
-        // (ADR 0017 §2, §7). A lone surrogate is `22018` with no request.
-        let query = match normalize_wide_statement(&units) {
+        // (ADR 0017 §2, §7, ADR 0022 §4). A lone surrogate is `22018` with no
+        // request in both modes.
+        let query = match normalize_wide_statement(&dbc.normalizer(), &units, statement_mode(&dbc))
+        {
             Ok(query) => query,
             Err(error) => return finish_statement_error(&stmt, &dbc, error),
         };
@@ -554,8 +583,10 @@ pub unsafe extern "system" fn SQLPrepare(
         }
 
         // Decode the validated CP_ACP bytes strictly and normalize once before
-        // the wire (ADR 0017 §2, §7). Invalid input is `22018` with no request.
-        let query = match normalize_ansi_statement(&bytes) {
+        // the wire (ADR 0017 §2, §7, ADR 0022 §4). Invalid input is `22018`
+        // with no request in both modes.
+        let query = match normalize_ansi_statement(&dbc.normalizer(), &bytes, statement_mode(&dbc))
+        {
             Ok(query) => query,
             Err(error) => return finish_statement_error(&stmt, &dbc, error),
         };
@@ -615,8 +646,10 @@ pub unsafe extern "system" fn SQLPrepareW(
         }
 
         // Normalize the validated code units and convert strictly to UTF-8
-        // (ADR 0017 §2, §7). A lone surrogate is `22018` with no request.
-        let query = match normalize_wide_statement(&units) {
+        // (ADR 0017 §2, §7, ADR 0022 §4). A lone surrogate is `22018` with no
+        // request in both modes.
+        let query = match normalize_wide_statement(&dbc.normalizer(), &units, statement_mode(&dbc))
+        {
             Ok(query) => query,
             Err(error) => return finish_statement_error(&stmt, &dbc, error),
         };
@@ -1906,7 +1939,7 @@ pub unsafe extern "system" fn SQLNumParams(
     parameter_count_ptr: *mut SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+        let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
         clear_statement_diags(&stmt);
@@ -1924,10 +1957,11 @@ pub unsafe extern "system" fn SQLNumParams(
         }
 
         if !parameter_count_ptr.is_null() {
+            let rules = dbc.normalizer().scan_rules();
             // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
             unsafe {
                 *parameter_count_ptr =
-                    parameters::prepared_parameter_count(stmt.prepared_query().as_deref());
+                    parameters::prepared_parameter_count(stmt.prepared_query().as_deref(), &rules);
             }
         }
         SQL_SUCCESS

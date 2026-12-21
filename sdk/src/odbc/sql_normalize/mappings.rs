@@ -15,10 +15,12 @@
 //! `uniqueidentifier`, non-plain `TOP`, `ISNULL`, and `GETDATE()`, is forwarded
 //! unchanged (ADR 0017 section 2).
 
-use super::engine::{Token, TokenKind, push_bracket_identifier, scan_units};
+use super::engine::{
+    NO_MATCH, Token, TokenKind, build_match_table, push_bracket_identifier, scan_units,
+};
+use super::{Mode, Normalizer, Rewrite, ScanRules, SqlDialect, SqlText};
 
 const OPEN_BRACE: u16 = b'{' as u16;
-const CLOSE_BRACE: u16 = b'}' as u16;
 const OPEN_PAREN: u16 = b'(' as u16;
 const CLOSE_PAREN: u16 = b')' as u16;
 const COMMA: u16 = b',' as u16;
@@ -31,9 +33,6 @@ const SPACE: u16 = b' ' as u16;
 /// The outermost 64 nested constructs rewrite; the 65th and deeper pass
 /// through verbatim as their whole original span.
 const MAX_ESCAPE_DEPTH: usize = 64;
-
-/// The match-table sentinel for an unmatched brace or parenthesis.
-const NO_MATCH: usize = usize::MAX;
 
 /// The explicit `{fn CONVERT(expr, sql_type)}` type map, matched
 /// case-insensitively (ADR 0017 section 3).
@@ -61,30 +60,50 @@ const CONVERT_TYPES: &[(&str, &str)] = &[
     ("sql_timestamp", "TIMESTAMP"),
 ];
 
+/// The `tsql` profile's single rewrite: today's T-SQL/ODBC mappings.
+///
+/// It composes the `TOP` rewrite, the ODBC escape and bracket-identifier
+/// mappings, and the `COUNT_BIG` rewrite in one pass. Its output is
+/// byte-identical to the pre-seam normalizer.
+pub(crate) struct TsqlOdbcRewrite;
+
+impl Rewrite for TsqlOdbcRewrite {
+    fn name(&self) -> &'static str {
+        "tsql-odbc"
+    }
+
+    fn rewrite(&self, text: &SqlText<'_>) -> Vec<u16> {
+        let rules = ScanRules {
+            bracket_identifiers: true,
+        };
+        match top_rewrite(text.units, &rules) {
+            Some(rewritten) => rewritten,
+            None => normalize_core(text.units, 0, &rules),
+        }
+    }
+}
+
 /// Normalize a `[u16]` code-unit SQL text to its ANSI form.
 ///
-/// Applies the section 3 mappings and the bracket-identifier rewrite in one
-/// scan. Literals, quoted identifiers, comments, markers, and unrecognized text
-/// pass through unchanged; a wide call keeps its lone surrogates because
-/// nothing round-trips through a Rust `String`.
+/// Thin wrapper over [`Normalizer::for_dialect`] for [`SqlDialect::Tsql`] in
+/// [`Mode::Normalized`]. Applies the section 3 mappings and the
+/// bracket-identifier rewrite in one scan. Literals, quoted identifiers,
+/// comments, markers, and unrecognized text pass through unchanged; a wide
+/// call keeps its lone surrogates because nothing round-trips through a Rust
+/// `String`.
 pub fn normalize_units(units: &[u16]) -> Vec<u16> {
-    match top_rewrite(units) {
-        Some(rewritten) => rewritten,
-        None => normalize_core(units, 0),
-    }
+    Normalizer::for_dialect(SqlDialect::Tsql).normalize_units(units, Mode::Normalized)
 }
 
 /// Normalize SQL text supplied through an ANSI entrypoint.
 ///
-/// The input is decoded strictly from the active code page and normalized
-/// once; the decoded `String` is returned directly, with no re-encode/decode
-/// round trip. Returns `None` when the bytes are not valid in the active code
-/// page.
+/// Thin wrapper over [`Normalizer::for_dialect`] for [`SqlDialect::Tsql`] in
+/// [`Mode::Normalized`]. The input is decoded strictly from the active code
+/// page and normalized once; the decoded `String` is returned directly, with
+/// no re-encode/decode round trip. Returns `None` when the bytes are not valid
+/// in the active code page.
 pub fn normalize_ansi(bytes: &[u8]) -> Option<String> {
-    let text = crate::platform::decode_ansi_strict(bytes)?;
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let normalized = normalize_units(&units);
-    String::from_utf16(&normalized).ok()
+    Normalizer::for_dialect(SqlDialect::Tsql).normalize_ansi(bytes, Mode::Normalized)
 }
 
 /// Rewrite a plain `SELECT TOP n` / `SELECT TOP (n)` to append
@@ -98,7 +117,7 @@ pub fn normalize_ansi(bytes: &[u8]) -> Option<String> {
 /// the text alone. The host never invents an `ORDER BY`, and the appended
 /// clause never lands inside a line comment or after a trailing clause that
 /// must stay last (ADR 0017 section 2).
-fn top_rewrite(units: &[u16]) -> Option<Vec<u16>> {
+fn top_rewrite(units: &[u16], rules: &ScanRules) -> Option<Vec<u16>> {
     let after_select = skip_space(units, 0);
     let (select_start, select_end) = word_at(units, after_select);
     if select_start != after_select || !word_eq(&units[select_start..select_end], "select") {
@@ -158,7 +177,7 @@ fn top_rewrite(units: &[u16]) -> Option<Vec<u16>> {
     // A top-level set operator, a semicolon batch, a trailing `OPTION`/`FOR`
     // clause, or a trailing line comment is not a query the appended clause can
     // follow safely; leave the statement unchanged.
-    if has_top_level_disqualifier(units) || ends_with_line_comment(units) {
+    if has_top_level_disqualifier(units, rules) || ends_with_line_comment(units, rules) {
         return None;
     }
 
@@ -171,7 +190,7 @@ fn top_rewrite(units: &[u16]) -> Option<Vec<u16>> {
     middle.extend_from_slice(&units[..top_start]);
     middle.extend_from_slice(&units[remove_end..]);
 
-    let mut output = normalize_core(&middle, 0);
+    let mut output = normalize_core(&middle, 0, rules);
     while matches!(output.last(), Some(&unit) if is_space(unit)) {
         output.pop();
     }
@@ -187,8 +206,8 @@ fn top_rewrite(units: &[u16]) -> Option<Vec<u16>> {
 /// `depth` counts the enclosing recursive rewrites. At
 /// [`MAX_ESCAPE_DEPTH`] and deeper, a construct is emitted verbatim as its
 /// whole original span with no inner normalization.
-fn normalize_core(units: &[u16], depth: usize) -> Vec<u16> {
-    let tokens = scan_units(units);
+fn normalize_core(units: &[u16], depth: usize, rules: &ScanRules) -> Vec<u16> {
+    let tokens = scan_units(units, rules);
     let table = build_match_table(units, &tokens);
     let mut output = Vec::with_capacity(units.len());
     let mut token_index = 0usize;
@@ -211,7 +230,7 @@ fn normalize_core(units: &[u16], depth: usize) -> Vec<u16> {
                     if depth >= MAX_ESCAPE_DEPTH {
                         output.extend_from_slice(&units[index..after]);
                     } else {
-                        match map_escape(units, &tokens, &table, index, after, token_index, depth) {
+                        match map_escape(units, &tokens, &table, index, token_index, depth, rules) {
                             Some(replacement) => output.extend_from_slice(&replacement),
                             None => output.extend_from_slice(&units[index..after]),
                         }
@@ -226,7 +245,7 @@ fn normalize_core(units: &[u16], depth: usize) -> Vec<u16> {
         } else if is_ascii_letter(units[index])
             && (index == 0 || !is_word_unit(units[index - 1]))
             && let Some((after, replacement)) =
-                rewrite_count_big(units, &tokens, &table, index, token_index, depth)
+                rewrite_count_big(units, &tokens, &table, index, token_index, depth, rules)
         {
             output.extend_from_slice(&replacement);
             index = after;
@@ -236,48 +255,6 @@ fn normalize_core(units: &[u16], depth: usize) -> Vec<u16> {
         }
     }
     output
-}
-
-/// Build the brace and parenthesis match table in one pass.
-///
-/// `table[open]` is the index of the balanced closing unit for a `{` or `(`,
-/// or [`NO_MATCH`]. Preserved constructs are skipped, so a brace or parenthesis
-/// inside a literal, identifier, comment, or marker never participates.
-fn build_match_table(units: &[u16], tokens: &[Token]) -> Vec<usize> {
-    let mut table = vec![NO_MATCH; units.len()];
-    let mut braces: Vec<usize> = Vec::new();
-    let mut parens: Vec<usize> = Vec::new();
-    let mut token_index = 0usize;
-    let mut index = 0usize;
-    while index < units.len() {
-        while token_index < tokens.len() && tokens[token_index].end <= index {
-            token_index += 1;
-        }
-        if let Some(token) = tokens.get(token_index)
-            && index == token.start
-            && token.kind != TokenKind::Text
-        {
-            index = token.end;
-            continue;
-        }
-        match units[index] {
-            OPEN_BRACE => braces.push(index),
-            CLOSE_BRACE => {
-                if let Some(open) = braces.pop() {
-                    table[open] = index;
-                }
-            }
-            OPEN_PAREN => parens.push(index),
-            CLOSE_PAREN => {
-                if let Some(open) = parens.pop() {
-                    table[open] = index;
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    table
 }
 
 /// Rewrite the aggregate `COUNT_BIG(<arg>)` starting at `start` to
@@ -297,6 +274,7 @@ fn rewrite_count_big(
     start: usize,
     token_index: usize,
     depth: usize,
+    rules: &ScanRules,
 ) -> Option<(usize, Vec<u16>)> {
     let (_, word_end) = word_at(units, start);
     if !word_eq(&units[start..word_end], "count_big") {
@@ -333,7 +311,11 @@ fn rewrite_count_big(
 
     let mut output = Vec::new();
     push_ascii(&mut output, "CAST(COUNT(");
-    output.extend_from_slice(&normalize_core(&units[inner_start..inner_end], depth + 1));
+    output.extend_from_slice(&normalize_core(
+        &units[inner_start..inner_end],
+        depth + 1,
+        rules,
+    ));
     push_ascii(&mut output, ") AS BIGINT)");
     Some((after, output))
 }
@@ -388,12 +370,15 @@ fn map_escape(
     tokens: &[Token],
     table: &[usize],
     open: usize,
-    after: usize,
     token_index: usize,
     depth: usize,
+    rules: &ScanRules,
 ) -> Option<Vec<u16>> {
     let start = open + 1;
-    let end = after - 1;
+    let end = table
+        .get(open)
+        .copied()
+        .filter(|&close| close != NO_MATCH)?;
     let keyword_start = skip_space(units, start);
     if keyword_start < end && units[keyword_start] == QUESTION {
         return None;
@@ -402,26 +387,7 @@ fn map_escape(
     let keyword = &units[keyword_start..keyword_end];
 
     if word_eq(keyword, "d") || word_eq(keyword, "t") || word_eq(keyword, "ts") {
-        let ansi_type = if word_eq(keyword, "d") {
-            "DATE"
-        } else if word_eq(keyword, "t") {
-            "TIME"
-        } else {
-            "TIMESTAMP"
-        };
-        let literal_start = skip_space(units, keyword_end);
-        let token = token_at_from(tokens, token_index, literal_start)?;
-        if token.kind != TokenKind::StringLiteral || !token.terminated || token.end > end {
-            return None;
-        }
-        if skip_space(units, token.end) != end {
-            return None;
-        }
-        let mut output = Vec::new();
-        push_ascii(&mut output, ansi_type);
-        output.push(SPACE);
-        output.extend_from_slice(&units[literal_start..token.end]);
-        return Some(output);
+        return map_datetime_escape(units, tokens, end, keyword, keyword_end, token_index);
     }
 
     if word_eq(keyword, "interval") {
@@ -438,7 +404,11 @@ fn map_escape(
         let mut output = Vec::new();
         push_ascii(&mut output, "INTERVAL");
         output.push(SPACE);
-        output.extend_from_slice(&normalize_core(&units[body_start..body_end], depth + 1));
+        output.extend_from_slice(&normalize_core(
+            &units[body_start..body_end],
+            depth + 1,
+            rules,
+        ));
         return Some(output);
     }
 
@@ -447,7 +417,11 @@ fn map_escape(
         if body_start >= body_end {
             return None;
         }
-        return Some(normalize_core(&units[body_start..body_end], depth + 1));
+        return Some(normalize_core(
+            &units[body_start..body_end],
+            depth + 1,
+            rules,
+        ));
     }
 
     if word_eq(keyword, "fn") {
@@ -472,7 +446,11 @@ fn map_escape(
             // Any other scalar function: drop `{ fn ` and the trailing `}` and
             // normalize the arguments in this same pass, so brackets and nested
             // escapes reach the fixed point in one call.
-            return Some(normalize_core(&units[function_start..close], depth + 1));
+            return Some(normalize_core(
+                &units[function_start..close],
+                depth + 1,
+                rules,
+            ));
         }
 
         let args_start = paren + 1;
@@ -499,7 +477,11 @@ fn map_escape(
 
         let mut output = Vec::new();
         push_ascii(&mut output, "CAST(");
-        output.extend_from_slice(&normalize_core(&units[expr_start..expr_end], depth + 1));
+        output.extend_from_slice(&normalize_core(
+            &units[expr_start..expr_end],
+            depth + 1,
+            rules,
+        ));
         push_ascii(&mut output, " AS ");
         push_ascii(&mut output, ansi_type);
         output.push(CLOSE_PAREN);
@@ -508,6 +490,37 @@ fn map_escape(
 
     // `guid`, `call`, `escape`, and `{? = call ...}` pass through unchanged.
     None
+}
+
+/// Map the `{d ...}`, `{t ...}`, and `{ts ...}` literal escapes.
+fn map_datetime_escape(
+    units: &[u16],
+    tokens: &[Token],
+    end: usize,
+    keyword: &[u16],
+    keyword_end: usize,
+    token_index: usize,
+) -> Option<Vec<u16>> {
+    let ansi_type = if word_eq(keyword, "d") {
+        "DATE"
+    } else if word_eq(keyword, "t") {
+        "TIME"
+    } else {
+        "TIMESTAMP"
+    };
+    let literal_start = skip_space(units, keyword_end);
+    let token = token_at_from(tokens, token_index, literal_start)?;
+    if token.kind != TokenKind::StringLiteral || !token.terminated || token.end > end {
+        return None;
+    }
+    if skip_space(units, token.end) != end {
+        return None;
+    }
+    let mut output = Vec::new();
+    push_ascii(&mut output, ansi_type);
+    output.push(SPACE);
+    output.extend_from_slice(&units[literal_start..token.end]);
+    Some(output)
 }
 
 /// Whether `units` at `start` begins an escape keyword this layer recognizes.
@@ -591,8 +604,8 @@ fn find_top_level_comma(
 /// `TOP` rewrite: a `;` batch separator, one of the set operators
 /// `UNION`/`EXCEPT`/`INTERSECT`, a trailing `OPTION`/`FOR` clause, a top-level
 /// `OFFSET`/`FETCH`/`LIMIT`, or a second top-level `TOP`.
-fn has_top_level_disqualifier(units: &[u16]) -> bool {
-    let tokens = scan_units(units);
+fn has_top_level_disqualifier(units: &[u16], rules: &ScanRules) -> bool {
+    let tokens = scan_units(units, rules);
     let mut depth = 0usize;
     let mut top_count = 0usize;
     let mut token_index = 0usize;
@@ -653,7 +666,7 @@ fn has_top_level_disqualifier(units: &[u16]) -> bool {
 ///
 /// Appending a clause after such a comment would place it inside the comment,
 /// so the conservative mapping leaves the statement unchanged.
-fn ends_with_line_comment(units: &[u16]) -> bool {
+fn ends_with_line_comment(units: &[u16], rules: &ScanRules) -> bool {
     let mut end = units.len();
     while end > 0 && is_space(units[end - 1]) {
         end -= 1;
@@ -661,7 +674,7 @@ fn ends_with_line_comment(units: &[u16]) -> bool {
     if end == 0 {
         return false;
     }
-    let tokens = scan_units(units);
+    let tokens = scan_units(units, rules);
     tokens
         .iter()
         .rev()

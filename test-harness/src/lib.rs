@@ -237,6 +237,11 @@ impl SidecarConfig {
         self.env.remove("MOCK_SIDECAR_MODE");
     }
 
+    /// Set a driver-key value (for example `SqlDialect`) on the fixture key.
+    pub fn set_driver_value(&self, name: &str, value: &str) {
+        self._config.set(name, value);
+    }
+
     // Test helper: a missing or malformed pid file is a test failure, so
     // panicking is the intended report.
     #[allow(clippy::expect_used)]

@@ -33,7 +33,6 @@ use crate::odbc::result_set::{
     self, BookmarkMode, BoundRow, BoundRowLayout, CursorType, FetchMode, FetchOrientation,
     ResultSet, RowOutcome, RowsetPosition, RowsetStep, rowset_return_code,
 };
-use crate::odbc::sql_normalize::mappings;
 use crate::odbc::*;
 use crate::platform::encode_ansi;
 use prost::Message as _;
@@ -1799,8 +1798,17 @@ mod tests {
         let error = invalid_statement_encoding();
         assert_eq!(error.state, SqlState::InvalidCharacterValueForCast);
 
-        let error = normalize_wide_statement(&[b'S' as u16, 0xD800]).unwrap_err();
-        assert_eq!(error.state, SqlState::InvalidCharacterValueForCast);
+        let normalizer = crate::odbc::sql_normalize::Normalizer::for_dialect(
+            crate::odbc::sql_normalize::SqlDialect::Tsql,
+        );
+        for mode in [
+            crate::odbc::sql_normalize::Mode::Normalized,
+            crate::odbc::sql_normalize::Mode::Raw,
+        ] {
+            let error =
+                normalize_wide_statement(&normalizer, &[b'S' as u16, 0xD800], mode).unwrap_err();
+            assert_eq!(error.state, SqlState::InvalidCharacterValueForCast);
+        }
     }
 
     /// A sidecar that answers the handshake and fails every `free_cursor` with

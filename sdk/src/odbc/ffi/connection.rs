@@ -16,7 +16,7 @@ use crate::odbc::diag::SqlState;
 use crate::odbc::error::SqlOk;
 use crate::odbc::handles::{self, Connection};
 use crate::odbc::info::{self, InfoError, InfoValue};
-use crate::odbc::sql_normalize::mappings;
+use crate::odbc::sql_normalize::Mode;
 use crate::odbc::*;
 use crate::platform::encode_ansi;
 use crate::sidecar::NotifyOutcome;
@@ -1247,6 +1247,18 @@ unsafe fn get_connect_attr<E: OdbcText>(
     }
 }
 
+/// Whether `SQLNativeSql` returns raw text for this connection.
+///
+/// Read from the environment's current capability without reopening an
+/// idle-closed channel: an idle-closed or host-only environment reports false
+/// and returns normalized text.
+fn native_sql_mode(dbc: &Connection) -> Mode {
+    match handles::get_env(dbc.env()) {
+        Some(env) if env.supports_raw_sql() => Mode::Raw,
+        _ => Mode::Normalized,
+    }
+}
+
 /// `SQLNativeSql`: return the SQL text the host would put on the wire.
 ///
 /// The validated `CP_ACP` bytes are decoded strictly, normalized, and
@@ -1311,9 +1323,11 @@ pub unsafe extern "system" fn SQLNativeSql(
             }
         };
         // Return the text the host would put on the wire: the normalized ANSI
-        // form of the application's CP_ACP bytes (ADR 0017 §2, §7). Invalid
-        // input is `22018` and writes neither output nor length.
-        let text = match mappings::normalize_ansi(&text) {
+        // form of the application's CP_ACP bytes, or the raw text when the
+        // sidecar opted out (ADR 0017 §2, §7, ADR 0022 §4). Invalid input is
+        // `22018` in both modes and writes neither output nor length.
+        let mode = native_sql_mode(&dbc);
+        let text = match dbc.normalizer().normalize_ansi(&text, mode) {
             Some(text) => text,
             None => {
                 dbc.diags().set(
@@ -1425,9 +1439,11 @@ pub unsafe extern "system" fn SQLNativeSqlW(
             }
         };
         // Return the units the host would put on the wire: the normalized ANSI
-        // form of the application's units (ADR 0017 §2, §7). Normalization
-        // preserves lone surrogates.
-        let units = mappings::normalize_units(&units);
+        // form of the application's units, or the raw units when the sidecar
+        // opted out (ADR 0017 §2, §7, ADR 0022 §4). Normalization preserves
+        // lone surrogates in both modes.
+        let mode = native_sql_mode(&dbc);
+        let units = dbc.normalizer().normalize_units(&units, mode);
 
         let full_length = units.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER;
         if !text_length_2.is_null() {

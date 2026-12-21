@@ -50,6 +50,12 @@ pub(crate) fn wide_decimal_advertised() -> bool {
     env_var("MOCK_SIDECAR_WIDE_DECIMAL").is_none_or(|value| value != "0")
 }
 
+/// Whether the mock advertises `HelloResponse.supports_raw_sql`: only the
+/// `raw-sql` mode opts out of host normalization (ADR 0022 §4).
+pub(crate) fn raw_sql_advertised(mode: &str) -> bool {
+    mode == "raw-sql"
+}
+
 /// Whether any enumeration fixture variable opts the mock into advertising
 /// `HelloResponse.supports_enumeration` (ADR 0019).
 pub(crate) fn enumeration_advertised() -> bool {

@@ -9,6 +9,7 @@
 //! handles and arguments, then call into this module (ADR 0003 §4).
 
 use std::borrow::Cow;
+use std::sync::Arc;
 use std::time::Duration;
 
 use flex_odbc_proto::{
@@ -17,13 +18,14 @@ use flex_odbc_proto::{
 };
 
 use crate::connstr::ConnectionString;
-use crate::error::IpcError;
+use crate::error::{ConfigError, IpcError};
 use crate::oauth::ConnectCancel;
 use crate::oauth::cache::CacheKey;
 use crate::odbc::auth;
 use crate::odbc::diag::{SqlState, unexpected_reply_message};
 use crate::odbc::error::{Fate, OdbcError, SqlOk, finish};
 use crate::odbc::handles::{self, Connection, DbcId, EnvId, WireConnId};
+use crate::odbc::sql_normalize::{Normalizer, SqlDialect};
 use crate::odbc::*;
 use crate::sidecar::env_handshake_deadline;
 
@@ -342,8 +344,16 @@ fn connect_forwarded_with_deadline(
     let cancel = dbc.connect_cancel();
 
     // An unparseable connection string keeps the legacy path; it carries no
-    // family the host can infer.
+    // family the host can infer and no `SqlDialect` override.
     let parsed = ConnectionString::parse(forwarded).ok();
+    let dialect_override = match sql_dialect_override(parsed.as_ref()) {
+        Ok(dialect) => dialect,
+        Err(error) => {
+            dbc.diags()
+                .set(SqlState::DriverDoesNotSupportFunction, 0, error.to_string());
+            return SQL_ERROR;
+        }
+    };
     let wire_connection = ConnectionString::parse_lenient(forwarded);
     let inferred = match parsed.as_ref() {
         Some(connection_string) => match auth::infer_family(connection_string) {
@@ -366,7 +376,7 @@ fn connect_forwarded_with_deadline(
             Ok(selection) => selection,
             Err(return_code) => return return_code,
         };
-    let (auth, cache_key, refresh_context) = match build_connect_auth(
+    let connect_auth = match build_connect_auth(
         dbc,
         &env,
         capabilities,
@@ -390,11 +400,32 @@ fn connect_forwarded_with_deadline(
         dbc,
         &env,
         &wire_connection,
-        auth,
-        cache_key,
-        refresh_context,
+        connect_auth,
         login_deadline,
+        dialect_override,
     )
+}
+
+/// Read and validate the `SqlDialect` connection-string/DSN override.
+///
+/// An absent, empty, or whitespace-only value means "no override" (the
+/// driver-key default). An unknown non-empty value is
+/// `ConfigError::InvalidSqlDialect`.
+fn sql_dialect_override(
+    parsed: Option<&ConnectionString>,
+) -> Result<Option<SqlDialect>, ConfigError> {
+    let Some(raw) = parsed.and_then(|string| string.get("SqlDialect")) else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim_matches(|ch: char| ch.is_ascii_whitespace());
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    SqlDialect::parse(trimmed)
+        .map(Some)
+        .ok_or_else(|| ConfigError::InvalidSqlDialect {
+            value: trimmed.to_owned(),
+        })
 }
 
 /// Reopen an idle-closed sidecar channel before the connect frames.
@@ -612,11 +643,11 @@ fn send_connect(
     dbc: &Connection,
     env: &handles::Environment,
     wire_connection: &ConnectionString,
-    auth: Option<AuthMaterial>,
-    cache_key: Option<CacheKey>,
-    refresh_context: Option<auth::RefreshContext>,
+    connect_auth: ConnectAuth,
     login_deadline: Option<Duration>,
+    dialect_override: Option<SqlDialect>,
 ) -> SQLRETURN {
+    let (auth, cache_key, refresh_context) = connect_auth;
     let wire_string = auth::wire_connection_string(wire_connection, auth.is_some());
     match env.request_with_connection_then(
         dbc,
@@ -642,6 +673,9 @@ fn send_connect(
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             dbc.mark_ever_connected();
+            dbc.set_normalizer(
+                dialect_override.map(|dialect| Arc::new(Normalizer::for_dialect(dialect))),
+            );
             if let Some(key) = cache_key {
                 dbc.remember_oauth2_cache_key(key);
             }
@@ -782,11 +816,15 @@ mod tests {
         OperationResponse, Request, Response, auth_material, request, response,
     };
 
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+
     use super::*;
     use crate::ipc::PROTOCOL_VERSION;
     use crate::ipc::grpc::test_support::{TestServer, WAIT};
     use crate::oauth::interactive::interactive_allowed;
     use crate::odbc::handles;
+    use crate::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
     use crate::sidecar::Sidecar;
     use crate::sync::MutexExt;
     use crate::transport::GrpcClientPlan;
@@ -857,6 +895,7 @@ mod tests {
                             supports_set_pos: false,
                             supports_enumeration: false,
                             supports_wide_decimal: false,
+                            supports_raw_sql: false,
                             unimplemented_functions: Vec::new(),
                         })
                     }
@@ -1354,5 +1393,120 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Sets and restores one process-global environment variable.
+    struct EnvGuard {
+        name: &'static str,
+        previous: Option<OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let previous = std::env::var_os(name);
+            // SAFETY: the SDK tests run with --test-threads=1.
+            unsafe { std::env::set_var(name, value) };
+            Self { name, previous }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            // SAFETY: as above.
+            unsafe {
+                match self.previous.take() {
+                    Some(value) => std::env::set_var(self.name, value),
+                    None => std::env::remove_var(self.name),
+                }
+            }
+        }
+    }
+
+    fn seed_dsn(name: &str, values: &[(&str, &str)]) {
+        let map: BTreeMap<String, String> = values
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        OdbcIni::from_env()
+            .write_dsn(Scope::User, name, "flex-odbc", &map)
+            .expect("seed the DSN");
+    }
+
+    // --- The `SqlDialect` connection-string/DSN override ---
+
+    #[test]
+    fn connection_override_unknown_is_im001_no_request() {
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let (return_code, _) = connect(&fixture.dbc, "SqlDialect=oracle", false);
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("IM001"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.connect_count(), 0, "no connect request");
+        assert_eq!(fixture.auth_config_count(), 0, "no auth_config request");
+        assert_eq!(fixture.dbc.normalizer().name(), "tsql");
+    }
+
+    #[test]
+    fn connection_override_empty_uses_driver_default() {
+        for text in ["SqlDialect=", "SqlDialect=   "] {
+            let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+            let (return_code, _) = connect(&fixture.dbc, text, false);
+            assert_eq!(return_code, SQL_SUCCESS, "{text}: {}", fixture.diagnostic());
+            assert_eq!(fixture.connect_count(), 1, "{text}");
+            assert_eq!(fixture.dbc.normalizer().name(), "tsql", "{text}");
+        }
+    }
+
+    #[test]
+    fn connection_override_explicit_beats_dsn() {
+        let root = format!(
+            r"SOFTWARE\FlexOdbcTests\connect-dialect-{}",
+            std::process::id()
+        );
+        let _ini_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root);
+        seed_dsn("seam-pg", &[("SqlDialect", "postgres")]);
+        seed_dsn("seam-tsql", &[("SqlDialect", "tsql")]);
+
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let (return_code, _) = connect(&fixture.dbc, "DSN=seam-pg;SqlDialect=tsql", false);
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert_eq!(fixture.dbc.normalizer().name(), "tsql");
+
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let (return_code, _) = connect(&fixture.dbc, "DSN=seam-tsql;SqlDialect=postgres", false);
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert_eq!(fixture.dbc.normalizer().name(), "postgres");
+
+        crate::platform::registry::delete(crate::platform::registry::Root::CurrentUser, &root)
+            .unwrap_or(());
+    }
+
+    #[test]
+    fn dsn_override_applies() {
+        let root = format!(
+            r"SOFTWARE\FlexOdbcTests\connect-dsn-dialect-{}",
+            std::process::id()
+        );
+        let _ini_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root);
+        seed_dsn("seam-dsn-pg", &[("SqlDialect", "postgres")]);
+
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let (return_code, _) = connect(&fixture.dbc, "DSN=seam-dsn-pg;", false);
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert_eq!(fixture.dbc.normalizer().name(), "postgres");
+
+        crate::platform::registry::delete(crate::platform::registry::Root::CurrentUser, &root)
+            .unwrap_or(());
+    }
+
+    #[test]
+    fn unparseable_connection_string_uses_driver_default() {
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let (return_code, _) = connect(&fixture.dbc, "SqlDialect={postgres", false);
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert_eq!(fixture.dbc.normalizer().name(), "tsql");
     }
 }

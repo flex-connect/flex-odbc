@@ -600,7 +600,9 @@ The repository is public and the workflow has to be safe by construction.
   the exact tip before delivery. A green gate must be reproducible by the runner.
 - **The fixture and the reviewed tree are frozen.** `scripts/check-fixture-freeze.ps1`
   fails closed when a frozen path changes after the recorded fixture commit
-  without a `Fixture-Revision:` trailer, and the CI rule requires a scenario
+  without a `Fixture-Revision:` trailer (commits reachable from `origin/main`
+  and upstream-only merge commits are not the task's revisions; a conflict
+  resolution still needs the trailer), and the CI rule requires a scenario
   change or a `# query:` line for a changed `test-data/expected/*.json`. The
   runner records the fixture commit and the reviewer-start tip and status, and
   blocks delivery with `fixture-freeze-blocked` or `reviewer-tree-violation`
@@ -943,7 +945,10 @@ Rust or a test. It is the system around the model:
 
 See `DEVELOPMENT.md` for the tree. `tools/client-simulator/` builds a
 credential-free fixture from a Driver Manager `SQL.LOG` and replays it (direct
-library/DLL, or opt-in `--dm`). Power BI scenarios live in
+library/DLL, or opt-in `--dm`). `tools/dm-proxy/` is a dev-only forwarding
+proxy that traces the Windows Driver Manager's calls to the driver (see
+`tools/dm-proxy/README.md`); it is not built by the gate, CI, or the MSI.
+Power BI scenarios live in
 `test-data/power-bi/scenarios.json`: Import
 (`test-data/power-bi/import/power-bi-import.json`) and DirectQuery
 (`test-data/power-bi/direct-query/power-bi-directquery.json`, modeled for the

@@ -1233,6 +1233,7 @@ mod tests {
             sidecar_launch_timeout: None,
             sidecar_idle_timeout: None,
             sidecar_launch_sha256: None,
+            sql_dialect: crate::odbc::sql_normalize::SqlDialect::Tsql,
             driver_key: String::new(),
         }
     }
