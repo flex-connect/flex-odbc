@@ -5,7 +5,7 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|bench|bench-floor|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|execute-malformed-static-page|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|free-connect-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|disconnect-fail|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//! - `MOCK_SIDECAR_MODE=ok|raw-sql|bench|bench-floor|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|execute-malformed-static-page|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|free-connect-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|disconnect-fail|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
 //!
 //! The default is `ok`. `bench` clones a prebuilt `Result` and first `Page`
 //! (and the multi-page remainder) from a process cache keyed by the exact raw
@@ -3685,6 +3685,9 @@ impl MockState {
                         // Advertised only when a fixture variable opts in.
                         supports_enumeration: enumeration_advertised(),
                         supports_wide_decimal: wide_decimal_advertised(),
+                        // Only the `raw-sql` mode opts out of host
+                        // normalization (ADR 0022 §4).
+                        supports_raw_sql: raw_sql_advertised(&mode),
                         // Advertised only when a test opts in (ADR 0015).
                         unimplemented_functions: env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS"),
                     }),
@@ -5874,6 +5877,14 @@ mod tests {
             }),
             input_output_type: 0,
         }
+    }
+
+    #[test]
+    fn mock_raw_sql_advertised() {
+        assert!(!raw_sql_advertised("ok"));
+        assert!(raw_sql_advertised("raw-sql"));
+        assert!(!raw_sql_advertised("bench"));
+        assert!(!raw_sql_advertised(""));
     }
 
     #[test]

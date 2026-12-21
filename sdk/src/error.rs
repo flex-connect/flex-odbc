@@ -50,6 +50,9 @@ pub enum ConfigError {
     #[error("invalid TransportMaxCallMs '{value}': expected decimal milliseconds")]
     InvalidMaxCall { value: String },
 
+    #[error("invalid SqlDialect '{value}': expected tsql, postgres, or ansi")]
+    InvalidSqlDialect { value: String },
+
     #[error("invalid SidecarLaunchExecutable path '{value}': {reason}")]
     InvalidLaunchPath { value: String, reason: &'static str },
 
@@ -112,6 +115,10 @@ pub enum ConfigError {
     SystemTrustRoots,
 }
 
+fn debug_value(f: &mut fmt::Formatter<'_>, name: &str, value: &dyn fmt::Debug) -> fmt::Result {
+    f.debug_struct(name).field("value", value).finish()
+}
+
 impl fmt::Debug for ConfigError {
     /// Debug never renders the untrusted launch values; `Display` renders the
     /// launch path because a path is not a secret.
@@ -157,14 +164,11 @@ impl fmt::Debug for ConfigError {
                 .field("value", value)
                 .field("reason", reason)
                 .finish(),
-            Self::InvalidIdleTimeout { value } => f
-                .debug_struct("InvalidIdleTimeout")
-                .field("value", value)
-                .finish(),
-            Self::InvalidMaxCall { value } => f
-                .debug_struct("InvalidMaxCall")
-                .field("value", value)
-                .finish(),
+            Self::InvalidIdleTimeout { value } => debug_value(f, "InvalidIdleTimeout", value),
+            Self::InvalidMaxCall { value } => debug_value(f, "InvalidMaxCall", value),
+            Self::InvalidSqlDialect { value } => {
+                f.debug_tuple("InvalidSqlDialect").field(value).finish()
+            }
             Self::InvalidLaunchPath { reason, .. } => f
                 .debug_struct("InvalidLaunchPath")
                 .field("reason", reason)
@@ -178,19 +182,13 @@ impl fmt::Debug for ConfigError {
                 .debug_struct("InvalidLaunchArgs")
                 .field("reason", reason)
                 .finish(),
-            Self::InvalidLaunchSha256 { value } => f
-                .debug_struct("InvalidLaunchSha256")
-                .field("value", value)
-                .finish(),
+            Self::InvalidLaunchSha256 { value } => debug_value(f, "InvalidLaunchSha256", value),
             Self::LaunchPortUnavailable { reason } => f
                 .debug_struct("LaunchPortUnavailable")
                 .field("reason", reason)
                 .finish(),
             Self::IncompleteTlsIdentity => f.write_str("IncompleteTlsIdentity"),
-            Self::InvalidServerName { value } => f
-                .debug_struct("InvalidServerName")
-                .field("value", value)
-                .finish(),
+            Self::InvalidServerName { value } => debug_value(f, "InvalidServerName", value),
             Self::CredentialRequired { endpoint } => f
                 .debug_struct("CredentialRequired")
                 .field("endpoint", endpoint)
@@ -257,6 +255,7 @@ impl ConfigError {
             | ConfigError::InvalidEndpoint { .. }
             | ConfigError::InvalidIdleTimeout { .. }
             | ConfigError::InvalidMaxCall { .. }
+            | ConfigError::InvalidSqlDialect { .. }
             | ConfigError::InvalidLaunchPath { .. }
             | ConfigError::InvalidLaunchTimeout { .. }
             | ConfigError::InvalidLaunchArgs { .. }

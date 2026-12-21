@@ -23,6 +23,7 @@ use std::time::Duration;
 use crate::error::ConfigError;
 use crate::odbc::SQLUSMALLINT;
 use crate::odbc::info::{self, InfoValue};
+use crate::odbc::sql_normalize::SqlDialect;
 use crate::platform;
 use crate::setup_engine::schema::{self, Schema};
 use crate::transport::TransportEndpoint;
@@ -75,6 +76,7 @@ pub const REGISTRY_SIDECAR_LAUNCH_ARGS: &str = "SidecarLaunchArgs";
 pub const REGISTRY_SIDECAR_LAUNCH_TIMEOUT: &str = "SidecarLaunchTimeoutMs";
 pub const REGISTRY_SIDECAR_IDLE_TIMEOUT: &str = "SidecarIdleTimeoutMs";
 pub const REGISTRY_SIDECAR_LAUNCH_SHA256: &str = "SidecarLaunchSha256";
+pub const REGISTRY_SQL_DIALECT: &str = "SqlDialect";
 
 /// The diagnostic names used for the registry values.
 pub const PROPERTY_PROTOCOL_TYPE: &str = "protocol.type";
@@ -91,6 +93,7 @@ pub const PROPERTY_SIDECAR_LAUNCH_ARGS: &str = "sidecar.launch_args";
 pub const PROPERTY_SIDECAR_LAUNCH_TIMEOUT: &str = "sidecar.launch_timeout_ms";
 pub const PROPERTY_SIDECAR_IDLE_TIMEOUT: &str = "sidecar.idle_timeout_ms";
 pub const PROPERTY_SIDECAR_LAUNCH_SHA256: &str = "sidecar.launch_sha256";
+pub const PROPERTY_SQL_DIALECT: &str = "sql.dialect";
 
 /// The `ODBCINST.INI` base key, in production under `HKLM`.
 const ODBCINST_INI: &str = r"SOFTWARE\ODBC\ODBCINST.INI";
@@ -151,6 +154,8 @@ pub struct DriverConfig {
     pub sidecar_idle_timeout: Option<Duration>,
     /// Optional SHA-256 pin of the launch executable. `None` means no pin.
     pub sidecar_launch_sha256: Option<[u8; 32]>,
+    /// The input SQL dialect selected by `SqlDialect` (default `tsql`).
+    pub sql_dialect: SqlDialect,
     /// The resolved registry key path, used as the launcher registry key.
     pub driver_key: String,
 }
@@ -188,6 +193,7 @@ impl DriverConfig {
             sidecar_launch_timeout: None,
             sidecar_idle_timeout: None,
             sidecar_launch_sha256: None,
+            sql_dialect: SqlDialect::Tsql,
             driver_key: String::new(),
         }
     }
@@ -210,6 +216,7 @@ impl DriverConfig {
             sidecar_launch_timeout: None,
             sidecar_idle_timeout: None,
             sidecar_launch_sha256: None,
+            sql_dialect: SqlDialect::Tsql,
             driver_key: "test-launch".to_owned(),
         }
     }
@@ -433,6 +440,7 @@ struct RegistryValues {
     sidecar_launch_timeout: Option<String>,
     sidecar_idle_timeout: Option<String>,
     sidecar_launch_sha256: Option<String>,
+    sql_dialect: Option<String>,
     /// Parsed `SqlGetInfo.*` overrides, sorted by InfoType.
     info_overrides: Vec<(SQLUSMALLINT, InfoValue)>,
 }
@@ -532,6 +540,20 @@ impl DriverConfig {
         // absent, so it is read in both modes.
         let transport_max_call = parse_max_call(value(&values.transport_max_call).as_deref())?;
 
+        // `SqlDialect` is read in both launch and non-launch modes: it is not a
+        // transport value. Absent, empty, or whitespace-only means `tsql`.
+        let sql_dialect = match values
+            .sql_dialect
+            .as_deref()
+            .map(|raw| raw.trim_matches(|ch: char| ch.is_ascii_whitespace()))
+            .filter(|raw| !raw.is_empty())
+        {
+            Some(raw) => SqlDialect::parse(raw).ok_or_else(|| ConfigError::InvalidSqlDialect {
+                value: raw.to_owned(),
+            })?,
+            None => SqlDialect::Tsql,
+        };
+
         // In launch mode the host derives the endpoint and mints its own
         // material, so no transport value is parsed or validated. Outside
         // launch mode the endpoint, idle close, and credential rule apply
@@ -603,6 +625,7 @@ impl DriverConfig {
             sidecar_launch_timeout,
             sidecar_idle_timeout,
             sidecar_launch_sha256,
+            sql_dialect,
             driver_key: key.to_owned(),
         })
     }
@@ -874,6 +897,7 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         sidecar_launch_timeout: read(REGISTRY_SIDECAR_LAUNCH_TIMEOUT)?,
         sidecar_idle_timeout: read(REGISTRY_SIDECAR_IDLE_TIMEOUT)?,
         sidecar_launch_sha256,
+        sql_dialect: read(REGISTRY_SQL_DIALECT)?,
         info_overrides: read_info_overrides(&key),
     })
 }
@@ -1930,6 +1954,82 @@ mod tests {
         let error = load(&key).expect_err("overrides are not connection configuration");
         assert!(matches!(error, ConfigError::NotFound { .. }), "{error}");
         assert_eq!(error.sql_state(), "IM002");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn driver_key_absent_defaults_tsql() {
+        let loaded = load(&grpc_key()).expect("load");
+        assert_eq!(loaded.config.sql_dialect, SqlDialect::Tsql);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn driver_key_empty_defaults_tsql() {
+        for raw in ["", "   ", "\t\n"] {
+            let key = grpc_key();
+            key.set(REGISTRY_SQL_DIALECT, raw);
+            let loaded = load(&key).expect("load");
+            assert_eq!(loaded.config.sql_dialect, SqlDialect::Tsql, "{raw:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn driver_key_unknown_is_invalid_sql_dialect_im001() {
+        let key = grpc_key();
+        key.set(REGISTRY_SQL_DIALECT, "oracle");
+        let error = load(&key).expect_err("unknown dialect");
+        assert!(
+            matches!(&error, ConfigError::InvalidSqlDialect { value } if value == "oracle"),
+            "{error}"
+        );
+        assert_eq!(error.sql_state(), "IM001");
+        let display = error.to_string();
+        assert!(display.contains("oracle"), "{display}");
+        assert!(display.contains("tsql"), "{display}");
+        assert!(display.contains("postgres"), "{display}");
+        assert!(display.contains("ansi"), "{display}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn driver_key_postgres_selects_postgres() {
+        let postgres = grpc_key();
+        postgres.set(REGISTRY_SQL_DIALECT, "postgres");
+        assert_eq!(
+            load(&postgres).expect("load").config.sql_dialect,
+            SqlDialect::Postgres
+        );
+        let ansi = grpc_key();
+        ansi.set(REGISTRY_SQL_DIALECT, "Ansi");
+        assert_eq!(
+            load(&ansi).expect("load").config.sql_dialect,
+            SqlDialect::Ansi
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sql_dialect_alone_does_not_make_the_key_usable() {
+        let key = TestDriverKey::new();
+        key.set(REGISTRY_SQL_DIALECT, "postgres");
+        let error = load(&key).expect_err("SqlDialect is not connection configuration");
+        assert!(matches!(error, ConfigError::NotFound { .. }), "{error}");
+        assert_eq!(error.sql_state(), "IM002");
+    }
+
+    #[test]
+    fn config_error_sql_state_im001() {
+        let error = ConfigError::InvalidSqlDialect {
+            value: "oracle".to_owned(),
+        };
+        assert_eq!(error.sql_state(), "IM001");
+        assert_eq!(
+            error.to_string(),
+            "invalid SqlDialect 'oracle': expected tsql, postgres, or ansi"
+        );
+        assert!(format!("{error:?}").contains("oracle"));
     }
 
     #[cfg(windows)]

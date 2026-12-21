@@ -181,6 +181,7 @@ impl SessionHandler for TestSession {
                         supports_set_pos: false,
                         supports_enumeration: false,
                         supports_wide_decimal: false,
+                        supports_raw_sql: false,
                         unimplemented_functions: Vec::new(),
                     }),
                 ),

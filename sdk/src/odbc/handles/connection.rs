@@ -10,6 +10,7 @@ use crate::oauth::ConnectCancel;
 use crate::oauth::cache::{CacheKey, TokenCache};
 use crate::odbc::auth::RefreshContext;
 use crate::odbc::diag::{DiagSink, SqlState};
+use crate::odbc::sql_normalize::{Normalizer, SqlDialect};
 use crate::odbc::{SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLRETURN, SQLSMALLINT};
 use crate::sync::MutexExt;
 
@@ -49,6 +50,9 @@ pub struct Connection {
     /// cannot change for a connection. Each slot fills on its own first
     /// successful reply and is cleared on disconnect and teardown.
     dbms_cache: Mutex<DbmsCache>,
+    /// The connection's own normalizer when a connection-string/DSN
+    /// `SqlDialect` override applied; `None` uses the environment default.
+    normalizer: Mutex<Option<Arc<Normalizer>>>,
     diags: DiagSink,
 }
 
@@ -74,6 +78,7 @@ impl Connection {
             refresh: Mutex::new(None),
             connect: ConnectCancel::new(),
             dbms_cache: Mutex::new(DbmsCache::default()),
+            normalizer: Mutex::new(None),
             diags: DiagSink::new(),
         }
     }
@@ -143,6 +148,23 @@ impl Connection {
     /// The connection's diagnostic sink.
     pub fn diags(&self) -> &DiagSink {
         &self.diags
+    }
+
+    /// The normalizer this connection uses: its own override, else the
+    /// environment's default, else the `tsql` default.
+    pub(crate) fn normalizer(&self) -> Arc<Normalizer> {
+        if let Some(normalizer) = self.normalizer.lock_recover().clone() {
+            return normalizer;
+        }
+        if let Some(env) = super::registry::get_env(self.env) {
+            return env.normalizer();
+        }
+        Arc::new(Normalizer::for_dialect(SqlDialect::Tsql))
+    }
+
+    /// Install (or clear) the connection's `SqlDialect` override.
+    pub(crate) fn set_normalizer(&self, normalizer: Option<Arc<Normalizer>>) {
+        *self.normalizer.lock_recover() = normalizer;
     }
 
     /// Best-effort release of a connection object before the host forgets it.

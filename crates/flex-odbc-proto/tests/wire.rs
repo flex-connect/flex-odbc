@@ -774,6 +774,36 @@ fn hello_response_supports_wide_decimal_bytes_are_pinned() {
 }
 
 #[test]
+fn hello_response_supports_raw_sql_bytes_are_pinned() {
+    // Field 17, varint: tag = (17 << 3) | 0 = 136 -> varint 0x88 0x01.
+    let response = HelloResponse {
+        supports_raw_sql: true,
+        ..Default::default()
+    };
+    let encoded = response.encode_to_vec();
+    assert_eq!(encoded, [0x88, 0x01, 0x01]);
+    assert!(!encoded.contains(&0x60), "field 12 stays reserved");
+    assert!(
+        !encoded.contains(&0x70),
+        "field 14 stays the certificate-auth bit"
+    );
+    assert!(!encoded.contains(&0x78), "field 15 stays enumeration");
+    assert!(
+        HelloResponse::decode(encoded.as_slice())
+            .expect("decode")
+            .supports_raw_sql
+    );
+}
+
+#[test]
+fn hello_response_absent_field_17_decodes_false() {
+    let decoded = HelloResponse::decode(&[0x08u8, 0x01][..]).expect("decode");
+    assert_eq!(decoded.version, 1);
+    assert!(!decoded.supports_raw_sql);
+    assert_eq!(HelloResponse::default().encode_to_vec(), Vec::<u8>::new());
+}
+
+#[test]
 fn hello_response_absent_capability_fields_decode_defaults() {
     // The minimum version-1 reply: version only. The additive field is
     // absent, so a pre-capability sidecar keeps working.

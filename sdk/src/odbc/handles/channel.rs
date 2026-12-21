@@ -446,6 +446,13 @@ impl Channel {
         }
     }
 
+    /// Test-only: mark the channel idle-closed, as the idle thread would.
+    #[cfg(test)]
+    pub(super) fn mark_idle_closed(&self) {
+        let mut data = self.data();
+        data.state = ChannelState::IdleClosed;
+    }
+
     /// The installed sidecar, if the channel is open.
     pub(super) fn sidecar(&self) -> Option<Arc<Sidecar>> {
         match &self.data().state {

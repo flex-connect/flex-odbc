@@ -2,45 +2,85 @@
 //!
 //! `SQLNumParams` reports the number of parameter markers (`?`) in the prepared
 //! statement. The host has the prepared text, so it can answer without a
-//! sidecar round trip. The scan skips SQL Server's literals, quoted and
-//! bracketed identifiers, and comments; an unterminated construct swallows the
-//! rest of the text, so a malformed statement never reports a spurious count.
+//! sidecar round trip. The scan skips literals, quoted identifiers, comments,
+//! and — only under a profile whose [`ScanRules`] preserve bracketed
+//! identifiers — a `[` that starts an identifier; an unterminated construct
+//! swallows the rest of the text, so a malformed statement never reports a
+//! spurious count.
 
+use crate::odbc::sql_normalize::ScanRules;
+use crate::odbc::sql_normalize::engine::bracket_starts_identifier;
 use crate::odbc::*;
 
-/// Count the `?` parameter markers in a statement's text.
+/// Count the `?` parameter markers in a statement's text under the default
+/// `tsql` profile (bracketed identifiers are preserved constructs).
 ///
 /// A marker inside a single-quoted string, a double-quoted or bracketed
 /// identifier, a `--` line comment, or a (possibly nested) `/* */` block comment
 /// is not counted.
 pub fn parameter_marker_count(sql: &str) -> usize {
-    let bytes = sql.as_bytes();
+    parameter_marker_count_with_rules(
+        sql,
+        &ScanRules {
+            bracket_identifiers: true,
+        },
+    )
+}
+
+/// Count the `?` parameter markers under a dialect profile's preserved-construct
+/// rules.
+///
+/// The scan runs on UTF-16 code units so a non-ASCII preceding character is not
+/// a bracket start. A `[` skips a bracketed identifier (with `]]`) only when
+/// `rules.bracket_identifiers` is true and the same predicate the normalizer
+/// uses holds on the preceding code unit; otherwise `[` is ordinary text and a
+/// `?` after it counts.
+pub(crate) fn parameter_marker_count_with_rules(sql: &str, rules: &ScanRules) -> usize {
+    const SINGLE_QUOTE: u16 = b'\'' as u16;
+    const DOUBLE_QUOTE: u16 = b'"' as u16;
+    const BRACKET_OPEN: u16 = b'[' as u16;
+    const HYPHEN: u16 = b'-' as u16;
+    const SLASH: u16 = b'/' as u16;
+    const STAR: u16 = b'*' as u16;
+    const QUESTION: u16 = b'?' as u16;
+
+    let units: Vec<u16> = sql.encode_utf16().collect();
     let mut count = 0;
     let mut index = 0;
-    while index < bytes.len() {
-        index = match bytes[index] {
-            b'\'' => skip_quoted(bytes, index, b'\''),
-            b'"' => skip_quoted(bytes, index, b'"'),
-            b'[' => skip_bracketed(bytes, index),
-            b'-' if bytes.get(index + 1) == Some(&b'-') => skip_line_comment(bytes, index),
-            b'/' if bytes.get(index + 1) == Some(&b'*') => skip_block_comment(bytes, index),
-            b'?' => {
-                count += 1;
+    while index < units.len() {
+        let unit = units[index];
+        index = if unit == SINGLE_QUOTE {
+            skip_quoted(&units, index, b'\'')
+        } else if unit == DOUBLE_QUOTE {
+            skip_quoted(&units, index, b'"')
+        } else if unit == BRACKET_OPEN {
+            if rules.bracket_identifiers && bracket_starts_identifier(&units, index) {
+                skip_bracketed(&units, index)
+            } else {
                 index + 1
             }
-            _ => index + 1,
+        } else if unit == HYPHEN && units.get(index + 1) == Some(&HYPHEN) {
+            skip_line_comment(&units, index)
+        } else if unit == SLASH && units.get(index + 1) == Some(&STAR) {
+            skip_block_comment(&units, index)
+        } else if unit == QUESTION {
+            count += 1;
+            index + 1
+        } else {
+            index + 1
         };
     }
     count
 }
 
-/// The index of the first byte after a quoted string or identifier that opens
-/// at `start`, honoring the doubled-delimiter escape.
-fn skip_quoted(bytes: &[u8], start: usize, delimiter: u8) -> usize {
+/// The index of the first code unit after a quoted string or identifier that
+/// opens at `start`, honoring the doubled-delimiter escape.
+fn skip_quoted(units: &[u16], start: usize, delimiter: u8) -> usize {
+    let delimiter = u16::from(delimiter);
     let mut index = start + 1;
-    while index < bytes.len() {
-        if bytes[index] == delimiter {
-            if bytes.get(index + 1) == Some(&delimiter) {
+    while index < units.len() {
+        if units[index] == delimiter {
+            if units.get(index + 1) == Some(&delimiter) {
                 index += 2;
             } else {
                 return index + 1;
@@ -49,16 +89,17 @@ fn skip_quoted(bytes: &[u8], start: usize, delimiter: u8) -> usize {
             index += 1;
         }
     }
-    bytes.len()
+    units.len()
 }
 
-/// The index of the first byte after a bracketed identifier that opens at
+/// The index of the first code unit after a bracketed identifier that opens at
 /// `start`, honoring the `]]` escape.
-fn skip_bracketed(bytes: &[u8], start: usize) -> usize {
+fn skip_bracketed(units: &[u16], start: usize) -> usize {
+    let close = u16::from(b']');
     let mut index = start + 1;
-    while index < bytes.len() {
-        if bytes[index] == b']' {
-            if bytes.get(index + 1) == Some(&b']') {
+    while index < units.len() {
+        if units[index] == close {
+            if units.get(index + 1) == Some(&close) {
                 index += 2;
             } else {
                 return index + 1;
@@ -67,30 +108,34 @@ fn skip_bracketed(bytes: &[u8], start: usize) -> usize {
             index += 1;
         }
     }
-    bytes.len()
+    units.len()
 }
 
 /// The index of the line break that ends a `--` comment (or the text's end).
-fn skip_line_comment(bytes: &[u8], start: usize) -> usize {
+fn skip_line_comment(units: &[u16], start: usize) -> usize {
+    let newline = u16::from(b'\n');
     let mut index = start + 2;
-    while index < bytes.len() {
-        if bytes[index] == b'\n' {
+    while index < units.len() {
+        if units[index] == newline {
             return index;
         }
         index += 1;
     }
-    bytes.len()
+    units.len()
 }
 
-/// The index of the first byte after a `/* */` comment, including nested ones.
-fn skip_block_comment(bytes: &[u8], start: usize) -> usize {
+/// The index of the first code unit after a `/* */` comment, including nested
+/// ones.
+fn skip_block_comment(units: &[u16], start: usize) -> usize {
+    let slash = u16::from(b'/');
+    let star = u16::from(b'*');
     let mut depth = 1;
     let mut index = start + 2;
-    while index < bytes.len() {
-        if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'*') {
+    while index < units.len() {
+        if units[index] == slash && units.get(index + 1) == Some(&star) {
             depth += 1;
             index += 2;
-        } else if bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/') {
+        } else if units[index] == star && units.get(index + 1) == Some(&slash) {
             depth -= 1;
             index += 2;
             if depth == 0 {
@@ -100,15 +145,18 @@ fn skip_block_comment(bytes: &[u8], start: usize) -> usize {
             index += 1;
         }
     }
-    bytes.len()
+    units.len()
 }
 
 /// Report the parameter count the prepared statement should answer.
 ///
-/// The count is the prepared text's marker count, clamped to the
+/// The count is the prepared text's marker count under `rules`, clamped to the
 /// `SQLSMALLINT` output type; bindings do not change it.
-pub fn prepared_parameter_count(prepared_query: Option<&str>) -> SQLSMALLINT {
-    let count = prepared_query.map_or(0, parameter_marker_count);
+pub(crate) fn prepared_parameter_count(
+    prepared_query: Option<&str>,
+    rules: &ScanRules,
+) -> SQLSMALLINT {
+    let count = prepared_query.map_or(0, |query| parameter_marker_count_with_rules(query, rules));
     count.min(SQLSMALLINT::MAX as usize) as SQLSMALLINT
 }
 
@@ -116,11 +164,23 @@ pub fn prepared_parameter_count(prepared_query: Option<&str>) -> SQLSMALLINT {
 mod tests {
     use super::*;
 
+    fn tsql() -> ScanRules {
+        ScanRules {
+            bracket_identifiers: true,
+        }
+    }
+
+    fn no_brackets() -> ScanRules {
+        ScanRules {
+            bracket_identifiers: false,
+        }
+    }
+
     #[test]
     fn a_statement_without_markers_has_none() {
         assert_eq!(parameter_marker_count("select 1"), 0);
         assert_eq!(parameter_marker_count("select * from customers"), 0);
-        assert_eq!(prepared_parameter_count(None), 0);
+        assert_eq!(prepared_parameter_count(None, &tsql()), 0);
     }
 
     #[test]
@@ -164,7 +224,48 @@ mod tests {
 
     #[test]
     fn the_prepared_count_reports_the_text_markers() {
-        assert_eq!(prepared_parameter_count(Some("select ?")), 1);
-        assert_eq!(prepared_parameter_count(Some("select 1")), 0);
+        assert_eq!(prepared_parameter_count(Some("select ?"), &tsql()), 1);
+        assert_eq!(prepared_parameter_count(Some("select 1"), &tsql()), 0);
+    }
+
+    #[test]
+    fn bracket_identifiers_follow_the_profile_rules() {
+        // `[?]` is a bracketed identifier under tsql and ordinary text
+        // (a marker) under postgres/ansi.
+        assert_eq!(
+            parameter_marker_count_with_rules("select [?] from t", &tsql()),
+            0
+        );
+        assert_eq!(
+            parameter_marker_count_with_rules("select [?] from t", &no_brackets()),
+            1
+        );
+        // `[a]]?]` is a bracketed identifier with an escaped `]`.
+        assert_eq!(
+            parameter_marker_count_with_rules("select [a]]?] from t", &tsql()),
+            0
+        );
+        // Unterminated `[` swallows the rest under tsql; under postgres it is
+        // ordinary text and the `?` counts.
+        assert_eq!(
+            parameter_marker_count_with_rules("select [unterminated ?", &tsql()),
+            0
+        );
+        assert_eq!(
+            parameter_marker_count_with_rules("select [unterminated ?", &no_brackets()),
+            1
+        );
+    }
+
+    #[test]
+    fn subscript_markers_are_not_bracket_identifiers() {
+        // A `[` after an identifier character is a subscript, so its `?` counts
+        // even under tsql.
+        assert_eq!(
+            parameter_marker_count_with_rules("select ARRAY[?] from t", &tsql()),
+            1
+        );
+        // A non-ASCII preceding character is not a bracket start.
+        assert_eq!(parameter_marker_count_with_rules("select é[?]", &tsql()), 1);
     }
 }

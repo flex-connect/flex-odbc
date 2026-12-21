@@ -16,6 +16,7 @@ use crate::launcher;
 use crate::odbc::auth::{AuthCapabilities, Seams};
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::info::InfoValue;
+use crate::odbc::sql_normalize::{Normalizer, SqlDialect};
 use crate::odbc::{
     SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLINTEGER, SQLRETURN, SQLSMALLINT,
     SQLUSMALLINT,
@@ -89,6 +90,8 @@ pub struct Environment {
     launcher_released: AtomicBool,
     /// The OAuth2 seams captured when the environment was allocated.
     seams: Seams,
+    /// The default normalizer from the resolved driver key's `SqlDialect`.
+    normalizer: Mutex<Arc<Normalizer>>,
 }
 
 impl Environment {
@@ -103,6 +106,7 @@ impl Environment {
             next_request_id: AtomicU64::new(0),
             launcher_released: AtomicBool::new(false),
             seams: Seams::capture(),
+            normalizer: Mutex::new(Arc::new(Normalizer::for_dialect(SqlDialect::Tsql))),
         }
     }
 
@@ -192,6 +196,7 @@ impl Environment {
         // keeps it; a discovery failure above has no map and reports the
         // built-in values.
         self.install_info_overrides(loaded.config.info_overrides.clone());
+        let sql_dialect = loaded.config.sql_dialect;
 
         let plan = match loaded.config.grpc_client_plan(&loaded.base) {
             Ok(plan) => plan,
@@ -225,7 +230,7 @@ impl Environment {
                 }
             },
         };
-        self.finish_establish(sidecar, plan)
+        self.finish_establish(sidecar, plan, sql_dialect)
     }
 
     /// Store a configuration failure and return the host-only outcome.
@@ -256,9 +261,11 @@ impl Environment {
         &self,
         sidecar: Arc<Sidecar>,
         plan: GrpcClientPlan,
+        sql_dialect: SqlDialect,
     ) -> Result<EnvReady, EstablishFailure> {
         match sidecar::run_handshake(&sidecar, 0, sidecar::env_handshake_deadline()) {
             Ok(next_request_id) => {
+                *lock(&self.normalizer) = Arc::new(Normalizer::for_dialect(sql_dialect));
                 self.install_sidecar(sidecar, plan, next_request_id);
                 Ok(EnvReady::Connected)
             }
@@ -343,6 +350,19 @@ impl Environment {
     /// environment is host-only or idle-closed.
     pub fn auth_capabilities(&self) -> AuthCapabilities {
         self.capabilities().auth()
+    }
+
+    /// Whether the sidecar opted out of host normalization
+    /// (`HelloResponse.supports_raw_sql`). False when the environment is
+    /// host-only or idle-closed.
+    pub fn supports_raw_sql(&self) -> bool {
+        self.capabilities().supports_raw_sql
+    }
+
+    /// The environment's default normalizer, built from the resolved driver
+    /// key's `SqlDialect`.
+    pub(crate) fn normalizer(&self) -> Arc<Normalizer> {
+        Arc::clone(&lock(&self.normalizer))
     }
 
     /// The ODBC functions the connected sidecar advertised as unimplemented. A
@@ -846,6 +866,21 @@ mod tests {
     fn a_host_only_environment_supports_no_bookmarks() {
         let env = Environment::new();
         assert!(!env.capabilities().bookmarks());
+    }
+
+    #[test]
+    fn a_host_only_or_idle_closed_environment_does_not_support_raw_sql() {
+        let env = Environment::new();
+        assert!(
+            !env.supports_raw_sql(),
+            "a host-only environment reports the default false"
+        );
+
+        env.channel.mark_idle_closed();
+        assert!(
+            !env.supports_raw_sql(),
+            "an idle-closed environment reports the default false"
+        );
     }
 
     #[test]
