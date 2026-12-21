@@ -979,11 +979,21 @@ post-architect path and the resumed delivery-stage path, and inside
 `Invoke-Delivery` before any push, PR, or merge. On failure the runner blocks
 the task with `last_error = 'fixture freeze: <Reason>'` or
 `last_error = 'reviewer tree changed during review: <Reason>'` and appends a
-`fixture-freeze-blocked` or `reviewer-tree-violation` progress event. A rebase
-or amend after the recorded fixture commit makes the recorded SHA no longer an
-ancestor; the architect must re-checkpoint `fixture-committed` after a
-rebase/amend. Existing in-flight tasks without the recorded fields fail closed
-and block until the operator re-checkpoints or unblocks them.
+`fixture-freeze-blocked` or `reviewer-tree-violation` progress event.
+
+When the runner itself rewrites the branch — a delivery-time amended-tip
+replay or a conflict-repair replay — it re-records the progress after the
+push. Each `fixture-committed` / `fixture_committed` `commit` and `triage-fix`
+`commit` that is no longer an ancestor of the branch tip is matched by subject
+against the commits in `origin/main..<branch-tip>` and updated to its replayed
+counterpart when exactly one commit matches; the last `reviewer-start` `tip`
+moves to the new branch tip, and earlier `reviewer-start` snapshots are left
+untouched. A missing or ambiguous subject match is left
+stale, so the guards fail closed. A manual rebase or amend after the recorded
+fixture commit is not re-recorded; the architect must re-checkpoint
+`fixture-committed` after a rebase/amend. Existing in-flight tasks without the
+recorded fields fail closed and block until the operator re-checkpoints or
+unblocks them.
 
 ## ADR grill
 
