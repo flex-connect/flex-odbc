@@ -31,7 +31,7 @@ named below.
 | Bundle test script | `scripts/test-dev-bundle.ps1` (new; revised by `dev-bundle-crates`: extracted Rust-sample layout assertion without cargo) |
 | CI | `.github/workflows/ci.yml` (new `Developer bundle build` job, id `dev_bundle`; `build` job stages the release harness/mock into `flex-odbc-binaries`; `scripts_selftest` runs `build-dev-bundle.ps1 -SelfTest`) — **unchanged by `dev-bundle-crates`** |
 | ADR amendment | `docs/adr/0025-windows-installer.md` (decision 8 amendment, `**Amendment (2026-12-20).**`; plus the `dev-bundle-crates` `**Amendment (2026-12-21).**` note; quoted CI job name `Developer bundle build`) |
-| Docs | `BUILD.md` (`### Developer bundle` section; quoted CI job name `Developer bundle build`; contents list adds `Cargo.toml` and the two crates), `samples/rust-sample/README.md` (developer-bundle layout note, doc only), `docs/user/grpc-deployment.md` (`Operations and verification`), `docs/developer/sidecar-guide.md` §11, `docs/queue-lanes.md` (`Script self-tests` list) |
+| Docs | `BUILD.md` (`### Developer bundle` section; quoted CI job name `Developer bundle build`; contents list adds `Cargo.toml` and the two crates), `samples/rust-sample/README.md` (developer-bundle layout note, doc only), `docs/developer/grpc-deployment.md` (`Operations and verification`), `docs/developer/sidecar-guide.md` §11, `docs/queue-lanes.md` (`Script self-tests` list) |
 | Deferred log | `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md` (the existing `DEF-2026-12-20-dev-bundle-test-script-no-selftest` entry stays; only the quoted CI job name changes to `Developer bundle build`), `docs/deferred.md` (counts 369/87, from 368/86, for that entry) — **unchanged by `dev-bundle-crates`** |
 | Spec | `docs/test-specs/phase-12/dev-bundle-build.md` (this file) |
 
@@ -529,7 +529,7 @@ stays green.
 - Update the quoted CI job name from `Developer bundle` to `Developer bundle
   build` wherever it appears (`BUILD.md`, `docs/adr/0025-windows-installer.md`,
   `docs/deferred/open.md`, `docs/deferred/archive/2026-12.md`,
-  `docs/queue-lanes.md`, `docs/user/grpc-deployment.md`,
+  `docs/queue-lanes.md`, `docs/developer/grpc-deployment.md`,
   `docs/developer/sidecar-guide.md` as applicable); keep `Installer build`
   unchanged.
 - Deferred log: the existing `DEF-2026-12-20-dev-bundle-test-script-no-selftest`
@@ -539,7 +539,7 @@ stays green.
   changes to `Developer bundle build`. `docs/deferred.md` keeps the 369/87
   counts from 4a9f860c; no new deferred entry is added. The `dev-bundle-crates`
   revision leaves the deferred log and counts unchanged.
-- `docs/user/grpc-deployment.md` (`Operations and verification`): add the
+- `docs/developer/grpc-deployment.md` (`Operations and verification`): add the
   developer bundle path — download/extract the zip, run the harness with
   `--dll flex_odbc_test.dll --sidecar "<command>"`, fixtures resolve beside
   the executable, and the MSI-installed release driver is for `--dm` runs.
@@ -547,7 +547,7 @@ stays green.
   developer bundle as the no-Rust-toolchain path, the README example, the
   bundled `flex_odbc_test.dll`, and `test-data/` beside the executable.
 - `docs/grpc-deployment.md` is a redirect stub to
-  `docs/user/grpc-deployment.md`; it is not expanded. `docs/sidecar-guide.md`
+  `docs/developer/grpc-deployment.md`; it is not expanded. `docs/sidecar-guide.md`
   is a redirect stub to `docs/developer/sidecar-guide.md`; it is not expanded
   and is not shipped in the bundle.
 - `docs/queue-lanes.md` (`Script self-tests`): add
@@ -645,7 +645,7 @@ Per-check outcome:
   `flex_odbc_test.dll` is the `--dll` target; the test script does not install
   or require the MSI.
 - **Redirect stubs.** `docs/grpc-deployment.md` and `docs/sidecar-guide.md`
-  are redirect stubs; the real updates go in `docs/user/grpc-deployment.md`
+  are redirect stubs; the real updates go in `docs/developer/grpc-deployment.md`
   and `docs/developer/sidecar-guide.md` §11. The stubs are not expanded, and
   the bundle ships `docs/developer/sidecar-guide.md`, not the stub.
 - **ADR amendment and grill line.** Decision 8 is amended in place (an
