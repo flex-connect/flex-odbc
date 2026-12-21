@@ -180,11 +180,14 @@ the behavior/geometry changes to §A.8 and §B. Exact pixel layout, fonts, and
 control ids remain the coder's choice, except the behavioral/geometry rules
 frozen in that spec and summarized here:
 
-- **Label backgrounds.** `dispatch_message` handles `WM_CTLCOLORSTATIC` (and
-  `WM_CTLCOLORBTN` for checkboxes) so every `STATIC` label and status text
-  paints transparently on the `COLOR_WINDOW` dialog background with no gray
-  box, including disabled labels; enabled text is `COLOR_WINDOWTEXT`, disabled
-  text is `COLOR_GRAYTEXT`.
+- **Label backgrounds.** The dialog window class background brush is
+  `COLOR_BTNFACE` (the system dialog face color), matching the tab control's
+  page background. `dispatch_message` handles `WM_CTLCOLORSTATIC` (and
+  `WM_CTLCOLORBTN` for checkboxes) so every `STATIC` label and checkbox paints
+  transparently on the `COLOR_BTNFACE` dialog background with no white box,
+  including disabled labels; the read-only status `EDIT` controls keep
+  `COLOR_WINDOW` (white). Enabled text is `COLOR_WINDOWTEXT`, disabled text is
+  `COLOR_GRAYTEXT`.
 - **Label column.** The fixed 170 px `LABEL_WIDTH` is replaced by a
   content-aware column: the widest measured label (name label and active-tab
   non-bool field labels, measured with the dialog font) floored at
@@ -743,7 +746,9 @@ Documented in `DEVELOPMENT.md`: build with `.\scripts\build-sdk.ps1`, register
 the setup DLL and a driver/DSN, open 64-bit `odbcad32.exe`, Add a DSN (tabs,
 scrolling, masked secret), Save over the existing name and confirm overwrite,
 reopen to Configure, and Remove with confirmation. For the 2026-12-20 layout
-polish, also confirm in Configure/Test: no gray label boxes, compact aligned
+polish, also confirm in Configure/Test: the dialog and tab page backgrounds
+match (`COLOR_BTNFACE`) with no white label/checkbox boxes, the status EDIT
+stays white, compact aligned
 label column, no dead gap above the Databases/Schemas band, multi-row lists and
 combo drop-downs, no idle/"N listed" status noise, complete inline status text,
 checkbox label placement, consistent control heights/edges, vertically centered

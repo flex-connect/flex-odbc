@@ -99,26 +99,38 @@ The last sentence is reconciled below with the 2026-12-08 amendment in
 
 ### 1. Gray label backgrounds
 
-- The dialog window class keeps `COLOR_WINDOW` as its background brush (the
-  dialog background is the system window color).
+- The dialog window class uses `COLOR_BTNFACE` as its background brush (the
+  system dialog face color), matching the tab control's page background (§7).
 - `dispatch_message` handles `WM_CTLCOLORSTATIC` for every `STATIC` control
-  (field labels, the name label, the enumeration scope labels, the Test status
-  area, and the enumeration status area):
-  - It returns a brush for the dialog background color (for example
-    `GetSysColorBrush(COLOR_WINDOW)` or an equivalent solid brush) so the
-    control paints no gray box.
+  (field labels, the name label, the enumeration scope labels, and the
+  enumeration status area when it is a `STATIC`) and for the read-only status
+  `EDIT` controls (the Test status area `STATUS_ID` and the enumeration status
+  area `ENUM_STATUS_ID` when it is a read-only multiline `EDIT`, per §6):
+  - For a `STATIC` control it returns a brush for the dialog background color
+    (`GetSysColorBrush(COLOR_BTNFACE)` or an equivalent solid brush) so the
+    control paints no white box on the gray dialog or tab page.
+  - For a read-only status `EDIT` control it returns a brush for the system
+    window color (`GetSysColorBrush(COLOR_WINDOW)` or an equivalent solid
+    brush), so the status text sits on a white field.
   - It sets the device context's background mode to `TRANSPARENT`
     (`SetBkMode(hdc, TRANSPARENT)`).
   - It sets the text color to `GetSysColor(COLOR_WINDOWTEXT)` for an enabled
     control and `GetSysColor(COLOR_GRAYTEXT)` for a disabled control, so text
     stays legible in both states.
 - `dispatch_message` handles `WM_CTLCOLORBTN` for checkbox buttons the same way
-  (dialog background brush, transparent background, legible text color), so a
-  checkbox that carries its label paints on the dialog background.
-- The returned brush is non-null and matches the dialog background color; the
-  dialog background color and the returned brush color are the same, so no
-  `COLOR_BTNFACE` gray box appears around any label or status text, including
-  disabled labels.
+  as a `STATIC` control (`COLOR_BTNFACE` dialog background brush, transparent
+  background, legible text color), so a checkbox that carries its label paints
+  on the dialog background. Push buttons keep the default button painting
+  (`DefWindowProcW`).
+- The returned brush is non-null and matches the control's background color: the
+  dialog background and the `STATIC`/checkbox brush are the same `COLOR_BTNFACE`,
+  so no white box appears around any label or checkbox on the dialog or the tab
+  page, including disabled labels; the read-only status `EDIT` brush is
+  `COLOR_WINDOW` (white).
+- If the enumeration status area is implemented as a `STATIC` instead of a
+  read-only `EDIT` (per §6's choice), it is a `STATIC` control and returns the
+  `COLOR_BTNFACE` dialog background brush; the `COLOR_WINDOW` rule applies to
+  the read-only status `EDIT` controls.
 
 ### 2. Label column
 
@@ -266,7 +278,9 @@ results pass through `redact_secrets`, replacing every secret value with `***`;
   may implement each as a `STATIC` with `SS_LEFT | SS_NOREPREFIX` (word-wrapped
   when the rect is tall enough) or a read-only multiline `EDIT`
   (`ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL`); the exact control class is
-  the coder's choice, but the observable rules below are frozen.
+  the coder's choice, but the observable rules below are frozen. A read-only
+  status `EDIT` keeps the `COLOR_WINDOW` (white) background (§1); a status
+  `STATIC` uses the `COLOR_BTNFACE` dialog background (§1).
 - Complete text:
   - The Test status area's text is `test_status_text()` followed by each
     `problems()` message on its own line: if the status text is non-empty, append
@@ -307,8 +321,8 @@ results pass through `redact_secrets`, replacing every secret value with `***`;
   the required ` *` marker when required). No separate `STATIC` label is created
   for a bool field; the checkbox is placed at the input column x
   (`MARGIN + label_column_width + LABEL_GAP`) with height `CONTROL_HEIGHT`. A
-  disabled bool field disables the checkbox. The checkbox paints on the dialog
-  background via `WM_CTLCOLORBTN` (§1).
+  disabled bool field disables the checkbox. The checkbox paints on the
+  `COLOR_BTNFACE` dialog background via `WM_CTLCOLORBTN` (§1).
 - **Consistent edge treatment and heights.**
   - `CONTROL_HEIGHT` is one height shared by `EDIT` inputs, the closed
     `COMBOBOX`, push buttons (terminal, Cancel, Test, and each `List…` button),
@@ -332,7 +346,14 @@ results pass through `redact_secrets`, replacing every secret value with `***`;
   visible and presents a proper page: its rect encloses the page area (the name
   row and the field page are laid out inside the tab control's display
   rectangle, below the tab header), and switching tabs rebuilds the fields and
-  resizes the window to the new content height.
+  resizes the window to the new content height. The tab control's page
+  background matches the dialog background (`COLOR_BTNFACE`): the dialog window
+  class background brush is `COLOR_BTNFACE` (§1), the same color the
+  `SysTabControl32` paints its page area, and the `STATIC` labels and checkboxes
+  on the tab page return the same `COLOR_BTNFACE` brush via
+  `WM_CTLCOLORSTATIC`/`WM_CTLCOLORBTN`, so no white label/checkbox boxes appear
+  on the tab page. The read-only status `EDIT`s keep `COLOR_WINDOW` (white)
+  (§1).
 - **"List…" wording.** The per-scope list button text is `"List\u{2026}"`
   (`List…`, U+2026 HORIZONTAL ELLIPSIS), not `"List..."` (three ASCII dots).
 
@@ -369,7 +390,8 @@ one updated assertion named in §5.
 
 | Test | Proves |
 |---|---|
-| `static_labels_paint_on_the_dialog_background` | Headless seam: the dialog class background brush is `COLOR_WINDOW`; `WM_CTLCOLORSTATIC` for an enabled and a disabled `STATIC` returns a non-null brush matching the dialog background color, sets the DC background mode to `TRANSPARENT`, and sets the text color to `COLOR_WINDOWTEXT` (enabled) or `COLOR_GRAYTEXT` (disabled); `WM_CTLCOLORBTN` for a checkbox returns the same background brush. |
+| `static_labels_paint_on_the_dialog_background` | Headless seam: the dialog class background brush is `COLOR_BTNFACE`; `WM_CTLCOLORSTATIC` for an enabled and a disabled `STATIC` returns a non-null brush matching the dialog background color (`COLOR_BTNFACE`), sets the DC background mode to `TRANSPARENT`, and sets the text color to `COLOR_WINDOWTEXT` (enabled) or `COLOR_GRAYTEXT` (disabled); `WM_CTLCOLORBTN` for a checkbox returns the same `COLOR_BTNFACE` brush; `WM_CTLCOLORSTATIC` for the read-only status `EDIT` returns a non-null `COLOR_WINDOW` brush (white) with the same text-color and background-mode rules; push buttons keep default painting. |
+| `tab_page_background_matches_the_dialog_background` | Headless seam: for a multi-group schema the dialog class background brush color equals the tab control's page color (`COLOR_BTNFACE`); `WM_CTLCOLORSTATIC` for a label on the tab page and `WM_CTLCOLORBTN` for a checkbox on the tab page return the same `COLOR_BTNFACE` brush, so the tab page has no white label/checkbox boxes; the read-only status `EDIT` still returns `COLOR_WINDOW`. |
 | `label_column_width_is_content_aware` | Window-free helper: `label_column_width` returns the widest measured label (floored at `MIN_LABEL_WIDTH`), not the fixed 170 px; empty/all-zero input returns the floor; the shipped schema's labels produce a column narrower than the old 170 px. |
 | `label_column_is_shared_by_name_and_field_rows` | Headless seam: the name edit and every field input have the same left x = `MARGIN + label_column_width + LABEL_GAP`; labels are right-aligned (`SS_RIGHT`) and their right edge is `LABEL_GAP` left of the input column; the input column is recomputed on tab switch. |
 | `layout_has_no_gap_between_fields_and_enumeration_band` | Headless seam: for the shipped schema the enumeration band top is `field_top + field_page + SECTION_GAP` (no large empty gap); the window client height is content-driven (not the fixed 560 px) and a schema with fewer fields produces a shorter window; the scrollbar is hidden when the content fits. |
@@ -398,7 +420,8 @@ layout, scrolling, and headless seam tests remain and keep passing.
 
 ## Scenarios
 
-- `static_labels_paint_on_the_dialog_background` - STATIC labels and status text render transparently on the dialog background with no gray boxes, including disabled labels; text stays legible.
+- `static_labels_paint_on_the_dialog_background` - STATIC labels and checkboxes render transparently on the `COLOR_BTNFACE` dialog background with no white boxes, including disabled labels; the read-only status EDIT stays `COLOR_WINDOW` (white); text stays legible.
+- `tab_page_background_matches_the_dialog_background` - the dialog background and the multi-group tab page share `COLOR_BTNFACE`; labels and checkboxes on the tab page paint with the same brush (no white boxes); the status EDIT stays white.
 - `label_column_width_is_content_aware` - the label column is the widest measured label (floored) plus a small gap, not the fixed 170 px.
 - `label_column_is_shared_by_name_and_field_rows` - the name row and field rows share the same input column; labels are right-aligned; inputs stay aligned.
 - `layout_has_no_gap_between_fields_and_enumeration_band` - the enumeration band sits directly below the field content; the window is content-driven; no dead gap.
@@ -420,7 +443,8 @@ layout, scrolling, and headless seam tests remain and keep passing.
 
 | Scenario | Exercised by | Expected outcome |
 |---|---|---|
-| `static_labels_paint_on_the_dialog_background` | headless Win32 seam (`WM_CTLCOLORSTATIC`/`WM_CTLCOLORBTN`) | returned brush matches the dialog background; DC background mode is `TRANSPARENT`; enabled text is `COLOR_WINDOWTEXT`, disabled text is `COLOR_GRAYTEXT`; no gray box. |
+| `static_labels_paint_on_the_dialog_background` | headless Win32 seam (`WM_CTLCOLORSTATIC`/`WM_CTLCOLORBTN`) | dialog class brush is `COLOR_BTNFACE`; STATIC and checkbox brush is `COLOR_BTNFACE`; read-only status EDIT brush is `COLOR_WINDOW`; DC background mode is `TRANSPARENT`; enabled text is `COLOR_WINDOWTEXT`, disabled text is `COLOR_GRAYTEXT`; no white box. |
+| `tab_page_background_matches_the_dialog_background` | headless seam | dialog class brush color equals the tab control's page color (`COLOR_BTNFACE`); tab-page label and checkbox brushes are `COLOR_BTNFACE` (no white boxes); status EDIT brush is `COLOR_WINDOW`. |
 | `label_column_width_is_content_aware` | window-free helper | width = max measured label (floored at `MIN_LABEL_WIDTH`); empty input returns the floor; shipped labels are narrower than 170 px. |
 | `label_column_is_shared_by_name_and_field_rows` | headless seam | name edit and field inputs share `x = MARGIN + label_column_width + LABEL_GAP`; labels are `SS_RIGHT`; gap is `LABEL_GAP`. |
 | `layout_has_no_gap_between_fields_and_enumeration_band` | headless seam | `enum_top = field_top + field_page + SECTION_GAP`; window client height is content-driven; scrollbar hidden when content fits. |
@@ -461,16 +485,19 @@ Build the setup DLL and check the dialog in 64-bit ODBC Administrator:
    (or use the existing registration).
 2. Open 64-bit `%SystemRoot%\System32\odbcad32.exe`, select the DSN, and click
    **Configure**.
-3. Confirm: no gray boxes behind any label or status text (including disabled
-   labels); the label column is compact and the inputs are aligned across the
-   name row and field rows; there is no large empty gap between the last field
-   and the Databases/Schemas band; the Databases/Schemas lists show multiple rows
-   and scroll; the enum drop-down (if the schema declares one) shows multiple
-   items; no "No list requested." or "N listed" status line appears; the Test
-   status area shows the complete text (including a long launch-failure message)
-   without clipping; the checkbox sits next to its label; control heights and
-   edges are consistent; labels and status are vertically centered; the
-   single-group schema shows no stray tab header; the List button reads `List…`.
+3. Confirm: the dialog background and the tab page background match (both the
+   system dialog face color, `COLOR_BTNFACE`), with no white boxes behind any
+   label or checkbox on the dialog or the tab page (including disabled labels);
+   the read-only status EDIT stays white (`COLOR_WINDOW`); the label column is
+   compact and the inputs are aligned across the name row and field rows; there
+   is no large empty gap between the last field and the Databases/Schemas band;
+   the Databases/Schemas lists show multiple rows and scroll; the enum drop-down
+   (if the schema declares one) shows multiple items; no "No list requested." or
+   "N listed" status line appears; the Test status area shows the complete text
+   (including a long launch-failure message) without clipping; the checkbox sits
+   next to its label; control heights and edges are consistent; labels and
+   status are vertically centered; the single-group schema shows no stray tab
+   header; the List button reads `List…`.
 4. Click **Test** on the DSN and confirm the complete inline result (success or
    failure) is readable and the dialog stays open.
 5. Record the manual check in the PR. No UI automation.
@@ -486,5 +513,9 @@ Build the setup DLL and check the dialog in 64-bit ODBC Administrator:
   This is reconciled with the 2026-12-08 amendment in
   `setup-configdsn-dialog.md` (help text is not rendered) and with the bool
   checkbox carrying its label; the amended text is in that spec.
+- Spec reconciliation: `setup-configdsn-dialog.md` Amendment 2026-12-20
+  ("Label backgrounds") froze `COLOR_WINDOW` as the dialog background; it is
+  reconciled to `COLOR_BTNFACE` with the read-only status `EDIT` keeping
+  `COLOR_WINDOW`, matching §1 and §7 of this spec.
 - The existing `dialog_render_sends_no_enumerate` assertion changes from
   `"No list requested."` to `""` per §5; the test name is unchanged.
