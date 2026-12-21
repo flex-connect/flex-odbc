@@ -55,7 +55,19 @@ pub struct Connection {
     /// The connection's own normalizer when a connection-string/DSN
     /// `SqlDialect` override applied; `None` uses the environment default.
     normalizer: Mutex<Option<Arc<Normalizer>>>,
+    /// The connection name and server name recorded at the last connect
+    /// attempt (`SQL_DIAG_CONNECTION_NAME`, `SQL_DIAG_SERVER_NAME`, and
+    /// `SQLGetInfo(SQL_DATA_SOURCE_NAME)`). Persists until the DBC is freed; a
+    /// later connect attempt replaces it.
+    identity: Mutex<ConnectionIdentity>,
     diags: DiagSink,
+}
+
+/// The connection name and server name recorded at the last connect attempt.
+#[derive(Default)]
+struct ConnectionIdentity {
+    name: String,
+    server_name: String,
 }
 
 /// The cached `SQL_DBMS_NAME`, `SQL_DBMS_VER`, and `SQL_TXN_CAPABLE` values
@@ -83,6 +95,7 @@ impl Connection {
             connect: ConnectCancel::new(),
             dbms_cache: Mutex::new(DbmsCache::default()),
             normalizer: Mutex::new(None),
+            identity: Mutex::new(ConnectionIdentity::default()),
             diags: DiagSink::new(),
         }
     }
@@ -152,6 +165,30 @@ impl Connection {
     /// The connection's diagnostic sink.
     pub fn diags(&self) -> &DiagSink {
         &self.diags
+    }
+
+    /// The connection name recorded at the last connect attempt
+    /// (`SQL_DIAG_CONNECTION_NAME`).
+    pub fn connection_name(&self) -> String {
+        self.identity.lock_recover().name.clone()
+    }
+
+    /// The server name recorded at the last connect attempt
+    /// (`SQL_DIAG_SERVER_NAME` and `SQLGetInfo(SQL_DATA_SOURCE_NAME)`).
+    pub fn server_name(&self) -> String {
+        self.identity.lock_recover().server_name.clone()
+    }
+
+    /// Record the connection identity at the start of a connect attempt.
+    pub(crate) fn set_connection_identity(&self, name: String, server_name: String) {
+        let mut identity = self.identity.lock_recover();
+        identity.name = name;
+        identity.server_name = server_name;
+    }
+
+    /// Replace the recorded server name after DSN resolution.
+    pub(crate) fn set_server_name(&self, server_name: String) {
+        self.identity.lock_recover().server_name = server_name;
     }
 
     /// The normalizer this connection uses: its own override, else the

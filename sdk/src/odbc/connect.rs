@@ -56,6 +56,7 @@ pub(in crate::odbc) fn connect(
     connection_string: &str,
     allow_interactive: bool,
 ) -> (SQLRETURN, Option<String>) {
+    record_connection_identity(dbc, connection_string);
     if let Some(return_code) = connect_precheck(dbc) {
         return (return_code, None);
     }
@@ -71,8 +72,50 @@ pub(in crate::odbc) fn connect(
 
     let completed = super::setup_glue::resolved_connection_string(connection_string);
     let forwarded = completed.as_deref().unwrap_or(connection_string);
+    if completed.is_some() {
+        update_server_name(dbc, forwarded);
+    }
     let return_code = connect_forwarded(dbc, forwarded, allow_interactive);
     (return_code, completed)
+}
+
+/// Record the connection identity (`SQL_DIAG_CONNECTION_NAME` and
+/// `SQL_DIAG_SERVER_NAME`) from a driver-connect connection string.
+///
+/// The connection name is the non-empty `DSN` value, else the fail-closed
+/// redacted input string (an empty input stays empty). The server name is the
+/// non-empty `Server` value, else empty. The redactor uses the resolved
+/// driver's setup schema when available and `None` otherwise.
+pub(in crate::odbc) fn record_connection_identity(dbc: &Connection, connection_string: &str) {
+    let parsed = ConnectionString::parse_lenient(connection_string);
+    let name = match parsed.get("DSN").filter(|value| !value.is_empty()) {
+        Some(dsn) => dsn.to_owned(),
+        None if connection_string.is_empty() => String::new(),
+        None => {
+            let driver = parsed.get("DRIVER").map(str::to_owned);
+            let schema = crate::config::setup_schema_for_driver(driver.as_deref());
+            auth::trace_redact_connection_string(connection_string, schema.as_ref())
+        }
+    };
+    let server_name = parsed
+        .get("Server")
+        .filter(|value| !value.is_empty())
+        .unwrap_or("")
+        .to_owned();
+    dbc.set_connection_identity(name, server_name);
+}
+
+/// Update the recorded server name from a resolved or forwarded connection
+/// string. The explicit `Server` value wins over the DSN configuration because
+/// `ConnectionString::merge` replaces the matching key.
+pub(in crate::odbc) fn update_server_name(dbc: &Connection, connection_string: &str) {
+    let parsed = ConnectionString::parse_lenient(connection_string);
+    let server_name = parsed
+        .get("Server")
+        .filter(|value| !value.is_empty())
+        .unwrap_or("")
+        .to_owned();
+    dbc.set_server_name(server_name);
 }
 
 /// The checks that must precede a prompt or a forwarded request: a stored

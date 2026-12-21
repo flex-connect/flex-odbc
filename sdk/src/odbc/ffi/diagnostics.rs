@@ -1,6 +1,6 @@
 //! Diagnostic entrypoints.
 
-use crate::odbc::diag::SQL_STATE_LEN;
+use crate::odbc::diag::{DiagRecord, SQL_STATE_LEN};
 use crate::odbc::handles::{self, HandleObject};
 use crate::odbc::*;
 use crate::platform::encode_ansi;
@@ -14,12 +14,84 @@ const SQL_DIAG_ROW_COUNT: SQLSMALLINT = 3;
 const SQL_DIAG_SQLSTATE: SQLSMALLINT = 4;
 const SQL_DIAG_NATIVE: SQLSMALLINT = 5;
 const SQL_DIAG_MESSAGE_TEXT: SQLSMALLINT = 6;
+const SQL_DIAG_DYNAMIC_FUNCTION: SQLSMALLINT = 7;
 const SQL_DIAG_CLASS_ORIGIN: SQLSMALLINT = 8;
+const SQL_DIAG_SUBCLASS_ORIGIN: SQLSMALLINT = 9;
+const SQL_DIAG_CONNECTION_NAME: SQLSMALLINT = 10;
+const SQL_DIAG_SERVER_NAME: SQLSMALLINT = 11;
+const SQL_DIAG_DYNAMIC_FUNCTION_CODE: SQLSMALLINT = 12;
 const SQL_DIAG_COLUMN_NUMBER: SQLSMALLINT = -1247;
 const SQL_DIAG_ROW_NUMBER: SQLSMALLINT = -1248;
 const SQL_DIAG_CURSOR_ROW_COUNT: SQLSMALLINT = -1249;
+const SQL_DIAG_UNKNOWN_STATEMENT: SQLINTEGER = 0;
 const SQL_NO_ROW_NUMBER: SQLLEN = -1;
 const SQL_NO_COLUMN_NUMBER: SQLINTEGER = -1;
+
+/// The reference's explicit list of SQLSTATEs whose subclass origin is
+/// `"ODBC 3.0"`; every other SQLSTATE is `"ISO 9075"`. `IM009` is not in the
+/// list.
+const ODBC_SUBCLASS_ORIGIN_STATES: [&str; 42] = [
+    "01S00", "01S01", "01S02", "01S06", "01S07", "07S01", "08S01", "21S01", "21S02", "25S01",
+    "25S02", "25S03", "42S01", "42S02", "42S11", "42S12", "42S21", "42S22", "HY095", "HY097",
+    "HY098", "HY099", "HY100", "HY101", "HY105", "HY107", "HY109", "HY110", "HY111", "HYT00",
+    "HYT01", "IM001", "IM002", "IM003", "IM004", "IM005", "IM006", "IM007", "IM008", "IM010",
+    "IM011", "IM012",
+];
+
+/// The record's subclass origin, derived from its trimmed five-character
+/// SQLSTATE with an exact, case-sensitive match against the reference list.
+fn subclass_origin(record: &crate::odbc::diag::DiagRecord) -> &'static str {
+    if ODBC_SUBCLASS_ORIGIN_STATES.contains(&record.state_str()) {
+        "ODBC 3.0"
+    } else {
+        "ISO 9075"
+    }
+}
+
+/// Whether `identifier` is one of the ODBC 3.5 diagnostic fields this host
+/// recognizes. An identifier outside the set is `SQL_ERROR`.
+fn is_defined_diag_identifier(identifier: SQLSMALLINT) -> bool {
+    matches!(
+        identifier,
+        SQL_DIAG_RETURNCODE
+            | SQL_DIAG_NUMBER
+            | SQL_DIAG_ROW_COUNT
+            | SQL_DIAG_SQLSTATE
+            | SQL_DIAG_NATIVE
+            | SQL_DIAG_MESSAGE_TEXT
+            | SQL_DIAG_DYNAMIC_FUNCTION
+            | SQL_DIAG_CLASS_ORIGIN
+            | SQL_DIAG_SUBCLASS_ORIGIN
+            | SQL_DIAG_CONNECTION_NAME
+            | SQL_DIAG_SERVER_NAME
+            | SQL_DIAG_DYNAMIC_FUNCTION_CODE
+            | SQL_DIAG_COLUMN_NUMBER
+            | SQL_DIAG_ROW_NUMBER
+            | SQL_DIAG_CURSOR_ROW_COUNT
+    )
+}
+
+/// The connection name and server name a handle's diagnostic records relate
+/// to. An environment handle has no connection; a statement or descriptor
+/// inherits its connection's identity.
+fn connection_identity(object: &HandleObject) -> (String, String) {
+    let dbc_id = match object {
+        HandleObject::Env(_) => return (String::new(), String::new()),
+        HandleObject::Dbc(dbc) => return (dbc.connection_name(), dbc.server_name()),
+        HandleObject::Stmt(stmt) => stmt.connection(),
+        HandleObject::Desc(desc) => match desc.parent() {
+            handles::DescriptorParent::Connection(id) => id,
+            handles::DescriptorParent::Statement(stmt_id) => match handles::get_stmt(stmt_id) {
+                Some(stmt) => stmt.connection(),
+                None => return (String::new(), String::new()),
+            },
+        },
+    };
+    match handles::get_dbc(dbc_id) {
+        Some(dbc) => (dbc.connection_name(), dbc.server_name()),
+        None => (String::new(), String::new()),
+    }
+}
 
 /// The document ODBC 3.0 names as the class origin when the sidecar does not
 /// supply one: class `IM` is `ODBC 3.0` and every other class is `ISO 9075`,
@@ -241,7 +313,31 @@ pub unsafe extern "system" fn SQLGetDiagField(
                                 *count = value;
                                 SQL_SUCCESS
                             }
+                            SQL_DIAG_DYNAMIC_FUNCTION => {
+                                let HandleObject::Stmt(_) = object else {
+                                    return SQL_ERROR;
+                                };
+                                write_bytes(
+                                    diag_info.cast::<SQLCHAR>(),
+                                    buffer_length,
+                                    b"",
+                                    string_length,
+                                )
+                            }
+                            SQL_DIAG_DYNAMIC_FUNCTION_CODE => {
+                                let HandleObject::Stmt(_) = object else {
+                                    return SQL_ERROR;
+                                };
+                                let Some(code) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                                    return SQL_ERROR;
+                                };
+                                *code = SQL_DIAG_UNKNOWN_STATEMENT;
+                                SQL_SUCCESS
+                            }
                             _ => {
+                                if !is_defined_diag_identifier(diag_identifier) {
+                                    return SQL_ERROR;
+                                }
                                 if rec_number < 1 {
                                     return SQL_ERROR;
                                 }
@@ -302,6 +398,35 @@ pub unsafe extern "system" fn SQLGetDiagField(
                                             diag_info.cast::<SQLCHAR>(),
                                             buffer_length,
                                             &origin,
+                                            string_length,
+                                        )
+                                    }
+                                    SQL_DIAG_SUBCLASS_ORIGIN => {
+                                        let origin = encode_ansi(subclass_origin(&record));
+                                        write_bytes(
+                                            diag_info.cast::<SQLCHAR>(),
+                                            buffer_length,
+                                            &origin,
+                                            string_length,
+                                        )
+                                    }
+                                    SQL_DIAG_CONNECTION_NAME => {
+                                        let (name, _) = connection_identity(object);
+                                        let name = encode_ansi(&name);
+                                        write_bytes(
+                                            diag_info.cast::<SQLCHAR>(),
+                                            buffer_length,
+                                            &name,
+                                            string_length,
+                                        )
+                                    }
+                                    SQL_DIAG_SERVER_NAME => {
+                                        let (_, server_name) = connection_identity(object);
+                                        let server_name = encode_ansi(&server_name);
+                                        write_bytes(
+                                            diag_info.cast::<SQLCHAR>(),
+                                            buffer_length,
+                                            &server_name,
                                             string_length,
                                         )
                                     }
@@ -443,73 +568,144 @@ fn get_diag_field_w(
                 *count = value;
                 SQL_SUCCESS
             }
+            SQL_DIAG_DYNAMIC_FUNCTION => {
+                let HandleObject::Stmt(_) = object else {
+                    return SQL_ERROR;
+                };
+                write_wide_output_string_bytes(
+                    diag_info.cast::<SQLWCHAR>(),
+                    buffer_length,
+                    "",
+                    string_length,
+                )
+            }
+            SQL_DIAG_DYNAMIC_FUNCTION_CODE => {
+                let HandleObject::Stmt(_) = object else {
+                    return SQL_ERROR;
+                };
+                let Some(code) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *code = SQL_DIAG_UNKNOWN_STATEMENT;
+                SQL_SUCCESS
+            }
             _ => {
+                if !is_defined_diag_identifier(diag_identifier) {
+                    return SQL_ERROR;
+                }
                 if rec_number < 1 {
                     return SQL_ERROR;
                 }
                 let Some(record) = diags.record((rec_number - 1) as usize) else {
                     return SQL_NO_DATA;
                 };
-                match diag_identifier {
-                    SQL_DIAG_SQLSTATE => {
-                        // Widen the five stored bytes verbatim; a NUL
-                        // pad byte becomes a NUL unit.
-                        let state: String = record
-                            .sql_state
-                            .iter()
-                            .map(|&byte| char::from(byte))
-                            .collect();
-                        write_wide_output_string_bytes(
-                            diag_info.cast::<SQLWCHAR>(),
-                            buffer_length,
-                            &state,
-                            string_length,
-                        )
-                    }
-                    SQL_DIAG_NATIVE => {
-                        let Some(native) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                            return SQL_ERROR;
-                        };
-                        *native = record.native_error;
-                        SQL_SUCCESS
-                    }
-                    SQL_DIAG_MESSAGE_TEXT => write_wide_output_string_bytes(
-                        diag_info.cast::<SQLWCHAR>(),
-                        buffer_length,
-                        &record.message,
-                        string_length,
-                    ),
-                    SQL_DIAG_CLASS_ORIGIN => write_wide_output_string_bytes(
-                        diag_info.cast::<SQLWCHAR>(),
-                        buffer_length,
-                        class_origin(&record),
-                        string_length,
-                    ),
-                    SQL_DIAG_ROW_NUMBER => {
-                        let Some(row) = diag_info.cast::<SQLLEN>().as_mut() else {
-                            return SQL_ERROR;
-                        };
-                        *row = if record.row_number == 0 {
-                            SQL_NO_ROW_NUMBER
-                        } else {
-                            SQLLEN::try_from(record.row_number).unwrap_or(SQL_NO_ROW_NUMBER)
-                        };
-                        SQL_SUCCESS
-                    }
-                    SQL_DIAG_COLUMN_NUMBER => {
-                        let Some(column) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                            return SQL_ERROR;
-                        };
-                        *column = if record.column_number == 0 {
-                            SQL_NO_COLUMN_NUMBER
-                        } else {
-                            record.column_number
-                        };
-                        SQL_SUCCESS
-                    }
-                    _ => SQL_ERROR,
-                }
+                get_diag_field_w_record(
+                    object,
+                    &record,
+                    diag_identifier,
+                    diag_info,
+                    buffer_length,
+                    string_length,
+                )
             }
+        }
+    }
+}
+
+fn get_diag_field_w_record(
+    object: &HandleObject,
+    record: &DiagRecord,
+    diag_identifier: SQLSMALLINT,
+    diag_info: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    // SAFETY: `diag_info` is interpreted according to the requested
+    // diagnostic field; the Driver Manager guarantees a matching type
+    // and buffer size.
+    unsafe {
+        match diag_identifier {
+            SQL_DIAG_SQLSTATE => {
+                // Widen the five stored bytes verbatim; a NUL
+                // pad byte becomes a NUL unit.
+                let state: String = record
+                    .sql_state
+                    .iter()
+                    .map(|&byte| char::from(byte))
+                    .collect();
+                write_wide_output_string_bytes(
+                    diag_info.cast::<SQLWCHAR>(),
+                    buffer_length,
+                    &state,
+                    string_length,
+                )
+            }
+            SQL_DIAG_NATIVE => {
+                let Some(native) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *native = record.native_error;
+                SQL_SUCCESS
+            }
+            SQL_DIAG_MESSAGE_TEXT => write_wide_output_string_bytes(
+                diag_info.cast::<SQLWCHAR>(),
+                buffer_length,
+                &record.message,
+                string_length,
+            ),
+            SQL_DIAG_CLASS_ORIGIN => write_wide_output_string_bytes(
+                diag_info.cast::<SQLWCHAR>(),
+                buffer_length,
+                class_origin(record),
+                string_length,
+            ),
+            SQL_DIAG_SUBCLASS_ORIGIN => write_wide_output_string_bytes(
+                diag_info.cast::<SQLWCHAR>(),
+                buffer_length,
+                subclass_origin(record),
+                string_length,
+            ),
+            SQL_DIAG_CONNECTION_NAME => {
+                let (name, _) = connection_identity(object);
+                write_wide_output_string_bytes(
+                    diag_info.cast::<SQLWCHAR>(),
+                    buffer_length,
+                    &name,
+                    string_length,
+                )
+            }
+            SQL_DIAG_SERVER_NAME => {
+                let (_, server_name) = connection_identity(object);
+                write_wide_output_string_bytes(
+                    diag_info.cast::<SQLWCHAR>(),
+                    buffer_length,
+                    &server_name,
+                    string_length,
+                )
+            }
+            SQL_DIAG_ROW_NUMBER => {
+                let Some(row) = diag_info.cast::<SQLLEN>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *row = if record.row_number == 0 {
+                    SQL_NO_ROW_NUMBER
+                } else {
+                    SQLLEN::try_from(record.row_number).unwrap_or(SQL_NO_ROW_NUMBER)
+                };
+                SQL_SUCCESS
+            }
+            SQL_DIAG_COLUMN_NUMBER => {
+                let Some(column) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *column = if record.column_number == 0 {
+                    SQL_NO_COLUMN_NUMBER
+                } else {
+                    record.column_number
+                };
+                SQL_SUCCESS
+            }
+            _ => SQL_ERROR,
         }
     }
 }
@@ -1464,6 +1660,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn dynamic_function_fields_are_statement_header_fields() {
         let env = handles::alloc_env();
         let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
@@ -1687,6 +1884,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn defined_diag_identifiers_succeed_and_invalid_ones_fail() {
         let env = handles::alloc_env();
         let env_handle = handles::to_handle(env.get());
@@ -1959,6 +2157,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn new_string_fields_truncate_and_report_bytes() {
         let (env_id, dbc_id) = config_failed_dbc("DSN=mock;Server=db.example;");
         let dbc_handle = handles::to_handle(dbc_id.get());

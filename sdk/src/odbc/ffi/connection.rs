@@ -10,7 +10,8 @@ use crate::error::IpcError;
 use crate::odbc::attributes::AttributeValue;
 use crate::odbc::auth;
 use crate::odbc::connect::{
-    ConnectPlan, connect, connect_forwarded, plan_connect, report_config_failure,
+    ConnectPlan, connect, connect_forwarded, plan_connect, record_connection_identity,
+    report_config_failure, update_server_name,
 };
 use crate::odbc::diag::SqlState;
 use crate::odbc::error::SqlOk;
@@ -91,6 +92,14 @@ pub unsafe extern "system" fn SQLConnect(
                     return SQL_ERROR;
                 };
                 crate::trace::note_text("server_name", &server);
+                dbc.set_connection_identity(
+                    if server.is_empty() {
+                        String::new()
+                    } else {
+                        server.clone()
+                    },
+                    String::new(),
+                );
                 let Some(user) = read(user_name, name_length_2, "user name") else {
                     return SQL_ERROR;
                 };
@@ -194,6 +203,14 @@ pub unsafe extern "system" fn SQLConnectW(
                     return SQL_ERROR;
                 };
                 crate::trace::note_text("server_name", &server);
+                dbc.set_connection_identity(
+                    if server.is_empty() {
+                        String::new()
+                    } else {
+                        server.clone()
+                    },
+                    String::new(),
+                );
                 let Some(user) = read(user_name, name_length_2, "user name") else {
                     return SQL_ERROR;
                 };
@@ -304,6 +321,7 @@ pub unsafe extern "system" fn SQLDriverConnect(
                     }
                 };
                 crate::trace::note_connection_string("in_connection_string", &connection_string);
+                record_connection_identity(&dbc, &connection_string);
 
                 let plan = match plan_connect(
                     &dbc,
@@ -321,6 +339,7 @@ pub unsafe extern "system" fn SQLDriverConnect(
                     ConnectPlan::Cancel => return SQL_NO_DATA,
                     ConnectPlan::Raw => connect(&dbc, &connection_string, allow_interactive),
                     ConnectPlan::Completed(completed) => {
+                        update_server_name(&dbc, &completed);
                         let return_code = connect_forwarded(&dbc, &completed, allow_interactive);
                         (return_code, Some(completed))
                     }
@@ -448,6 +467,7 @@ pub unsafe extern "system" fn SQLDriverConnectW(
                     }
                 };
                 crate::trace::note_connection_string("in_connection_string", &connection_string);
+                record_connection_identity(&dbc, &connection_string);
 
                 let plan = match plan_connect(
                     &dbc,
@@ -465,6 +485,7 @@ pub unsafe extern "system" fn SQLDriverConnectW(
                     ConnectPlan::Cancel => return SQL_NO_DATA,
                     ConnectPlan::Raw => connect(&dbc, &connection_string, allow_interactive),
                     ConnectPlan::Completed(completed) => {
+                        update_server_name(&dbc, &completed);
                         let return_code = connect_forwarded(&dbc, &completed, allow_interactive);
                         (return_code, Some(completed))
                     }
