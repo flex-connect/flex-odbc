@@ -22,7 +22,7 @@ makes the acceptance checks green.
 |---|---|
 | Release workflow | `.github/workflows/release.yml` (new) |
 | ADR amendment | `docs/adr/0025-windows-installer.md` (decision 6 and decision 8 in-place `**Amendment (2026-12-20).**` notes; header `Grill:` line unchanged) |
-| Docs | `BUILD.md` (new `### Release` section after `### Developer bundle`), `docs/user/grpc-deployment.md` (new `## Release` section after `## Operations and verification`) |
+| Docs | `BUILD.md` (new `### Release` section after `### Developer bundle`), `docs/developer/grpc-deployment.md` (new `## Release` section after `## Operations and verification`) |
 | Spec | `docs/test-specs/phase-12/release-workflow.md` (this file) |
 
 Out of scope:
@@ -38,7 +38,7 @@ Out of scope:
 - No new third-party action. Use only the pinned actions already in `ci.yml`
   and the preinstalled `gh` CLI.
 - `docs/grpc-deployment.md` stays a redirect stub to
-  `docs/user/grpc-deployment.md`; it is not expanded.
+  `docs/developer/grpc-deployment.md`; it is not expanded.
 - `docs/queue-lanes.md` is unchanged (no new script or self-test).
 - `docs/deferred.md`, `docs/deferred/open.md`, and
   `docs/deferred/archive/2026-12.md` are unchanged (no new deferred entry).
@@ -291,7 +291,7 @@ Pin these facts:
   material. The developer bundle is not signed. The default timestamp URL is
   `http://timestamp.digicert.com`.
 
-### `docs/user/grpc-deployment.md` — new `## Release` section
+### `docs/developer/grpc-deployment.md` — new `## Release` section
 
 Place after `## Operations and verification` and before
 `## Documentation follow-ups`. Pin these facts:
@@ -341,9 +341,9 @@ matching the existing decision 8 amendment style):
 ### Redirect stub and unchanged docs
 
 - `docs/grpc-deployment.md` is a redirect stub to
-  `docs/user/grpc-deployment.md`; it is not expanded. The task record's
+  `docs/developer/grpc-deployment.md`; it is not expanded. The task record's
   "docs/grpc-deployment.md" wording is resolved by updating the real guide
-  `docs/user/grpc-deployment.md` (see Conflicts).
+  `docs/developer/grpc-deployment.md` (see Conflicts).
 - `docs/queue-lanes.md` is unchanged: no new script or self-test is added.
 - `docs/deferred.md`, `docs/deferred/open.md`, and
   `docs/deferred/archive/2026-12.md` are unchanged: no new deferred entry is
@@ -417,12 +417,12 @@ Per-check outcome:
 
 ## Conflicts / pending
 
-- **`docs/grpc-deployment.md` stub vs `docs/user/grpc-deployment.md`.** The
+- **`docs/grpc-deployment.md` stub vs `docs/developer/grpc-deployment.md`.** The
   task record says "Document the release procedure in BUILD.md and
   docs/grpc-deployment.md", but `docs/grpc-deployment.md` is a redirect stub
-  to `docs/user/grpc-deployment.md` (the dev-bundle-build spec pinned that the
+  to `docs/developer/grpc-deployment.md` (the dev-bundle-build spec pinned that the
   stub is not expanded). Pinned: the real update goes in
-  `docs/user/grpc-deployment.md` (`## Release`); `docs/grpc-deployment.md`
+  `docs/developer/grpc-deployment.md` (`## Release`); `docs/grpc-deployment.md`
   stays unchanged.
 - **Signing secret design.** Pinned: `SIGNING_PFX_BASE64` (base64-encoded PFX)
   and optional `SIGNING_PFX_PASSWORD`; absent PFX -> unsigned build with no

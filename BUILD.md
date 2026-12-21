@@ -255,7 +255,7 @@ credential is missing or half a certificate pair, launch arguments set
 `DRIVERNAME` is invalid.
 
 ```powershell
-msiexec /i target\installer\flex-odbc-0.1.0-x64.msi /qn `
+msiexec /i target\installer\flex-odbc-<version>-x64.msi /qn `
   DRIVERNAME=flex-odbc TRANSPORTENDPOINT=https://127.0.0.1:8443 `
   TRANSPORTTOKENFILE=C:\path\to\token.txt
 ```
@@ -345,10 +345,11 @@ Windows installer (MSI) and the developer bundle from a `v<version>` tag.
 
 Procedure:
 
-1. Bump the workspace version in `Cargo.toml` (`[workspace.package] version`)
-   and commit.
+1. Bump the workspace version in `Cargo.toml` (`[workspace.package] version`),
+   refresh `Cargo.lock` so every workspace package entry carries the new
+   version (for example `cargo check --workspace`), and commit both files.
 2. Tag the commit `v<version>` and push the tag:
-   `git push origin v<version>`.
+   `git push origin v<version>`. The tag must equal the `Cargo.toml` version.
 
 Tag/version rule: `v<version>` maps to `<version>`, which must be numeric
 `x.y.z` or `x.y.z.w` and must equal the `Cargo.toml` version. A mismatch or a

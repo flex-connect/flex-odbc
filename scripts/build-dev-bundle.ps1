@@ -1,6 +1,7 @@
 # Build the flex-odbc developer bundle: the release test harness and mock
 # sidecar, the test-trust-roots driver DLL, the sanitized fixtures, the sample
-# sources, the protocol definitions, the sidecar guide, and a README. Builds
+# sources, the protocol definitions, the sidecar guide, the workspace manifest
+# and crates the Rust sample builds from, and a README. Builds
 # the binaries unless -SkipBuild is passed, stages the payload under
 # target\dev-bundle\staging\, and writes
 # target\dev-bundle\flex-odbc-<version>-dev-x64.zip plus a .sha256 file.
@@ -267,7 +268,8 @@ function Get-BundleReadme {
         '',
         'This bundle contains the prebuilt conformance harness, the mock sidecar,',
         'the test-trust-roots driver DLL, the sanitized fixtures, the sample',
-        'sidecar sources, the protocol definitions, and the sidecar guide.',
+        'sidecar sources, the protocol definitions, the sidecar guide, and the',
+        'workspace manifest and crates the Rust sample builds from.',
         '',
         '## Run the harness',
         '',
