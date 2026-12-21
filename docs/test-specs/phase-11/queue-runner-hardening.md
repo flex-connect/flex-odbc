@@ -53,6 +53,18 @@ both set → usage error, exit 2, message
   `(?m)^Fixture-Revision:[ \t]*\S`. The path is exempt only when **every**
   commit in that list carries the trailer. A trailer on a different commit does
   not exempt the path.
+- **Upstream exclusion.** Resolve `origin/main` with
+  `git -C $RepoRoot rev-parse --verify --quiet origin/main^{commit}`. When it
+  resolves, commits reachable from it are upstream, not the task's fixture
+  revisions: the log adds `--not <origin/main>` so a merge of `origin/main`
+  does not pull upstream frozen-path commits into the range. A merge commit
+  still listed for the path (the merge itself touched it) is exempt when it has
+  at least one parent reachable from `origin/main` whose tree entry for the
+  path (`git ls-tree <parent> -- <path>`) equals the merge's entry — the merge
+  took the upstream version unchanged. A merge resolution whose entry differs
+  from every upstream parent is the task's own change and still needs the
+  trailer. When `origin/main` does not resolve, nothing is excluded and an
+  empty commit list is not exempt (fail closed).
 - Violation output, one line per offending path, sorted ordinal:
   `fixture freeze: <path> changed after fixture commit <short-sha> without a Fixture-Revision trailer`
   where `<short-sha>` is the first 12 characters of the resolved fixture SHA.
@@ -141,6 +153,16 @@ set, commits with `git commit -q`). Cover at least:
 - empty `-FixtureCommit` → exit 1, message mentions no merge-base fallback;
 - unresolvable `-FixtureCommit` → exit 1;
 - fixture commit not an ancestor of HEAD (on another branch) → exit 1;
+- upstream merge: `origin/main` advances with a frozen-path change, the task
+  branch merges it → exit 0;
+- upstream merge plus the task's own untrailed frozen-path change → exit 1,
+  output names only the task's path;
+- upstream merge plus the task's own frozen-path change carrying the trailer →
+  exit 0;
+- upstream merge with a conflict resolution on a frozen path (merge entry
+  differs from the upstream parent) without a trailer → exit 1; with the
+  trailer on the task's commit → exit 0;
+- upstream merge with no `origin/main` ref → exit 1 (fail closed);
 - fixture commit equals HEAD → exit 0;
 - CI mode: PR changes `test-data/expected/function-baselines.json` only → exit 1;
 - CI mode: changes `test-data/expected/function-baselines.json` plus

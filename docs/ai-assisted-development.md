@@ -600,7 +600,9 @@ The repository is public and the workflow has to be safe by construction.
   the exact tip before delivery. A green gate must be reproducible by the runner.
 - **The fixture and the reviewed tree are frozen.** `scripts/check-fixture-freeze.ps1`
   fails closed when a frozen path changes after the recorded fixture commit
-  without a `Fixture-Revision:` trailer, and the CI rule requires a scenario
+  without a `Fixture-Revision:` trailer (commits reachable from `origin/main`
+  and upstream-only merge commits are not the task's revisions; a conflict
+  resolution still needs the trailer), and the CI rule requires a scenario
   change or a `# query:` line for a changed `test-data/expected/*.json`. The
   runner records the fixture commit and the reviewer-start tip and status, and
   blocks delivery with `fixture-freeze-blocked` or `reviewer-tree-violation`

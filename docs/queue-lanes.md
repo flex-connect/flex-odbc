@@ -924,7 +924,13 @@ when the operator applies `docs/agent-changes/reviewer-readonly-hooks.md`.
   missing, unresolvable, or non-ancestor SHA fails closed. A changed frozen path
   is a violation unless every offending commit carries a `Fixture-Revision:`
   trailer line matching `^Fixture-Revision:[ \t]*\S`; a trailer on a different
-  commit does not exempt the path. Violations print
+  commit does not exempt the path. Commits reachable from `origin/main` are
+  upstream, not the task's fixture revisions: a merge of `origin/main` brings
+  upstream frozen-path changes into the range without a trailer, and a merge
+  commit that takes an upstream parent's tree entry for the path unchanged is
+  exempt. A merge resolution that changes the path relative to every upstream
+  parent is the task's own change and still needs the trailer. Without a
+  resolvable `origin/main` nothing is excluded (fail closed). Violations print
   `fixture freeze: <path> changed after fixture commit <short-sha> without a Fixture-Revision trailer`
   (short SHA is the first 12 characters), sorted ordinal, and exit 1. A clean
   run prints `fixture freeze passed (<n> files checked)` and exits 0.
