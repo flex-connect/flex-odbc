@@ -145,6 +145,7 @@ function Get-RunnableTask($queue, [int]$Lane) {
     foreach ($task in (Get-Tasks $queue)) {
         if ($task.status -eq 'done') { $done[[string]$task.id] = $true }
     }
+    $runnable = [System.Collections.Generic.List[object]]::new()
     foreach ($task in (Get-Tasks $queue)) {
         if ($task.status -ne 'pending') { continue }
         if ((Get-TaskLane $task) -ne $Lane) { continue }
@@ -155,8 +156,16 @@ function Get-RunnableTask($queue, [int]$Lane) {
             }
             if ($blocked) { continue }
         }
-        return $task
+        [void]$runnable.Add($task)
     }
+    # A task that has already been attempted (a retry after a timeout, exit
+    # failure, or stale claim) is claimed again before a fresh task, so a
+    # timed-out branch is retried immediately until its attempts are exhausted
+    # instead of waiting behind the rest of the lane's queue.
+    foreach ($task in $runnable) {
+        if ([int]$task.attempts -gt 0) { return $task }
+    }
+    if ($runnable.Count -gt 0) { return $runnable[0] }
     return $null
 }
 
