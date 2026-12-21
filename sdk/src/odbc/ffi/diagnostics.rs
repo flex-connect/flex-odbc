@@ -1,6 +1,6 @@
 //! Diagnostic entrypoints.
 
-use crate::odbc::diag::SQL_STATE_LEN;
+use crate::odbc::diag::{DiagRecord, SQL_STATE_LEN};
 use crate::odbc::handles::{self, HandleObject};
 use crate::odbc::*;
 use crate::platform::encode_ansi;
@@ -14,12 +14,84 @@ const SQL_DIAG_ROW_COUNT: SQLSMALLINT = 3;
 const SQL_DIAG_SQLSTATE: SQLSMALLINT = 4;
 const SQL_DIAG_NATIVE: SQLSMALLINT = 5;
 const SQL_DIAG_MESSAGE_TEXT: SQLSMALLINT = 6;
+const SQL_DIAG_DYNAMIC_FUNCTION: SQLSMALLINT = 7;
 const SQL_DIAG_CLASS_ORIGIN: SQLSMALLINT = 8;
+const SQL_DIAG_SUBCLASS_ORIGIN: SQLSMALLINT = 9;
+const SQL_DIAG_CONNECTION_NAME: SQLSMALLINT = 10;
+const SQL_DIAG_SERVER_NAME: SQLSMALLINT = 11;
+const SQL_DIAG_DYNAMIC_FUNCTION_CODE: SQLSMALLINT = 12;
 const SQL_DIAG_COLUMN_NUMBER: SQLSMALLINT = -1247;
 const SQL_DIAG_ROW_NUMBER: SQLSMALLINT = -1248;
 const SQL_DIAG_CURSOR_ROW_COUNT: SQLSMALLINT = -1249;
+const SQL_DIAG_UNKNOWN_STATEMENT: SQLINTEGER = 0;
 const SQL_NO_ROW_NUMBER: SQLLEN = -1;
 const SQL_NO_COLUMN_NUMBER: SQLINTEGER = -1;
+
+/// The reference's explicit list of SQLSTATEs whose subclass origin is
+/// `"ODBC 3.0"`; every other SQLSTATE is `"ISO 9075"`. `IM009` is not in the
+/// list.
+const ODBC_SUBCLASS_ORIGIN_STATES: [&str; 42] = [
+    "01S00", "01S01", "01S02", "01S06", "01S07", "07S01", "08S01", "21S01", "21S02", "25S01",
+    "25S02", "25S03", "42S01", "42S02", "42S11", "42S12", "42S21", "42S22", "HY095", "HY097",
+    "HY098", "HY099", "HY100", "HY101", "HY105", "HY107", "HY109", "HY110", "HY111", "HYT00",
+    "HYT01", "IM001", "IM002", "IM003", "IM004", "IM005", "IM006", "IM007", "IM008", "IM010",
+    "IM011", "IM012",
+];
+
+/// The record's subclass origin, derived from its trimmed five-character
+/// SQLSTATE with an exact, case-sensitive match against the reference list.
+fn subclass_origin(record: &crate::odbc::diag::DiagRecord) -> &'static str {
+    if ODBC_SUBCLASS_ORIGIN_STATES.contains(&record.state_str()) {
+        "ODBC 3.0"
+    } else {
+        "ISO 9075"
+    }
+}
+
+/// Whether `identifier` is one of the ODBC 3.5 diagnostic fields this host
+/// recognizes. An identifier outside the set is `SQL_ERROR`.
+fn is_defined_diag_identifier(identifier: SQLSMALLINT) -> bool {
+    matches!(
+        identifier,
+        SQL_DIAG_RETURNCODE
+            | SQL_DIAG_NUMBER
+            | SQL_DIAG_ROW_COUNT
+            | SQL_DIAG_SQLSTATE
+            | SQL_DIAG_NATIVE
+            | SQL_DIAG_MESSAGE_TEXT
+            | SQL_DIAG_DYNAMIC_FUNCTION
+            | SQL_DIAG_CLASS_ORIGIN
+            | SQL_DIAG_SUBCLASS_ORIGIN
+            | SQL_DIAG_CONNECTION_NAME
+            | SQL_DIAG_SERVER_NAME
+            | SQL_DIAG_DYNAMIC_FUNCTION_CODE
+            | SQL_DIAG_COLUMN_NUMBER
+            | SQL_DIAG_ROW_NUMBER
+            | SQL_DIAG_CURSOR_ROW_COUNT
+    )
+}
+
+/// The connection name and server name a handle's diagnostic records relate
+/// to. An environment handle has no connection; a statement or descriptor
+/// inherits its connection's identity.
+fn connection_identity(object: &HandleObject) -> (String, String) {
+    let dbc_id = match object {
+        HandleObject::Env(_) => return (String::new(), String::new()),
+        HandleObject::Dbc(dbc) => return (dbc.connection_name(), dbc.server_name()),
+        HandleObject::Stmt(stmt) => stmt.connection(),
+        HandleObject::Desc(desc) => match desc.parent() {
+            handles::DescriptorParent::Connection(id) => id,
+            handles::DescriptorParent::Statement(stmt_id) => match handles::get_stmt(stmt_id) {
+                Some(stmt) => stmt.connection(),
+                None => return (String::new(), String::new()),
+            },
+        },
+    };
+    match handles::get_dbc(dbc_id) {
+        Some(dbc) => (dbc.connection_name(), dbc.server_name()),
+        None => (String::new(), String::new()),
+    }
+}
 
 /// The document ODBC 3.0 names as the class origin when the sidecar does not
 /// supply one: class `IM` is `ODBC 3.0` and every other class is `ISO 9075`,
@@ -241,7 +313,31 @@ pub unsafe extern "system" fn SQLGetDiagField(
                                 *count = value;
                                 SQL_SUCCESS
                             }
+                            SQL_DIAG_DYNAMIC_FUNCTION => {
+                                let HandleObject::Stmt(_) = object else {
+                                    return SQL_ERROR;
+                                };
+                                write_bytes(
+                                    diag_info.cast::<SQLCHAR>(),
+                                    buffer_length,
+                                    b"",
+                                    string_length,
+                                )
+                            }
+                            SQL_DIAG_DYNAMIC_FUNCTION_CODE => {
+                                let HandleObject::Stmt(_) = object else {
+                                    return SQL_ERROR;
+                                };
+                                let Some(code) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                                    return SQL_ERROR;
+                                };
+                                *code = SQL_DIAG_UNKNOWN_STATEMENT;
+                                SQL_SUCCESS
+                            }
                             _ => {
+                                if !is_defined_diag_identifier(diag_identifier) {
+                                    return SQL_ERROR;
+                                }
                                 if rec_number < 1 {
                                     return SQL_ERROR;
                                 }
@@ -302,6 +398,35 @@ pub unsafe extern "system" fn SQLGetDiagField(
                                             diag_info.cast::<SQLCHAR>(),
                                             buffer_length,
                                             &origin,
+                                            string_length,
+                                        )
+                                    }
+                                    SQL_DIAG_SUBCLASS_ORIGIN => {
+                                        let origin = encode_ansi(subclass_origin(&record));
+                                        write_bytes(
+                                            diag_info.cast::<SQLCHAR>(),
+                                            buffer_length,
+                                            &origin,
+                                            string_length,
+                                        )
+                                    }
+                                    SQL_DIAG_CONNECTION_NAME => {
+                                        let (name, _) = connection_identity(object);
+                                        let name = encode_ansi(&name);
+                                        write_bytes(
+                                            diag_info.cast::<SQLCHAR>(),
+                                            buffer_length,
+                                            &name,
+                                            string_length,
+                                        )
+                                    }
+                                    SQL_DIAG_SERVER_NAME => {
+                                        let (_, server_name) = connection_identity(object);
+                                        let server_name = encode_ansi(&server_name);
+                                        write_bytes(
+                                            diag_info.cast::<SQLCHAR>(),
+                                            buffer_length,
+                                            &server_name,
                                             string_length,
                                         )
                                     }
@@ -443,73 +568,144 @@ fn get_diag_field_w(
                 *count = value;
                 SQL_SUCCESS
             }
+            SQL_DIAG_DYNAMIC_FUNCTION => {
+                let HandleObject::Stmt(_) = object else {
+                    return SQL_ERROR;
+                };
+                write_wide_output_string_bytes(
+                    diag_info.cast::<SQLWCHAR>(),
+                    buffer_length,
+                    "",
+                    string_length,
+                )
+            }
+            SQL_DIAG_DYNAMIC_FUNCTION_CODE => {
+                let HandleObject::Stmt(_) = object else {
+                    return SQL_ERROR;
+                };
+                let Some(code) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *code = SQL_DIAG_UNKNOWN_STATEMENT;
+                SQL_SUCCESS
+            }
             _ => {
+                if !is_defined_diag_identifier(diag_identifier) {
+                    return SQL_ERROR;
+                }
                 if rec_number < 1 {
                     return SQL_ERROR;
                 }
                 let Some(record) = diags.record((rec_number - 1) as usize) else {
                     return SQL_NO_DATA;
                 };
-                match diag_identifier {
-                    SQL_DIAG_SQLSTATE => {
-                        // Widen the five stored bytes verbatim; a NUL
-                        // pad byte becomes a NUL unit.
-                        let state: String = record
-                            .sql_state
-                            .iter()
-                            .map(|&byte| char::from(byte))
-                            .collect();
-                        write_wide_output_string_bytes(
-                            diag_info.cast::<SQLWCHAR>(),
-                            buffer_length,
-                            &state,
-                            string_length,
-                        )
-                    }
-                    SQL_DIAG_NATIVE => {
-                        let Some(native) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                            return SQL_ERROR;
-                        };
-                        *native = record.native_error;
-                        SQL_SUCCESS
-                    }
-                    SQL_DIAG_MESSAGE_TEXT => write_wide_output_string_bytes(
-                        diag_info.cast::<SQLWCHAR>(),
-                        buffer_length,
-                        &record.message,
-                        string_length,
-                    ),
-                    SQL_DIAG_CLASS_ORIGIN => write_wide_output_string_bytes(
-                        diag_info.cast::<SQLWCHAR>(),
-                        buffer_length,
-                        class_origin(&record),
-                        string_length,
-                    ),
-                    SQL_DIAG_ROW_NUMBER => {
-                        let Some(row) = diag_info.cast::<SQLLEN>().as_mut() else {
-                            return SQL_ERROR;
-                        };
-                        *row = if record.row_number == 0 {
-                            SQL_NO_ROW_NUMBER
-                        } else {
-                            SQLLEN::try_from(record.row_number).unwrap_or(SQL_NO_ROW_NUMBER)
-                        };
-                        SQL_SUCCESS
-                    }
-                    SQL_DIAG_COLUMN_NUMBER => {
-                        let Some(column) = diag_info.cast::<SQLINTEGER>().as_mut() else {
-                            return SQL_ERROR;
-                        };
-                        *column = if record.column_number == 0 {
-                            SQL_NO_COLUMN_NUMBER
-                        } else {
-                            record.column_number
-                        };
-                        SQL_SUCCESS
-                    }
-                    _ => SQL_ERROR,
-                }
+                get_diag_field_w_record(
+                    object,
+                    &record,
+                    diag_identifier,
+                    diag_info,
+                    buffer_length,
+                    string_length,
+                )
             }
+        }
+    }
+}
+
+fn get_diag_field_w_record(
+    object: &HandleObject,
+    record: &DiagRecord,
+    diag_identifier: SQLSMALLINT,
+    diag_info: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    // SAFETY: `diag_info` is interpreted according to the requested
+    // diagnostic field; the Driver Manager guarantees a matching type
+    // and buffer size.
+    unsafe {
+        match diag_identifier {
+            SQL_DIAG_SQLSTATE => {
+                // Widen the five stored bytes verbatim; a NUL
+                // pad byte becomes a NUL unit.
+                let state: String = record
+                    .sql_state
+                    .iter()
+                    .map(|&byte| char::from(byte))
+                    .collect();
+                write_wide_output_string_bytes(
+                    diag_info.cast::<SQLWCHAR>(),
+                    buffer_length,
+                    &state,
+                    string_length,
+                )
+            }
+            SQL_DIAG_NATIVE => {
+                let Some(native) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *native = record.native_error;
+                SQL_SUCCESS
+            }
+            SQL_DIAG_MESSAGE_TEXT => write_wide_output_string_bytes(
+                diag_info.cast::<SQLWCHAR>(),
+                buffer_length,
+                &record.message,
+                string_length,
+            ),
+            SQL_DIAG_CLASS_ORIGIN => write_wide_output_string_bytes(
+                diag_info.cast::<SQLWCHAR>(),
+                buffer_length,
+                class_origin(record),
+                string_length,
+            ),
+            SQL_DIAG_SUBCLASS_ORIGIN => write_wide_output_string_bytes(
+                diag_info.cast::<SQLWCHAR>(),
+                buffer_length,
+                subclass_origin(record),
+                string_length,
+            ),
+            SQL_DIAG_CONNECTION_NAME => {
+                let (name, _) = connection_identity(object);
+                write_wide_output_string_bytes(
+                    diag_info.cast::<SQLWCHAR>(),
+                    buffer_length,
+                    &name,
+                    string_length,
+                )
+            }
+            SQL_DIAG_SERVER_NAME => {
+                let (_, server_name) = connection_identity(object);
+                write_wide_output_string_bytes(
+                    diag_info.cast::<SQLWCHAR>(),
+                    buffer_length,
+                    &server_name,
+                    string_length,
+                )
+            }
+            SQL_DIAG_ROW_NUMBER => {
+                let Some(row) = diag_info.cast::<SQLLEN>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *row = if record.row_number == 0 {
+                    SQL_NO_ROW_NUMBER
+                } else {
+                    SQLLEN::try_from(record.row_number).unwrap_or(SQL_NO_ROW_NUMBER)
+                };
+                SQL_SUCCESS
+            }
+            SQL_DIAG_COLUMN_NUMBER => {
+                let Some(column) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                    return SQL_ERROR;
+                };
+                *column = if record.column_number == 0 {
+                    SQL_NO_COLUMN_NUMBER
+                } else {
+                    record.column_number
+                };
+                SQL_SUCCESS
+            }
+            _ => SQL_ERROR,
         }
     }
 }
@@ -1035,6 +1231,1288 @@ mod tests {
         );
         assert_eq!(
             handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    /// A host-only DBC whose connect failed because its environment could not
+    /// load the driver configuration, after recording the connect attempt's
+    /// connection identity from `connection_string`.
+    fn config_failed_dbc(connection_string: &str) -> (handles::EnvId, handles::DbcId) {
+        use crate::odbc::connect;
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        env.record_config_failure(&crate::error::ConfigError::NotFound {
+            key: r"HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc".to_owned(),
+        });
+        let dbc_id = handles::alloc_dbc(env_id, handles::WireConnId::new(0)).expect("dbc");
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        let (return_code, _) = connect::connect(&dbc, connection_string, false);
+        assert_eq!(return_code, SQL_ERROR);
+        (env_id, dbc_id)
+    }
+
+    fn read_ansi(
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+        rec_number: SQLSMALLINT,
+        identifier: SQLSMALLINT,
+    ) -> (SQLRETURN, String, SQLSMALLINT) {
+        let mut buffer = [0xAAu8; 256];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: the buffer is sized for the field and the handle is live.
+        let rc = unsafe {
+            SQLGetDiagField(
+                handle_type,
+                handle,
+                rec_number,
+                identifier,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as SQLSMALLINT,
+                &mut length,
+            )
+        };
+        let text = if rc == SQL_SUCCESS || rc == SQL_SUCCESS_WITH_INFO {
+            String::from_utf8_lossy(&buffer[..length.max(0) as usize]).into_owned()
+        } else {
+            String::new()
+        };
+        (rc, text, length)
+    }
+
+    fn read_wide(
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+        rec_number: SQLSMALLINT,
+        identifier: SQLSMALLINT,
+    ) -> (SQLRETURN, String, SQLSMALLINT) {
+        let mut buffer = [0xAAAAu16; 256];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: the buffer is sized for the field and the handle is live.
+        let rc = unsafe {
+            SQLGetDiagFieldW(
+                handle_type,
+                handle,
+                rec_number,
+                identifier,
+                buffer.as_mut_ptr().cast(),
+                (buffer.len() * 2) as SQLSMALLINT,
+                &mut length,
+            )
+        };
+        let text = if rc == SQL_SUCCESS || rc == SQL_SUCCESS_WITH_INFO {
+            let units = (length.max(0) as usize) / 2;
+            String::from_utf16_lossy(&buffer[..units])
+        } else {
+            String::new()
+        };
+        (rc, text, length)
+    }
+
+    fn read_int_ansi(
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+        rec_number: SQLSMALLINT,
+        identifier: SQLSMALLINT,
+    ) -> (SQLRETURN, SQLINTEGER) {
+        let mut value: SQLINTEGER = -12345;
+        // SAFETY: the buffer is sized for the SQLINTEGER field.
+        let rc = unsafe {
+            SQLGetDiagField(
+                handle_type,
+                handle,
+                rec_number,
+                identifier,
+                (&mut value as *mut SQLINTEGER).cast(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        (rc, value)
+    }
+
+    fn read_len_ansi(
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+        rec_number: SQLSMALLINT,
+        identifier: SQLSMALLINT,
+    ) -> (SQLRETURN, SQLLEN) {
+        let mut value: SQLLEN = -12345;
+        // SAFETY: the buffer is sized for the SQLLEN field.
+        let rc = unsafe {
+            SQLGetDiagField(
+                handle_type,
+                handle,
+                rec_number,
+                identifier,
+                (&mut value as *mut SQLLEN).cast(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        (rc, value)
+    }
+
+    fn read_int_wide(
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+        rec_number: SQLSMALLINT,
+        identifier: SQLSMALLINT,
+    ) -> (SQLRETURN, SQLINTEGER) {
+        let mut value: SQLINTEGER = -12345;
+        // SAFETY: the buffer is sized for the SQLINTEGER field.
+        let rc = unsafe {
+            SQLGetDiagFieldW(
+                handle_type,
+                handle,
+                rec_number,
+                identifier,
+                (&mut value as *mut SQLINTEGER).cast(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        (rc, value)
+    }
+
+    fn wide_units(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    #[test]
+    fn subclass_origin_follows_the_reference_list() {
+        const ODBC_CODES: [&str; 42] = [
+            "01S00", "01S01", "01S02", "01S06", "01S07", "07S01", "08S01", "21S01", "21S02",
+            "25S01", "25S02", "25S03", "42S01", "42S02", "42S11", "42S12", "42S21", "42S22",
+            "HY095", "HY097", "HY098", "HY099", "HY100", "HY101", "HY105", "HY107", "HY109",
+            "HY110", "HY111", "HYT00", "HYT01", "IM001", "IM002", "IM003", "IM004", "IM005",
+            "IM006", "IM007", "IM008", "IM010", "IM011", "IM012",
+        ];
+        const ISO_CODES: [&str; 12] = [
+            "IM009", "HY000", "HY092", "HY096", "HY104", "HY106", "HY108", "HYC00", "01004",
+            "22003", "28000", "08003",
+        ];
+
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env.get());
+        let env_object = handles::get_env(env).expect("env");
+
+        for code in ODBC_CODES {
+            env_object.diags().set(code, 0, "message");
+            let (rc, text, length) = read_ansi(SQL_HANDLE_ENV, handle, 1, SQL_DIAG_SUBCLASS_ORIGIN);
+            assert_eq!(rc, SQL_SUCCESS, "{code}");
+            assert_eq!(text, "ODBC 3.0", "{code}");
+            assert_eq!(length, 8, "{code}");
+            let (rc, text, length) = read_wide(SQL_HANDLE_ENV, handle, 1, SQL_DIAG_SUBCLASS_ORIGIN);
+            assert_eq!(rc, SQL_SUCCESS, "{code}");
+            assert_eq!(text, "ODBC 3.0", "{code}");
+            assert_eq!(length, 16, "{code}");
+        }
+
+        for code in ISO_CODES {
+            env_object.diags().set(code, 0, "message");
+            let (rc, text, length) = read_ansi(SQL_HANDLE_ENV, handle, 1, SQL_DIAG_SUBCLASS_ORIGIN);
+            assert_eq!(rc, SQL_SUCCESS, "{code}");
+            assert_eq!(text, "ISO 9075", "{code}");
+            assert_eq!(length, 8, "{code}");
+            let (rc, text, length) = read_wide(SQL_HANDLE_ENV, handle, 1, SQL_DIAG_SUBCLASS_ORIGIN);
+            assert_eq!(rc, SQL_SUCCESS, "{code}");
+            assert_eq!(text, "ISO 9075", "{code}");
+            assert_eq!(length, 16, "{code}");
+        }
+
+        // The class origin derivation is unchanged: class HY stays ODBC 3.0
+        // (the open owner decision) while the subclass origin follows the list.
+        env_object.diags().set("HY000", 0, "message");
+        let (rc, text, _) = read_ansi(SQL_HANDLE_ENV, handle, 1, SQL_DIAG_CLASS_ORIGIN);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "ODBC 3.0");
+        env_object.diags().set("42S02", 0, "message");
+        let (rc, text, _) = read_ansi(SQL_HANDLE_ENV, handle, 1, SQL_DIAG_CLASS_ORIGIN);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "ISO 9075");
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn diag_field_reads_connection_and_server_names() {
+        use crate::odbc::info::{self, InfoValue};
+
+        let (env_id, dbc_id) = config_failed_dbc("DSN=mock;Server=db.example;PWD=secret-sentinel");
+        let dbc_handle = handles::to_handle(dbc_id.get());
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+
+        let (rc, text, length) = read_ansi(SQL_HANDLE_DBC, dbc_handle, 1, SQL_DIAG_CONNECTION_NAME);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "mock");
+        assert_eq!(length, 4);
+        let (rc, text, length) = read_wide(SQL_HANDLE_DBC, dbc_handle, 1, SQL_DIAG_CONNECTION_NAME);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "mock");
+        assert_eq!(length, 8);
+
+        let (rc, text, length) = read_ansi(SQL_HANDLE_DBC, dbc_handle, 1, SQL_DIAG_SERVER_NAME);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "db.example");
+        assert_eq!(length, 10);
+        let (rc, text, length) = read_wide(SQL_HANDLE_DBC, dbc_handle, 1, SQL_DIAG_SERVER_NAME);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "db.example");
+        assert_eq!(length, 20);
+
+        let (rc, text, length) = read_ansi(SQL_HANDLE_DBC, dbc_handle, 1, SQL_DIAG_SUBCLASS_ORIGIN);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "ODBC 3.0");
+        assert_eq!(length, 8);
+
+        // SQLGetInfo(SQL_DATA_SOURCE_NAME) agrees with SQL_DIAG_SERVER_NAME.
+        match info::get_info(&dbc, 2) {
+            Ok(InfoValue::Text(name)) => assert_eq!(name, "db.example"),
+            other => panic!("expected SQL_DATA_SOURCE_NAME text, got {other:?}"),
+        }
+
+        // A statement and an explicit descriptor inherit the connection's
+        // name and server name.
+        let stmt = handles::alloc_stmt(dbc_id).expect("stmt");
+        let stmt_object = handles::get_stmt(stmt).expect("stmt");
+        stmt_object.diags().set("IM002", 0, "message");
+        let (rc, text, _) = read_ansi(
+            SQL_HANDLE_STMT,
+            handles::to_handle(stmt.get()),
+            1,
+            SQL_DIAG_CONNECTION_NAME,
+        );
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "mock");
+        let (rc, text, _) = read_ansi(
+            SQL_HANDLE_STMT,
+            handles::to_handle(stmt.get()),
+            1,
+            SQL_DIAG_SERVER_NAME,
+        );
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "db.example");
+
+        let desc = handles::alloc_desc(dbc_id).expect("desc");
+        let desc_object = handles::get_desc(desc).expect("desc");
+        desc_object.diags.set("IM002", 0, "message");
+        let (rc, text, _) = read_ansi(
+            SQL_HANDLE_DESC,
+            handles::to_handle(desc.get()),
+            1,
+            SQL_DIAG_CONNECTION_NAME,
+        );
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "mock");
+        let (rc, text, _) = read_ansi(
+            SQL_HANDLE_DESC,
+            handles::to_handle(desc.get()),
+            1,
+            SQL_DIAG_SERVER_NAME,
+        );
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "db.example");
+
+        // A never-connected DBC has empty values.
+        let fresh_dbc = handles::alloc_dbc(env_id, handles::WireConnId::new(0)).expect("dbc");
+        let fresh_object = handles::get_dbc(fresh_dbc).expect("dbc");
+        fresh_object.diags().set("08003", 0, "message");
+        let fresh_handle = handles::to_handle(fresh_dbc.get());
+        let (rc, text, length) =
+            read_ansi(SQL_HANDLE_DBC, fresh_handle, 1, SQL_DIAG_CONNECTION_NAME);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "");
+        assert_eq!(length, 0);
+        let (rc, text, length) = read_ansi(SQL_HANDLE_DBC, fresh_handle, 1, SQL_DIAG_SERVER_NAME);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "");
+        assert_eq!(length, 0);
+
+        // An environment record has empty values.
+        let env_object = handles::get_env(env_id).expect("env");
+        env_object.diags().set("HY024", 0, "message");
+        let env_handle = handles::to_handle(env_id.get());
+        let (rc, text, length) = read_ansi(SQL_HANDLE_ENV, env_handle, 1, SQL_DIAG_CONNECTION_NAME);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "");
+        assert_eq!(length, 0);
+        let (rc, text, length) = read_ansi(SQL_HANDLE_ENV, env_handle, 1, SQL_DIAG_SERVER_NAME);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "");
+        assert_eq!(length, 0);
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_DESC, handles::to_handle(desc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(fresh_dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(handles::free(SQL_HANDLE_ENV, env_handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn connection_name_redacts_secrets_and_malformed_strings() {
+        use crate::odbc::ffi::connection::{SQLConnect, SQLConnectW};
+
+        let (env_id, dbc_id) =
+            config_failed_dbc("DRIVER={flex-odbc};Server=db.example;PWD=secret-sentinel");
+        let dbc_handle = handles::to_handle(dbc_id.get());
+        let (rc, text, _) = read_ansi(SQL_HANDLE_DBC, dbc_handle, 1, SQL_DIAG_CONNECTION_NAME);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "DRIVER={flex-odbc};Server=db.example;PWD=***");
+        assert!(!text.contains("secret-sentinel"), "{text}");
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+
+        let (env_id, dbc_id) = config_failed_dbc("DRIVER={unterminated");
+        let dbc_handle = handles::to_handle(dbc_id.get());
+        let (rc, text, _) = read_ansi(SQL_HANDLE_DBC, dbc_handle, 1, SQL_DIAG_CONNECTION_NAME);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "<unparseable>");
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+
+        // A DSN name wins over the redacted string and never contains the
+        // secret.
+        let (env_id, dbc_id) = config_failed_dbc("DSN=mock;PWD=secret-sentinel");
+        let dbc_handle = handles::to_handle(dbc_id.get());
+        let (rc, text, _) = read_ansi(SQL_HANDLE_DBC, dbc_handle, 1, SQL_DIAG_CONNECTION_NAME);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "mock");
+        assert!(!text.contains("secret-sentinel"), "{text}");
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+
+        // SQLConnect records the server-name argument as the connection name
+        // before the config-failure precheck.
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        env.record_config_failure(&crate::error::ConfigError::NotFound {
+            key: r"HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc".to_owned(),
+        });
+        let dbc_id = handles::alloc_dbc(env_id, handles::WireConnId::new(0)).expect("dbc");
+        let dbc_handle = handles::to_handle(dbc_id.get());
+        let mut server = b"mock\0".to_vec();
+        let mut user = b"user\0".to_vec();
+        let mut auth = b"secret-sentinel\0".to_vec();
+        // SAFETY: the buffers are NUL-terminated and the handle is live.
+        let rc = unsafe {
+            SQLConnect(
+                dbc_handle,
+                server.as_mut_ptr(),
+                SQL_NTS,
+                user.as_mut_ptr(),
+                SQL_NTS,
+                auth.as_mut_ptr(),
+                SQL_NTS,
+            )
+        };
+        assert_eq!(rc, SQL_ERROR);
+        let (rc, text, _) = read_ansi(SQL_HANDLE_DBC, dbc_handle, 1, SQL_DIAG_CONNECTION_NAME);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "mock");
+        assert!(!text.contains("secret-sentinel"), "{text}");
+
+        // SQLConnectW records the same name from its wide argument.
+        let mut server = wide_units("mock");
+        let mut user = wide_units("user");
+        let mut auth = wide_units("secret-sentinel");
+        // SAFETY: the buffers are NUL-terminated and the handle is live.
+        let rc = unsafe {
+            SQLConnectW(
+                dbc_handle,
+                server.as_mut_ptr(),
+                SQL_NTS,
+                user.as_mut_ptr(),
+                SQL_NTS,
+                auth.as_mut_ptr(),
+                SQL_NTS,
+            )
+        };
+        assert_eq!(rc, SQL_ERROR);
+        let (rc, text, _) = read_wide(SQL_HANDLE_DBC, dbc_handle, 1, SQL_DIAG_CONNECTION_NAME);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "mock");
+        assert!(!text.contains("secret-sentinel"), "{text}");
+
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn dynamic_function_fields_are_statement_header_fields() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let desc = handles::alloc_desc(dbc).expect("desc");
+        let stmt_handle = handles::to_handle(stmt.get());
+        let stmt_object = handles::get_stmt(stmt).expect("stmt");
+        stmt_object.diags().set("42S02", 0, "message");
+
+        // The header fields ignore RecNumber and BufferLength; the string is
+        // the Unknown empty string and the code is SQL_DIAG_UNKNOWN_STATEMENT.
+        for rec_number in [0, 1, -5] {
+            for buffer_length in [-1, 0, 8] {
+                let mut buffer = [0xAAu8; 8];
+                let mut length: SQLSMALLINT = -1;
+                // SAFETY: the buffer is sized for the field and the handle is live.
+                let rc = unsafe {
+                    SQLGetDiagField(
+                        SQL_HANDLE_STMT,
+                        stmt_handle,
+                        rec_number,
+                        SQL_DIAG_DYNAMIC_FUNCTION,
+                        buffer.as_mut_ptr().cast(),
+                        buffer_length,
+                        &mut length,
+                    )
+                };
+                if buffer_length < 0 {
+                    assert_eq!(rc, SQL_ERROR);
+                    assert_eq!(buffer, [0xAAu8; 8]);
+                    assert_eq!(length, -1);
+                } else {
+                    assert_eq!(rc, SQL_SUCCESS);
+                    assert_eq!(length, 0);
+                    if buffer_length == 0 {
+                        assert_eq!(buffer, [0xAAu8; 8]);
+                    } else {
+                        assert_eq!(buffer[0], 0);
+                    }
+                }
+
+                let (rc, value) = read_int_ansi(
+                    SQL_HANDLE_STMT,
+                    stmt_handle,
+                    rec_number,
+                    SQL_DIAG_DYNAMIC_FUNCTION_CODE,
+                );
+                assert_eq!(rc, SQL_SUCCESS);
+                assert_eq!(value, SQL_DIAG_UNKNOWN_STATEMENT);
+            }
+        }
+
+        // The wide form uses byte lengths: negative and odd are SQL_ERROR.
+        for buffer_length in [-1, 7] {
+            let mut buffer = [0xAAAAu16; 4];
+            let mut length: SQLSMALLINT = -1;
+            // SAFETY: the buffer is sized for the field and the handle is live.
+            let rc = unsafe {
+                SQLGetDiagFieldW(
+                    SQL_HANDLE_STMT,
+                    stmt_handle,
+                    0,
+                    SQL_DIAG_DYNAMIC_FUNCTION,
+                    buffer.as_mut_ptr().cast(),
+                    buffer_length,
+                    &mut length,
+                )
+            };
+            assert_eq!(rc, SQL_ERROR);
+            assert_eq!(buffer, [0xAAAAu16; 4]);
+            assert_eq!(length, -1);
+        }
+        let mut buffer = [0xAAAAu16; 4];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: the buffer is sized for the field and the handle is live.
+        let rc = unsafe {
+            SQLGetDiagFieldW(
+                SQL_HANDLE_STMT,
+                stmt_handle,
+                0,
+                SQL_DIAG_DYNAMIC_FUNCTION,
+                buffer.as_mut_ptr().cast(),
+                8,
+                &mut length,
+            )
+        };
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(length, 0);
+        assert_eq!(buffer[0], 0);
+        let (rc, value) = read_int_wide(
+            SQL_HANDLE_STMT,
+            stmt_handle,
+            0,
+            SQL_DIAG_DYNAMIC_FUNCTION_CODE,
+        );
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(value, SQL_DIAG_UNKNOWN_STATEMENT);
+
+        // A null character pointer succeeds with length 0; a null integer
+        // pointer is SQL_ERROR.
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: a null pointer is deliberately passed.
+        assert_eq!(
+            unsafe {
+                SQLGetDiagField(
+                    SQL_HANDLE_STMT,
+                    stmt_handle,
+                    0,
+                    SQL_DIAG_DYNAMIC_FUNCTION,
+                    std::ptr::null_mut(),
+                    8,
+                    &mut length,
+                )
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 0);
+        // SAFETY: a null pointer is deliberately passed.
+        assert_eq!(
+            unsafe {
+                SQLGetDiagField(
+                    SQL_HANDLE_STMT,
+                    stmt_handle,
+                    0,
+                    SQL_DIAG_DYNAMIC_FUNCTION_CODE,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_ERROR
+        );
+        // SAFETY: a null pointer is deliberately passed.
+        assert_eq!(
+            unsafe {
+                SQLGetDiagFieldW(
+                    SQL_HANDLE_STMT,
+                    stmt_handle,
+                    0,
+                    SQL_DIAG_DYNAMIC_FUNCTION_CODE,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_ERROR
+        );
+
+        // Non-statement handles are SQL_ERROR for both fields.
+        let env_handle = handles::to_handle(env.get());
+        let dbc_handle = handles::to_handle(dbc.get());
+        let desc_handle = handles::to_handle(desc.get());
+        for (handle_type, handle) in [
+            (SQL_HANDLE_ENV, env_handle),
+            (SQL_HANDLE_DBC, dbc_handle),
+            (SQL_HANDLE_DESC, desc_handle),
+        ] {
+            let mut value: SQLINTEGER = -1;
+            let mut text = [0xAAu8; 8];
+            let mut length: SQLSMALLINT = -1;
+            // SAFETY: the buffers are sized for the fields and the handles are live.
+            unsafe {
+                assert_eq!(
+                    SQLGetDiagField(
+                        handle_type,
+                        handle,
+                        0,
+                        SQL_DIAG_DYNAMIC_FUNCTION,
+                        text.as_mut_ptr().cast(),
+                        text.len() as SQLSMALLINT,
+                        &mut length,
+                    ),
+                    SQL_ERROR
+                );
+                assert_eq!(
+                    SQLGetDiagField(
+                        handle_type,
+                        handle,
+                        0,
+                        SQL_DIAG_DYNAMIC_FUNCTION_CODE,
+                        (&mut value as *mut SQLINTEGER).cast(),
+                        0,
+                        std::ptr::null_mut(),
+                    ),
+                    SQL_ERROR
+                );
+                assert_eq!(
+                    SQLGetDiagFieldW(
+                        handle_type,
+                        handle,
+                        0,
+                        SQL_DIAG_DYNAMIC_FUNCTION,
+                        text.as_mut_ptr().cast(),
+                        text.len() as SQLSMALLINT,
+                        &mut length,
+                    ),
+                    SQL_ERROR
+                );
+                assert_eq!(
+                    SQLGetDiagFieldW(
+                        handle_type,
+                        handle,
+                        0,
+                        SQL_DIAG_DYNAMIC_FUNCTION_CODE,
+                        (&mut value as *mut SQLINTEGER).cast(),
+                        0,
+                        std::ptr::null_mut(),
+                    ),
+                    SQL_ERROR
+                );
+            }
+            assert_eq!(value, -1);
+            assert_eq!(text, [0xAAu8; 8]);
+            assert_eq!(length, -1);
+        }
+
+        assert_eq!(handles::free(SQL_HANDLE_DESC, desc_handle), SQL_SUCCESS);
+        assert_eq!(handles::free(SQL_HANDLE_STMT, stmt_handle), SQL_SUCCESS);
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(handles::free(SQL_HANDLE_ENV, env_handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn defined_diag_identifiers_succeed_and_invalid_ones_fail() {
+        let env = handles::alloc_env();
+        let env_handle = handles::to_handle(env.get());
+        let env_object = handles::get_env(env).expect("env");
+        env_object.diags().set("28000", 7, "login failed");
+
+        // Header fields on the ENV handle.
+        let mut return_code: SQLRETURN = 0;
+        // SAFETY: the buffer is sized for the SQLRETURN field.
+        assert_eq!(
+            unsafe {
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    env_handle,
+                    0,
+                    SQL_DIAG_RETURNCODE,
+                    (&mut return_code as *mut SQLRETURN).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_ERROR);
+        let (rc, number) = read_int_ansi(SQL_HANDLE_ENV, env_handle, 0, SQL_DIAG_NUMBER);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(number, 1);
+
+        // Record fields on the ENV record.
+        let (rc, text, _) = read_ansi(SQL_HANDLE_ENV, env_handle, 1, SQL_DIAG_SQLSTATE);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "28000");
+        let (rc, native) = read_int_ansi(SQL_HANDLE_ENV, env_handle, 1, SQL_DIAG_NATIVE);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(native, 7);
+        let (rc, text, _) = read_ansi(SQL_HANDLE_ENV, env_handle, 1, SQL_DIAG_MESSAGE_TEXT);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "login failed");
+        let (rc, text, _) = read_ansi(SQL_HANDLE_ENV, env_handle, 1, SQL_DIAG_CLASS_ORIGIN);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "ISO 9075");
+        let (rc, text, _) = read_ansi(SQL_HANDLE_ENV, env_handle, 1, SQL_DIAG_SUBCLASS_ORIGIN);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "ISO 9075");
+        let (rc, text, length) = read_ansi(SQL_HANDLE_ENV, env_handle, 1, SQL_DIAG_CONNECTION_NAME);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "");
+        assert_eq!(length, 0);
+        let (rc, text, length) = read_ansi(SQL_HANDLE_ENV, env_handle, 1, SQL_DIAG_SERVER_NAME);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "");
+        assert_eq!(length, 0);
+        let (rc, row) = read_len_ansi(SQL_HANDLE_ENV, env_handle, 1, SQL_DIAG_ROW_NUMBER);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(row, SQL_NO_ROW_NUMBER);
+        let (rc, column) = read_int_ansi(SQL_HANDLE_ENV, env_handle, 1, SQL_DIAG_COLUMN_NUMBER);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(column, SQL_NO_COLUMN_NUMBER);
+
+        // Statement-only header fields on the ENV handle are SQL_ERROR.
+        let mut value: SQLLEN = -1;
+        // SAFETY: the buffer is sized for the SQLLEN field.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    env_handle,
+                    0,
+                    SQL_DIAG_ROW_COUNT,
+                    (&mut value as *mut SQLLEN).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    env_handle,
+                    0,
+                    SQL_DIAG_CURSOR_ROW_COUNT,
+                    (&mut value as *mut SQLLEN).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_ERROR
+            );
+        }
+
+        // A statement with no records: header fields succeed, record fields
+        // are SQL_NO_DATA.
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let stmt_handle = handles::to_handle(stmt.get());
+        let (rc, number) = read_int_ansi(SQL_HANDLE_STMT, stmt_handle, 0, SQL_DIAG_NUMBER);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(number, 0);
+        let mut return_code: SQLRETURN = -1;
+        // SAFETY: the buffer is sized for the SQLRETURN field.
+        assert_eq!(
+            unsafe {
+                SQLGetDiagField(
+                    SQL_HANDLE_STMT,
+                    stmt_handle,
+                    0,
+                    SQL_DIAG_RETURNCODE,
+                    (&mut return_code as *mut SQLRETURN).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_SUCCESS);
+        let mut cursor_rows: SQLLEN = 0;
+        // SAFETY: the buffer is sized for the SQLLEN field.
+        assert_eq!(
+            unsafe {
+                SQLGetDiagField(
+                    SQL_HANDLE_STMT,
+                    stmt_handle,
+                    0,
+                    SQL_DIAG_CURSOR_ROW_COUNT,
+                    (&mut cursor_rows as *mut SQLLEN).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(cursor_rows, -1);
+        let (rc, text, length) =
+            read_ansi(SQL_HANDLE_STMT, stmt_handle, 0, SQL_DIAG_DYNAMIC_FUNCTION);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "");
+        assert_eq!(length, 0);
+        let (rc, code) = read_int_ansi(
+            SQL_HANDLE_STMT,
+            stmt_handle,
+            0,
+            SQL_DIAG_DYNAMIC_FUNCTION_CODE,
+        );
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(code, SQL_DIAG_UNKNOWN_STATEMENT);
+        // ROW_COUNT in a non-executed state is SQL_ERROR (Appendix B).
+        // SAFETY: the buffer is sized for the SQLLEN field.
+        assert_eq!(
+            unsafe {
+                SQLGetDiagField(
+                    SQL_HANDLE_STMT,
+                    stmt_handle,
+                    0,
+                    SQL_DIAG_ROW_COUNT,
+                    (&mut cursor_rows as *mut SQLLEN).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_ERROR
+        );
+        for identifier in [
+            SQL_DIAG_SQLSTATE,
+            SQL_DIAG_NATIVE,
+            SQL_DIAG_MESSAGE_TEXT,
+            SQL_DIAG_CLASS_ORIGIN,
+            SQL_DIAG_SUBCLASS_ORIGIN,
+            SQL_DIAG_CONNECTION_NAME,
+            SQL_DIAG_SERVER_NAME,
+            SQL_DIAG_COLUMN_NUMBER,
+            SQL_DIAG_ROW_NUMBER,
+        ] {
+            let mut buffer = [0xAAu8; 32];
+            let mut length: SQLSMALLINT = -1;
+            // SAFETY: the buffer is sized for the field and the handle is live.
+            let rc = unsafe {
+                SQLGetDiagField(
+                    SQL_HANDLE_STMT,
+                    stmt_handle,
+                    1,
+                    identifier,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len() as SQLSMALLINT,
+                    &mut length,
+                )
+            };
+            assert_eq!(rc, SQL_NO_DATA, "identifier {identifier}");
+            assert_eq!(buffer, [0xAAu8; 32], "identifier {identifier}");
+            assert_eq!(length, -1, "identifier {identifier}");
+        }
+
+        // An invalid identifier is SQL_ERROR with nothing written and no
+        // record added.
+        let mut buffer = [0xAAu8; 32];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: the buffer is sized and the handle is live.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    env_handle,
+                    1,
+                    9999,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len() as SQLSMALLINT,
+                    &mut length,
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(
+                SQLGetDiagFieldW(
+                    SQL_HANDLE_ENV,
+                    env_handle,
+                    1,
+                    9999,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len() as SQLSMALLINT,
+                    &mut length,
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_STMT,
+                    stmt_handle,
+                    0,
+                    9999,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len() as SQLSMALLINT,
+                    &mut length,
+                ),
+                SQL_ERROR
+            );
+        }
+        assert_eq!(buffer, [0xAAu8; 32]);
+        assert_eq!(length, -1);
+        let (rc, number) = read_int_ansi(SQL_HANDLE_ENV, env_handle, 0, SQL_DIAG_NUMBER);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(number, 1);
+        let (rc, number) = read_int_ansi(SQL_HANDLE_STMT, stmt_handle, 0, SQL_DIAG_NUMBER);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(number, 0);
+
+        // Record fields with RecNumber below 1 are SQL_ERROR.
+        for rec_number in [0, -1] {
+            let mut buffer = [0xAAu8; 32];
+            let mut length: SQLSMALLINT = -1;
+            // SAFETY: the buffer is sized and the handle is live.
+            let rc = unsafe {
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    env_handle,
+                    rec_number,
+                    SQL_DIAG_SUBCLASS_ORIGIN,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len() as SQLSMALLINT,
+                    &mut length,
+                )
+            };
+            assert_eq!(rc, SQL_ERROR);
+            assert_eq!(buffer, [0xAAu8; 32]);
+            assert_eq!(length, -1);
+        }
+
+        assert_eq!(handles::free(SQL_HANDLE_STMT, stmt_handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(handles::free(SQL_HANDLE_ENV, env_handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn new_string_fields_truncate_and_report_bytes() {
+        let (env_id, dbc_id) = config_failed_dbc("DSN=mock;Server=db.example;");
+        let dbc_handle = handles::to_handle(dbc_id.get());
+
+        // ANSI "mock" with BufferLength 4 keeps "moc" + NUL and reports 4.
+        let mut buffer = [0xAAu8; 4];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: the buffer is sized for the call and the handle is live.
+        let rc = unsafe {
+            SQLGetDiagField(
+                SQL_HANDLE_DBC,
+                dbc_handle,
+                1,
+                SQL_DIAG_CONNECTION_NAME,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as SQLSMALLINT,
+                &mut length,
+            )
+        };
+        assert_eq!(rc, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(&buffer[..3], b"moc");
+        assert_eq!(buffer[3], 0);
+        assert_eq!(length, 4);
+
+        // W "mock" with BufferLength 4 keeps "m" + NUL and reports 8 bytes.
+        let mut buffer = [0xAAAAu16; 2];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: the buffer is sized for the call and the handle is live.
+        let rc = unsafe {
+            SQLGetDiagFieldW(
+                SQL_HANDLE_DBC,
+                dbc_handle,
+                1,
+                SQL_DIAG_CONNECTION_NAME,
+                buffer.as_mut_ptr().cast(),
+                4,
+                &mut length,
+            )
+        };
+        assert_eq!(rc, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(buffer[0], u16::from(b'm'));
+        assert_eq!(buffer[1], 0);
+        assert_eq!(length, 8);
+
+        // W "mock" with BufferLength 6 keeps "mo" + NUL and reports 8 bytes.
+        let mut buffer = [0xAAAAu16; 3];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: the buffer is sized for the call and the handle is live.
+        let rc = unsafe {
+            SQLGetDiagFieldW(
+                SQL_HANDLE_DBC,
+                dbc_handle,
+                1,
+                SQL_DIAG_CONNECTION_NAME,
+                buffer.as_mut_ptr().cast(),
+                6,
+                &mut length,
+            )
+        };
+        assert_eq!(rc, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(buffer[0], u16::from(b'm'));
+        assert_eq!(buffer[1], u16::from(b'o'));
+        assert_eq!(buffer[2], 0);
+        assert_eq!(length, 8);
+
+        // "ODBC 3.0" with ANSI 4 / W 4.
+        let mut buffer = [0xAAu8; 4];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: the buffer is sized for the call and the handle is live.
+        let rc = unsafe {
+            SQLGetDiagField(
+                SQL_HANDLE_DBC,
+                dbc_handle,
+                1,
+                SQL_DIAG_SUBCLASS_ORIGIN,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as SQLSMALLINT,
+                &mut length,
+            )
+        };
+        assert_eq!(rc, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(&buffer[..3], b"ODB");
+        assert_eq!(buffer[3], 0);
+        assert_eq!(length, 8);
+        let mut buffer = [0xAAAAu16; 2];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: the buffer is sized for the call and the handle is live.
+        let rc = unsafe {
+            SQLGetDiagFieldW(
+                SQL_HANDLE_DBC,
+                dbc_handle,
+                1,
+                SQL_DIAG_SUBCLASS_ORIGIN,
+                buffer.as_mut_ptr().cast(),
+                4,
+                &mut length,
+            )
+        };
+        assert_eq!(rc, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(buffer[0], u16::from(b'O'));
+        assert_eq!(buffer[1], 0);
+        assert_eq!(length, 16);
+
+        // "db.example" with ANSI 6 / W 6.
+        let mut buffer = [0xAAu8; 6];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: the buffer is sized for the call and the handle is live.
+        let rc = unsafe {
+            SQLGetDiagField(
+                SQL_HANDLE_DBC,
+                dbc_handle,
+                1,
+                SQL_DIAG_SERVER_NAME,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as SQLSMALLINT,
+                &mut length,
+            )
+        };
+        assert_eq!(rc, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(&buffer[..5], b"db.ex");
+        assert_eq!(buffer[5], 0);
+        assert_eq!(length, 10);
+        let mut buffer = [0xAAAAu16; 3];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: the buffer is sized for the call and the handle is live.
+        let rc = unsafe {
+            SQLGetDiagFieldW(
+                SQL_HANDLE_DBC,
+                dbc_handle,
+                1,
+                SQL_DIAG_SERVER_NAME,
+                buffer.as_mut_ptr().cast(),
+                6,
+                &mut length,
+            )
+        };
+        assert_eq!(rc, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(buffer[0], u16::from(b'd'));
+        assert_eq!(buffer[1], u16::from(b'b'));
+        assert_eq!(buffer[2], 0);
+        assert_eq!(length, 20);
+
+        // No truncation record was posted.
+        let (rc, number) = read_int_ansi(SQL_HANDLE_DBC, dbc_handle, 0, SQL_DIAG_NUMBER);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(number, 1);
+        // SAFETY: a record past the end writes nothing.
+        assert_eq!(
+            unsafe {
+                SQLGetDiagRec(
+                    SQL_HANDLE_DBC,
+                    dbc_handle,
+                    2,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_NO_DATA
+        );
+
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn new_string_fields_reject_negative_and_odd_lengths() {
+        let (env_id, dbc_id) = config_failed_dbc("DSN=mock;Server=db.example;");
+        let dbc_handle = handles::to_handle(dbc_id.get());
+
+        for identifier in [
+            SQL_DIAG_SUBCLASS_ORIGIN,
+            SQL_DIAG_CONNECTION_NAME,
+            SQL_DIAG_SERVER_NAME,
+        ] {
+            let mut buffer = [0xAAu8; 32];
+            let mut length: SQLSMALLINT = -1;
+            // SAFETY: the buffer is sized and the handle is live.
+            let rc = unsafe {
+                SQLGetDiagField(
+                    SQL_HANDLE_DBC,
+                    dbc_handle,
+                    1,
+                    identifier,
+                    buffer.as_mut_ptr().cast(),
+                    -1,
+                    &mut length,
+                )
+            };
+            assert_eq!(rc, SQL_ERROR, "identifier {identifier}");
+            assert_eq!(buffer, [0xAAu8; 32], "identifier {identifier}");
+            assert_eq!(length, -1, "identifier {identifier}");
+
+            let mut buffer = [0xAAAAu16; 16];
+            let mut length: SQLSMALLINT = -1;
+            // SAFETY: the buffer is sized and the handle is live.
+            let rc = unsafe {
+                SQLGetDiagFieldW(
+                    SQL_HANDLE_DBC,
+                    dbc_handle,
+                    1,
+                    identifier,
+                    buffer.as_mut_ptr().cast(),
+                    -1,
+                    &mut length,
+                )
+            };
+            assert_eq!(rc, SQL_ERROR, "identifier {identifier}");
+            assert_eq!(buffer, [0xAAAAu16; 16], "identifier {identifier}");
+            assert_eq!(length, -1, "identifier {identifier}");
+
+            let mut buffer = [0xAAAAu16; 16];
+            let mut length: SQLSMALLINT = -1;
+            // SAFETY: the buffer is sized and the handle is live.
+            let rc = unsafe {
+                SQLGetDiagFieldW(
+                    SQL_HANDLE_DBC,
+                    dbc_handle,
+                    1,
+                    identifier,
+                    buffer.as_mut_ptr().cast(),
+                    7,
+                    &mut length,
+                )
+            };
+            assert_eq!(rc, SQL_ERROR, "identifier {identifier}");
+            assert_eq!(buffer, [0xAAAAu16; 16], "identifier {identifier}");
+            assert_eq!(length, -1, "identifier {identifier}");
+        }
+
+        let (rc, number) = read_int_ansi(SQL_HANDLE_DBC, dbc_handle, 0, SQL_DIAG_NUMBER);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(number, 1);
+
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn new_string_fields_tolerate_null_and_zero_length() {
+        let (env_id, dbc_id) = config_failed_dbc("DSN=mock;Server=db.example;");
+        let dbc_handle = handles::to_handle(dbc_id.get());
+
+        for (identifier, expected_bytes) in [
+            (SQL_DIAG_SUBCLASS_ORIGIN, 8),
+            (SQL_DIAG_CONNECTION_NAME, 4),
+            (SQL_DIAG_SERVER_NAME, 10),
+        ] {
+            let mut length: SQLSMALLINT = -1;
+            // SAFETY: a null pointer is deliberately passed.
+            let rc = unsafe {
+                SQLGetDiagField(
+                    SQL_HANDLE_DBC,
+                    dbc_handle,
+                    1,
+                    identifier,
+                    std::ptr::null_mut(),
+                    64,
+                    &mut length,
+                )
+            };
+            assert_eq!(rc, SQL_SUCCESS, "identifier {identifier}");
+            assert_eq!(length, expected_bytes, "identifier {identifier}");
+
+            let mut buffer = [0xAAu8; 32];
+            let mut length: SQLSMALLINT = -1;
+            // SAFETY: the buffer is sized and the handle is live.
+            let rc = unsafe {
+                SQLGetDiagField(
+                    SQL_HANDLE_DBC,
+                    dbc_handle,
+                    1,
+                    identifier,
+                    buffer.as_mut_ptr().cast(),
+                    0,
+                    &mut length,
+                )
+            };
+            assert_eq!(rc, SQL_SUCCESS, "identifier {identifier}");
+            assert_eq!(buffer, [0xAAu8; 32], "identifier {identifier}");
+            assert_eq!(length, expected_bytes, "identifier {identifier}");
+
+            let mut length: SQLSMALLINT = -1;
+            // SAFETY: a null pointer is deliberately passed.
+            let rc = unsafe {
+                SQLGetDiagFieldW(
+                    SQL_HANDLE_DBC,
+                    dbc_handle,
+                    1,
+                    identifier,
+                    std::ptr::null_mut(),
+                    64,
+                    &mut length,
+                )
+            };
+            assert_eq!(rc, SQL_SUCCESS, "identifier {identifier}");
+            assert_eq!(length, expected_bytes * 2, "identifier {identifier}");
+
+            let mut buffer = [0xAAAAu16; 16];
+            let mut length: SQLSMALLINT = -1;
+            // SAFETY: the buffer is sized and the handle is live.
+            let rc = unsafe {
+                SQLGetDiagFieldW(
+                    SQL_HANDLE_DBC,
+                    dbc_handle,
+                    1,
+                    identifier,
+                    buffer.as_mut_ptr().cast(),
+                    0,
+                    &mut length,
+                )
+            };
+            assert_eq!(rc, SQL_SUCCESS, "identifier {identifier}");
+            assert_eq!(buffer, [0xAAAAu16; 16], "identifier {identifier}");
+            assert_eq!(length, expected_bytes * 2, "identifier {identifier}");
+        }
+
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn diag_field_new_string_fields_ansi_w_parity() {
+        let (env_id, dbc_id) = config_failed_dbc("DSN=mock;Server=db.example;");
+        let dbc_handle = handles::to_handle(dbc_id.get());
+
+        for identifier in [
+            SQL_DIAG_SUBCLASS_ORIGIN,
+            SQL_DIAG_CONNECTION_NAME,
+            SQL_DIAG_SERVER_NAME,
+        ] {
+            let (ansi_rc, ansi_text, ansi_length) =
+                read_ansi(SQL_HANDLE_DBC, dbc_handle, 1, identifier);
+            let (wide_rc, wide_text, wide_length) =
+                read_wide(SQL_HANDLE_DBC, dbc_handle, 1, identifier);
+            assert_eq!(ansi_rc, SQL_SUCCESS, "identifier {identifier}");
+            assert_eq!(wide_rc, SQL_SUCCESS, "identifier {identifier}");
+            assert_eq!(ansi_text, wide_text, "identifier {identifier}");
+            assert_eq!(wide_length, ansi_length * 2, "identifier {identifier}");
+        }
+
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
             SQL_SUCCESS
         );
     }

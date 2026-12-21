@@ -115,6 +115,9 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
     match info_type {
         SQL_DBMS_NAME | SQL_DBMS_VER => forward(dbc, info_type),
         SQL_TXN_CAPABLE => txn_capable(dbc),
+        // The connection's stored server name, recorded at the connect attempt;
+        // empty when unknown. It is host-owned and never crosses the wire.
+        SQL_DATA_SOURCE_NAME => Ok(InfoValue::Text(dbc.server_name())),
         _ => match defined_format(info_type) {
             // A per-driver `ODBCINST.INI` override replaces only the value; the
             // InfoType's classification, format, and availability are
@@ -445,7 +448,7 @@ fn parse_unsigned(text: &str, max: u64) -> Option<u64> {
 /// Windows DM can classify the driver before `SQLConnect`; `SQL_ODBC_VER` is
 /// also answerable after a later disconnect.
 pub fn is_host_owned(info_type: SQLUSMALLINT) -> bool {
-    host_value(info_type).is_some()
+    info_type == SQL_DATA_SOURCE_NAME || host_value(info_type).is_some()
 }
 
 /// The values the driver owns; these never cross the process boundary.

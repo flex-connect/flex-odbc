@@ -6,14 +6,16 @@
 //! `SQLDriverConnectW`; the host returns `SQL_ERROR` with its own `IM002` or
 //! `IM001`.
 //!
-//! This is observation only. The run records the DBC chain and, when it is
-//! empty, the ENV chain, where the Driver Manager may hold the driver-init
-//! diagnostic. Every record is printed with the handle that posted it, and the
-//! observation is classified as `pass-through` (a record carries the host
-//! state), `dm-substituted` (records exist without it), or `unobserved`
-//! (neither handle has a record). None of those outcomes fails the run: only a
-//! connect that does not return `SQL_ERROR`, a diagnostics read error, or a
-//! failed alloc/set-attr/free does.
+//! The run records the DBC chain and, when it is empty, the ENV chain, where
+//! the Driver Manager may hold the driver-init diagnostic. Every record is
+//! printed with the handle that posted it, and the observation is classified as
+//! `pass-through` (a record carries the host state), `dm-substituted` (records
+//! exist without it), or `unobserved` (neither handle has a record).
+//! `pass-through` is the expected outcome: the Driver Manager copies the
+//! driver's record only when `SQLGetDiagFieldW` answers identifiers 8, 9, 10,
+//! and 11, so an `unobserved` chain is a failure. `dm-substituted` remains a
+//! printed observation. A connect that does not return `SQL_ERROR`, a
+//! diagnostics read error, or a failed alloc/set-attr/free also fails the run.
 
 use flex_odbc::odbc::{
     SQL_ATTR_ODBC_VERSION, SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_NO_DATA, SQL_NULL_HANDLE,
@@ -207,6 +209,12 @@ fn observe_case(
         observations.len(),
         classification
     );
+    let observed = classification != "unobserved";
+    if !observed {
+        println!(
+            "FAIL  {case}: no diagnostic record observed through odbc32.dll; expected {expected}"
+        );
+    }
 
     // The connection never opened, so teardown is DBC then ENV; no
     // SQLDisconnect.
@@ -236,6 +244,9 @@ fn observe_case(
     }
     cleanup.env = SQL_NULL_HANDLE;
 
+    if !observed {
+        return false;
+    }
     println!("PASS  {case}");
     true
 }
