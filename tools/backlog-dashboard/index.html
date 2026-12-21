@@ -272,41 +272,19 @@
   .empty { padding: 28px 16px; text-align: center; color: var(--text-2); font-size: 13px; }
 
   .btn:disabled { opacity: 0.55; cursor: default; }
-  .recon-panel { margin-bottom: 14px; }
-  .recon-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-  .recon-col h3 { font-size: 12px; font-weight: 600; margin: 0 0 6px; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.04em; }
-  .recon-list { display: grid; gap: 4px; max-height: 190px; overflow-y: auto; }
-  .recon-item {
-    display: flex; flex-direction: column; gap: 1px; text-align: left; font: inherit; color: inherit;
-    background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 4px 6px; cursor: pointer;
-  }
-  .recon-item:hover { background: var(--surface-2); border-color: var(--border); }
-  .recon-item:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
-  .recon-item-id { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 11px; word-break: break-all; }
-  .recon-item-meta { font-size: 11px; color: var(--text-2); }
-  .recon-empty { font-size: 12px; color: var(--text-2); }
   .recon-label { display: block; font-size: 11px; color: var(--text-2); margin-top: 2px; }
   .recon-label.stale { color: var(--critical); }
   .recon-label.covered { color: var(--success-text); }
 
-  .scan-panel { margin-bottom: 14px; }
-  .scan-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-  .scan-summary { font-size: 12px; color: var(--text-2); margin-top: 2px; }
-  .findings { display: grid; gap: 6px; margin-top: 10px; max-height: 260px; overflow-y: auto; }
-  .finding { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; font-size: 12px; align-items: start; }
-  .sev { font-size: 10px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.04em; border-radius: 4px; padding: 1px 5px; text-align: center; }
-  .sev-error { background: rgba(220, 60, 61, 0.14); color: var(--critical); }
-  .sev-warning { background: rgba(251, 179, 21, 0.18); color: var(--text); }
-  .sev-info { background: rgba(37, 125, 224, 0.14); color: var(--series-1); }
-  .finding-id { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 11px; word-break: break-all; }
-  .finding-detail { color: var(--text-2); }
+  .groom-status { display: grid; gap: 6px; }
+  .groom-status .status-line { font-size: 12px; color: var(--text-2); margin: 0; }
+  .groom-status .status-line strong { color: var(--text); }
+  .groom-status details summary { cursor: pointer; font-size: 12px; color: var(--text-2); }
   .log-tail {
-    margin: 8px 0 0; padding: 8px 10px; background: var(--surface-2); border: 1px solid var(--border);
+    margin: 6px 0 0; padding: 8px 10px; background: var(--surface-2); border: 1px solid var(--border);
     border-radius: 8px; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 11px;
     white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow-y: auto;
   }
-  .status-line { font-size: 12px; color: var(--text-2); margin-top: 6px; }
-  .status-line strong { color: var(--text); }
 
   details.help { margin-top: 14px; }
   details.help summary { cursor: pointer; font-size: 13px; font-weight: 550; }
@@ -335,7 +313,6 @@
     .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .hero { grid-column: span 2; }
     .detail { grid-template-columns: 1fr; }
-    .recon-grid { grid-template-columns: 1fr; }
   }
 </style>
 </head>
@@ -349,8 +326,7 @@
       </div>
       <div class="top-actions">
         <span id="live" class="live"><span class="live-dot"></span><span id="live-text">Connecting…</span></span>
-        <button id="scan-btn" class="btn" type="button" title="Run the deterministic local reconciliation scan (read-only)">Scan</button>
-        <button id="consolidate-btn" class="btn" type="button" title="Run the LLM consolidation agent; writes a proposal only">Consolidate</button>
+        <button id="consolidate-btn" class="btn" type="button" title="Scan the backlog and ask the queue proposer for a consolidation proposal (proposal only)">Consolidate</button>
         <button id="refresh-btn" class="btn" type="button">Refresh</button>
         <button id="theme-btn" class="btn" type="button" aria-label="Toggle color theme">Dark</button>
       </div>
@@ -358,6 +334,7 @@
   </header>
 
   <div id="banner" class="banner" hidden></div>
+  <div id="groom-status" class="banner groom-status" hidden></div>
 
   <section class="filters" aria-label="Filters">
     <input id="f-q" type="search" placeholder="Search title, id, category, notes…" aria-label="Search">
@@ -391,12 +368,6 @@
   </section>
 
   <section class="kpis" id="kpis" aria-label="Summary"></section>
-
-  <section class="card recon-panel" id="recon-panel" aria-label="Deferred reconciliation" hidden></section>
-
-  <section class="card scan-panel" id="scan-panel" aria-label="Backlog scan" hidden></section>
-
-  <section class="card scan-panel" id="consolidate-panel" aria-label="Consolidation" hidden></section>
 
   <section class="charts">
     <article class="card">
@@ -451,12 +422,12 @@
   </details>
 
   <details class="help card">
-    <summary>Reconciliation, Scan, and Consolidate</summary>
+    <summary>Consolidate</summary>
     <div class="help-body">
       <div>Deferred items are linked to queue tasks deterministically: a <code>- Task: &lt;id&gt;</code> field on the DEF entry, a DEF id named in a task's goal/notes/title, or a conservative id-token match. A deferred item linked to an open or claimed task is <strong>covered</strong>; one linked only to done tasks is <strong>stale</strong> (needs cleanup). Covered and stale items are hidden from the default view and the “Open items” count; tick <strong>Show covered/stale</strong> to include them.</div>
       <ul>
-        <li><strong>Scan</strong> runs the deterministic local reconciliation (no LLM, no mutation) and writes <code>.local/queue/backlog-scan.json</code>. It reports stale DEFs, missing tasks, resolved entries still in <code>open.md</code>, count mismatches, roadmap drift, and candidate links.</li>
-        <li><strong>Consolidate</strong> runs <code>scripts/backlog-consolidate.ps1</code>, which asks the queue planner agent for a proposal. It writes a proposal under <code>.local/queue/proposals/</code> and never edits the queue; apply it with <code>scripts/queue-control.ps1 -ApplyProposal</code>.</li>
+        <li><strong>Consolidate</strong> first runs the local reconciliation scan (no LLM, no mutation) and writes <code>.local/queue/backlog-scan.json</code>, then runs <code>scripts/backlog-consolidate.ps1</code>, which asks the queue proposer agent for a consolidation proposal.</li>
+        <li>It writes a proposal under <code>.local/queue/proposals/</code> and a report under <code>.local/queue/consolidate-reports/</code>, and never edits the queue or <code>docs/</code>; apply the queue part with <code>scripts/queue-control.ps1 -ApplyProposal</code>.</li>
         <li><code>scripts/check-backlog.ps1</code> enforces the same rules in the gate and CI.</li>
       </ul>
     </div>
@@ -500,8 +471,7 @@
     pendingRender: false,
     lastUpdate: null,
     polling: false,
-    scan: { report: null, loading: false, error: null },
-    consolidate: { status: null, loading: false, error: null, timer: null },
+    groom: { status: null, loading: false, error: null, timer: null },
   };
 
   // ---------------------------------------------------------------- DOM helpers
@@ -770,69 +740,6 @@
       h('div', { class: 'tile-sub' }, 'queue tasks, waiting')
     ));
     root.replaceChildren(hero, ...tiles);
-  }
-
-  // ---------------------------------------------------------------- render: reconciliation
-  function focusItem(id) {
-    state.filters.q = id;
-    state.filters.showReconciled = true;
-    syncControls();
-    render();
-    const table = document.getElementById('items-table');
-    if (table) table.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
-
-  function reconColumn(title, items, metaFn, emptyText) {
-    const col = h('div', { class: 'recon-col' },
-      h('h3', {}, `${title} (${items.length})`));
-    if (!items.length) {
-      col.append(h('div', { class: 'recon-empty' }, emptyText));
-      return col;
-    }
-    const list = h('div', { class: 'recon-list' });
-    for (const it of items) {
-      const btn = h('button', { class: 'recon-item', type: 'button', title: it.title },
-        h('span', { class: 'recon-item-id' }, it.id),
-        h('span', { class: 'recon-item-meta' }, metaFn(it)));
-      btn.addEventListener('click', () => focusItem(it.id));
-      list.append(btn);
-    }
-    col.append(list);
-    return col;
-  }
-
-  function renderReconcilePanel() {
-    const panel = document.getElementById('recon-panel');
-    if (!state.data) { panel.hidden = true; return; }
-    const deferred = state.data.items.filter((it) => it.source === 'deferred');
-    if (!deferred.length) { panel.hidden = true; return; }
-    const covered = deferred.filter((it) => it.link_state === 'covered');
-    const stale = deferred.filter((it) => it.link_state === 'stale');
-    const unlinked = deferred.filter((it) => it.link_state === 'open');
-    const openTaskIds = (it) => (it.linked_tasks || [])
-      .filter((l) => l.status !== 'done' && l.status !== 'missing')
-      .map((l) => l.id);
-    const doneTaskIds = (it) => (it.linked_tasks || [])
-      .filter((l) => l.status === 'done')
-      .map((l) => l.id);
-
-    const head = h('div', { class: 'card-head' },
-      h('div', {},
-        h('h2', {}, 'Deferred reconciliation'),
-        h('p', { class: 'card-sub' },
-          'Deterministic link between docs/deferred/open.md and the queue. Covered and stale items are hidden from the default view; tick “Show covered/stale” to see them.')));
-    const grid = h('div', { class: 'recon-grid' },
-      reconColumn('Covered by queue', covered,
-        (it) => '→ ' + openTaskIds(it).join(', '),
-        'No deferred items are covered by an open task.'),
-      reconColumn('Needs cleanup', stale,
-        (it) => 'linked to done: ' + doneTaskIds(it).join(', '),
-        'No deferred items are linked only to done tasks.'),
-      reconColumn('Unlinked', unlinked,
-        (it) => it.state,
-        'Every deferred item is linked to a task.'));
-    panel.replaceChildren(head, grid);
-    panel.hidden = false;
   }
 
   // ---------------------------------------------------------------- render: charts
@@ -1624,7 +1531,6 @@
     updateMultiSelects();
     renderBanner();
     renderKpis(summaryItems);
-    renderReconcilePanel();
     renderPriorityChart(summaryItems);
     renderCategoryChart(summaryItems);
     renderSourceChart(summaryItems);
@@ -1632,76 +1538,47 @@
     renderLive();
   }
 
-  // ---------------------------------------------------------------- render: scan + consolidate
-  function renderScanPanel() {
-    const panel = document.getElementById('scan-panel');
-    const sc = state.scan;
-    if (!sc.report && !sc.loading && !sc.error) { panel.hidden = true; return; }
-    const report = sc.report;
-    let summaryText = 'No scan has run yet.';
-    if (report) {
-      const sm = report.summary || {};
-      const when = report.generated_at ? new Date(report.generated_at).toLocaleString() : '';
-      summaryText = `${sm.open_defs ?? 0} open DEFs · ${sm.covered_defs ?? 0} covered · ${sm.stale_defs ?? 0} stale · ${sm.unlinked_defs ?? 0} unlinked · ${sm.errors ?? 0} errors · ${sm.warnings ?? 0} warnings · ${sm.info ?? 0} info${when ? ' · ' + when : ''}`;
-      if (sm.issues_error) summaryText += ` · issues unavailable (${sm.issues_error})`;
-    }
-    const head = h('div', { class: 'scan-head' },
-      h('div', {},
-        h('h2', {}, 'Backlog scan'),
-        h('p', { class: 'scan-summary' }, summaryText)),
-      h('button', {
-        class: 'btn btn-sm', type: 'button', disabled: sc.loading, onclick: runScan,
-      }, sc.loading ? 'Scanning…' : 'Scan now'));
-    const body = [];
-    if (sc.error) body.push(h('div', { class: 'status-line' }, 'Scan failed: ' + sc.error));
-    if (report && report.findings && report.findings.length) {
-      const list = h('div', { class: 'findings' });
-      for (const f of report.findings) {
-        list.append(h('div', { class: 'finding' },
-          h('span', { class: `sev sev-${f.severity}` }, f.severity),
-          h('div', {},
-            h('div', { class: 'finding-id' }, `${f.kind} · ${f.id}`),
-            h('div', { class: 'finding-detail' }, f.detail))));
-      }
-      body.push(list);
-    } else if (report) {
-      body.push(h('div', { class: 'status-line' }, 'No findings.'));
-    }
-    panel.replaceChildren(head, ...body);
-    panel.hidden = false;
-  }
-
-  function renderConsolidatePanel() {
-    const panel = document.getElementById('consolidate-panel');
-    const c = state.consolidate;
-    const st = c.status;
-    if (!st && !c.loading && !c.error) { panel.hidden = true; return; }
+  // ---------------------------------------------------------------- render: consolidate
+  function renderGroomStatus() {
+    const el = document.getElementById('groom-status');
+    const g = state.groom;
+    const st = g.status && g.status.consolidate;
     const running = !!(st && st.running);
-    const stateLabel = st ? (st.state || 'idle') : 'idle';
-    const head = h('div', { class: 'scan-head' },
-      h('div', {},
-        h('h2', {}, 'Consolidation (proposal only)'),
-        h('p', { class: 'card-sub' },
-          'Runs scripts/backlog-consolidate.ps1. It writes a proposal under .local/queue/proposals/ and never edits the queue; apply with scripts/queue-control.ps1 -ApplyProposal.')),
-      h('button', {
-        class: 'btn btn-sm', type: 'button', disabled: running || c.loading, onclick: runConsolidate,
-      }, running ? 'Running…' : 'Run consolidation'));
-    const body = [];
-    if (st) {
-      const bits = [h('strong', {}, stateLabel)];
-      if (st.pid) bits.push(` · pid ${st.pid}`);
-      if (st.started_at) bits.push(` · started ${st.started_at}`);
-      if (st.finished_at) bits.push(` · finished ${st.finished_at}`);
-      if (st.exit_code != null) bits.push(` · exit ${st.exit_code}`);
-      body.push(h('div', { class: 'status-line' }, ...bits));
-      if (st.proposal_path) body.push(h('div', { class: 'status-line' }, 'Proposal: ', h('code', {}, st.proposal_path)));
-      if (st.report_path) body.push(h('div', { class: 'status-line' }, 'Report: ', h('code', {}, st.report_path)));
-      if (st.error) body.push(h('div', { class: 'status-line' }, 'Error: ' + st.error));
-      if (st.log_tail) body.push(h('pre', { class: 'log-tail' }, st.log_tail));
+    const btn = document.getElementById('consolidate-btn');
+    btn.disabled = running || g.loading;
+    btn.textContent = running || g.loading ? 'Consolidating…' : 'Consolidate';
+    const stateName = st ? (st.state || 'idle') : 'idle';
+    if (!g.error && !g.loading && (!st || stateName === 'idle')) {
+      el.hidden = true;
+      return;
     }
-    if (c.error) body.push(h('div', { class: 'status-line' }, 'Error: ' + c.error));
-    panel.replaceChildren(head, ...body);
-    panel.hidden = false;
+    const body = [];
+    if (g.error) {
+      body.push(h('div', { class: 'status-line' }, 'Consolidate failed: ' + g.error));
+    } else if (running) {
+      body.push(h('div', { class: 'status-line' }, h('strong', {}, 'Consolidating…'), st.pid ? ` · pid ${st.pid}` : ''));
+    } else if (g.loading) {
+      body.push(h('div', { class: 'status-line' }, h('strong', {}, 'Starting…')));
+    } else if (stateName === 'done') {
+      body.push(h('div', { class: 'status-line' }, h('strong', {}, 'Consolidation done')));
+    } else if (stateName === 'failed') {
+      body.push(h('div', { class: 'status-line' }, h('strong', {}, 'Consolidation failed'),
+        st.exit_code != null ? ` · exit ${st.exit_code}` : ''));
+    }
+    if (st && st.proposal_path) {
+      body.push(h('div', { class: 'status-line' }, 'Proposal: ', h('code', {}, st.proposal_path)));
+    }
+    if (st && st.report_path) {
+      body.push(h('div', { class: 'status-line' }, 'Report: ', h('code', {}, st.report_path)));
+    }
+    if (st && st.error) body.push(h('div', { class: 'status-line' }, 'Error: ' + st.error));
+    if (st && st.log_tail && (stateName === 'failed' || st.error)) {
+      body.push(h('details', {},
+        h('summary', {}, 'Log'),
+        h('pre', { class: 'log-tail' }, st.log_tail)));
+    }
+    el.replaceChildren(...body);
+    el.hidden = false;
   }
 
   // ---------------------------------------------------------------- network
@@ -1756,77 +1633,44 @@
     }
   }
 
-  async function loadScanReport() {
-    try {
-      const res = await fetch('/api/scan', { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data.report) {
-        state.scan.report = data.report;
-        renderScanPanel();
-      }
-    } catch (e) { /* scan report is optional */ }
-  }
-
-  async function runScan() {
-    const sc = state.scan;
-    sc.loading = true;
-    sc.error = null;
-    renderScanPanel();
-    try {
-      const res = await fetch('/api/scan', {
-        method: 'POST',
-        headers: { 'X-Backlog-Action': 'scan' },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-      sc.report = data.report;
-      await poll();
-    } catch (err) {
-      sc.error = err.message || 'scan failed';
-    } finally {
-      sc.loading = false;
-      renderScanPanel();
+  function scheduleGroomPoll() {
+    const g = state.groom;
+    if (g.timer) { clearTimeout(g.timer); g.timer = null; }
+    const st = g.status && g.status.consolidate;
+    if (st && st.running) {
+      g.timer = setTimeout(loadGroomStatus, 3000);
     }
   }
 
-  function scheduleConsolidatePoll() {
-    const c = state.consolidate;
-    if (c.timer) { clearTimeout(c.timer); c.timer = null; }
-    if (c.status && c.status.running) {
-      c.timer = setTimeout(loadConsolidateStatus, 3000);
-    }
-  }
-
-  async function loadConsolidateStatus() {
+  async function loadGroomStatus() {
     try {
-      const res = await fetch('/api/consolidate/status', { cache: 'no-store' });
+      const res = await fetch('/api/groom/status', { cache: 'no-store' });
       if (!res.ok) return;
       const data = await res.json();
-      state.consolidate.status = data;
-      renderConsolidatePanel();
-      scheduleConsolidatePoll();
+      state.groom.status = data;
+      renderGroomStatus();
+      scheduleGroomPoll();
     } catch (e) { /* status is optional */ }
   }
 
-  async function runConsolidate() {
-    const c = state.consolidate;
-    c.loading = true;
-    c.error = null;
-    renderConsolidatePanel();
+  async function runGroom() {
+    const g = state.groom;
+    g.loading = true;
+    g.error = null;
+    renderGroomStatus();
     try {
-      const res = await fetch('/api/consolidate', {
+      const res = await fetch('/api/groom', {
         method: 'POST',
-        headers: { 'X-Backlog-Action': 'consolidate' },
+        headers: { 'X-Backlog-Action': 'groom' },
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-      await loadConsolidateStatus();
+      await loadGroomStatus();
     } catch (err) {
-      c.error = err.message || 'consolidation failed to start';
+      g.error = err.message || 'consolidation failed to start';
     } finally {
-      c.loading = false;
-      renderConsolidatePanel();
+      g.loading = false;
+      renderGroomStatus();
     }
   }
 
@@ -1879,8 +1723,7 @@
       render();
     });
     document.getElementById('refresh-btn').addEventListener('click', () => poll());
-    document.getElementById('scan-btn').addEventListener('click', () => runScan());
-    document.getElementById('consolidate-btn').addEventListener('click', () => runConsolidate());
+    document.getElementById('consolidate-btn').addEventListener('click', () => runGroom());
     document.getElementById('theme-btn').addEventListener('click', () => {
       const next = currentTheme() === 'dark' ? 'light' : 'dark';
       try { localStorage.setItem('backlog-theme', next); } catch (e) { /* ignore */ }
@@ -1921,8 +1764,7 @@
     }
     wire();
     poll();
-    loadScanReport();
-    loadConsolidateStatus();
+    loadGroomStatus();
     setInterval(poll, 5000);
   }
 

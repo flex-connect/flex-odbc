@@ -1272,6 +1272,29 @@ def consolidate_status() -> dict:
     return status
 
 
+def groom_status() -> dict:
+    """Return the last scan report and the consolidation job status."""
+    return {
+        "scan": _read_json_file(SCAN_REPORT_PATH),
+        "consolidate": consolidate_status(),
+    }
+
+
+def start_groom() -> dict:
+    """Run the deterministic scan, then start the consolidation proposal."""
+    scan = None
+    scan_error = None
+    try:
+        scan = scan_backlog()
+    except Exception as exc:  # noqa: BLE001
+        scan_error = str(exc)
+    result = start_consolidation()
+    result["scan"] = scan
+    if scan_error:
+        result["scan_error"] = scan_error
+    return result
+
+
 # --------------------------------------------------------------------------
 # HTTP server
 # --------------------------------------------------------------------------
@@ -1329,6 +1352,8 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif path == "/api/consolidate/status":
             self._send_json(200, consolidate_status())
+        elif path == "/api/groom/status":
+            self._send_json(200, groom_status())
         elif path == "/api/health":
             self._send_json(200, {"ok": True})
         else:
@@ -1349,6 +1374,15 @@ class Handler(BaseHTTPRequestHandler):
             if not self._action_allowed("consolidate"):
                 return
             result = start_consolidation()
+            if not result.get("started") and not result.get("running"):
+                self._send_json(409, result)
+                return
+            self._send_json(202 if result.get("started") else 200, result)
+            return
+        if path == "/api/groom":
+            if not self._action_allowed("groom"):
+                return
+            result = start_groom()
             if not result.get("started") and not result.get("running"):
                 self._send_json(409, result)
                 return
@@ -1552,6 +1586,13 @@ def run_self_tests() -> int:
 
         status = consolidate_status()
         check("consolidate idle", status.get("state") == "idle" and not status.get("running"))
+        groom = groom_status()
+        check(
+            "groom status",
+            groom["scan"] is not None
+            and groom["scan"]["summary"] == summary
+            and groom["consolidate"].get("state") == "idle",
+        )
 
     if failures:
         for failure in failures:
