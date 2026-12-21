@@ -46,3 +46,15 @@ message GetInfoResponse {
     }
     repeated Diagnostic diagnostics = 6;
 }
+
+// One environment-scoped SQLGetInfo capability value carried in
+// HelloResponse.get_info_values (ADR 0028).
+message GetInfoValue {
+    // Numeric ODBC SQLUSMALLINT InfoType id (aliases share an id).
+    uint32 info_type = 1;
+    // Presence is required: text: "" and number: 0 are valid values.
+    oneof value {
+        string text = 2;
+        uint64 number = 3;
+    }
+}

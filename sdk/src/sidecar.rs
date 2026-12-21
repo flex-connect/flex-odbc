@@ -17,8 +17,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{
-    AllocEnvRequest, CancelRequest, HelloRequest, HelloResponse, OperationResponse, Request,
-    request, response,
+    AllocEnvRequest, CancelRequest, GetInfoValue, HelloRequest, HelloResponse, OperationResponse,
+    Request, request, response,
 };
 use prost::Message as _;
 
@@ -118,6 +118,7 @@ pub struct SidecarCapabilities {
     pub supports_enumeration: bool,
     pub supports_wide_decimal: bool,
     pub supports_raw_sql: bool,
+    pub supports_get_info_advertisement: bool,
     pub unimplemented: FunctionBitmap,
 }
 
@@ -160,6 +161,7 @@ impl From<&HelloResponse> for SidecarCapabilities {
             supports_enumeration: hello.supports_enumeration,
             supports_wide_decimal: hello.supports_wide_decimal,
             supports_raw_sql: hello.supports_raw_sql,
+            supports_get_info_advertisement: hello.supports_get_info_advertisement,
             unimplemented: FunctionBitmap::from_names(&hello.unimplemented_functions),
         }
     }
@@ -173,6 +175,9 @@ pub struct Sidecar {
     transport: TransportRuntime,
     /// Capability bits from the handshake (ADR 0009, 0010, 0011, 0015, 0019).
     capabilities: Mutex<SidecarCapabilities>,
+    /// The raw `HelloResponse.get_info_values` list from the handshake, before
+    /// the environment validates and installs it (ADR 0028).
+    get_info_values: Mutex<Vec<GetInfoValue>>,
     /// Teardown notices deferred while another request held the round-trip
     /// slot. They are written when the slot is next free, in order.
     deferred: Mutex<VecDeque<DeferredNotice>>,
@@ -243,6 +248,7 @@ impl Sidecar {
             session,
             transport,
             capabilities: Mutex::new(SidecarCapabilities::default()),
+            get_info_values: Mutex::new(Vec::new()),
             deferred: Mutex::new(VecDeque::new()),
             #[cfg(test)]
             refresh_clones: std::sync::atomic::AtomicUsize::new(0),
@@ -270,6 +276,43 @@ impl Sidecar {
     /// The capabilities the handshake reply advertised.
     pub fn capabilities(&self) -> SidecarCapabilities {
         lock(&self.capabilities).clone()
+    }
+
+    /// Record the raw `get_info_values` list the handshake reply carried.
+    pub fn install_get_info_values(&self, values: Vec<GetInfoValue>) {
+        *lock(&self.get_info_values) = values;
+    }
+
+    /// The raw `get_info_values` list from the handshake reply.
+    pub fn get_info_values(&self) -> Vec<GetInfoValue> {
+        lock(&self.get_info_values).clone()
+    }
+
+    /// A transport-less sidecar for unit tests in sibling modules.
+    #[cfg(test)]
+    pub(crate) fn test_stub() -> (Self, Receiver<Request>) {
+        struct NoopAbort;
+
+        impl SessionAbort for NoopAbort {
+            fn abort(&self) {}
+        }
+
+        let (writer, requests) = mpsc::channel::<Request>();
+        let sidecar = Self {
+            session: Arc::new(Session::new()),
+            transport: TransportRuntime::from_parts(Box::new(NoopAbort), writer),
+            capabilities: Mutex::new(SidecarCapabilities::default()),
+            get_info_values: Mutex::new(Vec::new()),
+            deferred: Mutex::new(VecDeque::new()),
+            refresh_clones: std::sync::atomic::AtomicUsize::new(0),
+        };
+        (sidecar, requests)
+    }
+
+    /// Deliver a scripted response to a waiting request in unit tests.
+    #[cfg(test)]
+    pub(crate) fn dispatch_for_test(&self, response: flex_odbc_proto::Response) {
+        self.session.dispatch(response);
     }
 
     /// The auth capability bits the handshake reply advertised.
@@ -794,12 +837,14 @@ pub(crate) fn run_handshake(
             supports_set_pos: true,
             supports_enumeration: true,
             supports_certificate_auth: true,
+            supports_get_info_advertisement: true,
         }),
         deadline,
     );
     match hello {
         Ok(response::Body::Hello(hello)) if hello.version == PROTOCOL_VERSION => {
             sidecar.install_capabilities(SidecarCapabilities::from(&hello));
+            sidecar.install_get_info_values(hello.get_info_values);
         }
         Ok(response::Body::Hello(hello)) => {
             return Err(EstablishFailure::Transport(TransportError::new(format!(
@@ -1129,7 +1174,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use flex_odbc_proto::{
-        AllocEnvRequest, ConnectRequest, DescribeParamResponse, HelloResponse, Response,
+        AllocEnvRequest, ConnectRequest, DescribeParamResponse, GetInfoValue, HelloRequest,
+        HelloResponse, Response, get_info_value,
     };
 
     use crate::oauth::config::OAuth2Config;
@@ -1157,6 +1203,7 @@ mod tests {
             session: Arc::new(Session::new()),
             transport: TransportRuntime::from_parts(Box::new(RecordingAbort(aborts)), writer),
             capabilities: Mutex::new(SidecarCapabilities::default()),
+            get_info_values: Mutex::new(Vec::new()),
             deferred: Mutex::new(VecDeque::new()),
             refresh_clones: std::sync::atomic::AtomicUsize::new(0),
         };
@@ -1293,6 +1340,94 @@ mod tests {
         };
         assert!(SidecarCapabilities::from(&hello).supports_raw_sql);
         assert!(!SidecarCapabilities::from(&HelloResponse::default()).supports_raw_sql);
+    }
+
+    #[test]
+    fn sidecar_capabilities_copies_supports_get_info_advertisement() {
+        let hello = HelloResponse {
+            supports_get_info_advertisement: true,
+            ..Default::default()
+        };
+        assert!(SidecarCapabilities::from(&hello).supports_get_info_advertisement);
+        assert!(
+            !SidecarCapabilities::from(&HelloResponse::default()).supports_get_info_advertisement
+        );
+    }
+
+    /// Run the handshake against a scripted reply, returning the sidecar and the
+    /// hello request the host sent.
+    fn handshake_with_hello(reply: HelloResponse) -> (Sidecar, HelloRequest) {
+        let aborts = Arc::new(AtomicUsize::new(0));
+        let (sidecar, requests) = test_sidecar(Arc::clone(&aborts));
+        let session = Arc::clone(&sidecar.session);
+        let host_hello = std::thread::scope(|scope| {
+            let responder = scope.spawn(move || {
+                let hello = requests.recv().expect("hello reaches the writer");
+                let host_hello = match &hello.body {
+                    Some(request::Body::Hello(request)) => *request,
+                    _ => panic!("the first frame is hello"),
+                };
+                session.dispatch(Response {
+                    protocol_version: PROTOCOL_VERSION,
+                    request_id: hello.request_id,
+                    body: Some(response::Body::Hello(reply)),
+                });
+                let alloc = requests.recv().expect("alloc_env reaches the writer");
+                session.dispatch(ok_operation(alloc.request_id));
+                host_hello
+            });
+            run_handshake(&sidecar, 0, Duration::from_millis(100)).expect("handshake");
+            responder.join().expect("responder")
+        });
+        (sidecar, host_hello)
+    }
+
+    #[test]
+    fn handshake_advertises_get_info_and_records_the_reply() {
+        let reply = HelloResponse {
+            version: PROTOCOL_VERSION,
+            supports_get_info_advertisement: true,
+            get_info_values: vec![GetInfoValue {
+                info_type: u32::from(crate::odbc::SQL_GROUP_BY),
+                value: Some(get_info_value::Value::Number(1)),
+            }],
+            ..Default::default()
+        };
+        let (sidecar, host_hello) = handshake_with_hello(reply);
+
+        assert!(
+            host_hello.supports_get_info_advertisement,
+            "the host advertises the bit on every hello"
+        );
+        assert!(sidecar.capabilities().supports_get_info_advertisement);
+        assert_eq!(
+            sidecar.get_info_values(),
+            vec![GetInfoValue {
+                info_type: u32::from(crate::odbc::SQL_GROUP_BY),
+                value: Some(get_info_value::Value::Number(1)),
+            }]
+        );
+    }
+
+    #[test]
+    fn handshake_records_the_raw_list_but_clears_the_bit_when_absent() {
+        let reply = HelloResponse {
+            version: PROTOCOL_VERSION,
+            supports_get_info_advertisement: false,
+            get_info_values: vec![GetInfoValue {
+                info_type: u32::from(crate::odbc::SQL_GROUP_BY),
+                value: Some(get_info_value::Value::Number(1)),
+            }],
+            ..Default::default()
+        };
+        let (sidecar, _) = handshake_with_hello(reply);
+
+        assert!(!sidecar.capabilities().supports_get_info_advertisement);
+        assert_eq!(
+            sidecar.get_info_values().len(),
+            1,
+            "the raw list is kept for the environment gate"
+        );
     }
 
     #[test]

@@ -2838,6 +2838,68 @@ fn get_info_override_changes_the_reported_value() {
 }
 
 #[test]
+fn get_info_hello_advertisement_and_override_precedence_at_the_abi() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let env_guard = EnvGuard::new();
+    env_guard.set(
+        "MOCK_SIDECAR_GET_INFO_VALUES",
+        "SQL_GROUP_BY=1,SQL_CATALOG_TERM=db",
+    );
+    env_guard.remove("MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES");
+    env_guard.remove("MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED");
+    let config = DriverConfigFixture::with_sidecar(mock.as_path());
+    // The ODBCINST override beats the hello advertisement.
+    config.set("SqlGetInfo.SQL_GROUP_BY", "2");
+
+    let library = library();
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let get_info: Symbol<'_, GetInfoFn> =
+        unsafe { library.get(b"SQLGetInfo\0") }.expect("SQLGetInfo");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        // Never connected: the host-owned advertised values answer.
+        let mut group_by: u16 = 0;
+        let mut length: i16 = -7;
+        assert_eq!(
+            get_info(dbc, 88, (&mut group_by as *mut u16).cast(), 0, &mut length),
+            SQL_SUCCESS
+        );
+        assert_eq!((group_by, length), (2, 2));
+
+        let mut catalog_term = [0u8; 8];
+        let mut length: i16 = -7;
+        assert_eq!(
+            get_info(dbc, 42, catalog_term.as_mut_ptr().cast(), 8, &mut length),
+            SQL_SUCCESS
+        );
+        assert_eq!(&catalog_term[..3], b"db\0");
+        assert_eq!(length, 2);
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
 fn get_info_overrides_reach_defaulted_and_yes_no_info_types() {
     let mock = mock_sidecar_path();
     assert!(

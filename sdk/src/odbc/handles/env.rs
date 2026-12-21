@@ -1,11 +1,11 @@
 //! Environment handle.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use flex_odbc_proto::{AllocConnectRequest, FreeEnvRequest, request, response};
+use flex_odbc_proto::{AllocConnectRequest, FreeEnvRequest, GetInfoValue, request, response};
 
 use crate::config::DriverConfig;
 use crate::error::{
@@ -84,6 +84,9 @@ pub struct Environment {
     /// at allocation. Read once per environment; a later registry edit affects
     /// only a later environment.
     info_overrides: Mutex<Vec<(SQLUSMALLINT, InfoValue)>>,
+    /// The validated hello advertisement, environment-scoped like the
+    /// overrides and kept across an idle close/reopen (ADR 0028).
+    advertised_info: Mutex<BTreeMap<SQLUSMALLINT, InfoValue>>,
     diags: DiagSink,
     next_request_id: AtomicU64,
     /// The launcher was released once, on free or drop.
@@ -102,6 +105,7 @@ impl Environment {
             channel: Arc::new(Channel::new()),
             config_failure: Mutex::new(None),
             info_overrides: Mutex::new(Vec::new()),
+            advertised_info: Mutex::new(BTreeMap::new()),
             diags: DiagSink::new(),
             next_request_id: AtomicU64::new(0),
             launcher_released: AtomicBool::new(false),
@@ -174,6 +178,33 @@ impl Environment {
             .iter()
             .find(|(id, _)| *id == info_type)
             .map(|(_, value)| value.clone())
+    }
+
+    /// The validated hello advertisement for `info_type`, if any.
+    ///
+    /// Environment configuration state like the override map: it survives an
+    /// idle close and is replaced when a reopened channel is installed.
+    pub fn advertised_info(&self, info_type: SQLUSMALLINT) -> Option<InfoValue> {
+        lock(&self.advertised_info).get(&info_type).cloned()
+    }
+
+    /// Validate the sidecar's hello advertisement and install the map.
+    pub(crate) fn install_advertised_info_values(
+        &self,
+        supports_get_info_advertisement: bool,
+        values: &[GetInfoValue],
+    ) {
+        let map =
+            crate::odbc::info::advertised_info_values(supports_get_info_advertisement, values);
+        *lock(&self.advertised_info) = map;
+    }
+
+    /// Install the advertisement a newly installed sidecar advertised.
+    fn install_advertised_info_from(&self, sidecar: &Sidecar) {
+        self.install_advertised_info_values(
+            sidecar.capabilities().supports_get_info_advertisement,
+            &sidecar.get_info_values(),
+        );
     }
 
     /// Connect the sidecar for an environment and run the handshake and
@@ -304,6 +335,7 @@ impl Environment {
         if let Some(launch) = plan.launch.as_ref() {
             launcher::register_channel(&launch.key, Arc::downgrade(&self.channel));
         }
+        self.install_advertised_info_from(&sidecar);
         self.channel.install(sidecar, plan);
         self.next_request_id
             .store(next_request_id, Ordering::Relaxed);
@@ -460,6 +492,24 @@ impl Environment {
                 }
             },
         };
+        match self.install_reopened_sidecar(sidecar, start, deadline) {
+            Ok(active) => {
+                claim.disarm();
+                Ok(active)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Handshake and restore connections on a candidate reopened sidecar, then
+    /// install it and its validated advertisement. A failure shuts the
+    /// candidate down and leaves the previous advertisement in place.
+    fn install_reopened_sidecar(
+        &self,
+        sidecar: Arc<Sidecar>,
+        start: u64,
+        deadline: Duration,
+    ) -> Result<Active, IpcError> {
         let result = sidecar::run_handshake(&sidecar, start, deadline).and_then(|next| {
             let next = self.restore_connections(&sidecar, next, deadline)?;
             Ok(next)
@@ -467,9 +517,11 @@ impl Environment {
         match result {
             Ok(next) => {
                 self.next_request_id.store(next, Ordering::Relaxed);
+                let supports = sidecar.capabilities().supports_get_info_advertisement;
+                let values = sidecar.get_info_values();
                 match self.channel.finish_reopen(sidecar) {
                     Some(active) => {
-                        claim.disarm();
+                        self.install_advertised_info_values(supports, &values);
                         Ok(active)
                     }
                     // A concurrent stop won the race; the new sidecar was shut
@@ -837,11 +889,99 @@ fn operation_succeeded(operation: &flex_odbc_proto::OperationResponse) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::Receiver;
+
+    use flex_odbc_proto::{HelloResponse, OperationResponse, Request, Response, get_info_value};
+
     use super::*;
+    use crate::ipc::PROTOCOL_VERSION;
     use crate::odbc::convert::types::{
         SQL_BIT, SQL_DATE, SQL_DOUBLE, SQL_INTEGER, SQL_TIME, SQL_TIMESTAMP, SQL_TYPE_DATE,
         SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_WVARCHAR,
     };
+    use crate::odbc::handles;
+    use crate::odbc::{SQL_GROUP_BY, SQL_HANDLE_DBC, SQL_HANDLE_ENV};
+
+    fn plan() -> GrpcClientPlan {
+        GrpcClientPlan {
+            uri_host: "127.0.0.1".to_owned(),
+            port: 443,
+            server_name: "localhost".to_owned(),
+            loopback: true,
+            cert_pem: None,
+            key_pem: None,
+            token: None,
+            token_property: None,
+            idle_timeout: None,
+            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
+            pin: None,
+            launch: None,
+        }
+    }
+
+    fn advertised_number(info_type: SQLUSMALLINT, number: u64) -> GetInfoValue {
+        GetInfoValue {
+            info_type: u32::from(info_type),
+            value: Some(get_info_value::Value::Number(number)),
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum HandshakeOutcome {
+        Success,
+        HelloTransportError,
+        RestoreConnectFailure,
+    }
+
+    fn response(request_id: u64, body: response::Body) -> Response {
+        Response {
+            protocol_version: PROTOCOL_VERSION,
+            request_id,
+            body: Some(body),
+        }
+    }
+
+    fn operation(success: bool) -> response::Body {
+        response::Body::Operation(OperationResponse {
+            success,
+            ..Default::default()
+        })
+    }
+
+    fn spawn_handshake_responder(
+        sidecar: Arc<Sidecar>,
+        requests: Receiver<Request>,
+        values: Vec<GetInfoValue>,
+        outcome: HandshakeOutcome,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let hello = requests.recv().expect("hello reaches the writer");
+            if outcome == HandshakeOutcome::HelloTransportError {
+                sidecar.dispatch_for_test(response(hello.request_id, operation(true)));
+                return;
+            }
+            sidecar.dispatch_for_test(response(
+                hello.request_id,
+                response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    supports_get_info_advertisement: true,
+                    get_info_values: values,
+                    ..Default::default()
+                }),
+            ));
+            let alloc_env = requests.recv().expect("alloc_env reaches the writer");
+            sidecar.dispatch_for_test(response(alloc_env.request_id, operation(true)));
+            if outcome == HandshakeOutcome::RestoreConnectFailure {
+                let alloc_connect = requests.recv().expect("alloc_connect reaches the writer");
+                sidecar.dispatch_for_test(response(alloc_connect.request_id, operation(false)));
+            }
+        })
+    }
+
+    fn test_sidecar() -> (Arc<Sidecar>, Receiver<Request>) {
+        let (sidecar, requests) = Sidecar::test_stub();
+        (Arc::new(sidecar), requests)
+    }
 
     #[test]
     fn bookmarks_require_the_static_cursor_capability() {
@@ -951,5 +1091,190 @@ mod tests {
         let records = env.diags.records();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].state_str(), "08S01");
+    }
+
+    #[test]
+    fn install_sidecar_installs_the_advertised_map_and_keeps_it_on_idle_close() {
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        let (sidecar, _requests) = test_sidecar();
+        sidecar.install_capabilities(SidecarCapabilities {
+            supports_get_info_advertisement: true,
+            ..Default::default()
+        });
+        sidecar.install_get_info_values(vec![advertised_number(SQL_GROUP_BY, 1)]);
+        env.install_sidecar(sidecar, plan(), 0);
+
+        assert_eq!(
+            env.advertised_info(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(1))
+        );
+        let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(7)).expect("dbc");
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        assert_eq!(
+            crate::odbc::info::get_info(&dbc, SQL_GROUP_BY).unwrap(),
+            InfoValue::SmallInt(1),
+            "a never-connected DBC answers the advertised value"
+        );
+
+        env.channel.mark_idle_closed();
+        assert_eq!(
+            crate::odbc::info::get_info(&dbc, SQL_GROUP_BY).unwrap(),
+            InfoValue::SmallInt(1),
+            "an idle close keeps the environment-scoped advertisement"
+        );
+        assert_eq!(
+            env.advertised_info(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(1))
+        );
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn install_sidecar_ignores_the_list_when_the_response_bit_is_false() {
+        let env = Environment::new();
+        let (sidecar, _requests) = test_sidecar();
+        sidecar.install_capabilities(SidecarCapabilities {
+            supports_get_info_advertisement: false,
+            ..Default::default()
+        });
+        sidecar.install_get_info_values(vec![advertised_number(SQL_GROUP_BY, 1)]);
+        env.install_sidecar(sidecar, plan(), 0);
+
+        assert_eq!(env.advertised_info(SQL_GROUP_BY), None);
+        env.channel.mark_idle_closed();
+    }
+
+    #[test]
+    fn reopen_replaces_the_advertised_map() {
+        let env = Environment::new();
+        env.install_advertised_info_values(true, &[advertised_number(SQL_GROUP_BY, 1)]);
+        env.channel.mark_idle_closed();
+
+        let (sidecar, requests) = test_sidecar();
+        let responder = spawn_handshake_responder(
+            Arc::clone(&sidecar),
+            requests,
+            vec![advertised_number(SQL_GROUP_BY, 2)],
+            HandshakeOutcome::Success,
+        );
+        let result = env.install_reopened_sidecar(sidecar, 0, Duration::from_millis(100));
+        assert!(result.is_ok(), "the reopen installs the new channel");
+        drop(result);
+        responder.join().expect("responder");
+
+        assert_eq!(
+            env.advertised_info(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(2))
+        );
+        env.channel.mark_idle_closed();
+    }
+
+    #[test]
+    fn failed_reopen_handshake_keeps_the_previous_advertised_map() {
+        let env = Environment::new();
+        env.install_advertised_info_values(true, &[advertised_number(SQL_GROUP_BY, 1)]);
+        env.channel.mark_idle_closed();
+
+        let (sidecar, requests) = test_sidecar();
+        let responder = spawn_handshake_responder(
+            Arc::clone(&sidecar),
+            requests,
+            vec![advertised_number(SQL_GROUP_BY, 2)],
+            HandshakeOutcome::HelloTransportError,
+        );
+        let result = env.install_reopened_sidecar(sidecar, 0, Duration::from_millis(100));
+        assert!(result.is_err(), "the failed handshake abandons the reopen");
+        drop(result);
+        responder.join().expect("responder");
+
+        assert_eq!(
+            env.advertised_info(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(1))
+        );
+    }
+
+    #[test]
+    fn failed_reopen_restore_connections_keeps_the_previous_advertised_map() {
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        env.install_advertised_info_values(true, &[advertised_number(SQL_GROUP_BY, 1)]);
+        let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(7)).expect("dbc");
+        env.channel.mark_idle_closed();
+
+        let (sidecar, requests) = test_sidecar();
+        let responder = spawn_handshake_responder(
+            Arc::clone(&sidecar),
+            requests,
+            vec![advertised_number(SQL_GROUP_BY, 2)],
+            HandshakeOutcome::RestoreConnectFailure,
+        );
+        let result = env.install_reopened_sidecar(sidecar, 0, Duration::from_millis(100));
+        assert!(
+            result.is_err(),
+            "a failed restore abandons the reopen and installs no channel"
+        );
+        drop(result);
+        responder.join().expect("responder");
+
+        assert_eq!(
+            env.advertised_info(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(1))
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn failed_establish_has_no_advertisement_and_stores_08001() {
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        let (sidecar, requests) = test_sidecar();
+        let responder = spawn_handshake_responder(
+            Arc::clone(&sidecar),
+            requests,
+            vec![advertised_number(SQL_GROUP_BY, 1)],
+            HandshakeOutcome::HelloTransportError,
+        );
+        let outcome = env.finish_establish(sidecar, plan(), SqlDialect::Tsql);
+        responder.join().expect("responder");
+
+        match outcome {
+            Ok(EnvReady::HostOnly(failure)) => assert_eq!(failure.sql_state, "08001"),
+            other => panic!("expected a host-only 08001 establish, got {other:?}"),
+        }
+        assert_eq!(env.advertised_info(SQL_GROUP_BY), None);
+
+        let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(7)).expect("dbc");
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        let (return_code, _) = crate::odbc::connect::connect(&dbc, "DSN=mock", false);
+        assert_eq!(return_code, SQL_ERROR);
+        let records = dbc.diags().records();
+        assert!(
+            records.iter().any(|record| record.state_str() == "08001"),
+            "a later connect reports the stored 08001 failure"
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
     }
 }

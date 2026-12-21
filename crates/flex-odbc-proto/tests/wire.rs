@@ -3,9 +3,11 @@
 use flex_odbc_proto::{
     CancelRequest, CancelResponse, Cell, Column, ColumnDetail, ConnectRequest, DecimalValue,
     Diagnostic, EnumerateRequest, EnumerateResponse, EnumerateScope, ExecDirectRequest,
-    ExecuteRequest, FetchRequest, FreeStmtRequest, GetTablesRequest, HelloRequest, HelloResponse,
+    ExecuteRequest, FetchRequest, FreeStmtRequest, GetInfoValue, GetTablesRequest, HelloRequest,
+    HelloResponse,
     MoreResultsRequest, OperationResponse, OperationStatus, Page, Parameter, Request, Response,
-    Result, Row, SetEnvAttrRequest, TimestampValue, Value, request, response, value,
+    Result, Row, SetEnvAttrRequest, TimestampValue, Value, get_info_value, request, response,
+    value,
 };
 use prost::Message;
 
@@ -900,6 +902,114 @@ fn hello_response_absent_field_17_decodes_false() {
     assert_eq!(decoded.version, 1);
     assert!(!decoded.supports_raw_sql);
     assert_eq!(HelloResponse::default().encode_to_vec(), Vec::<u8>::new());
+}
+
+#[test]
+fn hello_request_supports_get_info_advertisement_bytes_are_pinned() {
+    // Field 15, varint: tag = (15 << 3) | 0 = 120 (0x78).
+    let request = HelloRequest {
+        supports_get_info_advertisement: true,
+        ..Default::default()
+    };
+    assert_eq!(request.encode_to_vec(), [0x78, 0x01]);
+    assert!(
+        HelloRequest::decode(&[0x78u8, 0x01][..])
+            .expect("decode")
+            .supports_get_info_advertisement
+    );
+    assert!(
+        !HelloRequest::decode(&[0x08u8, 0x01][..])
+            .expect("decode")
+            .supports_get_info_advertisement
+    );
+}
+
+#[test]
+fn hello_response_get_info_advertisement_bytes_are_pinned() {
+    // Field 20, varint: tag = (20 << 3) | 0 = 160 -> varint 0xA0 0x01.
+    let response = HelloResponse {
+        supports_get_info_advertisement: true,
+        ..Default::default()
+    };
+    assert_eq!(response.encode_to_vec(), [0xA0, 0x01, 0x01]);
+
+    // Field 21, length-delimited: tag = (21 << 3) | 2 = 170 -> 0xAA 0x01.
+    // InfoType 88 (SQL_GROUP_BY) with text "1": field 1 varint 88 (0x08 0x58),
+    // field 2 string "1" (0x12 0x01 0x31).
+    let with_value = HelloResponse {
+        get_info_values: vec![GetInfoValue {
+            info_type: 88,
+            value: Some(get_info_value::Value::Text("1".to_owned())),
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        with_value.encode_to_vec(),
+        [0xAA, 0x01, 0x05, 0x08, 0x58, 0x12, 0x01, b'1']
+    );
+    assert_eq!(
+        HelloResponse::decode(with_value.encode_to_vec().as_slice()).expect("decode"),
+        with_value
+    );
+
+    // Field 17 (supports_raw_sql) and field 20 are distinct wire tags, and
+    // fields 18/19 stay absent.
+    let both = HelloResponse {
+        supports_raw_sql: true,
+        supports_get_info_advertisement: true,
+        ..Default::default()
+    };
+    assert_eq!(both.encode_to_vec(), [0x88, 0x01, 0x01, 0xA0, 0x01, 0x01]);
+}
+
+#[test]
+fn get_info_value_round_trips_text_number_and_absence() {
+    // Presence is the oneof arm: empty text and zero are distinct from absent.
+    let empty_text = GetInfoValue {
+        info_type: 42,
+        value: Some(get_info_value::Value::Text(String::new())),
+    };
+    assert_eq!(empty_text.encode_to_vec(), [0x08, 0x2A, 0x12, 0x00]);
+    assert_eq!(
+        GetInfoValue::decode(empty_text.encode_to_vec().as_slice()).expect("decode"),
+        empty_text
+    );
+
+    let zero = GetInfoValue {
+        info_type: 88,
+        value: Some(get_info_value::Value::Number(0)),
+    };
+    assert_eq!(zero.encode_to_vec(), [0x08, 0x58, 0x18, 0x00]);
+    assert_eq!(
+        GetInfoValue::decode(zero.encode_to_vec().as_slice()).expect("decode"),
+        zero
+    );
+
+    let large = GetInfoValue {
+        info_type: 88,
+        value: Some(get_info_value::Value::Number(u64::MAX)),
+    };
+    assert_eq!(
+        GetInfoValue::decode(large.encode_to_vec().as_slice()).expect("decode"),
+        large
+    );
+
+    let absent = GetInfoValue {
+        info_type: 88,
+        value: None,
+    };
+    assert_eq!(absent.encode_to_vec(), [0x08, 0x58]);
+    let decoded = GetInfoValue::decode(absent.encode_to_vec().as_slice()).expect("decode");
+    assert_eq!(decoded, absent);
+    assert!(decoded.value.is_none());
+}
+
+#[test]
+fn hello_response_absent_get_info_fields_decode_defaults() {
+    let decoded = HelloResponse::decode(&[0x08u8, 0x01][..]).expect("decode");
+    assert_eq!(decoded.version, 1);
+    assert!(!decoded.supports_get_info_advertisement);
+    assert!(decoded.get_info_values.is_empty());
 }
 
 #[test]

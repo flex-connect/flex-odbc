@@ -56,6 +56,265 @@ pub(crate) fn raw_sql_advertised(mode: &str) -> bool {
     mode == "raw-sql"
 }
 
+/// Whether the mock advertises `HelloResponse.supports_get_info_advertisement`
+/// (ADR 0028). On by default with an empty value list;
+/// `MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES=1` withholds the bit.
+pub(crate) fn get_info_advertised() -> bool {
+    !env_flag("MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GetInfoFixtureFormat {
+    YesNo,
+    Text,
+    SmallInt,
+    Integer,
+}
+
+/// The mock's own table of the 61 advertisable InfoTypes (canonical ODBC 3.x
+/// names, ids, and formats), independent of the host's `info` module.
+const GET_INFO_FIXTURE: &[(&str, u32, GetInfoFixtureFormat)] = &[
+    (
+        "SQL_AGGREGATE_FUNCTIONS",
+        169,
+        GetInfoFixtureFormat::Integer,
+    ),
+    ("SQL_CORRELATION_NAME", 74, GetInfoFixtureFormat::SmallInt),
+    ("SQL_IDENTIFIER_CASE", 28, GetInfoFixtureFormat::SmallInt),
+    (
+        "SQL_QUOTED_IDENTIFIER_CASE",
+        93,
+        GetInfoFixtureFormat::SmallInt,
+    ),
+    ("SQL_MULT_RESULT_SETS", 36, GetInfoFixtureFormat::YesNo),
+    ("SQL_SEARCH_PATTERN_ESCAPE", 14, GetInfoFixtureFormat::Text),
+    ("SQL_SQL92_PREDICATES", 160, GetInfoFixtureFormat::Integer),
+    ("SQL_GROUP_BY", 88, GetInfoFixtureFormat::SmallInt),
+    (
+        "SQL_MAX_COLUMNS_IN_GROUP_BY",
+        97,
+        GetInfoFixtureFormat::SmallInt,
+    ),
+    (
+        "SQL_MAX_COLUMNS_IN_ORDER_BY",
+        99,
+        GetInfoFixtureFormat::SmallInt,
+    ),
+    (
+        "SQL_MAX_COLUMNS_IN_SELECT",
+        100,
+        GetInfoFixtureFormat::SmallInt,
+    ),
+    (
+        "SQL_MAX_CATALOG_NAME_LEN",
+        34,
+        GetInfoFixtureFormat::SmallInt,
+    ),
+    (
+        "SQL_MAX_SCHEMA_NAME_LEN",
+        32,
+        GetInfoFixtureFormat::SmallInt,
+    ),
+    ("SQL_MAX_TABLE_NAME_LEN", 35, GetInfoFixtureFormat::SmallInt),
+    (
+        "SQL_MAX_COLUMN_NAME_LEN",
+        30,
+        GetInfoFixtureFormat::SmallInt,
+    ),
+    ("SQL_CATALOG_LOCATION", 114, GetInfoFixtureFormat::SmallInt),
+    ("SQL_COLUMN_ALIAS", 87, GetInfoFixtureFormat::YesNo),
+    ("SQL_CATALOG_NAME", 10003, GetInfoFixtureFormat::YesNo),
+    (
+        "SQL_ORDER_BY_COLUMNS_IN_SELECT",
+        90,
+        GetInfoFixtureFormat::YesNo,
+    ),
+    ("SQL_IDENTIFIER_QUOTE_CHAR", 29, GetInfoFixtureFormat::Text),
+    ("SQL_CATALOG_NAME_SEPARATOR", 41, GetInfoFixtureFormat::Text),
+    ("SQL_CATALOG_TERM", 42, GetInfoFixtureFormat::Text),
+    ("SQL_SCHEMA_TERM", 39, GetInfoFixtureFormat::Text),
+    ("SQL_TABLE_TERM", 45, GetInfoFixtureFormat::Text),
+    ("SQL_OJ_CAPABILITIES", 115, GetInfoFixtureFormat::Integer),
+    (
+        "SQL_SQL92_RELATIONAL_JOIN_OPERATORS",
+        161,
+        GetInfoFixtureFormat::Integer,
+    ),
+    (
+        "SQL_SQL92_VALUE_EXPRESSIONS",
+        165,
+        GetInfoFixtureFormat::Integer,
+    ),
+    ("SQL_CONVERT_FUNCTIONS", 48, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_BIGINT", 53, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_BIT", 55, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_DECIMAL", 58, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_DOUBLE", 59, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_FLOAT", 60, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_INTEGER", 61, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_NUMERIC", 63, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_REAL", 64, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_SMALLINT", 65, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_TINYINT", 68, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_BINARY", 54, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_VARBINARY", 69, GetInfoFixtureFormat::Integer),
+    (
+        "SQL_CONVERT_LONGVARBINARY",
+        71,
+        GetInfoFixtureFormat::Integer,
+    ),
+    ("SQL_CONVERT_CHAR", 56, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_LONGVARCHAR", 62, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_VARCHAR", 70, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_WCHAR", 122, GetInfoFixtureFormat::Integer),
+    (
+        "SQL_CONVERT_WLONGVARCHAR",
+        125,
+        GetInfoFixtureFormat::Integer,
+    ),
+    ("SQL_CONVERT_WVARCHAR", 126, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_DATE", 57, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_TIME", 66, GetInfoFixtureFormat::Integer),
+    ("SQL_CONVERT_TIMESTAMP", 67, GetInfoFixtureFormat::Integer),
+    (
+        "SQL_CONVERT_INTERVAL_DAY_TIME",
+        123,
+        GetInfoFixtureFormat::Integer,
+    ),
+    (
+        "SQL_CONVERT_INTERVAL_YEAR_MONTH",
+        124,
+        GetInfoFixtureFormat::Integer,
+    ),
+    ("SQL_CONVERT_GUID", 173, GetInfoFixtureFormat::Integer),
+    ("SQL_STRING_FUNCTIONS", 50, GetInfoFixtureFormat::Integer),
+    ("SQL_NUMERIC_FUNCTIONS", 49, GetInfoFixtureFormat::Integer),
+    ("SQL_TIMEDATE_FUNCTIONS", 52, GetInfoFixtureFormat::Integer),
+    ("SQL_SYSTEM_FUNCTIONS", 51, GetInfoFixtureFormat::Integer),
+    (
+        "SQL_TIMEDATE_ADD_INTERVALS",
+        109,
+        GetInfoFixtureFormat::Integer,
+    ),
+    (
+        "SQL_TIMEDATE_DIFF_INTERVALS",
+        110,
+        GetInfoFixtureFormat::Integer,
+    ),
+    ("SQL_CATALOG_USAGE", 92, GetInfoFixtureFormat::Integer),
+    ("SQL_SCHEMA_USAGE", 91, GetInfoFixtureFormat::Integer),
+];
+
+fn fixture_value(info_type: u32, value: get_info_value::Value) -> GetInfoValue {
+    GetInfoValue {
+        info_type,
+        value: Some(value),
+    }
+}
+
+fn parse_fixture_unsigned(name: &str, payload: &str, max: u64) -> Result<u64, String> {
+    if payload.is_empty() || !payload.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(format!(
+            "MOCK_SIDECAR_GET_INFO_VALUES {name}: payload {payload:?} is not an unsigned decimal number"
+        ));
+    }
+    let number: u64 = payload.parse().map_err(|_| {
+        format!(
+            "MOCK_SIDECAR_GET_INFO_VALUES {name}: payload {payload:?} does not fit the InfoType width"
+        )
+    })?;
+    if number > max {
+        return Err(format!(
+            "MOCK_SIDECAR_GET_INFO_VALUES {name}: payload {payload:?} does not fit the InfoType width"
+        ));
+    }
+    Ok(number)
+}
+
+fn malformed_fixture_entries(case: &str) -> Result<Vec<GetInfoValue>, String> {
+    let entries = match case {
+        "unknown" => vec![fixture_value(180, get_info_value::Value::Number(0))],
+        "non-advertisable" => vec![fixture_value(118, get_info_value::Value::Number(0))],
+        "txn-capable" => vec![fixture_value(46, get_info_value::Value::Number(4))],
+        "driver-name" => vec![fixture_value(
+            6,
+            get_info_value::Value::Text("advertised.dll".to_owned()),
+        )],
+        "wrong-variant" => vec![fixture_value(
+            88,
+            get_info_value::Value::Text("1".to_owned()),
+        )],
+        "out-of-width" => vec![fixture_value(88, get_info_value::Value::Number(65_536))],
+        "missing-value" => vec![GetInfoValue {
+            info_type: 88,
+            value: None,
+        }],
+        "duplicate" => vec![
+            fixture_value(88, get_info_value::Value::Number(1)),
+            fixture_value(88, get_info_value::Value::Number(2)),
+        ],
+        "bad-yes-no" => vec![fixture_value(
+            87,
+            get_info_value::Value::Text("y".to_owned()),
+        )],
+        "long-text" => vec![fixture_value(
+            42,
+            get_info_value::Value::Text("x".repeat(129)),
+        )],
+        "name-len-over-128" => vec![fixture_value(35, get_info_value::Value::Number(129))],
+        other => {
+            return Err(format!(
+                "MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED names an unknown case {other:?}"
+            ));
+        }
+    };
+    Ok(entries)
+}
+
+/// The `HelloResponse.get_info_values` fixture list: the configured valid
+/// entries followed by one malformed entry when a malformed case is set.
+pub(crate) fn get_info_values_fixture() -> Result<Vec<GetInfoValue>, String> {
+    let mut values = Vec::new();
+    if let Some(raw) = env_var("MOCK_SIDECAR_GET_INFO_VALUES") {
+        for segment in raw.split(',') {
+            if segment.trim().is_empty() {
+                continue;
+            }
+            let Some((name, payload)) = segment.split_once('=') else {
+                return Err(format!(
+                    "MOCK_SIDECAR_GET_INFO_VALUES entry {segment:?} must be <InfoTypeName>=<payload>"
+                ));
+            };
+            let name = name.trim();
+            let Some((info_type, format)) = GET_INFO_FIXTURE
+                .iter()
+                .find(|(candidate, _, _)| *candidate == name)
+                .map(|(_, info_type, format)| (*info_type, *format))
+            else {
+                return Err(format!(
+                    "MOCK_SIDECAR_GET_INFO_VALUES names an unknown InfoType {name:?}"
+                ));
+            };
+            let value = match format {
+                GetInfoFixtureFormat::Text | GetInfoFixtureFormat::YesNo => {
+                    get_info_value::Value::Text(payload.to_owned())
+                }
+                GetInfoFixtureFormat::SmallInt => get_info_value::Value::Number(
+                    parse_fixture_unsigned(name, payload, u64::from(u16::MAX))?,
+                ),
+                GetInfoFixtureFormat::Integer => get_info_value::Value::Number(
+                    parse_fixture_unsigned(name, payload, u64::from(u32::MAX))?,
+                ),
+            };
+            values.push(fixture_value(info_type, value));
+        }
+    }
+    if let Some(case) = env_var("MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED") {
+        values.extend(malformed_fixture_entries(&case)?);
+    }
+    Ok(values)
+}
+
 /// Whether any enumeration fixture variable opts the mock into advertising
 /// `HelloResponse.supports_enumeration` (ADR 0019).
 pub(crate) fn enumeration_advertised() -> bool {

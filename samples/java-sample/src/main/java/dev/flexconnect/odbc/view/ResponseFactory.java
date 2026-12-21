@@ -165,7 +165,10 @@ public final class ResponseFactory {
                 // frozen per-scope refusal.
                 .setSupportsEnumeration(true)
                 // Decimal values travel in the 128-bit unscaled_be wire form.
-                .setSupportsWideDecimal(true))
+                .setSupportsWideDecimal(true)
+                // The sample does not advertise SQLGetInfo capability values
+                // (ADR 0028 Slice 2 adopts).
+                .setSupportsGetInfoAdvertisement(false))
             .build();
     }
 

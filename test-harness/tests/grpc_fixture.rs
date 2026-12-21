@@ -326,6 +326,62 @@ fn mock_rejects_an_unknown_authz_deny_operation() {
 }
 
 #[test]
+fn mock_rejects_a_bad_get_info_values_fixture_at_startup() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let ca = temp.path().join("server.pem");
+    let key = temp.path().join("server-key.pem");
+    let token = temp.path().join("token");
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+            .expect("mint the test certificate");
+    std::fs::write(&ca, cert.pem()).expect("write certificate");
+    std::fs::write(&key, signing_key.serialize_pem()).expect("write key");
+    std::fs::write(&token, "fixture-token\n").expect("write token");
+    let ca = ca.to_str().expect("cert path");
+    let key = key.to_str().expect("key path");
+    let token = token.to_str().expect("token path");
+
+    let run = |value: &str| {
+        Command::new(mock())
+            .args([
+                "--tls-cert",
+                ca,
+                "--tls-key",
+                key,
+                "--token-file",
+                token,
+                "--bind",
+                "127.0.0.1:0",
+            ])
+            .env("MOCK_SIDECAR_GET_INFO_VALUES", value)
+            .output()
+            .expect("run the mock")
+    };
+
+    let unknown = run("SQL_NOT_A_TYPE=1");
+    assert!(
+        !unknown.status.success(),
+        "an unknown name is a fixture error"
+    );
+    let stderr = String::from_utf8_lossy(&unknown.stderr);
+    assert!(
+        stderr.contains("SQL_NOT_A_TYPE") && stderr.contains("MOCK_SIDECAR_GET_INFO_VALUES"),
+        "stderr: {stderr}"
+    );
+
+    let unparsable = run("SQL_GROUP_BY=not-a-number");
+    assert!(
+        !unparsable.status.success(),
+        "an unparsable numeric payload is a fixture error"
+    );
+    let stderr = String::from_utf8_lossy(&unparsable.stderr);
+    assert!(
+        stderr.contains("SQL_GROUP_BY") && stderr.contains("unsigned decimal"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
 fn mock_honors_the_sqlstate_switches() {
     let env = EnvGuard::new();
     env.set("MOCK_SIDECAR_MODE", "fail");

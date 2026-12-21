@@ -139,13 +139,13 @@ use flex_odbc_proto::{
     AttributeResponse, AttributeScope, AuthConfigResponse, AuthMaterial, AuthMethod,
     CancelResponse, Cell, CertificateStore, Column, ConnectRequest, DateValue, DecimalValue,
     DescribeParamResponse, Diagnostic, EnumerateRequest, EnumerateResponse, EnumerateScope,
-    ExecDirectRequest, GetAttributeRequest, GetInfoResponse, HelloResponse, OAuth2ClientAuth,
-    OAuth2ExpiryMode, OAuth2Flow, OAuth2Provider, OAuth2TokenResponseFields, OperationResponse,
-    OperationStatus, OutputParameter, Page, Parameter, ParameterMetadata, RefreshAuthRequest,
-    RefreshAuthResponse, Request, Response, Result as ResultMeta, Row, SetAttributeRequest,
-    SetPosOperation, SetPosRequest, TimeValue, TimestampValue, Value, attribute_response,
-    auth_material, certificate_auth, get_info_response, request, response, set_attribute_request,
-    value,
+    ExecDirectRequest, GetAttributeRequest, GetInfoResponse, GetInfoValue, HelloResponse,
+    OAuth2ClientAuth, OAuth2ExpiryMode, OAuth2Flow, OAuth2Provider, OAuth2TokenResponseFields,
+    OperationResponse, OperationStatus, OutputParameter, Page, Parameter, ParameterMetadata,
+    RefreshAuthRequest, RefreshAuthResponse, Request, Response, Result as ResultMeta, Row,
+    SetAttributeRequest, SetPosOperation, SetPosRequest, TimeValue, TimestampValue, Value,
+    attribute_response, auth_material, certificate_auth, get_info_response, get_info_value,
+    request, response, set_attribute_request, value,
 };
 use prost::Message as _;
 
@@ -3462,6 +3462,7 @@ struct MockState {
     /// be matched. The gRPC server SDK intercepts cancels first.
     held_operation: Option<u64>,
     hang: HangMode,
+    get_info_values: Vec<GetInfoValue>,
 }
 
 /// How long a `hang` mode withholds its reply: past the tested deadlines, then
@@ -3500,7 +3501,7 @@ impl Dispatch {
 }
 
 impl MockState {
-    fn new(mode: String, hang: HangMode) -> Self {
+    fn new(mode: String, hang: HangMode, get_info_values: Vec<GetInfoValue>) -> Self {
         Self {
             mode,
             session: Session::new(),
@@ -3508,6 +3509,7 @@ impl MockState {
             held_connect: None,
             held_operation: None,
             hang,
+            get_info_values,
         }
     }
 
@@ -3643,12 +3645,14 @@ impl MockState {
         let mut die_after = false;
         let mut skip_reply = false;
         let mut reply = match body {
-            request::Body::Hello(_) => {
+            request::Body::Hello(hello_request) => {
                 let version = if mode == "bad-version" {
                     PROTOCOL_VERSION + 1
                 } else {
                     PROTOCOL_VERSION
                 };
+                let advertise_get_info =
+                    hello_request.supports_get_info_advertisement && get_info_advertised();
                 let (mut supports_auth_material, supports_auth_config) = auth_bits(&mode);
                 // Every material-advertising auth mode advertises certificate
                 // support unless a test withholds it (the same rule as the
@@ -3696,6 +3700,15 @@ impl MockState {
                         // Only the `raw-sql` mode opts out of host
                         // normalization (ADR 0022 §4).
                         supports_raw_sql: raw_sql_advertised(&mode),
+                        // Advertised by default with an empty list; the
+                        // request bit and the withhold switch gate the list
+                        // (ADR 0028).
+                        supports_get_info_advertisement: advertise_get_info,
+                        get_info_values: if advertise_get_info {
+                            self.get_info_values.clone()
+                        } else {
+                            Vec::new()
+                        },
                         // Advertised only when a test opts in (ADR 0015).
                         unimplemented_functions: env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS"),
                     }),
@@ -5380,8 +5393,8 @@ mod grpc_mode {
     };
 
     use super::{
-        GRPC_USAGE, HangMode, MockState, Request, env_flag, env_list, env_var, hold, operation,
-        report_line, request,
+        GRPC_USAGE, GetInfoValue, HangMode, MockState, Request, env_flag, env_list, env_var,
+        get_info_values_fixture, hold, operation, report_line, request,
     };
 
     /// Every governed operation name the authorization policy can deny.
@@ -5456,6 +5469,10 @@ mod grpc_mode {
         };
 
         let mode = env_var("MOCK_SIDECAR_MODE").unwrap_or_else(|| "ok".to_owned());
+        let get_info_values = match get_info_values_fixture() {
+            Ok(values) => values,
+            Err(message) => usage_error(&message),
+        };
         if mode == "close" {
             return;
         }
@@ -5585,6 +5602,7 @@ mod grpc_mode {
             MockFactory {
                 mode,
                 exit_on_free_env: options.exit_on_free_env,
+                get_info_values,
             },
         ) {
             Ok(bound) => bound,
@@ -5771,6 +5789,7 @@ mod grpc_mode {
     struct MockFactory {
         mode: String,
         exit_on_free_env: bool,
+        get_info_values: Vec<GetInfoValue>,
     }
 
     impl SessionFactory for MockFactory {
@@ -5778,7 +5797,11 @@ mod grpc_mode {
 
         fn create(&self) -> Result<Self::Session, String> {
             Ok(MockSession {
-                state: MockState::new(self.mode.clone(), HangMode::Bounded),
+                state: MockState::new(
+                    self.mode.clone(),
+                    HangMode::Bounded,
+                    self.get_info_values.clone(),
+                ),
                 die_after: false,
                 exit_on_free_env: self.exit_on_free_env,
             })

@@ -107,6 +107,7 @@ message HelloRequest {
     bool supports_set_pos = 11; // the host can send SetPosRequest
     bool supports_enumeration = 12; // the host can send EnumerateRequest
     bool supports_certificate_auth = 14; // the host can send CertificateAuth
+    bool supports_get_info_advertisement = 15; // the host reads HelloResponse.get_info_values (ADR 0028)
 }
 
 message HelloResponse {
@@ -130,6 +131,8 @@ message HelloResponse {
     bool supports_enumeration = 15; // the sidecar can answer EnumerateRequest
     bool supports_wide_decimal = 16; // the sidecar reads/writes DecimalValue.unscaled_be
     bool supports_raw_sql = 17; // the sidecar accepts raw SQL text and owns dialect handling
+    bool supports_get_info_advertisement = 20; // the sidecar populates get_info_values (ADR 0028)
+    repeated GetInfoValue get_info_values = 21; // environment-scoped SQLGetInfo values (ADR 0028)
 }
 
 // Out-of-band cancellation of one in-flight data request (ADR 0002).
