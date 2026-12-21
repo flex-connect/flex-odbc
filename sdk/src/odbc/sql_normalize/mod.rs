@@ -23,7 +23,8 @@ pub enum SqlDialect {
     Tsql,
     /// PostgreSQL input (stage 1: pass-through).
     Postgres,
-    /// ANSI/ODBC input (stage 1: pass-through).
+    /// ANSI/ODBC input with the shared ODBC escape rewrite and ANSI scalar
+    /// function mappings.
     Ansi,
 }
 
@@ -130,7 +131,7 @@ impl Normalizer {
             },
             SqlDialect::Ansi => DialectProfile {
                 name: "ansi",
-                rewrites: Vec::new(),
+                rewrites: vec![Box::new(mappings::AnsiOdbcRewrite)],
                 translator: None,
                 scan_rules: ScanRules {
                     bracket_identifiers: false,
@@ -367,6 +368,43 @@ mod tests {
         cases
     }
 
+    /// The ANSI golden rows: `ansi.cases`, `ansi.ansi_cases`, and
+    /// `ansi.wide_cases`.
+    fn ansi_golden_cases(golden: &Value) -> Vec<GoldenCase> {
+        let mut cases = Vec::new();
+        for group in ["cases", "ansi_cases"] {
+            for case in golden["ansi"][group]
+                .as_array()
+                .unwrap_or_else(|| panic!("ansi.{group} is an array"))
+            {
+                let name = case_str(case, "name");
+                cases.push(GoldenCase {
+                    label: format!("ansi.{group}/{name}"),
+                    input: units_of(case_str(case, "input")),
+                    expected: units_of(case_str(case, "expected")),
+                    section: "ansi",
+                    is_wide: false,
+                    normalizer_matches: true,
+                });
+            }
+        }
+        for case in golden["ansi"]["wide_cases"]
+            .as_array()
+            .expect("ansi.wide_cases is an array")
+        {
+            let name = case_str(case, "name");
+            cases.push(GoldenCase {
+                label: format!("ansi.wide_cases/{name}"),
+                input: case_units(case, "input_units"),
+                expected: case_units(case, "expected_units"),
+                section: "ansi",
+                is_wide: true,
+                normalizer_matches: true,
+            });
+        }
+        cases
+    }
+
     /// The scanner-only normalizer the `engine` golden group pins: rewrite
     /// bracketed identifiers only, leaving mapping constructs untouched.
     fn scanner_only_normalize(units: &[u16]) -> Vec<u16> {
@@ -447,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn postgres_profile_passes_through() {
+    fn postgres_profile_stays_pass_through() {
         let golden = golden();
         let normalizer = Normalizer::for_dialect(SqlDialect::Postgres);
         assert_eq!(normalizer.name(), "postgres");
@@ -460,23 +498,7 @@ mod tests {
                 case.label
             );
         }
-        for input in [
-            "SELECT [col] FROM [t]",
-            "SELECT TOP 5 a FROM t",
-            "SELECT COUNT_BIG(*) FROM t",
-            "SELECT {fn CONVERT(a, SQL_INTEGER)} FROM t",
-        ] {
-            assert_eq!(normalize_str(&normalizer, input, Mode::Normalized), input);
-        }
-    }
-
-    #[test]
-    fn ansi_profile_passes_through() {
-        let golden = golden();
-        let normalizer = Normalizer::for_dialect(SqlDialect::Ansi);
-        assert_eq!(normalizer.name(), "ansi");
-        assert!(!normalizer.scan_rules().bracket_identifiers);
-        for case in golden_cases(&golden) {
+        for case in ansi_golden_cases(&golden) {
             assert_eq!(
                 normalizer.normalize_units(&case.input, Mode::Normalized),
                 case.input,
@@ -486,10 +508,425 @@ mod tests {
         }
         for input in [
             "SELECT [col] FROM [t]",
-            "SELECT {d '2024-01-02'} FROM t",
             "SELECT TOP 5 a FROM t",
+            "SELECT COUNT_BIG(*) FROM t",
+            "SELECT {fn CONVERT(a, SQL_INTEGER)} FROM t",
+            "SELECT {fn UCASE(name)} FROM t",
+            "SELECT {d '2020-01-31'} FROM t",
+            "SELECT * FROM {oj t1 JOIN t2 ON t1.id = t2.id}",
+            "SELECT {interval '1' DAY} FROM t",
         ] {
             assert_eq!(normalize_str(&normalizer, input, Mode::Normalized), input);
+        }
+    }
+
+    #[test]
+    fn ansi_profile_matches_golden_json() {
+        let golden = golden();
+        let normalizer = Normalizer::for_dialect(SqlDialect::Ansi);
+        assert_eq!(normalizer.name(), "ansi");
+        assert!(!normalizer.scan_rules().bracket_identifiers);
+        for case in ansi_golden_cases(&golden) {
+            assert_eq!(
+                normalizer.normalize_units(&case.input, Mode::Normalized),
+                case.expected,
+                "{}",
+                case.label
+            );
+            assert_eq!(
+                normalizer.normalize_units(&case.expected, Mode::Normalized),
+                case.expected,
+                "{} idempotent",
+                case.label
+            );
+            assert_eq!(
+                normalizer.normalize_units(&case.input, Mode::Raw),
+                case.input,
+                "{} raw",
+                case.label
+            );
+            if !case.is_wide {
+                let input_text = string_of(&case.input);
+                let expected_text = string_of(&case.expected);
+                let input_bytes = crate::platform::encode_ansi(&input_text);
+                let expected_bytes = crate::platform::encode_ansi(&expected_text);
+                assert_eq!(
+                    normalizer
+                        .normalize_ansi(&input_bytes, Mode::Normalized)
+                        .as_deref(),
+                    Some(expected_text.as_str()),
+                    "{} ansi",
+                    case.label
+                );
+                assert_eq!(
+                    normalizer
+                        .normalize_ansi(&expected_bytes, Mode::Normalized)
+                        .as_deref(),
+                    Some(expected_text.as_str()),
+                    "{} ansi idempotent",
+                    case.label
+                );
+                assert_eq!(
+                    normalizer
+                        .normalize_ansi(&input_bytes, Mode::Raw)
+                        .as_deref(),
+                    Some(input_text.as_str()),
+                    "{} ansi raw",
+                    case.label
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ansi_profile_equals_expected_idempotence() {
+        let golden = golden();
+        let normalizer = Normalizer::for_dialect(SqlDialect::Ansi);
+        for case in ansi_golden_cases(&golden) {
+            let first = normalizer.normalize_units(&case.input, Mode::Normalized);
+            let second = normalizer.normalize_units(&first, Mode::Normalized);
+            assert_eq!(second, first, "{}", case.label);
+            if !case.is_wide {
+                let bytes = crate::platform::encode_ansi(&string_of(&case.input));
+                let first_ansi = normalizer.normalize_ansi(&bytes, Mode::Normalized);
+                let second_ansi = first_ansi.as_deref().and_then(|text| {
+                    let encoded = crate::platform::encode_ansi(text);
+                    normalizer.normalize_ansi(&encoded, Mode::Normalized)
+                });
+                assert_eq!(second_ansi, first_ansi, "{} ansi", case.label);
+            }
+        }
+    }
+
+    #[test]
+    fn ansi_profile_negative_cases() {
+        let normalizer = Normalizer::for_dialect(SqlDialect::Ansi);
+        for input in [
+            "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t",
+            "SELECT {call myproc(?)}",
+            "SELECT {? = call myproc(?)}",
+            "SELECT a FROM t WHERE b LIKE 'x%' {escape '\\'}",
+            "SELECT {foo bar} FROM t",
+            "SELECT {d '2020-01-31' FROM t",
+            "SELECT {d 2020-01-31} FROM t",
+            "SELECT {fn UCASE} FROM t",
+            "SELECT {fn UCASE(x FROM t",
+            "SELECT {fn UCASE(x} FROM t",
+            "SELECT {fn UCASE(x} ) FROM t",
+            "SELECT {fn UCASE(x) y} FROM t",
+            "SELECT {fn (x)} FROM t",
+            "SELECT {fn} FROM t",
+            "SELECT {fn 123(x)} FROM t",
+            "SELECT {fn GETDATE()} FROM t",
+            "SELECT {fn VENDOR_FN({fn UCASE(x)})} FROM t",
+            "SELECT {interval -'1' DAY} FROM t",
+            "SELECT 'abc {fn UCASE(x)}",
+            "SELECT \"abc {fn UCASE(x)}",
+            "SELECT 1 -- {fn UCASE(x)}",
+            "SELECT /* {fn UCASE(x)}",
+            "SELECT '{fn UCASE(x)} {d ''2020-01-31''}' FROM t",
+            "SELECT \"{fn UCASE(x)}\" FROM t",
+            "SELECT 1 -- {fn UCASE(x)}\nFROM t",
+            "SELECT 1 /* {fn CONVERT(x, SQL_INTEGER)} */ FROM t",
+            "SELECT 1 /* a /* {fn UCASE(x)} */ b */ FROM t",
+            "SELECT 'it''s {fn UCASE(x)}' FROM t",
+            "SELECT {fn CONVERT(c, SQL_TINYINT)} FROM t",
+            "SELECT {fn CONVERT(c, SQL_GUID)} FROM t",
+            "SELECT {fn CONVERT(c, SQL_INTERVAL_DAY)} FROM t",
+            "SELECT {fn CONVERT(c, SQL_INTERVAL_YEAR_TO_MONTH)} FROM t",
+            "SELECT {fn CONVERT(c, SQL_ORACLE)} FROM t",
+            "SELECT {fn CONVERT(c)} FROM t",
+            "SELECT {fn CONVERT(, SQL_INTEGER)} FROM t",
+            "SELECT {fn CONVERT(c, )} FROM t",
+            "SELECT {fn CONVERT(c, SQL_INTEGER, 1)} FROM t",
+        ] {
+            assert_eq!(
+                normalize_str(&normalizer, input, Mode::Normalized),
+                input,
+                "{input}"
+            );
+            let bytes = crate::platform::encode_ansi(input);
+            assert_eq!(
+                normalizer
+                    .normalize_ansi(&bytes, Mode::Normalized)
+                    .as_deref(),
+                Some(input),
+                "{input} ansi"
+            );
+        }
+    }
+
+    #[test]
+    fn ansi_profile_pass_through_cases() {
+        let normalizer = Normalizer::for_dialect(SqlDialect::Ansi);
+        for name in [
+            "ASCII",
+            "CHAR",
+            "CONCAT",
+            "DIFFERENCE",
+            "INSERT",
+            "LEFT",
+            "LENGTH",
+            "LOCATE",
+            "LTRIM",
+            "REPEAT",
+            "REPLACE",
+            "RIGHT",
+            "RTRIM",
+            "SOUNDEX",
+            "SPACE",
+            "RAND",
+            "TRUNCATE",
+            "DAYNAME",
+            "DAYOFMONTH",
+            "DAYOFWEEK",
+            "DAYOFYEAR",
+            "HOUR",
+            "MINUTE",
+            "MONTH",
+            "MONTHNAME",
+            "QUARTER",
+            "SECOND",
+            "TIMESTAMPADD",
+            "TIMESTAMPDIFF",
+            "WEEK",
+            "YEAR",
+            "DATABASE",
+        ] {
+            let input = format!("SELECT {{fn {name}(a, 1)}} FROM t");
+            assert_eq!(
+                normalize_str(&normalizer, &input, Mode::Normalized),
+                input,
+                "{name}"
+            );
+        }
+        for input in [
+            "SELECT {call myproc(?)}",
+            "SELECT {? = call myproc(?)}",
+            "SELECT a FROM t WHERE b LIKE 'x%' {escape '\\'}",
+            "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t",
+            "SELECT {foo bar} FROM t",
+            "SELECT {foo {fn UCASE(x)}} FROM t",
+            "SELECT {fn GETDATE()} FROM t",
+            "SELECT {fn VENDOR_FN({fn UCASE(x)})} FROM t",
+            "SELECT {fn SoundEx(name)} FROM t",
+            "SELECT {fn SOUNDEX (name)} FROM t",
+        ] {
+            assert_eq!(
+                normalize_str(&normalizer, input, Mode::Normalized),
+                input,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn ansi_profile_no_tsql_rewrites() {
+        let normalizer = Normalizer::for_dialect(SqlDialect::Ansi);
+        for input in [
+            "SELECT [col] FROM [t]",
+            "SELECT TOP 5 a FROM t",
+            "SELECT COUNT_BIG(*) FROM t",
+        ] {
+            assert_eq!(
+                normalize_str(&normalizer, input, Mode::Normalized),
+                input,
+                "{input}"
+            );
+        }
+        assert_eq!(
+            normalize_str(
+                &normalizer,
+                "SELECT TOP 2 {fn UCASE(name)} FROM [t]",
+                Mode::Normalized
+            ),
+            "SELECT TOP 2 UPPER(name) FROM [t]"
+        );
+    }
+
+    #[test]
+    fn ansi_profile_bracket_context_g1_9() {
+        let normalizer = Normalizer::for_dialect(SqlDialect::Ansi);
+        for input in [
+            "SELECT [col] FROM [t]",
+            "SELECT [a]]b] FROM t",
+            "SELECT ARRAY[1,2] FROM t",
+            "SELECT [?] FROM t",
+        ] {
+            assert_eq!(
+                normalize_str(&normalizer, input, Mode::Normalized),
+                input,
+                "{input}"
+            );
+        }
+        assert_eq!(
+            normalize_str(
+                &normalizer,
+                "SELECT [{fn UCASE(x)}] FROM [t]",
+                Mode::Normalized
+            ),
+            "SELECT [UPPER(x)] FROM [t]"
+        );
+        assert_eq!(
+            normalize_str(
+                &normalizer,
+                "SELECT {fn UCASE([a])} FROM t",
+                Mode::Normalized
+            ),
+            "SELECT UPPER([a]) FROM t"
+        );
+    }
+
+    #[test]
+    fn ansi_depth_cap_64() {
+        let depth = 65usize;
+        let mut input = String::new();
+        for _ in 0..depth {
+            input.push_str("{fn UCASE(");
+        }
+        input.push('x');
+        for _ in 0..depth {
+            input.push_str(")}");
+        }
+        let mut expected = String::new();
+        for _ in 0..64 {
+            expected.push_str("UPPER(");
+        }
+        expected.push_str("{fn UCASE(x)}");
+        for _ in 0..64 {
+            expected.push(')');
+        }
+        let normalizer = Normalizer::for_dialect(SqlDialect::Ansi);
+        assert_eq!(
+            normalize_str(&normalizer, &input, Mode::Normalized),
+            expected
+        );
+        assert_eq!(normalize_str(&normalizer, &input, Mode::Raw), input);
+    }
+
+    #[test]
+    fn ansi_profile_strict_decode_both_modes() {
+        let normalizer = Normalizer::for_dialect(SqlDialect::Ansi);
+        if let Some(invalid) = invalid_cp_acp_byte() {
+            assert_eq!(
+                normalizer.normalize_ansi(&[invalid], Mode::Normalized),
+                None
+            );
+            assert_eq!(normalizer.normalize_ansi(&[invalid], Mode::Raw), None);
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Globalization::CP_UTF8;
+
+            let decode = |bytes: &[u8]| crate::platform::decode_code_page_strict(CP_UTF8, bytes);
+            assert_eq!(
+                normalizer.normalize_ansi_with(&[0xFF], Mode::Normalized, decode),
+                None
+            );
+            assert_eq!(
+                normalizer.normalize_ansi_with(&[0xFF], Mode::Raw, decode),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn ansi_profile_cp_acp_non_ascii_roundtrip() {
+        let normalizer = Normalizer::for_dialect(SqlDialect::Ansi);
+        let input = "SELECT {fn UCASE(café)} FROM t";
+        let bytes = crate::platform::encode_ansi(input);
+        let decoded = crate::platform::decode_ansi_strict(&bytes).expect("valid CP_ACP");
+        assert_eq!(decoded, input);
+        assert_eq!(
+            normalizer
+                .normalize_ansi(&bytes, Mode::Normalized)
+                .as_deref(),
+            Some("SELECT UPPER(café) FROM t")
+        );
+    }
+
+    #[test]
+    fn ansi_profile_wide_lone_surrogate_preserved() {
+        let golden = golden();
+        let normalizer = Normalizer::for_dialect(SqlDialect::Ansi);
+        let wide: Vec<GoldenCase> = ansi_golden_cases(&golden)
+            .into_iter()
+            .filter(|case| case.is_wide)
+            .collect();
+        assert!(!wide.is_empty(), "wide ANSI golden rows exist");
+        for case in wide {
+            assert!(
+                case.input.contains(&0xD800),
+                "{} has a lone surrogate",
+                case.label
+            );
+            assert_eq!(
+                normalizer.normalize_units(&case.input, Mode::Normalized),
+                case.expected,
+                "{}",
+                case.label
+            );
+            assert_eq!(
+                normalizer.normalize_units(&case.expected, Mode::Normalized),
+                case.expected,
+                "{} idempotent",
+                case.label
+            );
+        }
+    }
+
+    #[test]
+    fn ansi_profile_unknown_function_passthrough() {
+        let normalizer = Normalizer::for_dialect(SqlDialect::Ansi);
+        for input in [
+            "SELECT {fn GETDATE()} FROM t",
+            "SELECT {fn VENDOR_FN({fn UCASE(x)})} FROM t",
+            "SELECT {fn SoundEx(name)} FROM t",
+        ] {
+            assert_eq!(
+                normalize_str(&normalizer, input, Mode::Normalized),
+                input,
+                "{input}"
+            );
+        }
+        assert_eq!(
+            normalize_str(
+                &normalizer,
+                "SELECT {fn UCASE({fn GETDATE()})} FROM t",
+                Mode::Normalized
+            ),
+            "SELECT UPPER({fn GETDATE()}) FROM t"
+        );
+    }
+
+    #[test]
+    fn sidecar_guide_5b_ansi_profile_updated() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../docs/developer/sidecar-guide.md");
+        let guide = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+        for needle in [
+            "| `ansi` |",
+            "LCASE",
+            "LOWER",
+            "CURRENT_DATE",
+            "CURRENT_TIMESTAMP",
+            "COALESCE",
+            "SOUNDEX",
+            "GETDATE",
+            "`{call",
+            "`{escape",
+            "`{guid",
+            "SQLNumParams",
+            "select [?] from t",
+            "MAX_ESCAPE_DEPTH",
+            "CONVERT",
+            "raw",
+        ] {
+            assert!(
+                guide.contains(needle),
+                "sidecar guide 5b is missing {needle:?}"
+            );
         }
     }
 

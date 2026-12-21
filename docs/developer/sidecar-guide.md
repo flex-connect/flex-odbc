@@ -518,22 +518,33 @@ An unknown non-empty value at either place is `SQL_ERROR`/`IM001` with no
 
 | Profile | Rewrites | Translator | Bracketed identifiers |
 |---|---|---|---|
-| `tsql` (default) | T-SQL/ODBC mappings below | none | preserved (`[...]`) |
+| `tsql` (default) | T-SQL rewrites plus the shared ODBC escape rewrite below | none | preserved (`[...]`) |
+| `ansi` | shared ODBC escape rewrite plus ANSI scalar mappings below; no T-SQL rewrites | none | not preserved (ordinary text) |
 | `postgres` | none (stage 1 pass-through) | none | not preserved |
-| `ansi` | none (stage 1 pass-through) | none | not preserved |
 
-Stage 1 registers the `postgres` and `ansi` profiles with no rewrites, so they
-forward the application text unchanged (including `[col]`, `TOP`, `COUNT_BIG`,
-and `{fn CONVERT}`); the ANSI/ODBC and PostgreSQL rewrites are later stages.
-Under a profile that does not preserve bracketed identifiers, `[` is ordinary
-text, so `SQLNumParams` counts a `?` after it as a marker.
+`tsql` applies the T-SQL rewrites (`TOP`, bracket identifiers, `COUNT_BIG`)
+plus the ODBC escape rewrite. `ansi` applies only the shared ODBC escape
+rewrite: ODBC escapes and Appendix E scalar functions map to their ANSI forms,
+`{call}`, `{? = call}`, `{escape}`, `{guid}`, unknown functions, and malformed
+escapes pass through unchanged, and there are no T-SQL rewrites (`[col]`,
+`TOP`, and `COUNT_BIG` stay literal). `postgres` stays stage-1 pass-through in
+this task (empty rewrite list, brackets not preserved); the PostgreSQL rewrites
+are a later stage. Under a profile that does not preserve bracketed
+identifiers, `[` is ordinary text, so `SQLNumParams` counts a `?` after it as a
+marker.
 
 `SQLNumParams` uses the same preserved-construct rules as the connection's
 profile: literals, double-quoted identifiers, comments, and — only when the
 profile preserves bracketed identifiers and the `bracket_starts_identifier`
-predicate holds — bracketed identifiers are skipped. `select [?] from t`
-therefore reports 0 under `tsql` and 1 under `postgres`/`ansi`;
-`select ARRAY[?] from t` reports 1 under `tsql` because the `[` is a subscript.
+predicate holds — bracketed identifiers are skipped. Under `tsql`,
+`select [?] from t` reports 0; under `ansi`/`postgres`, brackets are ordinary
+text, so `select [?] from t`, `select ARRAY[?] from t`, `select [a]]?]`, and
+`select [abc ?` each report one marker. Markers inside string literals, quoted
+identifiers, and comments are not counted, while markers inside ODBC escapes
+are counted (the counter is escape-unaware): `select {fn UCASE(?)} from t`,
+`select {fn CONVERT(?, SQL_INTEGER)} from t`, and `select {call myproc(?)}`
+each report 1, and `select {? = call myproc(?)}` reports 2. The count matches
+`SQLPrepare`'s prepared parameter count.
 
 ## What the host normalizes
 
@@ -634,6 +645,117 @@ rejecting them.
 A sidecar that cannot execute a construct that passed through answers `HYC00`
 (unsupported) or `HY000` with a diagnostic. Normalized mode is not a promise
 that the text is valid ANSI; the host is not a validator.
+
+### ANSI/ODBC profile (`SqlDialect=ansi`)
+
+The `ansi` profile uses the shared ODBC escape rewrite with brackets as
+ordinary text and no T-SQL rewrites. `[col]`, `[a]]b]`, `ARRAY[1,2]`, `TOP n`,
+and `COUNT_BIG(...)` stay literal, while an escape inside brackets rewrites
+(`SELECT [{fn UCASE(x)}] FROM [t]` becomes `SELECT [UPPER(x)] FROM [t]`).
+
+Escape rewrites:
+
+| Escape | ANSI form |
+|---|---|
+| `{d 'yyyy-mm-dd'}` | `DATE 'yyyy-mm-dd'` |
+| `{t 'hh:mm:ss'}` | `TIME 'hh:mm:ss'` |
+| `{ts 'yyyy-mm-dd hh:mm:ss[.f...]'}` | `TIMESTAMP 'yyyy-mm-dd hh:mm:ss[.f...]'` |
+| `{oj outer-join}` | `outer-join` with nested escapes normalized |
+| `{interval 'value' qualifier}` | `INTERVAL 'value' qualifier` with the body normalized |
+| `{fn scalar-function}` | ANSI scalar form per the tables below |
+
+A signed interval (`{interval -'1' DAY}`) is malformed and passes through.
+
+ANSI scalar function renames (ASCII case-insensitive; emitted in canonical
+uppercase, whitespace between the name and `(` dropped, argument text preserved
+except nested escapes normalized):
+
+| ODBC name | ANSI form |
+|---|---|
+| `LCASE(expr)` | `LOWER(expr)` |
+| `UCASE(expr)` | `UPPER(expr)` |
+| `LOG(expr)` | `LN(expr)` |
+| `CURDATE()` | `CURRENT_DATE` |
+| `CURTIME()` | `CURRENT_TIME` |
+| `NOW()` | `CURRENT_TIMESTAMP` |
+| `IFNULL(a, b)` | `COALESCE(a, b)` |
+
+Niladic rule: for `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, and
+`USER`, an empty or whitespace-only argument list emits the bare keyword
+(`{fn CURDATE()}` -> `CURRENT_DATE`, `{fn USER( )}` -> `USER`); a non-empty
+argument list is preserved (`{fn CURRENT_TIME(3)}` -> `CURRENT_TIME(3)`,
+`{fn CURRENT_TIMESTAMP(6)}` -> `CURRENT_TIMESTAMP(6)`).
+
+Identity ANSI names (braces and `fn` removed, canonical uppercase, arguments
+preserved with nested escapes normalized): `BIT_LENGTH`, `CHAR_LENGTH`,
+`CHARACTER_LENGTH`, `OCTET_LENGTH`, `POSITION`, `SUBSTRING`, `ABS`, `ACOS`,
+`ASIN`, `ATAN`, `ATAN2`, `CEILING`, `COS`, `COT`, `DEGREES`, `EXP`, `FLOOR`,
+`LOG10`, `MOD`, `PI`, `POWER`, `RADIANS`, `ROUND`, `SIGN`, `SIN`, `SQRT`,
+`TAN`, `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, `EXTRACT`, `USER`,
+and `CAST`.
+
+`{fn CONVERT(value, sql_type)}` maps to `CAST(value AS <ANSI type>)` using the
+same 21-entry map as the T-SQL profile above (type matched case-insensitively;
+both arguments trimmed; `value` normalized recursively). `SQL_TINYINT`,
+`SQL_GUID`, `SQL_INTERVAL_*`, unknown types, wrong arity, and empty arguments
+leave the whole escape unchanged.
+
+Recognized Appendix E functions with no same-shape ANSI equivalent pass through
+unchanged (whole span, original name case and whitespace, nested escapes not
+normalized): `ASCII`, `CHAR`, `CONCAT`, `DIFFERENCE`, `INSERT`, `LEFT`,
+`LENGTH`, `LOCATE`, `LTRIM`, `REPEAT`, `REPLACE`, `RIGHT`, `RTRIM`, `SOUNDEX`,
+`SPACE`, `RAND`, `TRUNCATE`, `DAYNAME`, `DAYOFMONTH`, `DAYOFWEEK`, `DAYOFYEAR`,
+`HOUR`, `MINUTE`, `MONTH`, `MONTHNAME`, `QUARTER`, `SECOND`, `TIMESTAMPADD`,
+`TIMESTAMPDIFF`, `WEEK`, `YEAR`, and `DATABASE`. Per-function rationale:
+
+| Function | Pass-through rationale |
+| --- | --- |
+| `ASCII(expr)` | No ANSI/ODBC scalar name of the same shape; driver-defined Appendix E string function. |
+| `CHAR(code)` | No ANSI/ODBC scalar name of the same shape. |
+| `CONCAT(a, b)` | ANSI SQL uses the `||` operator, not a same-shape function. |
+| `DIFFERENCE(a, b)` | Soundex-specific; no ANSI SQL equivalent. |
+| `INSERT(s, start, len, t)` | ANSI has `OVERLAY`, different name and argument semantics. |
+| `LEFT(s, n)` | No ANSI/ODBC same-shape scalar name; driver-defined. |
+| `LENGTH(s)` | ANSI uses `CHAR_LENGTH`/`OCTET_LENGTH`; no ANSI `LENGTH` scalar. |
+| `LOCATE(a, b, start)` | ANSI uses `POSITION`, with different argument order and optional start. |
+| `LTRIM(s)` | ANSI SQL `TRIM(LEADING FROM s)` has a different shape. |
+| `REPEAT(s, n)` | No ANSI SQL same-shape function; driver-defined. |
+| `REPLACE(a, b, c)` | No ANSI/ODBC same-shape scalar name; driver-defined. |
+| `RIGHT(s, n)` | No ANSI/ODBC same-shape scalar name; driver-defined. |
+| `RTRIM(s)` | ANSI SQL `TRIM(TRAILING FROM s)` has a different shape. |
+| `SOUNDEX(s)` | Soundex-specific; no ANSI SQL equivalent. |
+| `SPACE(n)` | No ANSI SQL same-shape function; driver-defined. |
+| `RAND([n])` | Random-value semantics are driver-defined; no ANSI SQL equivalent. |
+| `TRUNCATE(x, n)` | No ANSI SQL same-shape scalar name; driver-defined. |
+| `DAYNAME(d)` | Locale-specific name; no ANSI SQL equivalent. |
+| `DAYOFMONTH(d)` | ANSI uses `EXTRACT(DAY FROM d)`; different shape. |
+| `DAYOFWEEK(d)` | No ANSI SQL equivalent; driver-defined week start. |
+| `DAYOFYEAR(d)` | No ANSI SQL equivalent. |
+| `HOUR(t)` | ANSI uses `EXTRACT(HOUR FROM t)`; different shape. |
+| `MINUTE(t)` | ANSI uses `EXTRACT(MINUTE FROM t)`; different shape. |
+| `MONTH(d)` | ANSI uses `EXTRACT(MONTH FROM d)`; different shape. |
+| `MONTHNAME(d)` | Locale-specific name; no ANSI SQL equivalent. |
+| `QUARTER(d)` | No ANSI SQL equivalent. |
+| `SECOND(t)` | ANSI uses `EXTRACT(SECOND FROM t)`; different shape. |
+| `TIMESTAMPADD(i, n, ts)` | ODBC interval extension; no ANSI SQL same-shape function. |
+| `TIMESTAMPDIFF(i, a, b)` | ODBC interval extension; no ANSI SQL same-shape function. |
+| `WEEK(d)` | Driver-defined week rules; no ANSI SQL equivalent. |
+| `YEAR(d)` | ANSI uses `EXTRACT(YEAR FROM d)`; different shape. |
+| `DATABASE()` | Driver-defined system function; no ANSI SQL equivalent. |
+
+`{call ...}`,
+`{? = call ...}`, `{escape 'c'}`, `{guid '...'}`, unknown escapes
+(`{foo ...}`), and malformed escapes (unterminated `{...}`, missing or
+malformed arguments, trailing text before `}`, empty or non-word function
+names, unterminated string literals) also pass through unchanged, including
+nested escapes in the span. An unknown function inside a known outer function
+leaves the inner span verbatim: `{fn UCASE({fn GETDATE()})}` ->
+`UPPER({fn GETDATE()})`.
+
+Nested escapes and scalar functions recurse under the same
+`MAX_ESCAPE_DEPTH` (64) cap; the 65th and deeper nested escape is emitted
+verbatim. Raw mode (`supports_raw_sql`) skips the profile entirely and returns
+the input unchanged (with strict encoding validation still enforced).
 
 ## Exact-text consumers must be rekeyed
 

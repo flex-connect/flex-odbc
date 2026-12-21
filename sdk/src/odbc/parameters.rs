@@ -268,4 +268,38 @@ mod tests {
         // A non-ASCII preceding character is not a bracket start.
         assert_eq!(parameter_marker_count_with_rules("select é[?]", &tsql()), 1);
     }
+
+    #[test]
+    fn sql_num_params_ansi_marker_counting() {
+        use crate::odbc::sql_normalize::{Normalizer, SqlDialect};
+
+        let rules = Normalizer::for_dialect(SqlDialect::Ansi).scan_rules();
+        assert!(!rules.bracket_identifiers);
+        for (sql, expected) in [
+            ("select [?] from t", 1usize),
+            ("select ARRAY[?] from t", 1),
+            ("select [a]]?]", 1),
+            ("select [abc ?", 1),
+            ("select {fn UCASE(?)} from t", 1),
+            ("select {fn CONVERT(?, SQL_INTEGER)} from t", 1),
+            ("select {call myproc(?)}", 1),
+            ("select {? = call myproc(?)}", 2),
+            ("select '?'", 0),
+            ("select \"?\"", 0),
+            ("select 1 -- ?\n", 0),
+            ("select 1 /* ? /* nested ? */ */", 0),
+            ("select 'unterminated ?", 0),
+        ] {
+            assert_eq!(
+                parameter_marker_count_with_rules(sql, &rules),
+                expected,
+                "{sql:?}"
+            );
+            assert_eq!(
+                prepared_parameter_count(Some(sql), &rules),
+                expected as SQLSMALLINT,
+                "{sql:?} prepared"
+            );
+        }
+    }
 }
