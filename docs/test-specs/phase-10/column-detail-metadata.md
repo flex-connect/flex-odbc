@@ -412,11 +412,14 @@ feeds both. The reference spelling variance
 only: the numeric values are 0/1/2.
 
 The wire carries the attribute values, not host-derived column properties: the
-host must not recompute or override a supplied value from `type_code` (a
-sidecar that reports `SQL_DESC_UNSIGNED = 0` for a character column, or
-`SQL_DESC_NUM_PREC_RADIX = 0` for an integer column, is reporting its backend's
-truth and the host returns it verbatim). There is no cross-validation between
-detail fields and `type_code`.
+host must not recompute or override a supplied value from `type_code`. A
+sidecar must send values consistent with the reference's type rules for its
+reported SQL type (for example `num_prec_radix = 0` for `SQL_BIT`,
+`fixed_prec_scale = true` only for an exact numeric column with fixed
+precision and nonzero scale, and `unsigned = true` for a non-numeric or
+unsigned type); the host returns the supplied value verbatim, so a
+reference-inconsistent value is a sidecar defect, not a host fallback. There
+is no cross-validation between detail fields and `type_code`.
 
 "Reported verbatim" means the **internal descriptor value** stored in the IRD
 as the decoded UTF-8 string. At the ABI boundary the existing host string
