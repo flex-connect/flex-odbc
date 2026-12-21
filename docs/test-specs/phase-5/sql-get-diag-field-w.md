@@ -352,10 +352,11 @@ The remaining reference identifiers (`SQL_DIAG_ROW_COUNT` 3,
 `SQL_DIAG_DYNAMIC_FUNCTION` 7, `SQL_DIAG_CLASS_ORIGIN` 8,
 `SQL_DIAG_SUBCLASS_ORIGIN` 9, `SQL_DIAG_CONNECTION_NAME` 10,
 `SQL_DIAG_SERVER_NAME` 11, `SQL_DIAG_DYNAMIC_FUNCTION_CODE` 12, and the
-`SQL_DIAG_CURSOR_ROW_COUNT`/`ROW_NUMBER`/`COLUMN_NUMBER` fields) are **not
-implemented** by the host. The wide form mirrors ANSI and returns `SQL_ERROR`
-for them (see "Conflicts / pending" for the reference's undefined-field
-paragraph).
+`SQL_DIAG_CURSOR_ROW_COUNT`/`ROW_NUMBER`/`COLUMN_NUMBER` fields) were **not
+implemented** by the host when this spec landed. They are now implemented on
+both forms by `docs/test-specs/phase-5/sql-get-diag-field-record-fields.md`
+(2026-12-21), which also pins the reference's defined-but-undefined rule; the
+wide form mirrors ANSI for all of them.
 
 ### 3. `RecNumber` rules
 
@@ -938,13 +939,15 @@ change. No new helper is expected.
   reference for both character fields; ANSI is unchanged in this PR. If the
   architect wants the surfaces aligned, that is a separate ANSI change with its
   own fixture.
-- **Defined-but-unimplemented fields.** The reference's Comments say an
-  undefined field returns `SQL_SUCCESS` with an undefined value. The ANSI host
-  returns `SQL_ERROR` for every identifier outside its five, and the wide form
-  mirrors it. That deviation is inherited, not newly introduced; the ABI test
-  pins only an invalid identifier (9999), which the reference explicitly maps to
-  `SQL_ERROR`. Implementing `CLASS_ORIGIN`, `ROW_COUNT`, `CONNECTION_NAME`, and
-  the other fields is a separate change.
+- **Defined-but-unimplemented fields (resolved 2026-12-21).** The reference's
+  Comments say an undefined field returns `SQL_SUCCESS` with an undefined
+  value. When this spec landed, the ANSI host returned `SQL_ERROR` for every
+  identifier outside its five, and the wide form mirrored it. That deviation is
+  now resolved by `docs/test-specs/phase-5/sql-get-diag-field-record-fields.md`:
+  every defined ODBC 3.5 identifier (1-12, -1247, -1248, -1249) returns
+  `SQL_SUCCESS` with its value or the undefined value, and only an invalid
+  identifier (for example 9999) is `SQL_ERROR`. The ABI test in this spec still
+  pins 9999 as `SQL_ERROR`.
 - **Unit and state-posting differences from the other wide entrypoints.**
   `SQLGetDiagFieldW` counts bytes like `SQLColAttributeW` (even `BufferLength`,
   byte `StringLengthPtr`), not `SQLWCHAR` units like `SQLGetDiagRecW`.

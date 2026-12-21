@@ -10,7 +10,7 @@
 use flex_odbc::odbc::{
     SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_INVALID_HANDLE, SQL_NO_DATA,
     SQL_NULL_HANDLE, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLHANDLE, SQLHSTMT, SQLRETURN,
-    SQLSMALLINT,
+    SQLSMALLINT, SQLUSMALLINT,
 };
 use flex_odbc::platform::decode_ansi;
 
@@ -43,8 +43,15 @@ const SQL_DIAG_NUMBER: SQLSMALLINT = 2;
 const SQL_DIAG_SQLSTATE: SQLSMALLINT = 4;
 const SQL_DIAG_NATIVE: SQLSMALLINT = 5;
 const SQL_DIAG_MESSAGE_TEXT: SQLSMALLINT = 6;
+const SQL_DIAG_DYNAMIC_FUNCTION: SQLSMALLINT = 7;
+const SQL_DIAG_SUBCLASS_ORIGIN: SQLSMALLINT = 9;
+const SQL_DIAG_CONNECTION_NAME: SQLSMALLINT = 10;
+const SQL_DIAG_SERVER_NAME: SQLSMALLINT = 11;
+const SQL_DIAG_DYNAMIC_FUNCTION_CODE: SQLSMALLINT = 12;
 /// An identifier the reference does not define.
 const SQL_DIAG_UNKNOWN_IDENTIFIER: SQLSMALLINT = 9999;
+/// `SQLGetInfo` information type for the server name.
+const SQL_DATA_SOURCE_NAME: SQLUSMALLINT = 2;
 
 /// The trigger: the mocked backend rejects a statement containing `FAIL` with
 /// `HY000`.
@@ -111,10 +118,10 @@ pub(crate) fn run_diagnostics(
     let (number, driver_record) = walk_records(manager, handle)?;
     println!("PASS  diagnostics (record walk)");
 
-    check_record_fields(manager, handle, number, driver_record)?;
+    check_record_fields(manager, dbc, handle, number, driver_record)?;
     println!("PASS  diagnostics (record fields)");
 
-    check_wide(manager, handle, driver_record)?;
+    check_wide(manager, dbc, handle, driver_record)?;
     println!("PASS  diagnostics (wide record and fields)");
 
     check_truncation(manager, handle, driver_record)?;
@@ -260,6 +267,7 @@ fn walk_records(
 /// Header bounds and the record fields of the selected driver record.
 fn check_record_fields(
     manager: &DriverManager,
+    dbc: SQLHANDLE,
     handle: SQLHSTMT,
     number: usize,
     driver_record: SQLSMALLINT,
@@ -385,12 +393,130 @@ fn check_record_fields(
         });
     }
 
+    // HY000 is not in the reference's subclass-origin list.
+    let step = "SQLGetDiagField(SQL_DIAG_SUBCLASS_ORIGIN)";
+    let (return_code, origin, length) = manager.get_diag_field_character(
+        SQL_HANDLE_STMT,
+        handle,
+        driver_record,
+        SQL_DIAG_SUBCLASS_ORIGIN,
+        MESSAGE_BUFFER_LENGTH,
+    );
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    let origin = decode_ansi(nul_terminated(&origin));
+    if origin != "ISO 9075" {
+        return Err(Failure {
+            step: step.to_owned(),
+            detail: format!("expected ISO 9075 for HY000, got {origin:?}"),
+        });
+    }
+    if length != 8 {
+        return Err(Failure {
+            step: step.to_owned(),
+            detail: format!("expected 8 subclass-origin bytes, got {length}"),
+        });
+    }
+
+    let step = "SQLGetDiagField(SQL_DIAG_CONNECTION_NAME)";
+    let (return_code, connection_name, length) = manager.get_diag_field_character(
+        SQL_HANDLE_STMT,
+        handle,
+        driver_record,
+        SQL_DIAG_CONNECTION_NAME,
+        MESSAGE_BUFFER_LENGTH,
+    );
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    let connection_name = decode_ansi(nul_terminated(&connection_name));
+    if connection_name.is_empty() || length <= 0 {
+        return Err(Failure {
+            step: step.to_owned(),
+            detail: format!(
+                "expected a non-empty connection name, got {connection_name:?} ({length} bytes)"
+            ),
+        });
+    }
+
+    let step = "SQLGetDiagField(SQL_DIAG_SERVER_NAME)";
+    let (return_code, server_name, length) = manager.get_diag_field_character(
+        SQL_HANDLE_STMT,
+        handle,
+        driver_record,
+        SQL_DIAG_SERVER_NAME,
+        MESSAGE_BUFFER_LENGTH,
+    );
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    let server_name = decode_ansi(nul_terminated(&server_name));
+    let info_server_name = expected_server_name(manager, dbc)?;
+    if server_name != info_server_name {
+        return Err(Failure {
+            step: step.to_owned(),
+            detail: format!(
+                "expected SQL_DIAG_SERVER_NAME {info_server_name:?} to match SQLGetInfo(SQL_DATA_SOURCE_NAME), got {server_name:?}"
+            ),
+        });
+    }
+    if length != SQLSMALLINT::try_from(server_name.len()).unwrap_or(SQLSMALLINT::MAX) {
+        return Err(Failure {
+            step: step.to_owned(),
+            detail: format!(
+                "expected {} server-name bytes, got {length}",
+                server_name.len()
+            ),
+        });
+    }
+
+    let step = "SQLGetDiagField(SQL_DIAG_DYNAMIC_FUNCTION)";
+    let (return_code, dynamic_function, length) = manager.get_diag_field_character(
+        SQL_HANDLE_STMT,
+        handle,
+        0,
+        SQL_DIAG_DYNAMIC_FUNCTION,
+        MESSAGE_BUFFER_LENGTH,
+    );
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    if !nul_terminated(&dynamic_function).is_empty() || length != 0 {
+        return Err(Failure {
+            step: step.to_owned(),
+            detail: format!(
+                "expected the Unknown empty dynamic function, got {:?} ({length} bytes)",
+                decode_ansi(nul_terminated(&dynamic_function))
+            ),
+        });
+    }
+
+    let step = "SQLGetDiagField(SQL_DIAG_DYNAMIC_FUNCTION_CODE)";
+    let (return_code, code) =
+        manager.get_diag_field_count(SQL_HANDLE_STMT, handle, 0, SQL_DIAG_DYNAMIC_FUNCTION_CODE);
+    expect_pass(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    if code != 0 {
+        return Err(Failure {
+            step: step.to_owned(),
+            detail: format!("expected SQL_DIAG_UNKNOWN_STATEMENT 0, got {code}"),
+        });
+    }
+
     Ok(())
+}
+
+/// The server name `SQLGetInfo(SQL_DATA_SOURCE_NAME)` reports for `dbc`.
+fn expected_server_name(manager: &DriverManager, dbc: SQLHANDLE) -> Result<String, Failure> {
+    let step = "SQLGetInfo(SQL_DATA_SOURCE_NAME)";
+    let mut buffer = [0u8; 256];
+    let mut length: SQLSMALLINT = 0;
+    let return_code = manager.get_info(dbc, SQL_DATA_SOURCE_NAME, &mut buffer, &mut length);
+    if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
+        return Err(Failure {
+            step: step.to_owned(),
+            detail: format!("expected SQL_SUCCESS, got {return_code}"),
+        });
+    }
+    Ok(decode_ansi(nul_terminated(&buffer)))
 }
 
 /// The wide record and wide record fields of the driver record.
 fn check_wide(
     manager: &DriverManager,
+    dbc: SQLHANDLE,
     handle: SQLHSTMT,
     driver_record: SQLSMALLINT,
 ) -> Result<(), Failure> {
@@ -450,6 +576,108 @@ fn check_wide(
         return Err(Failure {
             step: step.to_owned(),
             detail: "expected a non-empty message".to_owned(),
+        });
+    }
+
+    // HY000 is not in the reference's subclass-origin list.
+    let step = "SQLGetDiagFieldW(SQL_DIAG_SUBCLASS_ORIGIN)";
+    let (return_code, origin, length) = manager.get_diag_field_character_w(
+        SQL_HANDLE_STMT,
+        handle,
+        driver_record,
+        SQL_DIAG_SUBCLASS_ORIGIN,
+        WIDE_MESSAGE_BUFFER_BYTES,
+    );
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    let origin = String::from_utf16_lossy(nul_terminated_units(&origin));
+    if origin != "ISO 9075" {
+        return Err(Failure {
+            step: step.to_owned(),
+            detail: format!("expected ISO 9075 for HY000, got {origin:?}"),
+        });
+    }
+    if length != 16 {
+        return Err(Failure {
+            step: step.to_owned(),
+            detail: format!("expected 16 subclass-origin bytes, got {length}"),
+        });
+    }
+
+    let step = "SQLGetDiagFieldW(SQL_DIAG_CONNECTION_NAME)";
+    let (return_code, connection_name, length) = manager.get_diag_field_character_w(
+        SQL_HANDLE_STMT,
+        handle,
+        driver_record,
+        SQL_DIAG_CONNECTION_NAME,
+        WIDE_MESSAGE_BUFFER_BYTES,
+    );
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    let connection_name = String::from_utf16_lossy(nul_terminated_units(&connection_name));
+    if connection_name.is_empty() || length <= 0 {
+        return Err(Failure {
+            step: step.to_owned(),
+            detail: format!(
+                "expected a non-empty connection name, got {connection_name:?} ({length} bytes)"
+            ),
+        });
+    }
+
+    let step = "SQLGetDiagFieldW(SQL_DIAG_SERVER_NAME)";
+    let (return_code, server_name, length) = manager.get_diag_field_character_w(
+        SQL_HANDLE_STMT,
+        handle,
+        driver_record,
+        SQL_DIAG_SERVER_NAME,
+        WIDE_MESSAGE_BUFFER_BYTES,
+    );
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    let server_name = String::from_utf16_lossy(nul_terminated_units(&server_name));
+    let info_server_name = expected_server_name(manager, dbc)?;
+    if server_name != info_server_name {
+        return Err(Failure {
+            step: step.to_owned(),
+            detail: format!(
+                "expected SQL_DIAG_SERVER_NAME {info_server_name:?} to match SQLGetInfo(SQL_DATA_SOURCE_NAME), got {server_name:?}"
+            ),
+        });
+    }
+    if length != SQLSMALLINT::try_from(server_name.len() * 2).unwrap_or(SQLSMALLINT::MAX) {
+        return Err(Failure {
+            step: step.to_owned(),
+            detail: format!(
+                "expected {} server-name bytes, got {length}",
+                server_name.len() * 2
+            ),
+        });
+    }
+
+    let step = "SQLGetDiagFieldW(SQL_DIAG_DYNAMIC_FUNCTION)";
+    let (return_code, dynamic_function, length) = manager.get_diag_field_character_w(
+        SQL_HANDLE_STMT,
+        handle,
+        0,
+        SQL_DIAG_DYNAMIC_FUNCTION,
+        WIDE_MESSAGE_BUFFER_BYTES,
+    );
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    if !nul_terminated_units(&dynamic_function).is_empty() || length != 0 {
+        return Err(Failure {
+            step: step.to_owned(),
+            detail: format!(
+                "expected the Unknown empty dynamic function, got {:?} ({length} bytes)",
+                String::from_utf16_lossy(nul_terminated_units(&dynamic_function))
+            ),
+        });
+    }
+
+    let step = "SQLGetDiagFieldW(SQL_DIAG_DYNAMIC_FUNCTION_CODE)";
+    let (return_code, code) =
+        manager.get_diag_field_count_w(SQL_HANDLE_STMT, handle, 0, SQL_DIAG_DYNAMIC_FUNCTION_CODE);
+    expect_pass(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    if code != 0 {
+        return Err(Failure {
+            step: step.to_owned(),
+            detail: format!("expected SQL_DIAG_UNKNOWN_STATEMENT 0, got {code}"),
         });
     }
 

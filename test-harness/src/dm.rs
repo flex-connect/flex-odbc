@@ -610,6 +610,32 @@ mod windows {
             (return_code, value)
         }
 
+        /// `SQLGetDiagFieldW` for an integer field; `BufferLength` is ignored
+        /// for integer types.
+        pub fn get_diag_field_count_w(
+            &self,
+            handle_type: SQLSMALLINT,
+            handle: SQLHANDLE,
+            rec_number: SQLSMALLINT,
+            identifier: SQLSMALLINT,
+        ) -> (SQLRETURN, SQLINTEGER) {
+            let mut value: SQLINTEGER = 0;
+            // SAFETY: the handle is live and the integer output cell is
+            // writable; integer fields ignore `BufferLength`.
+            let return_code = unsafe {
+                (self.get_diag_field_w)(
+                    handle_type,
+                    handle,
+                    rec_number,
+                    identifier,
+                    (&mut value as *mut SQLINTEGER).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            (return_code, value)
+        }
+
         /// `SQLGetDiagField` for `SQL_DIAG_RETURNCODE`, which is a
         /// `SQLRETURN`.
         pub fn get_diag_field_return_code(

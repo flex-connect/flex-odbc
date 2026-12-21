@@ -264,6 +264,10 @@ test, spec, baseline, or configuration changed in this intake.
   `NATIVE`/`ROW_NUMBER`/`COLUMN_NUMBER`/`CLASS_ORIGIN`; this extension adds the
   rest.
 - **Status.** ACCEPT (Medium). Tasked as an extension of `10-wire-evolution`.
+  Resolved 2026-12-21 by `sql-get-diag-field-record-fields`
+  (`docs/test-specs/phase-5/sql-get-diag-field-record-fields.md`): the
+  remaining record and header fields, the defined-but-undefined rule, and the
+  Windows DM copy sequence are implemented and tested on both forms.
 
 ### C4-10 — D4 — Medium — record ordering and eviction can drop the error
 

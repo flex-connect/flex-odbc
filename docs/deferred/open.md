@@ -95,12 +95,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: the GH-runner-only real-TLS tier already recorded (2026-12-07, 2026-12-08) adds…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-end-to-end-30x-no-resend-over-a-real-htt`
 
-### DEF-2026-12-16-phase-10-part-6-diagnostic-completeness — Phase-10 Part 6 (diagnostic completenes… — open
-- Function: docs
-- Task: sql-get-diag-field-record-fields, phase-10-part-6-diagnostics
-- Needed: the scheduler queues a phase-10 Part 6 task and the owner prioritizes it.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-phase-10-part-6-diagnostic-completeness`
-
 ### DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin — `SQL_DIAG_CLASS_ORIGIN` for the ODBC-de… — open
 - Function: docs
 - Task: sql-diag-class-origin-decision, sql-get-diag-field-record-fields
