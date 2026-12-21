@@ -37,18 +37,19 @@
   validation wording (an absent, malformed, or ambiguous-alias override falls
   through to the advertisement before the built-in default; a value larger than
   `SQL_MAX_IDENTIFIER_LEN` (128) for the four `SQL_MAX_*_NAME_LEN` ids is
-  malformed-as-absent), its deferred-hello note (lines 1042-1049) and
-  "Conflicts" note (lines 1979-1985) that the hello capability advertisement is
+  malformed-as-absent), its "Fixture and replay impact" note and its
+  "Conflicts / pending" note that the hello capability advertisement is
   deferred (no longer deferred: this ADR defines the contract, effective with
   Slice 1 (ADR 0028)). ADR 0027 decision 1's
   `HelloResponse.supports_txn_capable = 19` is **extended, not superseded**:
-  this ADR adds an environment-scoped advertisement beside the connection-
-  scoped `get_info` gate, keeps `SQL_TXN_CAPABLE` (and every other data-source
-  value) out of the hello advertisement, and adds no second independent gate
-  for `SQL_TXN_CAPABLE`. The phase-4 spec revision is this task's Slice 0
-  fixture commit and lands before the ADR commit; its new contract sections are
-  marked "effective with Slice 1 (ADR 0028)". No accepted ADR decision is
-  rewritten.
+  this ADR exercises ADR 0027's delegated scope decision for environment-wide
+  values, adds an environment-scoped advertisement beside the connection-
+  scoped `get_info` gate, keeps `SQL_TXN_CAPABLE` (and every other
+  connection-scoped data-source value) out of the hello advertisement, and
+  adds no second independent gate for `SQL_TXN_CAPABLE`. The phase-4 spec
+  revision is this task's Slice 0 fixture commit and lands before the ADR
+  commit; its new contract sections are marked "effective with Slice 1
+  (ADR 0028)". No accepted ADR decision is rewritten.
 - **Wire impact:** additive. `HelloRequest.supports_get_info_advertisement = 15`
   (field 13 is claimed by the pending ADR 0026 draft, field 14 is
   `supports_certificate_auth`); `HelloResponse.supports_get_info_advertisement =
@@ -299,7 +300,7 @@ For the 61 advertisable InfoTypes (decision 3), highest first:
 **Advertisable** means: an entry for the id is accepted in the hello
 advertisement and can override the host built-in default. The set is the 65
 InfoType ids `capability_value` answers (`sdk/src/odbc/info.rs:515-649`) minus
-four host-owned ids:
+four host-enforced or conformance ids:
 
 - The 7 early capability arms other than `SQL_MAX_STATEMENT_LEN`:
   `SQL_AGGREGATE_FUNCTIONS`, `SQL_CORRELATION_NAME`, `SQL_IDENTIFIER_CASE`,
@@ -551,7 +552,12 @@ the ODBCINST override's malformed-as-absent rule.
   capability shape.
 - ADR 0027's relationship paragraph asked this ADR to reuse or explicitly
   supersede `supports_txn_capable` and not to add a second gate; this ADR
-  reuses it and adds none. ADR 0027's rejection of "a general
+  reuses it and adds none. ADR 0027 limited the environment-scoped
+  advertisement to driver/implementation values and delegated the scope
+  decision for every other value to this ADR; this ADR exercises that
+  delegation for environment-wide values (values that hold for every
+  connection under the environment) and keeps connection-scoped data-source
+  values out. ADR 0027's rejection of "a general
   `supports_get_info_values` bit" applied to a `get_info` request gate; this
   ADR's differently named `supports_get_info_advertisement` bit pair gates the
   hello reply payload only.
@@ -651,9 +657,11 @@ the ODBCINST override's malformed-as-absent rule.
     `SqlGetInfo.SQL_GROUP_BY=2` beats the advertised 1; the withheld bit
     (`MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES=1`) returns the default with no
     `get_info` request (report line absent); each malformed case is ignored:
-    `non-advertisable` (118), `unknown`, `wrong-variant`, `out-of-width`,
+    `non-advertisable` (118), `wrong-variant`, `out-of-width`,
     `missing-value`, `duplicate`, `bad-yes-no`, `long-text`, and
-    `name-len-over-128` leave the host default applying with `SQL_SUCCESS`;
+    `name-len-over-128` leave the host default applying with `SQL_SUCCESS`, and
+    `unknown` (180) answers `HY096` (the reserved-range response; the
+    advertisement is ignored and the normal classification applies);
     `txn-capable` (46) leaves ADR 0027's behavior unchanged (connected
     fallback `SmallInt` 0 when `supports_txn_capable` is absent);
     `driver-name` (6) leaves the host identity `flex_odbc.dll` applying; an
@@ -679,9 +687,10 @@ the ODBCINST override's malformed-as-absent rule.
     `HelloResponse.get_info_values` field 21 (tag `(21 << 3) | 2 = 170`,
     varint `0xAA 0x01`), a `GetInfoValue` round trip with `text` (including
     `""`) and `number` (including `0`) and the absent-value case, absent
-    fields decode to false/empty, and fields 17–19 stay unclaimed here; the
-    schema compatibility guard (`PROTO_COMPAT_BASE=main; cargo test -q -p
-    flex-odbc-proto --test schema_compat`) must pass.
+    fields decode to false/empty, and the new fields collide with no existing
+    field (fields 17–19 are not required to stay unclaimed, since ADR 0027
+    Slice 1 claims 19); the schema compatibility guard (`PROTO_COMPAT_BASE=main;
+    cargo test -q -p flex-odbc-proto --test schema_compat`) must pass.
   - Exhaustive `HelloResponse` literals gain
     `supports_get_info_advertisement: false, get_info_values: Vec::new()`:
     `sdk/src/ipc/grpc.rs:1361`, `sdk/src/odbc/connect.rs:845`,
@@ -760,7 +769,7 @@ the ODBCINST override's malformed-as-absent rule.
   entries apply.
 - `SQL_TXN_CAPABLE` keeps ADR 0027's connection-scoped gate and fallback with
   no second gate; `SQL_SQL_CONFORMANCE` and the transaction InfoTypes stay
-  with the H2 ADR; data-source values stay out of `hello`.
+  with the H2 ADR; connection-scoped data-source values stay out of `hello`.
 - The mock, the server crate, and the samples carry the new hello fields; only
   the mock advertises the mechanism in Slice 1 (empty list by default, with
   per-InfoType and malformed fixture switches).

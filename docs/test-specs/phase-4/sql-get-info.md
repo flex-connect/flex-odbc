@@ -917,9 +917,9 @@ override scope above (`INFO_OVERRIDE_NAMES`) is unchanged: the 61 advertisable
 ids are all already override names and no name joins or leaves the table (76
 spellings / 71 distinct ids today; 77 / 72 after ADR 0027 Slice 1). A separate
 set, the 61 **advertisable** capability ids, is the 65 InfoType ids
-`capability_value` answers minus four host-owned ids; an entry for one of the
-61 in the hello advertisement can override the host built-in default, and an
-entry for any other id is ignored:
+`capability_value` answers minus four host-enforced or conformance ids; an
+entry for one of the 61 in the hello advertisement can override the host
+built-in default, and an entry for any other id is ignored:
 
 - The 7 early capability arms other than `SQL_MAX_STATEMENT_LEN`:
   `SQL_AGGREGATE_FUNCTIONS`, `SQL_CORRELATION_NAME`, `SQL_IDENTIFIER_CASE`,
@@ -1263,8 +1263,9 @@ defines the contract, effective with Slice 1 (ADR 0028) (see "Hello capability
 advertisement (effective with Slice 1 (ADR 0028))" below). This spec revision
 changes no proto, mock, server crate, sample, or `PROTOCOL_VERSION`. ADR 0028
 extends ADR 0027 decision 1: it reuses `supports_txn_capable = 19`, adds no
-second independent gate for `SQL_TXN_CAPABLE`, carries no data-source values in
-`hello`, and is limited to environment-wide driver/implementation values.
+second independent gate for `SQL_TXN_CAPABLE`, exercises ADR 0027's delegated
+scope decision for environment-wide values, carries no connection-scoped
+data-source values in `hello`, and is limited to environment-wide values.
 
 ## SQL_TXN_CAPABLE forwarding (effective with Slice 1 (ADR 0027))
 
@@ -1703,10 +1704,12 @@ the ODBCINST override's malformed-as-absent rule.
   value (`MOCK_SIDECAR_GET_INFO_VALUES=SQL_GROUP_BY=1`) is returned;
   `SqlGetInfo.SQL_GROUP_BY=2` beats the advertised 1; the withheld bit
   (`MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES=1`) returns the default with no
-  `get_info` request (report line absent); the malformed cases `unknown`,
+  `get_info` request (report line absent); the malformed cases
   `non-advertisable` (118), `wrong-variant`, `out-of-width`, `missing-value`,
   `duplicate`, `bad-yes-no`, `long-text`, and `name-len-over-128` are ignored
-  and the host default applies with `SQL_SUCCESS`; `txn-capable` (46) asserts
+  and the host default applies with `SQL_SUCCESS`, while `unknown` (180) is
+  ignored and answers `HY096` (the reserved-range response; the normal
+  classification applies); `txn-capable` (46) asserts
   ADR 0027's unchanged behavior (connected fallback `SmallInt` 0 when
   `supports_txn_capable` is absent) and `driver-name` (6) asserts the host
   identity `flex_odbc.dll`; an advertised value on an
@@ -1731,9 +1734,10 @@ the ODBCINST override's malformed-as-absent rule.
   `HelloResponse.get_info_values` field 21 (tag `(21 << 3) | 2 = 170`, varint
   `0xAA 0x01`); a `GetInfoValue` round trip with `text` (including `""`) and
   `number` (including `0`) and the absent-value case; absent fields decode to
-  false/empty; fields 17-19 stay unclaimed here; the schema compatibility guard
-  (`PROTO_COMPAT_BASE=main; cargo test -q -p flex-odbc-proto --test
-  schema_compat`) must pass.
+  false/empty; the new fields collide with no existing field (fields 17-19 are
+  not required to stay unclaimed, since ADR 0027 Slice 1 claims 19); the
+  schema compatibility guard (`PROTO_COMPAT_BASE=main; cargo test -q -p
+  flex-odbc-proto --test schema_compat`) must pass.
 - **Exhaustive `HelloResponse` literals** gain
   `supports_get_info_advertisement: false, get_info_values: Vec::new()`:
   `sdk/src/ipc/grpc.rs`, `sdk/src/odbc/connect.rs`,
@@ -2565,6 +2569,7 @@ the Scenarios, Expected-outcomes, and Replay-plan sections above.
   effective with Slice 1 (ADR 0028), in "Hello capability advertisement
   (effective with Slice 1 (ADR 0028))" above. It extends ADR 0027 decision 1:
   it reuses `supports_txn_capable = 19`, adds no second independent gate for
-  `SQL_TXN_CAPABLE`, carries no data-source values in `hello`, and is limited
-  to environment-wide driver/implementation values. Slice 0 (ADR 0028) adds no
-  scenario, capture, or `test-data/expected` change.
+  `SQL_TXN_CAPABLE`, exercises ADR 0027's delegated scope decision for
+  environment-wide values, carries no connection-scoped data-source values in
+  `hello`, and is limited to environment-wide values. Slice 0 (ADR 0028) adds
+  no scenario, capture, or `test-data/expected` change.
