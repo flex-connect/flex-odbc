@@ -1155,17 +1155,20 @@ function Invoke-ToolingSelfTests {
     )
     $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
     Assert-TlTrue ($text -match '(?m)^LANE 1[ \t]+LANE 2\r?$') 'diagram-order-and-badges' ('expected LANE 1 and LANE 2 side by side on one line; got: ' + $text)
-    Assert-TlTrue ($text.Contains('[done] dependency  stage merged  attempts 1')) 'diagram-order-and-badges' ('done badge with stage and attempts; got: ' + $text)
     Assert-TlTrue ($text.Contains('[pending] dependent  stage fixture  attempts 0')) 'diagram-order-and-badges' 'pending badge with stage and attempts'
+    Assert-TlTrue (-not $text.Contains('[done] dependency')) 'diagram-order-and-badges' 'a finished dependency is hidden by default'
+    Assert-TlTrue (-not ($text -match '\|\s*\r?\n\s*v')) 'diagram-order-and-badges' 'a hidden finished dependency draws no connector'
+    Assert-TlTrue (-not $text.Contains('[done] unrelated')) 'diagram-order-and-badges' 'finished tasks with no unfinished dependent are hidden by default'
+    $text = (@(Get-DiagramLines $tasks 0 $true)) -join "`n"
+    Assert-TlTrue ($text.Contains('[done] dependency  stage merged  attempts 1')) 'diagram-order-and-badges' ('done badge with stage and attempts under -All; got: ' + $text)
     Assert-TlTrue ($text.IndexOf('dependency  stage merged') -lt $text.IndexOf('dependent  stage fixture')) 'diagram-order-and-badges' 'a dependency must precede its dependent'
     Assert-TlTrue ($text -match '\|\s*\r?\n\s*v') 'diagram-order-and-badges' 'expected | and v arrows between the chain entries'
-    Assert-TlTrue (-not $text.Contains('[done] unrelated')) 'diagram-order-and-badges' 'finished tasks with no unfinished dependent are hidden by default'
     Write-Host 'PASS diagram-order-and-badges'
 
     # --- diagram-cross-lane-and-filters ------------------------------------
     $tasks = @(
         (New-DgTask 'code' 2 'pending' 'fixture' 0 @('spec')),
-        (New-DgTask 'spec' 1 'done' 'merged' 1),
+        (New-DgTask 'spec' 1 'pending' 'fixture' 0),
         (New-DgTask 'other' 1 'done' 'merged' 1)
     )
     $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
@@ -1182,6 +1185,30 @@ function Invoke-ToolingSelfTests {
     $text = (@(Get-DiagramLines $tasks 0 $true)) -join "`n"
     Assert-TlTrue ($text.Contains('[done] other  stage merged  attempts 1')) 'diagram-cross-lane-and-filters' '-All includes finished tasks'
     Write-Host 'PASS diagram-cross-lane-and-filters'
+
+    # --- diagram-transitive-reduction --------------------------------------
+    # A cross-lane dependent that lists a chain's members directly is linked
+    # only to the nearest provider on the path; the implied edges are not
+    # drawn, the finished dependency is hidden, and the single remaining edge
+    # shares the provider's row as a straight run.
+    $tasks = @(
+        (New-DgTask 'root' 1 'pending' 'fixture' 0),
+        (New-DgTask 'middle' 1 'pending' 'fixture' 0 @('root')),
+        (New-DgTask 'nearest' 1 'pending' 'fixture' 0 @('middle')),
+        (New-DgTask 'finished' 1 'done' 'merged' 1),
+        (New-DgTask 'waiter' 2 'pending' 'fixture' 0 @('finished', 'root', 'middle', 'nearest'))
+    )
+    $lines = @(Get-DiagramLines $tasks 0 $false)
+    $text = $lines -join "`n"
+    $nearestRow = Get-DgRow $lines 'nearest'
+    $waiterRow = Get-DgRow $lines 'waiter'
+    Assert-TlTrue ($nearestRow -ge 0 -and $waiterRow -ge 0) 'diagram-transitive-reduction' ('nearest and waiter must render; nearest row {0}, waiter row {1}; got: {2}' -f $nearestRow, $waiterRow, $text)
+    Assert-TlTrue ($nearestRow -eq $waiterRow) 'diagram-transitive-reduction' ('the dependent shares its nearest provider''s row; nearest row {0}, waiter row {1}' -f $nearestRow, $waiterRow)
+    Assert-TlTrue ($lines[$waiterRow] -match 'nearest[^\r\n]*---+>[ \t]*\[pending\] waiter') 'diagram-transitive-reduction' ('a straight arrow links nearest and waiter; got: [{0}]' -f $lines[$waiterRow])
+    Assert-TlTrue (-not $text.Contains('[done] finished')) 'diagram-transitive-reduction' 'a finished dependency is hidden by default'
+    Assert-TlTrue (-not $text.Contains('+')) 'diagram-transitive-reduction' ('implied edges must not draw a branch or riser; got: ' + $text)
+    Assert-TlTrue (-not $text.Contains('CROSS-LANE')) 'diagram-transitive-reduction' 'a drawn edge is not repeated as a text edge'
+    Write-Host 'PASS diagram-transitive-reduction'
 
     # --- diagram-cross-lane-shared-row -------------------------------------
     # One shared row grid: a cross-lane dependent takes its provider's row when
