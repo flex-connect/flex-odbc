@@ -284,7 +284,8 @@ impl Enumerator for ScriptedEnumerator { /* ... */ }
 
 impl DialogModel {
     pub fn enumeration_status(&self) -> &EnumerationStatus;
-    /// Human-readable status line; never contains a value or a secret.
+    /// Human-readable status text; empty for Idle and complete lists; never
+    /// contains a value or a secret. Exact strings: `setup-dialog-layout-polish.md` §5.
     pub fn enumeration_status_text(&self) -> String;
     /// Whether the list action is enabled for `scope` in this invocation.
     /// False after `Unsupported { scope }`; true after `Idle` or `Failed`.
@@ -302,8 +303,9 @@ impl DialogModel {
 
 - `enumerate` passes the model's current `driver`, `values` (including
   secrets), and `secret_keys`, exactly like `test_connection`.
-- `EnumerateOutcome::Enumerated` stores `Listed` (on `truncated = true` the
-  status text carries a "more exist" note; the dialog may show the prefix).
+- `EnumerateOutcome::Enumerated` stores `Listed`; the status text is empty when
+  `truncated = false` and carries the `"<Scope>: more exist."` note when
+  `truncated = true` (the dialog may show the prefix).
 - `EnumerateOutcome::Unsupported` stores `Unsupported` and
   `enumeration_available(scope)` becomes `false` for the rest of the dialog
   invocation. No diagnostic is posted.
@@ -312,10 +314,17 @@ impl DialogModel {
   and the terminal action are unchanged.
 - The Win32 adapter renders one `List…` control per offered scope, disables it
   when `!enumeration_available(scope)`, and shows `enumeration_status_text()`
-  inline. Exact placement, labels, and which property a chosen name fills are
-  the implementation slice's UI decision; only the model seam above is frozen.
-  The adapter never constructs the production enumerator inside the window
-  procedure; it is injected like `ConnectionTester`.
+  inline only when it is non-empty; when the text is empty the enumeration
+  status control is hidden and reserves no height. The exact status text
+  contract (Idle and complete lists are silent; truncated lists carry the
+  "more exist" note; Unsupported and Failed show their inline text) and the
+  multi-line, word-wrapped, complete status display are frozen in
+  `docs/test-specs/phase-6/setup-dialog-layout-polish.md` §5–§6. Exact
+  placement, labels, and which property a chosen name fills remain the
+  implementation slice's UI decision; the geometry/status-display rules in
+  `setup-dialog-layout-polish.md` are frozen. The adapter never constructs the
+  production enumerator inside the window procedure; it is injected like
+  `ConnectionTester`.
 - The production enumerator resolves the driver config from `request.driver`
   and maps the `EnumerateRequest` to the service's
   `enumerate(driver_config, &values, scope, EnumerateLimits::default())`; it
@@ -507,14 +516,16 @@ test may be split further but the named test must exist and pass.
 
 | Test | Proves |
 |---|---|
-| `dialog_render_sends_no_enumerate` | Invariant: constructing/first paint calls no enumerator |
+| `dialog_render_sends_no_enumerate` | Invariant: constructing/first paint calls no enumerator; Idle status text is `""` (was `"No list requested."`) and the adapter hides the enumeration status control |
 | `list_action_passes_current_values_and_scope` | `EnumerateRequest` carries the model's driver, values, secrets, scope |
 | `enumerated_names_populate_without_touching_validation` | `Listed`; values and validation problems unchanged |
 | `unsupported_disables_the_list_control` | `enumeration_available(scope)` false afterwards; one probe only |
 | `failed_enumeration_is_inline_and_keeps_values` | `Failed`; control stays available; values/terminal action unchanged |
-| `truncated_list_notes_more_exist` | `Listed { truncated: true }`; the status text carries the note |
+| `truncated_list_notes_more_exist` | `Listed { truncated: true }`; the status text is `"<Scope>: more exist."` |
 | `status_text_never_contains_a_value_or_secret` | the inline text is value-free |
 | `save_after_enumeration_is_unchanged` | terminal action and persisted values identical |
+| `enumeration_status_text_is_silent_for_idle_and_complete_lists` | exact status text for Idle (`""`), `Listed { truncated: false }` (`""`), `Listed { truncated: true }` (`"<Scope>: more exist."`), `Unsupported`, and `Failed` with/without SQLSTATE; secrets redacted (`setup-dialog-layout-polish.md` §5) |
+| `enumeration_status_control_hides_when_text_is_empty` | the adapter hides the enumeration status control when the text is empty and shows the complete text otherwise (`setup-dialog-layout-polish.md` §5–§6) |
 
 ### Setup-engine provider loop — `test-harness/tests/setup_engine.rs` (the prompt and `ConfigDSN` mappings live in `test-harness/tests/connection_driver_connect_prompt.rs` and `setup_config_dsn.rs`; the sdk crate cannot spawn the stub provider binary)
 
@@ -611,7 +622,8 @@ like every other request so the no-probe tests can assert a zero count.
 - No caching of enumeration results, no paging, no `SQLTables`/`SQLGetInfo`
   reuse, no live host→provider callback, and no second transport.
 - The dialog control's placement and the property a chosen name fills are the
-  implementation slice's UI decision, not frozen here.
+  implementation slice's UI decision, not frozen here; the layout and
+  status-display rules in `setup-dialog-layout-polish.md` are frozen.
 
 ## Conflicts / pending
 

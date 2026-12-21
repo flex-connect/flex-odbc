@@ -172,6 +172,64 @@ The resolved rule:
   description is registry metadata in `[ODBC Data Sources]`, not connection
   configuration.
 
+### Amendment 2026-12-20 — layout and status polish
+
+Task `setup-dialog-layout-polish`. The frozen contract is
+`docs/test-specs/phase-6/setup-dialog-layout-polish.md`; this amendment records
+the behavior/geometry changes to §A.8 and §B. Exact pixel layout, fonts, and
+control ids remain the coder's choice, except the behavioral/geometry rules
+frozen in that spec and summarized here:
+
+- **Label backgrounds.** `dispatch_message` handles `WM_CTLCOLORSTATIC` (and
+  `WM_CTLCOLORBTN` for checkboxes) so every `STATIC` label and status text
+  paints transparently on the `COLOR_WINDOW` dialog background with no gray
+  box, including disabled labels; enabled text is `COLOR_WINDOWTEXT`, disabled
+  text is `COLOR_GRAYTEXT`.
+- **Label column.** The fixed 170 px `LABEL_WIDTH` is replaced by a
+  content-aware column: the widest measured label (name label and active-tab
+  non-bool field labels, measured with the dialog font) floored at
+  `MIN_LABEL_WIDTH = 40`, plus `LABEL_GAP = 8` before the input column. Labels
+  are right-aligned (`SS_RIGHT`); the name row and field rows share the same
+  input column x; inputs stay aligned.
+- **Vertical layout.** The fixed 560 px `WINDOW_HEIGHT` is removed. The field
+  page is `min(content, MAX_FIELD_PAGE_HEIGHT)` (the cap is 4–10 rows; tall
+  schemas scroll as before); the enumeration band sits directly below the field
+  page (`SECTION_GAP = MARGIN`), not pinned to the bottom; the Test status row
+  is below the band (or field page); the button row is below the status row;
+  the window client height is content-driven and resized on tab switch. The
+  model's `DialogModel::layout()` contract is unchanged.
+- **Lists and combos.** Each per-scope `LISTBOX` shows 4–6 visible rows
+  (`LIST_VISIBLE_ROWS`), uses integral height (no `LBS_NOINTEGRALHEIGHT`), and
+  is scrollable (`WS_VSCROLL`); the band reserves the list height. Each enum
+  `COMBOBOX` drop-down shows 4–8 items (`COMBO_VISIBLE_ITEMS`); its window
+  height is `closed_height + COMBO_VISIBLE_ITEMS * item_height`.
+- **Enumeration status.** `DialogModel::enumeration_status_text()` is silent
+  (`""`) for `Idle` and `Listed { truncated: false }`; `Listed { truncated:
+  true }` is `"<Scope>: more exist."`; `Unsupported` and `Failed` keep their
+  inline text. The adapter shows the enumeration status control only when the
+  text is non-empty and hides it (reserving no height) when empty. The existing
+  `dialog_render_sends_no_enumerate` assertion changes from `"No list
+  requested."` to `""`.
+- **Status text.** The Test and enumeration status areas are multi-line,
+  word-wrapped, read-only displays showing the complete text (including
+  validation problems appended by `show_test_status` on their own lines and the
+  multi-line launch-failure diagnostics), sized to content up to
+  `MAX_STATUS_HEIGHT` (4–8 lines) and vertically scrollable past it; the
+  non-modal inline behavior is unchanged.
+- **Remaining details.** A bool field carries its label on the checkbox (no
+  separate `STATIC` label) at the input column; `EDIT`, `COMBOBOX`, and
+  `LISTBOX` share `WS_BORDER` and no `WS_EX_CLIENTEDGE`; `EDIT`, closed
+  `COMBOBOX`, push buttons, and checkboxes share `CONTROL_HEIGHT`; labels and
+  the status control are vertically centered; the tab control is hidden for a
+  single-group schema and encloses the page for a multi-group schema; the list
+  button text is `List…` (U+2026).
+- **Preserved.** No enumerate probe on render; one probe per `List…` click;
+  failed lists inline and retryable; `Unsupported` disables only that scope;
+  secrets never appear in status text; scrolling, tab switching, focus/Tab
+  navigation, Esc/Enter/Cancel/Test, disabled fields, DSN name modes, and the
+  provider loop are unchanged. No schema, proto, wire, installer, or baseline
+  change.
+
 ## Slice boundary
 
 In scope:
@@ -500,7 +558,9 @@ one (`ProblemKind::UnknownProperty`).
 - `Win32Dialog::new` allocates nothing; with a configured provider the engine
   never calls `run`, so no window appears. The dialog never spawns a sidecar.
 
-Exact pixel layout, fonts, and control ids are the coder's choice.
+Exact pixel layout, fonts, and control ids are the coder's choice, except the
+behavioral/geometry rules frozen in the 2026-12-20 amendment above and in
+`docs/test-specs/phase-6/setup-dialog-layout-polish.md`.
 
 ### C. Confirmations
 
@@ -590,7 +650,9 @@ hand-built `DialogPlan`:
     taller than the page (max = content - page), negative delta, overshoot;
     `select_tab` resets to 0.
 13. Layout: row `y`/height in field order, help text contributing no height,
-    and content height equal to padding plus rows plus padding.
+    and content height equal to padding plus rows plus padding. (The model
+    `layout()` contract is unchanged; the adapter geometry/status-display tests
+    are named in `docs/test-specs/phase-6/setup-dialog-layout-polish.md`.)
 
 `sdk/src/setup/engine.rs`:
 
@@ -680,8 +742,13 @@ end-to-end assertion the phase-1e deferred item asks for.
 Documented in `DEVELOPMENT.md`: build with `.\scripts\build-sdk.ps1`, register
 the setup DLL and a driver/DSN, open 64-bit `odbcad32.exe`, Add a DSN (tabs,
 scrolling, masked secret), Save over the existing name and confirm overwrite,
-reopen to Configure, and Remove with confirmation. Not automated; skip
-cleanly when the driver is not registered.
+reopen to Configure, and Remove with confirmation. For the 2026-12-20 layout
+polish, also confirm in Configure/Test: no gray label boxes, compact aligned
+label column, no dead gap above the Databases/Schemas band, multi-row lists and
+combo drop-downs, no idle/"N listed" status noise, complete inline status text,
+checkbox label placement, consistent control heights/edges, vertically centered
+labels/status, no stray tab header for a single group, and `List…` wording.
+Not automated; skip cleanly when the driver is not registered.
 
 ## Docs
 
