@@ -12,12 +12,14 @@ baseline scenario, no capture, no `test-data/expected/*` change, no
 not run. The mock sidecar covers the wire.
 
 Methods are named after the ODBC entrypoint without the `SQL` prefix:
-`connect`, `driver_connect`, `get_info`, `alloc_handle`, `set_connect_attr`,
-`get_connect_attr`, `free_handle`, `disconnect`, plus the host helpers
-`select_driver_identifier`, `resolve_driver_key`, `plan_connect`,
-`establish_sidecar`, `alloc_connect`, `connect_forwarded`,
-`request_with_connection_then`, `dissolve`, `restore_connections`, `release`,
-`register_channel`.
+`connect`, `driver_connect`, `get_info`, `get_functions`, `native_sql`,
+`alloc_handle`, `set_connect_attr`, `get_connect_attr`, `set_env_attr`,
+`free_handle`, `disconnect`, plus the host helpers
+`select_driver_identifier`, `resolve_driver_key`,
+`load_by_resolved_location`, `plan_connect`, `establish_sidecar`,
+`alloc_connect`, `connect_forwarded`, `request_with_connection_then`,
+`dissolve`, `restore_connections`, `release`, `release_launcher`,
+`register_channel`, `connection_connected`, `connection_disconnected`.
 
 ## Reference
 
@@ -427,7 +429,9 @@ Current code facts (verified; cite these in the implementation):
   subkey's `Driver` value case-insensitively; fallback `flex-odbc`);
   `sdk/src/config.rs:476` `DriverConfig::load()` = `load_for_driver(None)`;
   `sdk/src/config.rs:482` `DriverConfig::load_for_driver(Some(identifier))`
-  used by the setup engine (`sdk/src/odbc/setup_glue.rs:263`).
+  used by the setup engine (`sdk/src/odbc/setup_glue.rs:263`). The direct-subkey
+  branch returns the caller's casing (`base.subkey(name)`), and
+  `DriverConfig.driver_key` is the full display path (`HKLM\...\<subkey>`).
 - `sdk/src/odbc/handles/env.rs:74` `Environment` owns one `Arc<Channel>`,
   `config_failure`, `info_overrides`, `advertised_info`, `normalizer`,
   `launcher_released`, `next_request_id`, `seams`, `diags`, `connections`.
@@ -439,7 +443,13 @@ Current code facts (verified; cite these in the implementation):
   launcher channel by `launch.key`; `dissolve` (`env.rs:779`) / `Drop`
   (`env.rs:824`) release the launcher and close the channel;
   `restore_connections` (`env.rs:545`) re-allocates a server-side connection
-  for every DBC in `env.connections` on reopen.
+  for every DBC in `env.connections` on reopen. The request-id counter is one
+  shared `AtomicU64` (`env.rs:91`, `:407-408`); `reopen` loads `start` from it
+  and stores `next` back (`env.rs:460-519`). `connection_connected`/
+  `connection_disconnected` delegate to `self.channel` (`env.rs:753-760`);
+  `dissolve` uses one `env_handshake_deadline()` (`env.rs:779-792`);
+  `release_launcher` uses one `launcher_released: AtomicBool` (`env.rs:93`,
+  `:794-802`).
 - `sdk/src/odbc/handles/channel.rs:95` `Channel` is one gRPC channel + idle
   close/reopen lifecycle; `launch_key`, `idle_timeout`, `connected`,
   `in_flight` (`channel.rs:72`).
@@ -459,15 +469,20 @@ Current code facts (verified; cite these in the implementation):
   (`connect.rs:414`), auth selection, `send_connect` (`connect.rs:642`).
 - `sdk/src/odbc/ffi/connection.rs:46` `SQLConnect`/`SQLConnectW` (`:131`) build
   `DSN=<server>;UID=...;PWD=...` and call `connect`; empty server -> `IM002`;
-  `SQLDriverConnect` (`:210`)/`SQLDriverConnectW` (`:325`) call `plan_connect`
-  then `connect`/`connect_forwarded`; `SQLSetConnectAttr` (`:940`)/
-  `SQLGetConnectAttr` (`:1117`) forward to the sidecar via `request_attribute`
-  (`sdk/src/odbc/ffi/common.rs:243`) using `dbc.connection_id()` and work
-  before connect; `SQLGetInfo` (`:433`) host-owned values are available on an
-  allocated-but-never-connected DBC (`ffi/connection.rs:518-531`).
+  `SQLConnect`/`SQLConnectW` call `report_config_failure` before building the
+  string; `SQLDriverConnect` (`:210`)/`SQLDriverConnectW` (`:325`) call
+  `plan_connect` then `connect`/`connect_forwarded`; `SQLSetConnectAttr`
+  (`:940`)/`SQLGetConnectAttr` (`:1117`) forward to the sidecar via
+  `request_attribute` (`sdk/src/odbc/ffi/common.rs:243`) using
+  `dbc.connection_id()` and work before connect; `SQLGetInfo` (`:433`)
+  host-owned values are available on an allocated-but-never-connected DBC
+  (`ffi/connection.rs:518-531`); `SQLGetFunctions` uses
+  `env.unimplemented_functions()` (`ffi/connection.rs:711`); `SQLNativeSql`
+  raw mode (`ffi/connection.rs:1265`).
 - `sdk/src/odbc/setup_glue.rs:47` `plan_connect` computes
   `identity = select_driver_identifier(explicit DRIVER, stored DSN Driver).unwrap_or("flex-odbc")`
-  (`setup_glue.rs:99-103`), loads the setup engine for that identity
+  (`setup_glue.rs:99-103`), calls `connect_precheck_error` before parsing/
+  resolving identity, loads the setup engine for that identity
   (`setup_glue.rs:263`), and returns `ConnectPlan::Completed(completed_string)`;
   `complete_connection_string`/`complete_prompted_connection_string` emit
   `DRIVER=<value>` when the DSN has a `Driver` value or the app supplied
@@ -475,11 +490,11 @@ Current code facts (verified; cite these in the implementation):
   fresh env (default `flex-odbc`), `establish_sidecar()`, `alloc_connect`,
   `connect_test_connection` (`setup_glue.rs:443`) with a string including
   `DRIVER=<request.driver>` (`test_connection_string`, `setup_glue.rs:407`);
-  `HostEnumerator::enumerate` (`setup_glue.rs:370`) loads
+  `HostEnumerator::enumerate` (`setup_glue.rs:388-389`) loads
   `DriverConfig::load_for_driver(Some(&request.driver))` and
-  `sdk/src/odbc/enumerate.rs:65` establishes a transient env with that plan,
-  `alloc_connect`, and `connect_with_string` with the rendered values (which
-  may not include `DRIVER=`).
+  `sdk/src/odbc/enumerate.rs:65` establishes a
+  transient env with that plan, `alloc_connect`, and `connect_with_string` with
+  the rendered values (which may not include `DRIVER=`).
 - `sdk/src/setup_engine/registry.rs:161` `OdbcIni::read_dsn` (user then system,
   not merged); `OdbcIni::resolve` (`:210`) returns None if an explicit `DRIVER`
   is present (presence-based, even blank; `:212`), no usable DSN, unregistered
@@ -487,16 +502,33 @@ Current code facts (verified; cite these in the implementation):
 - `sdk/src/odbc/info.rs:109` `get_info` precedence
   `env.info_override(info_type).or_else(|| env.advertised_info(info_type)).or_else(|| host_value(info_type)).unwrap_or_else(default)`
   (`info.rs:124-130`); `host_value(SQL_DRIVER_NAME) = "flex_odbc.dll"`
-  (`info.rs:457`).
+  (`info.rs:457`); cursor values (`info.rs:161-167`) and `SQL_TXN_CAPABLE`
+  (`info.rs:835`) read the environment's channel capabilities.
 - `sdk/src/launcher.rs:38` launcher registry keyed by the driver key
   (`LaunchKey` = driver key only); `register_channel(key, Weak<Channel>)`
-  (`launcher.rs:1318`); `release(key)` (`launcher.rs:1387`).
+  (`launcher.rs:1318-1340`) keeps a list of channels per key; `release(key)`
+  (`launcher.rs:1387-1402`) re-arms the idle stop.
+- `crates/flex-odbc-test-support/src/driver_config.rs` `DriverConfigFixture`
+  creates only the `flex-odbc` subkey; `create_key` is private and
+  `set`/`set_u32`/`set_property` write only under `self.key`. `sdk/abi-tests`
+  has no `windows-sys` dependency.
 - `docs/adr/0001-sidecar-per-environment.md` decision 1 ("All connections under
   one environment share one process"), decision 5 (configuration);
+  `docs/adr/0002-ipc-concurrency-cancellation.md` (per-environment
+  serialization and cancellation); `docs/adr/0005-dsn-setup-dialog.md` §6
+  (Default data source); `docs/adr/0007-grpc-transport.md` (ODBCINST.INI driver
+  key as the only configuration source; decision 5 per-channel idle close);
+  `docs/adr/0008-grpc-auth.md` decisions 2 and 3 (material read once per
+  session at session establishment); `docs/adr/0012-attribute-passthrough.md`
+  decision 3 (pass-through; pre-connect record/replay is an extension);
+  `docs/adr/0014-file-dsns-savefile.md` (file DSNs are DM-owned);
+  `docs/adr/0017-host-sql-normalization.md` (normalization rules);
   `docs/adr/0021-sidecar-launch.md` decision 2 ("A launched process is shared;
-  a session is per environment"), decision 3 (idle stop);
+  a session is per environment"), decision 3 (process idle stop);
+  `docs/adr/0022-sql-normalization-seam.md` (`SqlDialect` driver-key default);
   `docs/adr/0028-hello-capability-advertisement.md` decision 5
   (environment-scoped advertisement and overrides);
+  `docs/adr/0031-hello-capability-widening.md` (hello widening per session);
   `docs/test-specs/phase-6/config-bad-driver-diagnostic.md` (frozen rule: the
   four connect entrypoints report the stored config failure before DSN
   resolution or any request); `docs/test-specs/phase-6/connect-dsn-resolution.md`
@@ -526,17 +558,43 @@ Decisions to freeze:
      completed string; when neither supplies a driver, the identity is
      `flex-odbc` and the completed string carries no `DRIVER=`, which resolves
      to `flex-odbc`.
-   - An unparseable connection string, a missing/unregistered DSN, or a DSN
-     without a `Driver` value yields no identifier.
+   - An unparseable connection string, a missing/unregistered DSN, a DSN
+     without a `Driver` value, a DSN registry read error (as `OdbcIni::resolve`
+     treats a registry read error as absent), or a `FILEDSN=`-only string (the
+     host does not resolve file DSNs; ADR 0014) yields no identifier.
+     `SQLConnect` with `ServerName="DEFAULT"` is an ordinary DSN name
+     (`Default` section) with no driver-side Default fallback.
    - The identifier resolves to an ODBCINST.INI subkey through the existing
      `resolve_driver_key` rules: blank/absent -> `flex-odbc`; a direct subkey
      name (driver description or DLL path); a path-like identifier (contains
-     `\` or `/`, or ends `.dll`) matches a subkey's `Driver` value
+     `\` or `/`, or ends `.dll` case-insensitively) matches the first subkey
+     (sorted by ASCII-lowercased name) whose `Driver` value equals the
+     identifier after `/` -> `\` normalization and trimming, compared ASCII
      case-insensitively; otherwise the `flex-odbc` fallback. The resolved
      subkey name is the connection's **driver key**.
+   - The driver key is the **canonical** registry subkey name: the host
+     enumerates the base subkeys and matches case-insensitively to obtain the
+     registry's actual casing, so `DRIVER=FLEX-ODBC-ALT` and
+     `DRIVER=flex-odbc-alt` map to one session and one launch key.
+   - A load-by-resolved-location function in `sdk/src/config.rs` reads the
+     subkey directly from the resolved location without re-running
+     `resolve_driver_key`. The session map is keyed by the canonical resolved
+     location path; the launcher key remains the resolved
+     `DriverConfig.driver_key` (the full display path). The resolved path is
+     never passed back through `load_for_driver(Some(...))`, which would
+     re-resolve it and fall back to `flex-odbc`.
    - The host reads a driver key's configuration once per (environment, driver
-     key) session, not once per connection; a later registry edit affects only
-     a later environment (existing ADR 0028 §5 rule).
+     key) session, not once per connection. The default key's configuration is
+     snapshotted at `SQLAllocHandle(ENV)`; a non-default key's configuration is
+     snapshotted at its first session establishment (the first connect that
+     resolves to it). A later registry edit affects only a later environment
+     for the default key and only a later session establishment for a
+     non-default key.
+   - TLS/auth material is read once per session at session establishment (ADR
+     0008 decisions 2 and 3): the default session at `SQLAllocHandle(ENV)`, a
+     non-default session at its first connect; no reload/rotation within a
+     session. The hello capability widening applies per session (ADR 0031);
+     the driver-key `SqlDialect` default is per session (ADR 0022).
 
 2. **Session model.** The environment keeps one sidecar session per driver key.
    The default `flex-odbc` session is established at `SQLAllocHandle(ENV)`
@@ -544,31 +602,61 @@ Decisions to freeze:
    `SqlDialect`, build the gRPC plan, connect/launch, `hello`/`alloc_env`,
    install channel and hello advertisement; discovery failure -> host-only with
    stored `IM002`/`IM001`; launch failure -> allocation error;
-   transport/handshake failure -> host-only with `08001`/`HY000`). A **session**
-   owns everything per-driver-key today: the `Channel` (sidecar, plan, launch
-   key, idle close, reopen), the `SqlGetInfo` overrides, the hello
-   advertisement, the default `SqlDialect` normalizer, the stored config
-   failure, and the `alloc_env` session. The environment keeps the shared
-   state: ODBC version, connections set, diagnostics, request-id counter, OAuth2
-   seams, launcher release. At connect, resolve the connection's driver key:
-   the default key uses the default session (no change); another key gets or
-   establishes that key's session on the environment (reuse an open or
-   idle-closed session; otherwise load the key's configuration and establish it
-   with the same rules; a discovery failure `IM002`/`IM001`, a
-   config-defect/transport/handshake failure `08001`/`HY000`, or a launch
-   failure `08001` is reported on the connecting DBC, not on the environment
-   handle; a failed session establishment is not cached, so a later connect
-   retries). The session's hello advertisement, `SqlGetInfo` overrides, and
+   transport/handshake failure -> host-only with `08001`/`HY000`). A default-key
+   launch failure still fails `SQLAllocHandle(ENV)` as today (no handle, so no
+   connection of any key); a default-key discovery/config-defect/transport/
+   handshake failure leaves the environment host-only and does not block a
+   non-default key connection. A **session** owns everything per-driver-key
+   today: the `Channel` (sidecar, plan, launch key, idle close, reopen), the
+   `SqlGetInfo` overrides, the hello advertisement, the default `SqlDialect`
+   normalizer, the stored config failure, the `alloc_env` session, the
+   request-id counter, and the launcher release flag. The environment keeps the
+   shared state: ODBC version, connections set, diagnostics, and the OAuth2
+   seams. At connect, resolve the connection's driver key: the default key uses
+   the default session (no change); another key gets or establishes that key's
+   session on the environment (reuse an open or idle-closed session; an
+   idle-closed channel reopens with its retained plan, as today; otherwise load
+   the key's configuration and establish it with the same rules as the default
+   session). After `alloc_env` and before `alloc_connect`/`connect`, the new
+   session sends `set_env_attr` with the environment's stored ODBC version
+   (when one was set), so the sidecar sees the same environment attribute as
+   the default session. A discovery failure (`IM002`/`IM001`), a
+   config-defect/transport/handshake failure (`08001`/`HY000`), or a launch
+   failure (`08001`) is reported on the connecting DBC, not on the environment
+   handle (the environment handle already exists); a failed session
+   establishment is not cached, so a later connect retries. A key that exists
+   but has no connection values (setup-only) is treated as absent for
+   connection configuration and reports `IM002` (existing `ConfigError::NotFound`
+   classification); a key with connection values that are unusable reports
+   `IM001`. The session's hello advertisement, `SqlGetInfo` overrides, and
    `SqlDialect` apply to connections bound to it. Per-environment serialization
    (ADR 0002) becomes per-session serialization: one data request outstanding
-   per session/channel; different sessions may run concurrently. The launcher
+   per session/channel; different sessions may run concurrently. Cancellation
+   stays out of band and targets the session of the connection it names. The
+   request-id counter is per session (or uses `fetch_max` and never stores a
+   lower value), so a reopen of one session cannot move the counter backwards
+   and duplicate an in-flight request id on another session. The launcher
    registry stays keyed by driver key (ADR 0021 decision 2); each session
-   registers its channel under its own launch key; environment free/drop
-   releases every session's launch key. `SQLFreeHandle(ENV)` sends `free_env`
-   on every open session and closes every channel; an idle-closed session sends
-   nothing; freeing an environment with live connections remains `HY010`. The
-   idle stop per launched process is unchanged (ADR 0021 decision 3). This
-   amends ADR 0001 decision 1, ADR 0021 decision 2, and ADR 0028 decision 5
+   registers its channel under its own launch key, and the registry already
+   keeps a list of channels per key (`launcher.rs:1318-1340`).
+   `connection_connected`/`connection_disconnected` route to the bound
+   session's channel and launcher key, so a non-default connection's idle-stop
+   count applies to the non-default key's launcher entry. Environment free/drop
+   releases every session's launch key: the release flag is per session (or a
+   set of released keys), and `release_launcher` iterates every session and
+   releases each session's launch key once. `SQLFreeHandle(ENV)` sends `free_env`
+   on every open session and closes every channel; each session gets its own
+   `env_handshake_deadline()` for its best-effort `free_env`, and a failed or
+   timed-out `free_env` on one session does not block closing the others; an
+   idle-closed session sends nothing; freeing an environment with live
+   connections remains `HY010`. Two idle mechanisms stay distinct: the process
+   idle stop (ADR 0021 decision 3) stops a launched process when no connection
+   under any environment sharing that driver key is connected for
+   `SidecarIdleTimeoutMs`; the per-channel idle close (ADR 0007 decision 5)
+   closes a session's channel when no connection bound to that session is
+   connected and no request is in flight for `TransportIdleTimeoutMs`. This
+   amends ADR 0001 decisions 1 and 5, ADR 0002, ADR 0021 decisions 2 and 3,
+   ADR 0028 decision 5, ADR 0008 decisions 2 and 3, and ADR 0031
    (environment-scoped -> per (environment, driver key) session).
 
 3. **Connection binding.** `SQLAllocHandle(DBC)` is unchanged: it sends
@@ -576,28 +664,52 @@ Decisions to freeze:
    DBC with connection id 0 when the default session is host-only) and binds
    the DBC to the default session. At connect, after resolving the driver key:
    the default key keeps the DBC on the default session and its existing
-   connection id; another key establishes/reuses that key's session, sends
-   `alloc_connect` on it (bounded by the login deadline), binds the DBC to that
-   session and its new connection id, and releases the default session's
-   connection object with a best-effort `free_connect` notice (no reopen; a
-   host-only default session sends nothing). If the resolved session's
-   `alloc_connect` fails, the connect fails with the mapped SQLSTATE and the
-   DBC stays bound to the default session (unconnected), so a later connect can
-   retry. Every request that embeds a connection id uses the bound session's
-   channel and the bound connection id. A reopen of a session re-allocates the
-   server-side connection only for the DBCs bound to that session. Pre-connect
-   forwarded attributes: `SQLSetConnectAttr`/`SQLSetConnectAttrW` before
-   connect continue to forward immediately to the default session (preserving
-   the immediate verdict and pre-connect `SQLGetConnectAttr` read-back); the
-   host records each successful forwarded set (attribute id and value) on the
-   DBC; when connect binds the DBC to a non-default session, the host replays
-   the recorded sets in order on the new connection object after
-   `alloc_connect` and before `connect`; a replay rejection fails the connect
-   with the reply's SQLSTATE. Host-owned attributes and the deadline mirror are
-   already per-DBC and need no replay. After connect, sets and gets go to the
-   bound session. `SQLDisconnect` and `SQLFreeHandle(DBC)` operate on the bound
-   session as today; a DBC that never connected stays bound to the default
-   session.
+   connection id; another key establishes/reuses that key's session and sends
+   `alloc_connect` on it (bounded by the login deadline). If `alloc_connect`
+   fails, the connect fails with the mapped SQLSTATE and the DBC stays bound to
+   its previous session (unconnected), so a later connect can retry (rollback).
+   On a successful `alloc_connect`, the host binds the DBC to the resolved
+   session and its new connection id, releases the old connection object with a
+   best-effort `free_connect` notice (only when the old session is open and the
+   old connection id is non-zero; a host-only default session sends nothing),
+   clears `DbmsCache`, and replays the recorded pre-connect sets in order on the
+   new connection object after `alloc_connect` and before `connect`. A replay
+   rejection or a `connect` failure leaves the DBC bound to the resolved
+   session (unconnected); the default connection object was already released. A
+   later connect to the default key rebinds: it sends `alloc_connect` on the
+   default session, releases the non-default connection object with
+   `free_connect`, binds, and replays. `SQLDisconnect` leaves the DBC bound to
+   its session and connection id; a reconnect to the same key reuses it, and a
+   reconnect to another key rebinds as above. Every request that embeds a
+   connection id uses the bound session's channel and the bound connection id.
+   A reopen of a session re-allocates the server-side connection only for the
+   DBCs bound to that session. Pre-connect forwarded attributes:
+   `SQLSetConnectAttr`/`SQLSetConnectAttrW` before connect continue to forward
+   immediately to the default session (preserving the immediate verdict and
+   pre-connect `SQLGetConnectAttr` read-back); immediate pre-connect forwarding
+   is the existing direct-FFI host behavior (the reference's DM defers the
+   driver's `SQLSetConnectAttr` to connect). The host records each successful
+   forwarded set (attribute id and value) made while the DBC is not connected;
+   post-connect sets are not recorded (they are connection state on the bound
+   session); the record is cleared on `SQLFreeHandle(DBC)`. When connect binds
+   the DBC to a non-default session, the host replays the recorded sets in
+   order on the new connection object after `alloc_connect` and before
+   `connect`; a replay rejection fails the connect with the reply's SQLSTATE.
+   This is a documented host deviation from the reference: the reference says a
+   pre-connect attribute persists even if `SQLSetConnectAttr` fails in the
+   driver when the application connects, and the DM returns
+   `SQL_SUCCESS_WITH_INFO`/`IM006` for the connection function; the host treats
+   a replay rejection on the resolved session as a connect failure with the
+   reply's SQLSTATE (the default-key path is unchanged; the spec's
+   Conflicts/pending records it). Host-owned attributes and the deadline mirror
+   are already per-DBC and need no replay. After connect, sets and gets go to
+   the bound session. A pre-connect forwarded set on a host-only default
+   session fails with the existing `request_attribute` mapping (no sidecar;
+   `IpcError::Closed` -> the existing transport SQLSTATE), is not recorded, and
+   is not replayed; the application can set it after connecting to the
+   non-default key. No new local-record path is added. `SQLDisconnect` and
+   `SQLFreeHandle(DBC)` operate on the bound session as today; a DBC that never
+   connected stays bound to the default session.
 
 4. **Configuration scope.** After connect, the connection's driver key
    determines the sidecar endpoint/launch/TLS/auth material (the session's
@@ -606,20 +718,30 @@ Decisions to freeze:
    (the bound session's `SqlDialect`), with the connection-string/DSN
    `SqlDialect` override still winning over the driver-key default and `tsql`
    as the final fallback, and the setup schema/provider (already per
-   identifier). Before connect (allocated-but-never-connected DBC), host-owned
+   identifier). Every capability read resolves through the connection's bound
+   session, not the environment's default channel: `capabilities()`,
+   `auth_capabilities()`, `supports_raw_sql()`, `unimplemented_functions()`,
+   `sidecar_handle()`, `SQLGetInfo` cursor values and `SQL_TXN_CAPABLE`,
+   `SQLGetFunctions`, `SQLNativeSql` raw mode, statement/catalog gates, cancel,
+   and connect. Before connect (allocated-but-never-connected DBC), host-owned
    `SQLGetInfo` values use the default session's overrides and advertisement,
-   as today; the Windows DM's pre-connect probe is unchanged. After a later
-   disconnect, the connection keeps its bound session's configuration for the
-   `08003` rule (host-owned values are `08003` after disconnect except
-   `SQL_ODBC_VER`, unchanged). `SQL_DRIVER_NAME` stays `"flex_odbc.dll"`: the
-   reference defines it as the file name of the driver used to access the data
-   source, and every registered driver name is the same `flex_odbc.dll` host;
-   it is not the ODBCINST.INI key name. A driver key that wants a different
-   reported name uses the existing `SqlGetInfo.SQL_DRIVER_NAME` override.
-   `SQL_DRIVER_VER` and `SQL_DRIVER_ODBC_VER` are unchanged. `SQLGetInfo`
-   forwarded values (`SQL_DBMS_NAME`, `SQL_DBMS_VER`) and `SQL_TXN_CAPABLE`
-   come from the bound session's sidecar; the per-connection `DbmsCache` is
-   cleared on disconnect and on a session rebind.
+   as today; the Windows DM's pre-connect probe is unchanged. A non-default
+   key's `SqlGetInfo.SQL_DRIVER_ODBC_VER` override is not visible to the DM's
+   pre-connect classification (the DM classifies the driver DLL, which is the
+   same `flex_odbc.dll` for every key). After a later disconnect, the
+   connection keeps its bound session's configuration for the `08003` rule
+   (host-owned values are `08003` after disconnect except `SQL_ODBC_VER`,
+   unchanged). `SQL_DRIVER_NAME` stays `"flex_odbc.dll"`: the reference defines
+   it as the file name of the driver used to access the data source, and every
+   registered driver name is the same `flex_odbc.dll` host; it is not the
+   ODBCINST.INI key name. A driver key that wants a different reported name
+   uses the existing `SqlGetInfo.SQL_DRIVER_NAME` override. `SQL_DRIVER_VER`
+   and `SQL_DRIVER_ODBC_VER` are unchanged. `SQLGetInfo` forwarded values
+   (`SQL_DBMS_NAME`, `SQL_DBMS_VER`) and `SQL_TXN_CAPABLE` come from the bound
+   session's sidecar; the per-connection `DbmsCache` is cleared on disconnect
+   and on a session rebind. `SQLGetInfo` precedence remains
+   `override -> advertisement -> host built-in -> default`, evaluated against
+   the bound session's maps.
 
 5. **Compatibility and fallback.** Existing DSNs and connection strings that
    name `flex-odbc`, name no driver, or name an unregistered driver behave
@@ -627,31 +749,59 @@ Decisions to freeze:
    fallback), the default session is used, and no new wire frame is sent. A
    blank `DRIVER=` suppresses the DSN lookup and resolves to the `flex-odbc`
    fallback; it does not read the DSN's `Driver=`. An explicit `DRIVER=` wins
-   over the DSN's `Driver=` when both appear (first occurrence wins per the
-   reference; the host's parser keeps the first occurrence;
-   `select_driver_identifier` gives the explicit value precedence). A
-   registered driver key that is present but unusable (missing `ProtocolType`,
-   non-string required value, bad endpoint, missing TLS material, etc.) reports
-   its own `IM001`; a missing key reports `IM002`; a transport/handshake failure
-   reports `08001`/`HY000`. These are reported on the connecting DBC, not on the
-   environment handle, when the key is non-default. A missing or unusable
-   default `flex-odbc` key does not block a connection that resolves to another
-   registered key: the connect path resolves the connection's driver key before
-   consulting the default session's stored config failure; the stored default
-   failure applies only when the connection resolves to the default key. This
-   amends the phase-6 frozen rule
-   (`docs/test-specs/phase-6/config-bad-driver-diagnostic.md`) "the four
-   connect entrypoints report the stored SQLSTATE before DSN resolution or any
-   request": the host resolves the connection's driver key first (which may
-   read ODBC.INI for a `DSN=`), and reports the stored default failure when the
-   resolved key is the default key; no sidecar request is sent on the default
-   session. The observable behavior for a DBC whose connection resolves to the
-   default key is unchanged (same SQLSTATE, no sidecar request). The
-   empty-connection-string `08001`, empty-`SQLConnect`-DSN `IM002`, and
-   already-open `08002` checks keep their order before driver-key resolution.
-   No wire protocol change: the same requests and responses; a session is
-   another `hello`/`alloc_env`/`alloc_connect`/`connect` sequence on its own
-   channel; no proto field, capability bit, or envelope change.
+   over the DSN's `Driver=` when both appear. The host follows the phase-6 §G
+   presence-based rule: an explicit `DRIVER=`, even blank, suppresses the DSN
+   lookup regardless of keyword order; the explicit value wins when non-blank,
+   and the `flex-odbc` fallback applies when blank. Repeated keywords use the
+   first occurrence. An unregistered identifier (description or path) resolves
+   to the `flex-odbc` fallback (existing `resolve_driver_key` rule); there is
+   no "missing second key" path. The `flex-odbc` fallback is a host
+   compatibility choice for direct-FFI callers (existing rule and `BUILD.md`),
+   not the reference DM's `IM003`; the DM would return `IM003` for an
+   unregistered `DRIVER` keyword. The Default data source fallback is DM-owned
+   (ADR 0005 §6); the host's `flex-odbc` fallback for a missing/unregistered
+   DSN is a direct-FFI deviation. `DSN=DEFAULT` is an ordinary DSN name
+   (`Default` section) with no driver-side Default fallback. FILEDSN resolution
+   is DM-owned (ADR 0014); the host does not resolve file DSNs, so a
+   `FILEDSN=`-only string yields no identifier and falls back to `flex-odbc`
+   (direct-FFI deviation). A registered driver key that is present but unusable
+   (missing `ProtocolType`, non-string required value, bad endpoint, missing TLS
+   material, etc.) reports its own `IM001`; a missing key reports `IM002`; a key
+   that exists but has no connection values (setup-only) is treated as absent
+   for connection configuration and reports `IM002` (existing
+   `ConfigError::NotFound` classification); a transport/handshake failure
+   reports `08001`/`HY000`. `IM001`/`IM002` are the phase-6 frozen host mappings
+   (present-but-unusable vs absent config) and `08001`/`HY000` are the ADR 0001
+   §4 / ADR 0007 transport/handshake mappings; they are host-chosen mappings,
+   not the reference's definitions of `IM001`/`IM002` (which are DM SQLSTATEs).
+   These are reported on the connecting DBC, not on the environment handle,
+   when the key is non-default. A missing or unusable default `flex-odbc` key
+   does not block a connection that resolves to another registered key: the
+   connect path resolves the connection's driver key before consulting the
+   default session's stored config failure; the stored default failure applies
+   only when the connection resolves to the default key. This amends the
+   phase-6 frozen rule (`docs/test-specs/phase-6/config-bad-driver-diagnostic.md`)
+   "the four connect entrypoints report the stored SQLSTATE before DSN
+   resolution or any request": the host resolves the connection's driver key
+   first (which may read ODBC.INI for a `DSN=`), and reports the stored default
+   failure when the resolved key is the default key; no sidecar request is sent
+   on the default session. The observable behavior for a DBC whose connection
+   resolves to the default key is unchanged (same SQLSTATE, no sidecar request).
+   The amended order: resolve the connection's driver key first; if the
+   resolved key is the default key, report the stored default config failure
+   before the already-open `08002` and empty-input checks, exactly as the
+   phase-6 rule requires (an empty connection string and an empty `SQLConnect`
+   `ServerName` resolve to the default key, so a config-failed default
+   environment reports the stored failure for them — unchanged); if the
+   resolved key is non-default, skip the stored default failure and proceed.
+   The already-open `08002` check applies to every connect.
+   `SQLConnect`/`SQLConnectW`'s `report_config_failure` and `plan_connect`'s
+   `connect_precheck_error` move after driver-key resolution (or take the
+   resolved key), so a host-only default environment with a valid second key
+   can connect via `SQLDriverConnect` and the Test button. No wire protocol
+   change: the same requests and responses; a session is another
+   `hello`/`alloc_env`/`set_env_attr`/`alloc_connect`/`connect` sequence on its
+   own channel; no proto field, capability bit, or envelope change.
 
 6. **Setup engine.** `ConfigDSN`/`ConfigDSNW` keep using `lpszDriver`; the
    connect prompt keeps using `select_driver_identifier(explicit DRIVER,
@@ -662,25 +812,44 @@ Decisions to freeze:
    to the driver key it loaded (`request.driver`), not the default: the probe
    must pass the driver identity explicitly or include `DRIVER=<request.driver>`
    in the probe's connection string so its transient connection uses the loaded
-   key's session rather than the default.
+   key's session rather than the default. `report_config_failure` and
+   `connect_precheck_error` move after driver-key resolution (or take the
+   resolved key), so a host-only default environment with a valid second key
+   can connect via `SQLDriverConnect` and the Test button.
 
 7. **Tests.** Unit tests in `sdk/src/config.rs`, `sdk/src/odbc/connect.rs`,
-   `sdk/src/odbc/handles/env.rs` for identifier resolution, session map,
-   binding, pre-connect attribute replay, configuration scope, and fallback.
-   ABI tests in `sdk/abi-tests/` registering two driver keys under the test
-   ODBCINST root (default `flex-odbc` and a second key, e.g. `flex-odbc-alt`)
-   pointing at two mock sidecars (or one mock with distinct
-   endpoints/overrides/dialects): `SQLConnect` to a DSN whose `Driver=` is the
-   second key; `SQLDriverConnect` with `DRIVER=<second key>`, blank `DRIVER=`,
-   and `DSN=`; two connections under one environment, one per key, each seeing
-   its own `SqlGetInfo` override and `SqlDialect` normalization; missing default
-   `flex-odbc` key with a registered second key (ENV host-only, second-key
-   connect succeeds, default-key connect reports stored `IM002`); unusable
-   second key `IM001`; missing second key `IM002`; pre-connect forwarded
-   attribute replay; `SQL_DRIVER_NAME` `"flex_odbc.dll"` on both keys unless
-   overridden. No SQL Server baseline scenarios, no capture, no
-   `REQUIRED_SCENARIOS` change. Docs updates:
-   `docs/developer/grpc-deployment.md`, `BUILD.md`.
+   `sdk/src/odbc/handles/env.rs`, `sdk/src/odbc/info.rs`, and
+   `sdk/src/odbc/setup_glue.rs` for identifier resolution (including canonical
+   casing and the load-by-resolved-location path), the session map, binding and
+   rebind, pre-connect attribute replay and record lifetime, configuration
+   scope, and fallback. ABI tests in `sdk/abi-tests/tests/multi_driver_key.rs`
+   registering two driver keys under the test ODBCINST root (default
+   `flex-odbc` and a second key, for example `flex-odbc-alt`) pointing at two
+   mock sidecars: `SQLConnect` to a DSN whose `Driver=` is the second key;
+   `SQLDriverConnect` with `DRIVER=<second key>`, blank `DRIVER=`, and `DSN=`;
+   two connections under one environment, one per key, each seeing its own
+   `SqlGetInfo` override and `SqlDialect` normalization; a config-failed default
+   environment with empty input (stored failure) and with a valid second key
+   (connect succeeds); unusable second key `IM001`; setup-only second key
+   `IM002`; unregistered second identifier falling back to `flex-odbc`;
+   pre-connect forwarded attribute replay; `SQL_DRIVER_NAME` `"flex_odbc.dll"`
+   on both keys unless overridden. A two-sidecar capability ABI test asserting
+   `SQLGetFunctions`, `SQLGetInfo(SQL_SCROLL_OPTIONS)`, and `SQLNativeSql`
+   differ per connection when the two mock sidecars advertise different
+   capabilities. A wire test asserting the non-default session sends
+   `set_env_attr` with the environment's stored ODBC version after `alloc_env`
+   and before `alloc_connect`/`connect`. A second mock sidecar is required for
+   the per-key hello advertisement test (the mock reads
+   `MOCK_SIDECAR_GET_INFO_VALUES` at startup); one mock can serve both keys
+   only when the test does not need different hello advertisements. No SQL
+   Server baseline scenarios, no capture, no `REQUIRED_SCENARIOS` change. Docs
+   updates: `docs/developer/grpc-deployment.md`, `BUILD.md`. The ABI fixture
+   extends `DriverConfigFixture`
+   (`crates/flex-odbc-test-support/src/driver_config.rs`) with a second-key
+   helper; `sdk/abi-tests` has no `windows-sys` dependency, so writing the
+   second key directly in `sdk/abi-tests/tests/common/mod.rs` is not
+   implementable. The follow-up task's `touches` list widens to include that
+   file.
 
 ## Part 1 — Driver identifier resolution
 
@@ -702,9 +871,19 @@ Decisions to freeze:
      and trimming, compared ASCII case-insensitively.
    - Otherwise -> the `flex-odbc` subkey.
 4. The resolved subkey name is the connection's **driver key**. It is the
-   ODBCINST.INI subkey name, not the `Driver` value and not the reported
-   `SQL_DRIVER_NAME`.
-5. The connect path resolves the driver key from the connection string as
+   **canonical** registry subkey name: the host enumerates the base subkeys and
+   matches case-insensitively to obtain the registry's actual casing, so
+   `DRIVER=FLEX-ODBC-ALT` and `DRIVER=flex-odbc-alt` map to one session and one
+   launch key. It is the ODBCINST.INI subkey name, not the `Driver` value and
+   not the reported `SQL_DRIVER_NAME`.
+5. A load-by-resolved-location function in `sdk/src/config.rs` reads the subkey
+   directly from the resolved location without re-running `resolve_driver_key`.
+   The session map is keyed by the canonical resolved location path; the
+   launcher key remains the resolved `DriverConfig.driver_key` (the full
+   display path). The resolved path is never passed back through
+   `load_for_driver(Some(...))`, which would re-resolve it and fall back to
+   `flex-odbc`.
+6. The connect path resolves the driver key from the connection string as
    follows:
 
 | Entrypoint | Explicit `DRIVER=` | DSN `Driver=` | Result |
@@ -713,26 +892,46 @@ Decisions to freeze:
 | `SQLDriverConnect`/`W` | present, blank | any | `flex-odbc` fallback; DSN lookup suppressed |
 | `SQLDriverConnect`/`W` | absent | present, non-blank | DSN `Driver=` value |
 | `SQLDriverConnect`/`W` | absent | absent/blank/unregistered DSN | `flex-odbc` fallback |
+| `SQLDriverConnect`/`W` | absent | DSN registry read error | `flex-odbc` fallback |
+| `SQLDriverConnect`/`W` | absent | `FILEDSN=`-only string | `flex-odbc` fallback |
 | `SQLDriverConnect`/`W` | unparseable string | n/a | `flex-odbc` fallback |
 | `SQLConnect`/`W` | n/a | present, non-blank | DSN `Driver=` value |
 | `SQLConnect`/`W` | n/a | absent/blank/unregistered DSN | `flex-odbc` fallback |
+| `SQLConnect`/`W` | n/a | `ServerName="DEFAULT"` | ordinary DSN name (`Default` section); no driver-side Default fallback |
 
-6. A prompted `SQLDriverConnect` uses the identity the setup engine selected
+7. A prompted `SQLDriverConnect` uses the identity the setup engine selected
    (`select_driver_identifier(explicit DRIVER, stored DSN Driver)` with
    `flex-odbc` fallback). The completed connection string carries
    `DRIVER=<identity>` when the DSN has a `Driver` value or the application
    supplied `DRIVER=`; when neither supplies a driver, the identity is
    `flex-odbc` and the completed string carries no `DRIVER=`, which resolves to
    `flex-odbc`.
-7. The host reads a driver key's configuration once per (environment, driver
-   key) session, not once per connection. A later registry edit affects only a
-   later environment (ADR 0028 §5).
-8. The DSN lookup is the existing `OdbcIni::read_dsn` order: user scope
+8. The host reads a driver key's configuration once per (environment, driver
+   key) session, not once per connection. The default key's configuration is
+   snapshotted at `SQLAllocHandle(ENV)`; a non-default key's configuration is
+   snapshotted at its first session establishment (the first connect that
+   resolves to it). A later registry edit affects only a later environment for
+   the default key and only a later session establishment for a non-default
+   key.
+9. The DSN lookup is the existing `OdbcIni::read_dsn` order: user scope
    (`HKCU\SOFTWARE\ODBC\ODBC.INI\<DSN>`), then system scope
    (`HKLM\...`), stopping at the first scope that has the section; the scopes
    are not merged. An explicit `DRIVER=` suppresses the lookup entirely
-   (presence-based, even blank), per the reference Driver Guidelines and
-   `OdbcIni::resolve` (`sdk/src/setup_engine/registry.rs:210-212`).
+   (presence-based, even blank, regardless of keyword order), per the phase-6
+   §G presence-based rule, the reference Driver Guidelines, and
+   `OdbcIni::resolve` (`sdk/src/setup_engine/registry.rs:210-212`). The
+   explicit value wins when non-blank; blank falls back to `flex-odbc`;
+   repeated keywords use the first occurrence.
+10. DSN edge cases: a DSN registry read error yields no identifier (default
+    key); `SQLConnect` with `ServerName="DEFAULT"` is an ordinary DSN name
+    (`Default` section) with no driver-side Default fallback; a `FILEDSN=`-only
+    string yields no identifier (the host does not resolve file DSNs; ADR 0014)
+    and falls back to `flex-odbc`.
+11. TLS/auth material is read once per session at session establishment (ADR
+    0008 decisions 2 and 3): the default session at `SQLAllocHandle(ENV)`, a
+    non-default session at its first connect; no reload/rotation within a
+    session. The hello capability widening applies per session (ADR 0031); the
+    driver-key `SqlDialect` default is per session (ADR 0022).
 
 ### Test contract
 
@@ -744,7 +943,10 @@ Decisions to freeze:
 | unit | `resolve_driver_key_matches_a_path_like_identifier_to_the_driver_value` | a DLL path containing `\` or `/`, or ending `.dll`, matches the subkey whose `Driver` value equals it |
 | unit | `resolve_driver_key_path_match_is_case_insensitive_and_normalizes_slashes` | `/` and `\` forms and case differences match |
 | unit | `resolve_driver_key_falls_back_to_flex_odbc_for_an_unregistered_identifier` | an unregistered description or path -> `flex-odbc` |
+| unit | `resolve_driver_key_canonicalizes_the_subkey_name_case_insensitively` | `FLEX-ODBC-ALT` and `flex-odbc-alt` resolve to the registry's actual subkey casing; one session and one launch key |
+| unit | `load_by_resolved_location_reads_the_subkey_without_re_resolving` | the resolved location path loads the subkey directly; it is never passed back through `load_for_driver(Some(...))` |
 | unit | `load_for_driver_reads_the_named_key_and_falls_back_to_flex_odbc` | `load_for_driver(Some("flex-odbc-alt"))` reads that key; `None`/blank reads `flex-odbc` |
+| unit | `driver_key_configuration_is_snapshotted_at_env_alloc_for_default_and_first_session_for_non_default` | a later registry edit affects only a later environment (default) or a later session establishment (non-default) |
 
 ## Part 2 — Session model
 
@@ -753,39 +955,75 @@ Decisions to freeze:
 1. The environment keeps one sidecar session per driver key. A **session** owns
    the `Channel` (sidecar, plan, launch key, idle close, reopen), the
    `SqlGetInfo` overrides, the hello advertisement, the default `SqlDialect`
-   normalizer, the stored config failure, and the `alloc_env` session.
+   normalizer, the stored config failure, the `alloc_env` session, the
+   request-id counter, and the launcher release flag.
 2. The environment keeps the shared state: ODBC version, the connections set,
-   diagnostics, the request-id counter, the OAuth2 seams, and the launcher
-   release flag.
+   diagnostics, and the OAuth2 seams.
 3. The default `flex-odbc` session is established at `SQLAllocHandle(ENV)`
    exactly as today: load the `flex-odbc` key, install overrides and
    `SqlDialect`, build the gRPC plan, connect/launch, `hello`/`alloc_env`,
    install the channel and hello advertisement. Discovery failure -> host-only
-   environment with stored `IM002`/`IM001`; launch failure -> allocation error;
-   transport/handshake failure -> host-only with `08001`/`HY000`.
+   environment with stored `IM002`/`IM001`; launch failure -> allocation error
+   (no handle, so no connection of any key); transport/handshake failure ->
+   host-only with `08001`/`HY000`. A default-key launch failure still fails
+   `SQLAllocHandle(ENV)` as today; a default-key discovery/config-defect/
+   transport/handshake failure leaves the environment host-only and does not
+   block a non-default key connection.
 4. At connect, resolve the connection's driver key (Part 1):
    - The default key uses the default session (no change).
    - Another key gets or establishes that key's session on the environment:
-     reuse an open or idle-closed session; otherwise load the key's
-     configuration and establish it with the same rules as the default session.
+     reuse an open or idle-closed session (an idle-closed channel reopens with
+     its retained plan, as today); otherwise load the key's configuration and
+     establish it with the same rules as the default session. After `alloc_env`
+     and before `alloc_connect`/`connect`, the new session sends `set_env_attr`
+     with the environment's stored ODBC version (when one was set), so the
+     sidecar sees the same environment attribute as the default session.
    - A discovery failure (`IM002`/`IM001`), a config-defect/transport/handshake
      failure (`08001`/`HY000`), or a launch failure (`08001`) is reported on the
-     connecting DBC, not on the environment handle.
+     connecting DBC, not on the environment handle (the environment handle
+     already exists).
    - A failed session establishment is not cached, so a later connect retries.
+   - A key that exists but has no connection values (setup-only) is treated as
+     absent for connection configuration and reports `IM002` (existing
+     `ConfigError::NotFound` classification); a key with connection values that
+     are unusable reports `IM001`.
 5. The session's hello advertisement, `SqlGetInfo` overrides, and `SqlDialect`
-   apply to connections bound to it.
+   apply to connections bound to it. TLS/auth material is read once per session
+   at session establishment (ADR 0008 decisions 2 and 3): the default session
+   at `SQLAllocHandle(ENV)`, a non-default session at its first connect; no
+   reload/rotation within a session. The hello capability widening applies per
+   session (ADR 0031).
 6. Per-environment serialization (ADR 0002) becomes per-session serialization:
    one data request outstanding per session/channel; different sessions may run
-   concurrently.
+   concurrently. Cancellation stays out of band and targets the session of the
+   connection it names. The request-id counter is per session (or uses
+   `fetch_max` and never stores a lower value), so a reopen of one session
+   cannot move the counter backwards and duplicate an in-flight request id on
+   another session.
 7. The launcher registry stays keyed by driver key (ADR 0021 decision 2); each
-   session registers its channel under its own launch key; environment
-   free/drop releases every session's launch key.
-8. `SQLFreeHandle(ENV)` sends `free_env` on every open session and closes every
-   channel; an idle-closed session sends nothing; freeing an environment with
-   live connections remains `HY010` (`sdk/src/odbc/handles/registry.rs:254-265`).
-9. The idle stop per launched process is unchanged (ADR 0021 decision 3).
-10. This amends ADR 0001 decision 1, ADR 0021 decision 2, and ADR 0028
-    decision 5 (environment-scoped -> per (environment, driver key) session).
+   session registers its channel under its own launch key, and the registry
+   already keeps a list of channels per key (`launcher.rs:1318-1340`).
+   `connection_connected`/`connection_disconnected` route to the bound
+   session's channel and launcher key, so a non-default connection's idle-stop
+   count applies to the non-default key's launcher entry.
+8. Environment free/drop releases every session's launch key: the release flag
+   is per session (or a set of released keys), and `release_launcher` iterates
+   every session and releases each session's launch key once.
+   `SQLFreeHandle(ENV)` sends `free_env` on every open session and closes every
+   channel; each session gets its own `env_handshake_deadline()` for its
+   best-effort `free_env`, and a failed or timed-out `free_env` on one session
+   does not block closing the others; an idle-closed session sends nothing;
+   freeing an environment with live connections remains `HY010`
+   (`sdk/src/odbc/handles/registry.rs:254-265`).
+9. Two idle mechanisms stay distinct: the process idle stop (ADR 0021 decision
+   3) stops a launched process when no connection under any environment sharing
+   that driver key is connected for `SidecarIdleTimeoutMs`; the per-channel idle
+   close (ADR 0007 decision 5) closes a session's channel when no connection
+   bound to that session is connected and no request is in flight for
+   `TransportIdleTimeoutMs`.
+10. This amends ADR 0001 decisions 1 and 5, ADR 0002, ADR 0021 decisions 2 and
+    3, ADR 0028 decision 5, ADR 0008 decisions 2 and 3, and ADR 0031
+    (environment-scoped -> per (environment, driver key) session).
 
 ### Test contract
 
@@ -793,14 +1031,22 @@ Decisions to freeze:
 |---|---|---|
 | unit `sdk/src/odbc/handles/env.rs` | `environment_keeps_one_session_per_driver_key` | two keys -> two sessions; same key -> one session |
 | unit | `environment_default_session_is_established_at_alloc_env` | `SQLAllocHandle(ENV)` loads `flex-odbc` and installs the default session |
+| unit | `environment_default_launch_failure_fails_alloc_env` | a default-key launch failure fails `SQLAllocHandle(ENV)` (no handle, no connection of any key) |
+| unit | `environment_default_discovery_failure_leaves_host_only_and_does_not_block_a_second_key` | a default-key discovery/config-defect/transport/handshake failure leaves the env host-only; a non-default key connect still succeeds |
 | unit | `environment_dissolve_sends_free_env_on_every_open_session` | two open sessions -> two `free_env` frames, both channels closed |
 | unit | `environment_dissolve_skips_an_idle_closed_session` | an idle-closed session sends no `free_env` |
+| unit | `environment_dissolve_gives_each_session_its_own_handshake_deadline` | a failed/timed-out `free_env` on one session does not block closing the others |
 | unit | `environment_restore_connections_reallocates_only_the_sessions_bound_dbcs` | a reopen re-allocates only DBCs bound to that session |
 | unit | `environment_free_with_live_connections_is_hy010` | `SQLFreeHandle(ENV)` with a live DBC -> `SQL_ERROR`/`HY010` |
 | unit | `environment_releases_every_session_launch_key_on_drop` | drop releases each session's launch key |
+| unit | `environment_release_launcher_releases_each_session_key_once` | `release_launcher` iterates every session and releases each session's launch key once |
 | unit | `environment_sessions_serialize_independently` | a request on session A does not block a request on session B |
+| unit | `environment_request_id_counter_is_per_session_and_never_moves_backwards` | a reopen of one session cannot move the counter backwards or duplicate an in-flight request id on another session |
+| unit | `environment_connection_connected_routes_to_the_bound_sessions_launcher_key` | `connection_connected`/`connection_disconnected` route to the bound session's channel and launcher key |
 | unit | `environment_info_override_and_advertisement_are_per_session` | each session's maps are independent |
 | unit | `environment_normalizer_is_per_session` | each session's default `SqlDialect` is independent |
+| unit | `environment_non_default_session_sends_set_env_attr_with_the_stored_odbc_version` | after `alloc_env` and before `alloc_connect`/`connect`, the non-default session sends `set_env_attr` with the environment's stored ODBC version (when one was set) |
+| unit | `environment_process_idle_stop_and_channel_idle_close_are_distinct` | process idle stop (`SidecarIdleTimeoutMs`, ADR 0021 decision 3) vs per-channel idle close (`TransportIdleTimeoutMs`, ADR 0007 decision 5) |
 
 ## Part 3 — Connection binding and pre-connect attribute replay
 
@@ -812,14 +1058,25 @@ Decisions to freeze:
 2. At connect, after resolving the driver key:
    - The default key keeps the DBC on the default session and its existing
      connection id.
-   - Another key establishes/reuses that key's session, sends `alloc_connect`
-     on it (bounded by the login deadline), binds the DBC to that session and
-     its new connection id, and releases the default session's connection
-     object with a best-effort `free_connect` notice (no reopen; a host-only
-     default session sends nothing).
-3. If the resolved session's `alloc_connect` fails, the connect fails with the
-   mapped SQLSTATE and the DBC stays bound to the default session
-   (unconnected), so a later connect can retry.
+   - Another key establishes/reuses that key's session and sends `alloc_connect`
+     on it (bounded by the login deadline). If `alloc_connect` fails, the
+     connect fails with the mapped SQLSTATE and the DBC stays bound to its
+     previous session (unconnected), so a later connect can retry (rollback).
+   - On a successful `alloc_connect`, the host binds the DBC to the resolved
+     session and its new connection id, releases the old connection object with
+     a best-effort `free_connect` notice (only when the old session is open and
+     the old connection id is non-zero; a host-only default session sends
+     nothing), clears `DbmsCache`, and replays the recorded pre-connect sets in
+     order on the new connection object after `alloc_connect` and before
+     `connect`.
+   - A replay rejection or a `connect` failure leaves the DBC bound to the
+     resolved session (unconnected); the default connection object was already
+     released. A later connect to the default key rebinds: it sends
+     `alloc_connect` on the default session, releases the non-default
+     connection object with `free_connect`, binds, and replays.
+3. `SQLDisconnect` leaves the DBC bound to its session and connection id; a
+   reconnect to the same key reuses it, and a reconnect to another key rebinds
+   as above.
 4. Every request that embeds a connection id uses the bound session's channel
    and the bound connection id.
 5. A reopen of a session re-allocates the server-side connection only for the
@@ -827,20 +1084,34 @@ Decisions to freeze:
 6. Pre-connect forwarded attributes:
    - `SQLSetConnectAttr`/`SQLSetConnectAttrW` before connect continue to
      forward immediately to the default session (preserving the immediate
-     verdict and pre-connect `SQLGetConnectAttr` read-back).
+     verdict and pre-connect `SQLGetConnectAttr` read-back). Immediate
+     pre-connect forwarding is the existing direct-FFI host behavior; the
+     reference's DM defers the driver's `SQLSetConnectAttr` to connect.
    - The host records each successful forwarded set (attribute id and value)
-     on the DBC.
+     made while the DBC is not connected. Post-connect sets are not recorded
+     (they are connection state on the bound session). The record is cleared on
+     `SQLFreeHandle(DBC)`.
    - When connect binds the DBC to a non-default session, the host replays the
      recorded sets in order on the new connection object after `alloc_connect`
      and before `connect`.
-   - A replay rejection fails the connect with the reply's SQLSTATE.
+   - A replay rejection fails the connect with the reply's SQLSTATE. This is a
+     documented host deviation from the reference: the reference says a
+     pre-connect attribute persists even if `SQLSetConnectAttr` fails in the
+     driver when the application connects, and the DM returns
+     `SQL_SUCCESS_WITH_INFO`/`IM006` for the connection function; the host
+     treats a replay rejection on the resolved session as a connect failure
+     with the reply's SQLSTATE (the default-key path is unchanged; the spec's
+     Conflicts/pending records it).
    - Host-owned attributes and the deadline mirror are already per-DBC and need
      no replay.
    - After connect, sets and gets go to the bound session.
 7. `SQLDisconnect` and `SQLFreeHandle(DBC)` operate on the bound session as
    today; a DBC that never connected stays bound to the default session.
-8. A pre-connect forwarded set on a host-only default session fails as today
-   (no sidecar); it is not recorded and not replayed.
+8. A pre-connect forwarded set on a host-only default session fails with the
+   existing `request_attribute` mapping (no sidecar; `IpcError::Closed` -> the
+   existing transport SQLSTATE), is not recorded, and is not replayed; the
+   application can set it after connecting to the non-default key. No new
+   local-record path is added.
 
 ### Test contract
 
@@ -850,11 +1121,18 @@ Decisions to freeze:
 | unit | `connect_reuses_an_existing_non_default_session` | a second connect to the same key reuses the session |
 | unit | `connect_failed_non_default_session_establishment_is_not_cached` | a failed establishment is retried on the next connect |
 | unit | `connect_non_default_key_releases_the_default_connection_with_free_connect` | default connection object gets a best-effort `free_connect` |
-| unit | `connect_non_default_alloc_connect_failure_keeps_the_default_binding` | failed `alloc_connect` -> DBC stays on default, unconnected |
+| unit | `connect_non_default_alloc_connect_failure_rolls_back_to_the_previous_binding` | failed `alloc_connect` -> DBC stays on its previous binding, unconnected |
 | unit | `connect_replays_pre_connect_forwarded_attributes_in_order` | recorded sets replay in order after `alloc_connect`, before `connect` |
-| unit | `connect_replay_rejection_fails_with_the_reply_sqlstate` | a replay rejection fails connect with the reply's SQLSTATE |
+| unit | `connect_replay_rejection_fails_with_the_reply_sqlstate_and_leaves_the_dbc_bound_to_the_resolved_session` | a replay rejection fails connect with the reply's SQLSTATE; DBC stays bound to the resolved session (unconnected) |
+| unit | `connect_failure_after_binding_leaves_the_dbc_bound_to_the_resolved_session` | a `connect` failure leaves the DBC bound to the resolved session (unconnected) |
+| unit | `connect_reconnect_to_the_default_key_rebinds_and_replays` | after a non-default connect, a later connect to the default key sends `alloc_connect` on the default session, releases the non-default connection with `free_connect`, binds, and replays |
+| unit | `connect_disconnect_retains_the_binding_and_reconnect_to_the_same_key_reuses_it` | `SQLDisconnect` leaves the DBC bound to its session and connection id; reconnect to the same key reuses it |
+| unit | `connect_reconnect_to_another_key_rebinds` | reconnect to another key rebinds as above |
 | unit | `connect_default_key_uses_the_default_session_without_a_new_frame` | default key sends no new session frame |
-| unit | `connect_empty_string_and_already_open_checks_precede_driver_key_resolution` | empty string `08001` and already-open `08002` precede resolution |
+| unit | `connect_records_only_pre_connect_forwarded_sets_and_clears_on_dbc_free` | only successful pre-connect forwarded sets are recorded; the record is cleared on `SQLFreeHandle(DBC)` |
+| unit | `connect_post_connect_sets_are_not_recorded` | post-connect sets are not recorded |
+| unit | `connect_pre_connect_forwarded_set_on_host_only_default_session_fails_and_is_not_replayed` | fails with the existing `request_attribute` mapping (`IpcError::Closed` -> existing transport SQLSTATE); not recorded; not replayed |
+| unit | `connect_already_open_08002_applies_to_every_connect` | the already-open `08002` check applies to every connect |
 
 ## Part 4 — Configuration scope
 
@@ -868,25 +1146,32 @@ Decisions to freeze:
      with the connection-string/DSN `SqlDialect` override still winning over
      the driver-key default and `tsql` as the final fallback;
    - the setup schema/provider (already per identifier).
-2. Before connect (allocated-but-never-connected DBC), host-owned `SQLGetInfo`
+2. Every capability read resolves through the connection's bound session, not
+   the environment's default channel: `capabilities()`, `auth_capabilities()`,
+   `supports_raw_sql()`, `unimplemented_functions()`, `sidecar_handle()`,
+   `SQLGetInfo` cursor values and `SQL_TXN_CAPABLE`, `SQLGetFunctions`,
+   `SQLNativeSql` raw mode, statement/catalog gates, cancel, and connect.
+3. Before connect (allocated-but-never-connected DBC), host-owned `SQLGetInfo`
    values use the default session's overrides and advertisement, as today; the
-   Windows DM's pre-connect probe is unchanged.
-3. After a later disconnect, the connection keeps its bound session's
+   Windows DM's pre-connect probe is unchanged. A non-default key's
+   `SqlGetInfo.SQL_DRIVER_ODBC_VER` override is not visible to the DM's
+   pre-connect classification (the DM classifies the driver DLL, which is the
+   same `flex_odbc.dll` for every key).
+4. After a later disconnect, the connection keeps its bound session's
    configuration for the `08003` rule (host-owned values are `08003` after
    disconnect except `SQL_ODBC_VER`, unchanged).
-4. `SQL_DRIVER_NAME` stays `"flex_odbc.dll"`: the reference defines it as the
+5. `SQL_DRIVER_NAME` stays `"flex_odbc.dll"`: the reference defines it as the
    file name of the driver used to access the data source, and every registered
    driver name is the same `flex_odbc.dll` host; it is not the ODBCINST.INI key
    name. A driver key that wants a different reported name uses the existing
    `SqlGetInfo.SQL_DRIVER_NAME` override.
-5. `SQL_DRIVER_VER` and `SQL_DRIVER_ODBC_VER` are unchanged.
-6. `SQLGetInfo` forwarded values (`SQL_DBMS_NAME`, `SQL_DBMS_VER`) and
+6. `SQL_DRIVER_VER` and `SQL_DRIVER_ODBC_VER` are unchanged.
+7. `SQLGetInfo` forwarded values (`SQL_DBMS_NAME`, `SQL_DBMS_VER`) and
    `SQL_TXN_CAPABLE` come from the bound session's sidecar; the per-connection
    `DbmsCache` is cleared on disconnect and on a session rebind.
-7. `SQLGetInfo` precedence remains
-   `env.info_override(info_type).or_else(|| env.advertised_info(info_type)).or_else(|| host_value(info_type)).unwrap_or_else(default)`
-   (`sdk/src/odbc/info.rs:124-130`), now evaluated against the bound session's
-   maps.
+8. `SQLGetInfo` precedence remains
+   `override -> advertisement -> host built-in -> default`, evaluated against
+   the bound session's maps.
 
 ### Test contract
 
@@ -898,6 +1183,10 @@ Decisions to freeze:
 | unit | `get_info_before_connect_uses_the_default_session` | allocated-but-never-connected DBC uses default session's maps |
 | unit | `get_info_after_disconnect_is_08003_except_sql_odbc_ver` | `08003` after disconnect except `SQL_ODBC_VER` |
 | unit | `get_info_dbms_cache_is_cleared_on_disconnect_and_rebind` | `DbmsCache` cleared on disconnect and on rebind |
+| unit | `get_info_cursor_values_and_txn_capable_use_the_bound_session` | `SQL_SCROLL_OPTIONS` and `SQL_TXN_CAPABLE` read the bound session's capabilities |
+| unit | `get_functions_uses_the_bound_sessions_unimplemented_functions` | `SQLGetFunctions` reads the bound session's `unimplemented_functions()` |
+| unit | `native_sql_raw_mode_uses_the_bound_session` | `SQLNativeSql` raw mode reads the bound session's `supports_raw_sql()` |
+| unit | `capability_reads_route_through_the_bound_session` | `capabilities()`, `auth_capabilities()`, `supports_raw_sql()`, `unimplemented_functions()`, `sidecar_handle()`, statement/catalog gates, cancel, and connect use the bound session |
 | unit `sdk/src/odbc/connect.rs` | `connect_sql_dialect_override_wins_over_the_driver_key_default` | connection-string/DSN `SqlDialect` wins; `tsql` final fallback |
 
 ## Part 5 — Compatibility and fallback
@@ -910,21 +1199,41 @@ Decisions to freeze:
    used, and no new wire frame is sent.
 2. A blank `DRIVER=` suppresses the DSN lookup and resolves to the `flex-odbc`
    fallback; it does not read the DSN's `Driver=`.
-3. An explicit `DRIVER=` wins over the DSN's `Driver=` when both appear (first
-   occurrence wins per the reference; the host's parser keeps the first
-   occurrence; `select_driver_identifier` gives the explicit value precedence).
-4. A registered driver key that is present but unusable (missing
-   `ProtocolType`, non-string required value, bad endpoint, missing TLS
-   material, etc.) reports its own `IM001`; a missing key reports `IM002`; a
-   transport/handshake failure reports `08001`/`HY000`. These are reported on
-   the connecting DBC, not on the environment handle, when the key is
-   non-default.
-5. A missing or unusable default `flex-odbc` key does not block a connection
+3. An explicit `DRIVER=` wins over the DSN's `Driver=` when both appear. The
+   host follows the phase-6 §G presence-based rule: an explicit `DRIVER=`, even
+   blank, suppresses the DSN lookup regardless of keyword order; the explicit
+   value wins when non-blank, and the `flex-odbc` fallback applies when blank.
+   Repeated keywords use the first occurrence.
+4. An unregistered identifier (description or path) resolves to the `flex-odbc`
+   fallback (existing `resolve_driver_key` rule); there is no "missing second
+   key" path. The `flex-odbc` fallback is a host compatibility choice for
+   direct-FFI callers (existing rule and `BUILD.md`), not the reference DM's
+   `IM003`; the DM would return `IM003` for an unregistered `DRIVER` keyword.
+5. The Default data source fallback is DM-owned (ADR 0005 §6); the host's
+   `flex-odbc` fallback for a missing/unregistered DSN is a direct-FFI
+   deviation. `DSN=DEFAULT` is an ordinary DSN name (`Default` section) with no
+   driver-side Default fallback.
+6. FILEDSN resolution is DM-owned (ADR 0014); the host does not resolve file
+   DSNs, so a `FILEDSN=`-only string yields no identifier and falls back to
+   `flex-odbc` (direct-FFI deviation).
+7. A registered driver key that is present but unusable (missing `ProtocolType`,
+   non-string required value, bad endpoint, missing TLS material, etc.) reports
+   its own `IM001`; a missing key reports `IM002`; a key that exists but has no
+   connection values (setup-only) is treated as absent for connection
+   configuration and reports `IM002` (existing `ConfigError::NotFound`
+   classification); a transport/handshake failure reports `08001`/`HY000`.
+   `IM001`/`IM002` are the phase-6 frozen host mappings (present-but-unusable vs
+   absent config) and `08001`/`HY000` are the ADR 0001 §4 / ADR 0007
+   transport/handshake mappings; they are host-chosen mappings, not the
+   reference's definitions of `IM001`/`IM002` (which are DM SQLSTATEs). These
+   are reported on the connecting DBC, not on the environment handle, when the
+   key is non-default.
+8. A missing or unusable default `flex-odbc` key does not block a connection
    that resolves to another registered key: the connect path resolves the
    connection's driver key before consulting the default session's stored
    config failure; the stored default failure applies only when the connection
    resolves to the default key.
-6. This amends the phase-6 frozen rule
+9. This amends the phase-6 frozen rule
    (`docs/test-specs/phase-6/config-bad-driver-diagnostic.md`) "the four
    connect entrypoints report the stored SQLSTATE before DSN resolution or any
    request": the host resolves the connection's driver key first (which may
@@ -932,11 +1241,22 @@ Decisions to freeze:
    resolved key is the default key; no sidecar request is sent on the default
    session. The observable behavior for a DBC whose connection resolves to the
    default key is unchanged (same SQLSTATE, no sidecar request).
-7. The empty-connection-string `08001`, empty-`SQLConnect`-DSN `IM002`, and
-   already-open `08002` checks keep their order before driver-key resolution.
-8. No wire protocol change: the same requests and responses; a session is
-   another `hello`/`alloc_env`/`alloc_connect`/`connect` sequence on its own
-   channel; no proto field, capability bit, or envelope change.
+10. The amended order: resolve the connection's driver key first; if the
+    resolved key is the default key, report the stored default config failure
+    before the already-open `08002` and empty-input checks, exactly as the
+    phase-6 rule requires (an empty connection string and an empty `SQLConnect`
+    `ServerName` resolve to the default key, so a config-failed default
+    environment reports the stored failure for them — unchanged); if the
+    resolved key is non-default, skip the stored default failure and proceed.
+    The already-open `08002` check applies to every connect.
+    `SQLConnect`/`SQLConnectW`'s `report_config_failure` and `plan_connect`'s
+    `connect_precheck_error` move after driver-key resolution (or take the
+    resolved key), so a host-only default environment with a valid second key
+    can connect via `SQLDriverConnect` and the Test button.
+11. No wire protocol change: the same requests and responses; a session is
+    another `hello`/`alloc_env`/`set_env_attr`/`alloc_connect`/`connect`
+    sequence on its own channel; no proto field, capability bit, or envelope
+    change.
 
 ### Test contract
 
@@ -946,11 +1266,19 @@ Decisions to freeze:
 | unit | `connect_resolves_the_driver_key_from_the_dsn_driver_value` | DSN `Driver=` selects the key |
 | unit | `connect_blank_driver_suppresses_dsn_lookup_and_uses_flex_odbc` | blank `DRIVER=` -> `flex-odbc`, DSN not read |
 | unit | `connect_explicit_driver_wins_over_the_dsn_driver_value` | explicit wins over DSN `Driver=` |
+| unit | `connect_explicit_driver_suppresses_dsn_lookup_regardless_of_keyword_order` | `DSN=...;DRIVER=...` and `DRIVER=...;DSN=...` both suppress the DSN lookup |
+| unit | `connect_repeated_keywords_use_the_first_occurrence` | repeated keywords use the first occurrence |
 | unit | `connect_unparseable_string_or_missing_dsn_uses_flex_odbc` | unparseable/missing DSN -> `flex-odbc` |
+| unit | `connect_dsn_registry_read_error_yields_no_identifier` | a DSN registry read error -> default key |
+| unit | `connect_filedns_only_string_yields_no_identifier` | `FILEDSN=`-only string -> default key |
+| unit | `connect_server_name_default_is_an_ordinary_dsn_name` | `ServerName="DEFAULT"` reads the `Default` section; no driver-side Default fallback |
+| unit | `connect_unregistered_second_identifier_falls_back_to_flex_odbc` | an unregistered second description or path -> `flex-odbc` fallback; default session used; no new wire frame |
+| unit | `connect_setup_only_second_key_reports_im002` | a setup-only second key (no connection values) -> `IM002` on the connecting DBC |
+| unit | `connect_unusable_second_key_reports_im001` | unusable second key (connection values present but invalid) -> `IM001` on DBC |
 | unit | `connect_missing_default_key_does_not_block_a_registered_second_key` | host-only default env; second-key connect succeeds |
 | unit | `connect_missing_default_key_reports_im002_for_the_default_key` | default-key connect reports stored `IM002` |
-| unit | `connect_unusable_second_key_reports_im001` | unusable second key -> `IM001` on DBC |
-| unit | `connect_missing_second_key_reports_im002` | missing second key -> `IM002` on DBC |
+| unit | `connect_config_failed_default_env_with_empty_input_reports_the_stored_failure` | a config-failed default env with an empty connection string or empty `SQLConnect` `ServerName` reports the stored failure (phase-6 unchanged) |
+| unit | `connect_config_failed_default_env_with_a_valid_second_key_connects` | a config-failed default env with a valid second key connects successfully |
 | unit | `connect_non_default_transport_failure_reports_08001_on_the_dbc` | transport failure -> `08001` on DBC |
 | unit | `connect_non_default_handshake_failure_reports_hy000_on_the_dbc` | handshake failure -> `HY000` on DBC |
 | unit | `connect_non_default_launch_failure_reports_08001_on_the_dbc` | launch failure -> `08001` on DBC |
@@ -972,6 +1300,10 @@ Decisions to freeze:
    connection uses the loaded key's session rather than the default.
 5. The setup schema/provider remain per identifier (`load_setup_engine`,
    `sdk/src/odbc/setup_glue.rs:263`).
+6. `report_config_failure` and `connect_precheck_error` move after driver-key
+   resolution (or take the resolved key), so a host-only default environment
+   with a valid second key can connect via `SQLDriverConnect` and the Test
+   button.
 
 ### Test contract
 
@@ -982,6 +1314,7 @@ Decisions to freeze:
 | unit | `plan_connect_completed_string_omits_driver_when_neither_supplies_one` | no `DRIVER=`; resolves to `flex-odbc` |
 | unit | `test_connection_string_includes_driver_request_driver` | Test button string includes `DRIVER=<request.driver>` |
 | unit | `enumerator_probe_binds_to_the_loaded_driver_key` | probe's transient connection uses `request.driver`'s session |
+| unit | `plan_connect_precheck_runs_after_driver_key_resolution` | `connect_precheck_error` runs after driver-key resolution; a host-only default env with a valid second key proceeds |
 
 ## Part 7 — Tests and docs
 
@@ -1001,8 +1334,10 @@ driver keys under the test ODBCINST root: the default `flex-odbc` and a second
 key (for example `flex-odbc-alt`). The second key points at a second mock
 sidecar (or the same mock sidecar when only registry overrides/dialect differ).
 Per-key hello advertisement requires a second mock sidecar started with its own
-`MOCK_SIDECAR_GET_INFO_VALUES` (the mock reads it at startup); per-key
-`SqlGetInfo.*` overrides and `SqlDialect` are registry values on each key.
+`MOCK_SIDECAR_GET_INFO_VALUES` (the mock reads it at startup); one mock can
+serve both keys only when the test does not need different hello
+advertisements. Per-key `SqlGetInfo.*` overrides and `SqlDialect` are registry
+values on each key.
 
 | Tier | Test | Assertion |
 |---|---|---|
@@ -1012,33 +1347,44 @@ Per-key hello advertisement requires a second mock sidecar started with its own
 | ABI | `sqldriverconnect_dsn_selects_the_second_key` | `DSN=<dsn with Driver=second key>` -> second session |
 | ABI | `two_connections_under_one_environment_use_their_own_keys` | one connection per key; each sees its own `SqlGetInfo` override and `SqlDialect` normalization |
 | ABI | `missing_default_key_does_not_block_a_registered_second_key` | ENV host-only; second-key connect succeeds; default-key connect reports stored `IM002` |
-| ABI | `unusable_second_key_reports_im001` | second key present but unusable -> `SQL_ERROR`/`IM001` on DBC |
-| ABI | `missing_second_key_reports_im002` | second key absent -> `SQL_ERROR`/`IM002` on DBC |
+| ABI | `config_failed_default_environment_with_empty_input_reports_the_stored_failure` | config-failed default env with empty input reports the stored failure (phase-6 unchanged) |
+| ABI | `config_failed_default_environment_with_a_valid_second_key_connects` | config-failed default env with a valid second key connects successfully |
+| ABI | `unusable_second_key_reports_im001` | second key present but unusable (connection values present but invalid) -> `SQL_ERROR`/`IM001` on DBC |
+| ABI | `setup_only_second_key_reports_im002` | second key present but setup-only (no connection values) -> `SQL_ERROR`/`IM002` on DBC |
+| ABI | `unregistered_second_identifier_falls_back_to_flex_odbc` | unregistered second description or path -> `flex-odbc` fallback; default session used; no new wire frame |
 | ABI | `pre_connect_forwarded_attribute_is_replayed_on_the_second_key` | pre-connect `SQLSetConnectAttr` forwarded to default session, then replayed on the second session after `alloc_connect` before `connect` |
+| ABI | `pre_connect_forwarded_attribute_on_host_only_default_session_fails_and_is_not_replayed` | fails with the existing `request_attribute` mapping (`IpcError::Closed` -> existing transport SQLSTATE); not recorded; not replayed |
 | ABI | `sql_driver_name_is_flex_odbc_dll_on_both_keys` | `SQLGetInfo(SQL_DRIVER_NAME)` -> `"flex_odbc.dll"` on both keys |
 | ABI | `sql_driver_name_override_is_per_key` | `SqlGetInfo.SQL_DRIVER_NAME` override on one key wins for that key only |
 | ABI | `sql_dialect_default_is_per_key_and_connection_override_wins` | each key's `SqlDialect` default; connection-string `SqlDialect` wins |
 | ABI | `sql_get_info_override_is_per_key` | each key's `SqlGetInfo.*` override wins for its connection |
+| ABI | `two_sidecar_capabilities_differ_per_connection` | two mock sidecars advertising different capabilities: `SQLGetFunctions`, `SQLGetInfo(SQL_SCROLL_OPTIONS)`, and `SQLNativeSql` differ per connection |
+| ABI | `per_key_hello_advertisement_uses_a_second_mock_sidecar` | each key's hello advertisement comes from its own mock sidecar (`MOCK_SIDECAR_GET_INFO_VALUES` read at startup) |
+| ABI | `non_default_session_sends_set_env_attr_with_the_stored_odbc_version` | wire test: after `alloc_env` and before `alloc_connect`/`connect`, the non-default session sends `set_env_attr` with the environment's stored ODBC version |
+| ABI | `rollback_on_failed_alloc_connect_keeps_the_previous_binding` | a failed `alloc_connect` on the resolved session fails the connect and leaves the DBC on its previous binding |
+| ABI | `replay_rejection_fails_connect_and_leaves_the_dbc_bound_to_the_resolved_session` | a replay rejection fails the connect with the reply's SQLSTATE; DBC stays bound to the resolved session (unconnected) |
+| ABI | `reconnect_to_the_default_key_rebinds_and_replays` | after a non-default connect, a later connect to the default key rebinds and replays |
 | ABI | `environment_free_sends_free_env_on_every_session` | `SQLFreeHandle(ENV)` sends `free_env` on both open sessions |
 
-The ABI fixture needs a second-key helper. `DriverConfigFixture`
-(`crates/flex-odbc-test-support/src/driver_config.rs`) currently creates only
-the `flex-odbc` key and exposes `base()`/`dir()`/`set()`. The coder may extend
-`DriverConfigFixture` with a second-key helper (for example
-`add_driver_key(name)` returning a key handle with `set`/`set_u32`), or write
-the second key directly in `sdk/abi-tests/tests/common/mod.rs` using the
-registry API. If `DriverConfigFixture` is extended, the task's `touches` list
-must include `crates/flex-odbc-test-support/src/driver_config.rs`; the
-architect should confirm that widening.
+The ABI fixture extends `DriverConfigFixture`
+(`crates/flex-odbc-test-support/src/driver_config.rs`) with a second-key helper
+(for example `add_driver_key(name)` returning a key handle with
+`set`/`set_u32`/`set_property`). `sdk/abi-tests` has no `windows-sys`
+dependency, so writing the second key directly in
+`sdk/abi-tests/tests/common/mod.rs` is not implementable; the fixture extension
+is required. The follow-up task's `touches` list widens to include
+`crates/flex-odbc-test-support/src/driver_config.rs`.
 
 ### Mock sidecar
 
 No new mock mode is required. The existing mock sidecar covers the wire: the
-same `hello`/`alloc_env`/`alloc_connect`/`connect` sequence on each session's
-channel, `MOCK_SIDECAR_GET_INFO_VALUES` for per-key hello advertisement,
-`MOCK_SIDECAR_REPORT` for frame observation, and `MOCK_SIDECAR_SQLSTATE`/
-`MOCK_SIDECAR_MESSAGE` for rejection cases. The mock's `--exit-on-free-env`
-flag is used by the ABI fixture as today.
+same `hello`/`alloc_env`/`set_env_attr`/`alloc_connect`/`connect` sequence on
+each session's channel, `MOCK_SIDECAR_GET_INFO_VALUES` for per-key hello
+advertisement (read at startup; a second mock sidecar is required when the test
+needs different hello advertisements per key), `MOCK_SIDECAR_REPORT` for frame
+observation, and `MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE` for rejection
+cases. The mock's `--exit-on-free-env` flag is used by the ABI fixture as
+today.
 
 ### No SQL Server baseline
 
@@ -1051,10 +1397,12 @@ not run.
 
 - `docs/developer/grpc-deployment.md`: configuration comes from the resolved
   ODBCINST.INI driver key per connection (explicit `DRIVER=`, DSN `Driver=`,
-  `flex-odbc` fallback); each driver key has its own endpoint/launch/TLS/auth,
-  `SqlGetInfo` overrides, hello advertisement, and `SqlDialect`; the default
-  `flex-odbc` session is established at `SQLAllocHandle(ENV)`; a non-default
-  key's session is established at connect; `SQL_DRIVER_NAME` stays
+  `flex-odbc` fallback); the driver key is the canonical registry subkey name;
+  each driver key has its own endpoint/launch/TLS/auth, `SqlGetInfo` overrides,
+  hello advertisement, and `SqlDialect`; the default `flex-odbc` session is
+  established at `SQLAllocHandle(ENV)`; a non-default key's session is
+  established at connect; snapshot timing (default at ENV allocation,
+  non-default at first session establishment); `SQL_DRIVER_NAME` stays
   `"flex_odbc.dll"` unless overridden.
 - `BUILD.md` lines 426-433: the ODBCINST.INI key name follows the driver
   (`ConfigDSN` `lpszDriver`, connection `DRIVER` keyword or resolved DSN
@@ -1068,13 +1416,15 @@ not run.
 `sdk/src/odbc/handles/channel.rs` (if the session split needs it),
 `sdk/src/odbc/handles/connection.rs` (if the binding/replay state needs it),
 `sdk/src/odbc/connect.rs`, `sdk/src/odbc/ffi/connection.rs`,
+`sdk/src/odbc/ffi/env.rs`, `sdk/src/odbc/ffi/common.rs`,
 `sdk/src/odbc/setup_glue.rs`, `sdk/src/odbc/enumerate.rs`,
-`sdk/src/odbc/info.rs`, `sdk/src/odbc/attributes.rs` (if the replay record
-needs it), `sdk/abi-tests/tests/multi_driver_key.rs` (new),
-`sdk/abi-tests/tests/common/mod.rs`, `crates/flex-odbc-test-support/src/driver_config.rs`
-(second-key fixture helper; confirm with the architect),
-`docs/developer/grpc-deployment.md`, `BUILD.md`. No `proto/`, `samples/`,
-`scripts/`, `test-data/expected/*`, `tools/sqlserver-baseline/`, or
+`sdk/src/odbc/info.rs`, `sdk/src/odbc/functions.rs`,
+`sdk/src/odbc/attributes.rs` (if the replay record needs it),
+`sdk/src/launcher.rs`, `sdk/abi-tests/tests/multi_driver_key.rs` (new),
+`sdk/abi-tests/tests/common/mod.rs`,
+`crates/flex-odbc-test-support/src/driver_config.rs` (required second-key
+fixture helper), `docs/developer/grpc-deployment.md`, `BUILD.md`. No `proto/`,
+`samples/`, `scripts/`, `test-data/expected/*`, `tools/sqlserver-baseline/`, or
 `REQUIRED_SCENARIOS` change.
 
 ## Expected outcomes
@@ -1085,51 +1435,70 @@ an ADR decision, or the frozen contract above. `Match` is exact unless stated.
 | Call / case | Return | SQLSTATE | Match |
 |---|---|---|---|
 | `SQLAllocHandle(ENV)`, default `flex-odbc` key valid | `SQL_SUCCESS` | — | default session established |
-| `SQLAllocHandle(ENV)`, default key missing | `SQL_SUCCESS` | — | host-only env; stored `IM002` |
-| `SQLAllocHandle(ENV)`, default key unusable | `SQL_SUCCESS` | — | host-only env; stored `IM001` |
+| `SQLAllocHandle(ENV)`, default key missing | `SQL_SUCCESS` | — | host-only env; stored `IM002`; non-default key connect still succeeds |
+| `SQLAllocHandle(ENV)`, default key unusable | `SQL_SUCCESS` | — | host-only env; stored `IM001`; non-default key connect still succeeds |
+| `SQLAllocHandle(ENV)`, default key launch failure | `SQL_ERROR` | — | no handle; no connection of any key |
+| `SQLAllocHandle(ENV)`, default key transport/handshake failure | `SQL_SUCCESS` | — | host-only env; stored `08001`/`HY000`; non-default key connect still succeeds |
 | `SQLAllocHandle(DBC)` on default session | `SQL_SUCCESS` | — | `alloc_connect` on default session; DBC bound to default |
 | `SQLAllocHandle(DBC)` on host-only default env | `SQL_SUCCESS` | — | host-only DBC id 0; bound to default |
-| `SQLConnect` DSN `Driver=` = second key | `SQL_SUCCESS` | — | second session; `alloc_connect` + `connect` on it; default connection released with `free_connect` |
+| `SQLConnect` DSN `Driver=` = second key | `SQL_SUCCESS` | — | second session; `set_env_attr` with stored ODBC version after `alloc_env` before `alloc_connect`; `alloc_connect` + `connect` on it; default connection released with `free_connect` |
 | `SQLConnect` DSN `Driver=` = `flex-odbc` | `SQL_SUCCESS` | — | default session; no new session |
 | `SQLConnect` DSN missing/unregistered/no `Driver=` | sidecar outcome | — | default session; no new session |
-| `SQLConnect` empty server | `SQL_ERROR` | `IM002` | before driver-key resolution |
+| `SQLConnect` DSN registry read error | sidecar outcome | — | no identifier; default session |
+| `SQLConnect` `ServerName="DEFAULT"` | sidecar outcome | — | ordinary DSN name (`Default` section); no driver-side Default fallback |
+| `SQLConnect` empty server | `SQL_ERROR` | `IM002` | resolves to default key; config-failed default env reports stored failure first (phase-6 unchanged) |
 | `SQLDriverConnect` explicit `DRIVER=<second key>` | `SQL_SUCCESS` | — | second session |
 | `SQLDriverConnect` explicit `DRIVER=<DLL path>` matching second key's `Driver` value | `SQL_SUCCESS` | — | second session |
+| `SQLDriverConnect` `DRIVER=FLEX-ODBC-ALT` vs `flex-odbc-alt` | `SQL_SUCCESS` | — | canonical subkey name; one session and one launch key |
 | `SQLDriverConnect` blank `DRIVER=` with `DSN=` whose `Driver=` is second key | `SQL_SUCCESS` | — | default session; DSN lookup suppressed |
 | `SQLDriverConnect` `DRIVER=<second key>;DSN=<dsn with Driver=flex-odbc>` | `SQL_SUCCESS` | — | second key wins |
 | `SQLDriverConnect` `DSN=<dsn with Driver=second key>` | `SQL_SUCCESS` | — | second session |
 | `SQLDriverConnect` no `DRIVER`/`DSN` | `SQL_SUCCESS` | — | default session |
 | `SQLDriverConnect` unparseable string | `SQL_SUCCESS` | — | default session |
-| `SQLDriverConnect` already open | `SQL_ERROR` | `08002` | before driver-key resolution |
-| `SQLDriverConnect` empty string | `SQL_ERROR` | `08001` | before driver-key resolution |
-| Non-default key missing | `SQL_ERROR` | `IM002` | on DBC; no session cached |
-| Non-default key unusable | `SQL_ERROR` | `IM001` | on DBC; no session cached |
+| `SQLDriverConnect` `FILEDSN=`-only string | `SQL_SUCCESS` | — | no identifier; default session |
+| `SQLDriverConnect` already open | `SQL_ERROR` | `08002` | applies to every connect |
+| `SQLDriverConnect` empty string | `SQL_ERROR` | `08001` | resolves to default key; config-failed default env reports stored failure first (phase-6 unchanged) |
+| Unregistered second identifier (description or path) | `SQL_SUCCESS` | — | `flex-odbc` fallback; default session; no new wire frame |
+| Non-default key setup-only (no connection values) | `SQL_ERROR` | `IM002` | on DBC; no session cached |
+| Non-default key unusable (connection values present but invalid) | `SQL_ERROR` | `IM001` | on DBC; no session cached |
 | Non-default key transport/handshake failure | `SQL_ERROR` | `08001` or `HY000` | on DBC; no session cached |
 | Non-default key launch failure | `SQL_ERROR` | `08001` | on DBC; no session cached |
 | Missing default key + registered second key | `SQL_SUCCESS` (second key) | — | ENV host-only; second-key connect succeeds; default-key connect reports stored `IM002` |
 | Unusable default key + registered second key | `SQL_SUCCESS` (second key) | — | ENV host-only; second-key connect succeeds; default-key connect reports stored `IM001` |
+| Config-failed default env + empty input | `SQL_ERROR` | stored `IM002`/`IM001` | phase-6 unchanged; stored failure before `08002`/empty-input checks |
+| Config-failed default env + valid second key | `SQL_SUCCESS` | — | connect succeeds; stored default failure skipped |
 | Two connections under one env, one per key | `SQL_SUCCESS` | — | each sees its own `SqlGetInfo` override and `SqlDialect` normalization; `SQL_DRIVER_NAME` `"flex_odbc.dll"` on both unless overridden |
+| Two mock sidecars with different capabilities | `SQL_SUCCESS` | — | `SQLGetFunctions`, `SQLGetInfo(SQL_SCROLL_OPTIONS)`, and `SQLNativeSql` differ per connection |
 | Pre-connect `SQLSetConnectAttr` forwarded set, then connect to second key | `SQL_SUCCESS` | — | replay in order after `alloc_connect` before `connect`; pre-connect `SQLGetConnectAttr` reads back from default session |
-| Replay rejection | `SQL_ERROR` | reply's SQLSTATE | connect fails |
-| `SQLSetConnectAttr` after connect | `SQL_SUCCESS` | — | bound session |
-| `SQLGetInfo` before connect | `SQL_SUCCESS` | — | default session's overrides/advertisement; host-owned values available |
+| Pre-connect forwarded set on host-only default session | `SQL_ERROR` | existing transport SQLSTATE (`IpcError::Closed`) | not recorded; not replayed |
+| Replay rejection | `SQL_ERROR` | reply's SQLSTATE | connect fails; DBC bound to resolved session (unconnected); deviation from reference (`IM006`/`SQL_SUCCESS_WITH_INFO`) |
+| Failed `alloc_connect` on non-default session | `SQL_ERROR` | mapped SQLSTATE | DBC stays bound to previous session (rollback) |
+| Connect failure after binding | `SQL_ERROR` | mapped SQLSTATE | DBC bound to resolved session (unconnected) |
+| Reconnect to default key after non-default | `SQL_SUCCESS` | — | `alloc_connect` on default session; `free_connect` on non-default; binds; replays |
+| `SQLSetConnectAttr` after connect | `SQL_SUCCESS` | — | bound session; not recorded |
+| `SQLGetInfo` before connect | `SQL_SUCCESS` | — | default session's overrides/advertisement; host-owned values available; DM pre-connect probe sees default session only |
 | `SQLGetInfo` after disconnect | `SQL_ERROR` | `08003` | except `SQL_ODBC_VER` |
 | `SQLGetInfo(SQL_DRIVER_NAME)` | `SQL_SUCCESS` | — | `"flex_odbc.dll"` on both keys; per-key override wins |
 | `SQLGetInfo(SQL_DBMS_NAME/VER)` | `SQL_SUCCESS` | — | bound session's sidecar; `DbmsCache` cleared on disconnect/rebind |
 | `SQLGetInfo(SQL_TXN_CAPABLE)` | `SQL_SUCCESS` | — | bound session's sidecar/override |
-| `SQLFreeHandle(ENV)` with two open sessions | `SQL_SUCCESS` | — | `free_env` on both; channels closed; idle-closed session sends nothing |
+| `SQLGetInfo(SQL_SCROLL_OPTIONS)` | `SQL_SUCCESS` | — | bound session's capabilities |
+| `SQLGetFunctions` | `SQL_SUCCESS` | — | bound session's `unimplemented_functions()` |
+| `SQLNativeSql` | `SQL_SUCCESS` | — | bound session's raw mode |
+| Non-default session establishment | `SQL_SUCCESS` | — | `set_env_attr` with stored ODBC version after `alloc_env` before `alloc_connect`/`connect` |
+| `SQLFreeHandle(ENV)` with two open sessions | `SQL_SUCCESS` | — | `free_env` on both; channels closed; idle-closed session sends nothing; each session own handshake deadline |
 | `SQLFreeHandle(ENV)` with live connections | `SQL_ERROR` | `HY010` | unchanged |
-| `SQLDisconnect` on second-key DBC | `SQL_SUCCESS` | — | bound session |
-| `SQLFreeHandle(DBC)` on second-key DBC | `SQL_SUCCESS` | — | bound session connection released |
+| `SQLDisconnect` on second-key DBC | `SQL_SUCCESS` | — | bound session; DBC stays bound to session and connection id; reconnect same key reuses; reconnect another key rebinds |
+| `SQLFreeHandle(DBC)` on second-key DBC | `SQL_SUCCESS` | — | bound session connection released; pre-connect record cleared |
 | `SQLAllocHandle(STMT)` on second-key DBC | `SQL_SUCCESS` | — | bound session |
 | `SQLExecDirect` on second-key DBC | `SQL_SUCCESS` | — | bound session channel and connection id |
+| Process idle stop vs channel idle close | — | — | distinct mechanisms: `SidecarIdleTimeoutMs` (ADR 0021 decision 3) vs `TransportIdleTimeoutMs` (ADR 0007 decision 5) |
 
 ## Replay plan
 
 - `DriverApi` methods needed: none new. The ABI tests use `SQLAllocHandle`,
   `SQLSetEnvAttr`, `SQLConnect`, `SQLDriverConnect`, `SQLSetConnectAttr`,
-  `SQLGetConnectAttr`, `SQLGetInfo`, `SQLExecDirect`, `SQLDisconnect`, and
-  `SQLFreeHandle` as they exist.
+  `SQLGetConnectAttr`, `SQLGetInfo`, `SQLGetFunctions`, `SQLNativeSql`,
+  `SQLExecDirect`, `SQLDisconnect`, and `SQLFreeHandle` as they exist.
 - Replay test location and scenario filter: **no `function_baselines.json`
   scenario is added**, so no `PENDING_REPLAY` entry, no golden-list change, and
   no `REQUIRED_SCENARIOS` change. The new coverage lives in `sdk/` unit tests
@@ -1139,8 +1508,11 @@ an ADR decision, or the frozen contract above. `Match` is exact unless stated.
   reviewer does not look for a baseline diff.
 - Assertions: exact SQLSTATE and return code; exact `SQL_DRIVER_NAME`
   `"flex_odbc.dll"`; exact per-key override and `SqlDialect` normalization;
-  exact frame order (`alloc_connect`, replay, `connect`; `free_connect` on the
-  default session). No server message text is matched.
+  exact frame order (`set_env_attr` with stored ODBC version after `alloc_env`
+  before `alloc_connect`; `alloc_connect`, replay, `connect`; `free_connect` on
+  the released connection object; `free_env` on every open session); canonical
+  driver key casing; rollback and rebind state. No server message text is
+  matched.
 
 ## Conflicts / pending
 
@@ -1158,20 +1530,30 @@ an ADR decision, or the frozen contract above. `Match` is exact unless stated.
   request. The frozen design amends it: the host resolves the connection's
   driver key first (which may read ODBC.INI for a `DSN=`), and reports the
   stored default failure when the resolved key is the default key; no sidecar
-  request is sent on the default session. The observable behavior for a DBC
-  whose connection resolves to the default key is unchanged. The phase-6 spec
-  should be amended in the implementation task (or by the architect) to record
-  this order.
+  request is sent on the default session. The amended order: resolve the
+  connection's driver key first; if the resolved key is the default key, report
+  the stored default config failure before the already-open `08002` and
+  empty-input checks, exactly as the phase-6 rule requires (an empty connection
+  string and an empty `SQLConnect` `ServerName` resolve to the default key, so
+  a config-failed default environment reports the stored failure for them —
+  unchanged); if the resolved key is non-default, skip the stored default
+  failure and proceed. The already-open `08002` check applies to every connect.
+  `SQLConnect`/`SQLConnectW`'s `report_config_failure` and `plan_connect`'s
+  `connect_precheck_error` move after driver-key resolution (or take the
+  resolved key), so a host-only default environment with a valid second key can
+  connect via `SQLDriverConnect` and the Test button. The observable behavior
+  for a DBC whose connection resolves to the default key is unchanged. The
+  phase-6 spec should be amended in the implementation task (or by the
+  architect) to record this order.
 - **DM `DRIVER=` description vs DLL path.** The reference describes the
   `DRIVER` keyword as "Description of the driver as returned by the SQLDrivers
-  function." The host's `resolve_driver_key` also accepts a path-like
-  identifier (contains `\` or `/`, or ends `.dll`) and matches a subkey's
-  `Driver` value case-insensitively. This is the existing `BUILD.md` rule
-  (lines 426-433) and is kept; a description that is a direct subkey name
-  resolves directly. No reference conflict: the reference's Driver Manager
-  loads the driver by the `DRIVER` keyword's registry entry, and the host's
-  path matching is a compatibility extension for callers that pass the DLL
-  path.
+  function" (the ODBCINST.INI subkey name). The host's `resolve_driver_key`
+  also accepts a path-like identifier (contains `\` or `/`, or ends `.dll`) and
+  matches a subkey's `Driver` value case-insensitively. This is the existing
+  `BUILD.md` rule (lines 426-433) and is kept; a description that is a direct
+  subkey name resolves directly. The reference's Driver Manager loads the
+  driver by the `DRIVER` keyword's registry entry, and the host's path matching
+  is a compatibility extension for callers that pass the DLL path.
 - **`SQLConnect` DSN `Driver=`.** The reference's `SQLConnect` Driver Manager
   Guidelines say the Driver Manager locates the data source specification and
   connects to the associated driver, and "After it is connected to by the
@@ -1182,69 +1564,129 @@ an ADR decision, or the frozen contract above. `Match` is exact unless stated.
   DSN's `Driver=` value to select the driver key. This follows the reference's
   "driver can locate its corresponding data source specification" sentence;
   the host is the driver in the direct-FFI path.
-- **`SQLSetConnectAttr` persistence vs replay.** The reference says attributes
-  successfully set before connect persist even if `SQLSetConnectAttr` fails in
-  the driver when the application connects, and a driver-specific attribute
-  persists even if the application connects to a different driver. The frozen
-  design records only successful forwarded sets and replays them on a rebind;
-  a replay rejection fails the connect with the reply's SQLSTATE. This is the
-  host's chosen behavior for the multi-session model; it does not change the
-  default-key path.
-- **`SQLAllocHandle` DM call timing.** The reference says the Driver Manager
-  calls the driver's `SQLAllocHandle(ENV)` and `SQLAllocHandle(DBC)` at the
-  first connect, not at the application's `SQLAllocHandle`. The host allocates
-  the default session at `SQLAllocHandle(ENV)` and binds the DBC to the default
-  session at `SQLAllocHandle(DBC)`; a non-default session is established at
-  connect. This is the existing host model (ADR 0001) and is unchanged for the
-  default key.
-- **`SQLGetInfo` connection-scoped rule.** The reference says all calls to
-  `SQLGetInfo` require an open connection except `SQL_ODBC_VER`. The host
-  answers host-owned values on an allocated-but-never-connected DBC for the
-  Windows DM's pre-connect classification probe, and `08003` after a later
-  disconnect except `SQL_ODBC_VER` (existing phase-4 spec). The frozen design
-  keeps this; before connect the default session's overrides/advertisement are
-  used.
+- **`SQLSetConnectAttr` persistence vs replay (documented deviation).** The
+  reference says attributes successfully set before connect persist even if
+  `SQLSetConnectAttr` fails in the driver when the application connects, and a
+  driver-specific attribute persists even if the application connects to a
+  different driver; the DM returns `SQL_SUCCESS_WITH_INFO`/`IM006` for the
+  connection function. The frozen design records only successful forwarded sets
+  and replays them on a rebind; a replay rejection on the resolved session
+  fails the connect with the reply's SQLSTATE. This is the host's chosen
+  behavior for the multi-session model; it does not change the default-key
+  path.
+- **Immediate pre-connect forwarding vs DM deferral.** The reference's DM
+  defers the driver's `SQLSetConnectAttr` to connect. The host forwards
+  pre-connect `SQLSetConnectAttr` immediately to the default session; this is
+  the existing direct-FFI host behavior, preserved for the immediate verdict
+  and pre-connect `SQLGetConnectAttr` read-back.
+- **Unregistered identifier fallback vs DM `IM003`.** The reference DM returns
+  `IM003` for an unregistered `DRIVER` keyword. The host's `flex-odbc` fallback
+  for an unregistered identifier (description or path) is a direct-FFI host
+  compatibility choice (existing `resolve_driver_key` rule and `BUILD.md`),
+  not the reference DM's `IM003`.
+- **Default data source fallback vs DM.** The Default data source fallback is
+  DM-owned (ADR 0005 §6). The host's `flex-odbc` fallback for a missing or
+  unregistered DSN is a direct-FFI deviation. `DSN=DEFAULT` is an ordinary DSN
+  name (`Default` section) with no driver-side Default fallback.
+- **FILEDSN resolution is DM-owned.** ADR 0014 makes file DSN resolution
+  DM-owned; the host does not resolve file DSNs, so a `FILEDSN=`-only string
+  yields no identifier and falls back to `flex-odbc` (direct-FFI deviation).
+- **Host-chosen SQLSTATE mappings.** `IM001`/`IM002` are the phase-6 frozen
+  host mappings (present-but-unusable vs absent config); `08001`/`HY000` are
+  the ADR 0001 §4 / ADR 0007 transport/handshake mappings. They are host-chosen
+  mappings, not the reference's definitions of `IM001`/`IM002` (which are DM
+  SQLSTATEs).
+- **`SQLAllocHandle` DM call timing (host model deviation).** The reference
+  says the Driver Manager calls the driver's `SQLAllocHandle(ENV)` and
+  `SQLAllocHandle(DBC)` at the first connect, not at the application's
+  `SQLAllocHandle`. The host allocates the default session at
+  `SQLAllocHandle(ENV)` and binds the DBC to the default session at
+  `SQLAllocHandle(DBC)`; a non-default session is established at connect. This
+  is the existing host model (ADR 0001) and is unchanged for the default key.
+- **`SQLGetInfo` connection-scoped rule and DM pre-connect probe.** The
+  reference says all calls to `SQLGetInfo` require an open connection except
+  `SQL_ODBC_VER`. The host answers host-owned values on an
+  allocated-but-never-connected DBC for the Windows DM's pre-connect
+  classification probe, and `08003` after a later disconnect except
+  `SQL_ODBC_VER` (existing phase-4 spec). The frozen design keeps this; before
+  connect the default session's overrides/advertisement are used. The DM's
+  pre-connect probe sees the default session's overrides/advertisement; a
+  non-default key's `SqlGetInfo.SQL_DRIVER_ODBC_VER` override is not visible to
+  the DM's pre-connect classification (the DM classifies the driver DLL, which
+  is the same `flex_odbc.dll` for every key).
 - **No capture conflict.** There is no SQL Server capture for any part, so no
   capture can contradict the reference and no `PENDING_REPLAY` entry exists.
-- **Fixture touches question for the architect.** The ABI tests need a second
-  driver key under the test ODBCINST root. `DriverConfigFixture` in
+- **Fixture extension required.** The ABI tests need a second driver key under
+  the test ODBCINST root. `DriverConfigFixture` in
   `crates/flex-odbc-test-support/src/driver_config.rs` currently creates only
-  the `flex-odbc` key. The implementation task's `touches` list does not
-  include that crate; the architect should confirm whether the coder may extend
-  `DriverConfigFixture` or should write the second key directly in
-  `sdk/abi-tests/tests/common/mod.rs`.
+  the `flex-odbc` key. The fixture is extended with a second-key helper;
+  `sdk/abi-tests` has no `windows-sys` dependency, so writing the second key
+  directly in `sdk/abi-tests/tests/common/mod.rs` is not implementable. The
+  follow-up task's `touches` list widens to include
+  `crates/flex-odbc-test-support/src/driver_config.rs`.
 
 ## Acceptance criteria
 
 - Part 1: one shared resolution function in `sdk/src/config.rs`; explicit
   `DRIVER=` wins over DSN `Driver=`; blank `DRIVER=` suppresses the DSN lookup
-  and resolves to `flex-odbc`; path-like identifiers match a subkey's `Driver`
-  value case-insensitively; unregistered identifiers fall back to `flex-odbc`.
+  and resolves to `flex-odbc`; the phase-6 §G presence-based rule applies
+  regardless of keyword order; repeated keywords use the first occurrence;
+  path-like identifiers match a subkey's `Driver` value case-insensitively;
+  unregistered identifiers fall back to `flex-odbc`; the driver key is the
+  canonical registry subkey name; a load-by-resolved-location function reads
+  the subkey without re-resolving; snapshot timing is default at
+  `SQLAllocHandle(ENV)` and non-default at first session establishment; DSN
+  registry read error, `ServerName="DEFAULT"`, and `FILEDSN=`-only yield no
+  identifier.
 - Part 2: the environment keeps one session per driver key; the default
-  `flex-odbc` session is established at `SQLAllocHandle(ENV)`; a non-default
-  session is established at connect and reused; a failed establishment is not
-  cached; `SQLFreeHandle(ENV)` sends `free_env` on every open session and
-  closes every channel; live connections remain `HY010`; per-session
-  serialization; launcher keys are per driver key and released on free/drop.
+  `flex-odbc` session is established at `SQLAllocHandle(ENV)`; a default-key
+  launch failure fails allocation, while a default-key discovery/config-defect/
+  transport/handshake failure leaves the env host-only and does not block a
+  non-default key; a non-default session is established at connect and reused;
+  after `alloc_env` and before `alloc_connect`/`connect` it sends `set_env_attr`
+  with the stored ODBC version; a failed establishment is not cached;
+  `SQLFreeHandle(ENV)` sends `free_env` on every open session and closes every
+  channel, each session with its own handshake deadline; live connections
+  remain `HY010`; per-session serialization; per-session request-id counter;
+  `connection_connected`/`connection_disconnected` route to the bound session;
+  launcher keys are per driver key and released once per session on free/drop;
+  process idle stop and per-channel idle close are distinct.
 - Part 3: `SQLAllocHandle(DBC)` binds to the default session; a non-default
-  connect sends `alloc_connect` on the resolved session, binds the DBC, and
-  releases the default connection with best-effort `free_connect`; a failed
-  `alloc_connect` keeps the default binding; pre-connect forwarded sets are
-  recorded and replayed in order after `alloc_connect` before `connect`; a
-  replay rejection fails with the reply's SQLSTATE.
+  connect sends `alloc_connect` on the resolved session, binds the DBC, clears
+  `DbmsCache`, and releases the old connection with best-effort `free_connect`
+  (only when the old session is open and the old id is non-zero); a failed
+  `alloc_connect` rolls back to the previous binding; a replay rejection or
+  `connect` failure leaves the DBC bound to the resolved session (unconnected);
+  a later connect to the default key rebinds and replays; `SQLDisconnect`
+  retains the binding and reconnect to the same key reuses it; pre-connect
+  forwarded sets are recorded only while not connected, cleared on
+  `SQLFreeHandle(DBC)`, and replayed in order after `alloc_connect` before
+  `connect`; a replay rejection fails with the reply's SQLSTATE (documented
+  deviation); a pre-connect forwarded set on a host-only default session fails
+  with the existing `request_attribute` mapping and is not recorded or
+  replayed.
 - Part 4: the bound session's plan, `SqlGetInfo` overrides, hello
-  advertisement, and `SqlDialect` apply to the connection; the connection-string
-  `SqlDialect` override still wins; `SQL_DRIVER_NAME` stays `"flex_odbc.dll"`
-  unless overridden; `DbmsCache` is cleared on disconnect and rebind.
+  advertisement, and `SqlDialect` apply to the connection; every capability
+  read resolves through the bound session; the connection-string `SqlDialect`
+  override still wins; `SQL_DRIVER_NAME` stays `"flex_odbc.dll"` unless
+  overridden; `DbmsCache` is cleared on disconnect and rebind; the DM
+  pre-connect probe sees the default session only.
 - Part 5: existing DSNs/connection strings naming `flex-odbc`, no driver, or an
-  unregistered driver behave as today; a missing/unusable default key does not
-  block a registered second key; the stored default failure applies only to
-  the default key; `IM002`/`IM001`/`08001`/`HY000` are reported on the
-  connecting DBC for a non-default key; no wire protocol change.
+  unregistered driver behave as today; an unregistered second identifier falls
+  back to `flex-odbc`; a setup-only second key reports `IM002`; an unusable
+  second key reports `IM001`; a missing/unusable default key does not block a
+  registered second key; the stored default failure applies only to the
+  default key and precedes `08002`/empty-input checks for it; a config-failed
+  default env with a valid second key connects; `IM002`/`IM001`/`08001`/`HY000`
+  are reported on the connecting DBC for a non-default key; no wire protocol
+  change.
 - Part 6: `ConfigDSN`/`ConfigDSNW` use `lpszDriver`; the connect prompt uses
   `select_driver_identifier`; the Test button includes `DRIVER=<request.driver>`;
-  the enumeration probe binds to `request.driver`.
-- Part 7: the unit and ABI tests above pass; `docs/developer/grpc-deployment.md`
-  and `BUILD.md` are updated; no `test-data/expected/*`,
-  `tools/sqlserver-baseline/`, or `REQUIRED_SCENARIOS` change; gate green; one
-  PR.
+  the enumeration probe binds to `request.driver`; `report_config_failure` and
+  `connect_precheck_error` run after driver-key resolution.
+- Part 7: the unit and ABI tests above pass (including the two-sidecar
+  capability test, the per-key hello advertisement test with a second mock
+  sidecar, and the `set_env_attr` wire test); `DriverConfigFixture` is extended
+  with a second-key helper; `docs/developer/grpc-deployment.md` and `BUILD.md`
+  are updated; no `test-data/expected/*`, `tools/sqlserver-baseline/`, or
+  `REQUIRED_SCENARIOS` change; gate green; one PR.
