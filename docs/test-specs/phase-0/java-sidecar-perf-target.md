@@ -637,9 +637,8 @@ the `sidecar` command string, the machine tag (including `target`, `transport`,
 `sidecar`), the 12 phase p95 values (including `sidecar.calibrate.cpu`), and a
 top-level `tolerance_percent: 50.0`. It is regenerated on the calibration
 machine with the 12-phase workload; the runner-tagged DM baseline
-(`tools/perf/baselines/java-h2-dm.json`) stays at 11 phases with
-`sidecar.env.parallel` until the operator refreshes it (see
-`perf-dm-nightly.md`).
+(`tools/perf/baselines/java-h2-dm.json`) is operator-refreshed and carries 12
+phases with `sidecar.calibrate.cpu` (see `perf-dm-nightly.md`).
 
 Generation (the architect runs this after implementation, with the jar built
 and `java` on `PATH`):
@@ -863,16 +862,16 @@ Per-scenario outcome:
   test target is a faithful protocol double, not a row-for-row Java clone. The
   two customers queries are the only row-level parity requirement, and they are
   exact.
-- **Calibrator preference list and legacy DM baseline.** `compare` takes
+- **Calibrator preference list and refreshed DM baseline.** `compare` takes
   `["sidecar.calibrate.cpu", "sidecar.env.parallel"]` and picks the first name
   present in both the run and the baseline. `java-h2.json` is regenerated on
   this machine with 12 phases and `sidecar.calibrate.cpu`;
   `tools/perf/baselines/java-h2-dm.json` is runner-tagged and operator-refreshed
-  (DM registration needs elevation), so it stays at 11 phases with
-  `sidecar.env.parallel` until then and the nightly keeps normalizing by
-  `sidecar.env.parallel`. If no candidate is present in both, the runtime error
-  names the side lacking a candidate; if each side has a different candidate,
-  it names both.
+  (DM registration needs elevation) and carries 12 phases with
+  `sidecar.calibrate.cpu`, so the nightly normalizes by the new calibrator and
+  `sidecar.env.parallel` is compared and gated. If no candidate is present in
+  both, the runtime error names the side lacking a candidate; if each side has
+  a different candidate, it names both.
 - **Naming.** The tool's target value is `sidecar` (the contract and ADR 0016
   §2 call the mode "a sidecar command line" / `--target <sidecar>`); the
   script's user-facing `-Target` value is `java/h2` and maps to
