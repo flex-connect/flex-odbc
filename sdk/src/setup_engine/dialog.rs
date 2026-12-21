@@ -1561,6 +1561,7 @@ mod win32 {
             // SAFETY: this call's registration is unused because no window was
             // created.
             unsafe { class.unregister() };
+            release_font(&state);
             return state.model.borrow().cancel();
         }
         #[cfg(test)]
@@ -4551,6 +4552,45 @@ mod win32 {
         }
 
         #[test]
+        fn push_button_keeps_default_painting_on_wm_ctlcolorbtn() {
+            let _reset = SeamReset::new();
+            let dialog_plan = plan(Mode::Add, Some("Sales"));
+            let (mut tester, mut enumerator) = scripted();
+            with_dialog(
+                &dialog_plan,
+                &mut tester,
+                &mut enumerator,
+                "push_button_btn_color",
+                700,
+                |hwnd, state| {
+                    // SAFETY: GetSysColorBrush has no preconditions.
+                    let background = unsafe { GetSysColorBrush(COLOR_WINDOW) };
+                    assert!(!background.is_null());
+                    // SAFETY: a null reference DC creates a memory DC.
+                    let hdc = unsafe { CreateCompatibleDC(ptr::null_mut()) };
+                    assert!(!hdc.is_null());
+                    let terminal = state.terminal.get();
+                    assert!(!terminal.is_null());
+                    let style = style_of(terminal);
+                    let kind = style & BS_TYPEMASK;
+                    assert!(kind == BS_PUSHBUTTON || kind == BS_DEFPUSHBUTTON);
+                    // SAFETY: hwnd, hdc, and terminal are live.
+                    let result = unsafe {
+                        SendMessageW(hwnd, WM_CTLCOLORBTN, hdc as WPARAM, terminal as LPARAM)
+                    };
+                    assert_ne!(
+                        result, background as LRESULT,
+                        "a push button keeps default painting, not the dialog background"
+                    );
+                    // SAFETY: hdc is the memory DC created above.
+                    unsafe {
+                        DeleteDC(hdc);
+                    }
+                },
+            );
+        }
+
+        #[test]
         fn label_column_width_is_content_aware() {
             let _reset = SeamReset::new();
             assert_eq!(label_column_width(&[]), MIN_LABEL_WIDTH);
@@ -5183,6 +5223,65 @@ mod win32 {
                     assert!(state.status_top.get() + long_height <= state.button_y.get());
                     let button_rect = relative_rect(hwnd, state.terminal.get());
                     assert!(status_rect.bottom <= button_rect.top);
+                },
+            );
+        }
+
+        #[test]
+        fn status_scrollbar_clears_when_a_long_status_shrinks_back() {
+            let _reset = SeamReset::new();
+            let mut dialog_plan = plan(Mode::Add, Some("Sales"));
+            dialog_plan.values = values(&[("Server", "db")]);
+            let long_message = (0..30)
+                .map(|index| format!("line {index}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut tester = ScriptedConnectionTester::new([
+                TestOutcome::Failed {
+                    sql_state: None,
+                    message: long_message,
+                },
+                TestOutcome::Success,
+            ]);
+            let mut enumerator = ScriptedEnumerator::new(Vec::<EnumerateOutcome>::new());
+            with_dialog(
+                &dialog_plan,
+                &mut tester,
+                &mut enumerator,
+                "status_scrollbar_clears",
+                700,
+                |hwnd, state| {
+                    let status = state.status.get();
+                    let line_height = state.line_height.get();
+                    click(hwnd, TEST_ID);
+                    let long_height = MAX_STATUS_LINES * line_height;
+                    assert_eq!(state.status_height.get(), long_height);
+                    assert_ne!(style_of(status) & WS_VSCROLL, 0, "long status scrollable");
+                    let long_rect = relative_rect(hwnd, status);
+                    assert_eq!(long_rect.bottom - long_rect.top, long_height);
+                    let long_client = client_size(hwnd).1;
+
+                    click(hwnd, TEST_ID);
+                    assert_eq!(normalized_text(status), "Connection succeeded.");
+                    assert_eq!(
+                        state.status_height.get(),
+                        line_height,
+                        "short status row shrinks back"
+                    );
+                    assert_eq!(
+                        style_of(status) & WS_VSCROLL,
+                        0,
+                        "short status clears WS_VSCROLL"
+                    );
+                    let short_rect = relative_rect(hwnd, status);
+                    assert_eq!(short_rect.top, state.status_top.get());
+                    assert_eq!(short_rect.bottom - short_rect.top, line_height);
+                    let short_client = client_size(hwnd).1;
+                    assert!(
+                        short_client < long_client,
+                        "window shrinks back with the status row"
+                    );
+                    assert_eq!(short_client, state.button_y.get() + CONTROL_HEIGHT + MARGIN);
                 },
             );
         }
