@@ -16,12 +16,14 @@ on:
       - '**.md'
       - 'docs/**'
       - 'test-data/**'
+      - 'tools/client-simulator/power-bi/**'
   push:
     branches: [main]
     paths-ignore:
       - '**.md'
       - 'docs/**'
       - 'test-data/**'
+      - 'tools/client-simulator/power-bi/**'
   schedule:
     - cron: "47 4 * * 1"
   workflow_dispatch:

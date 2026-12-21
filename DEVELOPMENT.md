@@ -600,10 +600,10 @@ credential-free fixture (see `tools/client-simulator/README.md`,
 captured sequence directly (linked library or `flex_odbc.dll`) or through
 `odbc32.dll`. Direct replay is hermetic and reuses `SidecarConfig`; missing
 functions and DM-screened calls are PENDING, not failures. The checked-in
-fixtures are `test-data/power-bi/import/power-bi-import.json` and
-`test-data/power-bi/direct-query/power-bi-directquery.json`; the mock answers
+fixtures are `tools/client-simulator/power-bi/import/power-bi-import.json` and
+`tools/client-simulator/power-bi/direct-query/power-bi-directquery.json`; the mock answers
 the DirectQuery statements from `direct-query/direct-query-cases.json`. The
-scenario registry is `test-data/power-bi/scenarios.json`, and
+scenario registry is `tools/client-simulator/power-bi/scenarios.json`, and
 `scripts/replay-scenarios.ps1` replays every entry in its own process (serially
 or with `-Parallel`). `tests/replay_direct.rs` replays both fixtures against
 the mock. DM mode needs a

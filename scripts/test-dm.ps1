@@ -509,7 +509,7 @@ function Test-HarnessOutput {
 # CSV sample catalog does not accept the captured SQL Server text, so the replay
 # uses the fixture's sample mapping.
 function Invoke-ClientSimulator {
-    $arguments = @("replay", "--fixture", "test-data\power-bi\import\power-bi-import.json",
+    $arguments = @("replay", "--fixture", "tools\client-simulator\power-bi\import\power-bi-import.json",
         "--dm", "--dsn", $DsnName, "--sample-sql", "--strict")
     if ($script:TrustRoots) {
         # As in Invoke-Harness: inject the minted root into the DLL the Driver

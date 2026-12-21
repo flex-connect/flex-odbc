@@ -817,9 +817,8 @@ A sidecar that matches query text exactly—a query catalog, a dispatched case, 
 golden fixture—must key on the normalized text the host puts on the wire, not
 on the application's original T-SQL, and no lookup falls back to the raw text.
 The consumers rekeyed together are the mock's `REPLAY_CASES` and `GOLDEN_CASES`,
-the DirectQuery case fragments
-(`test-data/power-bi/direct-query/direct-query-cases.json`), all three sample
-catalogs, and this guide. The capture itself is unchanged.
+the DirectQuery case fragments (the mock's embedded `direct-query-cases.json`),
+all three sample catalogs, and this guide. The capture itself is unchanged.
 
 # 6. The request and response contract for every operation
 

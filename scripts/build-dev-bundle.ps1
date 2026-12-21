@@ -109,7 +109,6 @@ function Get-BundleRequiredEntries {
         'test-data/expected/query-baselines.json',
         'test-data/expected/parameter-baselines.json',
         'test-data/expected/sql-normalization.json',
-        'test-data/power-bi/scenarios.json',
         'samples/rust-sample/Cargo.toml',
         'samples/rust-sample/src/main.rs',
         'samples/rust-sample/src/lib.rs',
@@ -629,7 +628,6 @@ function Invoke-BundleSelfTest {
                     'test-data/customers.csv', 'test-data/orders.csv',
                     'test-data/expected/function-baselines.json', 'test-data/expected/query-baselines.json',
                     'test-data/expected/parameter-baselines.json', 'test-data/expected/sql-normalization.json',
-                    'test-data/power-bi/scenarios.json',
                     'samples/rust-sample/Cargo.toml', 'samples/rust-sample/src/main.rs',
                     'samples/rust-sample/src/lib.rs', 'samples/csharp-sample/src/Sidecar.csproj',
                     'samples/java-sample/pom.xml', 'proto/driver.proto', 'docs/developer/sidecar-guide.md')) {

@@ -235,9 +235,6 @@ mod tests {
     #[test]
     fn the_checked_in_manifest_lists_the_import_scenario() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("test-data")
             .join("power-bi")
             .join("scenarios.json");
         let scenarios = load(&manifest).expect("checked-in manifest loads");
@@ -248,8 +245,7 @@ mod tests {
         assert!(import.fixture.is_file(), "{}", import.fixture.display());
         assert!(
             import.fixture.ends_with(
-                Path::new("test-data")
-                    .join("power-bi")
+                Path::new("power-bi")
                     .join("import")
                     .join("power-bi-import.json")
             )

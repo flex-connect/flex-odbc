@@ -12,7 +12,7 @@ use crate::scenarios;
 use crate::trace::Trace;
 
 /// The manifest the scenario commands use when `--manifest` is omitted.
-const DEFAULT_MANIFEST: &str = "test-data/power-bi/scenarios.json";
+const DEFAULT_MANIFEST: &str = "tools/client-simulator/power-bi/scenarios.json";
 
 const USAGE: &str = "\
 client-simulator — replay captured ODBC application traces against flex-odbc

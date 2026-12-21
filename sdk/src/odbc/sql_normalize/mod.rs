@@ -1410,7 +1410,8 @@ mod tests {
             );
         }
 
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-data/power-bi");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tools/client-simulator/power-bi");
         let direct_query_path = root.join("direct-query/direct-query-cases.json");
         let direct_query: Value = serde_json::from_str(
             &std::fs::read_to_string(&direct_query_path)
