@@ -529,6 +529,32 @@ agent to top up only that lane with at most `-Count` add operations (default
 `2`), and refuses a proposal that names another lane or carries an update or a
 remove. The feeder below runs it this way.
 
+### Backlog consolidation
+
+`scripts/backlog-consolidate.ps1` is the proposal-only reconciliation pass for
+the deferred log and the queue. It reads the live queue, `docs/deferred/open.md`,
+the archive, the roadmap, and `.local/queue/backlog-scan.json` (when present),
+runs one `claude -p` process, validates the agent's JSON, and writes a standard
+queue proposal under `proposals/` plus a report under `consolidate-reports/`
+with the proposed deferred-log and roadmap actions. It never writes
+`tasks.json` or `docs/`; apply the queue part with
+`scripts/queue-control.ps1 -ApplyProposal`. The backlog dashboard's
+**Consolidate** button runs it and shows the status and log.
+
+`scripts/check-backlog.ps1` enforces the durable rules in the gate and CI: an
+open DEF whose `- Task:` names only done tasks fails, a `- PR:` naming a merged
+pull request fails, and the `docs/deferred.md` count must match `open.md`. When
+the local queue is available it also checks `- Task:` ids against the queue.
+`-SkipQueue` runs only the docs checks (CI has no local queue).
+
+```powershell
+.\scripts\backlog-consolidate.ps1
+.\scripts\backlog-consolidate.ps1 -SelfTest
+.\scripts\check-backlog.ps1
+.\scripts\check-backlog.ps1 -SkipQueue
+.\scripts\check-backlog.ps1 -SelfTest
+```
+
 ### Queue feeder
 
 `scripts/queue-feeder.ps1` tops up a lane whose runnable pending depth has

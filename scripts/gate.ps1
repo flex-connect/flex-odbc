@@ -140,6 +140,19 @@ try {
         Write-StageTiming 'agent-docs' $agentDocsTimer
     }
 
+    # The deferred log, its index, and the local queue must agree. This runs
+    # for docs-only changes too, because the deferred log is the change.
+    $backlogTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        Write-Host "Checking backlog consistency..." -ForegroundColor Cyan
+        & (Join-Path $PSScriptRoot 'check-backlog.ps1')
+        if ($LASTEXITCODE -ne 0) {
+            throw "backlog consistency check failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Write-StageTiming 'backlog' $backlogTimer
+    }
+
     # The docs export surface, secret scan, and Rust line budget run for
     # docs-only changes too, because the docs and scripts are the change.
     $docsExportTimer = [System.Diagnostics.Stopwatch]::StartNew()

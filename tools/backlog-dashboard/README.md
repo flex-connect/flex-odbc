@@ -39,8 +39,10 @@ Server options:
 |---|---|---|
 | `--port` | `8765` | Port to bind |
 | `--host` | `127.0.0.1` | Bind address (loopback only by default) |
+| `--root` | primary checkout | Checkout root to read |
 | `--open` | off | Open the dashboard in the default browser |
 | `--verbose` | off | Log every HTTP request |
+| `--self-test` | off | Run the built-in tests and exit |
 
 The tool may live in a linked worktree; it resolves the primary checkout (the
 one that owns `.local/queue/`) automatically.
@@ -56,7 +58,52 @@ one that owns `.local/queue/`) automatically.
 Deferred items show their raw state label in the Status column; the status
 filter groups them into `open`, `deferred`, `accepted`, `documented`,
 `capture`, and `other`. The archive (`docs/deferred/archive/YYYY-MM.md`) is
-not loaded; each item's Detail link points at its archive entry.
+not loaded as a source; each item's Detail link points at its archive entry.
+
+## Reconciliation
+
+Deferred items are linked to queue tasks deterministically:
+
+- a `- Task: <id>` field on the DEF entry (the durable link; comma-separated
+  ids are allowed),
+- a DEF id named in a task's `goal`, `notes`, or `title`, or
+- a conservative candidate match: every significant token of an open task id
+  appears in the DEF id.
+
+A deferred item linked to an open or claimed task is **covered**; one linked
+only to done tasks is **stale** (needs cleanup); the rest are **open**. Covered
+and stale items are hidden from the default view and the **Open items** KPI;
+tick **Show covered/stale** to include them. The **Deferred reconciliation**
+panel lists the three groups; click an entry to search for it.
+
+## Scan
+
+**Scan** (or `POST /api/scan`) runs the deterministic local reconciliation — no
+LLM and no mutation — and writes `.local/queue/backlog-scan.json`. It reports
+stale DEFs, missing tasks, resolved entries still in `open.md`, the
+`docs/deferred.md` count, roadmap ledger drift (an `in progress` branch that is
+merged into `main`), candidate links, and open issues referenced by a task.
+The last report is loaded when the page opens.
+
+## Consolidate
+
+**Consolidate** (or `POST /api/consolidate`) runs
+`scripts/backlog-consolidate.ps1` in the background. The script asks the queue
+proposer agent for a consolidation proposal and writes:
+
+- a standard queue proposal under `.local/queue/proposals/` (apply it with
+  `scripts/queue-control.ps1 -ApplyProposal`), and
+- a report under `.local/queue/consolidate-reports/` with the proposed
+  deferred-log and roadmap actions.
+
+It never edits `tasks.json` or `docs/`. The dashboard shows the job state,
+paths, and log tail; the status file is
+`.local/queue/backlog-consolidate-status.json` and the log is
+`.local/queue/backlog-consolidate.log`.
+
+`scripts/check-backlog.ps1` enforces the durable rules in the gate and CI: an
+open DEF whose `- Task:` names only done tasks fails, a `- PR:` naming a merged
+pull request fails, and the `docs/deferred.md` count must match `open.md`.
 
 ## Priority
 
@@ -102,7 +149,8 @@ Each chart has a **Table** toggle for the same values in tabular form.
 
 ## Filters
 
-Search and show dismissed scope the KPIs, charts, and table together.
+Search, show dismissed, and show covered/stale scope the KPIs, charts, and
+table together.
 
 Source, priority, category, and status are multi-select dropdowns: open one and
 tick any number of values (for example Queue + Deferred, P0 + P1, or Open +

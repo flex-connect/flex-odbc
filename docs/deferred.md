@@ -16,6 +16,8 @@ single `###` heading per item, newest first:
 ~~~markdown
 ### DEF-<YYYY-MM-DD>-<slug> — <short title> — <open|resolved>
 - Function: <ODBC function name | tooling | docs | security | ci | cross-cutting>
+- Task: <queue task id>[, <queue task id>...]
+- PR: #<pull request number>
 - Found by: <role>, while <phase / scenario / function>
 - Observed: <capture or host behavior, with file/scenario references>
 - Expected: <ODBC reference section, or the decision that governs it>
@@ -26,6 +28,17 @@ The ID is stable and never reused. When an item is resolved, change its status
 to `resolved (...)` in the archive month file and remove it from
 `docs/deferred/open.md`; keep the ID. The archive month file is named by the
 item's date (`YYYY-MM`), not the resolution date.
+
+`- Task:` links an open item to the queue task(s) that cover it. Add it when a
+task is queued for the item (the dashboard's deterministic reconciliation also
+matches a DEF id named in a task's goal/notes/title and conservative id-token
+candidates, but the field is the durable link). Close the item in the same PR
+that completes its linked task: change the archive state to `resolved (...)` and
+remove it from `open.md`. `- PR:` names a pull request that tracks the item;
+`scripts/check-backlog.ps1` fails when that PR is merged and the item is still
+open. `scripts/check-backlog.ps1` also fails when an open item's `- Task:` names
+only done tasks, and warns when a done task mentions an open item that no open
+`- Task:` link covers.
 
 Spec-vs-capture conflicts are recorded the same way. The ODBC reference decides
 behavior and SQLSTATEs; a capture is the oracle only where the reference is
