@@ -78,8 +78,16 @@ that is allowed by the reference and is not a conflict.
 
 ### Implementation approach (the coder's contract)
 
-`SQLGetTypeInfo` is **host-local**. No `get_type_info` request is added, and no
-`proto/`, mock-sidecar, or sample change is needed.
+**Phase-4 slice (now the fallback).** In the phase-4 slice `SQLGetTypeInfo` was
+**host-local**: no `get_type_info` request was added, and no `proto/`,
+mock-sidecar, or sample change was needed. Under ADR 0026 the call is
+capability-gated: when the sidecar's `HelloResponse.supports_type_info` is
+absent or false, the host-local path described in this subsection is unchanged
+(the fallback); when the sidecar advertises `supports_type_info`, the
+sidecar-backed contract in the next subsection applies. The reference digest,
+19-column table, scenarios, expected outcomes, and replay plan below stay as
+they are; the scenarios match `return`/`sql_state` only, so all 16 baseline
+entries / 15 replay scenarios stay green on both paths.
 
 - **Static table.** The host builds the reference's 19-column result set from a
   static basic-type table with exactly seven rows, one per type, in `DATA_TYPE`
@@ -101,6 +109,61 @@ that is allowed by the reference and is not a conflict.
   already-open cursor (fetched or not) is `24000`; the capture shows the SQL
   Server driver returns it and does not replace or close the open cursor.
 
+### ADR 0026: capability-gated sidecar path (the coder's contract)
+
+ADR 0026 adds an additive, capability-gated backend path while keeping the
+host-local 18-row table as the fallback. This subsection records the contract
+at spec level; [ADR 0026](../../adr/0026-type-info-request.md) is authoritative
+for the full wire, host, backend, and mock/sample detail.
+
+- **Capability gate.** `HelloResponse.supports_type_info` (field 18; host
+  request bit `HelloRequest.supports_type_info` = 13). Absent or false keeps
+  the fallback above unchanged, with no request sent. True enables the path
+  below. No `PROTOCOL_VERSION` bump.
+- **Request and reply.** The host sends `GetTypeInfoRequest`
+  (`Request.get_type_info = 44`: `connection_id`, `statement_id`, `data_type`,
+  `max_rows`, `max_bytes`), with `data_type` forwarded unchanged (the host
+  does not apply `is_valid_sql_type` on this path) and `max_rows`/`max_bytes`
+  at the catalog defaults. The reply is the existing `OperationResponse` with
+  `Result` and the first bounded `Page`; later pages use the existing `fetch`
+  request keyed by `(connection_id, statement_id)`. The call is governed,
+  statement-scoped, bounded by `SQL_ATTR_QUERY_TIMEOUT`, and cancellable.
+- **Backend owns the rows.** The backend owns the 19 reference columns (names,
+  order, types, nullability) plus optional columns passed through verbatim
+  after column 19; `SQL_ALL_TYPES` returns the types the backend publishes; a
+  valid ODBC type the backend does not publish returns the 19 columns with zero
+  rows (`SQL_SUCCESS`); an unsupported/invalid value is a failed reply with
+  `HY004` from the backend; ordering is `DATA_TYPE`, then closeness to the ODBC
+  SQL type (data-source-defined before user-defined), generalizable as
+  `DATA_TYPE` then `TYPE_NAME`, both ascending. The host does not sort, filter,
+  or remap the rows.
+- **Backend owns the version code family.** Under the effective ODBC 3.x (the
+  default unless `SQLSetEnvAttr` set `SQL_OV_ODBC2`) the backend reports
+  91/92/93 and not 9/10/11; under ODBC 2.x it reports 9/10/11 and not 91/92/93,
+  and reports the ODBC 2.x binary precision as approximate-numeric
+  `COLUMN_SIZE` (24 for `SQL_REAL`, 53 for `SQL_FLOAT`/`SQL_DOUBLE`). The host
+  does not remap type-info rows (unlike `SQLColumns`); the host-local 18-row
+  dual-family table is a documented fallback deviation.
+- **One-directional parity.** Every `SQLColumns` `TYPE_NAME` resolves to a
+  `SQLGetTypeInfo` row with `SEARCHABLE` 2 or 3, and the `DATA_TYPE` families
+  agree for the effective ODBC version. A capability-advertising backend owns
+  its `TYPE_NAME`s and may publish extra types; the old "host catalog is the
+  authority" wording applies to the fallback only.
+- **State rules.** A valid success installs the catalog result and clears
+  prepared state (`SQLExecute` afterwards is `HY010`). A backend rejection
+  reply (`success = false`, including `HY004`) leaves the statement unchanged
+  (and the backend leaves its state unchanged). A malformed success reply, a
+  timeout, a cancel (including an in-flight cancel answered `HY008`), a
+  transport failure, or an unexpected reply clears the local prepared/result
+  state (`SQLExecute` afterwards is `HY010`), because the backend may have
+  committed. The `SQL_NEED_DATA` (`HY010`), open-cursor (`24000`), and handle
+  gates are shared with the fallback.
+- **Static cursor and bookmarks.** When the sidecar advertises
+  `supports_static_cursor`/`supports_bookmarks`, a sidecar-backed static
+  catalog cursor sets 1-based `Row.bookmark`, reports `row_count`/`first_row`,
+  and honors `start_row`/`bookmark`/`bookmark_offset`; the mock and samples
+  implement this for type-info.
+
 ## Type-name parity with SQLColumns
 
 **Phase 10 revision.** The host `SQLGetTypeInfo` table is now 18 ANSI-named rows
@@ -114,11 +177,24 @@ the slice that established parity; the `SQL_WVARCHAR` spelling it chose
 for the columns its sample catalog exposes, and every one must resolve to a
 host row with `SEARCHABLE` 2 or 3.
 
-`SQLColumns` is sidecar-backed, so its `TYPE_NAME` is data-source-dependent and
-each backend chooses it; `SQLGetTypeInfo` is host-local and publishes the
-driver's canonical names. An application (Power BI in particular) matches
-the two result sets by exact `TYPE_NAME`, so the sidecar column catalogs must
-publish the same names the host publishes.
+**ADR 0026 amendment.** On the sidecar-backed path (`supports_type_info`
+true), a capability-advertising backend owns its `TYPE_NAME`s and `DATA_TYPE`
+families; the parity invariant is one-directional (every `SQLColumns`
+`TYPE_NAME` resolves to a `SQLGetTypeInfo` row with `SEARCHABLE` 2 or 3, and
+the `DATA_TYPE` families agree for the effective ODBC version). The
+"host catalog is the authority" wording below applies to the host-local
+fallback only (withheld capability, e.g. `MOCK_SIDECAR_TYPE_INFO=0`). The
+phase-10 F5 scenarios 2.7/2.8/2.10 in
+`docs/test-specs/phase-10/type-binding-conformance.md` describe the fallback
+table only; on the sidecar-backed path the backend reports one datetime family
+per effective ODBC version and owns the ODBC 2.x approximate-numeric
+`COLUMN_SIZE` (24/53).
+
+In the fallback, `SQLColumns` is sidecar-backed, so its `TYPE_NAME` is
+data-source-dependent and each backend chooses it; the host-local
+`SQLGetTypeInfo` publishes the driver's canonical names. An application
+(Power BI in particular) matches the two result sets by exact `TYPE_NAME`, so
+the sidecar column catalogs must publish the same names the host publishes.
 
 ### Chosen set
 
@@ -157,9 +233,11 @@ is out of scope.
   says applications must use it in `CREATE TABLE` and `ALTER TABLE`, and the
   host's basic-type table is the frozen host-defined contract (seven rows in
   this slice, 18 in Phase 10).
-- `SQLColumns.TYPE_NAME` is data-source-dependent, so the two sidecar adapters
-  conform to the driver's names rather than the driver conforming to a
-  backend's spelling.
+- `SQLColumns.TYPE_NAME` is data-source-dependent, so in the fallback the two
+  sidecar adapters conform to the driver's names rather than the driver
+  conforming to a backend's spelling. On the sidecar-backed path ADR 0026
+  reverses that authority for a capability-advertising backend, which owns its
+  own `TYPE_NAME`s.
 - The reference leaves the concrete type names driver-defined, so neither side
   is a reference conflict; the capture's SQL Server spellings (`int`,
   `nvarchar`, ...) are reference-only and never matched.
@@ -171,10 +249,13 @@ is out of scope.
 ### Invariant
 
 > Every `SQLColumns` row's `TYPE_NAME` resolves to a `SQLGetTypeInfo` row whose
-> `SEARCHABLE` is 2 or 3.
+> `SEARCHABLE` is 2 or 3, and the `DATA_TYPE` families agree for the effective
+> ODBC version.
 
-The parity test below asserts the invariant directly against the mock and the
-host catalog.
+The invariant is one-directional: a backend may publish extra `SQLGetTypeInfo`
+types that no `SQLColumns` row names. The parity test below asserts it against
+the mock and the host catalog for the fallback, and (per ADR 0026) against the
+mock's version-family table for the sidecar-backed default.
 
 ### No capture change
 
@@ -421,11 +502,14 @@ Captured values recorded for reference only (never matched):
   parity with SQLColumns" are host/mock/JUnit behavior, not replay fixtures;
   no `PENDING_REPLAY` entry, no `SUPPORTED_CALLS`/`KNOWN_CALLS` change, and the
   golden list above is unchanged.
-- **Host-local, no sidecar request.** The call is fully host-local: no
-  `proto/`, mock-sidecar, or sample change is required. The harness still spawns
-  its mock sidecar for environment and connection setup, but `SQLGetTypeInfo`
-  asks it for nothing; the golden replay exercises the host's static table.
-  The `SQL...` samples are unaffected.
+- **Host-local fallback / sidecar-backed default (ADR 0026).** In the
+  fallback (withheld capability, e.g. `MOCK_SIDECAR_TYPE_INFO=0`) the call is
+  fully host-local and the harness's mock sidecar is asked for nothing; the
+  golden replay exercises the host's static table. With the mock's default
+  `supports_type_info` advertisement the host sends `get_type_info` and the
+  mock answers the version-family table, so the same scenarios replay green
+  against the sidecar-backed path too (they match `return`/`sql_state` only).
+  The `SQL...` samples are unaffected in this spec's scope.
 - **Assertions.** `step_matches`; `match` is `["return"]` for every successful
   call and `["return", "sql_state"]` for the `HY004`, `24000`, and `HY010`
   errors. No `result` field is matched.
@@ -453,6 +537,12 @@ Per-scenario replay outcome:
 
 ## Host-only conformance test
 
+These assertions apply to the **host-local fallback** (withheld capability,
+e.g. `MOCK_SIDECAR_TYPE_INFO=0`). The sidecar-backed mock default is covered by
+the ADR 0026 contract assertions above (backend-owned version-family table,
+filtering, ordering, state rules, multi-page fetch, static cursor/bookmarks),
+pinned in the same test file and the parity/state tests named in ADR 0026 §7.
+
 The coder writes a direct-FFI conformance test (for example
 `test-harness/tests/statement_get_type_info.rs`) that pins the host-defined
 surface the capture cannot portably assert:
@@ -471,7 +561,8 @@ surface the capture cannot portably assert:
 - The result set is readable with `SQLFetch`/`SQLGetData`; a null/closed
   statement is `SQL_INVALID_HANDLE`; an open cursor is `SQL_ERROR`/`24000`; a
   prepared statement is cleared by the call (`SQLExecute` → `HY010`).
-- No sidecar is spawned or asked for the call: the test runs it host-locally.
+- With the capability withheld, no sidecar is asked for the call: the test
+  runs it host-locally.
 
 ## Conflicts / pending
 
@@ -514,3 +605,10 @@ surface the capture cannot portably assert:
 - **Captured rows are not portable.** The row values (and the SQL Server
   driver-specific type codes such as `-150`) are recorded for reference and
   never matched.
+- **ADR 0026 sidecar path (Slice 1, pending implementation).** The capability
+  gate (`HelloResponse.supports_type_info`) and the `get_type_info` request
+  are specified in ADR 0026, not yet implemented. Until Slice 1 lands, the
+  existing behavior is the fallback. After it lands, the fallback assertions
+  run with the capability withheld (e.g. `MOCK_SIDECAR_TYPE_INFO=0`) and the
+  sidecar-backed assertions run against the mock default; the phase-10 F5
+  scenarios 2.7/2.8/2.10 remain fallback-only.
