@@ -203,6 +203,8 @@ public static class ResponseFactory
             SupportsEnumeration = false,
             // Decimal values travel in the 128-bit unscaled_be wire form.
             SupportsWideDecimal = true,
+            // The CSV backend does not answer SQL_TXN_CAPABLE (ADR 0027).
+            SupportsTxnCapable = false,
             // The sample does not advertise SQLGetInfo capability values
             // (ADR 0028 Slice 2 adopts).
             SupportsGetInfoAdvertisement = false,

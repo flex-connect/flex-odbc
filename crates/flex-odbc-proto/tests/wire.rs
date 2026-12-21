@@ -950,6 +950,32 @@ fn hello_response_supports_type_info_bytes_are_pinned() {
 }
 
 #[test]
+fn hello_response_supports_txn_capable_bytes_are_pinned() {
+    // Field 19, varint: tag = (19 << 3) | 0 = 152 -> varint 0x98 0x01.
+    let response = HelloResponse {
+        supports_txn_capable: true,
+        ..Default::default()
+    };
+    let encoded = response.encode_to_vec();
+    assert_eq!(encoded, [0x98, 0x01, 0x01]);
+    assert!(
+        HelloResponse::decode(encoded.as_slice())
+            .expect("decode")
+            .supports_txn_capable
+    );
+
+    // An absent field 19 decodes false, and a default reply adds no bytes.
+    let decoded = HelloResponse::decode(&[0x08u8, 0x01][..]).expect("decode");
+    assert_eq!(decoded.version, 1);
+    assert!(!decoded.supports_txn_capable);
+    assert!(
+        !decoded.supports_type_info,
+        "field 18 stays supports_type_info"
+    );
+    assert_eq!(HelloResponse::default().encode_to_vec(), Vec::<u8>::new());
+}
+
+#[test]
 fn get_type_info_request_bytes_are_pinned() {
     // Request.get_type_info = 44: tag = (44 << 3) | 2 = 354 -> 0xE2 0x02. An
     // empty payload still carries the tag so the oneof number is pinned.
@@ -1064,7 +1090,8 @@ fn hello_response_get_info_advertisement_bytes_are_pinned() {
     );
 
     // Field 17 (supports_raw_sql) and field 20 are distinct wire tags; field
-    // 18 is supports_type_info (ADR 0026) and field 19 stays absent.
+    // 18 is supports_type_info (ADR 0026) and field 19 is
+    // supports_txn_capable (ADR 0027).
     let both = HelloResponse {
         supports_raw_sql: true,
         supports_get_info_advertisement: true,

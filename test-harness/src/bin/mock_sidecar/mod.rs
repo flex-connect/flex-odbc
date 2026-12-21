@@ -138,6 +138,14 @@
 //! `type-info-static` serves a static/bookmark snapshot,
 //! `type-info-extra-column` appends a column after column 19, and
 //! `type-info-warn` answers `SUCCESS_WITH_INFO`.
+//!
+//! `SQL_TXN_CAPABLE` (InfoType 46) is answered with a numeric value and
+//! advertises `HelloResponse.supports_txn_capable` unless
+//! `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1`. `MOCK_SIDECAR_TXN_CAPABLE=<0-4>`
+//! sets the value (default 0), `MOCK_SIDECAR_TXN_CAPABLE_FAIL_SQLSTATE` with
+//! optional `MOCK_SIDECAR_TXN_CAPABLE_FAIL_MESSAGE` returns a failure, and
+//! `MOCK_SIDECAR_TXN_CAPABLE_MALFORMED=<text|missing|out-of-range>` returns a
+//! malformed success reply.
 
 #![allow(clippy::too_many_lines)]
 
@@ -3796,6 +3804,10 @@ impl MockState {
                         // withholds it so the host-local fallback stays
                         // testable (ADR 0026).
                         supports_type_info: type_info_advertised(),
+                        // Advertised by default; `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1`
+                        // withholds it so the host fallback stays testable
+                        // (ADR 0027).
+                        supports_txn_capable: txn_capable_advertised(),
                         // Advertised by default with an empty list; the
                         // request bit and the withhold switch gate the list
                         // (ADR 0028).
@@ -4201,6 +4213,9 @@ impl MockState {
             }
             request::Body::GetInfo(get_info) => {
                 match session.connections.get(&get_info.connection_id) {
+                    Some(true) if get_info.info_type == 46 && txn_capable_configured() => {
+                        txn_capable_reply(request_id)
+                    }
                     Some(true) if mode == "get-info-fail" => {
                         info_failure(request_id, "HY000", "mock get_info failure")
                     }
@@ -4209,6 +4224,7 @@ impl MockState {
                         // Mirror the captured backend identity.
                         17 => info_text(request_id, "Microsoft SQL Server"),
                         18 => info_text(request_id, "16.00.4245"),
+                        46 => txn_capable_reply(request_id),
                         _ => info_failure(request_id, "HYC00", "unsupported information type"),
                     },
                     _ => info_failure(request_id, "08003", "connection not open"),

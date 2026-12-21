@@ -3634,6 +3634,8 @@ fn info_type_code(name: &str) -> Result<SQLUSMALLINT, String> {
         "SQL_CATALOG_TERM" => Ok(42),
         "SQL_SCHEMA_TERM" => Ok(39),
         "SQL_TABLE_TERM" => Ok(45),
+        // SQL_TXN_CAPABLE (um/sqlext.h; ADR 0027).
+        "SQL_TXN_CAPABLE" => Ok(46),
         "SQL_CONVERT_BIGINT" => Ok(53),
         "SQL_CONVERT_BINARY" => Ok(54),
         "SQL_CONVERT_BIT" => Ok(55),
@@ -4658,6 +4660,7 @@ mod tests {
                 "get_info_timedate_add_intervals",
                 "get_info_timedate_diff_intervals",
                 "get_info_timedate_functions",
+                "get_info_txn_capable",
                 "get_stmt_attr_implicit_descriptor_handles",
                 "get_type_info_after_disconnect",
                 "get_type_info_after_prepare",

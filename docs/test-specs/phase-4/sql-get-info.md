@@ -1858,6 +1858,7 @@ and are appended to `Catalog.All` after `Bind`.
 - `get_info_catalog_term` - `SQL_CATALOG_TERM` (42, other char); host `"catalog"`.
 - `get_info_schema_term` - `SQL_SCHEMA_TERM` (39, other char); host `"schema"`.
 - `get_info_table_term` - `SQL_TABLE_TERM` (45, other char); host `"table"`.
+- `get_info_txn_capable` - `SQL_TXN_CAPABLE` (46, `SQLUSMALLINT`); the host reports `SQL_TC_NONE` today and forwards the sidecar value after ADR 0027 Slice 1; the captured value is recorded, not asserted.
 
 ## Expected outcomes
 
@@ -1949,6 +1950,7 @@ matcher policy; `result` is never matched.
 | `get_info_catalog_term` | 42 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
 | `get_info_schema_term` | 39 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
 | `get_info_table_term` | 45 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_txn_capable` | 46 | 2 | `SQL_SUCCESS` | - | return | flex / portable |
 
 Values recorded for reference only (never matched):
 
@@ -2030,6 +2032,7 @@ Values recorded for reference only (never matched):
 | `get_info_catalog_term` | text `"database"`, `stringLength` 8 |
 | `get_info_schema_term` | text `"owner"`, `stringLength` 5 |
 | `get_info_table_term` | text `"table"`, `stringLength` 5 |
+| `get_info_txn_capable` | value 2 (`SQL_TC_ALL`), `stringLength` 2 |
 
 ## Reference-derived rules
 
@@ -2142,14 +2145,17 @@ Values recorded for reference only (never matched):
   `PENDING_REPLAY` entry is added or removed. `get_info_default_string_functions`
   stays golden and records the same InfoType 50 call as
   `get_info_string_functions`.
-- **Slice 0 adds no scenario; Slice 1 (ADR 0027) adds
-  `get_info_txn_capable`.** Slice 0 (this fixture commit) adds no scenario,
-  capture, or baseline change. Effective with Slice 1 (ADR 0027), the
+- **This fixture adds `get_info_txn_capable` (ADR 0027 Slice 1).** The
   return-only `get_info_txn_capable` scenario source is added to
-  `tools/sqlserver-baseline/Scenarios/InfoScenarios.cs` and the operator
-  re-captures the baseline; the replay matches `return` only and the captured
-  value is recorded, not asserted, so the mock's default `SQL_TC_NONE` need
-  not match SQL Server's value. No `PENDING_REPLAY` entry is added.
+  `tools/sqlserver-baseline/Scenarios/InfoScenarios.cs` and the baseline is
+  re-captured (insertion-only); the replay matches `return` only and the
+  captured value is recorded, not asserted, so the mock's default
+  `SQL_TC_NONE` need not match SQL Server's value. `info_type_code` gains
+  `SQL_TXN_CAPABLE => 46` so the captured `infoTypeName` validates. The host
+  already answers `SQL_SUCCESS` for InfoType 46 today, so the scenario is
+  replay-green now and after Slice 1; it is added to the golden list
+  (`replayable_scenarios_are_the_expected_set`) and no `PENDING_REPLAY` entry
+  is added.
 - **Replay decoding.** `info_type_code` in
   `test-harness/src/function_baseline_replay.rs` gains each capability
   InfoType's symbolic name so the captured `infoTypeName` validates against
@@ -2205,6 +2211,7 @@ Per-scenario replay outcome:
 | `get_info_default_driver_hdbc` | never replays (dm) | never replays; host-only test pins the `SQLULEN` default |
 | `get_info_reserved_undefined_info_type` (999) | green (`HYC00` matched the capture before the range rule) | permanent `PENDING_REPLAY`: the host follows the reference `HY096`; the SQLSRV32 `HYC00` capture is the documented deviation |
 | `get_info_driver_specific_info_type` (1000) | green | green (`HYC00`) |
+| `get_info_txn_capable` (46) | green | green; host `SQL_TC_NONE` today and the forwarded value after Slice 1; the captured 2 is not matched |
 
 Capability scenarios (all `replay: "flex"`, `portability: "portable"`, `match`
 `["return"]`): green now and green after the slice, because the captured SQL

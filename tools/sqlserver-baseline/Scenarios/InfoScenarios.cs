@@ -597,5 +597,17 @@ internal static partial class Scenarios
             (_, IntPtr dbc) = Setup(context);
             context.GetInfo(dbc, Odbc.SQL_TABLE_TERM, 256);
         }),
+        new("get_info_txn_capable", 4, "flex", "portable", context =>
+        {
+            // SQLUSMALLINT per the reference (InfoType 46). The host reports
+            // SQL_TC_NONE (0) today and forwards the sidecar value after ADR
+            // 0027 Slice 1; the captured value is recorded but not asserted.
+            (_, IntPtr dbc) = Setup(context);
+            context.GetInfo(
+                dbc,
+                Odbc.SQL_TXN_CAPABLE,
+                sizeof(ushort),
+                infoTypeName: "SQL_TXN_CAPABLE");
+        }),
     ];
 }

@@ -248,6 +248,8 @@ impl ResponseFactory {
             supports_raw_sql: false,
             // The CSV backend serves its own SQL type catalog (ADR 0026).
             supports_type_info: true,
+            // The CSV backend does not answer SQL_TXN_CAPABLE (ADR 0027).
+            supports_txn_capable: false,
             // The sample does not advertise SQLGetInfo capability values
             // (ADR 0028 Slice 2 adopts).
             supports_get_info_advertisement: false,

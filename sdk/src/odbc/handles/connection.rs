@@ -11,7 +11,9 @@ use crate::oauth::cache::{CacheKey, TokenCache};
 use crate::odbc::auth::RefreshContext;
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::sql_normalize::{Normalizer, SqlDialect};
-use crate::odbc::{SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLRETURN, SQLSMALLINT};
+use crate::odbc::{
+    SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
+};
 use crate::sync::MutexExt;
 
 use super::ids::{EnvId, WireConnId};
@@ -56,11 +58,13 @@ pub struct Connection {
     diags: DiagSink,
 }
 
-/// The cached `SQL_DBMS_NAME` and `SQL_DBMS_VER` values for one connection.
+/// The cached `SQL_DBMS_NAME`, `SQL_DBMS_VER`, and `SQL_TXN_CAPABLE` values
+/// for one connection.
 #[derive(Default)]
 struct DbmsCache {
     name: Option<String>,
     version: Option<String>,
+    txn_capable: Option<SQLUSMALLINT>,
 }
 
 impl Connection {
@@ -314,7 +318,18 @@ impl Connection {
         self.dbms_cache.lock_recover().version = Some(version.to_owned());
     }
 
-    /// Drop the cached DBMS name/version (disconnect and teardown).
+    /// The cached `SQL_TXN_CAPABLE`, if a successful reply has recorded it.
+    pub(crate) fn cached_txn_capable(&self) -> Option<SQLUSMALLINT> {
+        self.dbms_cache.lock_recover().txn_capable
+    }
+
+    /// Record a successful `SQL_TXN_CAPABLE` reply.
+    pub(crate) fn cache_txn_capable(&self, value: SQLUSMALLINT) {
+        self.dbms_cache.lock_recover().txn_capable = Some(value);
+    }
+
+    /// Drop the cached DBMS name/version and transaction capability (disconnect
+    /// and teardown).
     pub fn clear_dbms_cache(&self) {
         *self.dbms_cache.lock_recover() = DbmsCache::default();
     }

@@ -716,6 +716,7 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "get_info_catalog_term",
     "get_info_schema_term",
     "get_info_table_term",
+    "get_info_txn_capable",
     "prepare_after_exec_direct",
     "prepare_twice",
     "prepare_after_open_cursor",
