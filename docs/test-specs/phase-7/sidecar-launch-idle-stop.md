@@ -7,6 +7,14 @@
 > [`sidecar-launch-random-port.md`](sidecar-launch-random-port.md) (ADR 0021
 > decision 8). The spawn, idle-stop, relaunch, and failure-mapping rules here
 > remain in force where the new spec does not restate them.
+>
+> **Superseded (2026-12-20):** the inherited-stderr statements — the
+> `docs/grpc-deployment.md` quote below, the **Spawn** rule ("stdout and stderr
+> are inherited"), the `sdk/src/platform.rs` API contract for `spawn_child`,
+> the `spawn_child_inherits_the_standard_handles` platform-test line, and the
+> "Spawn contract" expected-outcome row — are superseded by
+> [`launch-failure-diagnostics.md`](launch-failure-diagnostics.md) (ADR 0026):
+> stdout stays inherited; stderr is a drained, redacted, mirrored pipe.
 
 ## Reference
 

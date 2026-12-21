@@ -60,6 +60,13 @@ environment):
 >    child inherits the host's standard handles, so sidecar stderr stays visible
 >    and a full pipe buffer cannot deadlock it.
 
+Note (2026-12-20, `launch-failure-diagnostics`): the "no stdin/stdout/stderr
+pipes" sentence above is superseded: stdin is the launch-material pipe
+(`launch-owned-material.md`, ADR 0021 decision 9) and stderr is a drained,
+redacted, mirrored pipe (ADR 0026,
+`docs/test-specs/phase-7/launch-failure-diagnostics.md`); stdout stays
+inherited.
+
 ### ADR 0021 decision 8, the host chooses a random loopback port (verbatim)
 
 > `SidecarLaunchArgs` must contain `{port}`; without it the sidecar cannot learn

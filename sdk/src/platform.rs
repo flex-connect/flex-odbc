@@ -41,13 +41,34 @@ mod imp;
 
 use imp::split_command_line;
 pub use imp::{
-    Job, current_module_dir, decode_ansi, decode_ansi_strict, encode_ansi, is_ansi_lead_byte,
-    keep_child_on_host_exit, open_browser, spawn_child,
+    Job, current_module_dir, decode_ansi, decode_ansi_strict, encode_ansi, host_stderr_mirror,
+    is_ansi_lead_byte, keep_child_on_host_exit, open_browser, spawn_child,
 };
 #[cfg(windows)]
 pub(crate) use imp::{PinSite, device_prompt, pin_module};
 #[cfg(all(windows, test))]
 pub(crate) use imp::{decode_code_page_strict, pinned_sites};
+
+/// A launched child with its stdin write end and its captured stderr read end.
+///
+/// Stdout stays inherited; the host writes the launch material to `stdin` and
+/// drains `stderr` through the launch capture (ADR 0026).
+pub struct SpawnedChild {
+    pub child: std::process::Child,
+    pub stdin: std::process::ChildStdin,
+    pub stderr: std::process::ChildStderr,
+}
+
+/// The exit code of a child that has already exited, without terminating it.
+///
+/// Returns `None` while the child is still running or when no status is
+/// available. On Windows an exception termination surfaces as a negative `i32`.
+pub fn child_exit_code(child: &mut std::process::Child) -> Option<i32> {
+    match child.try_wait() {
+        Ok(Some(status)) => status.code(),
+        Ok(None) | Err(_) => None,
+    }
+}
 
 /// A parsed command line: the program plus its arguments.
 ///
@@ -270,7 +291,7 @@ mod tests {
     /// Copy the test executable into `dir` and spawn it with `tail` appended
     /// verbatim. The caller owns the stdin write end and waits for the child.
     #[cfg(windows)]
-    fn spawn_probe(dir: &Path, tail: &str) -> (std::process::Child, std::process::ChildStdin) {
+    fn spawn_probe(dir: &Path, tail: &str) -> super::SpawnedChild {
         let program = dir.join("probe.exe");
         std::fs::copy(
             std::env::current_exe().expect("current executable"),
@@ -317,10 +338,10 @@ mod tests {
     /// Run the probe and return what it recorded.
     #[cfg(windows)]
     fn run_probe(dir: &Path, tail: &str) -> Probe {
-        let (mut child, stdin) = spawn_probe(dir, tail);
+        let mut spawned = spawn_probe(dir, tail);
         // Closing the write end gives the probe EOF on its piped stdin.
-        drop(stdin);
-        wait_for_probe(&mut child);
+        drop(spawned.stdin);
+        wait_for_probe(&mut spawned.child);
         read_probe(&dir.join("probe-output.txt"))
     }
 
@@ -425,7 +446,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn spawn_child_inherits_the_standard_handles() {
+    fn spawn_child_inherits_stdout_and_pipes_stdin_and_stderr() {
         use std::os::windows::io::AsRawHandle;
 
         const STD_INPUT: u32 = -10_i32 as u32;
@@ -462,15 +483,15 @@ mod tests {
         set_std_handle(STD_OUTPUT, handles[1]);
         set_std_handle(STD_ERROR, handles[2]);
 
-        let (mut child, stdin) =
-            spawn_probe(&dir, "--ignored --exact platform::tests::spawn_child_probe");
-        drop(stdin);
+        let mut spawned = spawn_probe(&dir, "--ignored --exact platform::tests::spawn_child_probe");
+        drop(spawned.stdin);
+        drop(spawned.stderr);
 
         set_std_handle(STD_INPUT, saved[0]);
         set_std_handle(STD_OUTPUT, saved[1]);
         set_std_handle(STD_ERROR, saved[2]);
 
-        wait_for_probe(&mut child);
+        wait_for_probe(&mut spawned.child);
         let probe = read_probe(&dir.join("probe-output.txt"));
         let disk = windows_sys::Win32::Storage::FileSystem::FILE_TYPE_DISK.to_string();
         let pipe = windows_sys::Win32::Storage::FileSystem::FILE_TYPE_PIPE.to_string();
@@ -485,23 +506,34 @@ mod tests {
             "stdin must be the spawn's pipe, not the inherited file"
         );
 
-        for (name, handle) in [("stdout", handles[1]), ("stderr", handles[2])] {
-            let recorded = probe
-                .value(name)
-                .unwrap_or_else(|| panic!("the probe did not record {name}"));
-            assert_ne!(recorded, "0", "{name} must not be null");
-            assert_eq!(
-                probe.value(&format!("{name}_type")),
-                Some(disk.as_str()),
-                "{name} must be the inherited file, not a new pipe"
-            );
-            let identity = file_identity(handle).expect("the parent handle is a file");
-            assert_eq!(
-                probe.value(&format!("{name}_id")),
-                Some(identity.as_str()),
-                "{name} must reference the parent's file"
-            );
-        }
+        let recorded = probe.value("stdout").expect("the probe recorded stdout");
+        assert_ne!(recorded, "0", "stdout must not be null");
+        assert_eq!(
+            probe.value("stdout_type"),
+            Some(disk.as_str()),
+            "stdout must be the inherited file, not a new pipe"
+        );
+        let identity = file_identity(handles[1]).expect("the parent handle is a file");
+        assert_eq!(
+            probe.value("stdout_id"),
+            Some(identity.as_str()),
+            "stdout must reference the parent's file"
+        );
+
+        // stderr is the capture pipe, not the inherited file: the host drains
+        // it for diagnostics and mirrors it to the host's stderr handle.
+        let recorded = probe.value("stderr").expect("the probe recorded stderr");
+        assert_ne!(recorded, "0", "stderr must not be null");
+        assert_eq!(
+            probe.value("stderr_type"),
+            Some(pipe.as_str()),
+            "stderr must be the spawn's pipe, not the inherited file"
+        );
+        assert_eq!(
+            probe.value("stderr_id"),
+            Some("none"),
+            "stderr must not reference the inherited file"
+        );
     }
 
     /// A spawned console child has no console window, so a GUI host launching
@@ -533,15 +565,15 @@ mod tests {
         let dir = temp.path().join("sidecar dir with spaces");
         std::fs::create_dir_all(&dir).expect("create the spaced directory");
 
-        let (mut child, mut stdin) =
-            spawn_probe(&dir, "--ignored --exact platform::tests::spawn_child_probe");
+        let mut spawned = spawn_probe(&dir, "--ignored --exact platform::tests::spawn_child_probe");
         let payload = vec![0x5A_u8; 4096];
-        stdin
+        spawned
+            .stdin
             .write_all(&payload)
             .expect("the write end accepts the payload");
-        drop(stdin);
+        drop(spawned.stdin);
 
-        wait_for_probe(&mut child);
+        wait_for_probe(&mut spawned.child);
         let probe = read_probe(&dir.join("probe-output.txt"));
         let expected = payload.len().to_string();
         assert_eq!(
@@ -549,6 +581,42 @@ mod tests {
             Some(expected.as_str()),
             "the child reads the whole payload before EOF"
         );
+    }
+
+    /// The host stderr mirror writes to the process's standard error handle
+    /// through a duplicate of that handle, so it does not share Rust's stderr
+    /// lock with the rest of the host.
+    #[cfg(windows)]
+    #[test]
+    fn host_stderr_mirror_writes_to_the_host_stderr_handle() {
+        use std::io::Write;
+        use std::os::windows::io::AsRawHandle;
+
+        const STD_ERROR: u32 = -12_i32 as u32;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let error_path = temp.path().join("host-stderr.txt");
+        let error = std::fs::File::create(&error_path).expect("create stderr file");
+        let saved = get_std_handle(STD_ERROR);
+        set_std_handle(STD_ERROR, error.as_raw_handle());
+
+        let mut mirror = super::host_stderr_mirror();
+        let written = mirror.write_all(b"mirrored stderr line\n");
+        drop(mirror);
+        set_std_handle(STD_ERROR, saved);
+
+        written.expect("the mirror writes to the host stderr handle");
+        assert_eq!(
+            std::fs::read_to_string(&error_path).expect("read mirrored stderr"),
+            "mirrored stderr line\n"
+        );
+
+        set_std_handle(STD_ERROR, std::ptr::null_mut());
+        let mut discarding = super::host_stderr_mirror();
+        let discarded = discarding.write_all(b"discarded stderr line\n");
+        drop(discarding);
+        set_std_handle(STD_ERROR, saved);
+        discarded.expect("a null stderr handle discards writes without error");
     }
 
     /// Mark a standard handle inheritable so `Command` passes it through

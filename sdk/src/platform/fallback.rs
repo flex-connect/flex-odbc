@@ -53,7 +53,7 @@ impl Job {
 pub fn spawn_child(
     program: &Path,
     args: Option<&str>,
-) -> Result<(std::process::Child, std::process::ChildStdin), PlatformError> {
+) -> Result<super::SpawnedChild, PlatformError> {
     let mut command = std::process::Command::new(program);
     if let Some(parent) = program.parent() {
         command.current_dir(parent);
@@ -61,7 +61,7 @@ pub fn spawn_child(
     command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::inherit())
-        .stderr(std::process::Stdio::inherit());
+        .stderr(std::process::Stdio::piped());
     if let Some(args) = args.filter(|args| !args.is_empty()) {
         command.arg(args);
     }
@@ -73,7 +73,35 @@ pub fn spawn_child(
         program: program.display().to_string(),
         source: std::io::Error::other("the child has no piped stdin"),
     })?;
-    Ok((child, stdin))
+    let stderr = child.stderr.take().ok_or_else(|| PlatformError::Spawn {
+        program: program.display().to_string(),
+        source: std::io::Error::other("the child has no piped stderr"),
+    })?;
+    Ok(super::SpawnedChild {
+        child,
+        stdin,
+        stderr,
+    })
+}
+
+/// Non-Windows hosts have no duplicated stderr handle; the mirror discards.
+#[cfg(not(windows))]
+pub fn host_stderr_mirror() -> Box<dyn std::io::Write + Send> {
+    Box::new(DiscardingWriter)
+}
+
+#[cfg(not(windows))]
+struct DiscardingWriter;
+
+#[cfg(not(windows))]
+impl std::io::Write for DiscardingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 /// No process supervisor on Unix yet; see issue #4.
 #[cfg(not(windows))]

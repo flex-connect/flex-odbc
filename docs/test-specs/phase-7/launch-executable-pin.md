@@ -58,6 +58,12 @@ Verbatim from the sources above. Do not paraphrase.
 >    console window; inherited stdout and stderr handles still work when the
 >    parent has them.
 
+Note (2026-12-20, `launch-failure-diagnostics`): the "stdout and stderr stay
+inherited" and "inherited stdout and stderr handles" sentences above are
+superseded by ADR 0026 (`docs/test-specs/phase-7/launch-failure-diagnostics.md`):
+stdout stays inherited; stderr is a drained, redacted, mirrored pipe. The rest
+of the quote and decision 4 stay in force.
+
 ### ADR 0021 decision 4 (failure mapping)
 
 > | Condition | Result |
