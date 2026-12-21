@@ -88,20 +88,22 @@ pub unsafe extern "system" fn SQLGetDescField(
         "SQLGetDescField",
         SQL_HANDLE_DESC,
         descriptor_handle,
-        || guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
-            // SAFETY: the caller guarantees the output buffers.
-            unsafe {
-                get_desc_field(DescFieldRequest {
-                    descriptor_handle,
-                    rec_number,
-                    field_identifier,
-                    value_pointer,
-                    buffer_length,
-                    string_length_pointer,
-                    text_width: DescriptorTextWidth::Ansi,
-                })
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+                // SAFETY: the caller guarantees the output buffers.
+                unsafe {
+                    get_desc_field(DescFieldRequest {
+                        descriptor_handle,
+                        rec_number,
+                        field_identifier,
+                        value_pointer,
+                        buffer_length,
+                        string_length_pointer,
+                        text_width: DescriptorTextWidth::Ansi,
+                    })
+                }
+            })
+        },
         move || {
             format!(
                 "rec={rec_number} field={field_identifier} value={} length={buffer_length} string_length={}",
@@ -135,20 +137,22 @@ pub unsafe extern "system" fn SQLGetDescFieldW(
         "SQLGetDescFieldW",
         SQL_HANDLE_DESC,
         descriptor_handle,
-        || guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
-            // SAFETY: the caller guarantees the output buffers.
-            unsafe {
-                get_desc_field(DescFieldRequest {
-                    descriptor_handle,
-                    rec_number,
-                    field_identifier,
-                    value_pointer,
-                    buffer_length,
-                    string_length_pointer,
-                    text_width: DescriptorTextWidth::Wide,
-                })
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+                // SAFETY: the caller guarantees the output buffers.
+                unsafe {
+                    get_desc_field(DescFieldRequest {
+                        descriptor_handle,
+                        rec_number,
+                        field_identifier,
+                        value_pointer,
+                        buffer_length,
+                        string_length_pointer,
+                        text_width: DescriptorTextWidth::Wide,
+                    })
+                }
+            })
+        },
         move || {
             format!(
                 "rec={rec_number} field={field_identifier} value={} length={buffer_length} string_length={}",
@@ -496,24 +500,26 @@ pub unsafe extern "system" fn SQLGetDescRec(
         "SQLGetDescRec",
         SQL_HANDLE_DESC,
         descriptor_handle,
-        || guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
-            // SAFETY: the caller guarantees the output buffers.
-            unsafe {
-                get_desc_rec::<Ansi>(
-                    descriptor_handle,
-                    rec_number,
-                    name,
-                    buffer_length,
-                    string_length_pointer,
-                    type_pointer,
-                    sub_type_pointer,
-                    length_pointer,
-                    precision_pointer,
-                    scale_pointer,
-                    nullable_pointer,
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+                // SAFETY: the caller guarantees the output buffers.
+                unsafe {
+                    get_desc_rec::<Ansi>(
+                        descriptor_handle,
+                        rec_number,
+                        name,
+                        buffer_length,
+                        string_length_pointer,
+                        type_pointer,
+                        sub_type_pointer,
+                        length_pointer,
+                        precision_pointer,
+                        scale_pointer,
+                        nullable_pointer,
+                    )
+                }
+            })
+        },
         move || {
             format!(
                 "rec={rec_number} name={} buffer_length={buffer_length} string_length={} type={} sub_type={} length={} precision={} scale={} nullable={}",
@@ -562,24 +568,26 @@ pub unsafe extern "system" fn SQLGetDescRecW(
         "SQLGetDescRecW",
         SQL_HANDLE_DESC,
         descriptor_handle,
-        || guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
-            // SAFETY: the caller guarantees the output buffers.
-            unsafe {
-                get_desc_rec::<Wide>(
-                    descriptor_handle,
-                    rec_number,
-                    name,
-                    buffer_length,
-                    string_length_pointer,
-                    type_pointer,
-                    sub_type_pointer,
-                    length_pointer,
-                    precision_pointer,
-                    scale_pointer,
-                    nullable_pointer,
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+                // SAFETY: the caller guarantees the output buffers.
+                unsafe {
+                    get_desc_rec::<Wide>(
+                        descriptor_handle,
+                        rec_number,
+                        name,
+                        buffer_length,
+                        string_length_pointer,
+                        type_pointer,
+                        sub_type_pointer,
+                        length_pointer,
+                        precision_pointer,
+                        scale_pointer,
+                        nullable_pointer,
+                    )
+                }
+            })
+        },
         move || {
             format!(
                 "rec={rec_number} name={} buffer_length={buffer_length} string_length={} type={} sub_type={} length={} precision={} scale={} nullable={}",
@@ -801,20 +809,22 @@ pub unsafe extern "system" fn SQLSetDescRec(
         "SQLSetDescRec",
         SQL_HANDLE_DESC,
         descriptor_handle,
-        || guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
-            set_desc_rec(
-                descriptor_handle,
-                rec_number,
-                type_code,
-                sub_type,
-                length,
-                precision,
-                scale,
-                data_pointer,
-                string_length_pointer,
-                indicator_pointer,
-            )
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+                set_desc_rec(
+                    descriptor_handle,
+                    rec_number,
+                    type_code,
+                    sub_type,
+                    length,
+                    precision,
+                    scale,
+                    data_pointer,
+                    string_length_pointer,
+                    indicator_pointer,
+                )
+            })
+        },
         move || {
             format!(
                 "rec={rec_number} type={type_code} sub_type={sub_type} length={length} precision={precision} scale={scale} data={} string_length={} indicator={}",
@@ -895,19 +905,21 @@ pub unsafe extern "system" fn SQLSetDescField(
         "SQLSetDescField",
         SQL_HANDLE_DESC,
         descriptor_handle,
-        || guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
-            // SAFETY: the caller guarantees the input buffer.
-            unsafe {
-                set_desc_field(
-                    descriptor_handle,
-                    rec_number,
-                    field_identifier,
-                    value_pointer,
-                    buffer_length,
-                    DescriptorTextWidth::Ansi,
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+                // SAFETY: the caller guarantees the input buffer.
+                unsafe {
+                    set_desc_field(
+                        descriptor_handle,
+                        rec_number,
+                        field_identifier,
+                        value_pointer,
+                        buffer_length,
+                        DescriptorTextWidth::Ansi,
+                    )
+                }
+            })
+        },
         move || {
             format!(
                 "rec={rec_number} field={field_identifier} value={} length={buffer_length}",
@@ -937,19 +949,21 @@ pub unsafe extern "system" fn SQLSetDescFieldW(
         "SQLSetDescFieldW",
         SQL_HANDLE_DESC,
         descriptor_handle,
-        || guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
-            // SAFETY: the caller guarantees the input buffer.
-            unsafe {
-                set_desc_field(
-                    descriptor_handle,
-                    rec_number,
-                    field_identifier,
-                    value_pointer,
-                    buffer_length,
-                    DescriptorTextWidth::Wide,
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+                // SAFETY: the caller guarantees the input buffer.
+                unsafe {
+                    set_desc_field(
+                        descriptor_handle,
+                        rec_number,
+                        field_identifier,
+                        value_pointer,
+                        buffer_length,
+                        DescriptorTextWidth::Wide,
+                    )
+                }
+            })
+        },
         move || {
             format!(
                 "rec={rec_number} field={field_identifier} value={} length={buffer_length}",
@@ -978,9 +992,11 @@ pub unsafe extern "system" fn SQLCopyDesc(
         "SQLCopyDesc",
         SQL_HANDLE_DESC,
         target_desc_handle,
-        || guard_with_handle(SQL_HANDLE_DESC, target_desc_handle, || {
-            copy_desc(source_desc_handle, target_desc_handle)
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_DESC, target_desc_handle, || {
+                copy_desc(source_desc_handle, target_desc_handle)
+            })
+        },
         move || {
             format!(
                 "source={} target={}",

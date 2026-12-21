@@ -73,7 +73,11 @@ pub unsafe extern "system" fn SQLCancelHandle(
         "SQLCancelHandle",
         handle_type,
         handle,
-        || guard_with_handle(handle_type, handle, || cancel_handle_impl(handle_type, handle)),
+        || {
+            guard_with_handle(handle_type, handle, || {
+                cancel_handle_impl(handle_type, handle)
+            })
+        },
         move || format!("handle_type={handle_type}"),
     )
 }

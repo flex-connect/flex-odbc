@@ -174,7 +174,7 @@ impl Environment {
 
     /// Install the driver-owned call trace configuration read with the driver
     /// configuration at allocation, including the parsed setup schema.
-    fn install_trace_config(&self, config: &DriverConfig) {
+    pub(crate) fn install_trace_config(&self, config: &DriverConfig) {
         let schema = crate::config::setup_schema_from_config(config.setup_schema.as_deref());
         let trace = crate::trace::TraceConfig::new(
             config.trace_file.clone(),
@@ -928,8 +928,8 @@ mod tests {
     };
     use crate::odbc::handles;
     use crate::odbc::{
-        SQL_GROUP_BY, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
-        SQL_INVALID_HANDLE, SQL_NTS, SQL_NULL_HANDLE, SQLHANDLE, SQLPOINTER,
+        SQL_GROUP_BY, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_INVALID_HANDLE, SQL_NTS, SQL_NULL_HANDLE,
+        SQLHANDLE, SQLPOINTER,
     };
 
     fn plan() -> GrpcClientPlan {
@@ -1538,7 +1538,11 @@ mod tests {
             "{}",
             lines[0]
         );
-        assert!(lines[0].contains(" rc=SQL_SUCCESS sqlstate=-"), "{}", lines[0]);
+        assert!(
+            lines[0].contains(" rc=SQL_SUCCESS sqlstate=-"),
+            "{}",
+            lines[0]
+        );
         assert_eq!(free_handle(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
     }
 
@@ -1566,7 +1570,11 @@ mod tests {
             "{}",
             lines[0]
         );
-        assert!(lines[0].contains(" rc=SQL_SUCCESS sqlstate=-"), "{}", lines[0]);
+        assert!(
+            lines[0].contains(" rc=SQL_SUCCESS sqlstate=-"),
+            "{}",
+            lines[0]
+        );
         assert_eq!(free_handle(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
 
         // An `alloc_env` server failure (`HY000`) also keeps the trace config
@@ -1710,7 +1718,10 @@ mod tests {
         let token = temp.path().join("token");
         std::fs::write(&token, b"env-token\n").expect("write token");
         let key = trace_key(server.endpoint(), &trace_path.display().to_string());
-        key.set(crate::config::REGISTRY_TRANSPORT_TLS_SERVER_NAME, "localhost");
+        key.set(
+            crate::config::REGISTRY_TRANSPORT_TLS_SERVER_NAME,
+            "localhost",
+        );
         key.set(
             crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
             &token.display().to_string(),
@@ -1730,7 +1741,11 @@ mod tests {
             "{}",
             lines[0]
         );
-        assert!(lines[0].contains(" rc=SQL_SUCCESS sqlstate=-"), "{}", lines[0]);
+        assert!(
+            lines[0].contains(" rc=SQL_SUCCESS sqlstate=-"),
+            "{}",
+            lines[0]
+        );
         assert_eq!(free_handle(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
     }
 
@@ -1768,7 +1783,10 @@ mod tests {
             free_line.contains(&format!(" handle=env:{token} ")),
             "{free_line}"
         );
-        assert!(free_line.contains(" rc=SQL_ERROR sqlstate=HY010"), "{free_line}");
+        assert!(
+            free_line.contains(" rc=SQL_ERROR sqlstate=HY010"),
+            "{free_line}"
+        );
 
         assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         // `SQLFreeHandle` does not clear diagnostics at entry; clear the

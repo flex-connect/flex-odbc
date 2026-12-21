@@ -185,7 +185,8 @@ pub(crate) fn trace_redact_connection_string(text: &str, schema: Option<&Schema>
                 .unwrap_or("");
             let leading_len = rest.len() - rest.trim_start_matches([' ', '\t']).len();
             let after_leading = &rest[leading_len..];
-            let trailing_len = after_leading.len() - after_leading.trim_end_matches([' ', '\t']).len();
+            let trailing_len =
+                after_leading.len() - after_leading.trim_end_matches([' ', '\t']).len();
             redacted.push_str(&rest[..leading_len]);
             redacted.push_str("***");
             redacted.push_str(&after_leading[after_leading.len() - trailing_len..]);
@@ -621,10 +622,8 @@ mod tests {
         assert!(!redacted.contains("token-sentinel"));
         assert!(!redacted.contains("pwd-sentinel"));
         // A missing schema falls back to the seven reserved keys.
-        let redacted = trace_redact_connection_string(
-            "UID=u;MyToken=token-sentinel;PWD=pwd-sentinel",
-            None,
-        );
+        let redacted =
+            trace_redact_connection_string("UID=u;MyToken=token-sentinel;PWD=pwd-sentinel", None);
         assert_eq!(redacted, "UID=u;MyToken=token-sentinel;PWD=***");
     }
 
@@ -731,7 +730,10 @@ mod tests {
 
     #[test]
     fn trace_redactor_does_not_redact_non_secret_values() {
-        assert_eq!(trace_redact("UID=alice;DATABASE=db"), "UID=alice;DATABASE=db");
+        assert_eq!(
+            trace_redact("UID=alice;DATABASE=db"),
+            "UID=alice;DATABASE=db"
+        );
         assert_eq!(
             trace_redact("DSN=mock;Trusted_Connection=yes;Integrated Security=sspi"),
             "DSN=mock;Trusted_Connection=yes;Integrated Security=sspi"

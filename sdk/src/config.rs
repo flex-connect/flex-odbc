@@ -649,9 +649,7 @@ impl DriverConfig {
                 .map(str::trim)
                 .filter(|raw| !raw.is_empty())
                 .map(PathBuf::from),
-            trace_max_bytes: crate::trace::parse_trace_max_bytes(
-                values.trace_max_bytes.as_deref(),
-            ),
+            trace_max_bytes: crate::trace::parse_trace_max_bytes(values.trace_max_bytes.as_deref()),
             driver_key: key.to_owned(),
         })
     }
@@ -2161,7 +2159,11 @@ mod tests {
         );
         assert_ne!(
             loaded.config.trace_file,
-            Some(std::env::current_dir().expect("cwd").join("logs\\trace.log")),
+            Some(
+                std::env::current_dir()
+                    .expect("cwd")
+                    .join("logs\\trace.log")
+            ),
             "the process CWD is never the base"
         );
     }
@@ -2186,7 +2188,14 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn registry_trace_max_bytes_absent_empty_invalid_or_non_positive_is_default() {
-        for raw in [None, Some(""), Some("   "), Some("abc"), Some("-1"), Some("0")] {
+        for raw in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("abc"),
+            Some("-1"),
+            Some("0"),
+        ] {
             let key = grpc_key();
             if let Some(raw) = raw {
                 key.set(REGISTRY_TRACE_MAX_BYTES, raw);
@@ -2247,7 +2256,10 @@ mod tests {
         key.set(REGISTRY_TRACE_FILE, r"C:\trace.log");
         key.set(REGISTRY_TRACE_MAX_BYTES, "4096");
         let loaded = load(&key).expect("a connection value plus trace values loads");
-        assert_eq!(loaded.config.trace_file, Some(PathBuf::from(r"C:\trace.log")));
+        assert_eq!(
+            loaded.config.trace_file,
+            Some(PathBuf::from(r"C:\trace.log"))
+        );
         assert_eq!(loaded.config.trace_max_bytes, 4096);
     }
 

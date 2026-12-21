@@ -15,6 +15,7 @@ use std::cell::Cell;
 #[cfg(test)]
 thread_local! {
     static PANIC_AFTER_ESTABLISH: Cell<bool> = const { Cell::new(false) };
+    static PANIC_ON_FREE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Arm or disarm the test-only panic injected before `establish_sidecar`.
@@ -26,6 +27,17 @@ pub(crate) fn set_panic_after_establish(armed: bool) {
 #[cfg(test)]
 fn panic_after_establish() -> bool {
     PANIC_AFTER_ESTABLISH.with(Cell::get)
+}
+
+/// Arm or disarm the test-only panic injected at the start of `free_handle_impl`.
+#[cfg(test)]
+pub(crate) fn set_panic_on_free(armed: bool) {
+    PANIC_ON_FREE.with(|flag| flag.set(armed));
+}
+
+#[cfg(test)]
+fn panic_on_free() -> bool {
+    PANIC_ON_FREE.with(Cell::get)
 }
 
 /// Frees a freshly allocated environment token unless it is committed to the
@@ -183,6 +195,10 @@ pub unsafe extern "system" fn SQLAllocHandle(
 
 /// The body of `SQLFreeHandle`, shared with the ODBC 2.x wrappers.
 pub(super) fn free_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
+    #[cfg(test)]
+    if panic_on_free() {
+        panic!("test panic in free_handle_impl");
+    }
     let Some(id) = handles::from_handle(handle) else {
         return SQL_INVALID_HANDLE;
     };
@@ -255,7 +271,11 @@ pub unsafe extern "system" fn SQLFreeHandle(
         "SQLFreeHandle",
         handle_type,
         handle,
-        || guard_with_handle(handle_type, handle, || free_handle_impl(handle_type, handle)),
+        || {
+            guard_with_handle(handle_type, handle, || {
+                free_handle_impl(handle_type, handle)
+            })
+        },
         move || format!("handle_type={handle_type}"),
     )
 }

@@ -48,8 +48,8 @@ pub use crate::oauth::http::{install_scripted_transport, take_scripted_transport
 /// sidecar and is re-exported here for the ODBC layer.
 pub use crate::sidecar::AuthCapabilities;
 
-pub use echo::{echo_connection_string, wire_connection_string};
 pub(crate) use echo::trace_redact_connection_string;
+pub use echo::{echo_connection_string, wire_connection_string};
 pub use infer::{Family, infer_family};
 pub use material::{
     CertificateSource, ResolvedAuth, Selection, auth_config_request, build_material,

@@ -40,122 +40,126 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
         "SQLSetEnvAttr",
         SQL_HANDLE_ENV,
         environment_handle,
-        || guard_with_handle(SQL_HANDLE_ENV, environment_handle, || {
-        let Some(env_id) = handles::from_handle(environment_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(env) = handles::get_env(handles::EnvId::from(env_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        env.diags().clear();
+        || {
+            guard_with_handle(SQL_HANDLE_ENV, environment_handle, || {
+                let Some(env_id) = handles::from_handle(environment_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                let Some(env) = handles::get_env(handles::EnvId::from(env_id)) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                env.diags().clear();
 
-        match attribute {
-            SQL_ATTR_ODBC_VERSION => {
-                // For this attribute ValuePtr is the integer itself, not a
-                // pointer to it.
-                let version = value as isize as SQLINTEGER;
-                if version != SQL_OV_ODBC2 && version != SQL_OV_ODBC3 {
-                    env.diags().set(
-                        SqlState::InvalidAttributeValue,
-                        0,
-                        format!("Invalid value {version} for SQL_ATTR_ODBC_VERSION"),
-                    );
-                    return SQL_ERROR;
-                }
-                if !handles::lock(env.connections()).is_empty() {
-                    env.diags().set(
+                match attribute {
+                    SQL_ATTR_ODBC_VERSION => {
+                        // For this attribute ValuePtr is the integer itself, not a
+                        // pointer to it.
+                        let version = value as isize as SQLINTEGER;
+                        if version != SQL_OV_ODBC2 && version != SQL_OV_ODBC3 {
+                            env.diags().set(
+                                SqlState::InvalidAttributeValue,
+                                0,
+                                format!("Invalid value {version} for SQL_ATTR_ODBC_VERSION"),
+                            );
+                            return SQL_ERROR;
+                        }
+                        if !handles::lock(env.connections()).is_empty() {
+                            env.diags().set(
                         SqlState::FunctionSequenceError,
                         0,
                         "Function sequence error: SQL_ATTR_ODBC_VERSION must be set before allocating connection handles",
                     );
-                    return SQL_ERROR;
-                }
-                if env.config_failure().is_some() {
-                    // There is no sidecar to tell; the environment is host-only
-                    // and the connect entrypoints report the stored failure.
-                    env.set_odbc_version(version);
-                    return SQL_SUCCESS;
-                }
-                match env.request(
-                    request::Body::SetEnvAttr(SetEnvAttrRequest {
-                        attribute,
-                        value: i64::from(version),
-                    }),
-                    Some(env_handshake_deadline()),
-                ) {
-                    Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-                        env.set_odbc_version(version);
-                        handle_operation(env.diags(), &operation)
-                    }
-                    Ok(response::Body::Operation(operation)) => {
-                        handle_operation(env.diags(), &operation)
-                    }
-                    Ok(_) => {
-                        env.diags()
-                            .unexpected_reply(SqlState::UnableToConnect, "set_env_attr");
-                        SQL_ERROR
-                    }
-                    Err(error) => {
-                        let sql_state = if error.is_server_failure() {
-                            SqlState::GeneralError
-                        } else if error.is_auth_failure() {
-                            SqlState::CommunicationLinkFailure
-                        } else {
-                            SqlState::UnableToConnect
-                        };
-                        env.diags().transport(sql_state, "", &error);
-                        if !error.transport_applied_fate() {
-                            env.shutdown();
+                            return SQL_ERROR;
                         }
-                        SQL_ERROR
+                        if env.config_failure().is_some() {
+                            // There is no sidecar to tell; the environment is host-only
+                            // and the connect entrypoints report the stored failure.
+                            env.set_odbc_version(version);
+                            return SQL_SUCCESS;
+                        }
+                        match env.request(
+                            request::Body::SetEnvAttr(SetEnvAttrRequest {
+                                attribute,
+                                value: i64::from(version),
+                            }),
+                            Some(env_handshake_deadline()),
+                        ) {
+                            Ok(response::Body::Operation(operation))
+                                if operation_succeeded(&operation) =>
+                            {
+                                env.set_odbc_version(version);
+                                handle_operation(env.diags(), &operation)
+                            }
+                            Ok(response::Body::Operation(operation)) => {
+                                handle_operation(env.diags(), &operation)
+                            }
+                            Ok(_) => {
+                                env.diags()
+                                    .unexpected_reply(SqlState::UnableToConnect, "set_env_attr");
+                                SQL_ERROR
+                            }
+                            Err(error) => {
+                                let sql_state = if error.is_server_failure() {
+                                    SqlState::GeneralError
+                                } else if error.is_auth_failure() {
+                                    SqlState::CommunicationLinkFailure
+                                } else {
+                                    SqlState::UnableToConnect
+                                };
+                                env.diags().transport(sql_state, "", &error);
+                                if !error.transport_applied_fate() {
+                                    env.shutdown();
+                                }
+                                SQL_ERROR
+                            }
+                        }
                     }
-                }
-            }
-            SQL_ATTR_OUTPUT_NTS => {
-                // For this attribute ValuePtr is the integer itself, not a
-                // pointer to it. The set is host-local and stores no state: the
-                // getter always reports SQL_TRUE, and no connection or sidecar
-                // gate applies.
-                let requested = value as isize as SQLINTEGER;
-                if requested == SQL_TRUE as SQLINTEGER {
-                    SQL_SUCCESS
-                } else if requested == SQL_FALSE as SQLINTEGER {
-                    env.diags().set(
+                    SQL_ATTR_OUTPUT_NTS => {
+                        // For this attribute ValuePtr is the integer itself, not a
+                        // pointer to it. The set is host-local and stores no state: the
+                        // getter always reports SQL_TRUE, and no connection or sidecar
+                        // gate applies.
+                        let requested = value as isize as SQLINTEGER;
+                        if requested == SQL_TRUE as SQLINTEGER {
+                            SQL_SUCCESS
+                        } else if requested == SQL_FALSE as SQLINTEGER {
+                            env.diags().set(
                         SqlState::OptionalFeatureNotImplemented,
                         0,
                         "Optional feature not implemented: SQL_ATTR_OUTPUT_NTS cannot be SQL_FALSE",
                     );
-                    SQL_ERROR
-                } else {
-                    env.diags().set(
-                        SqlState::InvalidAttributeValue,
-                        0,
-                        format!("Invalid value {requested} for SQL_ATTR_OUTPUT_NTS"),
-                    );
-                    SQL_ERROR
-                }
-            }
-            SQL_ATTR_CP_MATCH => {
-                // A valid ODBC 3.0 environment attribute implemented by the
-                // Driver Manager, not the driver. The id is matched before the
-                // value, so any ValuePtr is HYC00 and no state is stored.
-                env.diags().set(
+                            SQL_ERROR
+                        } else {
+                            env.diags().set(
+                                SqlState::InvalidAttributeValue,
+                                0,
+                                format!("Invalid value {requested} for SQL_ATTR_OUTPUT_NTS"),
+                            );
+                            SQL_ERROR
+                        }
+                    }
+                    SQL_ATTR_CP_MATCH => {
+                        // A valid ODBC 3.0 environment attribute implemented by the
+                        // Driver Manager, not the driver. The id is matched before the
+                        // value, so any ValuePtr is HYC00 and no state is stored.
+                        env.diags().set(
                     SqlState::OptionalFeatureNotImplemented,
                     0,
                     "Optional feature not implemented: SQL_ATTR_CP_MATCH is implemented by the Driver Manager",
                 );
-                SQL_ERROR
-            }
-            _ => {
-                env.diags().set(
-                    SqlState::InvalidAttributeIdentifier,
-                    0,
-                    format!("Unsupported environment attribute {attribute}"),
-                );
-                SQL_ERROR
-            }
-        }
-        }),
+                        SQL_ERROR
+                    }
+                    _ => {
+                        env.diags().set(
+                            SqlState::InvalidAttributeIdentifier,
+                            0,
+                            format!("Unsupported environment attribute {attribute}"),
+                        );
+                        SQL_ERROR
+                    }
+                }
+            })
+        },
         move || format!("attr={attribute} value={}", value as isize),
     )
 }
@@ -184,47 +188,49 @@ pub unsafe extern "system" fn SQLGetEnvAttr(
         "SQLGetEnvAttr",
         SQL_HANDLE_ENV,
         environment_handle,
-        || guard_with_handle(SQL_HANDLE_ENV, environment_handle, || {
-        let Some(env_id) = handles::from_handle(environment_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(env) = handles::get_env(handles::EnvId::from(env_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        env.diags().clear();
+        || {
+            guard_with_handle(SQL_HANDLE_ENV, environment_handle, || {
+                let Some(env_id) = handles::from_handle(environment_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                let Some(env) = handles::get_env(handles::EnvId::from(env_id)) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                env.diags().clear();
 
-        let value = match attribute {
-            SQL_ATTR_ODBC_VERSION => env.odbc_version() as SQLUINTEGER,
-            SQL_ATTR_OUTPUT_NTS => OUTPUT_NTS_TRUE,
-            SQL_ATTR_CP_MATCH => {
-                env.diags().set(
+                let value = match attribute {
+                    SQL_ATTR_ODBC_VERSION => env.odbc_version() as SQLUINTEGER,
+                    SQL_ATTR_OUTPUT_NTS => OUTPUT_NTS_TRUE,
+                    SQL_ATTR_CP_MATCH => {
+                        env.diags().set(
                     SqlState::OptionalFeatureNotImplemented,
                     0,
                     "Optional feature not implemented: SQL_ATTR_CP_MATCH is implemented by the Driver Manager",
                 );
-                return SQL_ERROR;
-            }
-            _ => {
-                env.diags().set(
-                    SqlState::InvalidAttributeIdentifier,
-                    0,
-                    format!("Unsupported environment attribute {attribute}"),
-                );
-                return SQL_ERROR;
-            }
-        };
+                        return SQL_ERROR;
+                    }
+                    _ => {
+                        env.diags().set(
+                            SqlState::InvalidAttributeIdentifier,
+                            0,
+                            format!("Unsupported environment attribute {attribute}"),
+                        );
+                        return SQL_ERROR;
+                    }
+                };
 
-        if !value_pointer.is_null() {
-            // SAFETY: the caller supplies a writable buffer for an integer
-            // environment attribute, written at the documented 32-bit width;
-            // an unaligned write tolerates a buffer that is not naturally
-            // aligned.
-            unsafe {
-                value_pointer.cast::<SQLUINTEGER>().write_unaligned(value);
-            }
-        }
-        SQL_SUCCESS
-        }),
+                if !value_pointer.is_null() {
+                    // SAFETY: the caller supplies a writable buffer for an integer
+                    // environment attribute, written at the documented 32-bit width;
+                    // an unaligned write tolerates a buffer that is not naturally
+                    // aligned.
+                    unsafe {
+                        value_pointer.cast::<SQLUINTEGER>().write_unaligned(value);
+                    }
+                }
+                SQL_SUCCESS
+            })
+        },
         move || {
             format!(
                 "attr={attribute} value={} length={_buffer_length} string_length={}",
@@ -248,11 +254,10 @@ pub unsafe extern "system" fn SQLAllocEnv(output_handle: *mut SQLHENV) -> SQLRET
         // pointer; `alloc_handle_impl` checks it for null before writing.
         || {
             guard(|| unsafe {
-                super::allocation::alloc_handle_impl(
-                    SQL_HANDLE_ENV,
-                    SQL_NULL_HANDLE,
-                    output_handle,
-                )
+                // SAFETY: the application guarantees a null or writable
+                // `output_handle` pointer; `alloc_handle_impl` checks it for
+                // null before writing.
+                super::allocation::alloc_handle_impl(SQL_HANDLE_ENV, SQL_NULL_HANDLE, output_handle)
             })
         },
         move || format!("output_handle={}", super::trace::pointer(output_handle)),

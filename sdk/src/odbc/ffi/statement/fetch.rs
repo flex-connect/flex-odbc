@@ -815,16 +815,14 @@ pub unsafe extern "system" fn SQLSetPos(
         "SQLSetPos",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller; the call has no output buffers and
-            // the bound ARD buffers are the application's ODBC contract.
-            unsafe { set_pos(statement_handle, row_number, operation, lock_type) }
-        }),
-        move || {
-            format!(
-                "row_number={row_number} operation={operation} lock_type={lock_type}"
-            )
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller; the call has no output buffers and
+                // the bound ARD buffers are the application's ODBC contract.
+                unsafe { set_pos(statement_handle, row_number, operation, lock_type) }
+            })
         },
+        move || format!("row_number={row_number} operation={operation} lock_type={lock_type}"),
     )
 }
 
@@ -1315,10 +1313,14 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
         "SQLFetch",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe { fetch_rowset(statement_handle, SQL_FETCH_NEXT, 0, FetchContract::Standard) }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    fetch_rowset(statement_handle, SQL_FETCH_NEXT, 0, FetchContract::Standard)
+                }
+            })
+        },
         String::new,
     )
 }
@@ -1340,17 +1342,19 @@ pub unsafe extern "system" fn SQLFetchScroll(
         "SQLFetchScroll",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                fetch_rowset(
-                    statement_handle,
-                    fetch_orientation,
-                    fetch_offset,
-                    FetchContract::Standard,
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    fetch_rowset(
+                        statement_handle,
+                        fetch_orientation,
+                        fetch_offset,
+                        FetchContract::Standard,
+                    )
+                }
+            })
+        },
         move || format!("fetch_orientation={fetch_orientation} fetch_offset={fetch_offset}"),
     )
 }
@@ -1373,20 +1377,22 @@ pub unsafe extern "system" fn SQLExtendedFetch(
         "SQLExtendedFetch",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                fetch_rowset(
-                    statement_handle,
-                    fetch_orientation as SQLSMALLINT,
-                    fetch_offset,
-                    FetchContract::Extended {
-                        row_count: row_count as usize,
-                        row_status: row_status_array as usize,
-                    },
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    fetch_rowset(
+                        statement_handle,
+                        fetch_orientation as SQLSMALLINT,
+                        fetch_offset,
+                        FetchContract::Extended {
+                            row_count: row_count as usize,
+                            row_status: row_status_array as usize,
+                        },
+                    )
+                }
+            })
+        },
         move || {
             format!(
                 "fetch_orientation={fetch_orientation} fetch_offset={fetch_offset} row_count={} row_status_array={}",
@@ -1924,110 +1930,118 @@ pub unsafe extern "system" fn SQLGetData(
         "SQLGetData",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
 
-        let mut cursor = CursorGuard::take(&stmt);
-        let Some(result_set) = cursor.as_mut() else {
-            // A successful non-query execute leaves the statement in the
-            // executed state without a result set: 24000. A never-executed or
-            // prepared-not-executed statement is HY010.
-            if stmt.row_count().is_some() {
-                stmt.diags().set(
-                    SqlState::InvalidCursorState,
-                    0,
-                    "Invalid cursor state: the statement has no result set",
-                );
-            } else {
-                stmt.diags().set(
-                    SqlState::FunctionSequenceError,
-                    0,
-                    "Function sequence error: the statement has no result set",
-                );
-            }
-            return SQL_ERROR;
-        };
+                let mut cursor = CursorGuard::take(&stmt);
+                let Some(result_set) = cursor.as_mut() else {
+                    // A successful non-query execute leaves the statement in the
+                    // executed state without a result set: 24000. A never-executed or
+                    // prepared-not-executed statement is HY010.
+                    if stmt.row_count().is_some() {
+                        stmt.diags().set(
+                            SqlState::InvalidCursorState,
+                            0,
+                            "Invalid cursor state: the statement has no result set",
+                        );
+                    } else {
+                        stmt.diags().set(
+                            SqlState::FunctionSequenceError,
+                            0,
+                            "Function sequence error: the statement has no result set",
+                        );
+                    }
+                    return SQL_ERROR;
+                };
 
-        // A forward-only cursor with a rowset larger than one cannot read a
-        // positioned row (HY109). A scrollable block rowset reads the
-        // positioned row (ADR 0010 decision 15). The gate runs after the
-        // executed-state checks but before the column and C-type checks.
-        let rowset_size =
-            usize::try_from(stmt.effective_ard().header_snapshot().array_size).unwrap_or(1);
-        if result_set.getdata_blocked(rowset_size) {
-            stmt.diags().set(
+                // A forward-only cursor with a rowset larger than one cannot read a
+                // positioned row (HY109). A scrollable block rowset reads the
+                // positioned row (ADR 0010 decision 15). The gate runs after the
+                // executed-state checks but before the column and C-type checks.
+                let rowset_size =
+                    usize::try_from(stmt.effective_ard().header_snapshot().array_size).unwrap_or(1);
+                if result_set.getdata_blocked(rowset_size) {
+                    stmt.diags().set(
                 SqlState::InvalidCursorPosition,
                 0,
                 "Invalid cursor position: SQLGetData is not valid for a forward-only block rowset",
             );
-            return SQL_ERROR;
-        }
+                    return SQL_ERROR;
+                }
 
-        // Resolve the descriptor-driven pseudo C targets. `SQL_ARD_TYPE` uses
-        // the ARD record's concise type for column data; `SQL_APD_TYPE` selects
-        // a parameter binding, so it is invalid here (HY003). An unset or
-        // zero concise type is HY003; a column past the ARD count is 07009.
-        let target_type = match target_type {
-            SQL_APD_TYPE => {
-                stmt.diags().set(
-                    SqlState::InvalidApplicationBufferType,
-                    0,
-                    "Invalid application buffer type: SQL_APD_TYPE is not a column target",
-                );
-                return SQL_ERROR;
-            }
-            SQL_ARD_TYPE => {
-                let ard = stmt.effective_ard();
-                let resolved = if column_number == 0 {
-                    ard.bookmark_numeric(stmt.attributes().bookmark_mode(), SQL_DESC_CONCISE_TYPE)
-                } else {
-                    if usize::from(column_number) > ard.record_count() {
+                // Resolve the descriptor-driven pseudo C targets. `SQL_ARD_TYPE` uses
+                // the ARD record's concise type for column data; `SQL_APD_TYPE` selects
+                // a parameter binding, so it is invalid here (HY003). An unset or
+                // zero concise type is HY003; a column past the ARD count is 07009.
+                let target_type = match target_type {
+                    SQL_APD_TYPE => {
                         stmt.diags().set(
-                            SqlState::InvalidDescriptorIndex,
+                            SqlState::InvalidApplicationBufferType,
                             0,
-                            "Invalid descriptor index",
+                            "Invalid application buffer type: SQL_APD_TYPE is not a column target",
                         );
                         return SQL_ERROR;
                     }
-                    ard.record(column_number).and_then(|record| {
-                        record.descriptor_numeric(Some(DescriptorKind::Ard), SQL_DESC_CONCISE_TYPE)
-                    })
-                };
-                match resolved.and_then(|value| SQLSMALLINT::try_from(value).ok()) {
-                    Some(0) | None => {
-                        stmt.diags().set(
+                    SQL_ARD_TYPE => {
+                        let ard = stmt.effective_ard();
+                        let resolved = if column_number == 0 {
+                            ard.bookmark_numeric(
+                                stmt.attributes().bookmark_mode(),
+                                SQL_DESC_CONCISE_TYPE,
+                            )
+                        } else {
+                            if usize::from(column_number) > ard.record_count() {
+                                stmt.diags().set(
+                                    SqlState::InvalidDescriptorIndex,
+                                    0,
+                                    "Invalid descriptor index",
+                                );
+                                return SQL_ERROR;
+                            }
+                            ard.record(column_number).and_then(|record| {
+                                record.descriptor_numeric(
+                                    Some(DescriptorKind::Ard),
+                                    SQL_DESC_CONCISE_TYPE,
+                                )
+                            })
+                        };
+                        match resolved.and_then(|value| SQLSMALLINT::try_from(value).ok()) {
+                            Some(0) | None => {
+                                stmt.diags().set(
                             SqlState::InvalidApplicationBufferType,
                             0,
                             "Invalid application buffer type: the ARD record has no concise type",
                         );
-                        return SQL_ERROR;
+                                return SQL_ERROR;
+                            }
+                            Some(resolved) => resolved,
+                        }
                     }
-                    Some(resolved) => resolved,
-                }
-            }
-            other => other,
-        };
+                    other => other,
+                };
 
-        // SAFETY: the caller guarantees `target_value` is writable for the
-        // target the driver selects and `length_or_indicator` is null or
-        // writable, as documented on the export.
-        unsafe {
-            result_set.get_data(
-                stmt.diags(),
-                column_number,
-                target_type,
-                target_value,
-                buffer_length,
-                length_or_indicator,
-            )
-        }
-        }),
+                // SAFETY: the caller guarantees `target_value` is writable for the
+                // target the driver selects and `length_or_indicator` is null or
+                // writable, as documented on the export.
+                unsafe {
+                    result_set.get_data(
+                        stmt.diags(),
+                        column_number,
+                        target_type,
+                        target_value,
+                        buffer_length,
+                        length_or_indicator,
+                    )
+                }
+            })
+        },
         move || {
             format!(
                 "column_number={column_number} target_type={target_type} target_value={} buffer_length={buffer_length} length_or_indicator={}",
@@ -2053,34 +2067,41 @@ pub unsafe extern "system" fn SQLNumResultCols(
         "SQLNumResultCols",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
 
-        let Some(count) = stmt.num_result_cols() else {
-            stmt.diags().set(
-                SqlState::FunctionSequenceError,
-                0,
-                "Function sequence error: the statement has not been executed",
-            );
-            return SQL_ERROR;
-        };
+                let Some(count) = stmt.num_result_cols() else {
+                    stmt.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error: the statement has not been executed",
+                    );
+                    return SQL_ERROR;
+                };
 
-        // The reference does not define a null ColumnCountPtr, and the Driver
-        // Manager/SQL Server capture returns SQL_SUCCESS without writing, so a
-        // null pointer is left untouched.
-        if !column_count_ptr.is_null() {
-            // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
-            unsafe { *column_count_ptr = count };
-        }
-        SQL_SUCCESS
-        }),
-        move || format!("column_count={}", crate::odbc::ffi::trace::pointer(column_count_ptr)),
+                // The reference does not define a null ColumnCountPtr, and the Driver
+                // Manager/SQL Server capture returns SQL_SUCCESS without writing, so a
+                // null pointer is left untouched.
+                if !column_count_ptr.is_null() {
+                    // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
+                    unsafe { *column_count_ptr = count };
+                }
+                SQL_SUCCESS
+            })
+        },
+        move || {
+            format!(
+                "column_count={}",
+                crate::odbc::ffi::trace::pointer(column_count_ptr)
+            )
+        },
     )
 }
 
@@ -2109,30 +2130,32 @@ pub unsafe extern "system" fn SQLDescribeCol(
         "SQLDescribeCol",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: the caller guarantees `column_name` is writable for
-            // `buffer_length` bytes and each non-null output pointer is writable.
-            unsafe {
-                describe_col(
-                    statement_handle,
-                    column_number,
-                    buffer_length,
-                    data_type_ptr,
-                    column_size_ptr,
-                    decimal_digits_ptr,
-                    nullable_ptr,
-                    // SAFETY: forwarded from the caller and checked above.
-                    |column| {
-                        write_output_string(
-                            column_name,
-                            buffer_length,
-                            &column.name,
-                            name_length_ptr,
-                        )
-                    },
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: the caller guarantees `column_name` is writable for
+                // `buffer_length` bytes and each non-null output pointer is writable.
+                unsafe {
+                    describe_col(
+                        statement_handle,
+                        column_number,
+                        buffer_length,
+                        data_type_ptr,
+                        column_size_ptr,
+                        decimal_digits_ptr,
+                        nullable_ptr,
+                        // SAFETY: forwarded from the caller and checked above.
+                        |column| {
+                            write_output_string(
+                                column_name,
+                                buffer_length,
+                                &column.name,
+                                name_length_ptr,
+                            )
+                        },
+                    )
+                }
+            })
+        },
         move || {
             format!(
                 "column_number={column_number} column_name={} buffer_length={buffer_length} name_length={} data_type={} column_size={} decimal_digits={} nullable={}",
@@ -2169,30 +2192,32 @@ pub unsafe extern "system" fn SQLDescribeColW(
         "SQLDescribeColW",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: the caller guarantees `column_name` is writable for
-            // `buffer_length` units and each non-null output pointer is writable.
-            unsafe {
-                describe_col(
-                    statement_handle,
-                    column_number,
-                    buffer_length,
-                    data_type_ptr,
-                    column_size_ptr,
-                    decimal_digits_ptr,
-                    nullable_ptr,
-                    // SAFETY: forwarded from the caller and checked above.
-                    |column| {
-                        write_wide_output_string(
-                            column_name,
-                            buffer_length,
-                            &column.name,
-                            name_length_ptr,
-                        )
-                    },
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: the caller guarantees `column_name` is writable for
+                // `buffer_length` units and each non-null output pointer is writable.
+                unsafe {
+                    describe_col(
+                        statement_handle,
+                        column_number,
+                        buffer_length,
+                        data_type_ptr,
+                        column_size_ptr,
+                        decimal_digits_ptr,
+                        nullable_ptr,
+                        // SAFETY: forwarded from the caller and checked above.
+                        |column| {
+                            write_wide_output_string(
+                                column_name,
+                                buffer_length,
+                                &column.name,
+                                name_length_ptr,
+                            )
+                        },
+                    )
+                }
+            })
+        },
         move || {
             format!(
                 "column_number={column_number} column_name={} buffer_length={buffer_length} name_length={} data_type={} column_size={} decimal_digits={} nullable={}",
@@ -2370,22 +2395,24 @@ pub unsafe extern "system" fn SQLColAttribute(
         "SQLColAttribute",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: the caller guarantees `character_attribute` is writable for
-            // `buffer_length` bytes (or null) and each non-null output pointer is
-            // writable.
-            unsafe {
-                col_attribute::<Ansi>(
-                    statement_handle,
-                    column_number,
-                    field_identifier,
-                    character_attribute,
-                    buffer_length,
-                    string_length_ptr,
-                    numeric_attribute_ptr,
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: the caller guarantees `character_attribute` is writable for
+                // `buffer_length` bytes (or null) and each non-null output pointer is
+                // writable.
+                unsafe {
+                    col_attribute::<Ansi>(
+                        statement_handle,
+                        column_number,
+                        field_identifier,
+                        character_attribute,
+                        buffer_length,
+                        string_length_ptr,
+                        numeric_attribute_ptr,
+                    )
+                }
+            })
+        },
         move || {
             format!(
                 "column_number={column_number} field={field_identifier} character_attribute={} buffer_length={buffer_length} string_length={} numeric_attribute={}",
@@ -2420,22 +2447,24 @@ pub unsafe extern "system" fn SQLColAttributeW(
         "SQLColAttributeW",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: the caller guarantees `character_attribute` is writable for
-            // `buffer_length` bytes (or null) and each non-null output pointer is
-            // writable.
-            unsafe {
-                col_attribute::<Wide>(
-                    statement_handle,
-                    column_number,
-                    field_identifier,
-                    character_attribute,
-                    buffer_length,
-                    string_length_ptr,
-                    numeric_attribute_ptr,
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: the caller guarantees `character_attribute` is writable for
+                // `buffer_length` bytes (or null) and each non-null output pointer is
+                // writable.
+                unsafe {
+                    col_attribute::<Wide>(
+                        statement_handle,
+                        column_number,
+                        field_identifier,
+                        character_attribute,
+                        buffer_length,
+                        string_length_ptr,
+                        numeric_attribute_ptr,
+                    )
+                }
+            })
+        },
         move || {
             format!(
                 "column_number={column_number} field={field_identifier} character_attribute={} buffer_length={buffer_length} string_length={} numeric_attribute={}",
@@ -2619,42 +2648,49 @@ pub unsafe extern "system" fn SQLRowCount(
         "SQLRowCount",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        clear_statement_diags(&stmt);
-        if let Some(return_code) = need_data_gate(&stmt) {
-            return return_code;
-        }
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                clear_statement_diags(&stmt);
+                if let Some(return_code) = need_data_gate(&stmt) {
+                    return return_code;
+                }
 
-        let Some(row_count) = stmt.row_count() else {
-            stmt.diags().set(
-                SqlState::FunctionSequenceError,
-                0,
-                "Function sequence error: the statement has not been executed",
-            );
-            return SQL_ERROR;
-        };
+                let Some(row_count) = stmt.row_count() else {
+                    stmt.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error: the statement has not been executed",
+                    );
+                    return SQL_ERROR;
+                };
 
-        // The reference does not define a null RowCountPtr; guard it rather
-        // than dereferencing it.
-        if stmt.row_count_no_data() {
-            // `SQLMoreResults` positioned on a zero-row searched DML: the
-            // reference requires SQL_NO_DATA and posts no diagnostic.
-            if !row_count_ptr.is_null() {
-                // SAFETY: the caller supplies a writable SQLLEN output buffer.
-                unsafe { *row_count_ptr = 0 };
-            }
-            stmt.diags().record_return(SQL_NO_DATA);
-            return SQL_NO_DATA;
-        }
-        if !row_count_ptr.is_null() {
-            // SAFETY: the caller supplies a writable SQLLEN output buffer.
-            unsafe { *row_count_ptr = row_count };
-        }
-        SQL_SUCCESS
-        }),
-        move || format!("row_count={}", crate::odbc::ffi::trace::pointer(row_count_ptr)),
+                // The reference does not define a null RowCountPtr; guard it rather
+                // than dereferencing it.
+                if stmt.row_count_no_data() {
+                    // `SQLMoreResults` positioned on a zero-row searched DML: the
+                    // reference requires SQL_NO_DATA and posts no diagnostic.
+                    if !row_count_ptr.is_null() {
+                        // SAFETY: the caller supplies a writable SQLLEN output buffer.
+                        unsafe { *row_count_ptr = 0 };
+                    }
+                    stmt.diags().record_return(SQL_NO_DATA);
+                    return SQL_NO_DATA;
+                }
+                if !row_count_ptr.is_null() {
+                    // SAFETY: the caller supplies a writable SQLLEN output buffer.
+                    unsafe { *row_count_ptr = row_count };
+                }
+                SQL_SUCCESS
+            })
+        },
+        move || {
+            format!(
+                "row_count={}",
+                crate::odbc::ffi::trace::pointer(row_count_ptr)
+            )
+        },
     )
 }

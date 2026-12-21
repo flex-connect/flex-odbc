@@ -23,10 +23,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::connstr::Schema;
 use crate::odbc::auth::trace_redact_connection_string;
 use crate::odbc::{
-    SQLCHAR, SQL_ERROR, SQL_INVALID_HANDLE, SQL_NEED_DATA, SQL_NO_DATA, SQL_NTS, SQL_SUCCESS,
-    SQL_SUCCESS_WITH_INFO, SQLRETURN, SQLWCHAR,
+    SQL_ERROR, SQL_INVALID_HANDLE, SQL_NEED_DATA, SQL_NO_DATA, SQL_NTS, SQL_SUCCESS,
+    SQL_SUCCESS_WITH_INFO, SQLCHAR, SQLRETURN, SQLWCHAR,
 };
-use crate::platform::{current_thread_id, decode_ansi};
+#[cfg(test)]
+use crate::platform::decode_ansi;
 use crate::sync::MutexExt;
 
 /// The default active-file cap: 10 MiB.
@@ -87,6 +88,7 @@ impl TraceConfig {
     }
 
     /// A disabled trace configuration.
+    #[cfg(test)]
     pub(crate) fn disabled() -> Self {
         Self {
             file: None,
@@ -248,6 +250,7 @@ pub(crate) fn format_string(text: &str) -> String {
 
 /// Format an ANSI string from raw bytes: scan at most 512 bytes, decode
 /// lossily with the active code page, then escape and bound to 512 UTF-8 bytes.
+#[cfg(test)]
 pub(crate) fn format_ansi_bytes(bytes: &[u8]) -> String {
     let scan = &bytes[..bytes.len().min(MAX_TRACE_STRING_BYTES)];
     let decoded = decode_ansi(scan);
@@ -261,6 +264,7 @@ pub(crate) fn format_ansi_bytes(bytes: &[u8]) -> String {
 
 /// Format a wide string from raw `SQLWCHAR` units: scan at most 512 units,
 /// decode from UTF-16LE lossily, then escape and bound to 512 UTF-8 bytes.
+#[cfg(test)]
 pub(crate) fn format_wide_units(units: &[SQLWCHAR]) -> String {
     let scan = &units[..units.len().min(MAX_TRACE_STRING_BYTES)];
     let decoded = String::from_utf16_lossy(scan);
@@ -339,7 +343,7 @@ pub(crate) fn format_call_line(
 /// `...` before the newline.
 pub(crate) fn bound_line(line: &str, max_bytes: usize) -> String {
     let cap = max_bytes.min(MAX_TRACE_LINE_BYTES);
-    if line.len() + 1 <= cap {
+    if line.len() < cap {
         return format!("{line}\n");
     }
     // Reserve the newline and the `...` suffix.
@@ -478,6 +482,7 @@ fn take_note(key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::current_thread_id;
     use std::time::Duration;
 
     fn config(path: &Path, max_bytes: usize) -> TraceConfig {
@@ -507,10 +512,7 @@ mod tests {
 
     #[test]
     fn timestamp_is_utc_iso8601_with_milliseconds() {
-        assert_eq!(
-            format_timestamp(UNIX_EPOCH),
-            "1970-01-01T00:00:00.000Z"
-        );
+        assert_eq!(format_timestamp(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
         // 2024-02-29T00:00:00.000Z (leap day).
         assert_eq!(
             format_timestamp(UNIX_EPOCH + Duration::from_secs(1_709_164_800)),
@@ -564,13 +566,68 @@ mod tests {
 
     #[test]
     fn handle_kind_rules_for_alloc_free_cancel_and_endtran() {
-        // The handle-kind rules are exercised through the FFI wrapper; here we
-        // pin the kind names the wrapper uses.
-        assert_eq!(HandleKind::None.as_str(), "none");
-        assert_eq!(HandleKind::Env.as_str(), "env");
-        assert_eq!(HandleKind::Dbc.as_str(), "dbc");
-        assert_eq!(HandleKind::Stmt.as_str(), "stmt");
-        assert_eq!(HandleKind::Desc.as_str(), "desc");
+        use crate::odbc::ffi::trace::{format_handle_arg, handle_kind};
+        use crate::odbc::handles;
+        use crate::odbc::{SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT};
+
+        assert_eq!(handle_kind(SQL_HANDLE_ENV), Some(HandleKind::Env));
+        assert_eq!(handle_kind(SQL_HANDLE_DBC), Some(HandleKind::Dbc));
+        assert_eq!(handle_kind(SQL_HANDLE_STMT), Some(HandleKind::Stmt));
+        assert_eq!(handle_kind(SQL_HANDLE_DESC), Some(HandleKind::Desc));
+        assert_eq!(handle_kind(99), None);
+
+        let env = handles::to_handle(7);
+        let dbc = handles::to_handle(8);
+        let stmt = handles::to_handle(9);
+        let desc = handles::to_handle(10);
+        let null = std::ptr::null_mut();
+
+        // SQLAllocHandle uses the input handle kind: env for DBC, dbc for
+        // STMT/DESC; a null input handle keeps the kind with a null token.
+        assert_eq!(format_handle_arg(SQL_HANDLE_ENV, null), "env:null");
+        assert_eq!(format_handle_arg(SQL_HANDLE_ENV, env), "env:7");
+        assert_eq!(format_handle_arg(SQL_HANDLE_DBC, dbc), "dbc:8");
+        // SQLFreeHandle, SQLCancelHandle, and SQLEndTran use HandleType.
+        assert_eq!(format_handle_arg(SQL_HANDLE_STMT, stmt), "stmt:9");
+        assert_eq!(format_handle_arg(SQL_HANDLE_DESC, desc), "desc:10");
+        assert_eq!(format_handle_arg(SQL_HANDLE_DBC, dbc), "dbc:8");
+        assert_eq!(format_handle_arg(SQL_HANDLE_ENV, env), "env:7");
+        // SQLCancel logs stmt:<token>.
+        assert_eq!(format_handle_arg(SQL_HANDLE_STMT, stmt), "stmt:9");
+        // SQLAllocConnect logs env:<token>; SQLFreeConnect logs dbc:<token>;
+        // SQLFreeEnv logs env:<token>.
+        assert_eq!(format_handle_arg(SQL_HANDLE_ENV, env), "env:7");
+        assert_eq!(format_handle_arg(SQL_HANDLE_DBC, dbc), "dbc:8");
+
+        // SQLAllocHandle(ENV) and SQLAllocEnv have no input handle and log
+        // `none:null` through `traced_alloc_env`.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("trace.log");
+        let env_id = handles::alloc_env();
+        let env_object = handles::get_env(env_id).expect("env");
+        let mut driver_config = crate::config::DriverConfig::test_grpc(
+            "https://127.0.0.1:1",
+            crate::config::GrpcAuthKeys::default(),
+        );
+        driver_config.trace_file = Some(path.clone());
+        driver_config.trace_max_bytes = DEFAULT_TRACE_MAX_BYTES;
+        env_object.install_trace_config(&driver_config);
+        let mut output = handles::to_handle(env_id.get());
+        assert_eq!(
+            crate::odbc::ffi::trace::traced_alloc_env(
+                "SQLAllocHandle",
+                &mut output,
+                || SQL_SUCCESS,
+                || "output_handle=ptr".to_owned(),
+            ),
+            SQL_SUCCESS
+        );
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains(" SQLAllocHandle handle=none:null "), "{text}");
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
     }
 
     #[test]
@@ -582,10 +639,7 @@ mod tests {
         );
         assert_eq!(format_return_code(SQL_NO_DATA), "SQL_NO_DATA");
         assert_eq!(format_return_code(SQL_ERROR), "SQL_ERROR");
-        assert_eq!(
-            format_return_code(SQL_INVALID_HANDLE),
-            "SQL_INVALID_HANDLE"
-        );
+        assert_eq!(format_return_code(SQL_INVALID_HANDLE), "SQL_INVALID_HANDLE");
         assert_eq!(format_return_code(SQL_NEED_DATA), "SQL_NEED_DATA");
         assert_eq!(format_return_code(42), "SQL_42");
         assert_eq!(format_return_code(-7), "SQL_-7");
@@ -597,15 +651,33 @@ mod tests {
         assert_eq!(format_sqlstate(None), "-");
         assert_eq!(format_sqlstate(Some("")), "-");
         assert_eq!(format_sqlstate(Some("HY01")), "-");
+
+        // Only the first diagnostic record's SQLSTATE is used, and the message
+        // text is never logged.
+        let sink = crate::odbc::diag::DiagSink::new();
+        assert_eq!(crate::odbc::ffi::trace::first_sqlstate(&sink), None);
+        sink.push("01004", 0, "SENTINEL_MESSAGE_TEXT");
+        sink.push("HY000", 0, "second record");
+        let state = crate::odbc::ffi::trace::first_sqlstate(&sink);
+        assert_eq!(state.as_deref(), Some("01004"));
+        let line = format_call_line(
+            "2026-12-21T00:00:00.000Z",
+            7,
+            "SQLGetInfo",
+            "dbc:8",
+            "info_type=0",
+            SQL_SUCCESS_WITH_INFO,
+            state.as_deref(),
+        );
+        assert!(line.contains("sqlstate=01004"), "{line}");
+        assert!(!line.contains("SENTINEL_MESSAGE_TEXT"), "{line}");
+        assert!(!line.contains("second record"), "{line}");
     }
 
     #[test]
     fn string_escaping_covers_backslash_quote_newline_cr_tab_and_controls() {
         let formatted = format_string("a\\b\"c\nd\re\tf\u{0}g\u{1b}h\u{7f}i");
-        assert_eq!(
-            formatted,
-            "\"a\\\\b\\\"c\\nd\\re\\tf\\x00g\\x1bh\\x7fi\""
-        );
+        assert_eq!(formatted, "\"a\\\\b\\\"c\\nd\\re\\tf\\x00g\\x1bh\\x7fi\"");
         assert!(!formatted.chars().any(|c| c.is_control()));
         let unicode = format_string("é 日本語 😀");
         assert_eq!(unicode, "\"é 日本語 😀\"");
@@ -641,8 +713,8 @@ mod tests {
         // A byte the active code page rejects becomes U+FFFD. CP1252 defines
         // every byte, so on that code page there is no invalid single byte and
         // the equality above is the lossy-decode check.
-        if let Some(invalid) = (0x80u8..=0xFF)
-            .find(|&byte| crate::platform::decode_ansi_strict(&[byte]).is_none())
+        if let Some(invalid) =
+            (0x80u8..=0xFF).find(|&byte| crate::platform::decode_ansi_strict(&[byte]).is_none())
         {
             let formatted = format_ansi_bytes(&[b'a', invalid, b'b']);
             assert!(formatted.contains('\u{FFFD}'), "{formatted}");
@@ -671,24 +743,24 @@ mod tests {
     fn null_string_pointer_logs_null_and_invalid_length_logs_invalid_length() {
         let null: *const SQLCHAR = std::ptr::null();
         assert_eq!(format_ansi_arg(null, 0, "x"), "null");
-        let pointer = 0x1 as *const SQLCHAR;
+        let pointer = std::ptr::dangling::<SQLCHAR>();
         assert_eq!(format_ansi_arg(pointer, -1, "x"), "invalid-length");
         assert_eq!(format_ansi_arg(pointer, i32::from(SQL_NTS), "x"), "ptr");
     }
 
     #[test]
     fn unread_string_logs_ptr_null_or_not_read() {
-        let pointer = 0x1 as *const SQLCHAR;
+        let pointer = std::ptr::dangling::<SQLCHAR>();
         assert_eq!(format_ansi_arg(pointer, 4, "unread"), "ptr");
-        let wide = 0x1 as *const SQLWCHAR;
+        let wide = std::ptr::dangling::<SQLWCHAR>();
         assert_eq!(format_wide_arg(wide, 4, "unread"), "ptr");
     }
 
     #[test]
     fn formatter_never_dereferences_application_pointers() {
-        let pointer = 0x1 as *const SQLCHAR;
+        let pointer = std::ptr::dangling::<SQLCHAR>();
         assert_eq!(format_ansi_arg(pointer, 100, "x"), "ptr");
-        let wide = 0x1 as *const SQLWCHAR;
+        let wide = std::ptr::dangling::<SQLWCHAR>();
         assert_eq!(format_wide_arg(wide, 100, "x"), "ptr");
         assert_eq!(pointer_presence(pointer), "ptr");
         assert_eq!(pointer_presence(std::ptr::null::<SQLCHAR>()), "null");
@@ -700,12 +772,12 @@ mod tests {
         begin_call(Arc::clone(&config));
         note_text("statement_text", "SELECT 1");
         assert_eq!(
-            format_ansi_arg(0x1 as *const SQLCHAR, 8, "statement_text"),
+            format_ansi_arg(std::ptr::dangling::<SQLCHAR>(), 8, "statement_text"),
             "\"SELECT 1\""
         );
         end_call();
         assert_eq!(
-            format_ansi_arg(0x1 as *const SQLCHAR, 8, "statement_text"),
+            format_ansi_arg(std::ptr::dangling::<SQLCHAR>(), 8, "statement_text"),
             "ptr"
         );
 
@@ -715,7 +787,7 @@ mod tests {
         let other = std::thread::spawn(|| {
             begin_call(Arc::new(TraceConfig::disabled()));
             note_text("k", "other");
-            let value = format_ansi_arg(0x1 as *const SQLCHAR, 1, "k");
+            let value = format_ansi_arg(std::ptr::dangling::<SQLCHAR>(), 1, "k");
             end_call();
             value
         })
@@ -723,7 +795,7 @@ mod tests {
         .expect("thread");
         assert_eq!(other, "\"other\"");
         assert_eq!(
-            format_ansi_arg(0x1 as *const SQLCHAR, 1, "k"),
+            format_ansi_arg(std::ptr::dangling::<SQLCHAR>(), 1, "k"),
             "\"main\""
         );
         end_call();
@@ -793,10 +865,7 @@ mod tests {
         let config = config(&path, DEFAULT_TRACE_MAX_BYTES);
         write_call_line(&config, "one");
         write_call_line(&config, "two");
-        assert_eq!(
-            std::fs::read_to_string(&path).expect("read"),
-            "one\ntwo\n"
-        );
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "one\ntwo\n");
         // The file is not held open between writes: it can be renamed.
         let moved = temp.path().join("moved.log");
         std::fs::rename(&path, &moved).expect("rename");
@@ -835,7 +904,11 @@ mod tests {
             std::fs::read_to_string(backup_path(&path)).expect("read"),
             "old-active\n"
         );
-        assert!(std::fs::read_to_string(&path).expect("read").starts_with(&line));
+        assert!(
+            std::fs::read_to_string(&path)
+                .expect("read")
+                .starts_with(&line)
+        );
     }
 
     #[test]
@@ -869,13 +942,26 @@ mod tests {
 
     #[test]
     fn rotation_uses_saturating_or_checked_arithmetic() {
+        // The size check uses saturating arithmetic: a huge existing size plus
+        // a bounded line never overflows and is treated as exceeding the cap.
+        let cap = 1024u64;
+        let bounded_len = bound_line(&"x".repeat(5000), 1024).len() as u64;
+        assert!(u64::MAX.saturating_add(bounded_len) > cap);
+        // `bound_line` with a huge cap still caps at 4096 bytes.
+        let bounded = bound_line(&"x".repeat(5000), usize::MAX);
+        assert_eq!(bounded.len(), MAX_TRACE_LINE_BYTES);
+        // A huge line rotates the active file and stays within the cap.
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("trace.log");
         std::fs::write(&path, "old-active\n").expect("write");
         let config = config(&path, 1024);
-        let line = "x".repeat(usize::MAX.min(5000));
+        let line = "x".repeat(5000);
         write_call_line(&config, &line);
         assert!(std::fs::read_to_string(&path).expect("read").len() <= 1024);
+        assert_eq!(
+            std::fs::read_to_string(backup_path(&path)).expect("backup"),
+            "old-active\n"
+        );
     }
 
     #[test]
@@ -918,15 +1004,19 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn poisoned_writer_mutex_is_recovered() {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("trace.log");
         let config = config(&path, DEFAULT_TRACE_MAX_BYTES);
-        let _ = std::thread::spawn(|| {
-            let _guard = WRITER_MUTEX.lock().expect("lock");
-            panic!("poison the writer mutex");
-        })
-        .join();
+        drop(
+            std::thread::spawn(|| {
+                let _guard = WRITER_MUTEX.lock().expect("lock");
+                panic!("poison the writer mutex");
+            })
+            .join(),
+        );
+        assert!(WRITER_MUTEX.is_poisoned());
         write_call_line(&config, "after-poison");
         assert_eq!(
             std::fs::read_to_string(&path).expect("read"),
@@ -1000,39 +1090,78 @@ mod tests {
     #[test]
     fn writer_mutex_is_not_held_across_the_odbc_call() {
         // The wrapper acquires the writer mutex only inside `write_call_line`,
-        // after the entrypoint body returns. A thread that holds the mutex
-        // blocks a write, but a call body that blocks does not hold it.
+        // after the entrypoint body returns. A traced call whose body blocks
+        // does not prevent another thread from writing a trace line.
+        use crate::odbc::SQL_HANDLE_ENV;
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("trace.log");
-        let config = Arc::new(config(&path, DEFAULT_TRACE_MAX_BYTES));
+        let env_id = crate::odbc::handles::alloc_env();
+        let env = crate::odbc::handles::get_env(env_id).expect("env");
+        let mut driver_config = crate::config::DriverConfig::test_grpc(
+            "https://127.0.0.1:1",
+            crate::config::GrpcAuthKeys::default(),
+        );
+        driver_config.trace_file = Some(path.clone());
+        driver_config.trace_max_bytes = DEFAULT_TRACE_MAX_BYTES;
+        env.install_trace_config(&driver_config);
+        let handle = crate::odbc::handles::to_handle(env_id.get()) as usize;
+
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let writer_config = Arc::clone(&config);
-        let writer = std::thread::spawn(move || {
-            started_tx.send(()).expect("send");
-            release_rx.recv().expect("release");
-            write_call_line(&writer_config, "from-writer");
-            done_tx.send(()).expect("send");
+        let body = std::thread::spawn(move || {
+            crate::odbc::ffi::trace::traced_handle(
+                "SQLTest",
+                SQL_HANDLE_ENV,
+                handle as crate::odbc::SQLHANDLE,
+                || {
+                    started_tx.send(()).expect("started");
+                    release_rx.recv().expect("release");
+                    SQL_SUCCESS
+                },
+                || "x=1".to_owned(),
+            )
         });
-        started_rx.recv().expect("started");
-        // While the writer thread is blocked before writing, the main thread
-        // can still run a body and write a line.
-        write_call_line(&config, "from-main");
+        started_rx.recv().expect("body started");
+
+        // While the body is blocked, another thread writes a trace line. If
+        // the writer mutex were held across the body, this would block.
+        let writer_path = path.clone();
+        let (written_tx, written_rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let config = TraceConfig::new(Some(writer_path), DEFAULT_TRACE_MAX_BYTES, None);
+            write_call_line(&config, "from-other-thread");
+            written_tx.send(()).expect("written");
+        });
+        written_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the writer mutex is not held across the ODBC call");
+        writer.join().expect("writer");
+
         release_tx.send(()).expect("release");
-        writer.join().expect("join");
-        done_rx.recv().expect("finished");
+        assert_eq!(body.join().expect("body"), SQL_SUCCESS);
         let text = std::fs::read_to_string(&path).expect("read");
-        assert!(text.contains("from-main"));
-        assert!(text.contains("from-writer"));
+        assert!(text.contains("from-other-thread"), "{text}");
+        assert!(text.contains("SQLTest"), "{text}");
+        assert_eq!(
+            crate::odbc::handles::free(
+                SQL_HANDLE_ENV,
+                crate::odbc::handles::to_handle(env_id.get())
+            ),
+            SQL_SUCCESS
+        );
     }
 
     #[test]
     fn trace_config_absent_or_empty_disables_tracing() {
         assert!(!TraceConfig::disabled().is_enabled());
         assert!(!TraceConfig::new(None, DEFAULT_TRACE_MAX_BYTES, None).is_enabled());
-        assert!(!TraceConfig::new(Some(PathBuf::new()), DEFAULT_TRACE_MAX_BYTES, None).is_enabled());
-        assert!(TraceConfig::new(Some(PathBuf::from("x.log")), DEFAULT_TRACE_MAX_BYTES, None).is_enabled());
+        assert!(
+            !TraceConfig::new(Some(PathBuf::new()), DEFAULT_TRACE_MAX_BYTES, None).is_enabled()
+        );
+        assert!(
+            TraceConfig::new(Some(PathBuf::from("x.log")), DEFAULT_TRACE_MAX_BYTES, None)
+                .is_enabled()
+        );
     }
 
     #[test]
@@ -1086,12 +1215,19 @@ mod tests {
         assert!(redacted.contains("MyToken=***"));
         assert!(!redacted.contains("secret-sentinel"));
         // A missing schema falls back to the seven reserved keys.
-        let redacted = trace_redact_connection_string(
-            "UID=u;PWD=secret-sentinel;MyToken=kept",
-            None,
-        );
+        let redacted =
+            trace_redact_connection_string("UID=u;PWD=secret-sentinel;MyToken=kept", None);
         assert!(redacted.contains("PWD=***"));
         assert!(redacted.contains("MyToken=kept"));
+    }
+
+    #[test]
+    #[ignore = "helper run in a child process by warn_is_unchanged_and_independent_of_trace_config"]
+    fn warn_stderr_child_helper() {
+        if std::env::var_os("FLEX_ODBC_WARN_STDERR_CHILD").is_none() {
+            return;
+        }
+        warn(format_args!("stderr-warning-line"));
     }
 
     #[test]
@@ -1103,6 +1239,9 @@ mod tests {
         // SAFETY: the SDK tests run with --test-threads=1.
         unsafe { std::env::set_var("FLEX_ODBC_TRACE_FILE", &warning_path) };
         warn(format_args!("warning-line"));
+        // Append, create, no rotation: a second warning appends and no backup
+        // is created even for a large message.
+        warn(format_args!("second-warning-{}", "x".repeat(5000)));
         // SAFETY: as above.
         unsafe {
             match previous {
@@ -1110,17 +1249,49 @@ mod tests {
                 None => std::env::remove_var("FLEX_ODBC_TRACE_FILE"),
             }
         }
-        assert_eq!(
-            std::fs::read_to_string(&warning_path).expect("read"),
-            "warning-line\n"
+        let warnings = std::fs::read_to_string(&warning_path).expect("read");
+        assert!(
+            warnings.starts_with("warning-line\nsecond-warning-"),
+            "{warnings}"
         );
+        assert!(!backup_path(&warning_path).exists());
         // Setting TraceFile does not redirect warn.
         let config = config(&trace_path, DEFAULT_TRACE_MAX_BYTES);
         write_call_line(&config, "call-line");
-        assert!(!std::fs::read_to_string(&trace_path)
-            .expect("read")
-            .contains("warning-line"));
-        // Setting FLEX_ODBC_TRACE_FILE does not enable the call trace.
-        assert!(!trace_path.with_extension("other").exists());
+        assert_eq!(
+            std::fs::read_to_string(&warning_path).expect("read"),
+            warnings
+        );
+        assert_eq!(
+            std::fs::read_to_string(&trace_path).expect("read"),
+            "call-line\n"
+        );
+        // Setting FLEX_ODBC_TRACE_FILE does not enable the call trace: a
+        // disabled trace config writes nothing to the warning file.
+        let disabled = TraceConfig::disabled();
+        write_call_line(&disabled, "not-written");
+        assert_eq!(
+            std::fs::read_to_string(&warning_path).expect("read"),
+            warnings
+        );
+        // With FLEX_ODBC_TRACE_FILE unset, warn writes to stderr.
+        let output = std::process::Command::new(std::env::current_exe().expect("current exe"))
+            .args([
+                "--exact",
+                "trace::tests::warn_stderr_child_helper",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env_remove("FLEX_ODBC_TRACE_FILE")
+            .env("FLEX_ODBC_WARN_STDERR_CHILD", "1")
+            .output()
+            .expect("run child");
+        assert!(
+            output.status.success(),
+            "child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("stderr-warning-line"), "stderr: {stderr}");
     }
 }

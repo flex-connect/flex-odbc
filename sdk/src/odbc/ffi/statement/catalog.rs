@@ -263,9 +263,11 @@ pub unsafe extern "system" fn SQLGetTypeInfo(
         "SQLGetTypeInfo",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            get_type_info(statement_handle, data_type)
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                get_type_info(statement_handle, data_type)
+            })
+        },
         move || format!("data_type={data_type}"),
     )
 }
@@ -285,9 +287,11 @@ pub unsafe extern "system" fn SQLGetTypeInfoW(
         "SQLGetTypeInfoW",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            get_type_info(statement_handle, data_type)
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                get_type_info(statement_handle, data_type)
+            })
+        },
         move || format!("data_type={data_type}"),
     )
 }
@@ -360,20 +364,22 @@ pub unsafe extern "system" fn SQLTables(
         "SQLTables",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                tables::<Ansi>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (table_name.cast(), name_length3),
-                        (table_type.cast(), name_length4),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    tables::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                            (table_type.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 false,
@@ -408,20 +414,22 @@ pub unsafe extern "system" fn SQLTablesW(
         "SQLTablesW",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                tables::<Wide>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (table_name.cast(), name_length3),
-                        (table_type.cast(), name_length4),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    tables::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                            (table_type.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 true,
@@ -505,20 +513,22 @@ pub unsafe extern "system" fn SQLColumns(
         "SQLColumns",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                columns::<Ansi>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (table_name.cast(), name_length3),
-                        (column_name.cast(), name_length4),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    columns::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                            (column_name.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 false,
@@ -555,20 +565,22 @@ pub unsafe extern "system" fn SQLColumnsW(
         "SQLColumnsW",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                columns::<Wide>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (table_name.cast(), name_length3),
-                        (column_name.cast(), name_length4),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    columns::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                            (column_name.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 true,
@@ -653,19 +665,21 @@ pub unsafe extern "system" fn SQLPrimaryKeys(
         "SQLPrimaryKeys",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                primary_keys::<Ansi>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (table_name.cast(), name_length3),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    primary_keys::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 false,
@@ -699,19 +713,21 @@ pub unsafe extern "system" fn SQLPrimaryKeysW(
         "SQLPrimaryKeysW",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                primary_keys::<Wide>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (table_name.cast(), name_length3),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    primary_keys::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 true,
@@ -800,21 +816,23 @@ pub unsafe extern "system" fn SQLStatistics(
         "SQLStatistics",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                statistics::<Ansi>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (table_name.cast(), name_length3),
-                    ],
-                    unique,
-                    reserved,
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    statistics::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                        unique,
+                        reserved,
+                    )
+                }
+            })
+        },
         move || {
             format!(
                 "{} unique={unique} reserved={reserved}",
@@ -854,21 +872,23 @@ pub unsafe extern "system" fn SQLStatisticsW(
         "SQLStatisticsW",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                statistics::<Wide>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (table_name.cast(), name_length3),
-                    ],
-                    unique,
-                    reserved,
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    statistics::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                        unique,
+                        reserved,
+                    )
+                }
+            })
+        },
         move || {
             format!(
                 "{} unique={unique} reserved={reserved}",
@@ -966,22 +986,24 @@ pub unsafe extern "system" fn SQLSpecialColumns(
         "SQLSpecialColumns",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                special_columns::<Ansi>(
-                    statement_handle,
-                    identifier_type,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (table_name.cast(), name_length3),
-                    ],
-                    scope,
-                    nullable,
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    special_columns::<Ansi>(
+                        statement_handle,
+                        identifier_type,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                        scope,
+                        nullable,
+                    )
+                }
+            })
+        },
         move || {
             format!(
                 "identifier_type={identifier_type} {} scope={scope} nullable={nullable}",
@@ -1022,22 +1044,24 @@ pub unsafe extern "system" fn SQLSpecialColumnsW(
         "SQLSpecialColumnsW",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                special_columns::<Wide>(
-                    statement_handle,
-                    identifier_type,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (table_name.cast(), name_length3),
-                    ],
-                    scope,
-                    nullable,
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    special_columns::<Wide>(
+                        statement_handle,
+                        identifier_type,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                        scope,
+                        nullable,
+                    )
+                }
+            })
+        },
         move || {
             format!(
                 "identifier_type={identifier_type} {} scope={scope} nullable={nullable}",
@@ -1130,22 +1154,24 @@ pub unsafe extern "system" fn SQLForeignKeys(
         "SQLForeignKeys",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                foreign_keys::<Ansi>(
-                    statement_handle,
-                    [
-                        (pk_catalog_name.cast(), name_length1),
-                        (pk_schema_name.cast(), name_length2),
-                        (pk_table_name.cast(), name_length3),
-                        (fk_catalog_name.cast(), name_length4),
-                        (fk_schema_name.cast(), name_length5),
-                        (fk_table_name.cast(), name_length6),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    foreign_keys::<Ansi>(
+                        statement_handle,
+                        [
+                            (pk_catalog_name.cast(), name_length1),
+                            (pk_schema_name.cast(), name_length2),
+                            (pk_table_name.cast(), name_length3),
+                            (fk_catalog_name.cast(), name_length4),
+                            (fk_schema_name.cast(), name_length5),
+                            (fk_table_name.cast(), name_length6),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 false,
@@ -1188,22 +1214,24 @@ pub unsafe extern "system" fn SQLForeignKeysW(
         "SQLForeignKeysW",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                foreign_keys::<Wide>(
-                    statement_handle,
-                    [
-                        (pk_catalog_name.cast(), name_length1),
-                        (pk_schema_name.cast(), name_length2),
-                        (pk_table_name.cast(), name_length3),
-                        (fk_catalog_name.cast(), name_length4),
-                        (fk_schema_name.cast(), name_length5),
-                        (fk_table_name.cast(), name_length6),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    foreign_keys::<Wide>(
+                        statement_handle,
+                        [
+                            (pk_catalog_name.cast(), name_length1),
+                            (pk_schema_name.cast(), name_length2),
+                            (pk_table_name.cast(), name_length3),
+                            (fk_catalog_name.cast(), name_length4),
+                            (fk_schema_name.cast(), name_length5),
+                            (fk_table_name.cast(), name_length6),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 true,
@@ -1290,19 +1318,21 @@ pub unsafe extern "system" fn SQLProcedures(
         "SQLProcedures",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                procedures::<Ansi>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (proc_name.cast(), name_length3),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    procedures::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (proc_name.cast(), name_length3),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 false,
@@ -1337,19 +1367,21 @@ pub unsafe extern "system" fn SQLProceduresW(
         "SQLProceduresW",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                procedures::<Wide>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (proc_name.cast(), name_length3),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    procedures::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (proc_name.cast(), name_length3),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 true,
@@ -1437,19 +1469,21 @@ pub unsafe extern "system" fn SQLTablePrivileges(
         "SQLTablePrivileges",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                table_privileges::<Ansi>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (table_name.cast(), name_length3),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    table_privileges::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 false,
@@ -1484,19 +1518,21 @@ pub unsafe extern "system" fn SQLTablePrivilegesW(
         "SQLTablePrivilegesW",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                table_privileges::<Wide>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (table_name.cast(), name_length3),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    table_privileges::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 true,
@@ -1587,20 +1623,22 @@ pub unsafe extern "system" fn SQLColumnPrivileges(
         "SQLColumnPrivileges",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                column_privileges::<Ansi>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (table_name.cast(), name_length3),
-                        (column_name.cast(), name_length4),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    column_privileges::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                            (column_name.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 false,
@@ -1639,20 +1677,22 @@ pub unsafe extern "system" fn SQLColumnPrivilegesW(
         "SQLColumnPrivilegesW",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                column_privileges::<Wide>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (table_name.cast(), name_length3),
-                        (column_name.cast(), name_length4),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    column_privileges::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (table_name.cast(), name_length3),
+                            (column_name.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 true,
@@ -1743,20 +1783,22 @@ pub unsafe extern "system" fn SQLProcedureColumns(
         "SQLProcedureColumns",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                procedure_columns::<Ansi>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (proc_name.cast(), name_length3),
-                        (column_name.cast(), name_length4),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    procedure_columns::<Ansi>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (proc_name.cast(), name_length3),
+                            (column_name.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 false,
@@ -1794,20 +1836,22 @@ pub unsafe extern "system" fn SQLProcedureColumnsW(
         "SQLProcedureColumnsW",
         SQL_HANDLE_STMT,
         statement_handle,
-        || guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-            // SAFETY: forwarded from the caller.
-            unsafe {
-                procedure_columns::<Wide>(
-                    statement_handle,
-                    [
-                        (catalog_name.cast(), name_length1),
-                        (schema_name.cast(), name_length2),
-                        (proc_name.cast(), name_length3),
-                        (column_name.cast(), name_length4),
-                    ],
-                )
-            }
-        }),
+        || {
+            guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    procedure_columns::<Wide>(
+                        statement_handle,
+                        [
+                            (catalog_name.cast(), name_length1),
+                            (schema_name.cast(), name_length2),
+                            (proc_name.cast(), name_length3),
+                            (column_name.cast(), name_length4),
+                        ],
+                    )
+                }
+            })
+        },
         move || {
             crate::odbc::ffi::trace::catalog_filter_args(
                 true,

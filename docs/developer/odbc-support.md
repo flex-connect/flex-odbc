@@ -214,6 +214,63 @@ reports the operation's existing timeout SQLSTATE (`HYT00`, `HYT01`, or
 The SDK conformance, function-replay, query, and cross-implementation harness
 tiers all run over TLS gRPC.
 
+## Diagnostics and tracing
+
+The host has an opt-in, driver-owned ODBC call trace (ADR 0030). It is
+configured only in the resolved `ODBCINST.INI` driver key, in both launch and
+non-launch modes, and is diagnostic-only: it never changes a return code,
+SQLSTATE, or diagnostic record.
+
+| Value | Shape |
+|---|---|
+| `TraceFile` | Path to the trace file. Absolute, or relative to the DLL directory (the CWD is never the base); absent, empty, or whitespace-only disables tracing. A relative path with an unknown DLL directory disables tracing. |
+| `TraceMaxBytes` | Decimal bytes. Absent, empty, malformed, or non-positive is 10,485,760; values below 1024 clamp to 1024 and values above 1,073,741,824 clamp to 1,073,741,824. A malformed value never causes `IM001`. |
+
+Each exported ODBC call writes one line after it returns:
+
+```
+<UTC ISO-8601 with milliseconds> tid=<decimal> <FunctionName> handle=<kind>:<token> args=[<args>] rc=<return code> sqlstate=<five-character SQLSTATE or ->
+```
+
+`handle` is `env`, `dbc`, `stmt`, `desc`, or `none` with the decimal token (or
+`null`). A call whose handle does not resolve to a live object of the expected
+type (null, stale, bogus, freed, or wrong type) is not traced; a live handle
+whose arguments fail is traced with its return code and SQLSTATE. Delegating
+wrappers (`SQLCancel`, `SQLAllocEnv`, `SQLFreeEnv`, `SQLAllocConnect`,
+`SQLFreeConnect`) log one line under the caller's name. The trace is written
+outside the entrypoint's panic guard, so a trace defect is swallowed and never
+unwinds into the host.
+
+Redaction is fail-closed. Connection strings are parsed strictly and a
+malformed string logs `<unparseable>`; the seven reserved secret keys (`PWD`,
+`OAuth2ClientSecret`, `OAuth2AccessToken`, `OAuth2RefreshToken`, `ApiKey`,
+`AccessToken`, `CertificatePassword`) and any key the setup schema marks secret
+have their values replaced with `***`, while keys, separators, and non-secret
+values are kept. `SQLConnect`/`SQLConnectW` log `auth=***` for a non-null
+authentication buffer and `auth=null` for a null one. Bound parameter values,
+`SQLPutData` buffers, output buffers, and diagnostic message text are never
+logged; pointers log `ptr` or `null`. Statement text is logged as supplied
+(bounded and escaped) and may contain credentials, so the operator must protect
+the trace file. The driver creates no directory and sets no ACL.
+
+A line is bounded to `min(4096, TraceMaxBytes)` bytes including the trailing
+newline, truncated at a UTF-8 character boundary and ending with `...` before
+the newline. The file is created lazily on the first traced call and opened,
+appended, and closed per line. When a line would exceed `TraceMaxBytes`, the
+active file is renamed to a single backup `<path>.1` (replacing any earlier
+backup; no `.2` is created) and the new line starts a fresh active file, so the
+active file and the backup are each at most `TraceMaxBytes`. A rotation failure
+drops the line rather than exceeding the cap; write errors are ignored. Two
+processes sharing one `TraceFile` path are not coordinated.
+
+`FLEX_ODBC_TRACE_FILE` is a separate host-warning channel (`crate::trace::warn`):
+it appends warnings and errors to the named file (create, append, no rotation)
+or writes to stderr when unset. Setting it does not enable the call trace, and
+setting `TraceFile` does not redirect warnings. The Windows Driver Manager's
+`SQL.LOG` trace is independent: the driver neither reads nor writes `SQL.LOG`,
+and the call trace contains no `[ODBC]` DM markers. Use `SQL.LOG` for the
+Driver Manager's view of calls and `TraceFile` for the host's view.
+
 ## Installation
 
 The Windows installer (`.\scripts\build-installer.ps1`) produces a per-machine
