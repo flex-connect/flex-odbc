@@ -477,7 +477,7 @@ Current code facts (verified; cite these in the implementation):
   `dbc.connection_id()` and work before connect; `SQLGetInfo` (`:433`)
   host-owned values are available on an allocated-but-never-connected DBC
   (`ffi/connection.rs:518-531`); `SQLGetFunctions` uses
-  `env.unimplemented_functions()` (`ffi/connection.rs:711`); `SQLNativeSql`
+  `env.capabilities()` (`ffi/connection.rs:710-712`); `SQLNativeSql`
   raw mode (`ffi/connection.rs:1265`).
 - `sdk/src/odbc/setup_glue.rs:47` `plan_connect` computes
   `identity = select_driver_identifier(explicit DRIVER, stored DSN Driver).unwrap_or("flex-odbc")`
@@ -495,8 +495,9 @@ Current code facts (verified; cite these in the implementation):
   `sdk/src/odbc/enumerate.rs:65` establishes a
   transient env with that plan, `alloc_connect`, and `connect_with_string` with
   the rendered values (which may not include `DRIVER=`).
-- `sdk/src/setup_engine/registry.rs:161` `OdbcIni::read_dsn` (user then system,
-  not merged); `OdbcIni::resolve` (`:210`) returns None if an explicit `DRIVER`
+- `sdk/src/setup_engine/registry.rs:189-194` `OdbcIni::read_dsn` (user then
+  system, not merged; `read_dsn_in` at `:161`); `OdbcIni::resolve` (`:210`)
+  returns None if an explicit `DRIVER`
   is present (presence-based, even blank; `:212`), no usable DSN, unregistered
   DSN, or registry error; else `dsn::complete_connection_string`.
 - `sdk/src/odbc/info.rs:109` `get_info` precedence
@@ -1408,19 +1409,27 @@ not run.
   (`ConfigDSN` `lpszDriver`, connection `DRIVER` keyword or resolved DSN
   `Driver=`, `flex-odbc` fallback; DLL path matches the entry whose `Driver`
   value is that path); the same key carries the transport, `SqlGetInfo.*`,
-  `SqlDialect`, and setup-only values.
+  `SqlDialect`, and setup-only values; `SQL_DRIVER_NAME` stays
+  `"flex_odbc.dll"` unless overridden.
 
 ### Files the coder may touch
 
 `sdk/src/config.rs`, `sdk/src/odbc/handles/env.rs`,
 `sdk/src/odbc/handles/channel.rs` (if the session split needs it),
 `sdk/src/odbc/handles/connection.rs` (if the binding/replay state needs it),
-`sdk/src/odbc/connect.rs`, `sdk/src/odbc/ffi/connection.rs`,
-`sdk/src/odbc/ffi/env.rs`, `sdk/src/odbc/ffi/common.rs`,
-`sdk/src/odbc/setup_glue.rs`, `sdk/src/odbc/enumerate.rs`,
-`sdk/src/odbc/info.rs`, `sdk/src/odbc/functions.rs`,
-`sdk/src/odbc/attributes.rs` (if the replay record needs it),
-`sdk/src/launcher.rs`, `sdk/abi-tests/tests/multi_driver_key.rs` (new),
+`sdk/src/odbc/handles/statement.rs` (capability reads),
+`sdk/src/odbc/handles/registry.rs` (`alloc_dbc` at `:160`, if `Connection::new`
+gains a session parameter), `sdk/src/odbc/connect.rs`,
+`sdk/src/odbc/ffi/connection.rs`, `sdk/src/odbc/ffi/env.rs`,
+`sdk/src/odbc/ffi/common.rs`, `sdk/src/odbc/ffi/cancel.rs` (capability reads),
+`sdk/src/odbc/ffi/statement/attributes.rs`,
+`sdk/src/odbc/ffi/statement/catalog.rs`, `sdk/src/odbc/ffi/statement/exec.rs`,
+`sdk/src/odbc/ffi/statement/fetch.rs`, `sdk/src/odbc/ffi/statement/mod.rs`
+(capability reads), `sdk/src/odbc/setup_glue.rs`,
+`sdk/src/odbc/enumerate.rs`, `sdk/src/odbc/info.rs`,
+`sdk/src/odbc/functions.rs`, `sdk/src/odbc/attributes.rs` (if the replay record
+needs it), `sdk/src/launcher.rs`,
+`sdk/abi-tests/tests/multi_driver_key.rs` (new),
 `sdk/abi-tests/tests/common/mod.rs`,
 `crates/flex-odbc-test-support/src/driver_config.rs` (required second-key
 fixture helper), `docs/developer/grpc-deployment.md`, `BUILD.md`. No `proto/`,
@@ -1545,6 +1554,14 @@ an ADR decision, or the frozen contract above. `Match` is exact unless stated.
   for a DBC whose connection resolves to the default key is unchanged. The
   phase-6 spec should be amended in the implementation task (or by the
   architect) to record this order.
+- **DSN vs `DRIVER` keyword order.** The reference's Driver Guidelines say
+  that if the connection string contains `DRIVER`, the driver cannot retrieve
+  information about the data source from the system information, and if it
+  contains `DSN` or neither, the driver can; the reference's "whichever keyword
+  appears first" reading is resolved in phase-6 §G
+  (`docs/test-specs/phase-6/connect-dsn-resolution.md:586-597`) as
+  presence-based: an explicit `DRIVER=`, even blank, suppresses the DSN lookup
+  regardless of keyword order. The frozen design follows phase-6 §G.
 - **DM `DRIVER=` description vs DLL path.** The reference describes the
   `DRIVER` keyword as "Description of the driver as returned by the SQLDrivers
   function" (the ODBCINST.INI subkey name). The host's `resolve_driver_key`

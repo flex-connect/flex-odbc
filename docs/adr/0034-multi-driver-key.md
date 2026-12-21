@@ -1,4 +1,4 @@
-# 0032 — Per-connection driver-key resolution for multiple registered driver names
+# 0034 — Per-connection driver-key resolution for multiple registered driver names
 
 - **Status:** Proposed
 - **Date:** 2026-12-21
@@ -18,8 +18,10 @@
   `sdk/src/odbc/handles/env.rs`, `sdk/src/odbc/handles/channel.rs`,
   `sdk/src/odbc/handles/connection.rs`, `sdk/src/odbc/connect.rs`,
   `sdk/src/odbc/ffi/connection.rs`, `sdk/src/odbc/ffi/env.rs`,
-  `sdk/src/odbc/ffi/common.rs`, `sdk/src/odbc/attributes.rs`,
-  `sdk/src/odbc/functions.rs`, `sdk/src/odbc/setup_glue.rs`,
+  `sdk/src/odbc/ffi/common.rs`, `sdk/src/odbc/ffi/cancel.rs`,
+  `sdk/src/odbc/ffi/statement/`, `sdk/src/odbc/attributes.rs`,
+  `sdk/src/odbc/functions.rs`, `sdk/src/odbc/handles/statement.rs`,
+  `sdk/src/odbc/handles/registry.rs`, `sdk/src/odbc/setup_glue.rs`,
   `sdk/src/odbc/enumerate.rs`, `sdk/src/odbc/info.rs`,
   `sdk/src/setup_engine/registry.rs`, `sdk/src/launcher.rs`,
   `sdk/src/transport.rs`, `crates/flex-odbc-test-support/src/driver_config.rs`,
@@ -53,7 +55,7 @@
   `hello`/`alloc_env`/`set_env_attr`/`alloc_connect`/`connect` sequence on its
   own channel; the existing frames are unchanged. An old sidecar serves a
   non-default key exactly as it serves the default key.
-- **Grill:** required — [notes](0032-multi-driver-key-grill-notes.md)
+- **Grill:** required — [notes](0034-multi-driver-key-grill-notes.md)
 
 ## Context
 
@@ -109,10 +111,9 @@
   (`ffi/env.rs:61-81`), and stores the version on the environment
   (`env.set_odbc_version`).
 - Capability reads today go through the environment's single channel:
-  `SQLGetFunctions` uses `env.unimplemented_functions()`
-  (`ffi/connection.rs:711`), `SQLNativeSql` raw mode
-  (`ffi/connection.rs:1265`), `SQLGetInfo` cursor values and
-  `SQL_TXN_CAPABLE`, statement/catalog gates, cancel, and connect.
+  `SQLGetFunctions` uses `env.capabilities()` (`ffi/connection.rs:710-712`),
+  `SQLNativeSql` raw mode (`ffi/connection.rs:1265`), `SQLGetInfo` cursor
+  values and `SQL_TXN_CAPABLE`, statement/catalog gates, cancel, and connect.
 - The environment's request-id counter is one shared `AtomicU64`
   (`env.rs:91`, `:407-408`); `reopen` loads `start` from it and stores `next`
   back (`env.rs:460-519`). `connection_connected`/`connection_disconnected`
