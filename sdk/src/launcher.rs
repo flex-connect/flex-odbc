@@ -2226,11 +2226,11 @@ mod tests {
 
         assert_eq!(redact(&[p.as_bytes(), b"\n"], false), "[redacted-token]\n");
         assert_eq!(redact(&[p.as_bytes()], true), "[redacted-token]");
-        assert_eq!(redact(&[p16.as_bytes(), b"X"], false), "[redacted-token]X");
-        assert_eq!(redact(&[p15.as_bytes(), b"X"], false), format!("{p15}X"));
+        assert_eq!(redact(&[p16.as_bytes(), b"!"], false), "[redacted-token]!");
+        assert_eq!(redact(&[p15.as_bytes(), b"!"], false), format!("{p15}!"));
         assert!(!redact(&[p.as_bytes(), b"\n"], false).contains(p));
         assert!(!redact(&[p.as_bytes()], true).contains(p));
-        assert!(!redact(&[p16.as_bytes(), b"X"], false).contains(p));
+        assert!(!redact(&[p16.as_bytes(), b"!"], false).contains(p));
     }
 
     #[test]
