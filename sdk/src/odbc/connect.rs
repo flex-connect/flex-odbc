@@ -1550,6 +1550,45 @@ mod tests {
     }
 
     #[test]
+    fn dsn_server_name_updates_the_connection_identity() {
+        use crate::odbc::info::{self, InfoValue};
+
+        let root = format!(
+            r"SOFTWARE\FlexOdbcTests\connect-dsn-server-{}",
+            std::process::id()
+        );
+        let _ini_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root);
+        seed_dsn("seam-dsn-server", &[("Server", "db.example")]);
+
+        // The DSN's Server value is recorded after resolution.
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let (return_code, _) = connect(&fixture.dbc, "DSN=seam-dsn-server;", false);
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert_eq!(fixture.dbc.server_name(), "db.example");
+        assert_eq!(
+            info::get_info(&fixture.dbc, SQL_DATA_SOURCE_NAME).expect("server name"),
+            InfoValue::Text("db.example".to_owned())
+        );
+
+        // An explicit Server keyword wins over the DSN's Server value.
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let (return_code, _) = connect(
+            &fixture.dbc,
+            "DSN=seam-dsn-server;Server=explicit.example;",
+            false,
+        );
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert_eq!(fixture.dbc.server_name(), "explicit.example");
+        assert_eq!(
+            info::get_info(&fixture.dbc, SQL_DATA_SOURCE_NAME).expect("server name"),
+            InfoValue::Text("explicit.example".to_owned())
+        );
+
+        crate::platform::registry::delete(crate::platform::registry::Root::CurrentUser, &root)
+            .unwrap_or(());
+    }
+
+    #[test]
     fn unparseable_connection_string_uses_driver_default() {
         let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
         let (return_code, _) = connect(&fixture.dbc, "SqlDialect={postgres", false);

@@ -2054,6 +2054,37 @@ fn get_diag_field_record_fields_through_the_dll() {
             assert_eq!(length, 0, "identifier {identifier}");
         }
 
+        // SQLGetInfo/SQLGetInfoW(SQL_DATA_SOURCE_NAME) on a never-connected
+        // DBC: host-owned, empty text, length 0.
+        let mut info_never = [0xAAu8; 16];
+        let mut info_never_length: i16 = -1;
+        assert_eq!(
+            get_info(
+                dbc,
+                SQL_DATA_SOURCE_NAME,
+                info_never.as_mut_ptr().cast(),
+                info_never.len() as i16,
+                &mut info_never_length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(info_never_length, 0);
+        assert_eq!(info_never[0], 0);
+        let mut info_never_w = [0xAAAAu16; 16];
+        let mut info_never_w_length: i16 = -1;
+        assert_eq!(
+            get_info_w(
+                dbc,
+                SQL_DATA_SOURCE_NAME,
+                info_never_w.as_mut_ptr().cast(),
+                (info_never_w.len() * 2) as i16,
+                &mut info_never_w_length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(info_never_w_length, 0);
+        assert_eq!(info_never_w[0], 0);
+
         // Connect with an explicit Server keyword; SQLGetInfo and
         // SQLGetInfoW(SQL_DATA_SOURCE_NAME) agree with SQL_DIAG_SERVER_NAME.
         let mut connect_text = wide("DSN=mock;Server=db.example;");
@@ -2751,6 +2782,51 @@ fn get_diag_field_record_fields_through_the_dll() {
 
         assert_eq!(free(SQL_HANDLE_DESC, desc), SQL_SUCCESS);
         assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        // After a later disconnect SQLGetInfo/SQLGetInfoW(SQL_DATA_SOURCE_NAME)
+        // is 08003 (the host-owned rule), while SQL_DIAG_SERVER_NAME stays
+        // readable from the stored identity.
+        let mut info_after = [0xAAu8; 16];
+        let mut info_after_length: i16 = -1;
+        assert_eq!(
+            get_info(
+                dbc,
+                SQL_DATA_SOURCE_NAME,
+                info_after.as_mut_ptr().cast(),
+                info_after.len() as i16,
+                &mut info_after_length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"08003"
+        );
+        let mut info_after_w = [0xAAAAu16; 16];
+        let mut info_after_w_length: i16 = -1;
+        assert_eq!(
+            get_info_w(
+                dbc,
+                SQL_DATA_SOURCE_NAME,
+                info_after_w.as_mut_ptr().cast(),
+                (info_after_w.len() * 2) as i16,
+                &mut info_after_w_length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"08003"
+        );
+        let (rc, text, length) = dll_read_ansi(
+            *get_diag_field,
+            SQL_HANDLE_DBC,
+            dbc,
+            1,
+            SQL_DIAG_SERVER_NAME,
+        );
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "db.example");
+        assert_eq!(length, 10);
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
