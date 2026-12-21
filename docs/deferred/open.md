@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-21-queue-runner-hardening-spec-freeze-prefix — `docs/test-specs/phase-11/queue-runner-hardening.md` still describes the doubled `fixture freeze:` prefix — open
+- Function: tooling
+- Needed: a tester fixture revision to the frozen spec so `Reason` is defined as the unprefixed reason (or the spec states the single `fixture freeze: ` prefix) and `last_error`/`Message`/event detail match `Test-DeliveryGuard`; this task's scope forbids `docs/test-specs/` changes.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-21-queue-runner-hardening-spec-freeze-prefix`
+
 ### DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type — 200 KB LONGVARCHAR query case captures SQL Server `text`/`varchar(max)` spellings — open
 - Function: cross-cutting
 - Needed: none while every sidecar backend accepts `varchar(max)`/`text`; if a backend rejects them, capture from a fixture table with a `text` column or drop the case to `SQL_VARCHAR` and revisit the cross-impl row.

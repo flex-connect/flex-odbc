@@ -1019,7 +1019,9 @@ inside `Invoke-Delivery` verifies it after the branch is checked out.
 Both guards run before the runner accepts `reviewed` or `pr_open` in the
 post-architect path and the resumed delivery-stage path, and inside
 `Invoke-Delivery` before any push, PR, or merge. On failure the runner blocks
-the task with `last_error = 'fixture freeze: <Reason>'` or
+the task with `last_error = 'fixture freeze: <reason>'` (a single
+`fixture freeze: ` prefix, even though `check-fixture-freeze.ps1` output
+already starts with it) or
 `last_error = 'reviewer tree changed during review: <Reason>'` and appends a
 `fixture-freeze-blocked` or `reviewer-tree-violation` progress event.
 
@@ -1401,8 +1403,10 @@ documentation/test-spec tasks. It also emits `touches` for every task: the
 repo-relative files or directory prefixes the slice will change. A task without
 `touches`, or with a sibling that lacks them, is never rebalanced. The run-mode
 architect brief carries the task's lane, the branch-from-`origin/main` rule,
-and the `scripts/queue-control.ps1 -Checkpoint` command against the absolute
-queue path.
+the `scripts/queue-control.ps1 -Checkpoint` command against the absolute
+queue path, and the fixture-freeze rule: a commit after the recorded fixture
+commit that touches a frozen path must carry a `Fixture-Revision:` trailer or
+the architect resumes the tester and re-checkpoints `fixture-committed`.
 
 `.claude/agents/queue-proposer.md` (proposed in
 `docs/agent-changes/queue-proposer-agent.md`), `.claude/agents/task-architect.md`,
