@@ -966,16 +966,31 @@ mod tests {
     #[test]
     fn dm_baselines_are_valid() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("baselines");
-        for (name, target, phases, calibrator) in [
-            ("mock-dm.json", "mock", 16, "mock.env.parallel"),
-            ("java-h2-dm.json", "sidecar", 11, "sidecar.env.parallel"),
+        for (name, target, expected_phases, calibrator) in [
+            (
+                "mock-dm.json",
+                "mock",
+                &crate::mock::PHASES[..],
+                "mock.calibrate.cpu",
+            ),
+            (
+                "java-h2-dm.json",
+                "sidecar",
+                &crate::sidecar::PHASES[..],
+                "sidecar.calibrate.cpu",
+            ),
         ] {
             let path = root.join(name);
             let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
             let baseline = parse_baseline(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
             assert_eq!(baseline.tolerance_percent, 30.0, "{name} tolerance");
-            assert_eq!(baseline.phases.len(), phases, "{name} phase count");
+            let names: Vec<&str> = baseline
+                .phases
+                .iter()
+                .map(|phase| phase.name.as_str())
+                .collect();
+            assert_eq!(names, expected_phases, "{name} phase order");
             assert!(
                 baseline.phases.iter().any(|phase| phase.name == calibrator),
                 "{name} has no {calibrator} phase"

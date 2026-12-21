@@ -98,11 +98,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: an owner decision on the intended `HY`/`HYT` class origin; until then the host …
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`
 
-### DEF-2026-12-16-the-checked-in-mock-driver-manager-basel — The checked-in mock Driver Manager base… — open
-- Function: ci
-- Needed: regenerate both DM baselines (`tools/perf/baselines/mock-dm.json` and `java-h2-dm.json`) with the new calibrator phase and update the phase counts…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-the-checked-in-mock-driver-manager-basel`
-
 ### DEF-2026-12-15-java-h2-signed-tinyint-keeps-the-sql-sma — Java H2 signed TINYINT keeps the SQL_SM… — open
 - Function: docs
 - Needed: if an H2 signed `TINYINT` should describe as `SQL_TINYINT` (-6, size 3), the ho…
