@@ -95,7 +95,7 @@ ignored: the host chooses the loopback port at each spawn. Configured args that
 set `--bind`/`-bind` or contain `{port}` are `IM001`. The host then spawns the
 process at the first environment allocation, shares it across environments, and
 stops it after `SidecarIdleTimeoutMs` with no connected connection. See
-[docs/user/grpc-deployment.md](../../docs/user/grpc-deployment.md#host-launched-sidecar).
+[docs/developer/grpc-deployment.md](../../docs/developer/grpc-deployment.md#host-launched-sidecar).
 
 The CSV backend loads `customers.csv` and `orders.csv` from the directory named
 by `FLEX_ODBC_SAMPLE_DATA` when it creates a channel's session; an unset

@@ -26,7 +26,7 @@ The repository is developed with a queue-driven multi-agent workflow. The operat
 
 * **Contract-First Design:** Defined by the flat `proto/*.proto` set (`driver.proto` envelope plus domain files). All communication is typed and validated.
 * **Polyglot Sidecar Support:** Write your data-fetching logic in the language of your choice (Rust, C#, Java, ...).
-* **Broad ODBC 3.5 Surface:** 92 exported entrypoints covering the environment and connection lifecycle, diagnostics, direct and prepared execution, paging fetch, multiple result sets, `SQLGetData` conversion, input parameters, column metadata, catalog functions, descriptors, statement and connection attributes, row-wise and array binding, and 30 wide `SQL...W` forms (host-DLL exports whose name ends in `W`). See [docs/user/odbc-support.md](docs/user/odbc-support.md) for the entrypoint-by-entrypoint support matrix, including partial surfaces and known gaps.
+* **Broad ODBC 3.5 Surface:** 92 exported entrypoints covering the environment and connection lifecycle, diagnostics, direct and prepared execution, paging fetch, multiple result sets, `SQLGetData` conversion, input parameters, column metadata, catalog functions, descriptors, statement and connection attributes, row-wise and array binding, and 30 wide `SQL...W` forms (host-DLL exports whose name ends in `W`). See [docs/developer/odbc-support.md](docs/developer/odbc-support.md) for the entrypoint-by-entrypoint support matrix, including partial surfaces and known gaps.
 * **Real CSV Backend and Query Tier:** the Rust, C#, and Java samples load `customers.csv`/`orders.csv` from `FLEX_ODBC_SAMPLE_DATA`; the harness `--queries` tier drives execute → fetch → get-data and compares the rows with the SQL Server-captured `query-baselines.json`.
 * **Memory-Safe Host:** Opaque handle registry, bounded message decoding, and no unwinding across the ODBC C ABI.
 * **Cross-Platform Ready:** Windows (MSVC) today; the transport and platform layers are isolated for a Linux/unixODBC port.
@@ -51,7 +51,7 @@ connect and authentication, `SQL_ATTR_QUERY_TIMEOUT` for query operations, and
 environment handshake bounded by a fixed host constant. A missed deadline
 cancels the in-flight RPC and keeps the session; out-of-band `SQLCancel` is
 capability-negotiated (ADR 0007, ADR 0008; see
-[docs/user/grpc-deployment.md](docs/user/grpc-deployment.md)). The transport is TLS-only
+[docs/developer/grpc-deployment.md](docs/developer/grpc-deployment.md)). The transport is TLS-only
 with mutual TLS or a file-based bearer token; there is no plaintext mode.
 Data-source authentication is host-side and independent of the transport: the
 family is inferred from the connection string (anonymous, Basic, UID-only,
@@ -132,10 +132,10 @@ guide; each driver built on flex-odbc owns its own user documentation.
 - [docs/developer/sidecar-guide.md](./docs/developer/sidecar-guide.md) — how to write a sidecar: lifecycle, protocol, paging, SQLSTATEs, timeouts, configuration, and testing.
 - [docs/developer/conformance-matrix.md](./docs/developer/conformance-matrix.md) — per-export host-verified behavior and test of record.
 - [docs/developer/conversion-matrix.md](./docs/developer/conversion-matrix.md) — data type conversion matrix.
-- [docs/user/odbc-support.md](./docs/user/odbc-support.md) — supported ODBC entrypoints by use case, with status and known gaps.
-- [docs/user/grpc-deployment.md](./docs/user/grpc-deployment.md) — TLS gRPC deployment, certificates, tokens, and configuration.
-- [docs/user/java-power-bi-demo.md](./docs/user/java-power-bi-demo.md) — Power BI Desktop walkthrough with the Java sidecar.
-- [docs/user/power-bi-connector-oauth-discovery.md](./docs/user/power-bi-connector-oauth-discovery.md) — OAuth2 discovery for a Power Query connector.
+- [docs/developer/odbc-support.md](./docs/developer/odbc-support.md) — supported ODBC entrypoints by use case, with status and known gaps.
+- [docs/developer/grpc-deployment.md](./docs/developer/grpc-deployment.md) — TLS gRPC deployment, certificates, tokens, and configuration.
+- [docs/developer/java-power-bi-demo.md](./docs/developer/java-power-bi-demo.md) — Power BI Desktop walkthrough with the Java sidecar.
+- [docs/developer/power-bi-connector-oauth-discovery.md](./docs/developer/power-bi-connector-oauth-discovery.md) — OAuth2 discovery for a Power Query connector.
 - [test-harness/README.md](./test-harness/README.md) — reusable conformance harness for a sidecar.
 - [samples/](./samples/) — reference sidecars in Rust, C#, and Java.
 

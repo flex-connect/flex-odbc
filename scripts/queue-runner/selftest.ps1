@@ -1157,12 +1157,16 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($text -match '(?m)^LANE 1[ \t]+LANE 2\r?$') 'diagram-order-and-badges' ('expected LANE 1 and LANE 2 side by side on one line; got: ' + $text)
     Assert-TlTrue ($text.Contains('[pending] dependent  stage fixture  attempts 0')) 'diagram-order-and-badges' 'pending badge with stage and attempts'
     Assert-TlTrue (-not $text.Contains('[done] dependency')) 'diagram-order-and-badges' 'a finished dependency is hidden by default'
-    Assert-TlTrue (-not ($text -match '\|\s*\r?\n\s*v')) 'diagram-order-and-badges' 'a hidden finished dependency draws no connector'
+    Assert-TlTrue (-not ($text -match '(?m)^\s*v\s*$')) 'diagram-order-and-badges' 'a hidden finished dependency draws no connector'
     Assert-TlTrue (-not $text.Contains('[done] unrelated')) 'diagram-order-and-badges' 'finished tasks with no unfinished dependent are hidden by default'
-    $text = (@(Get-DiagramLines $tasks 0 $true)) -join "`n"
+    $allLines = @(Get-DiagramLines $tasks 0 $true)
+    $text = $allLines -join "`n"
     Assert-TlTrue ($text.Contains('[done] dependency  stage merged  attempts 1')) 'diagram-order-and-badges' ('done badge with stage and attempts under -All; got: ' + $text)
     Assert-TlTrue ($text.IndexOf('dependency  stage merged') -lt $text.IndexOf('dependent  stage fixture')) 'diagram-order-and-badges' 'a dependency must precede its dependent'
-    Assert-TlTrue ($text -match '\|\s*\r?\n\s*v') 'diagram-order-and-badges' 'expected | and v arrows between the chain entries'
+    $depRow = Get-DgRow $allLines 'dependency'
+    $dependentRow = Get-DgRow $allLines 'dependent'
+    Assert-TlTrue ($dependentRow -eq $depRow + 2 -and $allLines[$depRow + 1] -match '^\s*v$') 'diagram-order-and-badges' ('a single v arrow line links the chain entries; dependency row {0}, dependent row {1}; got: {2}' -f $depRow, $dependentRow, $text)
+    Assert-TlTrue (-not ($text -match '(?m)^\s*\|\s*$')) 'diagram-order-and-badges' 'the within-lane connector draws no | line'
     Write-Host 'PASS diagram-order-and-badges'
 
     # --- diagram-cross-lane-and-filters ------------------------------------
@@ -1235,9 +1239,7 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($lines[$secondRow] -match '\+-*>[ \t]*\[pending\] second') 'diagram-cross-lane-shared-row' ('the second dependent row carries the + corner and arrowhead; got: [{0}]' -f $lines[$secondRow])
     $between = @()
     for ($r = $secondRow + 1; $r -lt $tailRow; $r++) { $between += $lines[$r] }
-    $hasPipe = @($between | Where-Object { $_ -match '(?<![A-Za-z])\|(?![A-Za-z])' }).Count -gt 0
-    $hasV = @($between | Where-Object { $_ -match '(?<![A-Za-z])v(?![A-Za-z])' }).Count -gt 0
-    Assert-TlTrue ($hasPipe -and $hasV) 'diagram-cross-lane-shared-row' ('the existing | then v connector rows sit between second and tail; between: [{0}]' -f ($between -join '] ['))
+    Assert-TlTrue ($between.Count -eq 1 -and $between[0] -match '^\s*v$') 'diagram-cross-lane-shared-row' ('a single v connector row sits between second and tail; between: [{0}]' -f ($between -join '] ['))
     Assert-TlTrue (-not ($text.Contains('\') -or $text.Contains('/'))) 'diagram-cross-lane-shared-row' 'connectors use only ASCII |, +, -, and the arrowheads'
     foreach ($pair in @(@('first', 'provider'), @('second', 'provider'), @('tail', 'second'))) {
         $depRow = Get-DgRow $lines $pair[0]
@@ -1352,7 +1354,7 @@ function Invoke-ToolingSelfTests {
         (New-DgTask 'beta' 1 'pending' 'fixture' 0)
     )
     $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
-    Assert-TlTrue (-not ($text -match '\|\s*\r?\n\s*v')) 'diagram-connectors' 'independent tasks must not draw a connector'
+    Assert-TlTrue (-not ($text -match '(?m)^\s*v\s*$')) 'diagram-connectors' 'independent tasks must not draw a connector'
     Assert-TlTrue (-not ($text -match '-+>')) 'diagram-connectors' 'independent tasks must not draw a cross-lane arrow'
     Assert-TlTrue (-not ($text -match '<+-')) 'diagram-connectors' 'independent tasks must not draw a reverse cross-lane arrow'
     $tasks = @(
@@ -1360,8 +1362,33 @@ function Invoke-ToolingSelfTests {
         (New-DgTask 'dependent' 1 'pending' 'fixture' 0 @('dependency'))
     )
     $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
-    Assert-TlTrue ($text -match '\|\s*\r?\n\s*v') 'diagram-connectors' 'a dependency pair must draw a connector'
+    Assert-TlTrue ($text -match '(?m)^\s*v\s*$') 'diagram-connectors' 'a dependency pair must draw a connector'
+    Assert-TlTrue (-not ($text -match '(?m)^\s*\|\s*$')) 'diagram-connectors' 'a dependency pair draws one v line, no | riser'
     Write-Host 'PASS diagram-connectors'
+
+    # --- diagram-lane-shifts-up --------------------------------------------
+    # A lane-2 block waits on a lane-1 chain. When the chain shortens, the
+    # dependent moves up onto its provider's row and the rest of lane 2
+    # follows, leaving no blank row where the finished task used to be.
+    $tasks = @(
+        (New-DgTask 'first' 1 'pending' 'fixture' 0),
+        (New-DgTask 'provider' 1 'pending' 'fixture' 0 @('first')),
+        (New-DgTask 'waiter' 2 'pending' 'fixture' 0 @('provider')),
+        (New-DgTask 'next' 2 'pending' 'fixture' 0),
+        (New-DgTask 'last' 2 'pending' 'fixture' 0)
+    )
+    $lines = @(Get-DiagramLines $tasks 0 $false)
+    $text = $lines -join "`n"
+    $firstRow = Get-DgRow $lines 'first'
+    $providerRow = Get-DgRow $lines 'provider'
+    $waiterRow = Get-DgRow $lines 'waiter'
+    $nextRow = Get-DgRow $lines 'next'
+    $lastRow = Get-DgRow $lines 'last'
+    Assert-TlTrue ($providerRow -eq $firstRow + 2 -and $waiterRow -eq $providerRow) 'diagram-lane-shifts-up' ('the waiter shares its provider row; provider row {0}, waiter row {1}; got: {2}' -f $providerRow, $waiterRow, $text)
+    Assert-TlTrue ($nextRow -eq $waiterRow + 1 -and $lastRow -eq $nextRow + 1) 'diagram-lane-shifts-up' ('lane 2 follows with no gap; waiter {0}, next {1}, last {2}; got: {3}' -f $waiterRow, $nextRow, $lastRow, $text)
+    Assert-TlTrue ($lines[$providerRow] -match 'provider[^\r\n]*---+>[ \t]*\[pending\] waiter') 'diagram-lane-shifts-up' ('a straight arrow links provider and waiter; got: [{0}]' -f $lines[$providerRow])
+    Assert-TlTrue ($lines[$firstRow + 1] -match '^\s*v$') 'diagram-lane-shifts-up' ('the lane-1 pair is linked by one v line; line: [{0}]' -f $lines[$firstRow + 1])
+    Write-Host 'PASS diagram-lane-shifts-up'
 
     # --- diagram-cross-lane-unselected -------------------------------------
     $tasks = @(

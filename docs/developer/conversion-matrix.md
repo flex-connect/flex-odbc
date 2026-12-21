@@ -18,7 +18,7 @@ and proof.
 Per-function call-state behavior, metadata, catalog functions, and handle
 rules are in [`docs/developer/conformance-matrix.md`](conformance-matrix.md);
 the per-function support summary is in
-[`docs/user/odbc-support.md`](../user/odbc-support.md).
+[`docs/developer/odbc-support.md`](odbc-support.md).
 This document does not duplicate those tables.
 
 The ODBC reference decides every outcome and SQLSTATE. A SQL Server capture is
@@ -475,7 +475,7 @@ These are settled product decisions; the code above is audited against them.
 4. **Per-function status is not duplicated here.** Use
    [`docs/developer/conformance-matrix.md`](conformance-matrix.md) for each
    export's gates and tests of record and
-   [`docs/user/odbc-support.md`](../user/odbc-support.md) for the support
+   [`docs/developer/odbc-support.md`](odbc-support.md) for the support
    summary. This document owns only the type-pair outcomes.
 5. **No capture is the oracle for a reference-defined pair.** SQL Server has
    no interval column and cannot exercise interval SQL sources, GUID C
@@ -629,7 +629,7 @@ revision; no conversion task remains in flight.
 
 - [`docs/developer/conformance-matrix.md`](conformance-matrix.md) — per-export
   gates, tests of record, and replay scenarios.
-- [`docs/user/odbc-support.md`](../user/odbc-support.md) — per-function support
+- [`docs/developer/odbc-support.md`](odbc-support.md) — per-function support
   summary.
 - `docs/test-specs/phase-2/sql-get-data-c-data-types.md` — SQL-to-C reference
   digest, target matrix, interval/GUID/binary sections, and capture
