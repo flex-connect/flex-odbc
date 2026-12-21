@@ -1946,6 +1946,246 @@ fn get_functions_through_the_dll() {
     }
 }
 
+/// `SQLGetFunctions` through the real DLL with the mock sidecar advertising
+/// unimplemented functions: the override applies to sidecar-backed ids in all
+/// three selectors, while a listed host-local id and an unknown name change
+/// nothing.
+#[test]
+fn get_functions_sidecar_unimplemented_override_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    // Set before ENV allocation: the mock sidecar reads the list at handshake.
+    let env_guard = EnvGuard::new();
+    env_guard.set(
+        "MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS",
+        "SQLColumns,SQLGetTypeInfo,SQLGetConnectAttr,SQLFetch,SQLNotAFunction",
+    );
+
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let get_functions: Symbol<'_, GetFunctionsFn> =
+        unsafe { library.get(b"SQLGetFunctions\0") }.expect("SQLGetFunctions");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut supported: u16 = 0;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+
+        // Sidecar-backed ids listed by the sidecar answer SQL_FALSE.
+        for function_id in [
+            SQL_API_SQLCOLUMNS,
+            SQL_API_SQLGETTYPEINFO,
+            SQL_API_SQLGETCONNECTATTR,
+        ] {
+            assert_eq!(get_functions(dbc, function_id, &mut supported), SQL_SUCCESS);
+            assert_eq!(supported, SQL_FALSE, "function {function_id}");
+        }
+
+        // A listed host-local id stays SQL_TRUE; an unknown name changes
+        // nothing, so unlisted sidecar-backed ids stay SQL_TRUE too.
+        for function_id in [
+            SQL_API_SQLFETCH,
+            SQL_API_SQLGETFUNCTIONS,
+            SQL_API_SQLTABLES,
+            SQL_API_SQLPREPARE,
+        ] {
+            assert_eq!(get_functions(dbc, function_id, &mut supported), SQL_SUCCESS);
+            assert_eq!(supported, SQL_TRUE, "function {function_id}");
+        }
+
+        // The ODBC3 bitmap clears the overridden bits and keeps the rest.
+        let mut bitmap = vec![0u16; SQL_API_ODBC3_ALL_FUNCTIONS_SIZE];
+        assert_eq!(
+            get_functions(dbc, SQL_API_ODBC3_ALL_FUNCTIONS, bitmap.as_mut_ptr()),
+            SQL_SUCCESS
+        );
+        for function_id in [
+            SQL_API_SQLCOLUMNS,
+            SQL_API_SQLGETTYPEINFO,
+            SQL_API_SQLGETCONNECTATTR,
+        ] {
+            assert!(
+                !sql_func_exists(&bitmap, function_id),
+                "bit {function_id} must be clear"
+            );
+        }
+        for function_id in [
+            SQL_API_SQLFETCH,
+            SQL_API_SQLGETFUNCTIONS,
+            SQL_API_SQLTABLES,
+            SQL_API_SQLPREPARE,
+        ] {
+            assert!(
+                sql_func_exists(&bitmap, function_id),
+                "bit {function_id} must be set"
+            );
+        }
+
+        // The ODBC2 array clears the overridden ids below 100.
+        let mut array = vec![0u16; SQL_API_ALL_FUNCTIONS_SIZE];
+        assert_eq!(
+            get_functions(dbc, SQL_API_ALL_FUNCTIONS, array.as_mut_ptr()),
+            SQL_SUCCESS
+        );
+        assert_eq!(array[usize::from(SQL_API_SQLCOLUMNS)], SQL_FALSE);
+        assert_eq!(array[usize::from(SQL_API_SQLGETTYPEINFO)], SQL_FALSE);
+        assert_eq!(array[usize::from(SQL_API_SQLFETCH)], SQL_TRUE);
+        assert_eq!(array[usize::from(SQL_API_SQLGETFUNCTIONS)], SQL_TRUE);
+        assert_eq!(array[usize::from(SQL_API_SQLTABLES)], SQL_TRUE);
+        assert_eq!(array[usize::from(SQL_API_SQLPREPARE)], SQL_TRUE);
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+/// `SQLGetTypeInfo` (47) is overridden only when the sidecar advertises
+/// `supports_type_info`; with the capability withheld the host-local fallback
+/// keeps it `SQL_TRUE` even when the sidecar lists it.
+#[test]
+fn get_functions_type_info_gate_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    // Set before ENV allocation: the mock sidecar reads both at handshake.
+    let env_guard = EnvGuard::new();
+    env_guard.set("MOCK_SIDECAR_TYPE_INFO", "0");
+    env_guard.set(
+        "MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS",
+        "SQLGetTypeInfo,SQLColumns",
+    );
+
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let get_functions: Symbol<'_, GetFunctionsFn> =
+        unsafe { library.get(b"SQLGetFunctions\0") }.expect("SQLGetFunctions");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut supported: u16 = 0;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+
+        // The withheld capability keeps SQLGetTypeInfo host-local and TRUE;
+        // the always-sidecar-backed SQLColumns is still overridden.
+        assert_eq!(
+            get_functions(dbc, SQL_API_SQLGETTYPEINFO, &mut supported),
+            SQL_SUCCESS
+        );
+        assert_eq!(supported, SQL_TRUE);
+        assert_eq!(
+            get_functions(dbc, SQL_API_SQLCOLUMNS, &mut supported),
+            SQL_SUCCESS
+        );
+        assert_eq!(supported, SQL_FALSE);
+
+        let mut bitmap = vec![0u16; SQL_API_ODBC3_ALL_FUNCTIONS_SIZE];
+        assert_eq!(
+            get_functions(dbc, SQL_API_ODBC3_ALL_FUNCTIONS, bitmap.as_mut_ptr()),
+            SQL_SUCCESS
+        );
+        assert!(sql_func_exists(&bitmap, SQL_API_SQLGETTYPEINFO));
+        assert!(!sql_func_exists(&bitmap, SQL_API_SQLCOLUMNS));
+
+        let mut array = vec![0u16; SQL_API_ALL_FUNCTIONS_SIZE];
+        assert_eq!(
+            get_functions(dbc, SQL_API_ALL_FUNCTIONS, array.as_mut_ptr()),
+            SQL_SUCCESS
+        );
+        assert_eq!(array[usize::from(SQL_API_SQLGETTYPEINFO)], SQL_TRUE);
+        assert_eq!(array[usize::from(SQL_API_SQLCOLUMNS)], SQL_FALSE);
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
 #[test]
 fn get_info_through_the_dll() {
     let mock = mock_sidecar_path();

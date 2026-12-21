@@ -704,10 +704,18 @@ pub unsafe extern "system" fn SQLGetFunctions(
             return SQL_SUCCESS;
         }
 
+        // The sidecar's `unimplemented_functions` advertisement rides the
+        // handshake; a missing, host-only, or idle-closed environment yields
+        // the default (empty) capabilities, so no override applies.
+        let capabilities = handles::get_env(dbc.env())
+            .map(|env| env.capabilities())
+            .unwrap_or_default();
+
         match function_id {
             SQL_API_ALL_FUNCTIONS => {
                 for index in 0..SQL_API_ALL_FUNCTIONS_SIZE {
-                    let value = functions::all_functions_entry(index as SQLUSMALLINT);
+                    let value =
+                        functions::all_functions_entry(index as SQLUSMALLINT, &capabilities);
                     // SAFETY: the caller supplies a 100-element SQLUSMALLINT
                     // array for this selector; unaligned writes tolerate an
                     // application buffer that is not naturally aligned.
@@ -717,7 +725,7 @@ pub unsafe extern "system" fn SQLGetFunctions(
             }
             SQL_API_ODBC3_ALL_FUNCTIONS => {
                 for word in 0..SQL_API_ODBC3_ALL_FUNCTIONS_SIZE {
-                    let value = functions::odbc3_all_functions_word(word);
+                    let value = functions::odbc3_all_functions_word(word, &capabilities);
                     // SAFETY: the caller supplies a 250-word SQLUSMALLINT
                     // array for this selector; unaligned writes tolerate an
                     // application buffer that is not naturally aligned.
@@ -726,7 +734,7 @@ pub unsafe extern "system" fn SQLGetFunctions(
                 SQL_SUCCESS
             }
             id if functions::is_defined(id) => {
-                let value = functions::individual(id);
+                let value = functions::individual(id, &capabilities);
                 // SAFETY: the caller supplies one writable SQLUSMALLINT for
                 // an individual selector.
                 unsafe { supported_ptr.write_unaligned(value) };
