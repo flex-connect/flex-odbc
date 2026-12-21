@@ -578,6 +578,9 @@ locally tripped cancel, or an in-flight cancel answered with `HY008` then
     host-local assertions plus a sidecar-backed ABI check);
     `tools/client-simulator/tests/replay_catalog.rs` (the mock-backed
     catalog replay).
+  - The `max_bytes` test helper in `sdk/src/odbc/ffi/catalog.rs:850-864`
+    (which matches every catalog request body and panics on an unexpected
+    one) gains the `GetTypeInfoRequest` arm.
   - A parity test compares the mock's default type-info table (per effective
     ODBC version) and valid-type set with the host table while the fallback
     exists.
