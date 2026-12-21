@@ -131,7 +131,7 @@ use std::collections::HashMap;
 use std::io::Write;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use serde::Deserialize;
 
@@ -239,6 +239,7 @@ const SQL_BEST_ROWID: u32 = 1;
 const SQL_SCOPE_CURROW: u32 = 0;
 const SQL_PC_NOT_PSEUDO: i64 = 1;
 const SQL_WVARCHAR: i32 = -9;
+const SQL_LONGVARCHAR: i32 = -1;
 const SQL_TYPE_TIMESTAMP: i32 = 93;
 const SQL_TYPE_DATE: i32 = 91;
 const SQL_TYPE_TIME: i32 = 92;
@@ -507,6 +508,24 @@ struct GoldenCase {
     columns: &'static [GoldenColumn],
     /// One cell per column; `None` is an explicit SQL_NULL_DATA cell.
     rows: &'static [&'static [Option<&'static str>]],
+}
+
+/// The 200 KB LONGVARCHAR fixture query, the host normalizer's output.
+const LONGVARCHAR_200KB_SQL: &str =
+    "select cast(REPEAT(cast('a' as varchar(max)), 200000) as text) as long_text";
+
+/// The 200,000-byte cell `longvarchar_200kb` returns, computed rather than
+/// carried as a source literal.
+static LONGVARCHAR_200KB_TEXT: LazyLock<String> = LazyLock::new(|| "a".repeat(200_000));
+
+impl GoldenCase {
+    /// The case's rows. Only `longvarchar_200kb` computes its cell.
+    fn rows(&self) -> Vec<Vec<Option<&'static str>>> {
+        if self.sql == LONGVARCHAR_200KB_SQL {
+            return vec![vec![Some(LONGVARCHAR_200KB_TEXT.as_str())]];
+        }
+        self.rows.iter().map(|row| row.to_vec()).collect()
+    }
 }
 
 /// The captured query cases. These mirror
@@ -1136,6 +1155,18 @@ const GOLDEN_CASES: &[GoldenCase] = &[
             ),
             Some("café"),
         ]],
+    },
+    GoldenCase {
+        sql: LONGVARCHAR_200KB_SQL,
+        columns: &[GoldenColumn {
+            name: "long_text",
+            type_code: SQL_LONGVARCHAR,
+            column_size: 2_147_483_647,
+            decimal_digits: 0,
+            nullable: true,
+        }],
+        // The 200,000-byte cell is computed by `GoldenCase::rows`.
+        rows: &[],
     },
 ];
 
@@ -2639,7 +2670,7 @@ fn demo_page(query: &str) -> Page {
         return page_from_typed(&["😀"], SQL_WVARCHAR, 0);
     }
     if let Some(case) = golden_case(query) {
-        return page_from_rows(case.rows, case.columns);
+        return page_from_rows(&case.rows(), case.columns);
     }
     if query
         .contains("select cast(null as int) as nullable_value from customers order by customer_id")
@@ -2740,7 +2771,7 @@ fn page_from_typed(values: &[&str], type_code: i32, decimal_digits: i32) -> Page
     }
 }
 
-fn page_from_rows(rows: &[&[Option<&str>]], columns: &[GoldenColumn]) -> Page {
+fn page_from_rows(rows: &[Vec<Option<&'static str>>], columns: &[GoldenColumn]) -> Page {
     for values in rows {
         assert_eq!(
             values.len(),
@@ -2789,7 +2820,7 @@ fn golden_page(
     max_bytes: u32,
 ) -> Option<Page> {
     let case = golden_case(query)?;
-    let full = page_from_rows(case.rows, case.columns);
+    let full = page_from_rows(&case.rows(), case.columns);
     let total = full.rows.len();
     let (rows, next) = bounded_rows(
         &full.rows,
@@ -3009,7 +3040,7 @@ fn build_bench_entry(query: &str, page_bound: u32) -> BenchEntry {
             remainder: None,
         };
     };
-    let mut page = page_from_rows(case.rows, case.columns);
+    let mut page = page_from_rows(&case.rows(), case.columns);
     let size = usize::try_from(page_bound).unwrap_or(usize::MAX);
     let remainder = if page.rows.len() > size {
         let remaining = page.rows.split_off(size);
@@ -7555,10 +7586,10 @@ mod tests {
                 .filter(|pair| pair.name.starts_with(prefix))
                 .count()
         };
-        assert_eq!(count("golden."), 8, "golden pair count");
+        assert_eq!(count("golden."), 9, "golden pair count");
         assert_eq!(count("replay."), 23, "replay pair count");
         assert_eq!(count("direct-query."), 12, "direct-query pair count");
-        assert_eq!(pairs.len(), 43, "total pair count");
+        assert_eq!(pairs.len(), 44, "total pair count");
     }
 
     #[test]

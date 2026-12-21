@@ -1,5 +1,6 @@
-//! The reduced CSV starter backend: one all-types fixture query and `HYC00`
-//! for every other data operation (ADR 0015 decision 6).
+//! The reduced CSV starter backend: the `customer_types` and `longvarchar_200kb`
+//! fixture queries and `HYC00` for every other data operation (ADR 0015
+//! decision 6).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -23,14 +24,20 @@ use crate::view::{ResponseFactory, ResultProjection};
 use super::Backend;
 use super::customer_types_provider::CustomerTypesPageProvider;
 use super::held_token::HeldToken;
+use super::longvarchar_200kb_provider::LongVarchar200KbPageProvider;
 
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
 
-/// The one all-types fixture query the starter implements.
+/// The all-types fixture query the starter implements.
 pub const CUSTOMER_TYPES_SQL: &str = "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id";
 
+/// The 200 KB LONGVARCHAR fixture query, folded by `QueryNormalizer`.
+pub const LONGVARCHAR_200KB_SQL: &str =
+    "select cast(repeat(cast('a' as varchar(max)), 200000) as text) as long_text";
+
 /// The diagnostic every unimplemented data operation carries.
-const STARTER_GAP: &str = "the Rust starter sample implements only the customer_types query";
+const STARTER_GAP: &str =
+    "the Rust starter sample implements only the customer_types and longvarchar_200kb queries";
 
 /// A CSV-backed starter backend with an in-memory connection table.
 #[derive(Debug)]
@@ -114,7 +121,7 @@ fn starter_gap(feature: &str) -> OperationResponse {
     ResponseFactory::failure("HYC00", &format!("{STARTER_GAP}: {feature}"))
 }
 
-/// The one query's ordered columns.
+/// The `customer_types` query's ordered columns.
 fn customer_types_schema() -> ResultSchema {
     ResultSchema::new(vec![
         ColumnSpec::new("customer_id", 4, 10, 0, false),
@@ -127,10 +134,26 @@ fn customer_types_schema() -> ResultSchema {
     ])
 }
 
-/// Whether the text names the one implemented query. Whitespace and casing do
+/// The `longvarchar_200kb` query's one ordered column.
+fn longvarchar_200kb_schema() -> ResultSchema {
+    ResultSchema::new(vec![ColumnSpec::new(
+        "long_text",
+        -1,
+        2_147_483_647,
+        0,
+        true,
+    )])
+}
+
+/// Whether the text names the all-types fixture query. Whitespace and casing do
 /// not distinguish two spellings of the same fixture query.
 fn is_customer_types(query: &str) -> bool {
     QueryNormalizer::normalize(query) == CUSTOMER_TYPES_SQL
+}
+
+/// Whether the text names the 200 KB LONGVARCHAR fixture query.
+fn is_longvarchar_200kb(query: &str) -> bool {
+    QueryNormalizer::normalize(query) == LONGVARCHAR_200KB_SQL
 }
 
 /// Validate a received `AuthMaterial` exactly as the wire-shape rules do.
@@ -394,15 +417,25 @@ impl Backend for CsvBackend {
             return ResponseFactory::failure("08003", "connection not open");
         }
         // A new execution replaces the statement's cursor, including when the
-        // text is not the one query.
+        // text is not one of the implemented queries.
         self.cursors.remove(&(connection_id, statement_id));
-        if !is_customer_types(query) {
-            return starter_gap("this statement");
-        }
+        let (schema, provider): (ResultSchema, Box<dyn crate::model::PageProvider>) =
+            if is_customer_types(query) {
+                (
+                    customer_types_schema(),
+                    Box::new(CustomerTypesPageProvider::new(Arc::clone(&self.data))),
+                )
+            } else if is_longvarchar_200kb(query) {
+                (
+                    longvarchar_200kb_schema(),
+                    Box::new(LongVarchar200KbPageProvider::new()),
+                )
+            } else {
+                return starter_gap("this statement");
+            };
         // Build the page before committing the cursor, so a cancel leaves the
         // prior state untouched.
-        let provider = CustomerTypesPageProvider::new(Arc::clone(&self.data));
-        let mut cursor = RowCursor::new(Box::new(provider));
+        let mut cursor = RowCursor::new(provider);
         if static_cursor && row_limit > 0 {
             cursor.truncate(usize::try_from(row_limit).unwrap_or(usize::MAX));
         }
@@ -418,7 +451,7 @@ impl Backend for CsvBackend {
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
-            ResultProjection::result(&customer_types_schema()),
+            ResultProjection::result(&schema),
             ResultProjection::page(&page),
         )
     }
@@ -707,8 +740,12 @@ mod tests {
         set_attribute_request, value,
     };
 
-    use super::{Backend, CUSTOMER_TYPES_SQL, CsvBackend, SQL_ATTR_ODBC_VERSION};
-    use crate::model::{CancelCheck, CancelFlag, Customer, Decimal, SampleData, Timestamp};
+    use super::{
+        Backend, CUSTOMER_TYPES_SQL, CsvBackend, LONGVARCHAR_200KB_SQL, SQL_ATTR_ODBC_VERSION,
+    };
+    use crate::model::{
+        CancelCheck, CancelFlag, Customer, Decimal, PageProvider, SampleData, Timestamp,
+    };
     use crate::test_support::{backend, connected};
 
     fn cell_kind(cell: &Cell) -> value::Kind {
@@ -829,6 +866,95 @@ mod tests {
     }
 
     #[test]
+    fn longvarchar_200kb_result_matches_the_query_baseline() {
+        let (mut backend, id) = connected();
+        // The host sends the normalized text with REPEAT in upper case; the
+        // sample's fold matches it to the lowercase catalog key.
+        let host_sql =
+            "select cast(REPEAT(cast('a' as varchar(max)), 200000) as text) as long_text";
+        for (statement, text) in [(1, LONGVARCHAR_200KB_SQL), (2, host_sql)] {
+            let reply = backend.exec_direct(id, statement, text, &[], 0);
+            assert!(reply.success, "{}", reply.error_message);
+
+            let result = reply.result.expect("result metadata");
+            assert_eq!(result.columns.len(), 1);
+            let column = &result.columns[0];
+            assert_eq!(
+                (
+                    column.name.as_str(),
+                    column.type_code,
+                    column.column_size,
+                    column.decimal_digits,
+                    column.nullable,
+                ),
+                ("long_text", -1, 2_147_483_647, 0, true)
+            );
+
+            let first = reply.page.expect("the first page");
+            assert_eq!(first.rows.len(), 1);
+            assert!(!first.has_more);
+            let cells = &first.rows[0].cells;
+            assert_eq!(cells.len(), 1);
+            let text = text_cell(&cells[0]);
+            assert_eq!(text.len(), 200_000);
+            assert!(text.bytes().all(|byte| byte == b'a'));
+
+            let exhausted = backend
+                .fetch(id, statement, 0)
+                .page
+                .expect("the empty page");
+            assert!(exhausted.rows.is_empty());
+            assert!(!exhausted.has_more);
+        }
+    }
+
+    #[test]
+    fn longvarchar_200kb_provider_handles_cancel_and_empty_pages() {
+        use super::super::longvarchar_200kb_provider::LongVarchar200KbPageProvider;
+        let mut provider = LongVarchar200KbPageProvider::new();
+        assert_eq!(provider.row_count(), Some(1));
+
+        // A cancel observed before the row is built returns None.
+        let cancelled = CountingCancel::new(1).flag();
+        assert!(provider.fetch_page(0, 2, &cancelled).is_none());
+
+        // A cancel observed before the page is committed also returns None.
+        let late_cancel = CountingCancel::new(2).flag();
+        assert!(provider.fetch_page(0, 2, &late_cancel).is_none());
+
+        // start > 0 and size == 0 both build an empty page.
+        let never = CancelFlag::default();
+        let past_start = provider.fetch_page(1, 2, &never).expect("not cancelled");
+        assert!(past_start.rows.is_empty());
+        assert!(!past_start.has_more);
+        let zero_size = provider.fetch_page(0, 0, &never).expect("not cancelled");
+        assert!(zero_size.rows.is_empty());
+        assert!(!zero_size.has_more);
+
+        // The first page carries the one 200,000-byte cell.
+        let first = provider.fetch_page(0, 2, &never).expect("not cancelled");
+        assert_eq!(first.rows.len(), 1);
+        assert!(!first.has_more);
+    }
+
+    #[test]
+    fn longvarchar_200kb_static_cursor_and_prepare() {
+        let (mut backend, id) = connected();
+        let reply = backend.exec_direct_with(id, 1, LONGVARCHAR_200KB_SQL, &[], 0, true, 0);
+        assert!(reply.success, "{}", reply.error_message);
+        let page = reply.page.expect("the static initial page");
+        assert_eq!(page.first_row, 1);
+        assert_eq!(page.row_count, 1);
+        assert_eq!(page.rows.len(), 1);
+        assert!(!page.has_more);
+
+        assert!(backend.prepare(id, 2, LONGVARCHAR_200KB_SQL).success);
+        let described = backend.describe_param(id, 2, 1);
+        assert!(!described.success);
+        assert_eq!(described.sql_state, "07009");
+    }
+
+    #[test]
     fn static_exec_direct_returns_a_static_page() {
         let (mut backend, id) = connected();
         let reply = backend.exec_direct_with(id, 1, CUSTOMER_TYPES_SQL, &[], 0, true, 0);
@@ -896,7 +1022,7 @@ mod tests {
         assert!(page.has_more);
 
         // T-SQL-only spellings reach the backend unnormalized here and match no
-        // catalog key: there is one normalized key and no raw fallback.
+        // catalog key: there are two normalized keys and no raw fallback.
         let raw_variants = [
             "select top 6 customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id",
             "select [customer_id], name, country, created_at, credit_limit, active, rating from customers order by customer_id",

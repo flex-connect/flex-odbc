@@ -22,16 +22,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
- * The five extended query-fixture cases in the Java sample (ADR 0015 section 2,
+ * The six extended query-fixture cases in the Java sample (ADR 0015 section 2,
  * ADR 0018 sections 1, 3, and 5).
  *
  * <p>{@code empty_result}, {@code many_rows}, {@code scalar_edge_values},
- * {@code unicode_wchar}, and {@code wide_text} are the checked-in
- * {@code test-data/expected/query-baselines.json} cases. The catalog owns their
- * descriptor; H2 executes the host-normalized text verbatim. These are the
- * exact keys the wire carries after the host normalizer rewrites the ODBC
- * {@code {ts '...'}} escape to {@code timestamp '...'} and the sample normalizer
- * lowercases and collapses whitespace.
+ * {@code unicode_wchar}, {@code wide_text}, and {@code longvarchar_200kb} are
+ * the checked-in {@code test-data/expected/query-baselines.json} cases. The
+ * catalog owns their descriptor; H2 executes the host-normalized text verbatim.
+ * These are the exact keys the wire carries after the host normalizer rewrites
+ * the ODBC {@code {ts '...'}} escape to {@code timestamp '...'} and the sample
+ * normalizer lowercases and collapses whitespace.
  */
 class H2QueryFixtureCoverageTest {
     private static final String CONNECTION_STRING = "DSN=mock";
@@ -69,10 +69,14 @@ class H2QueryFixtureCoverageTest {
         "select n'" + CAFE + "' as accented_text, n'" + EMOJI + "' as emoji_text";
     private static final String WIDE_TEXT =
         "select '" + LONG_TEXT + "' as long_text, n'" + CAFE + "' as accented_text";
+    private static final String LONGVARCHAR_200KB =
+        "select cast(REPEAT(cast('a' as varchar(max)), 200000) as text) as long_text";
+    private static final String LONGVARCHAR_200KB_TEXT = "a".repeat(200_000);
 
-    /** The five extended fixture keys, in baseline order. */
+    /** The six extended fixture keys, in baseline order. */
     private static final List<String> EXTENDED_KEYS =
-        List.of(EMPTY_RESULT, MANY_ROWS, SCALAR_EDGE_VALUES, UNICODE_WCHAR, WIDE_TEXT);
+        List.of(EMPTY_RESULT, MANY_ROWS, SCALAR_EDGE_VALUES, UNICODE_WCHAR, WIDE_TEXT,
+            LONGVARCHAR_200KB);
 
     /**
      * The three baseline query cases the extended-fixture coverage check also
@@ -214,6 +218,9 @@ class H2QueryFixtureCoverageTest {
                 column("long_text", 12, 300, 0, false),
                 column("accented_text", -9, 4, 0, false));
         }
+        if (key.equals(LONGVARCHAR_200KB)) {
+            return result(column("long_text", -1, 2147483647L, 0, true));
+        }
         throw new IllegalArgumentException(key);
     }
 
@@ -233,6 +240,9 @@ class H2QueryFixtureCoverageTest {
         }
         if (key.equals(WIDE_TEXT)) {
             return List.of(DataRow.of(DataCell.text(LONG_TEXT), DataCell.text(CAFE)));
+        }
+        if (key.equals(LONGVARCHAR_200KB)) {
+            return List.of(DataRow.of(DataCell.text(LONGVARCHAR_200KB_TEXT)));
         }
         throw new IllegalArgumentException(key);
     }

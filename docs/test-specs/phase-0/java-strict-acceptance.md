@@ -3,7 +3,7 @@
 The Java sample is the strict showcase and performance target (ADR 0015 §1).
 This slice makes the required Java job run the epic's acceptance bar with zero
 skips: lifecycle step 0, every replayable function-baseline scenario, the full
-extended query fixture (all eight checked-in query cases), and the parameter
+extended query fixture (all ten checked-in query cases), and the parameter
 cases. The acceptance asserts the pass/pending/failed counts derived from the
 loaded fixtures, never a literal scenario count, and exposes Java-only
 deviations through a `JAVA_PENDING` visibility list that starts empty.
@@ -36,7 +36,7 @@ visibility list, not a skip: it is added empty and never suppresses a scenario.
 - Prior fixtures: `docs/test-specs/phase-0/harness-one-run.md` (the unified run,
   hidden aliases, stable `SUMMARY` lines, and the parity guard this task
   extends) and `docs/test-specs/phase-0/java-query-fixture-coverage.md` (the
-  eight query cases the Java catalog now serves).
+  ten query cases the Java catalog now serves).
 
 ## Reference digest
 
@@ -283,7 +283,7 @@ The CI `samples_java` job runs the same strict acceptance through
   `docs/deferred.md` deviation is required.
 - **The Java CSV evaluator gap is out of scope.** The 2026-12-14 deferred entry
   for the CSV `QueryEvaluator` is independent: the required job runs the H2
-  backend (the shipped default, ADR 0015 §8), whose catalog serves all eight
+  backend (the shipped default, ADR 0015 §8), whose catalog serves all ten
   query cases. This slice does not add CSV row models.
 - **The coder owns the implementation.** The fixtures pin the symbols, the
   flag's rejection messages, the derived counts, and the CI/script wiring; the

@@ -106,7 +106,7 @@ fn option_rows(rows: &[&[Option<&str>]]) -> Vec<Vec<Option<String>>> {
 #[test]
 fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
     let cases = query_cases().expect("checked-in v2 baseline loads");
-    assert_eq!(cases.len(), 9, "unexpected golden query set");
+    assert_eq!(cases.len(), 10, "unexpected golden query set");
 
     let mut names: Vec<&str> = cases.iter().map(|case| case.name.as_str()).collect();
     names.sort_unstable();
@@ -117,6 +117,7 @@ fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
             "customer_lookup_by_id",
             "customer_types",
             "empty_result",
+            "longvarchar_200kb",
             "many_rows",
             "order_types",
             "scalar_edge_values",
@@ -228,6 +229,31 @@ fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
     let accented = wide.expected[0][1].as_deref().expect("accented text");
     assert!(!accented.is_ascii(), "wide_text needs a non-ASCII value");
 
+    // longvarchar_200kb: one 200,000-byte SQL_LONGVARCHAR row read as char,
+    // forcing 01004 part reads across the 256-byte buffer.
+    let long = by_name("longvarchar_200kb");
+    assert_eq!(long.read_as, ReadMode::Char);
+    assert_eq!(long.exec_as, ExecMode::Char);
+    assert_eq!(long.columns.len(), 1);
+    assert_eq!(long.columns[0].name, "long_text");
+    assert_eq!(
+        long.columns[0].metadata,
+        Some(ColumnMetadata {
+            type_code: -1,
+            column_size: 2_147_483_647,
+            decimal_digits: 0,
+            nullable: true,
+        })
+    );
+    assert_eq!(long.expected.len(), 1);
+    assert_eq!(long.expected[0].len(), 1);
+    let long_value = long.expected[0][0].as_deref().expect("long value");
+    assert_eq!(long_value.len(), 200_000);
+    assert!(
+        long_value.bytes().all(|byte| byte == b'a'),
+        "longvarchar_200kb row must be 200,000 ASCII 'a' bytes"
+    );
+
     // unicode_wchar: SQL_C_WCHAR read of accented and emoji text.
     let unicode = by_name("unicode_wchar");
     assert_eq!(unicode.read_as, ReadMode::Wchar);
@@ -278,7 +304,7 @@ fn checked_in_document_is_v2_with_metadata_for_every_case() {
     );
 
     let cases = document["cases"].as_array().expect("cases array");
-    assert_eq!(cases.len(), 9);
+    assert_eq!(cases.len(), 10);
     for case in cases {
         let columns = case["columns"].as_array().expect("column array");
         assert!(!columns.is_empty());
@@ -303,7 +329,7 @@ fn checked_in_document_is_v2_with_metadata_for_every_case() {
 #[test]
 fn load_query_cases_reads_the_checked_in_v2_path() {
     let cases = load_query_cases(&query_baselines_path()).expect("checked-in path loads");
-    assert_eq!(cases.len(), 9);
+    assert_eq!(cases.len(), 10);
 }
 
 #[test]

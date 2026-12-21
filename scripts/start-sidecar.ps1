@@ -11,7 +11,8 @@ in the foreground bound to the endpoint's loopback port. Ctrl+C stops it.
 
 The default is the Java H2 sidecar, the full implementation and the only one
 that serves the Power BI catalog and arbitrary normalized SQL. The Rust and C#
-samples are reduced CSV starters: they serve only `customer_types` and return
+samples are reduced CSV starters: they serve only `customer_types` and
+`longvarchar_200kb` and return
 `HYC00` from `SQLTables`/`SQLColumns`, so the script warns when one is selected.
 
 The token directory is searched for the local-registration pair
@@ -350,7 +351,7 @@ if ($Build) {
 $sample = Resolve-SampleCommand -Selected $Implementation
 
 if ($Implementation -in @('rust', 'csharp')) {
-    Write-Warning ('The Rust and C# samples are reduced CSV starters: they serve only customer_types, ' +
+    Write-Warning ('The Rust and C# samples are reduced CSV starters: they serve only customer_types and longvarchar_200kb, ' +
         'and SQLTables/SQLColumns return HYC00, so Power BI Navigator will not work. Use the default ' +
         'Java implementation for the full demo.')
 }

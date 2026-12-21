@@ -7,12 +7,14 @@ channel. The implementer-facing contract is
 [docs/developer/sidecar-guide.md](../../docs/developer/sidecar-guide.md).
 
 This is a reduced starter sample (ADR 0015). It answers the `customer_types`
-all-types fixture query and returns `HYC00` for every other statement, catalog
-call, and forwarded attribute, declaring those gaps in its `hello` reply.
-The catalog has one key, the host normalizer's ANSI output for `customer_types`;
-the host normalizes unconditionally (ADR 0017 §7), so an unnormalized T-SQL
-spelling misses and is `HYC00`. `prepare` accepts any text and `describe_param` reports `VARCHAR(10 * n)`
-for its markers, which keeps the shared lifecycle tier runnable.
+all-types fixture query and the `longvarchar_200kb` 200 KB `LONGVARCHAR` fixture
+query, and returns `HYC00` for every other statement, catalog call, and
+forwarded attribute, declaring those gaps in its `hello` reply.
+The catalog has two keys, the host normalizer's ANSI output for `customer_types`
+and `longvarchar_200kb`; the host normalizes unconditionally (ADR 0017 §7), so
+an unnormalized T-SQL spelling misses and is `HYC00`. `prepare` accepts any text
+and `describe_param` reports `VARCHAR(10 * n)` for its markers, which keeps the
+shared lifecycle tier runnable.
 
 ## Build
 
@@ -150,15 +152,15 @@ cargo run -p flex-odbc-test-harness -- --library --sidecar `
 cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
   --sidecar "target\debug\rust-sidecar.exe"
 cargo run -p flex-odbc-test-harness -- --library --queries --case customer_types `
-  --sidecar "target\debug\rust-sidecar.exe"
+  --case longvarchar_200kb --sidecar "target\debug\rust-sidecar.exe"
 ```
 
 The harness appends its own `--tls-cert`, `--tls-key`, `--bind 127.0.0.1:0`,
 and `--token-file` flags to each `--sidecar` command, so pass a bare command
 line. `scripts/test.ps1` builds all three samples and runs the lifecycle plus
-`--queries --case customer_types` against this sample and the C# starter; only
-the Java sample runs the replay/query/parameter wave, and its default wave is
-`--strict-acceptance`.
+`--queries --case customer_types --case longvarchar_200kb` against this sample
+and the C# starter; only the Java sample runs the replay/query/parameter wave,
+and its default wave is `--strict-acceptance`.
 
 ## Extend it
 
@@ -192,8 +194,8 @@ main -> server -> controller -> backend -> model
   - `prepare` / `describe_param` — record the statement's `?` markers and
     report `VARCHAR(10 * n)`, nullable, for each one.
   - `exec_direct`, `fetch`, `free_stmt`, `free_cursor`, `more_results` —
-    the `customer_types` query's result metadata and bounded pages; every
-    other statement text, and `execute`, are `HYC00`.
+    the `customer_types` and `longvarchar_200kb` queries' result metadata and
+    bounded pages; every other statement text, and `execute`, are `HYC00`.
   - `get_info` — the DBMS name and version; other information types are
     `HYC00`. The catalog methods forward their `HYC00` gap.
 - `controller` — `RequestRouter` in `src/controller/mod.rs` routes the envelope

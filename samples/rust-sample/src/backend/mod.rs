@@ -4,6 +4,7 @@
 mod csv_backend;
 mod customer_types_provider;
 mod held_token;
+mod longvarchar_200kb_provider;
 
 use flex_odbc_proto::{
     AttributeResponse, AuthMaterial, DescribeParamResponse, GetInfoResponse, OAuth2Auth,
@@ -17,7 +18,7 @@ use crate::model::{
 };
 use crate::view::ResponseFactory;
 
-pub use csv_backend::{CUSTOMER_TYPES_SQL, CsvBackend};
+pub use csv_backend::{CUSTOMER_TYPES_SQL, CsvBackend, LONGVARCHAR_200KB_SQL};
 
 /// The implementer surface. [`CsvBackend`] answers the fixture queries.
 pub trait Backend {

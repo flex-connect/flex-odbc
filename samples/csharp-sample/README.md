@@ -4,13 +4,14 @@ A working C# sidecar for the flex-odbc host (requires .NET 10). It speaks
 protocol version 1 over the unary `Sidecar.Call` gRPC method on a TLS
 listener. The host opens one channel per ODBC environment and creates one
 application session per accepted channel. This is the reduced CSV starter
-(ADR 0015): it answers one fixture query, `customer_types`; every other data
-operation, catalog request, forwarded attribute, and `SQLSetPos` is
-`SQL_ERROR`/`HYC00` with a diagnostic (never `IM001`). The catalog has one key,
-the host normalizer's ANSI output for `customer_types`; the host normalizes
-unconditionally (ADR 0017 §7), so an unnormalized T-SQL spelling misses and is
-`HYC00`. `prepare` and `describe_param` stay implemented so the harness
-lifecycle marker probe runs.
+(ADR 0015): it answers two fixture queries, `customer_types` and
+`longvarchar_200kb`; every other data operation, catalog request, forwarded
+attribute, and `SQLSetPos` is `SQL_ERROR`/`HYC00` with a diagnostic (never
+`IM001`). The catalog has two keys, the host normalizer's ANSI output for
+`customer_types` and `longvarchar_200kb`; the host normalizes unconditionally
+(ADR 0017 §7), so an unnormalized T-SQL spelling misses and is `HYC00`.
+`prepare` and `describe_param` stay implemented so the harness lifecycle marker
+probe runs.
 The implementer-facing contract is
 [docs/developer/sidecar-guide.md](../../docs/developer/sidecar-guide.md).
 
@@ -132,12 +133,12 @@ configuration validation and redaction, and flag parsing.
 
 The harness can drive the compiled DLL as an external process. It appends its
 own TLS material flags, so pass a bare command line. The starter runs the
-lifecycle plus its one query case, not the function-replay wave:
+lifecycle plus its two query cases, not the function-replay wave:
 
 ```powershell
 $sidecar = "dotnet samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll"
 cargo run -p flex-odbc-test-harness -- --library --queries --case customer_types `
-  --sidecar $sidecar
+  --case longvarchar_200kb --sidecar $sidecar
 ```
 
 ## Layers
