@@ -867,10 +867,11 @@ function Get-ReplayedCommit([string]$Commit, [string]$NewTip) {
 }
 
 # Re-record the progress SHAs a runner replay rewrote. Pure: no git or queue IO.
-# fixture-committed/fixture_committed and triage-fix commits move to their
-# mapped replayed commit; only the last reviewer-start tip (the snapshot the
-# delivery guard reads) moves to the new branch tip when its SHA was rewritten.
-# Earlier reviewer-start snapshots and anything not in the map stay untouched.
+# fixture-committed/fixture_committed, triage-fix, and review-fix-done commits
+# move to their mapped replayed commit; only the last reviewer-start tip (the
+# snapshot the delivery guard reads) moves to the new branch tip when its SHA
+# was rewritten. Earlier reviewer-start snapshots and anything not in the map
+# stay untouched.
 function Update-TaskReplayRecords($Task, [hashtable]$CommitMap, [string]$NewTip) {
     if ($null -eq $Task -or -not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return $false }
     if ($null -eq $CommitMap) { $CommitMap = @{} }
@@ -889,7 +890,7 @@ function Update-TaskReplayRecords($Task, [hashtable]$CommitMap, [string]$NewTip)
         if ($null -eq $entry) { continue }
         $eventName = ''
         if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
-        if ($eventName -eq 'fixture-committed' -or $eventName -eq 'fixture_committed' -or $eventName -eq 'triage-fix') {
+        if ($eventName -eq 'fixture-committed' -or $eventName -eq 'fixture_committed' -or $eventName -eq 'triage-fix' -or $eventName -eq 'review-fix-done') {
             if (-not $entry.PSObject.Properties['commit']) { continue }
             $old = ([string]$entry.commit).Trim()
             if (-not $old -or -not $CommitMap.ContainsKey($old)) { continue }
@@ -911,9 +912,9 @@ function Update-TaskReplayRecords($Task, [hashtable]$CommitMap, [string]$NewTip)
     $changed
 }
 
-# Re-record the task's fixture/reviewer/triage-fix SHAs after a runner replay
-# rewrote the branch. A failed resolution leaves the SHA stale so the guards
-# fail closed instead of breaking delivery.
+# Re-record the task's fixture/reviewer/triage-fix/review-fix SHAs after a
+# runner replay rewrote the branch. A failed resolution leaves the SHA stale so
+# the guards fail closed instead of breaking delivery.
 function Sync-TaskReplayProgress([string]$TaskId) {
     $lock = $null
     try {
@@ -931,7 +932,7 @@ function Sync-TaskReplayProgress([string]$TaskId) {
                 if ($null -eq $entry) { continue }
                 $eventName = ''
                 if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
-                if ($eventName -eq 'fixture-committed' -or $eventName -eq 'fixture_committed' -or $eventName -eq 'triage-fix') {
+                if ($eventName -eq 'fixture-committed' -or $eventName -eq 'fixture_committed' -or $eventName -eq 'triage-fix' -or $eventName -eq 'review-fix-done') {
                     if ($entry.PSObject.Properties['commit']) {
                         $sha = ([string]$entry.commit).Trim()
                         if ($sha) { $recorded += $sha }
