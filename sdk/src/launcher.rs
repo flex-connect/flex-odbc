@@ -209,6 +209,7 @@ struct LaunchSpec {
     args: Option<String>,
     launch_timeout: Option<Duration>,
     idle_timeout: Option<Duration>,
+    sha256: Option<[u8; 32]>,
 }
 
 impl LaunchSpec {
@@ -218,6 +219,7 @@ impl LaunchSpec {
             args: plan.args.clone(),
             launch_timeout: plan.launch_timeout,
             idle_timeout: plan.idle_timeout,
+            sha256: plan.sha256,
         }
     }
 }
@@ -678,7 +680,7 @@ impl Entry {
 /// The private key is dropped after the write; only the token and pin remain
 /// in the returned material. A nesting refusal is reported and is not fatal.
 fn spawn(spec: &LaunchSpec, port: u16) -> Result<(Child, Arc<LaunchMaterial>), SidecarError> {
-    crate::config::recheck_launch_path(&spec.executable)?;
+    crate::config::recheck_launch_path(&spec.executable, spec.sha256)?;
     let args = launch_args(spec.args.as_deref(), port);
 
     let mut material = LaunchMaterial::mint()?;
@@ -956,6 +958,7 @@ mod tests {
             args: None,
             launch_timeout: None,
             idle_timeout: Some(Duration::from_millis(50)),
+            sha256: None,
         }))
     }
 
@@ -988,7 +991,7 @@ mod tests {
             &path,
             "D:P(A;;FA;;;OW)"
         ));
-        crate::config::recheck_launch_path(&path).expect("initial check accepts the path");
+        crate::config::recheck_launch_path(&path, None).expect("initial check accepts the path");
         assert!(crate::platform::security::set_test_dacl(
             &path,
             "D:P(A;;FA;;;OW)(A;;FA;;;WD)"
@@ -998,6 +1001,7 @@ mod tests {
             args: None,
             launch_timeout: None,
             idle_timeout: None,
+            sha256: None,
         };
         let error = spawn(&spec, 0)
             .err()
@@ -1010,6 +1014,83 @@ mod tests {
             ),
             "{error}"
         );
+    }
+
+    #[test]
+    fn spawn_rechecks_the_sha256_pin_at_spawn() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = launchable_cmd(temp.path());
+        let digest = crate::platform::file_sha256(&path).expect("hash the executable");
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .expect("open the executable for append");
+            file.write_all(b"tampered").expect("modify the executable");
+        }
+        let marker = temp.path().join("spawned.txt");
+        let spec = LaunchSpec {
+            executable: path,
+            args: Some(format!("/c echo spawned > \"{}\"", marker.display())),
+            launch_timeout: None,
+            idle_timeout: None,
+            sha256: Some(digest),
+        };
+        let error = spawn(&spec, 0)
+            .err()
+            .expect("spawn refuses the changed file");
+        assert!(
+            matches!(
+                error,
+                SidecarError::Config(ConfigError::InvalidLaunchPath { reason, .. })
+                    if reason == "the file's SHA-256 does not match SidecarLaunchSha256"
+            ),
+            "{error}"
+        );
+        assert!(!marker.exists(), "no child process is created");
+    }
+
+    #[test]
+    fn spawn_with_a_matching_sha256_pin_spawns() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = launchable_cmd(temp.path());
+        let digest = crate::platform::file_sha256(&path).expect("hash the executable");
+        let spec = LaunchSpec {
+            executable: path,
+            args: Some("/c \"ping -n 30 127.0.0.1 >nul & rem\"".to_owned()),
+            launch_timeout: None,
+            idle_timeout: None,
+            sha256: Some(digest),
+        };
+        let (mut child, _material) = spawn(&spec, 0).expect("a matching pin spawns");
+        assert!(
+            matches!(child.try_wait(), Ok(None)),
+            "the child is running after the spawn"
+        );
+        platform::terminate_child(&mut child);
+    }
+
+    #[test]
+    fn launch_spec_from_plan_carries_the_sha256_pin() {
+        let plan = LaunchPlan {
+            key: LaunchKey {
+                driver: "pin".to_owned(),
+            },
+            executable: PathBuf::from(r"C:\sidecar\mock.exe"),
+            args: None,
+            launch_timeout: None,
+            idle_timeout: None,
+            sha256: Some([9_u8; 32]),
+        };
+        let spec = LaunchSpec::from_plan(&plan);
+        assert_eq!(spec.sha256, Some([9_u8; 32]));
+
+        let plan = LaunchPlan {
+            sha256: None,
+            ..plan
+        };
+        assert_eq!(LaunchSpec::from_plan(&plan).sha256, None);
     }
 
     #[test]
@@ -1116,6 +1197,7 @@ mod tests {
                 args: Some(args),
                 launch_timeout,
                 idle_timeout: None,
+                sha256: None,
             }),
         }
     }
@@ -1281,6 +1363,7 @@ mod tests {
             args: Some(args),
             launch_timeout: None,
             idle_timeout: None,
+            sha256: None,
         }));
 
         let (ensured, first, _material) = entry.ensure_running(&[]).expect("the first spawn");
@@ -1351,6 +1434,7 @@ mod tests {
                 args: Some(lingering_args()),
                 launch_timeout: None,
                 idle_timeout: None,
+                sha256: None,
             }))
         }
 

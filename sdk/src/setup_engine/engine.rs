@@ -1232,6 +1232,7 @@ mod tests {
             sidecar_launch_args: None,
             sidecar_launch_timeout: None,
             sidecar_idle_timeout: None,
+            sidecar_launch_sha256: None,
             driver_key: String::new(),
         }
     }

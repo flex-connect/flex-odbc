@@ -14,6 +14,7 @@ flex-odbc-test-support = { path = "../../crates/flex-odbc-test-support" }
 flex-odbc = { path = "../../sdk", default-features = false, features = ["sdk-internals"] }
 flex-odbc-setup = { path = "../../setup" }
 libloading.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 
 [lints]

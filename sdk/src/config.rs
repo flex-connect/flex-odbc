@@ -74,6 +74,7 @@ pub const REGISTRY_SIDECAR_LAUNCH_EXECUTABLE: &str = "SidecarLaunchExecutable";
 pub const REGISTRY_SIDECAR_LAUNCH_ARGS: &str = "SidecarLaunchArgs";
 pub const REGISTRY_SIDECAR_LAUNCH_TIMEOUT: &str = "SidecarLaunchTimeoutMs";
 pub const REGISTRY_SIDECAR_IDLE_TIMEOUT: &str = "SidecarIdleTimeoutMs";
+pub const REGISTRY_SIDECAR_LAUNCH_SHA256: &str = "SidecarLaunchSha256";
 
 /// The diagnostic names used for the registry values.
 pub const PROPERTY_PROTOCOL_TYPE: &str = "protocol.type";
@@ -89,6 +90,7 @@ pub const PROPERTY_SIDECAR_LAUNCH_EXECUTABLE: &str = "sidecar.launch_executable"
 pub const PROPERTY_SIDECAR_LAUNCH_ARGS: &str = "sidecar.launch_args";
 pub const PROPERTY_SIDECAR_LAUNCH_TIMEOUT: &str = "sidecar.launch_timeout_ms";
 pub const PROPERTY_SIDECAR_IDLE_TIMEOUT: &str = "sidecar.idle_timeout_ms";
+pub const PROPERTY_SIDECAR_LAUNCH_SHA256: &str = "sidecar.launch_sha256";
 
 /// The `ODBCINST.INI` base key, in production under `HKLM`.
 const ODBCINST_INI: &str = r"SOFTWARE\ODBC\ODBCINST.INI";
@@ -147,6 +149,8 @@ pub struct DriverConfig {
     /// Idle-stop grace for the launched child. `None` (the value `0`) disables
     /// the idle stop. Read only in launch mode.
     pub sidecar_idle_timeout: Option<Duration>,
+    /// Optional SHA-256 pin of the launch executable. `None` means no pin.
+    pub sidecar_launch_sha256: Option<[u8; 32]>,
     /// The resolved registry key path, used as the launcher registry key.
     pub driver_key: String,
 }
@@ -183,6 +187,7 @@ impl DriverConfig {
             sidecar_launch_args: None,
             sidecar_launch_timeout: None,
             sidecar_idle_timeout: None,
+            sidecar_launch_sha256: None,
             driver_key: String::new(),
         }
     }
@@ -204,6 +209,7 @@ impl DriverConfig {
             sidecar_launch_args: None,
             sidecar_launch_timeout: None,
             sidecar_idle_timeout: None,
+            sidecar_launch_sha256: None,
             driver_key: "test-launch".to_owned(),
         }
     }
@@ -426,6 +432,7 @@ struct RegistryValues {
     sidecar_launch_args: Option<String>,
     sidecar_launch_timeout: Option<String>,
     sidecar_idle_timeout: Option<String>,
+    sidecar_launch_sha256: Option<String>,
     /// Parsed `SqlGetInfo.*` overrides, sorted by InfoType.
     info_overrides: Vec<(SQLUSMALLINT, InfoValue)>,
 }
@@ -506,14 +513,19 @@ impl DriverConfig {
             return Err(ConfigError::UnsupportedProtocol(protocol_type));
         }
         // Launch values are read only when `SidecarLaunchExecutable` is present
-        // and non-empty; without it the other three are inert and never parsed.
-        let sidecar_launch_executable = values
+        // and non-empty; without it the other launch values are inert and never
+        // parsed.
+        let launch = values
             .sidecar_launch_executable
             .as_deref()
             .map(str::trim)
             .filter(|raw| !raw.is_empty())
-            .map(validate_launch_path)
+            .map(|raw| validate_launch_path(raw, values.sidecar_launch_sha256.as_deref()))
             .transpose()?;
+        let (sidecar_launch_executable, sidecar_launch_sha256) = match launch {
+            Some((path, sha256)) => (Some(path), sha256),
+            None => (None, None),
+        };
 
         // The transport-liveness backstop applies to operator-started and
         // host-launched channels alike: it bounds a call whose ODBC deadline is
@@ -590,14 +602,19 @@ impl DriverConfig {
             sidecar_launch_args,
             sidecar_launch_timeout,
             sidecar_idle_timeout,
+            sidecar_launch_sha256,
             driver_key: key.to_owned(),
         })
     }
 }
 
 /// Validate a `SidecarLaunchExecutable` path: absolute, existing, a file, and
-/// writable only by accepted principals.
-fn validate_launch_path(raw: &str) -> Result<PathBuf, ConfigError> {
+/// writable only by accepted principals. Then parse the optional SHA-256 pin
+/// and, when present, hash the file and compare.
+fn validate_launch_path(
+    raw: &str,
+    sha256_raw: Option<&str>,
+) -> Result<(PathBuf, Option<[u8; 32]>), ConfigError> {
     let path = PathBuf::from(raw);
     let invalid = |reason: &'static str| ConfigError::InvalidLaunchPath {
         value: raw.to_owned(),
@@ -614,18 +631,85 @@ fn validate_launch_path(raw: &str) -> Result<PathBuf, ConfigError> {
     }
     #[cfg(windows)]
     crate::platform::security::check_launch_path_dacl(&path).map_err(invalid)?;
-    Ok(path)
+    let sha256 = parse_launch_sha256(sha256_raw)?;
+    if let Some(expected) = sha256 {
+        check_launch_sha256(&path, expected).map_err(invalid)?;
+    }
+    Ok((path, sha256))
 }
 
-/// Re-run the launch-path access-control check immediately before a spawn.
-pub(crate) fn recheck_launch_path(path: &Path) -> Result<(), ConfigError> {
+/// Re-run the launch-path access-control check and, when a pin is present, the
+/// SHA-256 check immediately before a spawn.
+pub(crate) fn recheck_launch_path(
+    path: &Path,
+    sha256: Option<[u8; 32]>,
+) -> Result<(), ConfigError> {
     let invalid = |reason: &'static str| ConfigError::InvalidLaunchPath {
         value: path.display().to_string(),
         reason,
     };
     #[cfg(windows)]
     crate::platform::security::check_launch_path_dacl(path).map_err(invalid)?;
+    if let Some(expected) = sha256 {
+        check_launch_sha256(path, expected).map_err(invalid)?;
+    }
     Ok(())
+}
+
+/// Compare the file's SHA-256 with `expected`, returning the fixed diagnostic
+/// fragment on a mismatch or an unreadable file.
+fn check_launch_sha256(path: &Path, expected: [u8; 32]) -> Result<(), &'static str> {
+    #[cfg(windows)]
+    {
+        crate::platform::security::check_launch_path_sha256(path, expected)
+    }
+    #[cfg(not(windows))]
+    {
+        let digest = crate::platform::file_sha256(path)
+            .map_err(|_| "the file could not be read for the SHA-256 check")?;
+        if digest == expected {
+            Ok(())
+        } else {
+            Err("the file's SHA-256 does not match SidecarLaunchSha256")
+        }
+    }
+}
+
+/// Parse `SidecarLaunchSha256`: absent, empty, or whitespace-only is no pin;
+/// otherwise ASCII-trimmed 64 hexadecimal characters (case-insensitive).
+fn parse_launch_sha256(raw: Option<&str>) -> Result<Option<[u8; 32]>, ConfigError> {
+    let Some(text) = raw
+        .map(|raw| raw.trim_matches(|character: char| character.is_ascii_whitespace()))
+        .filter(|text| !text.is_empty())
+    else {
+        return Ok(None);
+    };
+    let invalid = || ConfigError::InvalidLaunchSha256 {
+        value: text.to_owned(),
+    };
+    let bytes = text.as_bytes();
+    if bytes.len() != 64 {
+        return Err(invalid());
+    }
+    let mut out = [0_u8; 32];
+    for index in 0..32 {
+        let (Some(high), Some(low)) =
+            (hex_digit(bytes[index * 2]), hex_digit(bytes[index * 2 + 1]))
+        else {
+            return Err(invalid());
+        };
+        out[index] = (high << 4) | low;
+    }
+    Ok(Some(out))
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Validate `SidecarLaunchArgs` in launch mode. The value is optional; when
@@ -747,6 +831,13 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
     let launch_on = sidecar_launch_executable
         .as_deref()
         .is_some_and(|raw| !raw.trim().is_empty());
+    // The optional executable pin is part of the launch read set: outside
+    // launch mode it is inert and not read at all.
+    let sidecar_launch_sha256 = if launch_on {
+        read(REGISTRY_SIDECAR_LAUNCH_SHA256)?
+    } else {
+        None
+    };
     let (
         transport_endpoint,
         transport_idle_timeout,
@@ -782,6 +873,7 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         sidecar_launch_args: read(REGISTRY_SIDECAR_LAUNCH_ARGS)?,
         sidecar_launch_timeout: read(REGISTRY_SIDECAR_LAUNCH_TIMEOUT)?,
         sidecar_idle_timeout: read(REGISTRY_SIDECAR_IDLE_TIMEOUT)?,
+        sidecar_launch_sha256,
         info_overrides: read_info_overrides(&key),
     })
 }
@@ -2440,6 +2532,201 @@ mod tests {
             let error = load(&key).expect_err("a whitespace launch is launch-off");
             assert!(matches!(error, ConfigError::NotFound { .. }), "{error}");
             assert_eq!(error.sql_state(), "IM002");
+        }
+
+        fn executable_digest() -> [u8; 32] {
+            use sha2::{Digest, Sha256};
+            let bytes = std::fs::read(executable()).expect("read the executable");
+            let digest = Sha256::digest(&bytes);
+            let mut out = [0_u8; 32];
+            out.copy_from_slice(&digest);
+            out
+        }
+
+        fn hex(bytes: &[u8]) -> String {
+            bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+        }
+
+        #[test]
+        fn launch_sha256_constants_match_the_driver_key_names() {
+            assert_eq!(REGISTRY_SIDECAR_LAUNCH_SHA256, "SidecarLaunchSha256");
+            assert_eq!(PROPERTY_SIDECAR_LAUNCH_SHA256, "sidecar.launch_sha256");
+        }
+
+        #[test]
+        fn launch_sha256_absent_or_empty_is_no_pin() {
+            for raw in [None, Some(""), Some("   "), Some("\t\n")] {
+                let key = launch_key();
+                if let Some(raw) = raw {
+                    key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, raw);
+                }
+                let loaded = load(&key).expect("load");
+                assert!(loaded.config.sidecar_launch_sha256.is_none(), "{raw:?}");
+                let plan = loaded
+                    .config
+                    .grpc_client_plan(&loaded.base)
+                    .expect("launch plan");
+                assert!(
+                    plan.launch.as_ref().expect("launch").sha256.is_none(),
+                    "{raw:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn launch_sha256_accepts_upper_and_lower_hex() {
+            let digest = executable_digest();
+            let lower = hex(&digest);
+            let upper = lower.to_ascii_uppercase();
+            for raw in [
+                lower.clone(),
+                upper.clone(),
+                format!("  {lower}  "),
+                format!("\t{upper}\n"),
+            ] {
+                let key = launch_key();
+                key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, &raw);
+                let loaded = load(&key).expect("load");
+                assert_eq!(loaded.config.sidecar_launch_sha256, Some(digest), "{raw:?}");
+            }
+        }
+
+        #[test]
+        fn launch_sha256_matching_digest_loads_and_stores_the_pin() {
+            let digest = executable_digest();
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, &hex(&digest));
+            let loaded = load(&key).expect("load");
+            assert_eq!(loaded.config.sidecar_launch_sha256, Some(digest));
+        }
+
+        #[test]
+        fn launch_sha256_malformed_is_im001() {
+            let valid = hex(&executable_digest());
+            let malformed = [
+                "abc".to_owned(),
+                valid[..63].to_owned(),
+                format!("{valid}0"),
+                "g".repeat(64),
+                format!("{} {}", &valid[..32], &valid[32..]),
+                format!("0x{}", &valid[..62]),
+                format!("\u{00A0}{valid}\u{00A0}"),
+                format!("\u{2003}{valid}"),
+            ];
+            for raw in malformed {
+                let key = launch_key();
+                key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, &raw);
+                let error = load(&key).expect_err("malformed pin");
+                assert!(
+                    matches!(error, ConfigError::InvalidLaunchSha256 { .. }),
+                    "{raw:?}: {error}"
+                );
+                assert_im001(&error);
+            }
+
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, "abc");
+            let error = load(&key).expect_err("malformed pin");
+            assert_eq!(
+                error.to_string(),
+                "invalid SidecarLaunchSha256 'abc': expected 64 hexadecimal characters"
+            );
+        }
+
+        #[test]
+        fn launch_sha256_mismatch_is_invalid_launch_path_im001() {
+            let path = executable();
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, &"0".repeat(64));
+            let error = load(&key).expect_err("mismatched pin");
+            assert!(
+                matches!(
+                    &error,
+                    ConfigError::InvalidLaunchPath { value, reason }
+                        if value == &path
+                            && *reason == "the file's SHA-256 does not match SidecarLaunchSha256"
+                ),
+                "{error}"
+            );
+            assert_im001(&error);
+        }
+
+        #[test]
+        fn launch_sha256_path_checks_precede_pin_parse() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let missing = temp.path().join("missing.exe").display().to_string();
+            let key = grpc_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_EXECUTABLE, &missing);
+            key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, "not-a-digest");
+            let error = load(&key).expect_err("missing executable");
+            assert!(
+                matches!(
+                    &error,
+                    ConfigError::InvalidLaunchPath { reason, .. }
+                        if *reason == "the file does not exist"
+                ),
+                "{error}"
+            );
+            assert_im001(&error);
+        }
+
+        #[test]
+        fn launch_sha256_without_launch_is_inert() {
+            let valid = "0".repeat(64);
+            for raw in ["abc", valid.as_str()] {
+                let key = grpc_key();
+                key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, raw);
+                let loaded = load(&key).expect("inert pin");
+                assert!(loaded.config.sidecar_launch_sha256.is_none(), "{raw:?}");
+            }
+        }
+
+        #[test]
+        fn launch_sha256_pin_only_key_is_not_found_im002() {
+            let valid = "0".repeat(64);
+            for raw in ["abc", valid.as_str()] {
+                let key = TestDriverKey::new();
+                key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, raw);
+                let error = load(&key).expect_err("pin-only key");
+                assert!(
+                    matches!(error, ConfigError::NotFound { .. }),
+                    "{raw:?}: {error}"
+                );
+                assert_eq!(error.sql_state(), "IM002");
+            }
+        }
+
+        #[test]
+        fn launch_sha256_non_string_in_launch_mode_is_registry_type_im001() {
+            let key = launch_key();
+            key.set_u32(REGISTRY_SIDECAR_LAUNCH_SHA256, 7);
+            let error = load(&key).expect_err("non-string pin");
+            assert!(matches!(error, ConfigError::RegistryType { .. }), "{error}");
+            assert_im001(&error);
+        }
+
+        #[test]
+        fn launch_plan_carries_the_pin_and_for_launch_dial_preserves_it() {
+            let digest = executable_digest();
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_SHA256, &hex(&digest));
+            let loaded = load(&key).expect("load");
+            let plan = loaded
+                .config
+                .grpc_client_plan(&loaded.base)
+                .expect("launch plan");
+            assert_eq!(plan.launch.as_ref().expect("launch").sha256, Some(digest));
+            let pin = crate::transport::LaunchPin::new([7_u8; 32]);
+            let dial = plan.for_launch_dial(
+                4567,
+                crate::secret::Secret::new("minted-token".to_owned()),
+                pin,
+            );
+            assert_eq!(
+                dial.launch.as_ref().expect("launch").sha256,
+                Some(digest),
+                "for_launch_dial preserves the executable pin"
+            );
         }
     }
 }

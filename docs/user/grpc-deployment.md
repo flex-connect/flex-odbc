@@ -77,6 +77,7 @@ its `%VAR%` references expanded by the host.
 | `SidecarLaunchArgs` | no | argument text appended to the executable verbatim (no shell, no expansion, no split); must not set `--bind`/`-bind` or contain `{port}` |
 | `SidecarLaunchTimeoutMs` | no | decimal milliseconds; absent or empty is 10000, `0` disables the readiness deadline |
 | `SidecarIdleTimeoutMs` | no | decimal milliseconds; absent or empty is 300000, `0` disables the idle stop; read only in launch mode |
+| `SidecarLaunchSha256` | no | optional SHA-256 pin of the launch executable: 64 hexadecimal characters (case-insensitive), ASCII-trimmed; absent, empty, or whitespace-only means no pin; read only in launch mode |
 
 Paths are absolute, or relative to the DLL directory. The CWD is never the
 base, and there is no `~` expansion; a path value stored in a `REG_EXPAND_SZ`
@@ -85,8 +86,8 @@ value has its `%VAR%` references expanded as stated above. Outside launch mode,
 `transport.token` or `transport.token.env` is ignored.
 
 Launch mode reads only `ProtocolType`, `SidecarLaunchExecutable`,
-`SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`. A
-present value of any
+`SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, `SidecarIdleTimeoutMs`, and
+`SidecarLaunchSha256`. A present value of any
 other transport key is ignored there, even when it is malformed, so a key
 switched to launch mode does not need its old endpoint or material values
 removed.
@@ -198,6 +199,7 @@ SidecarLaunchExecutable   = C:\Program Files\flex-odbc\flex-odbc-mock-sidecar.ex
 SidecarLaunchArgs         = --flag value
 SidecarLaunchTimeoutMs    = 10000
 SidecarIdleTimeoutMs      = 300000
+SidecarLaunchSha256       = <64 hex characters>   # optional
 ```
 
 - **Present but unusable is `IM001`.** `SidecarLaunchExecutable` must be an
@@ -206,6 +208,16 @@ SidecarIdleTimeoutMs      = 300000
   launch-only key is *present* configuration, so its missing `ProtocolType` is
   `IM001`, never `IM002`. Launch mode reads no credential value, so it does not
   fail for a missing or malformed one.
+- **Optional executable hash pin.** `SidecarLaunchSha256` pins the launch
+  executable's SHA-256. Absent, empty, or whitespace-only means no pin and the
+  default behavior is unchanged. Otherwise the value is ASCII-trimmed and must
+  be exactly 64 hexadecimal characters (case-insensitive); a malformed value is
+  `IM001`. The host checks the path (absolute, existing file, DACL) first, then
+  hashes the file and compares; a mismatch or an unreadable file is `IM001`
+  before any process is created. The check runs again at every spawn, so a file
+  changed after configuration discovery is refused. This is an executable-file
+  pin, separate from the per-child server-certificate SPKI pin; Authenticode is
+  not verified.
 - **The host owns the material.** At each spawn the host mints a random
   32-byte bearer token, an ephemeral self-signed server certificate (SAN
   `127.0.0.1`) and its key. It appends `--bind 127.0.0.1:<port>` and the bare

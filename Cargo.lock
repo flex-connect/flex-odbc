@@ -432,6 +432,7 @@ dependencies = [
  "flex-odbc-setup",
  "flex-odbc-test-support",
  "libloading",
+ "sha2",
  "tempfile",
 ]
 

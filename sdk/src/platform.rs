@@ -110,6 +110,27 @@ pub fn terminate_child(child: &mut std::process::Child) {
 pub fn child_exited(child: &mut std::process::Child) -> bool {
     matches!(child.try_wait(), Ok(Some(_)))
 }
+
+/// Stream the file at `path` through SHA-256 and return the 32-byte digest.
+pub(crate) fn file_sha256(path: &Path) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut out = [0_u8; 32];
+    out.copy_from_slice(&digest);
+    Ok(out)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -734,5 +755,41 @@ mod tests {
             "present pins this module before the first prompt thread starts"
         );
         presenter.dismiss();
+    }
+
+    #[test]
+    fn file_sha256_matches_a_known_digest() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("abc.bin");
+        std::fs::write(&path, b"abc").expect("write");
+        let digest = file_sha256(&path).expect("hash the file");
+        let expected: [u8; 32] = [
+            0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
+            0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
+            0xf2, 0x00, 0x15, 0xad,
+        ];
+        assert_eq!(digest, expected);
+    }
+
+    #[test]
+    fn file_sha256_streams_a_large_file() {
+        use sha2::{Digest, Sha256};
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("large.bin");
+        let bytes: Vec<u8> = (0..200_000_u32).map(|index| (index % 251) as u8).collect();
+        std::fs::write(&path, &bytes).expect("write");
+        let digest = file_sha256(&path).expect("hash the file");
+        let expected_digest = Sha256::digest(&bytes);
+        let mut expected = [0_u8; 32];
+        expected.copy_from_slice(&expected_digest);
+        assert_eq!(digest, expected);
+    }
+
+    #[test]
+    fn file_sha256_reports_a_missing_file() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let missing = temp.path().join("missing.bin");
+        assert!(file_sha256(&missing).is_err());
     }
 }

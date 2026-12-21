@@ -411,6 +411,8 @@ mod plan {
         pub launch_timeout: Option<Duration>,
         /// Idle-stop grace; `None` (the value `0`) disables it.
         pub idle_timeout: Option<Duration>,
+        /// Optional SHA-256 pin of the launch executable.
+        pub sha256: Option<[u8; 32]>,
     }
 
     /// Resolve the endpoint classification, credentials, and material.
@@ -446,6 +448,7 @@ mod plan {
                     args: config.sidecar_launch_args.clone(),
                     launch_timeout: config.sidecar_launch_timeout,
                     idle_timeout: config.sidecar_idle_timeout,
+                    sha256: config.sidecar_launch_sha256,
                 }),
             });
         }
