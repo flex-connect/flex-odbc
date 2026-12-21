@@ -31,7 +31,7 @@ function Get-ArchitectRepairFingerprints($Task) {
 # stdout text, or $null when git exits non-zero. With -AllowNonZero the stdout
 # is returned even on a non-zero exit (for example merge-tree's conflict exit
 # 1), and -ExitCode receives the process exit code.
-function Get-GitUtf8Text([string]$RepoRoot, [string[]]$Arguments, [switch]$AllowNonZero, [ref]$ExitCode = $null) {
+function Get-GitUtf8Text([string]$RepoRoot, [string[]]$Arguments, [switch]$AllowNonZero, [ref]$ExitCode) {
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = 'git'
     foreach ($argument in @('-C', $RepoRoot) + @($Arguments)) {

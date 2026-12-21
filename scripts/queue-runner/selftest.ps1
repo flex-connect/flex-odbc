@@ -3266,7 +3266,7 @@ Done.
         & git -C $deleteDir update-ref refs/remotes/origin/main $deleteMain
         & git -C $deleteDir checkout -q feat/own
         & git -C $deleteDir merge -q --no-commit --no-ff origin/main 2>$null
-        & git -C $deleteDir rm -q -- docs/test-specs/x.md
+        & git -C $deleteDir rm -q -f -- docs/test-specs/x.md
         & git -C $deleteDir commit -q -m 'merge and delete upstream path'
         $deleteFix = ((& git -C $deleteDir rev-parse HEAD) | Select-Object -First 1).Trim()
         $deleteChanged = @(Get-OwnChangedPaths $deleteDir $deleteOldTip $deleteFix)
