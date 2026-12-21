@@ -1995,6 +1995,25 @@ function Invoke-ToolingSelfTests {
     # it must reach the forbidden-path check, not be refused as "changed no files".
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @() $true $true $true $true @('docs/test-specs/x.md')) -like 'fix touches a forbidden path: docs/test-specs/x.md*') 'triage-fix-gate' 'a merge-resolution delete of a forbidden path is refused by the forbidden-path check'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @() $true $true $true $true @()) -like '*changed no files*') 'triage-fix-gate' 'an empty net diff and empty FixPaths is refused as changed no files'
+    # A pure commit-message amend of the tip does not descend from the
+    # pre-triage tip and changes no files, but its tree is identical, so the
+    # runner accepts it and re-records the progress SHAs.
+    Assert-TlEqual (Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @() $true $true $false $true @() $true) '' 'triage-fix-gate' 'a pure commit-message amend of the tip is allowed'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @() $true $true $false $true @() $false) -like '*does not descend*') 'triage-fix-gate' 'a non-amend rewrite is still refused'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @() $true $true $false $true @('docs/test-specs/x.md') $true) -like 'fix touches a forbidden path*') 'triage-fix-gate' 'an amend with a forbidden FixPaths entry is still refused'
+    $amendTask = [pscustomobject]@{
+        progress = @(
+            [pscustomobject]@{ event = 'fixture-committed'; commit = 'old' },
+            [pscustomobject]@{ event = 'reviewer-start'; tip = 'old'; status = '' },
+            [pscustomobject]@{ event = 'review-fix-done'; commit = 'old' },
+            [pscustomobject]@{ event = 'triage-fix'; commit = 'other' }
+        )
+    }
+    Assert-TlTrue (Update-TaskAmendRecords $amendTask 'old' 'new') 'triage-fix-gate' 'an amend re-records the progress SHAs'
+    Assert-TlEqual ([string]$amendTask.progress[0].commit) 'new' 'triage-fix-gate' 'the fixture commit follows the amend'
+    Assert-TlEqual ([string]$amendTask.progress[1].tip) 'new' 'triage-fix-gate' 'the reviewer-start tip follows the amend'
+    Assert-TlEqual ([string]$amendTask.progress[2].commit) 'new' 'triage-fix-gate' 'the review-fix commit follows the amend'
+    Assert-TlEqual ([string]$amendTask.progress[3].commit) 'other' 'triage-fix-gate' 'an unrelated commit is left alone'
     Write-Host 'PASS triage-fix-gate'
 
     # --- identical-delivery-guard ------------------------------------------
@@ -3367,6 +3386,70 @@ Done.
         $record3 = Find-Task (Read-Queue) 'fix3'
         Assert-TrEqual ([string]$record3.status) 'blocked' 'triage-fix-routing' 'a forbidden non-ASCII path fix stays blocked'
         Assert-TrTrue ([string]$record3.last_error -like 'triage escalate: fix refused: fix touches a forbidden path: docs/test-specs/*') 'triage-fix-routing' ("a forbidden non-ASCII path is refused raw; got: $($record3.last_error)")
+
+        # A pure commit-message amend of the tip (for example adding a missing
+        # Fixture-Revision trailer) is accepted even though it does not descend
+        # from the pre-triage tip; the runner re-records the review-fix commit
+        # so the reviewer-tree and fixture-freeze guards pass.
+        & git -C $fixDir checkout -q -b feat/amend $newTip
+        New-Item -ItemType Directory -Path (Join-Path $fixDir 'docs/test-specs/phase-10') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $fixDir 'docs/test-specs/phase-10/spec.md') -Value 'spec' -Encoding utf8
+        & git -C $fixDir add -- docs/test-specs/phase-10/spec.md
+        & git -C $fixDir commit -q -m 'review fix without trailer'
+        $amendOldTip = ((& git -C $fixDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $fixDir commit -q --amend -m "review fix without trailer`n`nFixture-Revision: add the missing trailer"
+        $amendNewTip = ((& git -C $fixDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-TrTrue (Test-TipCommitAmend $amendOldTip $amendNewTip) 'triage-fix-routing' 'a message-only amend is detected'
+        $queue = Read-Queue
+        $queue.tasks = @($queue.tasks) + [pscustomobject]@{
+            id = 'fix4'; status = 'blocked'; stage = 'reviewed'; attempts = 1
+            branch = 'feat/amend'; queue = 1; last_error = 'fixture freeze: docs/test-specs/phase-10/spec.md changed after fixture commit'
+            claimed_at = $null; claimed_by_pid = $null
+            progress = @(
+                [pscustomobject]@{ at = '2026-12-21T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $newTip },
+                [pscustomobject]@{ at = '2026-12-21T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $newTip; status = '' },
+                [pscustomobject]@{ at = '2026-12-21T00:02:00Z'; event = 'review-fix-done'; detail = 'architect: fixed; gate pass'; commit = $amendOldTip }
+            )
+        }
+        Save-Queue $queue
+        Invoke-TriageVerdict 'fix4' ([pscustomobject]@{
+                Action = 'fix'; Reason = 'add Fixture-Revision trailer'; Evidence = 'e'
+                Commit = $amendNewTip; Gate = 'runner-verifies'; Substantive = $false
+            }) '' $amendOldTip
+        $record4 = Find-Task (Read-Queue) 'fix4'
+        Assert-TrEqual ([string]$record4.status) 'pending' 'triage-fix-routing' 'a verified tip amend goes pending'
+        Assert-TrEqual ([string]$record4.stage) 'reviewed' 'triage-fix-routing' 'a verified tip amend goes to reviewed'
+        $amendEvent = @($record4.progress | Where-Object { [string]$_.event -eq 'triage-fix' })
+        Assert-TrEqual $amendEvent.Count 1 'triage-fix-routing' 'one triage-fix event is recorded for the amend'
+        Assert-TrEqual ([string]$amendEvent[0].commit) $amendNewTip 'triage-fix-routing' 'the amend event records the new commit'
+        Assert-TrTrue ([bool]$amendEvent[0].amend) 'triage-fix-routing' 'the amend event is marked as an amend'
+        $reviewFixEvent = @($record4.progress | Where-Object { [string]$_.event -eq 'review-fix-done' })[-1]
+        Assert-TrEqual ([string]$reviewFixEvent.commit) $amendNewTip 'triage-fix-routing' 'the review-fix commit follows the amend'
+        $reviewGuard = Test-ReviewerTreeUnchanged $record4
+        Assert-TrTrue ([bool]$reviewGuard.Ok) 'triage-fix-routing' ("the reviewer-tree guard passes after the amend; reason: {0}" -f $reviewGuard.Reason)
+        $freezeGuard = Test-FixtureFreezeForTask $record4
+        Assert-TrTrue ([bool]$freezeGuard.Ok) 'triage-fix-routing' ("the fixture-freeze guard passes after the amend; reason: {0}" -f $freezeGuard.Reason)
+
+        # A rewrite that changes the tree is not an amend and is still refused.
+        & git -C $fixDir checkout -q -b feat/rewrite $newTip
+        Set-Content -LiteralPath (Join-Path $fixDir 'rewrite.txt') -Value 'rewrite' -Encoding utf8
+        & git -C $fixDir add -- rewrite.txt
+        & git -C $fixDir commit -q -m 'rewrite'
+        $rewriteTip = ((& git -C $fixDir rev-parse HEAD) | Select-Object -First 1).Trim()
+        $queue = Read-Queue
+        $queue.tasks = @($queue.tasks) + [pscustomobject]@{
+            id = 'fix5'; status = 'blocked'; stage = 'reviewed'; attempts = 1
+            branch = 'feat/rewrite'; queue = 1; last_error = 'fixture freeze'
+            claimed_at = $null; claimed_by_pid = $null; progress = @()
+        }
+        Save-Queue $queue
+        Invoke-TriageVerdict 'fix5' ([pscustomobject]@{
+                Action = 'fix'; Reason = 'rewrite'; Evidence = 'e'
+                Commit = $rewriteTip; Gate = ''; Substantive = $false
+            }) '' $amendOldTip
+        $record5 = Find-Task (Read-Queue) 'fix5'
+        Assert-TrEqual ([string]$record5.status) 'blocked' 'triage-fix-routing' 'a non-amend rewrite stays blocked'
+        Assert-TrTrue ([string]$record5.last_error -like '*does not descend*') 'triage-fix-routing' ("a non-amend rewrite is refused; got: $($record5.last_error)")
     } finally {
         $script:RepoRoot = $savedRepoRoot
         $script:QueuePath = $savedQueuePath
@@ -4451,7 +4534,8 @@ function Invoke-SplitSelfTests {
             'Invoke-Delivery'
         )
         'triage.ps1' = @(
-            'Get-GitUtf8Text', 'Get-TriageFixOwnPaths', 'Get-TriageFixRefusal', 'Test-SubstantiveMarker', 'Get-ArchitectRepairFingerprints',
+            'Get-GitUtf8Text', 'Get-TriageFixOwnPaths', 'Test-TipCommitAmend', 'Update-TaskAmendRecords',
+            'Get-TriageFixRefusal', 'Test-SubstantiveMarker', 'Get-ArchitectRepairFingerprints',
             'Get-ToolingRepairRefusal', 'Get-ToolingFixSlug', 'New-ToolingFixTask',
             'Test-ToolingFixDiff', 'Test-PendingArchitectRepair', 'Get-ArchitectBriefKind',
             'Get-ArchitectRepairRefusal', 'Invoke-ArchitectRepairRoute', 'Get-TriageGatePlan',
@@ -4520,7 +4604,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 222'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 224'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })

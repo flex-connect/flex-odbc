@@ -247,7 +247,15 @@ Meaning:
   Run git fetch origin first. If the branch is behind origin/main, merge-forward
   the base first (git pull --no-rebase origin main); the runner allows a merge
   of origin/main in a triage fix. Make the minimal repair and commit it on the
-  task branch. Run the narrowest tests you need; the runner runs the full D3
+  task branch. If the block is a missing Fixture-Revision trailer on the tip
+  commit (any commit after the recorded fixture commit that touches
+  docs/test-specs/, test-data/expected/, or tools/sqlserver-baseline/Scenarios/
+  must carry a line matching ^Fixture-Revision:[ \t]*\S), amend the tip commit
+  message with git commit --amend (same tree and parent) and return the new
+  commit SHA; the runner accepts a pure commit-message amend of the tip and
+  re-records the fixture/review-fix/reviewer-start SHAs. Do not amend a commit
+  that is not the tip; if an earlier commit needs the trailer, use repair or
+  escalate. Run the narrowest tests you need; the runner runs the full D3
   gate on your committed tip and rejects the fix if it fails. Leave no
   uncommitted tracked changes and return the new commit SHA with
   gate="runner-verifies". If the fix changes code, the runner decides whether

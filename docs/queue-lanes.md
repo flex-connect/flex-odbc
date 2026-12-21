@@ -1106,13 +1106,20 @@ detected conflicting paths.
   `mvn -B -f samples/java-sample/pom.xml verify`, and anything else, including
   an empty or mixed list, gets the full D3 gate with 20 minutes. The runner
   also verifies that the commit exists, descends from the
-  pre-triage tip, is the branch tip, the worktree is on the task branch, the
-  tracked tree is clean, and no forbidden path was touched (`.claude/`,
-  `test-data/expected/`, `docs/test-specs/`, `proto/`,
+  pre-triage tip (or is a pure commit-message amend of the tip: same tree and
+  single parent, different message), is the branch tip, the worktree is on the
+  task branch, the tracked tree is clean, and no forbidden path was touched
+  (`.claude/`, `test-data/expected/`, `docs/test-specs/`, `proto/`,
   `.github/workflows/`). A workflow change is refused with a pointer to
   `repair`, so the architect/coder owns it. A `scripts/` path is allowed only when it overlaps the
   task's declared `touches` (so a tooling task can fix its own script), never
-  for a normal task. A triage fix may merge `origin/main` and then commit the
+  for a normal task. A pure commit-message amend of the tip is accepted so a
+  missing `Fixture-Revision:` trailer can be added without rewriting the tree;
+  the runner scopes the gate to the amended commit's own paths (its diff
+  against its parent) and re-records the `fixture-committed`,
+  `review-fix-done`, `triage-fix`, and `reviewer-start` SHAs that pointed at
+  the pre-amend tip, so the fixture-freeze and reviewer-tree guards pass. The
+  `triage-fix` event carries `amend: true`. A triage fix may merge `origin/main` and then commit the
   fix on top, so the merge commit is not necessarily the tip. The runner
   fetches `origin` first and finds the newest merge commit on the first-parent
   chain in `OldTip..commit`; it treats only a non-first parent of that merge
@@ -1125,7 +1132,8 @@ detected conflicting paths.
   in `mainParent..commit` that are also upstream, so a merge resolution that
   deletes an upstream path (or keeps a path upstream deleted) is still checked
   even when `OldTip..commit` is empty; the empty-change refusal applies only
-  when both the net diff and the fix's own paths are empty. A path is excluded
+  when both the net diff and the fix's own paths are empty and the fix is not
+  a pure commit-message amend of the tip. A path is excluded
   only when it is upstream and its full tree entry (content and mode) is
   identical to the current `origin/main` tip, not merely to the merged parent:
   merging an old ancestor of `origin/main` cannot hide a path `origin/main` has

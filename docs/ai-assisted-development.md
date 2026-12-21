@@ -660,7 +660,7 @@ action:
 
 | Action | What happens | Bound |
 |---|---|---|
-| `fix` | The architect or triage commits a repair on the task branch; the runner validates the commit (descends from the pre-triage tip, is the branch tip, worktree on the branch, clean tree, no forbidden paths) and runs the path-scoped gate; the task moves to `reviewed` and delivery. | Delivery-stage blocks only |
+| `fix` | The architect or triage commits a repair on the task branch (or amends the tip commit message only, for example to add a missing `Fixture-Revision:` trailer); the runner validates the commit (descends from the pre-triage tip or is a pure message amend of the tip, is the branch tip, worktree on the branch, clean tree, no forbidden paths), re-records the amended SHAs, and runs the path-scoped gate; the task moves to `reviewed` and delivery. | Delivery-stage blocks only |
 | `retry` | Reset to `pending`, attempts zero, replay the delivery. | 2 per task; refused on an identical failure at an unchanged tip |
 | `repair` | Route to the architect repair brief (`pending` at stage `implemented`, one trailing `architect-repair` event); the same transition serves a PR follow-up `repair` after its mechanical check wait. | One per distinct fingerprint, hard cap 3; same fingerprint refused |
 | `tooling` | Queue one `fix/` task for the runner or its helpers; the original stays blocked until that fix merges. | 1 per task |
