@@ -282,7 +282,7 @@ jobs:
           gh release create $tag `
             --repo $env:REPO `
             --title "flex-odbc $version" `
-            --notes "flex-odbc $version: Windows installer (MSI) and developer bundle." `
+            --notes "flex-odbc ${version}: Windows installer (MSI) and developer bundle." `
             --verify-tag `
             "release-assets/flex-odbc-$version-x64.msi" `
             "release-assets/flex-odbc-$version-x64.msi.sha256" `

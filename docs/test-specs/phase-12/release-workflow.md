@@ -239,7 +239,7 @@ Two jobs, so `contents: write` exists only where the release is created:
      gh release create $tag `
        --repo '${{ github.repository }}' `
        --title "flex-odbc $version" `
-       --notes "flex-odbc $version: Windows installer (MSI) and developer bundle." `
+       --notes "flex-odbc ${version}: Windows installer (MSI) and developer bundle." `
        --verify-tag `
        "release-assets/flex-odbc-$version-x64.msi" `
        "release-assets/flex-odbc-$version-x64.msi.sha256" `
