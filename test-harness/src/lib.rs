@@ -187,6 +187,11 @@ impl SidecarConfig {
             "MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES",
             "MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED",
             "MOCK_SIDECAR_TYPE_INFO",
+            "MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE",
+            "MOCK_SIDECAR_TXN_CAPABLE",
+            "MOCK_SIDECAR_TXN_CAPABLE_FAIL_SQLSTATE",
+            "MOCK_SIDECAR_TXN_CAPABLE_FAIL_MESSAGE",
+            "MOCK_SIDECAR_TXN_CAPABLE_MALFORMED",
             "MOCK_SIDECAR_CALL_TIMEOUT_MS",
         ] {
             env.remove(name);

@@ -136,6 +136,7 @@ message HelloResponse {
     bool supports_wide_decimal = 16; // the sidecar reads/writes DecimalValue.unscaled_be
     bool supports_raw_sql = 17; // the sidecar accepts raw SQL text and owns dialect handling
     bool supports_type_info = 18; // the sidecar can answer GetTypeInfoRequest (ADR 0026)
+    bool supports_txn_capable = 19; // the sidecar answers SQLGetInfo SQL_TXN_CAPABLE (ADR 0027)
     bool supports_get_info_advertisement = 20; // the sidecar populates get_info_values (ADR 0028)
     repeated GetInfoValue get_info_values = 21; // environment-scoped SQLGetInfo values (ADR 0028)
 }

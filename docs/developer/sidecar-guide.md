@@ -253,6 +253,7 @@ transport failure and leaves a host-only environment whose connect reports
 | `supports_enumeration` | The sidecar answers the setup-only `EnumerateRequest` (field 15); `EnumerateResponse.supported` decides each scope |
 | `supports_get_info_advertisement` | The sidecar populates `HelloResponse.get_info_values` (field 21) with environment-scoped `SQLGetInfo` capability values; the host reads the list only when the request bit and the response bit are true |
 | `supports_type_info` | The sidecar answers `GetTypeInfoRequest` (field 44) with its own type catalog; absent or false keeps the host-local 18-row fallback |
+| `supports_txn_capable` | The sidecar answers `get_info` InfoType 46 (`SQL_TXN_CAPABLE`) with the connection's true value; advertise only when it does, and not for a non-`SQL_TC_NONE` value until the H2 transaction-policy ADR forwards transaction control |
 
 Advertise a capability only when the behavior is implemented. A false bit is
 always safe; a true bit that is not honored produces a host-side failure or a
@@ -837,7 +838,7 @@ error. Every operation below is sent by the current host.
 | `connect` | `ConnectRequest` | `OperationResponse` | Connection; optional authoritative `auth` |
 | `disconnect` | `DisconnectRequest` | `OperationResponse` | Connection; the session stays open |
 | `free_connect` | `FreeConnectRequest` | `OperationResponse` | Connection; release the connection object |
-| `get_info` | `GetInfoRequest` | `GetInfoResponse` | Connection; text or numeric `oneof` value |
+| `get_info` | `GetInfoRequest` | `GetInfoResponse` | Connection; text or numeric `oneof` value; InfoType 46 (`SQL_TXN_CAPABLE`) is sent only when the sidecar advertised `supports_txn_capable` (§5) |
 | `prepare` | `PrepareRequest` | `OperationResponse` | Statement; result metadata, no rows |
 | `execute` | `ExecuteRequest` | `OperationResponse` | Statement; result and first bounded page |
 | `exec_direct` | `ExecDirectRequest` | `OperationResponse` | Statement; result and first bounded page |

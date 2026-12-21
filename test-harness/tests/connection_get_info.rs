@@ -758,3 +758,248 @@ fn get_info_host_only_environment_returns_the_defaults() {
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }
+
+#[test]
+fn get_info_txn_capable_default_mock_answers_zero_and_caches() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    let before = report_count(&sidecar.reported(), "request get_info");
+    assert_u16_info(dbc, SQL_TXN_CAPABLE, 0);
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        before + 1,
+        "the first SQL_TXN_CAPABLE read sends get_info"
+    );
+
+    // A second read reuses the cache and sends no request.
+    assert_u16_info(dbc, SQL_TXN_CAPABLE, 0);
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        before + 1,
+        "the cached SQL_TXN_CAPABLE sends no request"
+    );
+
+    // SQLGetInfoW writes the same 2-byte numeric value.
+    let mut wide_number = [0u8; 2];
+    let mut wide_length: SQLSMALLINT = -7;
+    // SAFETY: the connection handle is live, the destination is an
+    // SQLUSMALLINT, and the length pointer is valid.
+    let code = unsafe {
+        SQLGetInfoW(
+            dbc,
+            SQL_TXN_CAPABLE,
+            wide_number.as_mut_ptr().cast(),
+            2,
+            &mut wide_length,
+        )
+    };
+    assert_eq!((code, wide_length), (SQL_SUCCESS, 2));
+    assert_eq!(u16::from_le_bytes(wide_number), 0);
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        before + 1,
+        "the wide form reuses the cache"
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_txn_capable_withheld_bit_falls_back_without_a_request() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_env("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE", "1");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    let before = report_count(&sidecar.reported(), "request get_info");
+    assert_u16_info(dbc, SQL_TXN_CAPABLE, 0);
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        before,
+        "the fallback sends no get_info request"
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_txn_capable_value_comes_from_the_sidecar() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_env("MOCK_SIDECAR_TXN_CAPABLE", "2");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    assert_u16_info(dbc, SQL_TXN_CAPABLE, 2);
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_txn_capable_override_beats_the_sidecar_value() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_env("MOCK_SIDECAR_TXN_CAPABLE", "2");
+    sidecar.set_driver_value("SqlGetInfo.SQL_TXN_CAPABLE", "1");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    // The override does not relax the connection rule.
+    assert_eq!(get_info(dbc, SQL_TXN_CAPABLE, 2, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "SQL_TXN_CAPABLE override before connect",
+    );
+
+    connect(dbc);
+    let before = report_count(&sidecar.reported(), "request get_info");
+    assert_u16_info(dbc, SQL_TXN_CAPABLE, 1);
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        before,
+        "the override beats the sidecar value without a request"
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_txn_capable_malformed_replies_are_hy000() {
+    for case in ["text", "missing", "out-of-range"] {
+        let sidecar = SidecarConfig::new(mock_sidecar_path());
+        sidecar.set_env("MOCK_SIDECAR_TXN_CAPABLE_MALFORMED", case);
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        connect(dbc);
+
+        assert_eq!(get_info(dbc, SQL_TXN_CAPABLE, 2, false).0, SQL_ERROR);
+        expect_sqlstate(
+            SQL_HANDLE_DBC,
+            dbc,
+            "HY000",
+            "malformed SQL_TXN_CAPABLE reply",
+        );
+
+        expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+        expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+    }
+}
+
+#[test]
+fn get_info_txn_capable_failure_switch_maps_its_sqlstate() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_env("MOCK_SIDECAR_TXN_CAPABLE_FAIL_SQLSTATE", "HYC00");
+    sidecar.set_env(
+        "MOCK_SIDECAR_TXN_CAPABLE_FAIL_MESSAGE",
+        "txn capable unavailable",
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    assert_eq!(get_info(dbc, SQL_TXN_CAPABLE, 2, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "HYC00",
+        "SQL_TXN_CAPABLE failure switch",
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_txn_capable_requires_an_open_connection() {
+    let _sidecar = SidecarConfig::new(mock_sidecar_path());
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    assert_eq!(get_info(dbc, SQL_TXN_CAPABLE, 2, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "SQL_TXN_CAPABLE before connect",
+    );
+
+    connect(dbc);
+    assert_u16_info(dbc, SQL_TXN_CAPABLE, 0);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(get_info(dbc, SQL_TXN_CAPABLE, 2, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "SQL_TXN_CAPABLE after disconnect",
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_txn_capable_host_only_environment_is_08003() {
+    let _config = DriverConfigFixture::empty();
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    assert_eq!(get_info(dbc, SQL_TXN_CAPABLE, 2, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "SQL_TXN_CAPABLE on a host-only environment",
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_txn_capable_switches_beat_the_global_get_info_modes() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_mode("get-info-fail");
+    sidecar.set_env("MOCK_SIDECAR_TXN_CAPABLE", "2");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    assert_u16_info(dbc, SQL_TXN_CAPABLE, 2);
+    // The global mode still applies to other InfoTypes.
+    assert_eq!(get_info(dbc, SQL_DBMS_NAME, 256, false).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY000", "global get-info-fail");
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_txn_capable_failure_switch_beats_global_malformed_mode() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_mode("get-info-malformed");
+    sidecar.set_env("MOCK_SIDECAR_TXN_CAPABLE_FAIL_SQLSTATE", "HYC00");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    assert_eq!(get_info(dbc, SQL_TXN_CAPABLE, 2, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "HYC00",
+        "SQL_TXN_CAPABLE failure switch beats global malformed mode",
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}

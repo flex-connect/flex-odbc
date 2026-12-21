@@ -14,6 +14,20 @@ pub(crate) fn info_text(request_id: u64, text: &str) -> Response {
     )
 }
 
+/// A successful `get_info` reply carrying a numeric value.
+pub(crate) fn info_number(request_id: u64, number: i64) -> Response {
+    response(
+        request_id,
+        response::Body::GetInfo(GetInfoResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            value: Some(get_info_response::Value::Number(number)),
+            diagnostics: Vec::new(),
+        }),
+    )
+}
+
 /// A failed `get_info` reply.
 pub(crate) fn info_failure(request_id: u64, sql_state: &str, error_message: &str) -> Response {
     response(
@@ -68,6 +82,46 @@ pub(crate) fn raw_sql_advertised(mode: &str) -> bool {
 /// `MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES=1` withholds the bit.
 pub(crate) fn get_info_advertised() -> bool {
     !env_flag("MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES")
+}
+
+/// Whether the mock advertises `HelloResponse.supports_txn_capable` (ADR 0027).
+/// On by default; `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1` withholds it.
+pub(crate) fn txn_capable_advertised() -> bool {
+    !env_flag("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE")
+}
+
+/// Whether any per-InfoType `SQL_TXN_CAPABLE` fixture switch is configured.
+pub(crate) fn txn_capable_configured() -> bool {
+    env_var("MOCK_SIDECAR_TXN_CAPABLE").is_some()
+        || env_var("MOCK_SIDECAR_TXN_CAPABLE_FAIL_SQLSTATE").is_some()
+        || env_var("MOCK_SIDECAR_TXN_CAPABLE_MALFORMED").is_some()
+}
+
+/// Answer a connected `get_info` request for `SQL_TXN_CAPABLE` (InfoType 46)
+/// from the per-InfoType fixture switches (ADR 0027).
+pub(crate) fn txn_capable_reply(request_id: u64) -> Response {
+    if let Some(state) = env_var("MOCK_SIDECAR_TXN_CAPABLE_FAIL_SQLSTATE") {
+        let message = env_var("MOCK_SIDECAR_TXN_CAPABLE_FAIL_MESSAGE")
+            .unwrap_or_else(|| "mock SQL_TXN_CAPABLE failure".to_owned());
+        return info_failure(request_id, &state, &message);
+    }
+    if let Some(case) = env_var("MOCK_SIDECAR_TXN_CAPABLE_MALFORMED") {
+        return match case.as_str() {
+            "text" => info_text(request_id, "2"),
+            "missing" => info_malformed(request_id),
+            "out-of-range" => info_number(request_id, 5),
+            _ => info_failure(
+                request_id,
+                "HY000",
+                &format!("unknown MOCK_SIDECAR_TXN_CAPABLE_MALFORMED case {case:?}"),
+            ),
+        };
+    }
+    let value = env_var("MOCK_SIDECAR_TXN_CAPABLE")
+        .and_then(|raw| raw.trim().parse::<i64>().ok())
+        .filter(|value| (0..=4).contains(value))
+        .unwrap_or(0);
+    info_number(request_id, value)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

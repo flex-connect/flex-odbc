@@ -114,6 +114,7 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
     }
     match info_type {
         SQL_DBMS_NAME | SQL_DBMS_VER => forward(dbc, info_type),
+        SQL_TXN_CAPABLE => txn_capable(dbc),
         _ => match defined_format(info_type) {
             // A per-driver `ODBCINST.INI` override replaces only the value; the
             // InfoType's classification, format, and availability are
@@ -255,8 +256,8 @@ fn defined_format(info_type: SQLUSMALLINT) -> Option<InfoFormat> {
         2 | 6 | 7 | 10 | 13 | 14 | 16 | 17 | 18 | 29 | 38 | 39 | 40 | 41 | 42 | 45 | 47 | 77
         | 89 | 94 | 171 | 10000 | 10004 => InfoFormat::Text,
         // SQLUSMALLINT.
-        0 | 1 | 9 | 15 | 22 | 23 | 24 | 28 | 30 | 31 | 32 | 33 | 34 | 35 | 46 | 74 | 75 | 84
-        | 85 | 88 | 93 | 97 | 98 | 99 | 100 | 101 | 106 | 107 | 114 | 116 | 10005 => {
+        0 | 1 | 9 | 15 | 22 | 23 | 24 | 28 | 30 | 31 | 32 | 33 | 34 | 35 | 74 | 75 | 84 | 85
+        | 88 | 93 | 97 | 98 | 99 | 100 | 101 | 106 | 107 | 114 | 116 | 10005 | SQL_TXN_CAPABLE => {
             InfoFormat::SmallInt
         }
         // SQLULEN.
@@ -376,6 +377,7 @@ pub(crate) const INFO_OVERRIDE_NAMES: &[(&str, SQLUSMALLINT)] = &[
     ("SQL_SEARCH_PATTERN_ESCAPE", SQL_SEARCH_PATTERN_ESCAPE),
     ("SQL_MAX_STATEMENT_LEN", SQL_MAX_STATEMENT_LEN),
     ("SQL_SQL92_PREDICATES", SQL_SQL92_PREDICATES),
+    ("SQL_TXN_CAPABLE", SQL_TXN_CAPABLE),
 ];
 
 /// The numeric InfoType a host-owned override name resolves to. The name is
@@ -397,6 +399,10 @@ pub(crate) fn override_info_type(name: &str) -> Option<SQLUSMALLINT> {
 pub(crate) fn parse_override_value(info_type: SQLUSMALLINT, value: &str) -> Option<InfoValue> {
     if value.is_empty() {
         return None;
+    }
+    if info_type == SQL_TXN_CAPABLE {
+        return parse_unsigned(value, u64::from(SQL_TC_DDL_IGNORE))
+            .map(|value| InfoValue::SmallInt(value as SQLUSMALLINT));
     }
     parse_payload(defined_format(info_type)?, value)
 }
@@ -808,9 +814,66 @@ fn forward(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoE
     }
 }
 
+/// Resolve `SQL_TXN_CAPABLE` (ADR 0027).
+///
+/// The per-driver override is consulted before the sidecar value and the
+/// fallback on every call. Without the sidecar's `supports_txn_capable` bit the
+/// host answers `SQL_TC_NONE` without a request. With the bit, the first
+/// successful reply is cached on the connection and reused; a failure or
+/// malformed reply caches nothing.
+fn txn_capable(dbc: &Connection) -> Result<InfoValue, InfoError> {
+    let env = handles::get_env(dbc.env());
+    if let Some(value) = env
+        .as_ref()
+        .and_then(|env| env.info_override(SQL_TXN_CAPABLE))
+    {
+        return Ok(value);
+    }
+    let advertised = env
+        .as_ref()
+        .is_some_and(|env| env.capabilities().supports_txn_capable);
+    if !advertised {
+        return Ok(InfoValue::SmallInt(SQL_TC_NONE));
+    }
+    if let Some(value) = dbc.cached_txn_capable() {
+        return Ok(InfoValue::SmallInt(value));
+    }
+    let env = env.ok_or(InfoError::NoEnvironment)?;
+    match env.request_with_refresh(
+        dbc,
+        |connection_id| {
+            request::Body::GetInfo(GetInfoRequest {
+                connection_id,
+                info_type: u32::from(SQL_TXN_CAPABLE),
+            })
+        },
+        dbc.attributes().connection_timeout(),
+    ) {
+        Ok(response::Body::GetInfo(reply)) if reply.success => match reply.value {
+            Some(get_info_response::Value::Number(number)) => {
+                let value = SQLUSMALLINT::try_from(number)
+                    .ok()
+                    .filter(|value| *value <= SQL_TC_DDL_IGNORE)
+                    .ok_or(InfoError::Malformed)?;
+                dbc.cache_txn_capable(value);
+                Ok(InfoValue::SmallInt(value))
+            }
+            Some(get_info_response::Value::Text(_)) | None => Err(InfoError::Malformed),
+        },
+        Ok(response::Body::GetInfo(reply)) => Err(InfoError::Sidecar {
+            state: reply.sql_state,
+            message: reply.error_message,
+            diagnostics: reply.diagnostics,
+        }),
+        Ok(_) => Err(InfoError::Malformed),
+        Err(error) => Err(InfoError::Transport(error)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sidecar::{Sidecar, SidecarCapabilities};
 
     #[test]
     fn cursor_attribute_masks_gate_the_crc_bits_on_static_support() {
@@ -1201,14 +1264,18 @@ mod tests {
             assert_eq!(override_info_type(name), Some(*info_type), "{name}");
         }
 
-        // Exactly the host-owned set, with no id missing and no extra id.
+        // Exactly the host-owned set plus the forwarded SQL_TXN_CAPABLE, with
+        // no id missing and no extra id.
         let host_owned: std::collections::BTreeSet<SQLUSMALLINT> = (0..=u16::MAX)
             .filter(|info_type| host_value(*info_type).is_some())
             .collect();
         let spelled: std::collections::BTreeSet<SQLUSMALLINT> =
             INFO_OVERRIDE_NAMES.iter().map(|(_, id)| *id).collect();
-        assert_eq!(spelled, host_owned);
-        assert_eq!(spelled.len(), 71);
+        let mut expected = host_owned;
+        expected.insert(SQL_TXN_CAPABLE);
+        assert_eq!(spelled, expected);
+        assert_eq!(spelled.len(), 72);
+        assert_eq!(INFO_OVERRIDE_NAMES.len(), 77);
 
         for name in [
             "SQL_NOT_A_REAL_NAME",
@@ -1216,7 +1283,6 @@ mod tests {
             "GROUP_BY",
             "SQL_CL_START",
             "SQL_DBMS_NAME",
-            "SQL_TXN_CAPABLE",
             "SQL_ROW_UPDATES",
         ] {
             assert_eq!(override_info_type(name), None, "{name}");
@@ -1342,7 +1408,6 @@ mod tests {
             "SQL_DBMS_NAME",
             "SQL_ROW_UPDATES",
             "SQL_SCROLL_OPTIONS",
-            "SQL_TXN_CAPABLE",
             "SQL_CURSOR_COMMIT_BEHAVIOR",
         ] {
             assert_eq!(
@@ -1375,7 +1440,14 @@ mod tests {
                     get_info(connection, SQL_SCROLL_OPTIONS).unwrap(),
                     InfoValue::Integer(SQL_SO_FORWARD_ONLY)
                 );
-                // SQL_TXN_CAPABLE (26) is defined but has no override name.
+                // SQL_TXN_CAPABLE (46) is not host-owned; without the sidecar
+                // bit it falls back to SQL_TC_NONE.
+                assert_eq!(
+                    get_info(connection, SQL_TXN_CAPABLE).unwrap(),
+                    InfoValue::SmallInt(SQL_TC_NONE)
+                );
+                // SQL_DEFAULT_TXN_ISOLATION (26) stays a plain SQLUINTEGER
+                // default.
                 assert_eq!(get_info(connection, 26).unwrap(), InfoValue::Integer(0));
                 assert_eq!(
                     get_info(connection, SQL_CURSOR_COMMIT_BEHAVIOR).unwrap(),
@@ -1468,7 +1540,7 @@ mod tests {
             SQL_DBMS_VER,
             SQL_ROW_UPDATES,
             SQL_SCROLL_OPTIONS,
-            46,
+            SQL_TXN_CAPABLE,
             999,
             1000,
             20000,
@@ -1592,7 +1664,7 @@ mod tests {
     #[test]
     fn advertised_values_ignore_non_advertisable_ids() {
         let entries = [
-            advertised_number(46, 4),
+            advertised_number(SQL_TXN_CAPABLE, 4),
             advertised_number(SQL_SQL_CONFORMANCE, 0),
             advertised_number(SQL_ODBC_INTERFACE_CONFORMANCE, 0),
             advertised_text(SQL_DRIVER_NAME, "advertised.dll"),
@@ -1695,18 +1767,298 @@ mod tests {
         );
     }
 
+    fn txn_plan() -> crate::transport::GrpcClientPlan {
+        crate::transport::GrpcClientPlan {
+            uri_host: "127.0.0.1".to_owned(),
+            port: 443,
+            server_name: "localhost".to_owned(),
+            loopback: true,
+            cert_pem: None,
+            key_pem: None,
+            token: None,
+            token_property: None,
+            idle_timeout: None,
+            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
+            pin: None,
+            launch: None,
+        }
+    }
+
+    fn txn_response(request_id: u64, body: response::Body) -> flex_odbc_proto::Response {
+        flex_odbc_proto::Response {
+            protocol_version: crate::ipc::PROTOCOL_VERSION,
+            request_id,
+            body: Some(body),
+        }
+    }
+
+    fn with_txn_sidecar(
+        advertised: bool,
+        overrides: Vec<(SQLUSMALLINT, InfoValue)>,
+        replies: Vec<flex_odbc_proto::GetInfoResponse>,
+        body: impl FnOnce(&Connection, &std::sync::Arc<std::sync::atomic::AtomicUsize>),
+    ) {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        env.install_info_overrides(overrides);
+        let (sidecar, requests) = Sidecar::test_stub();
+        let sidecar = Arc::new(sidecar);
+        sidecar.install_capabilities(SidecarCapabilities {
+            supports_txn_capable: advertised,
+            ..Default::default()
+        });
+        env.install_sidecar(Arc::clone(&sidecar), txn_plan(), 0);
+        let handled = Arc::new(AtomicUsize::new(0));
+        let responder = {
+            let sidecar = Arc::clone(&sidecar);
+            let handled = Arc::clone(&handled);
+            std::thread::spawn(move || {
+                let mut replies = replies.into_iter();
+                while let Ok(request) = requests.recv() {
+                    let reply = replies.next().expect("unexpected request");
+                    handled.fetch_add(1, Ordering::SeqCst);
+                    sidecar.dispatch_for_test(txn_response(
+                        request.request_id,
+                        response::Body::GetInfo(reply),
+                    ));
+                }
+            })
+        };
+        let dbc_id = handles::alloc_dbc(env_id, handles::WireConnId::new(1)).expect("dbc");
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        dbc.mark_connected();
+        body(&dbc, &handled);
+        env.shutdown();
+        responder.join().expect("responder");
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    fn txn_number(value: i64) -> flex_odbc_proto::GetInfoResponse {
+        flex_odbc_proto::GetInfoResponse {
+            success: true,
+            value: Some(get_info_response::Value::Number(value)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn txn_capable_override_parses_only_zero_through_four() {
+        for (text, value) in [
+            ("0", SQL_TC_NONE),
+            ("1", SQL_TC_DML),
+            ("2", SQL_TC_ALL),
+            ("3", SQL_TC_DDL_COMMIT),
+            ("4", SQL_TC_DDL_IGNORE),
+        ] {
+            assert_eq!(
+                parse_override("SQL_TXN_CAPABLE", text),
+                Some((SQL_TXN_CAPABLE, InfoValue::SmallInt(value))),
+                "{text}"
+            );
+        }
+        for text in ["5", "65535", "65536", "-1", "x", " 1"] {
+            assert_eq!(parse_override("SQL_TXN_CAPABLE", text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn txn_capable_is_not_host_owned() {
+        assert!(!is_host_owned(SQL_TXN_CAPABLE));
+        assert_eq!(defined_format(SQL_TXN_CAPABLE), Some(InfoFormat::SmallInt));
+    }
+
+    #[test]
+    fn txn_capable_override_beats_the_sidecar_value_and_the_fallback() {
+        with_txn_sidecar(
+            true,
+            vec![(SQL_TXN_CAPABLE, InfoValue::SmallInt(SQL_TC_DML))],
+            Vec::new(),
+            |connection, handled| {
+                assert_eq!(
+                    get_info(connection, SQL_TXN_CAPABLE).unwrap(),
+                    InfoValue::SmallInt(SQL_TC_DML)
+                );
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 0);
+            },
+        );
+        with_txn_sidecar(
+            false,
+            vec![(SQL_TXN_CAPABLE, InfoValue::SmallInt(SQL_TC_ALL))],
+            Vec::new(),
+            |connection, handled| {
+                assert_eq!(
+                    get_info(connection, SQL_TXN_CAPABLE).unwrap(),
+                    InfoValue::SmallInt(SQL_TC_ALL)
+                );
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 0);
+            },
+        );
+    }
+
+    #[test]
+    fn txn_capable_falls_back_to_none_without_the_sidecar_bit() {
+        with_txn_sidecar(false, Vec::new(), Vec::new(), |connection, handled| {
+            assert_eq!(
+                get_info(connection, SQL_TXN_CAPABLE).unwrap(),
+                InfoValue::SmallInt(SQL_TC_NONE)
+            );
+            assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 0);
+        });
+    }
+
+    #[test]
+    fn txn_capable_accepts_every_advertised_numeric_value() {
+        for value in 0..=4u16 {
+            with_txn_sidecar(
+                true,
+                Vec::new(),
+                vec![txn_number(i64::from(value))],
+                |connection, handled| {
+                    assert_eq!(
+                        get_info(connection, SQL_TXN_CAPABLE).unwrap(),
+                        InfoValue::SmallInt(value)
+                    );
+                    assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn txn_capable_rejects_malformed_success_replies() {
+        let replies = [
+            flex_odbc_proto::GetInfoResponse {
+                success: true,
+                value: Some(get_info_response::Value::Text("2".to_owned())),
+                ..Default::default()
+            },
+            flex_odbc_proto::GetInfoResponse {
+                success: true,
+                value: None,
+                ..Default::default()
+            },
+            txn_number(5),
+            txn_number(-1),
+        ];
+        for reply in replies {
+            with_txn_sidecar(true, Vec::new(), vec![reply], |connection, handled| {
+                assert!(matches!(
+                    get_info(connection, SQL_TXN_CAPABLE),
+                    Err(InfoError::Malformed)
+                ));
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+            });
+        }
+    }
+
+    #[test]
+    fn txn_capable_maps_a_sidecar_failure_reply() {
+        with_txn_sidecar(
+            true,
+            Vec::new(),
+            vec![flex_odbc_proto::GetInfoResponse {
+                success: false,
+                sql_state: "HYC00".to_owned(),
+                error_message: "not supported".to_owned(),
+                ..Default::default()
+            }],
+            |connection, _| match get_info(connection, SQL_TXN_CAPABLE) {
+                Err(InfoError::Sidecar { state, message, .. }) => {
+                    assert_eq!(state, "HYC00");
+                    assert_eq!(message, "not supported");
+                }
+                other => panic!("expected a sidecar failure, got {other:?}"),
+            },
+        );
+    }
+
+    #[test]
+    fn txn_capable_caches_the_first_successful_reply_and_clears_on_disconnect() {
+        with_txn_sidecar(
+            true,
+            Vec::new(),
+            vec![txn_number(2), txn_number(3)],
+            |connection, handled| {
+                assert_eq!(
+                    get_info(connection, SQL_TXN_CAPABLE).unwrap(),
+                    InfoValue::SmallInt(SQL_TC_ALL)
+                );
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+                assert_eq!(
+                    get_info(connection, SQL_TXN_CAPABLE).unwrap(),
+                    InfoValue::SmallInt(SQL_TC_ALL)
+                );
+                assert_eq!(
+                    handled.load(std::sync::atomic::Ordering::SeqCst),
+                    1,
+                    "the cache avoids a second request"
+                );
+                connection.clear_dbms_cache();
+                assert_eq!(
+                    get_info(connection, SQL_TXN_CAPABLE).unwrap(),
+                    InfoValue::SmallInt(SQL_TC_DDL_COMMIT)
+                );
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 2);
+            },
+        );
+    }
+
+    #[test]
+    fn txn_capable_failure_and_malformed_cache_nothing() {
+        with_txn_sidecar(
+            true,
+            Vec::new(),
+            vec![
+                flex_odbc_proto::GetInfoResponse {
+                    success: false,
+                    sql_state: "HY000".to_owned(),
+                    ..Default::default()
+                },
+                txn_number(5),
+                txn_number(1),
+            ],
+            |connection, handled| {
+                assert!(matches!(
+                    get_info(connection, SQL_TXN_CAPABLE),
+                    Err(InfoError::Sidecar { .. })
+                ));
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+                assert!(matches!(
+                    get_info(connection, SQL_TXN_CAPABLE),
+                    Err(InfoError::Malformed)
+                ));
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 2);
+                assert_eq!(
+                    get_info(connection, SQL_TXN_CAPABLE).unwrap(),
+                    InfoValue::SmallInt(SQL_TC_DML)
+                );
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 3);
+            },
+        );
+    }
+
     #[test]
     fn non_advertisable_hello_entries_keep_the_existing_behavior() {
         with_env_and_dbc_advertised(
             Vec::new(),
             &[
-                advertised_number(46, 4),
+                advertised_number(SQL_TXN_CAPABLE, 4),
                 advertised_number(SQL_SQL_CONFORMANCE, 0),
                 advertised_text(SQL_DRIVER_NAME, "advertised.dll"),
             ],
             |connection| {
                 assert_eq!(
-                    get_info(connection, 46).unwrap(),
+                    get_info(connection, SQL_TXN_CAPABLE).unwrap(),
                     InfoValue::SmallInt(0),
                     "SQL_TXN_CAPABLE ignores a hello entry"
                 );

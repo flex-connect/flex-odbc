@@ -119,6 +119,7 @@ pub struct SidecarCapabilities {
     pub supports_wide_decimal: bool,
     pub supports_raw_sql: bool,
     pub supports_type_info: bool,
+    pub supports_txn_capable: bool,
     pub supports_get_info_advertisement: bool,
     pub unimplemented: FunctionBitmap,
 }
@@ -163,6 +164,7 @@ impl From<&HelloResponse> for SidecarCapabilities {
             supports_wide_decimal: hello.supports_wide_decimal,
             supports_raw_sql: hello.supports_raw_sql,
             supports_type_info: hello.supports_type_info,
+            supports_txn_capable: hello.supports_txn_capable,
             supports_get_info_advertisement: hello.supports_get_info_advertisement,
             unimplemented: FunctionBitmap::from_names(&hello.unimplemented_functions),
         }
@@ -1355,6 +1357,16 @@ mod tests {
         assert!(
             !SidecarCapabilities::from(&HelloResponse::default()).supports_get_info_advertisement
         );
+    }
+
+    #[test]
+    fn sidecar_capabilities_copies_supports_txn_capable() {
+        let hello = HelloResponse {
+            supports_txn_capable: true,
+            ..Default::default()
+        };
+        assert!(SidecarCapabilities::from(&hello).supports_txn_capable);
+        assert!(!SidecarCapabilities::from(&HelloResponse::default()).supports_txn_capable);
     }
 
     /// Run the handshake against a scripted reply, returning the sidecar and the
