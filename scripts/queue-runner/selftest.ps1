@@ -3762,6 +3762,18 @@ function Invoke-FixtureFreezeSelfTests {
         Assert-FfTrue $r.Ok 'reviewer-tree-review-fix-done' ("expected the recorded review-fix commit to pass; got Ok=$($r.Ok) Reason=$($r.Reason)")
         Write-Host 'PASS reviewer-tree-review-fix-done'
 
+        # A stale runner's reviewer-tree-violation event recorded after the
+        # review-fix-done does not invalidate the recorded fix commit: the
+        # guard scans past the violation to the review-fix-done event.
+        $violationReviewFixTask = New-FfTask 'review-fix-done-violation' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewFixInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass'; commit = $reviewFixTip },
+            [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'reviewer-tree-violation'; detail = 'reviewer tree changed during review: tip old -> new' }
+        )
+        $r = Test-ReviewerTreeUnchanged $violationReviewFixTask $reviewFixRepo
+        Assert-FfTrue $r.Ok 'reviewer-tree-review-fix-done-violation' ("expected the recorded review-fix commit to pass after a violation event; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-review-fix-done-violation'
+
         $legacyReviewFixTask = New-FfTask 'review-fix-done-legacy' 'reviewed' @(
             [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewFixInfo.Head; status = '' },
             [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'review-fix-done'; detail = 'task-coder: fixed; gate pass' }
