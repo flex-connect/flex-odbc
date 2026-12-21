@@ -1289,8 +1289,8 @@ requires for the other ODBC constants.
 ### Wire (effective with Slice 1 (ADR 0027))
 
 - Additive optional bool `HelloResponse.supports_txn_capable = 19` (field 17
-  is claimed by pending ADR 0022, field 18 by pending ADR 0026; the host sets
-  no `HelloRequest` bit).
+  is `supports_raw_sql` (ADR 0022), field 18 is claimed by the pending ADR 0026
+  draft; the host sets no `HelloRequest` bit).
 - No `PROTOCOL_VERSION` bump and no new request/response message.
 - The value rides the existing governed connection-scoped `get_info` request
   (`Request.get_info = 23` at `proto/driver.proto:40`) with `info_type = 46`
@@ -1384,8 +1384,9 @@ disconnect), and an override does not relax that.
   `08003` availability for `SQL_TXN_CAPABLE`).
 - **Proto tests** in `crates/flex-odbc-proto/tests/wire.rs`: pin field 19 tag
   `(19 << 3) | 0 = 152` -> varint `0x98 0x01`; encoded `[0x98, 0x01, 0x01]`;
-  absent decodes false; the default reply adds no bytes; fields 17/18 stay
-  unclaimed; the schema compatibility guard
+  absent decodes false; the default reply adds no bytes; field 17 is
+  `supports_raw_sql` and field 18 is claimed by the pending ADR 0026 draft;
+  the schema compatibility guard
   (`PROTO_COMPAT_BASE=main; cargo test -q -p flex-odbc-proto --test
   schema_compat`) must pass.
 - **Exhaustive `HelloResponse` literals** gain `supports_txn_capable`:
@@ -1419,8 +1420,8 @@ above and the current-slice override rules and tests remain the contract.
   (field 13 is claimed by the pending ADR 0026 draft, field 14 is
   `supports_certificate_auth`) and, in `HelloResponse`,
   `bool supports_get_info_advertisement = 20` and
-  `repeated GetInfoValue get_info_values = 21` (field 17 is claimed by the
-  pending ADR 0022 draft, 18 by the pending ADR 0026 draft, 19 by ADR 0027).
+  `repeated GetInfoValue get_info_values = 21` (field 17 is `supports_raw_sql`
+  (ADR 0022), 18 is claimed by the pending ADR 0026 draft, 19 by ADR 0027).
   The host sets the request bit unconditionally, like every other
   `HelloRequest` bit.
 - New message in `proto/connection.proto` beside `GetInfoRequest`/
@@ -1709,17 +1710,18 @@ the ODBCINST override's malformed-as-absent rule.
   `duplicate`, `bad-yes-no`, `long-text`, and `name-len-over-128` are ignored
   and the host default applies with `SQL_SUCCESS`, while `unknown` (180) is
   ignored and answers `HY096` (the reserved-range response; the normal
-  classification applies); `txn-capable` (46) asserts
-  ADR 0027's unchanged behavior (connected fallback `SmallInt` 0 when
-  `supports_txn_capable` is absent) and `driver-name` (6) asserts the host
-  identity `flex_odbc.dll`; an advertised value on an
-  allocated-but-never-connected DBC is returned (the host-owned rule) and is
+  classification applies); `txn-capable` (46) asserts InfoType 46 is not
+  advertisable and the hello entry is ignored: on a connected DBC the call
+  returns `SmallInt` 0 (the current defined default; with ADR 0027 Slice 1,
+  the connected `SQL_TC_NONE` fallback when `supports_txn_capable` is absent)
+  and `driver-name` (6) asserts the host identity `flex_odbc.dll`; an
+  advertised value on an allocated-but-never-connected DBC is returned (the
+  host-owned rule) and is
   `08003` after disconnect; a host-only environment returns the defaults;
   `SQLGetInfoW` returns the same value with UTF-16LE text and the InfoType's
-  ANSI numeric width. The override test needs
-  `SidecarConfig::set_driver_value(name, value)` in `test-harness/src/lib.rs`;
-  Slice 1 adds it if ADR 0027 Slice 1 has not landed (the ABI tier already has
-  `DriverConfigFixture::set`).
+  ANSI numeric width. The override test uses the existing
+  `SidecarConfig::set_driver_value(name, value)` in `test-harness/src/lib.rs`
+  (the ABI tier already has `DriverConfigFixture::set`).
 - **`grpc_conformance`** (`test-harness/src/grpc_conformance.rs`): a raw hello
   with `HelloRequest.supports_get_info_advertisement` false receives a response
   without the response bit and with an empty list, even when the mock's
@@ -1734,10 +1736,10 @@ the ODBCINST override's malformed-as-absent rule.
   `HelloResponse.get_info_values` field 21 (tag `(21 << 3) | 2 = 170`, varint
   `0xAA 0x01`); a `GetInfoValue` round trip with `text` (including `""`) and
   `number` (including `0`) and the absent-value case; absent fields decode to
-  false/empty; the new fields collide with no existing field (fields 17-19 are
-  not required to stay unclaimed, since ADR 0027 Slice 1 claims 19); the
-  schema compatibility guard (`PROTO_COMPAT_BASE=main; cargo test -q -p
-  flex-odbc-proto --test schema_compat`) must pass.
+  false/empty; the new fields collide with no existing field (field 17 is
+  `supports_raw_sql`, 18 is claimed by the pending ADR 0026 draft, 19 by
+  ADR 0027 Slice 1); the schema compatibility guard (`PROTO_COMPAT_BASE=main;
+  cargo test -q -p flex-odbc-proto --test schema_compat`) must pass.
 - **Exhaustive `HelloResponse` literals** gain
   `supports_get_info_advertisement: false, get_info_values: Vec::new()`:
   `sdk/src/ipc/grpc.rs`, `sdk/src/odbc/connect.rs`,
