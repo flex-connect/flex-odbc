@@ -37,6 +37,8 @@ tools/client-simulator/ extracts a compact fixture from an ODBC DM trace and
                            replays it against flex-odbc (direct or DM mode)
 tools/perf/                flex-odbc-perf benchmark (workspace member excluded
                            from the default gate; see ADR 0016)
+tools/dm-proxy/            dev-only Driver Manager call tracer (standalone
+                           workspace; not built by the gate, CI, or the MSI)
 sdk/abi-tests/             loads the built DLL and checks the C ABI (SDK)
 setup/                     flex_odbc_setup.dll: ConfigDSN/ConfigDSNW over the SDK setup engine, with the Win32 confirmation adapter
 samples/                   sidecar samples, each with its own source and tests
@@ -627,6 +629,22 @@ cargo test -p flex-odbc-perf
 cargo run -q -p flex-odbc-perf -- --local
 .\scripts\perf.ps1
 ```
+
+The Driver Manager call tracer (`tools/dm-proxy`, a standalone workspace like
+`fuzz/`, not built by `scripts/gate.ps1`, CI, or the MSI) is a forwarding
+`cdylib` that `odbc32.dll` loads in place of the driver when a scratch DSN's
+`Driver` registry value points at the proxy DLL. It forwards every export to
+the real `flex_odbc.dll` and logs `NAME args=[hex...] -> SQLRETURN` to
+`%TEMP%\dmproxy.log`; arguments are raw hex only (pointers are never
+dereferenced), so connection strings and secrets never reach the log. Use it
+when a DM-tier failure differs from direct-FFI behavior or a diagnostic is
+missing through `odbc32.dll` (`SQL.log` stops at the DM layer). Build with
+`cargo build --release --manifest-path tools/dm-proxy/Cargo.toml`; set
+`DMPROXY_TARGET_DLL` to trace a locally built `flex_odbc.dll` without
+installing, and `DMPROXY_SHIM_DIAG_FIELDS=1` for the diagnostic-field
+experiment. Registration and cleanup steps are in `tools/dm-proxy/README.md`.
+CI does not build or run the proxy; reproduce a DM-tier CI failure locally
+with it.
 
 The performance audit (`/performance-audit`, `.\scripts\audit.ps1 -Kind
 performance`, ADR 0016) uses this tool report-only. It maps the hot paths and
