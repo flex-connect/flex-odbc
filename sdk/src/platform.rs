@@ -485,6 +485,7 @@ mod tests {
 
         let mut spawned = spawn_probe(&dir, "--ignored --exact platform::tests::spawn_child_probe");
         drop(spawned.stdin);
+        drop(spawned.stderr);
 
         set_std_handle(STD_INPUT, saved[0]);
         set_std_handle(STD_OUTPUT, saved[1]);
@@ -527,6 +528,11 @@ mod tests {
             probe.value("stderr_type"),
             Some(pipe.as_str()),
             "stderr must be the spawn's pipe, not the inherited file"
+        );
+        assert_eq!(
+            probe.value("stderr_id"),
+            Some("none"),
+            "stderr must not reference the inherited file"
         );
     }
 

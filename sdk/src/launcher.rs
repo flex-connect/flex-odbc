@@ -266,7 +266,7 @@ impl StderrTail {
             .filter(|character| !character.is_control() || *character == '\n' || *character == '\t')
             .collect();
         let mut lines: Vec<&str> = cleaned.split('\n').collect();
-        if cleaned.ends_with('\n') {
+        while lines.last() == Some(&"") {
             lines.pop();
         }
         if lines.len() > STDERR_TAIL_MAX_LINES {
@@ -1113,9 +1113,10 @@ impl Entry {
     ///
     /// Bound to the attempt's minted material: a concurrent acquire that has
     /// already replaced the child leaves the replacement untouched and returns
-    /// `None`.
+    /// `None`; an attempt whose matching child was already taken is stale too
+    /// and returns `None` without emitting a diagnostic line.
     fn fail_launch(&self, material: &Arc<LaunchMaterial>) -> Option<AttemptFailure> {
-        let (running, spec) = {
+        let (mut running, spec) = {
             let mut state = self.lock();
             if !state
                 .material
@@ -1124,7 +1125,7 @@ impl Entry {
             {
                 return None;
             }
-            let running = state.child.take();
+            let running = state.child.take()?;
             state.run = RunState::Gone;
             state.last_port = state.port.take();
             state.material = None;
@@ -1132,12 +1133,6 @@ impl Entry {
             state.idle_deadline = None;
             self.changed.notify_all();
             (running, state.spec.clone())
-        };
-        let Some(mut running) = running else {
-            return Some(AttemptFailure {
-                exit_code: None,
-                tail: String::new(),
-            });
         };
         let exit_code = match platform::child_exit_code(&mut running.child) {
             Some(code) => Some(code),
@@ -1838,6 +1833,19 @@ mod tests {
         }
     }
 
+    /// Kill and reap an entry's child when a test exits or panics.
+    struct EntryChildGuard(Arc<Entry>);
+
+    impl Drop for EntryChildGuard {
+        fn drop(&mut self) {
+            let running = { self.0.lock().child.take() };
+            if let Some(mut running) = running {
+                platform::terminate_child(&mut running.child);
+                drop(running.stderr.finish());
+            }
+        }
+    }
+
     /// Wait for `child` to exit, at most `timeout`, polling every 20 ms.
     fn wait_for_child_exit(child: &mut Child, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
@@ -1866,6 +1874,59 @@ mod tests {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             self.0.lock_recover().extend_from_slice(buf);
             Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A gate that blocks the mirror thread until the test releases it.
+    struct BlockingGate {
+        released: Mutex<bool>,
+        condvar: Condvar,
+    }
+
+    impl BlockingGate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                released: Mutex::new(false),
+                condvar: Condvar::new(),
+            })
+        }
+
+        fn wait(&self) {
+            let mut released = self.released.lock_recover();
+            while !*released {
+                released = self.condvar.wait_recover(released);
+            }
+        }
+
+        fn release(&self) {
+            *self.released.lock_recover() = true;
+            self.condvar.notify_all();
+        }
+    }
+
+    /// Release the blocking gate even when a test panics.
+    struct GateRelease(Arc<BlockingGate>);
+
+    impl Drop for GateRelease {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    /// A mirror sink that blocks on its first write until the gate releases.
+    struct BlockingSink {
+        gate: Arc<BlockingGate>,
+        bytes: SharedSink,
+    }
+
+    impl Write for BlockingSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.gate.wait();
+            self.bytes.write(buf)
         }
 
         fn flush(&mut self) -> std::io::Result<()> {
@@ -2023,6 +2084,7 @@ mod tests {
             idle_timeout: None,
             sha256: None,
         }));
+        let _guard = EntryChildGuard(Arc::clone(&entry));
 
         let (ensured, _port, material) = entry.ensure_running(&[]).expect("spawn the child");
         assert!(matches!(ensured, Ensured::Spawned));
@@ -2078,6 +2140,15 @@ mod tests {
         let mut tail = StderrTail::new();
         tail.push(b"one\ntwo\n");
         assert_eq!(tail.snapshot(), "one\ntwo");
+
+        let mut tail = StderrTail::new();
+        tail.push(b"a\n\n");
+        let snapshot = tail.snapshot();
+        assert_eq!(snapshot, "a", "trailing empty lines are dropped");
+        assert_eq!(tail.snapshot(), snapshot, "snapshot is idempotent");
+        let mut again = StderrTail::new();
+        again.push(snapshot.as_bytes());
+        assert_eq!(again.snapshot(), snapshot, "snapshot is idempotent");
 
         let tail = StderrTail::new();
         assert_eq!(tail.snapshot(), "");
@@ -2253,6 +2324,118 @@ mod tests {
     }
 
     #[test]
+    fn stderr_mirror_queue_full_keeps_draining_the_tail() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let executable = launchable_cmd(temp.path());
+        let line = "X".repeat(64);
+        let args = format!(
+            "/c (for /L %i in (1,1,2000) do @echo {line} 1>&2) & echo QUEUE_TAIL_MARKER 1>&2"
+        );
+        let platform::SpawnedChild {
+            child,
+            stdin,
+            stderr,
+        } = platform::spawn_child(&executable, Some(&args)).expect("spawn cmd");
+        drop(stdin);
+        let mut guard = ChildGuard::new(child);
+        let gate = BlockingGate::new();
+        let sink = SharedSink::default();
+        let capture = StderrCapture::start_with_mirror(
+            stderr,
+            b"unused-token",
+            Box::new(BlockingSink {
+                gate: Arc::clone(&gate),
+                bytes: sink.clone(),
+            }),
+        )
+        .expect("capture starts");
+        let _release = GateRelease(Arc::clone(&gate));
+
+        assert!(
+            wait_for_child_exit(guard.child_mut(), Duration::from_secs(10)),
+            "the child finishes writing while the mirror is blocked"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if capture.snapshot().contains("QUEUE_TAIL_MARKER") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the reader keeps draining into the tail while the mirror is blocked"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            sink.bytes().is_empty(),
+            "the mirror is still blocked on its first write"
+        );
+
+        gate.release();
+        let started = Instant::now();
+        let tail = capture.finish();
+        assert!(
+            started.elapsed() < STDERR_DRAIN_TIMEOUT,
+            "the released mirror drains promptly"
+        );
+        assert!(tail.contains("QUEUE_TAIL_MARKER"), "{tail:?}");
+        assert!(
+            !sink.bytes().is_empty(),
+            "the mirror writes the queued chunks after release"
+        );
+    }
+
+    #[test]
+    fn stderr_finish_detaches_a_lingering_reader_at_the_bound() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let executable = launchable_cmd(temp.path());
+        let done = temp.path().join("holder-done.txt");
+        let script = format!(
+            "Start-Sleep -Milliseconds 3000; Set-Content -Path '{}' -Value done",
+            done.display()
+        );
+        let args = format!(
+            r#"/c start /b powershell -NoProfile -NonInteractive -Command "{script}" & echo DETACH_MARKER 1>&2 & exit /b 7"#
+        );
+        let platform::SpawnedChild {
+            child,
+            stdin,
+            stderr,
+        } = platform::spawn_child(&executable, Some(&args)).expect("spawn cmd");
+        drop(stdin);
+        let mut guard = ChildGuard::new(child);
+        let capture = StderrCapture::start_with_mirror(
+            stderr,
+            b"unused-token",
+            Box::new(SharedSink::default()),
+        )
+        .expect("capture starts");
+
+        let started = Instant::now();
+        let tail = capture.finish();
+        let elapsed = started.elapsed();
+        assert!(tail.contains("DETACH_MARKER"), "{tail:?}");
+        assert!(
+            elapsed >= Duration::from_millis(1500),
+            "finish waits for the descendant to close stderr until the bound: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(4),
+            "finish detaches at the shared drain bound: {elapsed:?}"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !done.exists() {
+            assert!(Instant::now() < deadline, "the lingering holder exits");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            wait_for_child_exit(guard.child_mut(), Duration::from_secs(5)),
+            "the parent cmd exits"
+        );
+    }
+
+    #[test]
     fn failed_attempt_reports_exit_code_and_stderr_tail() {
         let temp = tempfile::tempdir().expect("tempdir");
         let spec = LaunchSpec {
@@ -2263,6 +2446,7 @@ mod tests {
             sha256: None,
         };
         let entry = Arc::new(Entry::new(spec));
+        let _guard = EntryChildGuard(Arc::clone(&entry));
         let (ensured, _port, material) = entry.ensure_running(&[]).expect("spawn the child");
         assert!(matches!(ensured, Ensured::Spawned));
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -2291,6 +2475,7 @@ mod tests {
             idle_timeout: None,
             sha256: None,
         }));
+        let _guard = EntryChildGuard(Arc::clone(&entry));
         let (ensured, port_a, material_a) = entry.ensure_running(&[]).expect("the first spawn");
         assert!(matches!(ensured, Ensured::Spawned));
 
