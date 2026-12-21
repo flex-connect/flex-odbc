@@ -1113,7 +1113,7 @@ fn absorb_forward_page(
     // otherwise the next advance would report `More` again and the
     // page loop would never terminate. The rows collected so far (or
     // none) are handled below.
-    if result_set.catalog {
+    if result_set.catalog_map {
         map_catalog_page(env, &result_set.result.columns, &mut page);
     }
     match result_set
@@ -1804,7 +1804,7 @@ unsafe fn fetch_static_remote(
         )?;
         first_request = false;
 
-        if result_set.catalog {
+        if result_set.catalog_map {
             map_catalog_page(&env, &result_set.result.columns, &mut page);
         }
         match result_set

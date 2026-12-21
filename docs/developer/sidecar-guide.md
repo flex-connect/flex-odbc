@@ -252,6 +252,7 @@ transport failure and leaves a host-only environment whose connect reports
 | `supports_bookmarks` | The sidecar sets `Row.bookmark` and resolves `FetchRequest.bookmark`; meaningful only with `supports_static_cursor` |
 | `supports_enumeration` | The sidecar answers the setup-only `EnumerateRequest` (field 15); `EnumerateResponse.supported` decides each scope |
 | `supports_get_info_advertisement` | The sidecar populates `HelloResponse.get_info_values` (field 21) with environment-scoped `SQLGetInfo` capability values; the host reads the list only when the request bit and the response bit are true |
+| `supports_type_info` | The sidecar answers `GetTypeInfoRequest` (field 44) with its own type catalog; absent or false keeps the host-local 18-row fallback |
 
 Advertise a capability only when the behavior is implemented. A false bit is
 always safe; a true bit that is not honored produces a host-side failure or a
@@ -294,6 +295,28 @@ entry for one is ignored. The advertisement is environment configuration
 installed with the channel and kept across an idle close; a reopen replaces it,
 and a failed establish or reopen leaves the previous map. A sidecar that
 predates the fields omits them and the host uses its built-in defaults.
+
+**`SQLGetTypeInfo` capability (ADR 0026).** The host sets
+`HelloRequest.supports_type_info = 13` unconditionally. A sidecar that serves
+its own type catalog sets `HelloResponse.supports_type_info = 18`; absent or
+false keeps the host-local 18-row fallback with no request sent. When true,
+`SQLGetTypeInfo`/`SQLGetTypeInfoW` send `GetTypeInfoRequest { connection_id,
+statement_id, data_type, max_rows, max_bytes }` (`Request.get_type_info = 44`)
+with `data_type` forwarded unchanged and the catalog page defaults. The reply
+is the existing `OperationResponse` with `Result` and the first bounded `Page`;
+later pages use `fetch` keyed by `(connection_id, statement_id)`. The backend
+owns the 19 reference columns (optional columns may follow column 19), the
+`DATA_TYPE` filtering and ordering, and the effective ODBC version family:
+under ODBC 3.x it reports datetime codes 91/92/93, under ODBC 2.x 9/10/11 and
+the 2.x approximate-numeric `COLUMN_SIZE` (24/53). `SQL_ALL_TYPES` returns the
+published types, a valid ODBC type the backend does not publish returns the 19
+columns with zero rows, and an invalid value is a failed reply with `HY004`.
+The host does not sort, filter, or remap the rows. A successful reply clears
+prepared state; a backend rejection leaves the statement unchanged, while a
+malformed reply, timeout, cancel, transport failure, or unexpected reply clears
+the local prepared/result state. With `supports_static_cursor` and
+`supports_bookmarks`, the cursor sets 1-based `Row.bookmark` and honors
+`start_row`/`bookmark`/`bookmark_offset`.
 
 The data-source authentication exchange (ADR 0009) is gated by the same
 handshake:
@@ -832,6 +855,7 @@ error. Every operation below is sent by the current host.
 | `get_table_privileges` | `GetTablePrivilegesRequest` | `OperationResponse` | Statement; catalog result and first page |
 | `get_column_privileges` | `GetColumnPrivilegesRequest` | `OperationResponse` | Statement; catalog result and first page |
 | `get_special_columns` | `GetSpecialColumnsRequest` | `OperationResponse` | Statement; identifier, scope, nullability |
+| `get_type_info` | `GetTypeInfoRequest` | `OperationResponse` | Statement; sent only when the sidecar advertised `supports_type_info`; type catalog and first page |
 | `enumerate` | `EnumerateRequest` | `EnumerateResponse` | Connection; setup-only probe, sent only when the sidecar advertised `supports_enumeration` (§5) |
 | `cancel` | `CancelRequest` | `CancelResponse` | Targets an in-flight `request_id`; no handle |
 
@@ -884,7 +908,8 @@ may reject a count mismatch with `07002`. `max_rows` is the page size; the host
 sends the effective rowset size (at least `PAGE_SIZE`, 500), and `0` asks the
 sidecar for its default. `max_bytes` is the page's encoded-size budget (4 MiB
 from the host, `0` = no limit). Every page-carrying request (execute,
-exec_direct, fetch, more_results, and the catalog requests) carries both. When
+exec_direct, fetch, more_results, the catalog requests, and `get_type_info`)
+carries both. When
 the sidecar advertised `supports_static_cursor`, execute requests may also
 carry `static_cursor` and a nonzero `row_limit` (from `SQL_ATTR_MAX_ROWS`).
 

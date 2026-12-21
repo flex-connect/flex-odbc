@@ -25,6 +25,7 @@ use super::Backend;
 use super::customer_types_provider::CustomerTypesPageProvider;
 use super::held_token::HeldToken;
 use super::longvarchar_200kb_provider::LongVarchar200KbPageProvider;
+use super::type_info::{TypeInfoPageProvider, filtered_type_info, type_info_schema};
 
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
 
@@ -56,6 +57,10 @@ pub struct CsvBackend {
     /// The certificate source kind each connection acknowledged (`store` or
     /// `file`). The starter records it and loads no real certificate.
     certificate_source: HashMap<u64, &'static str>,
+    /// The effective ODBC version family (`2` for `SQL_OV_ODBC2`, otherwise
+    /// `3`, the host default). `get_type_info` uses it to pick the datetime
+    /// code family (ADR 0026 decision 4).
+    odbc_version: i32,
     /// The cancellation check for the operation currently in flight. The
     /// router installs one per call; the default is never cancelled.
     cancel: CancelFlag,
@@ -82,6 +87,7 @@ impl CsvBackend {
             tokens: HashMap::new(),
             integrated_allow_ui: HashMap::new(),
             certificate_source: HashMap::new(),
+            odbc_version: 3,
             cancel: CancelFlag::default(),
         }
     }
@@ -255,6 +261,7 @@ impl Backend for CsvBackend {
         if value != 2 && value != 3 {
             return ResponseFactory::failure("HY024", "invalid SQL_ATTR_ODBC_VERSION value");
         }
+        self.odbc_version = if value == 2 { 2 } else { 3 };
         ResponseFactory::success(0)
     }
 
@@ -545,6 +552,35 @@ impl Backend for CsvBackend {
             return ResponseFactory::cancelled();
         };
         ResponseFactory::success_with_page(connection_id, ResultProjection::page(&page))
+    }
+
+    fn get_type_info(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        data_type: i32,
+        max_rows: u32,
+    ) -> OperationResponse {
+        if !self.is_connected(connection_id) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        let rows = match filtered_type_info(data_type, self.odbc_version) {
+            Ok(rows) => rows,
+            Err(()) => return ResponseFactory::failure("HY004", "Invalid SQL data type"),
+        };
+        let total = rows.len() as u64;
+        let mut cursor = RowCursor::new(Box::new(TypeInfoPageProvider::new(rows)));
+        let page = cursor.try_take_static_page(max_rows, 0, total, &self.cancel);
+        let Some(page) = page else {
+            return ResponseFactory::cancelled();
+        };
+        self.cursors.insert((connection_id, statement_id), cursor);
+        self.prepared_markers.remove(&(connection_id, statement_id));
+        ResponseFactory::success_with_result(
+            connection_id,
+            ResultProjection::result(&type_info_schema()),
+            ResultProjection::page(&page),
+        )
     }
 
     fn get_tables(
@@ -1542,5 +1578,165 @@ mod tests {
             token.observations() >= LARGE_ROWS,
             "the scan ran over every source row"
         );
+    }
+
+    fn integer_cell(cell: &Cell) -> i64 {
+        match cell_kind(cell) {
+            value::Kind::Integer(value) => value,
+            other => panic!("expected an integer cell, got {other:?}"),
+        }
+    }
+
+    fn data_types(page: &Page) -> Vec<i64> {
+        page.rows
+            .iter()
+            .map(|row| integer_cell(&row.cells[1]))
+            .collect()
+    }
+
+    fn collect_type_info_pages(
+        backend: &mut CsvBackend,
+        id: u64,
+        statement: u64,
+        first: Page,
+    ) -> (Vec<Page>, Vec<i64>) {
+        let mut pages = vec![first];
+        let mut types = data_types(&pages[0]);
+        while pages.last().expect("a page").has_more {
+            let reply = backend.fetch(id, statement, 0);
+            assert!(reply.success, "{}", reply.error_message);
+            let page = reply.page.expect("a continuation page");
+            types.extend(data_types(&page));
+            pages.push(page);
+        }
+        (pages, types)
+    }
+
+    #[test]
+    fn get_type_info_odbc3_table_and_filtering() {
+        let (mut backend, id) = connected();
+        let reply = backend.get_type_info(id, 1, 0, 0);
+        assert!(reply.success, "{}", reply.error_message);
+        let result = reply.result.expect("result metadata");
+        assert_eq!(result.columns.len(), 19);
+        assert_eq!(result.columns[0].name, "TYPE_NAME");
+        assert_eq!(result.columns[18].name, "INTERVAL_PRECISION");
+        let page = reply.page.expect("the first page");
+        assert_eq!(page.first_row, 1);
+        assert_eq!(page.row_count, 15);
+        assert_eq!(page.rows.len(), 2);
+        assert!(page.has_more);
+        let (pages, types) = collect_type_info_pages(&mut backend, id, 1, page);
+        assert_eq!(
+            types,
+            vec![-9, -8, -7, -5, -3, 1, 3, 4, 5, 7, 8, 12, 91, 92, 93]
+        );
+        assert_eq!(pages.len(), 8);
+        assert_eq!(pages.last().expect("the last page").rows.len(), 1);
+
+        let first = &pages[0].rows[0].cells;
+        assert_eq!(text_cell(&first[0]), "wvarchar");
+        assert_eq!(integer_cell(&first[1]), -9);
+        assert_eq!(integer_cell(&first[2]), 4000);
+        assert_eq!(text_cell(&first[3]), "'");
+        assert_eq!(text_cell(&first[4]), "'");
+        assert_eq!(text_cell(&first[5]), "length");
+        assert_eq!(integer_cell(&first[6]), 1);
+        assert_eq!(integer_cell(&first[7]), 0);
+        assert_eq!(integer_cell(&first[8]), 3);
+        assert!(first[9].value.is_none(), "UNSIGNED_ATTRIBUTE is NULL");
+        assert_eq!(integer_cell(&first[10]), 0);
+        assert!(first[11].value.is_none(), "AUTO_UNIQUE_VALUE is NULL");
+        assert_eq!(text_cell(&first[12]), "wvarchar");
+        assert!(first[13].value.is_none(), "MINIMUM_SCALE is NULL");
+        assert!(first[14].value.is_none(), "MAXIMUM_SCALE is NULL");
+        assert_eq!(integer_cell(&first[15]), -9);
+        assert!(first[16].value.is_none(), "SQL_DATETIME_SUB is NULL");
+        assert!(first[17].value.is_none(), "NUM_PREC_RADIX is NULL");
+        assert!(first[18].value.is_none(), "INTERVAL_PRECISION is NULL");
+
+        let integer = backend.get_type_info(id, 2, 4, 0);
+        assert!(integer.success);
+        let page = integer.page.expect("the integer row");
+        assert_eq!(page.rows.len(), 1);
+        assert!(!page.has_more);
+        assert_eq!(text_cell(&page.rows[0].cells[0]), "integer");
+
+        let unsupported = backend.get_type_info(id, 3, -11, 0);
+        assert!(unsupported.success);
+        let result = unsupported.result.expect("empty result metadata");
+        assert_eq!(result.columns.len(), 19);
+        let page = unsupported.page.expect("the empty page");
+        assert!(page.rows.is_empty());
+        assert_eq!(page.row_count, 0);
+
+        let invalid = backend.get_type_info(id, 4, 9999, 0);
+        assert!(!invalid.success);
+        assert_eq!(invalid.sql_state, "HY004");
+
+        let disconnected = backend.get_type_info(999, 5, 0, 0);
+        assert!(!disconnected.success);
+        assert_eq!(disconnected.sql_state, "08003");
+    }
+
+    #[test]
+    fn get_type_info_odbc2_family() {
+        let (mut backend, id) = connected();
+        assert!(backend.set_env_attr(SQL_ATTR_ODBC_VERSION, 2).success);
+        let reply = backend.get_type_info(id, 1, 0, 0);
+        assert!(reply.success, "{}", reply.error_message);
+        let page = reply.page.expect("the ODBC 2.x page");
+        let (pages, types) = collect_type_info_pages(&mut backend, id, 1, page);
+        assert_eq!(
+            types,
+            vec![-9, -8, -7, -5, -3, 1, 3, 4, 5, 7, 8, 9, 10, 11, 12]
+        );
+        let date = &pages[5].rows[1].cells;
+        assert_eq!(text_cell(&date[0]), "date");
+        assert_eq!(integer_cell(&date[1]), 9);
+        assert_eq!(integer_cell(&date[15]), 9, "SQL_DATA_TYPE is SQL_DATETIME");
+        assert_eq!(
+            integer_cell(&date[16]),
+            1,
+            "SQL_DATETIME_SUB is SQL_CODE_DATE"
+        );
+    }
+
+    #[test]
+    fn get_type_info_static_bookmarks_and_state() {
+        let (mut backend, id) = connected();
+        let reply = backend.get_type_info(id, 1, 0, 4);
+        assert!(reply.success, "{}", reply.error_message);
+        let page = reply.page.expect("the first page");
+        assert_eq!(page.first_row, 1);
+        assert_eq!(page.row_count, 15);
+        assert_eq!(page.rows.len(), 2);
+        assert!(page.has_more);
+        assert_eq!(
+            page.rows.iter().map(|row| row.bookmark).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+
+        let bookmarked = backend.fetch_at(id, 1, 2, 0, 3, 0);
+        assert!(bookmarked.success, "{}", bookmarked.error_message);
+        let page = bookmarked.page.expect("the bookmarked page");
+        assert_eq!(page.first_row, 3);
+        assert_eq!(page.rows.len(), 2);
+        assert!(page.has_more);
+        assert_eq!(
+            page.rows.iter().map(|row| row.bookmark).collect::<Vec<_>>(),
+            vec![3, 4]
+        );
+
+        let invalid = backend.fetch_at(id, 1, 2, 0, 99, 0);
+        assert!(!invalid.success);
+        assert_eq!(invalid.sql_state, "HY111");
+
+        // A successful type-info call clears the prepared marker.
+        assert!(backend.prepare(id, 2, "select ?").success);
+        assert!(backend.get_type_info(id, 2, 0, 0).success);
+        let describe = backend.describe_param(id, 2, 1);
+        assert!(!describe.success);
+        assert_eq!(describe.sql_state, "HY010");
     }
 }

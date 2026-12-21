@@ -290,10 +290,10 @@ One host mapping `sql_type_for_app(env, t)`: 91→9, 92→10, 93→11 under
 both versions; only the concise type is version-mapped.
 | 2.5 | ODBC2 `SQLColumns` `created_at` / `order_ts` DATA_TYPE | **11**; SQL_DATA_TYPE stays **9**; SQL_DATETIME_SUB stays **3** |
 | 2.6 | ODBC3 `SQLColumns` DATA_TYPE | **93** (unchanged) |
-| 2.7 | `SQLGetTypeInfo(SQL_ALL_TYPES)` under ODBC2 and ODBC3 | 18 rows including **9, 10, 11** and **91, 92, 93** |
-| 2.8 | `SQLGetTypeInfo(9)` / `(10)` / `(11)` | one row each (previously zero rows) |
+| 2.7 | `SQLGetTypeInfo(SQL_ALL_TYPES)` under ODBC2 and ODBC3 — **fallback-only** | 18 rows including **9, 10, 11** and **91, 92, 93** |
+| 2.8 | `SQLGetTypeInfo(9)` / `(10)` / `(11)` — **fallback-only** | one row each (previously zero rows) |
 | 2.9 | ODBC2 `SQLColumns` approximate-numeric COLUMN_SIZE | `rating` (DOUBLE) **53**; binary precision |
-| 2.10 | ODBC2 `SQLGetTypeInfo` REAL / DOUBLE COLUMN_SIZE | **24** / **53**, `NUM_PREC_RADIX` 2 |
+| 2.10 | ODBC2 `SQLGetTypeInfo` REAL / DOUBLE COLUMN_SIZE — **fallback-only** | **24** / **53**, `NUM_PREC_RADIX` 2 |
 | 2.11 | ODBC2 `SQLDescribeParam` of a datetime wire type | **11** — not reachable through the mock (it reports VARCHAR); coder unit test in `sdk/` |
 | 2.12 | ODBC2 `SQLProcedureColumns` / `SQLSpecialColumns` approximate-numeric COLUMN_SIZE | binary precision — not reachable through the mock (its rows are INTEGER); coder unit test in `sdk/` |
 | 2.13 | ODBC3 `SQLColumns` approximate-numeric COLUMN_SIZE | the sidecar's value **passes through unchanged** (the binary mapping is ODBC2-only) — not reachable through the mock (its DOUBLE `COLUMN_SIZE` is already 53, so pass-through and mapping agree); coder unit test in `sdk/` |
@@ -303,6 +303,19 @@ The approximate-numeric `COLUMN_SIZE` mapping is a catalog-install step under
 `COLUMN_SIZE` byte for byte. The mock's DOUBLE column reports 53, so a
 distinguishing ODBC3 case is a coder unit test (`map_catalog_page` with an
 ODBC3 environment and a non-53 DOUBLE size stays that value).
+
+**ADR 0026 amendment (fallback-only).** Scenarios 2.7, 2.8, and 2.10 describe
+the host-local fallback table (`SQLGetTypeInfo` with the sidecar capability
+withheld, `MOCK_SIDECAR_TYPE_INFO=0`). On the sidecar-backed path
+(`HelloResponse.supports_type_info` true, the mock default) the backend owns
+the version-family table and the ODBC 2.x approximate-numeric `COLUMN_SIZE`
+(24/53), and the host does not remap type-info rows: the backend reports one
+datetime family per effective ODBC version (ODBC 3.x 91/92/93, ODBC 2.x
+9/10/11) and the phase-4 parity invariant is one-directional (every
+`SQLColumns` `TYPE_NAME` resolves to a `SQLGetTypeInfo` row with `SEARCHABLE`
+2 or 3, and the `DATA_TYPE` families agree for the effective ODBC version).
+The sidecar-backed counterparts are listed in the ADR 0026 Slice 1 test plan
+in `docs/test-specs/phase-4/sql-get-type-info.md`.
 
 `SQLStatistics` has no DATA_TYPE/COLUMN_SIZE column in its 13-column result,
 so no change is testable there; the mapping is applied at catalog install for
@@ -350,7 +363,10 @@ QUANTIFIED_COMPARISON 0x2000 = 0x3F07`.
 Existing assertions that pin the old seven-row catalog or the SQL Server
 `nvarchar` spelling are updated in `statement_columns`, `statement_bookmarks`,
 and `statement_static_cursor` (their expected names and catalog row positions
-move to the 18-row table).
+move to the 18-row table). Under ADR 0026 these host-table assertions run with
+the capability withheld (`MOCK_SIDECAR_TYPE_INFO=0`); the sidecar-backed
+counterparts install the backend's rows and are listed in the phase-4 ADR
+0026 Slice 1 test plan.
 
 **Implementation fallout (deliberate):** publishing `wvarchar` from
 `SQLGetTypeInfo` breaks the `SQLColumns`/`SQLGetTypeInfo` parity test unless the
@@ -360,7 +376,12 @@ mock's data-source name changes too, so the coder changes
 `return`, not `result`, so the golden suite is unaffected; the reviewer should
 expect this mock change as part of the slice.
 
-`SQL_TXN_CAPABLE` is unchanged, and no sidecar type-info request is added.
+`SQL_TXN_CAPABLE` is unchanged. ADR 0026 (Slice 1) later adds the
+capability-gated `get_type_info` request; Part 3's host-table scenarios
+(3.1-3.10, 3.23) describe the fallback and run with the capability withheld
+(`MOCK_SIDECAR_TYPE_INFO=0`), while the sidecar-backed path installs the
+backend's names, families, and `COLUMN_SIZE` verbatim (one-directional parity;
+see the phase-4 ADR 0026 test plan).
 
 ## Part 4 — B4 + F2: descriptor buffers and the APD array gate
 
@@ -471,13 +492,17 @@ the coder:
   `SQL_MAX_STATEMENT_LEN` is one driver-wide 33,521,664 (`MAX_STATEMENT_UNITS`)
   for both entrypoints (no width-specific plumbing); the `info.rs` unit test
   expects `33_521_664` in both the capability-value and expected-table checks.
-- `type_info.rs`: the 18-row table above, version-independent; ODBC2 catalog
-  install maps DATA_TYPE 91/92/93 → 9/10/11 and approximate-numeric
-  COLUMN_SIZE to binary precision.
-- `ffi/statement.rs` `map_catalog_page`: the approximate-numeric COLUMN_SIZE
-  binary mapping (SQL_REAL 24, SQL_FLOAT/SQL_DOUBLE 53) applies under
-  `SQL_OV_ODBC2` only; under `SQL_OV_ODBC3` the sidecar's COLUMN_SIZE passes
-  through unchanged (scenario 2.13; not reachable through the mock).
+- `type_info.rs`: the 18-row fallback table above, version-independent; this
+  is the host-local fallback (ADR 0026 withheld capability). ODBC2 catalog
+  install of `SQLColumns` maps DATA_TYPE 91/92/93 → 9/10/11 and
+  approximate-numeric COLUMN_SIZE to binary precision; ADR 0026 keeps
+  type-info rows unmapped on the sidecar-backed path.
+- `ffi/statement/mod.rs` `map_catalog_page`: the approximate-numeric
+  COLUMN_SIZE binary mapping (SQL_REAL 24, SQL_FLOAT/SQL_DOUBLE 53) applies
+  under `SQL_OV_ODBC2` only; under `SQL_OV_ODBC3` the sidecar's COLUMN_SIZE
+  passes through unchanged (scenario 2.13; not reachable through the mock).
+  ADR 0026 decision 4 splits the mapping policy from the sidecar-backed flag
+  so sidecar-backed `SQLGetTypeInfo` rows are not remapped.
 - `sdk/abi-tests/tests/connect.rs`: the `SqlGetInfo.<Name>` override reaches a
   defaulted InfoType (`SQL_AGGREGATE_FUNCTIONS`) and a YesNo InfoType
   (`SQL_MULT_RESULT_SETS`).
@@ -501,8 +526,8 @@ that a Driver Manager or another server cannot reproduce. No scenario is
 | `statement_describe_col` | 2.1–2.2 |
 | `statement_col_attribute` | 2.3–2.4 |
 | `statement_columns` | 2.5–2.6 |
-| `statement_get_type_info` | 2.7–2.10, 3.1–3.9, 3.23 |
-| `statement_catalog_type_names` | 3.10 |
+| `statement_get_type_info` | 2.7–2.10, 3.1–3.9, 3.23 (fallback, `MOCK_SIDECAR_TYPE_INFO=0`; ADR 0026 sidecar-backed counterparts are in the phase-4 test plan) |
+| `statement_catalog_type_names` | 3.10 (fallback table; default-mock parity per ADR 0026) |
 | `connection_get_info` | 3.11–3.17, 3.19 |
 | `statement_bind_parameter` | 5.5–5.6 |
 | coder unit tests (`sdk/`) | 2.11–2.13, 3.18, 3.20–3.22; bookmark-on gate (4/5/-6) |
@@ -557,8 +582,11 @@ before the round trip with `HY000` rather than a truncation or transport error.
   (VARCHAR and INTEGER metadata only) and is covered by coder unit tests.
 - The approximate-numeric `COLUMN_SIZE` pinned here is the binary form (24/53,
   `NUM_PREC_RADIX` 2) under `SQL_OV_ODBC2`; that is what the 2.x rule requires.
-  `SQLGetTypeInfo` declares the binary form in both versions through
-  `NUM_PREC_RADIX` 2. A sidecar catalog `COLUMN_SIZE` is mapped to the binary
-  form only under `SQL_OV_ODBC2` and passes through unchanged under
-  `SQL_OV_ODBC3`; the mock's DOUBLE `COLUMN_SIZE` is already 53, so the ODBC3
-  pass-through is a coder unit test (scenario 2.13).
+  The fallback `SQLGetTypeInfo` declares the binary form in both versions
+  through `NUM_PREC_RADIX` 2 (a documented fallback deviation); on the
+  sidecar-backed path the backend owns the version family and the ODBC 2.x
+  approximate-numeric `COLUMN_SIZE` (ADR 0026 decision 4). A sidecar catalog
+  `COLUMN_SIZE` is mapped to the binary form only under `SQL_OV_ODBC2` and
+  passes through unchanged under `SQL_OV_ODBC3`; the mock's DOUBLE
+  `COLUMN_SIZE` is already 53, so the ODBC3 pass-through is a coder unit test
+  (scenario 2.13).

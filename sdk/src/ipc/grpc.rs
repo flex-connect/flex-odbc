@@ -1342,6 +1342,7 @@ mod tests {
             supports_bookmarks: true,
             supports_set_pos: true,
             supports_enumeration: true,
+            supports_type_info: true,
             supports_certificate_auth: true,
             supports_get_info_advertisement: true,
         })
@@ -1375,6 +1376,7 @@ mod tests {
                 supports_certificate_auth: false,
                 supports_wide_decimal: false,
                 supports_raw_sql: false,
+                supports_type_info: false,
                 supports_get_info_advertisement: false,
                 get_info_values: Vec::new(),
                 unimplemented_functions: Vec::new(),

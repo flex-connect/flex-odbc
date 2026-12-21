@@ -183,6 +183,13 @@ impl RequestRouter {
                 execute.static_cursor,
                 execute.row_limit,
             ),
+            request::Body::GetTypeInfo(type_info) => StatementHandler::get_type_info(
+                backend,
+                type_info.connection_id,
+                type_info.statement_id,
+                type_info.data_type,
+                type_info.max_rows,
+            ),
             request::Body::GetTables(tables) => StatementHandler::get_tables(
                 backend,
                 tables.connection_id,

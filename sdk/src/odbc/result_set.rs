@@ -773,7 +773,10 @@ fn static_row_count(page: &Page, limit: usize) -> usize {
 /// Consistency is checked against the page's raw `row_count`, not the
 /// `SQL_ATTR_MAX_ROWS`-clamped value: a sidecar that ignores `row_limit` and
 /// returns more rows is trimmed by the cursor instead of rejected.
-fn validate_static_page(page: &Page, requested_start: Option<usize>) -> Result<(), PageError> {
+pub(crate) fn validate_static_page(
+    page: &Page,
+    requested_start: Option<usize>,
+) -> Result<(), PageError> {
     let row_count = usize::try_from(page.row_count).unwrap_or(usize::MAX);
     let first_row = usize::try_from(page.first_row).unwrap_or(usize::MAX);
     if page.rows.is_empty() {
@@ -834,10 +837,14 @@ pub struct ResultSet {
     /// orientation from the buffered page and never sends a `FetchRequest`
     /// (ADR 0010 decision 3).
     pub host_local: bool,
-    /// The result is a sidecar-backed catalog (`SQLColumns` and its peers), so
-    /// every fetched page maps `DATA_TYPE` and approximate-numeric
-    /// `COLUMN_SIZE` to the application's ODBC version.
+    /// The result is a sidecar-backed catalog (`SQLColumns` and its peers, and
+    /// a capability-gated `SQLGetTypeInfo`).
     pub catalog: bool,
+    /// Every fetched catalog page maps `DATA_TYPE` and approximate-numeric
+    /// `COLUMN_SIZE` to the application's ODBC version. `SQLGetTypeInfo` sets
+    /// this false: the backend owns its version code family (ADR 0026
+    /// decision 4).
+    pub catalog_map: bool,
 }
 
 impl ResultSet {
@@ -850,6 +857,7 @@ impl ResultSet {
             fetch_mode: FetchMode::None,
             host_local: false,
             catalog: false,
+            catalog_map: false,
         }
     }
 
@@ -865,6 +873,7 @@ impl ResultSet {
             fetch_mode: FetchMode::None,
             host_local: false,
             catalog: false,
+            catalog_map: false,
         }
     }
 
@@ -902,6 +911,7 @@ impl ResultSet {
             fetch_mode: FetchMode::None,
             host_local: false,
             catalog: false,
+            catalog_map: false,
         })
     }
 

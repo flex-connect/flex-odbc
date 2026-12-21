@@ -114,6 +114,9 @@ impl InFlight {
             request::Body::GetSpecialColumns(request) => {
                 (Some(request.connection_id), Some(request.statement_id))
             }
+            request::Body::GetTypeInfo(request) => {
+                (Some(request.connection_id), Some(request.statement_id))
+            }
             request::Body::GetProcedures(request) => {
                 (Some(request.connection_id), Some(request.statement_id))
             }

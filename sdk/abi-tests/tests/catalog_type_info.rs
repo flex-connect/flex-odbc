@@ -8,8 +8,150 @@ mod common;
 
 use common::*;
 
-/// `SQLGetTypeInfo` through the real DLL: the host-local catalog, the open
-/// cursor gate, the valid-but-unsupported empty result, and the invalid type.
+const SQL_OV_ODBC2: usize = 2;
+const SQL_FETCH_BOOKMARK: i16 = 8;
+const SQL_ATTR_FETCH_BOOKMARK_PTR: i32 = 16;
+/// `SQL_C_BOOKMARK` is the ODBC 2.x `SQL_C_ULONG` identifier.
+const SQL_C_BOOKMARK: i16 = -18;
+
+/// Allocate an environment, set its ODBC version, connect to the mock, and
+/// allocate one statement.
+unsafe fn open_env(
+    alloc: AllocHandleFn,
+    set_env_attr: SetEnvAttrFn,
+    driver_connect: DriverConnectFn,
+    version: usize,
+) -> (SqlHandle, SqlHandle, SqlHandle) {
+    unsafe {
+        let mut env: SqlHandle = std::ptr::null_mut();
+        let mut dbc: SqlHandle = std::ptr::null_mut();
+        let mut stmt: SqlHandle = std::ptr::null_mut();
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, version as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        (env, dbc, stmt)
+    }
+}
+
+/// Free the statement, disconnect, and free the connection and environment.
+unsafe fn close_env(
+    free: FreeHandleFn,
+    disconnect: DisconnectFn,
+    env: SqlHandle,
+    dbc: SqlHandle,
+    stmt: SqlHandle,
+) {
+    unsafe {
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+/// Fetch every row and read its `DATA_TYPE` column.
+unsafe fn read_type_codes(fetch: FetchFn, get_data: GetDataFn, stmt: SqlHandle) -> Vec<i32> {
+    unsafe {
+        let mut types = Vec::new();
+        loop {
+            let return_code = fetch(stmt);
+            if return_code == SQL_NO_DATA {
+                break;
+            }
+            assert_eq!(return_code, SQL_SUCCESS);
+            let mut cell = [0u8; 4];
+            let mut length: isize = 0;
+            assert_eq!(
+                get_data(
+                    stmt,
+                    2,
+                    SQL_C_SLONG,
+                    cell.as_mut_ptr().cast(),
+                    0,
+                    &mut length,
+                ),
+                SQL_SUCCESS
+            );
+            types.push(i32::from_le_bytes(cell));
+        }
+        types
+    }
+}
+
+/// Fetch every row and read its `DATA_TYPE` and `COLUMN_SIZE` columns.
+unsafe fn read_type_codes_and_sizes(
+    fetch: FetchFn,
+    get_data: GetDataFn,
+    stmt: SqlHandle,
+) -> Vec<(i32, i32)> {
+    unsafe {
+        let mut rows = Vec::new();
+        loop {
+            let return_code = fetch(stmt);
+            if return_code == SQL_NO_DATA {
+                break;
+            }
+            assert_eq!(return_code, SQL_SUCCESS);
+            let mut data_type = [0u8; 4];
+            let mut length: isize = 0;
+            assert_eq!(
+                get_data(
+                    stmt,
+                    2,
+                    SQL_C_SLONG,
+                    data_type.as_mut_ptr().cast(),
+                    0,
+                    &mut length,
+                ),
+                SQL_SUCCESS
+            );
+            let mut column_size = [0u8; 4];
+            assert_eq!(
+                get_data(
+                    stmt,
+                    3,
+                    SQL_C_SLONG,
+                    column_size.as_mut_ptr().cast(),
+                    0,
+                    &mut length,
+                ),
+                SQL_SUCCESS
+            );
+            rows.push((
+                i32::from_le_bytes(data_type),
+                i32::from_le_bytes(column_size),
+            ));
+        }
+        rows
+    }
+}
+
+/// `SQLGetTypeInfo` through the real DLL with the capability withheld: the
+/// host-local fallback catalog, the open cursor gate, the valid-but-unsupported
+/// empty result, and the invalid type.
 #[test]
 fn get_type_info_through_the_dll() {
     let mock = mock_sidecar_path();
@@ -18,6 +160,11 @@ fn get_type_info_through_the_dll() {
         "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
         mock.display()
     );
+
+    // Withhold `supports_type_info` so the call stays host-local (ADR 0026
+    // decision 6); the sidecar-backed path is pinned separately below.
+    let env_guard = EnvGuard::new();
+    env_guard.set("MOCK_SIDECAR_TYPE_INFO", "0");
 
     let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
@@ -214,10 +361,11 @@ fn get_type_info_through_the_dll() {
     }
 }
 
-/// `SQLGetTypeInfoW` through the real DLL: the identical 19-column catalog,
-/// the eighteen rows, the basic/unsupported/invalid `DataType` rules, the
-/// open-cursor gate, cleared prepared state, ANSI parity, IRD metadata with a
-/// `SQL_C_WCHAR` target, the shared function id, and invalid handles.
+/// `SQLGetTypeInfoW` through the real DLL with the capability withheld: the
+/// identical 19-column host-local catalog, the eighteen rows, the
+/// basic/unsupported/invalid `DataType` rules, the open-cursor gate, cleared
+/// prepared state, ANSI parity, IRD metadata with a `SQL_C_WCHAR` target, the
+/// shared function id, and invalid handles.
 #[test]
 fn get_type_info_w_through_the_dll() {
     let mock = mock_sidecar_path();
@@ -226,6 +374,11 @@ fn get_type_info_w_through_the_dll() {
         "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
         mock.display()
     );
+
+    // Withhold `supports_type_info` so the call stays host-local (ADR 0026
+    // decision 6); the sidecar-backed path is pinned separately below.
+    let env_guard = EnvGuard::new();
+    env_guard.set("MOCK_SIDECAR_TYPE_INFO", "0");
 
     let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
@@ -614,5 +767,531 @@ fn get_type_info_w_through_the_dll() {
 
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+/// `SQLGetTypeInfo` and `SQLGetTypeInfoW` through the real DLL against the
+/// mock's default `supports_type_info` advertisement: both entrypoints send
+/// `get_type_info` and install the backend's 15-row ODBC 3.x table.
+#[test]
+fn get_type_info_sidecar_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let report = temp.path().join("report.log");
+    let env_guard = EnvGuard::new();
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let get_type_info: Symbol<'_, GetTypeInfoFn> =
+        unsafe { library.get(b"SQLGetTypeInfo\0") }.expect("SQLGetTypeInfo");
+    let get_type_info_w: Symbol<'_, GetTypeInfoWFn> =
+        unsafe { library.get(b"SQLGetTypeInfoW\0") }.expect("SQLGetTypeInfoW");
+    let num_result_cols: Symbol<'_, NumResultColsFn> =
+        unsafe { library.get(b"SQLNumResultCols\0") }.expect("SQLNumResultCols");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let get_data: Symbol<'_, GetDataFn> =
+        unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let prepare: Symbol<'_, PrepareFn> =
+        unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+    let execute: Symbol<'_, ExecuteFn> =
+        unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
+    let row_count: Symbol<'_, RowCountFn> =
+        unsafe { library.get(b"SQLRowCount\0") }.expect("SQLRowCount");
+
+    let type_info_requests = || -> usize {
+        std::fs::read_to_string(&report)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| *line == "request get_type_info")
+            .count()
+    };
+
+    let expected_types = vec![-9, -8, -7, -5, -3, 1, 3, 4, 5, 7, 8, 12, 91, 92, 93];
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut count: i16 = -1;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        let read_types = |statement: SqlHandle| -> Vec<i32> {
+            let mut types = Vec::new();
+            loop {
+                let return_code = fetch(statement);
+                if return_code == SQL_NO_DATA {
+                    break;
+                }
+                assert_eq!(return_code, SQL_SUCCESS);
+                let mut cell = [0u8; 4];
+                let mut length: isize = 0;
+                assert_eq!(
+                    get_data(
+                        statement,
+                        2,
+                        SQL_C_SLONG,
+                        cell.as_mut_ptr().cast(),
+                        0,
+                        &mut length,
+                    ),
+                    SQL_SUCCESS
+                );
+                types.push(i32::from_le_bytes(cell));
+            }
+            types
+        };
+
+        // ANSI entrypoint installs the backend's 15-row ODBC 3.x table.
+        assert_eq!((get_type_info)(stmt, 0), SQL_SUCCESS);
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 19);
+        assert_eq!(read_types(stmt), expected_types);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        // The wide entrypoint shares the sidecar path and the same result set.
+        assert_eq!((get_type_info_w)(stmt, 0), SQL_SUCCESS);
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 19);
+        assert_eq!(read_types(stmt), expected_types);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        assert_eq!(type_info_requests(), 2);
+
+        // 14. Valid-unsupported codes return an empty 19-column result set
+        // with row count 0.
+        for code in [101_i16, -80, 144, 6, -6] {
+            assert_eq!((get_type_info_w)(stmt, code), SQL_SUCCESS, "type {code}");
+            assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+            assert_eq!(count, 19);
+            assert_eq!(fetch(stmt), SQL_NO_DATA);
+            let mut rows: isize = -1;
+            assert_eq!(row_count(stmt, &mut rows), SQL_SUCCESS);
+            assert_eq!(rows, 0);
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        }
+
+        // 15. An invalid type is HY004 from the backend and preserves the
+        // prepared state.
+        let mut prepared = b"select credit_limit from customers order by customer_id\0".to_vec();
+        assert_eq!(prepare(stmt, prepared.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!((get_type_info_w)(stmt, 9999), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY004"
+        );
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 1);
+        assert_eq!(execute(stmt), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+/// `SQLGetTypeInfoW` through the real DLL against the mock's mode-driven
+/// sidecar-backed scenarios: ODBC 2.x, distinct multi-page, backend failure,
+/// missing result, malformed page, timeout, cancel, transport failure, static
+/// bookmarks, and a warning reply.
+#[test]
+fn get_type_info_w_sidecar_modes_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let report = temp.path().join("report.log");
+    let env_guard = EnvGuard::new();
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let get_type_info_w: Symbol<'_, GetTypeInfoWFn> =
+        unsafe { library.get(b"SQLGetTypeInfoW\0") }.expect("SQLGetTypeInfoW");
+    let num_result_cols: Symbol<'_, NumResultColsFn> =
+        unsafe { library.get(b"SQLNumResultCols\0") }.expect("SQLNumResultCols");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let get_data: Symbol<'_, GetDataFn> =
+        unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let row_count: Symbol<'_, RowCountFn> =
+        unsafe { library.get(b"SQLRowCount\0") }.expect("SQLRowCount");
+    let prepare: Symbol<'_, PrepareFn> =
+        unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+    let execute: Symbol<'_, ExecuteFn> =
+        unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+    let bind_col: Symbol<'_, BindColFn> =
+        unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+    let fetch_scroll: Symbol<'_, FetchScrollFn> =
+        unsafe { library.get(b"SQLFetchScroll\0") }.expect("SQLFetchScroll");
+    let cancel: Symbol<'_, CancelFn> = unsafe { library.get(b"SQLCancel\0") }.expect("SQLCancel");
+
+    let report_text = || std::fs::read_to_string(&report).unwrap_or_default();
+    let type_info_requests = || -> usize {
+        report_text()
+            .lines()
+            .filter(|line| *line == "request get_type_info")
+            .count()
+    };
+    let fetch_requests = || -> usize {
+        report_text()
+            .lines()
+            .filter(|line| *line == "request fetch")
+            .count()
+    };
+    let wait_for_type_info_requests = |at_least: usize| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if type_info_requests() >= at_least {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {at_least} get_type_info requests: {}",
+                report_text()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    let expected_odbc3 = vec![-9, -8, -7, -5, -3, 1, 3, 4, 5, 7, 8, 12, 91, 92, 93];
+    let expected_odbc2 = vec![-9, -8, -7, -5, -3, 1, 3, 4, 5, 7, 8, 9, 10, 11, 12];
+    let mut count: i16 = -1;
+    let mut rows: isize = 0;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        // 12. ODBC 2.x table: 15 rows (12 + 9/10/11), approximate-numeric
+        // COLUMN_SIZE 24/53, no host remap.
+        let (env, dbc, stmt) = open_env(*alloc, *set_env_attr, *driver_connect, SQL_OV_ODBC2);
+        assert_eq!((get_type_info_w)(stmt, 0), SQL_SUCCESS);
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 19);
+        let rows_and_sizes = read_type_codes_and_sizes(*fetch, *get_data, stmt);
+        assert_eq!(
+            rows_and_sizes
+                .iter()
+                .map(|(data_type, _)| *data_type)
+                .collect::<Vec<_>>(),
+            expected_odbc2
+        );
+        let size_of = |data_type: i32| {
+            rows_and_sizes
+                .iter()
+                .find(|(candidate, _)| *candidate == data_type)
+                .map(|(_, size)| *size)
+        };
+        assert_eq!(size_of(7), Some(24));
+        assert_eq!(size_of(8), Some(53));
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        close_env(*free, *disconnect, env, dbc, stmt);
+
+        // 13. Distinct multi-page table: the driver-specific code and >500
+        // rows; SQLFetch past the first page sends FetchRequest.
+        env_guard.set("MOCK_SIDECAR_MODE", "type-info-distinct");
+        let (env, dbc, stmt) = open_env(*alloc, *set_env_attr, *driver_connect, 3);
+        let fetches_before = fetch_requests();
+        assert_eq!((get_type_info_w)(stmt, 0), SQL_SUCCESS);
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 19);
+        let types = read_type_codes(*fetch, *get_data, stmt);
+        assert_eq!(types.len(), 15 + 520);
+        assert_eq!(&types[..15], expected_odbc3.as_slice());
+        assert!(types[15..].iter().all(|data_type| *data_type == 5000));
+        assert_eq!(row_count(stmt, &mut rows), SQL_SUCCESS);
+        assert_eq!(rows, -1);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert!(
+            fetch_requests() > fetches_before,
+            "the second page must be fetched: {}",
+            report_text()
+        );
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        close_env(*free, *disconnect, env, dbc, stmt);
+
+        // 16. Backend failure maps its SQLSTATE and preserves prepared state.
+        env_guard.set("MOCK_SIDECAR_MODE", "type-info-fail");
+        env_guard.set("MOCK_SIDECAR_SQLSTATE", "42000");
+        let (env, dbc, stmt) = open_env(*alloc, *set_env_attr, *driver_connect, 3);
+        let mut prepared = b"select credit_limit from customers order by customer_id\0".to_vec();
+        assert_eq!(prepare(stmt, prepared.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!((get_type_info_w)(stmt, 0), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"42000"
+        );
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 1);
+        assert_eq!(execute(stmt), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+        close_env(*free, *disconnect, env, dbc, stmt);
+
+        // 17. Missing Result is HY000 and clears local state.
+        env_guard.set("MOCK_SIDECAR_MODE", "type-info-no-result");
+        let (env, dbc, stmt) = open_env(*alloc, *set_env_attr, *driver_connect, 3);
+        let mut prepared = b"select credit_limit from customers order by customer_id\0".to_vec();
+        assert_eq!(prepare(stmt, prepared.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!((get_type_info_w)(stmt, 0), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY000"
+        );
+        assert_eq!(execute(stmt), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        close_env(*free, *disconnect, env, dbc, stmt);
+
+        // 18. Malformed page is HY000 and clears local state.
+        env_guard.set("MOCK_SIDECAR_MODE", "type-info-malformed-page");
+        let (env, dbc, stmt) = open_env(*alloc, *set_env_attr, *driver_connect, 3);
+        let mut prepared = b"select credit_limit from customers order by customer_id\0".to_vec();
+        assert_eq!(prepare(stmt, prepared.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!((get_type_info_w)(stmt, 0), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY000"
+        );
+        assert_eq!(execute(stmt), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        close_env(*free, *disconnect, env, dbc, stmt);
+
+        // 19. A missed query deadline is HYT00 and clears local state.
+        env_guard.set("MOCK_SIDECAR_MODE", "hang-get-type-info");
+        let (env, dbc, stmt) = open_env(*alloc, *set_env_attr, *driver_connect, 3);
+        let mut prepared = b"select credit_limit from customers order by customer_id\0".to_vec();
+        assert_eq!(prepare(stmt, prepared.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_QUERY_TIMEOUT,
+                std::ptr::dangling_mut::<c_void>(),
+                0
+            ),
+            SQL_SUCCESS
+        );
+        let started = Instant::now();
+        assert_eq!((get_type_info_w)(stmt, 0), SQL_ERROR);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the query deadline took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HYT00"
+        );
+        assert_eq!(execute(stmt), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+        std::thread::sleep(Duration::from_secs(2));
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        close_env(*free, *disconnect, env, dbc, stmt);
+
+        // 20. An in-flight cancel answered HY008 clears local state.
+        env_guard.set("MOCK_SIDECAR_MODE", "cancel-get-type-info");
+        let (env, dbc, stmt) = open_env(*alloc, *set_env_attr, *driver_connect, 3);
+        let mut prepared = b"select credit_limit from customers order by customer_id\0".to_vec();
+        assert_eq!(prepare(stmt, prepared.as_mut_ptr(), -3), SQL_SUCCESS);
+        let before = type_info_requests();
+        let stmt_token = stmt as usize;
+        let thread = std::thread::spawn(move || {
+            let loaded = common::library();
+            let get_type_info_w: Symbol<'_, GetTypeInfoWFn> =
+                loaded.get(b"SQLGetTypeInfoW\0").expect("SQLGetTypeInfoW");
+            (get_type_info_w)(stmt_token as SqlHandle, 0)
+        });
+        wait_for_type_info_requests(before + 1);
+        assert_eq!((cancel)(stmt), SQL_SUCCESS, "the cancel is acknowledged");
+        assert_eq!(
+            thread.join().expect("the get_type_info_w thread finishes"),
+            SQL_ERROR,
+            "the cancelled get_type_info_w fails"
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY008"
+        );
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!(execute(stmt), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        close_env(*free, *disconnect, env, dbc, stmt);
+
+        // 21. A dead sidecar is 08S01 and is shut down.
+        env_guard.set("MOCK_SIDECAR_MODE", "die-after-connect");
+        let (env, dbc, stmt) = open_env(*alloc, *set_env_attr, *driver_connect, 3);
+        assert_eq!((get_type_info_w)(stmt, 0), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"08S01"
+        );
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+
+        // 22. Static cursor and bookmarks read Row.bookmark.
+        env_guard.set("MOCK_SIDECAR_MODE", "type-info-static");
+        let (env, dbc, stmt) = open_env(*alloc, *set_env_attr, *driver_connect, 3);
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_CURSOR_TYPE,
+                SQL_CURSOR_STATIC as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        let mut bookmark = [0u8; 4];
+        let mut indicator: isize = 0;
+        assert_eq!(
+            (bind_col)(
+                stmt,
+                0,
+                SQL_C_BOOKMARK,
+                bookmark.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((get_type_info_w)(stmt, 0), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(indicator, 4);
+        assert_eq!(u32::from_le_bytes(bookmark), 1);
+        let mut bookmark_cell = 2u32.to_le_bytes();
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_FETCH_BOOKMARK_PTR,
+                bookmark_cell.as_mut_ptr().cast(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((fetch_scroll)(stmt, SQL_FETCH_BOOKMARK, 1), SQL_SUCCESS);
+        assert_eq!(u32::from_le_bytes(bookmark), 3);
+        let mut name = [0u8; 32];
+        let mut name_length: isize = 0;
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                name.as_mut_ptr().cast(),
+                name.len() as isize,
+                &mut name_length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&name[..4], b"bit\0");
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        close_env(*free, *disconnect, env, dbc, stmt);
+
+        // 23. A warning reply installs the catalog and returns the warning.
+        env_guard.set("MOCK_SIDECAR_MODE", "type-info-warn");
+        let (env, dbc, stmt) = open_env(*alloc, *set_env_attr, *driver_connect, 3);
+        assert_eq!((get_type_info_w)(stmt, 0), SQL_SUCCESS_WITH_INFO);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01000"
+        );
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 19);
+        assert_eq!(read_type_codes(*fetch, *get_data, stmt), expected_odbc3);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        close_env(*free, *disconnect, env, dbc, stmt);
     }
 }

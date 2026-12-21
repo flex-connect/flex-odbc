@@ -118,6 +118,7 @@ pub struct SidecarCapabilities {
     pub supports_enumeration: bool,
     pub supports_wide_decimal: bool,
     pub supports_raw_sql: bool,
+    pub supports_type_info: bool,
     pub supports_get_info_advertisement: bool,
     pub unimplemented: FunctionBitmap,
 }
@@ -161,6 +162,7 @@ impl From<&HelloResponse> for SidecarCapabilities {
             supports_enumeration: hello.supports_enumeration,
             supports_wide_decimal: hello.supports_wide_decimal,
             supports_raw_sql: hello.supports_raw_sql,
+            supports_type_info: hello.supports_type_info,
             supports_get_info_advertisement: hello.supports_get_info_advertisement,
             unimplemented: FunctionBitmap::from_names(&hello.unimplemented_functions),
         }
@@ -836,6 +838,7 @@ pub(crate) fn run_handshake(
             supports_bookmarks: true,
             supports_set_pos: true,
             supports_enumeration: true,
+            supports_type_info: true,
             supports_certificate_auth: true,
             supports_get_info_advertisement: true,
         }),

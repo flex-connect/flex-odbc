@@ -3,10 +3,10 @@
 use flex_odbc_proto::{
     CancelRequest, CancelResponse, Cell, Column, ColumnDetail, ConnectRequest, DecimalValue,
     Diagnostic, EnumerateRequest, EnumerateResponse, EnumerateScope, ExecDirectRequest,
-    ExecuteRequest, FetchRequest, FreeStmtRequest, GetInfoValue, GetTablesRequest, HelloRequest,
-    HelloResponse, MoreResultsRequest, OperationResponse, OperationStatus, Page, Parameter,
-    Request, Response, Result, Row, SetEnvAttrRequest, TimestampValue, Value, get_info_value,
-    request, response, value,
+    ExecuteRequest, FetchRequest, FreeStmtRequest, GetInfoValue, GetTablesRequest,
+    GetTypeInfoRequest, HelloRequest, HelloResponse, MoreResultsRequest, OperationResponse,
+    OperationStatus, Page, Parameter, Request, Response, Result, Row, SetEnvAttrRequest,
+    TimestampValue, Value, get_info_value, request, response, value,
 };
 use prost::Message;
 
@@ -904,6 +904,118 @@ fn hello_response_absent_field_17_decodes_false() {
 }
 
 #[test]
+fn hello_request_supports_type_info_bytes_are_pinned() {
+    // Field 13, varint: tag = (13 << 3) | 0 = 104 (0x68).
+    let request = HelloRequest {
+        supports_type_info: true,
+        ..Default::default()
+    };
+    assert_eq!(request.encode_to_vec(), [0x68, 0x01]);
+    assert!(
+        HelloRequest::decode(&[0x68u8, 0x01][..])
+            .expect("decode")
+            .supports_type_info
+    );
+    assert!(
+        !HelloRequest::decode(&[0x08u8, 0x01][..])
+            .expect("decode")
+            .supports_type_info
+    );
+    assert_eq!(HelloRequest::default().encode_to_vec(), Vec::<u8>::new());
+}
+
+#[test]
+fn hello_response_supports_type_info_bytes_are_pinned() {
+    // Field 18, varint: tag = (18 << 3) | 0 = 144 -> varint 0x90 0x01.
+    let response = HelloResponse {
+        supports_type_info: true,
+        ..Default::default()
+    };
+    let encoded = response.encode_to_vec();
+    assert_eq!(encoded, [0x90, 0x01, 0x01]);
+    assert!(!encoded.contains(&0x60), "field 12 stays reserved");
+    assert!(!encoded.contains(&0x78), "field 15 stays enumeration");
+    assert!(
+        HelloResponse::decode(encoded.as_slice())
+            .expect("decode")
+            .supports_type_info
+    );
+
+    // An absent field 18 decodes false, and a default reply adds no bytes.
+    let decoded = HelloResponse::decode(&[0x08u8, 0x01][..]).expect("decode");
+    assert_eq!(decoded.version, 1);
+    assert!(!decoded.supports_type_info);
+    assert!(!decoded.supports_raw_sql, "field 17 stays supports_raw_sql");
+    assert_eq!(HelloResponse::default().encode_to_vec(), Vec::<u8>::new());
+}
+
+#[test]
+fn get_type_info_request_bytes_are_pinned() {
+    // Request.get_type_info = 44: tag = (44 << 3) | 2 = 354 -> 0xE2 0x02. An
+    // empty payload still carries the tag so the oneof number is pinned.
+    let minimal = Request {
+        protocol_version: 1,
+        request_id: 1,
+        body: Some(request::Body::GetTypeInfo(GetTypeInfoRequest::default())),
+    };
+    assert_eq!(
+        minimal.encode_to_vec(),
+        [0x08, 0x01, 0x10, 0x01, 0xE2, 0x02, 0x00]
+    );
+
+    // GetTypeInfoRequest fields: connection_id = 1 (0x08), statement_id = 2
+    // (0x10), data_type = 3 (0x18), max_rows = 4 (0x20), max_bytes = 5 (0x28).
+    let request = Request {
+        protocol_version: 1,
+        request_id: 9,
+        body: Some(request::Body::GetTypeInfo(GetTypeInfoRequest {
+            connection_id: 42,
+            statement_id: 7,
+            data_type: -9,
+            max_rows: 500,
+            max_bytes: 4_194_304,
+        })),
+    };
+    assert_eq!(
+        Request::decode(request.encode_to_vec().as_slice()).expect("decode"),
+        request
+    );
+    let body = GetTypeInfoRequest {
+        connection_id: 42,
+        statement_id: 7,
+        data_type: 93,
+        max_rows: 500,
+        max_bytes: 4_194_304,
+    };
+    assert_eq!(
+        body.encode_to_vec(),
+        [
+            0x08, 0x2A, // connection_id = 42
+            0x10, 0x07, // statement_id = 7
+            0x18, 0x5D, // data_type = 93
+            0x20, 0xF4, 0x03, // max_rows = 500
+            0x28, 0x80, 0x80, 0x80, 0x02, // max_bytes = 4,194,304
+        ]
+    );
+    assert_eq!(
+        GetTypeInfoRequest::decode(body.encode_to_vec().as_slice()).expect("decode"),
+        body
+    );
+}
+
+#[test]
+fn get_type_info_request_absent_fields_decode_defaults() {
+    let default = GetTypeInfoRequest::default();
+    assert_eq!(default.encode_to_vec(), Vec::<u8>::new());
+    let decoded = GetTypeInfoRequest::decode(&[][..]).expect("decode");
+    assert_eq!(decoded.connection_id, 0);
+    assert_eq!(decoded.statement_id, 0);
+    assert_eq!(decoded.data_type, 0);
+    assert_eq!(decoded.max_rows, 0);
+    assert_eq!(decoded.max_bytes, 0);
+}
+
+#[test]
 fn hello_request_supports_get_info_advertisement_bytes_are_pinned() {
     // Field 15, varint: tag = (15 << 3) | 0 = 120 (0x78).
     let request = HelloRequest {
@@ -951,8 +1063,8 @@ fn hello_response_get_info_advertisement_bytes_are_pinned() {
         with_value
     );
 
-    // Field 17 (supports_raw_sql) and field 20 are distinct wire tags, and
-    // fields 18/19 stay absent.
+    // Field 17 (supports_raw_sql) and field 20 are distinct wire tags; field
+    // 18 is supports_type_info (ADR 0026) and field 19 stays absent.
     let both = HelloResponse {
         supports_raw_sql: true,
         supports_get_info_advertisement: true,

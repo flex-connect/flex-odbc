@@ -32,13 +32,17 @@ test `get_type_info_w_through_the_dll`; the capture-based replay set is
 unchanged.
 
 The target is `SQLGetTypeInfoW` only. The ANSI `SQLGetTypeInfo` is landed
-(`sdk/src/odbc/ffi/statement.rs:1769`) and is the behavioral template: it is
-host-local, builds the 19-column catalog in `sdk/src/odbc/type_info.rs`, and
-returns one of the seven basic types, an empty result set for a valid
-unsupported type, or `HY004`. The wide form changes nothing at the boundary:
-the only parameter is `DataType` (`SQLSMALLINT`), there is no `SQLWCHAR`
-pointer and no length argument. No protocol frame is added and the sidecar is
-unaware of the width.
+(`sdk/src/odbc/ffi/statement/catalog.rs`) and is the behavioral template: the
+two forms share the body (fallback and sidecar-backed, ADR 0026), the
+boundary is unchanged (the only parameter is `DataType`, `SQLSMALLINT`, with no
+`SQLWCHAR` pointer and no length argument), and the sidecar is unaware of the
+width. ADR 0026 adds a capability-gated sidecar path shared by both forms:
+with `HelloResponse.supports_type_info` false/absent the call is the host-local
+fallback (`sdk/src/odbc/type_info.rs`, 18 rows, valid-unsupported empty,
+`HY004`); with the bit true the host sends `GetTypeInfoRequest` and installs
+the backend's rows (the backend owns the version-family table, filtering, and
+ordering; the host does not remap type-info rows). No protocol change is
+specific to the wide form.
 
 ## Reference digest
 
@@ -219,10 +223,13 @@ capture conflict.
 ### 3. Behavior is identical to ANSI, in the same order
 
 Same order: handle -> connection (disconnected => `SQL_INVALID_HANDLE`) ->
-clear diagnostics -> open-cursor `24000` -> `get_type_info(DataType)` (invalid
-=> `HY004`, statement unchanged) -> replace execution and prepared state,
+clear diagnostics -> open-cursor `24000` -> `get_type_info(DataType)` (fallback:
+invalid => `HY004`, statement unchanged; sidecar-backed: the request is sent
+and the backend owns `HY004`) -> replace execution and prepared state,
 materialize the IRD, install the result with the execute row-count rule (`-1`
-non-empty page, `0` empty). No sidecar frame.
+non-empty page, `0` empty). The wide form takes the same capability-gated path
+as ANSI: no request when `HelloResponse.supports_type_info` is false/absent,
+`GetTypeInfoRequest` when true (ADR 0026 decision 1-3).
 
 ### 4. Each export keeps its own `guard_with_handle` firewall
 
@@ -247,24 +254,36 @@ so sharing it adds no bit.
 
 ### 6. Which SQLSTATEs are reachable (and which are not)
 
-Producer set is exactly `HY004` (invalid `DataType`) and `24000` (open cursor);
-`SQL_INVALID_HANDLE` is a return code with no diagnostic. Because the call is
-host-local there is no sidecar state at all: `08S01`, `HY000`, and
-`HYT00`/`HYT01` are unreachable. `01000`/`01S02`/`HYC00` are not produced:
-this function never substitutes an option and never rejects a valid type for
-concurrency/cursor/bookmark reasons. `HY010` is not produced by this function
-(async/streamed-parameter paths do not exist); the `HY010` in the prepared-state
-scenario is returned by the following `SQLExecute`, not by `SQLGetTypeInfoW`.
+Fallback (capability withheld, `MOCK_SIDECAR_TYPE_INFO=0`): producer set is
+`HY004` (invalid `DataType`) and `24000` (open cursor); `SQL_INVALID_HANDLE` is
+a return code with no diagnostic; `08S01`, `HY000`, and `HYT00`/`HYT01` are
+unreachable because no request is sent. Sidecar-backed (mock default,
+`supports_type_info` true): the backend's rejection SQLSTATE is mapped through
+the operation reply (`HY004` for an invalid/driver-unknown type, `HY000` for a
+backend failure, `HYT00` on a missed `SQL_ATTR_QUERY_TIMEOUT`), a malformed
+reply (missing `Result`, malformed page) is `HY000`, a transport failure is
+`08S01` with the sidecar shut down, and an in-flight cancel answered by the
+server is `HY008`; a successful call installs the result and clears prepared
+state, while a backend rejection preserves it and a malformed success/timeout/
+cancel clears it (ADR 0026 decision 5). `01000`/`01S02`/`HYC00` are not
+produced: this function never substitutes an option and never rejects a valid
+type for concurrency/cursor/bookmark reasons. `HY010` is not produced by this
+function (async/streamed-parameter paths do not exist); the `HY010` in the
+prepared-state scenario is returned by the following `SQLExecute`, not by
+`SQLGetTypeInfoW`. `SQL_SUCCESS_WITH_INFO` is returned when the sidecar reply
+carries a warning (ADR 0026 decision 3).
 
 ### 7. Invalid `DataType` leaves the statement unchanged
 
 The landed ANSI host maps an invalid `DataType` to `HY004` **before**
-`reset_execution`/`clear_prepared`/IRD materialization (`statement.rs:1800` ->
-`1807`, `type_info.rs::get_type_info`). The wide form inherits this: an `HY004` leaves
-the statement usable (a following valid call succeeds, and a following
-`SQLExecute` is `HY010` only if the statement had been prepared and the
-invalid call did not clear it). The reference's `HY004` is a return-code
-SQLSTATE only.
+`reset_execution`/`clear_prepared`/IRD materialization
+(`statement/catalog.rs`, `type_info.rs::get_type_info`) on the fallback path.
+The wide form inherits this: an `HY004` leaves the statement usable (a
+following valid call succeeds, and a following `SQLExecute` is `HY010` only if
+the statement had been prepared and the invalid call did not clear it). On
+the sidecar-backed path a backend rejection reply (`success = false`,
+including `HY004`) likewise leaves the statement unchanged (ADR 0026 decision
+5). The reference's `HY004` is a return-code SQLSTATE only.
 
 ## Host behavior contract
 
@@ -280,27 +299,48 @@ Validation and call order, checked in this order:
 4. **Open cursor.** A result currently installed on the statement ->
    `SQL_ERROR`/`24000`, before `DataType` is validated or any state changes;
    the open cursor is not replaced or closed.
-5. **Validate `DataType`** via `type_info::get_type_info`:
-   `SQL_ALL_TYPES` (0) -> seven rows; one of the seven basic codes -> that row;
-   a valid ODBC SQL type outside the seven (`type_info::is_valid_sql_type`) ->
-   the same 19 columns with zero rows; anything else -> `SQL_ERROR`/`HY004`,
-   statement unchanged.
+5. **Resolve `DataType`.**
+   - **Fallback** (`supports_type_info` false/absent): `type_info::get_type_info`
+     — `SQL_ALL_TYPES` (0) -> 18 rows; one of the 18 published codes -> that
+     row; a valid ODBC SQL type outside the 18 (`type_info::is_valid_sql_type`)
+     -> the same 19 columns with zero rows; anything else ->
+     `SQL_ERROR`/`HY004`, statement unchanged.
+   - **Sidecar-backed** (`supports_type_info` true): send
+     `GetTypeInfoRequest { connection_id, statement_id, data_type, max_rows:
+     stmt.page_rows(), max_bytes: HOST_PAGE_BYTES }` under
+     `SQL_ATTR_QUERY_TIMEOUT`; `data_type` is forwarded unchanged (the host
+     does not apply `is_valid_sql_type`); the reply is the existing
+     `OperationResponse` with `Result` and the first bounded `Page`, and later
+     pages use `FetchRequest`. A backend rejection (`success = false`, including
+     `HY004`) is mapped through the reply and leaves the statement unchanged; a
+     successful reply without `Result`, or a malformed page, is `HY000` and
+     clears local state; a transport failure is `08S01` with the sidecar shut
+     down.
 6. **Install.** On success: `stmt.reset_execution()`,
    `stmt.clear_prepared()`, `stmt.ird.materialize(&catalog.result.columns)`,
    then install `ResultSet::with_limit(catalog.result, catalog.page,
-   stmt.attributes.max_rows())`. Row count is fixed at install: `0` when the
-   initial page is empty and not `has_more`, otherwise `-1`
-   (`handles::UNKNOWN_ROW_COUNT`). `stmt.mark_executed(row_count)`.
-7. **No sidecar frame.** Nothing crosses the process boundary; the sidecar is
-   unaware of the call.
+   stmt.attributes.max_rows())`; on the sidecar-backed path the catalog result
+   is installed unmapped (no ODBC 2.x `DATA_TYPE` or `COLUMN_SIZE` remap). Row
+   count is fixed at install: `0` when the initial page is empty and not
+   `has_more`, otherwise `-1` (`handles::UNKNOWN_ROW_COUNT`).
+   `stmt.mark_executed(row_count)`. Static cursor and bookmark behavior follow
+   the sidecar capabilities (`supports_static_cursor`/`supports_bookmarks`).
+7. **No width-specific frame.** The sidecar is unaware of the entrypoint width:
+   the ANSI and wide forms send the identical `GetTypeInfoRequest` and install
+   the identical reply.
 
 Result-set shape (unchanged from ANSI): 19 columns in reference order, column
 types `[VARCHAR 12, SMALLINT 5, INTEGER 4, VARCHAR 12, VARCHAR 12, VARCHAR 12,
 SMALLINT 5, SMALLINT 5, SMALLINT 5, SMALLINT 5, SMALLINT 5, SMALLINT 5,
 VARCHAR 12, SMALLINT 5, SMALLINT 5, SMALLINT 5, SMALLINT 5, INTEGER 4,
-SMALLINT 5]`; seven rows in `DATA_TYPE` order `-9` (`nvarchar`), `-7` (`bit`),
-`3` (`decimal`), `4` (`integer`), `8` (`double precision`), `12` (`varchar`),
-`93` (`timestamp`); `has_more == false` (no fetch round trip).
+SMALLINT 5]`; on the fallback 18 rows in `DATA_TYPE` order `-9` (`wvarchar`),
+`-8` (`wchar`), `-7` (`bit`), `-5` (`bigint`), `-3` (`varbinary`), `1`
+(`char`), `3` (`decimal`), `4` (`integer`), `5` (`smallint`), `7` (`real`),
+`8` (`double precision`), `9` (`date`), `10` (`time`), `11` (`timestamp`),
+`12` (`varchar`), `91` (`date`), `92` (`time`), `93` (`timestamp`), with
+`has_more == false`; on the sidecar-backed path the backend's rows (the mock's
+15-row version-family table under ODBC 3.x/2.x, or the mode's distinct table),
+`has_more` from the reply.
 
 ANSI parity: for every `DataType`, the wide and ANSI calls install byte-identical
 results (same columns, same rows, same row count). The wide form differs only in
@@ -309,40 +349,62 @@ its export name; wide access to the text is a `SQL_C_WCHAR` target in
 
 ### SQLSTATEs this slice produces / does not produce
 
-- **Produced by `SQLGetTypeInfoW`:** `HY004` (a `DataType` that is neither
-  `SQL_ALL_TYPES`, a valid ODBC SQL type, nor a driver-specific type this driver
-  knows) and `24000` (open cursor, before type validation).
+- **Produced by `SQLGetTypeInfoW`:** `HY004` (fallback: a `DataType` that is
+  neither `SQL_ALL_TYPES`, a valid ODBC SQL type, nor a driver-specific type
+  this driver knows; sidecar-backed: the backend's failed reply for an invalid
+  type) and `24000` (open cursor, before type validation).
+- **Sidecar-backed path only:** `HY000` (missing `Result`, malformed page,
+  unexpected reply, backend failure without another state), `HYT00` (missed
+  `SQL_ATTR_QUERY_TIMEOUT`), `HY008` (in-flight cancel answered by the server),
+  `08S01` (transport failure, sidecar shut down), and `SQL_SUCCESS_WITH_INFO`
+  with the reply's warning diagnostic.
 - **Return code only:** `SQL_INVALID_HANDLE` (null, wrong-type, stale/freed, or
   disconnected statement), with no diagnostic.
-- **Not produced:** `01000`, `01004`, `01S02`, `08S01`, `40001`, `40003`,
-  `HY000`, `HY001`, `HY008`, `HY010`, `HY013`, `HY117`, `HYC00`, `HYT00`,
-  `HYT01`, `IM001`, `IM017`, `IM018`. The call is host-local (no transport, no
-  async, no cancel, no suspended transaction, no concurrency/cursor/bookmark
-  substitution), so those rows have no path.
-- `SQL_SUCCESS_WITH_INFO` and `SQL_STILL_EXECUTING` (return codes) are likewise
-  never returned by this function.
+- **Not produced:** `01000`, `01004`, `01S02`, `40001`, `40003`, `HY001`,
+  `HY010`, `HY013`, `HY117`, `HYC00`, `HYT01`, `IM001`, `IM017`, `IM018`. The
+  function has no async, no suspended transaction, no concurrency/cursor/
+  bookmark substitution, and no connection timeout; `HY010` on the
+  prepared-state scenario comes from the following `SQLExecute`.
+- `SQL_STILL_EXECUTING` (return code) is never returned by this function.
 
 ## Scenarios
 
 No `ScenarioDefinition` is added: the ANSI `get_type_info_*` captures already
-cover the call's shape, the wide form is host-local with no new server
-behavior, and CI has no SQL Server. Each row is a host/ABI test scenario,
-classified for replay. All rows are exercised in
-`sdk/abi-tests/tests/catalog.rs::get_type_info_w_through_the_dll` (ABI step in
-the last column).
+cover the call's shape, the wide form shares the ANSI capability-gated path
+with no width-specific server behavior, and CI has no SQL Server. Each row is
+a host/ABI test scenario, classified for replay. The fallback rows run with
+`MOCK_SIDECAR_TYPE_INFO=0` (host-local, no `get_type_info` request); the
+sidecar-backed rows run against the mock default (`supports_type_info` true).
+All rows are exercised in
+`sdk/abi-tests/tests/catalog_type_info.rs::get_type_info_w_through_the_dll`
+(ABI step in the last column).
 
 | Scenario | What it proves | Replay / portability | Test |
 |---|---|---|---|
-| `get_type_info_w_all_types` | `SQL_ALL_TYPES` (0) installs 19 columns and the seven rows in `DATA_TYPE` order `-9, -7, 3, 4, 8, 12, 93`; row count `-1`; diagnostics cleared. | none / portable | ABI 1 |
-| `get_type_info_w_basic_type` | One basic code (4 `integer`) installs 19 columns and exactly that row; row count `-1`. | none / portable | ABI 2 |
-| `get_type_info_w_valid_unsupported_type` | A valid ODBC type outside the seven (101) installs the same 19 columns with zero rows; row count `0`. | none / portable | ABI 3 |
-| `get_type_info_w_invalid_type` | 9999 is `SQL_ERROR`/`HY004` and leaves the statement usable. | none / portable | ABI 4 |
-| `get_type_info_w_open_cursor` | An open cursor is `SQL_ERROR`/`24000` before `DataType` validation (9999 still reports `24000`), and the cursor is untouched. | none / portable | ABI 5 |
-| `get_type_info_w_clears_prepared_state` | A successful call clears the prepared query, so the next `SQLExecute` is `HY010`. | none / portable | ABI 6 |
-| `get_type_info_w_matches_ansi` | The wide call installs the same columns, rows, and row count as ANSI `SQLGetTypeInfo`. | none / portable | ABI 7 |
-| `get_type_info_w_result_metadata` | `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, and `SQLGetData` (including `SQL_C_WCHAR`) read the catalog IRD/page. | none / portable | ABI 8 |
+| `get_type_info_w_all_types` | Fallback: `SQL_ALL_TYPES` (0) installs 19 columns and the 18 rows in `DATA_TYPE` order `-9, -8, -7, -5, -3, 1, 3, 4, 5, 7, 8, 9, 10, 11, 12, 91, 92, 93`; row count `-1`; diagnostics cleared; no request. | none / portable | ABI 1 |
+| `get_type_info_w_basic_type` | Fallback: one published code (4 `integer`) installs 19 columns and exactly that row; row count `-1`. | none / portable | ABI 2 |
+| `get_type_info_w_valid_unsupported_type` | Fallback: a valid ODBC type outside the 18 (101) installs the same 19 columns with zero rows; row count `0`. | none / portable | ABI 3 |
+| `get_type_info_w_invalid_type` | Fallback: 9999 is `SQL_ERROR`/`HY004` and leaves the statement usable. | none / portable | ABI 4 |
+| `get_type_info_w_open_cursor` | An open cursor is `SQL_ERROR`/`24000` before `DataType` validation (9999 still reports `24000`), and the cursor is untouched, on both paths. | none / portable | ABI 5 |
+| `get_type_info_w_clears_prepared_state` | Fallback: a successful call clears the prepared query, so the next `SQLExecute` is `HY010`. | none / portable | ABI 6 |
+| `get_type_info_w_matches_ansi` | Fallback: the wide call installs the same columns, rows, and row count as ANSI `SQLGetTypeInfo`. | none / portable | ABI 7 |
+| `get_type_info_w_result_metadata` | Fallback: `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, and `SQLGetData` (including `SQL_C_WCHAR`) read the catalog IRD/page. | none / portable | ABI 8 |
 | `get_type_info_w_get_functions_id` | `SQLGetFunctions` reports id 47 (`SQL_API_SQLGETTYPEINFO`) supported for the ANSI/wide pair. | none / portable | ABI 9 |
 | `get_type_info_w_invalid_handles` | Null, DBC-as-STMT, freed, and post-disconnect statements are `SQL_INVALID_HANDLE`. | none / dm (reference-only; the DM gates invalid handles before the driver) | ABI 10 |
+| `get_type_info_w_sidecar_odbc3` | Sidecar-backed (mock default): the wide call sends `get_type_info` (`request get_type_info` in the report), installs the mock's 15 rows (12 non-datetime + 91/92/93) verbatim, row count `-1`. | none / portable | ABI 11 |
+| `get_type_info_w_sidecar_odbc2` | Sidecar-backed with `SQL_OV_ODBC2`: 15 rows (12 + 9/10/11), approximate-numeric `COLUMN_SIZE` 24/53, no host remap. | none / portable | ABI 12 |
+| `get_type_info_w_sidecar_distinct_multipage` | Sidecar-backed `type-info-distinct` mode: driver-specific code and >500 rows; `SQLFetch` sends `FetchRequest` and installs the backend rows, not the host table. | none / portable | ABI 13 |
+| `get_type_info_w_sidecar_valid_unsupported` | Sidecar-backed: codes 101/-80/144/6/-6 return `SQL_SUCCESS` with the 19 columns and zero rows. | none / portable | ABI 14 |
+| `get_type_info_w_sidecar_invalid_type` | Sidecar-backed: 9999 is `SQL_ERROR`/`HY004` from the backend and preserves prepared state. | none / portable | ABI 15 |
+| `get_type_info_w_sidecar_failure` | Sidecar-backed `type-info-fail`: backend failure maps its SQLSTATE, preserves prepared state, and clears diagnostics. | none / portable | ABI 16 |
+| `get_type_info_w_sidecar_missing_result` | Sidecar-backed `type-info-no-result`: `HY000`, local state cleared. | none / portable | ABI 17 |
+| `get_type_info_w_sidecar_malformed_page` | Sidecar-backed `type-info-malformed-page`: `HY000`, local state cleared. | none / portable | ABI 18 |
+| `get_type_info_w_sidecar_timeout` | Sidecar-backed with `SQL_ATTR_QUERY_TIMEOUT`: missed deadline is `HYT00` and clears local state. | none / portable | ABI 19 |
+| `get_type_info_w_sidecar_cancel` | Sidecar-backed in-flight cancel answered `HY008` clears local state. | none / portable | ABI 20 |
+| `get_type_info_w_sidecar_transport` | Sidecar-backed transport failure (`die-after-connect`): `08S01`, sidecar shut down. | none / portable | ABI 21 |
+| `get_type_info_w_sidecar_static_bookmarks` | Sidecar-backed static/bookmark mode: `SQLFetchScroll` bookmark positioning and column 0 bookmarks read `Row.bookmark`. | none / portable | ABI 22 |
+| `get_type_info_w_sidecar_success_with_info` | Sidecar-backed warning reply installs the catalog and returns `SQL_SUCCESS_WITH_INFO` with its diagnostic. | none / portable | ABI 23 |
+| `get_type_info_w_sidecar_matches_ansi` | Sidecar-backed: wide and ANSI calls send the identical `GetTypeInfoRequest` and install identical columns/rows. | none / portable | ABI 24 |
 
 The mechanical replay rules in the skill apply to `ScenarioDefinition`s only, so
 these rows carry no `flex`/`capture-only` value. No golden `PENDING_REPLAY`
@@ -350,30 +412,44 @@ entry and no pinned flex/portable scenario changes.
 
 ## Expected outcomes
 
-The setup connects with `DSN=mock`. The host catalog is complete in one page
-(`has_more == false`), so no fetch reaches the sidecar. "Rows" are `DATA_TYPE`
-values read with ANSI `SQLGetData` (column 2, `SQL_C_SLONG`) and `TYPE_NAME`
-values read with `SQL_C_CHAR` (column 1) or `SQL_C_WCHAR` where wide access is
-proved.
+The setup connects with `DSN=mock`. In the fallback (`MOCK_SIDECAR_TYPE_INFO=0`)
+the host catalog is complete in one page (`has_more == false`), so no request
+reaches the sidecar; in the sidecar-backed run (mock default) the call sends
+`get_type_info` and the mock's 15-row table (or the mode's table) is installed.
+"Rows" are `DATA_TYPE` values read with ANSI `SQLGetData` (column 2,
+`SQL_C_SLONG`) and `TYPE_NAME` values read with `SQL_C_CHAR` (column 1) or
+`SQL_C_WCHAR` where wide access is proved.
 
 | Call | Condition | Return | SQLSTATE | Output |
 |---|---|---|---|---|
-| `SQLGetTypeInfoW` | `SQL_ALL_TYPES` (0), idle statement | `SQL_SUCCESS` | — | 19 columns; 7 rows `-9,-7,3,4,8,12,93`; row count `-1`; no diagnostic |
-| `SQLGetTypeInfoW` | `DataType` 4 (`integer`) | `SQL_SUCCESS` | — | 19 columns; one row `integer`/4; row count `-1` |
-| `SQLGetTypeInfoW` | `DataType` 101 (valid, unsupported) | `SQL_SUCCESS` | — | 19 columns; zero rows; row count `0` |
-| `SQLGetTypeInfoW` | `DataType` 9999 (invalid) | `SQL_ERROR` | `HY004` | nothing installed; statement unchanged |
+| `SQLGetTypeInfoW` | fallback, `SQL_ALL_TYPES` (0), idle statement | `SQL_SUCCESS` | — | 19 columns; 18 rows `-9,-8,-7,-5,-3,1,3,4,5,7,8,9,10,11,12,91,92,93`; row count `-1`; no diagnostic; no request |
+| `SQLGetTypeInfoW` | fallback, `DataType` 4 (`integer`) | `SQL_SUCCESS` | — | 19 columns; one row `integer`/4; row count `-1` |
+| `SQLGetTypeInfoW` | fallback, `DataType` 101 (valid, unsupported) | `SQL_SUCCESS` | — | 19 columns; zero rows; row count `0` |
+| `SQLGetTypeInfoW` | fallback, `DataType` 9999 (invalid) | `SQL_ERROR` | `HY004` | nothing installed; statement unchanged |
+| `SQLGetTypeInfoW` | sidecar-backed, `SQL_ALL_TYPES`, ODBC 3.x | `SQL_SUCCESS` | — | 19 columns; 15 rows (12 + 91/92/93); row count `-1`; `request get_type_info` in the report |
+| `SQLGetTypeInfoW` | sidecar-backed, `SQL_ALL_TYPES`, ODBC 2.x | `SQL_SUCCESS` | — | 19 columns; 15 rows (12 + 9/10/11); approximate-numeric `COLUMN_SIZE` 24/53; no host remap |
+| `SQLGetTypeInfoW` | sidecar-backed, `type-info-distinct`, >500 rows | `SQL_SUCCESS` | — | driver-specific code present; `SQLFetch` sends `FetchRequest`; backend rows installed |
+| `SQLGetTypeInfoW` | sidecar-backed, 101/-80/144/6/-6 | `SQL_SUCCESS` | — | 19 columns; zero rows; row count `0` |
+| `SQLGetTypeInfoW` | sidecar-backed, 9999 | `SQL_ERROR` | `HY004` | backend rejection; prepared state preserved |
+| `SQLGetTypeInfoW` | sidecar-backed, `type-info-fail` | `SQL_ERROR` | backend SQLSTATE (e.g. `HY000`) | mapped diagnostic; prepared state preserved |
+| `SQLGetTypeInfoW` | sidecar-backed, `type-info-no-result` | `SQL_ERROR` | `HY000` | local state cleared |
+| `SQLGetTypeInfoW` | sidecar-backed, `type-info-malformed-page` | `SQL_ERROR` | `HY000` | local state cleared |
+| `SQLGetTypeInfoW` | sidecar-backed, timeout | `SQL_ERROR` | `HYT00` | local state cleared |
+| `SQLGetTypeInfoW` | sidecar-backed, in-flight cancel | `SQL_ERROR` | `HY008` | local state cleared |
+| `SQLGetTypeInfoW` | sidecar-backed, transport failure | `SQL_ERROR` | `08S01` | sidecar shut down |
+| `SQLGetTypeInfoW` | sidecar-backed, warning reply | `SQL_SUCCESS_WITH_INFO` | reply warning | catalog installed; warning diagnostic |
 | `SQLGetTypeInfoW` | open cursor, `DataType` 9999 | `SQL_ERROR` | `24000` | open cursor untouched (still 2 columns) |
 | `SQLGetTypeInfoW` | open cursor, `SQL_ALL_TYPES` | `SQL_ERROR` | `24000` | open cursor untouched |
 | `SQLExecute` | after `SQLPrepare` then a successful wide call and `SQLCloseCursor` | `SQL_ERROR` | `HY010` | nothing executed |
-| `SQLGetTypeInfo` (ANSI) | `SQL_ALL_TYPES` | `SQL_SUCCESS` | — | identical 19 columns and rows to the wide call |
+| `SQLGetTypeInfo` (ANSI) | `SQL_ALL_TYPES`, same capability state | `SQL_SUCCESS` | — | identical 19 columns and rows to the wide call |
 | `SQLNumResultCols` | after a successful wide call | `SQL_SUCCESS` | — | 19 |
 | `SQLDescribeCol` | column 1 after a successful wide call | `SQL_SUCCESS` | — | `TYPE_NAME`, type 12, size 128, `SQL_NO_NULLS` |
 | `SQLDescribeCol` | column 2 after a successful wide call | `SQL_SUCCESS` | — | `DATA_TYPE`, type 5, `SQL_NO_NULLS` |
 | `SQLDescribeCol` | column 3 after a successful wide call | `SQL_SUCCESS` | — | `COLUMN_SIZE`, type 4, `SQL_NULLABLE` |
 | `SQLColAttribute` | column 2 `SQL_DESC_CONCISE_TYPE` | `SQL_SUCCESS` | — | 5 |
 | `SQLColAttribute` | column 1 `SQL_DESC_COUNT` | `SQL_SUCCESS` | — | 19 |
-| `SQLGetData` | column 1, `SQL_C_CHAR`, row 1 | `SQL_SUCCESS` | — | indicator 8, `nvarchar\0` |
-| `SQLGetData` | column 1, `SQL_C_WCHAR`, row 1 | `SQL_SUCCESS` | — | indicator 16, UTF-16LE `nvarchar` |
+| `SQLGetData` | column 1, `SQL_C_CHAR`, fallback row 1 | `SQL_SUCCESS` | — | indicator 8, `wvarchar\0` |
+| `SQLGetData` | column 1, `SQL_C_WCHAR`, fallback row 1 | `SQL_SUCCESS` | — | indicator 16, UTF-16LE `wvarchar` |
 | `SQLRowCount` | after `SQL_ALL_TYPES` | `SQL_SUCCESS` | — | `-1` |
 | `SQLRowCount` | after a valid unsupported type | `SQL_SUCCESS` | — | `0` |
 | `SQLGetFunctions` | id 47 | `SQL_SUCCESS` | — | `SQL_TRUE` |
@@ -381,47 +457,50 @@ proved.
 
 ## Test plan
 
-### `sdk/abi-tests/tests/catalog.rs::get_type_info_w_through_the_dll`
+### `sdk/abi-tests/tests/catalog_type_info.rs::get_type_info_w_through_the_dll`
 
-Mirror `get_type_info_through_the_dll` (line 10) for the assertions and the
-setup/cleanup of `tables_w_through_the_dll` (line 818) for handle lifetime.
-Add:
+Mirror `get_type_info_through_the_dll` (line 14) for the assertions and the
+setup/cleanup of `tables_w_through_the_dll` for handle lifetime. Add:
 
 - `type GetTypeInfoWFn = unsafe extern "system" fn(SqlHandle, i16) -> SqlReturn;`
-  — identical to the existing `GetTypeInfoFn` (line 209) — and resolve
+  — identical to the existing `GetTypeInfoFn` — and resolve
   `b"SQLGetTypeInfoW\0"`. The symbol is added to
   `sdk/abi-tests/exported-symbols.txt` beside `"SQLGetTypeInfo"`.
 - Reuse the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
   `GetDiagRecFn`, `DriverConnectFn`, `DisconnectFn`, `GetTypeInfoFn` (ANSI,
   for parity), `NumResultColsFn`, `DescribeColFn`, `ColAttributeFn`,
   `FetchFn`, `GetDataFn`, `CloseCursorFn`, `RowCountFn`, `ExecDirectFn`,
-  `PrepareFn`, `ExecuteFn`, and `GetFunctionsFn`; reuse `wide(...)` and
-  `diagnostic_state(...)`.
+  `PrepareFn`, `ExecuteFn`, `GetFunctionsFn`, `SetStmtAttrFn`, and
+  `FetchScrollFn`; reuse `wide(...)` and `diagnostic_state(...)`.
+- The test runs twice or in two halves: the **fallback** steps (1-10) with
+  `EnvGuard` setting `MOCK_SIDECAR_TYPE_INFO=0` and asserting the report has no
+  `request get_type_info`; the **sidecar-backed** steps (11-24) against the
+  mock default with `EnvGuard` setting `MOCK_SIDECAR_REPORT` to a temp file and
+  `MOCK_SIDECAR_MODE` per mode (clearing both at cleanup). Reuse the
+  `EnvGuard`/`DriverConfigFixture::with_sidecar` pattern of
+  `catalog_procedures_privileges.rs`.
 
-**There is NO `MOCK_SIDECAR_REPORT` step and no frame counting.** The call is
-host-local and sends nothing to the sidecar; unlike `tables_w_through_the_dll`
-there is no `get_tables` frame to count and no `MOCK_SIDECAR_MODE`/`SQLSTATE`
-step (the function has no sidecar rejection or transport-failure path). The
-only mock interaction is the DSN=mock handshake at connect.
+Setup: allocate the ENV, set `SQL_ATTR_ODBC_VERSION` to 3 (and to 2 for the
+ODBC 2.x step), allocate the DBC, `SQLDriverConnect` with `DSN=mock;`
+(`SQL_NTS` -3, 128-byte output), allocate one STMT.
 
-Setup: allocate the ENV, set `SQL_ATTR_ODBC_VERSION` to 3, allocate the DBC,
-`SQLDriverConnect` with `DSN=mock;` (`SQL_NTS` -3, 128-byte output), allocate
-one STMT.
+Fallback (`MOCK_SIDECAR_TYPE_INFO=0`):
 
 1. **All types.** `SQLGetTypeInfoW(stmt, 0)` -> `SQL_SUCCESS`;
-   `SQLNumResultCols` 19; fetch seven rows, reading column 2 with
+   `SQLNumResultCols` 19; fetch 18 rows, reading column 2 with
    `SQL_C_SLONG` and asserting the `DATA_TYPE` sequence
-   `[-9, -7, 3, 4, 8, 12, 93]`; on the first row read column 1 with
-   `SQL_C_CHAR` -> indicator 8 and `nvarchar\0`; the eighth `SQLFetch` is
-   `SQL_NO_DATA`; `SQLRowCount` `-1`; ANSI `SQLGetDiagRec(stmt, 1, ...)` is
-   `SQL_NO_DATA` (diagnostics cleared); `SQLCloseCursor` `SQL_SUCCESS`.
+   `[-9, -8, -7, -5, -3, 1, 3, 4, 5, 7, 8, 9, 10, 11, 12, 91, 92, 93]`; on the
+   first row read column 1 with `SQL_C_CHAR` -> indicator 9 and `wvarchar\0`;
+   the nineteenth `SQLFetch` is `SQL_NO_DATA`; `SQLRowCount` `-1`; ANSI
+   `SQLGetDiagRec(stmt, 1, ...)` is `SQL_NO_DATA` (diagnostics cleared);
+   `SQLCloseCursor` `SQL_SUCCESS`; the report has no `request get_type_info`.
 2. **Basic type.** `SQLGetTypeInfoW(stmt, 4)` -> `SQL_SUCCESS`; 19 columns;
    one row, column 1 `integer`, column 2 `4`; `SQLFetch` then `SQL_NO_DATA`;
    row count `-1`; close.
 3. **Valid but unsupported.** `SQLGetTypeInfoW(stmt, 101)` ->
    `SQL_SUCCESS`; 19 columns; `SQLFetch` `SQL_NO_DATA`; `SQLRowCount` `0`;
-   close. (Optionally repeat with `SQL_SMALLINT` 5, another valid unsupported
-   code.)
+   close. (Optionally repeat with `SQL_LONGVARBINARY` -4, another valid
+   unsupported code.)
 4. **Invalid type.** Idle statement, `SQLGetTypeInfoW(stmt, 9999)` ->
    `SQL_ERROR`, `diagnostic_state` `HY004`; `SQLNumResultCols` -> `SQL_ERROR`
    (nothing installed), `diagnostic_state` `HY010`; then `SQLGetTypeInfoW(stmt,
@@ -446,7 +525,7 @@ one STMT.
    column 2 -> `DATA_TYPE`, type 5 (`SQL_SMALLINT`), `SQL_NO_NULLS`;
    column 3 -> `COLUMN_SIZE`, type 4 (`SQL_INTEGER`), `SQL_NULLABLE`; `SQLColAttribute` column 2 `SQL_DESC_CONCISE_TYPE` -> 5;
    column 1 `SQL_DESC_COUNT` -> 19; `SQLFetch`; `SQLGetData(1, SQL_C_WCHAR)`
-   -> indicator 16 and UTF-16LE `nvarchar` (proving wide access is a C target,
+   -> indicator 16 and UTF-16LE `wvarchar` (proving wide access is a C target,
    not a wider result set); close. Do not assert `SQL_VARCHAR` became
    `SQL_WVARCHAR`.
 9. **Function id.** ANSI `SQLGetFunctions(dbc, 47, &mut supported)` ->
@@ -461,33 +540,84 @@ one STMT.
     `SQL_INVALID_HANDLE`. No diagnostic is posted; these handles are invalid,
     so `SQLGetDiagRec` cannot read one.
 
+Sidecar-backed (mock default, `supports_type_info` true; clear
+`MOCK_SIDECAR_TYPE_INFO`):
+
+11. **ODBC 3.x table.** `SQLGetTypeInfoW(stmt, 0)` -> `SQL_SUCCESS`; 19
+    columns; 15 rows (12 non-datetime + 91/92/93) installed verbatim; row
+    count `-1`; close; the report contains `request get_type_info`.
+12. **ODBC 2.x table.** Set `SQL_ATTR_ODBC_VERSION` to 2 before allocating
+    the DBC; `SQLGetTypeInfoW(stmt, 0)` -> `SQL_SUCCESS`; 15 rows (12 + 9/10/11);
+    `SQL_REAL` `COLUMN_SIZE` 24 and `SQL_FLOAT`/`SQL_DOUBLE` 53 (no host
+    remap); close.
+13. **Distinct multi-page table.** `MOCK_SIDECAR_MODE=type-info-distinct`:
+    `SQLGetTypeInfoW(stmt, 0)` -> `SQL_SUCCESS`; the driver-specific code and
+    >500 rows; `SQLFetch` past the first page sends `FetchRequest` and returns
+    the remaining rows; row count `-1`; the report has `request get_type_info`
+    and `request fetch`.
+14. **Valid-unsupported codes.** 101, -80, 144, 6, -6 each -> `SQL_SUCCESS`;
+    19 columns; zero rows; row count `0`.
+15. **Invalid type.** 9999 -> `SQL_ERROR`/`HY004` from the backend; a prepared
+    statement stays prepared (a following `SQLExecute` is not `HY010` solely
+    because of the rejected call).
+16. **Backend failure.** `MOCK_SIDECAR_MODE=type-info-fail`: prepare, call ->
+    `SQL_ERROR` with the backend SQLSTATE; prepared state preserved;
+    `SQLNumResultCols` still reports the prepared count.
+17. **Missing `Result`.** `MOCK_SIDECAR_MODE=type-info-no-result`:
+    `SQL_ERROR`/`HY000`; local state cleared (`SQLExecute` -> `HY010`).
+18. **Malformed page.** `MOCK_SIDECAR_MODE=type-info-malformed-page`:
+    `SQL_ERROR`/`HY000`; local state cleared.
+19. **Timeout.** `SQL_ATTR_QUERY_TIMEOUT` set to 1 with
+    `MOCK_SIDECAR_MODE=hang-get-type-info`: `SQL_ERROR`/`HYT00`; local state
+    cleared; the session stays usable.
+20. **Cancel.** `MOCK_SIDECAR_MODE=cancel-get-type-info` and issue
+    `SQLCancel`; the in-flight call returns `SQL_ERROR`/`HY008`; local state
+    cleared.
+21. **Transport failure.** `MOCK_SIDECAR_MODE=die-after-connect`:
+    `SQL_ERROR`/`08S01`; the sidecar is shut down.
+22. **Static cursor and bookmarks.** `MOCK_SIDECAR_MODE=type-info-static`:
+    set `SQL_ATTR_CURSOR_TYPE` static and `SQL_ATTR_USE_BOOKMARKS` on;
+    `SQLGetTypeInfoW` opens the snapshot; `SQLFetchScroll(SQL_FETCH_BOOKMARK)`
+    positions from a `Row.bookmark`; column 0 reads the bookmark.
+23. **Warning reply.** `MOCK_SIDECAR_MODE=type-info-warn`:
+    `SQL_SUCCESS_WITH_INFO` with the diagnostic; the catalog is installed.
+24. **ANSI parity.** ANSI `SQLGetTypeInfo(stmt, 0)` in the same capability
+    state sends the identical `GetTypeInfoRequest` and installs the identical
+    19 columns and rows; close.
+
 Cleanup: free the live statement only before disconnect (after disconnect the
-handle is already invalid), free the DBC and ENV under the config lock, and
-remove `FLEX_ODBC_CONFIG`. Mirror `tables_w_through_the_dll`'s cleanup order.
+handle is already invalid), free the DBC and ENV under the config lock, remove
+`FLEX_ODBC_CONFIG`, and clear `MOCK_SIDECAR_TYPE_INFO`, `MOCK_SIDECAR_MODE`,
+and `MOCK_SIDECAR_REPORT` via the `EnvGuard`. Mirror
+`tables_w_through_the_dll`'s cleanup order.
 
 ### Unit tests
 
-None required. The seven basic rows, the 19 columns and their types, the
+None required. The fallback's 18 rows, the 19 columns and their types, the
 ordering, the empty-result rule, and `HY004` are already pinned by the
-`type_info.rs` tests (`all_types_returns_the_nineteen_columns_and_seven_ordered_rows`,
+`type_info.rs` tests
+(`all_types_returns_the_nineteen_columns_and_eighteen_ordered_rows`,
 `the_column_types_follow_the_reference`,
 `a_basic_type_returns_only_its_own_row`,
+`the_approximate_numeric_rows_report_binary_precision`,
 `a_valid_unsupported_type_returns_an_empty_result_set`,
 `an_invalid_type_is_rejected`,
-`the_timestamp_row_reports_the_datetime_family_and_subcode`). The wide export
+`the_timestamp_rows_report_the_datetime_family_and_subcode`). The wide export
 adds no new helper, so no new unit test is needed. If implementation needs a
 new helper, the fixture is frozen: stop and route it through the architect.
 
 ### ANSI tests this spec mirrors
 
-- `sdk/abi-tests/tests/catalog.rs::get_type_info_through_the_dll` (the
-  19-column catalog, the seven rows, the first-row `nvarchar`, the basic type,
-  the valid-unsupported empty result, `HY004`, the open-cursor gate, and the
-  invalid handles through the DLL).
+- `sdk/abi-tests/tests/catalog_type_info.rs::get_type_info_through_the_dll`
+  (the 19-column catalog, the 18 fallback rows, the first-row `wvarchar`, the
+  basic type, the valid-unsupported empty result, `HY004`, the open-cursor
+  gate, and the invalid handles through the DLL).
 - `test-harness/tests/statement_get_type_info.rs::statement_get_type_info`
-  (the full catalog IRD metadata, the seven types, the empty result set, the
-  invalid type, the prepared-state clearing, and the invalid handles through
-  the host).
+  (the full catalog IRD metadata, the fallback and sidecar-backed tables, the
+  empty result set, the invalid type, the prepared-state clearing, and the
+  invalid handles through the host); the ADR 0026 Slice 1 test plan in
+  `docs/test-specs/phase-4/sql-get-type-info.md` lists the sidecar-backed
+  scenarios the wide form shares.
 - Captured replay scenarios (unchanged): `get_type_info_all_types`,
   `get_type_info_integer`, `get_type_info_decimal`, `get_type_info_double`,
   `get_type_info_bit`, `get_type_info_varchar`, `get_type_info_wvarchar`,
@@ -506,10 +636,13 @@ new helper, the fixture is frozen: stop and route it through the architect.
 - Replay test location and scenario filter: unchanged
   (`test-harness/tests/function_baselines.rs`, flex/portable set). The
   `replayable_scenarios_are_the_expected_set` list is unchanged.
-- Every existing `get_type_info_*` scenario keeps its outcome: the fourteen
-  flex/portable ones replay green, `get_type_info_null_handle` stays `dm` and
-  is never replayed. `SQLGetTypeInfoW` does not touch the capture or the ANSI
-  result.
+- Every existing `get_type_info_*` scenario keeps its outcome: the fifteen
+  flex/portable ones replay green in both capability states (fallback with
+  `MOCK_SIDECAR_TYPE_INFO=0`, sidecar-backed with the mock default), and
+  `get_type_info_null_handle` stays `dm` and is never replayed.
+  `SQLGetTypeInfoW` does not touch the capture or the ANSI result. The ADR
+  0026 Slice 1 spec revision changes no scenario, `REQUIRED_SCENARIOS` entry,
+  golden-list entry, or baseline.
 - `PENDING_REPLAY` entries this spec adds or removes: none.
   `set_env_attr_invalid_attribute`, `connect_empty_connection_string`, and
   `diag_rec_iteration` are unchanged.
@@ -521,28 +654,46 @@ new helper, the fixture is frozen: stop and route it through the architect.
   is available to the simulator, that fixture entry stays a known-missing
   probe until the simulator's wide/ANSI mapping is extended; this spec does
   not change it.
-- Per-scenario outcome table (all rows are ABI/host-local, not
+- Per-scenario outcome table (all rows are ABI scenarios, not
   `ScenarioDefinition`s, so none enters the replay set; each must pass its ABI
-  step when implemented):
+  step when implemented). The fallback rows (1-10) run with
+  `MOCK_SIDECAR_TYPE_INFO=0`; the sidecar-backed rows (11-24) run against the
+  mock default:
 
 | Scenario | Replay set membership | Outcome |
 |---|---|---|
-| `get_type_info_w_all_types` | none | ABI green required (step 1) |
-| `get_type_info_w_basic_type` | none | ABI green required (step 2) |
-| `get_type_info_w_valid_unsupported_type` | none | ABI green required (step 3) |
-| `get_type_info_w_invalid_type` | none | ABI green required (step 4) |
-| `get_type_info_w_open_cursor` | none | ABI green required (step 5) |
-| `get_type_info_w_clears_prepared_state` | none | ABI green required (step 6) |
-| `get_type_info_w_matches_ansi` | none | ABI green required (step 7) |
-| `get_type_info_w_result_metadata` | none | ABI green required (step 8) |
+| `get_type_info_w_all_types` | none | ABI green required (step 1, fallback) |
+| `get_type_info_w_basic_type` | none | ABI green required (step 2, fallback) |
+| `get_type_info_w_valid_unsupported_type` | none | ABI green required (step 3, fallback) |
+| `get_type_info_w_invalid_type` | none | ABI green required (step 4, fallback) |
+| `get_type_info_w_open_cursor` | none | ABI green required (step 5, both paths) |
+| `get_type_info_w_clears_prepared_state` | none | ABI green required (step 6, fallback) |
+| `get_type_info_w_matches_ansi` | none | ABI green required (step 7, fallback) |
+| `get_type_info_w_result_metadata` | none | ABI green required (step 8, fallback) |
 | `get_type_info_w_get_functions_id` | none | ABI green required (step 9) |
 | `get_type_info_w_invalid_handles` | none (`dm`-reference-only) | ABI green required (step 10) |
+| `get_type_info_w_sidecar_odbc3` | none | ABI green required (step 11) |
+| `get_type_info_w_sidecar_odbc2` | none | ABI green required (step 12) |
+| `get_type_info_w_sidecar_distinct_multipage` | none | ABI green required (step 13) |
+| `get_type_info_w_sidecar_valid_unsupported` | none | ABI green required (step 14) |
+| `get_type_info_w_sidecar_invalid_type` | none | ABI green required (step 15) |
+| `get_type_info_w_sidecar_failure` | none | ABI green required (step 16) |
+| `get_type_info_w_sidecar_missing_result` | none | ABI green required (step 17) |
+| `get_type_info_w_sidecar_malformed_page` | none | ABI green required (step 18) |
+| `get_type_info_w_sidecar_timeout` | none | ABI green required (step 19) |
+| `get_type_info_w_sidecar_cancel` | none | ABI green required (step 20) |
+| `get_type_info_w_sidecar_transport` | none | ABI green required (step 21) |
+| `get_type_info_w_sidecar_static_bookmarks` | none | ABI green required (step 22) |
+| `get_type_info_w_sidecar_success_with_info` | none | ABI green required (step 23) |
+| `get_type_info_w_sidecar_matches_ansi` | none | ABI green required (step 24) |
 
 - Assertions: direct `assert_eq!` in the ABI test for the return code, the
   `SQLNumResultCols`/`SQLFetch`/`SQLGetData`/`SQLRowCount` result shape, the
   `SQLDescribeCol`/`SQLColAttribute` metadata, the `SQLGetFunctions` answer,
-  and untouched state; `diagnostic_state` for `HY004`, `24000`, and `HY010`
-  (on the following `SQLExecute`). No `step_matches` changes.
+  the report lines (`request get_type_info`, `request fetch`, no request in
+  the fallback), and untouched state; `diagnostic_state` for `HY004`, `24000`,
+  `HY000`, `HYT00`, `HY008`, `08S01`, and `HY010` (on the following
+  `SQLExecute`). No `step_matches` changes.
 
 ## Shared-file updates (coder)
 
@@ -572,11 +723,13 @@ agree, verified by counting rather than by trusting this paragraph.
   (line 1); add a `SQLGetTypeInfoW` row after `SQLGetTypeInfo` (line 56) with:
   no wide arguments (identical `(SQLHSTMT, SQLSMALLINT)` signature), the
   identical 19-column result set with `SQL_VARCHAR` character columns, the
-  `SQL_ALL_TYPES` seven rows in `DATA_TYPE` order, the valid-unsupported empty
-  result with row count 0, `HY004` for an invalid type with the statement
-  unchanged, the open-cursor `24000` gate before type validation, the cleared
-  prepared state (`SQLExecute` -> `HY010`), the execute row-count rule, and
-  wide access via `SQL_C_WCHAR`; reference-derived, ABI
+  fallback's `SQL_ALL_TYPES` 18 rows in `DATA_TYPE` order (and the
+  sidecar-backed backend table when `supports_type_info` is advertised), the
+  valid-unsupported empty result with row count 0, `HY004` for an invalid type
+  with the statement unchanged (fallback) or the backend rejection
+  (sidecar-backed), the open-cursor `24000` gate before type validation, the
+  cleared prepared state (`SQLExecute` -> `HY010`), the execute row-count rule,
+  and wide access via `SQL_C_WCHAR`; reference-derived, ABI
   `get_type_info_w_through_the_dll`. Extend the no-capture note (lines 95-102)
   from ten to eleven wide entrypoints and name `SQLGetTypeInfoW`; state that it
   has no `SQLWCHAR` argument and installs the identical result set.
@@ -609,11 +762,13 @@ agree, verified by counting rather than by trusting this paragraph.
   19, 41, 45, 47, 54, 1010, and 1011)". Id 47 is a new shared id; if
   `SQLColumnsW` (id 40) has merged, the list is the architect's twelve (6, 7,
   8, 11, 19, 40, 41, 45, 47, 54, 1010, 1011) and the export count is 48.
-- `sdk/src/odbc/ffi/statement.rs`: add `SQLGetTypeInfoW` beside the ANSI
-  entrypoint. Keep **its own** `guard_with_handle` (c6ed444); factor the body
-  into an unguarded helper taking `(statement_handle, data_type)` if desired.
-  Same handle/connection/diagnostics/cursor/type/install order; no new
-  protocol, no length checks.
+- `sdk/src/odbc/ffi/statement/catalog.rs`: `SQLGetTypeInfoW` lives beside the
+  ANSI entrypoint. Keep **its own** `guard_with_handle` (c6ed444); factor the
+  body into an unguarded helper taking `(statement_handle, data_type)` if
+  desired. Same handle/connection/diagnostics/cursor/type/install order; no
+  length checks. ADR 0026 Slice 1 changes the shared body once (capability
+  gate, `GetTypeInfoRequest`, unmapped install, state rules) for both forms;
+  the wide form adds no width-specific protocol.
 - `.claude/rules/odbc-behavior.md` (outside this spec's edit scope; describe
   only): the `SQLGetTypeInfo` paragraph ends "The wide entrypoint is Phase 5."
   Replace it with `SQLGetTypeInfoW` (identical `(SQLHSTMT, SQLSMALLINT)`
@@ -636,11 +791,14 @@ agree, verified by counting rather than by trusting this paragraph.
 - **No SQL Server capture exists** for `SQLGetTypeInfoW`; the ANSI
   `get_type_info_*` captures and the direct-FFI ABI test are the only oracle.
   The capture-based replay set is unchanged.
-- **`SQLGetTypeInfo` is host-local, so no sidecar state is testable.** Unlike
-  `SQLTablesW`/`SQLColumnsW` there is no `get_type_info` frame, no
-  `MOCK_SIDECAR_REPORT` step, no rejection mapping, and no transport-failure
-  path; the only mock interaction is the connect handshake. This is by design,
-  not a deferred item.
+- **`SQLGetTypeInfo` is capability-gated (ADR 0026), shared by the wide form.**
+  With `HelloResponse.supports_type_info` false/absent the call is host-local
+  (no frame, no rejection/transport path); with the bit true the host sends
+  `GetTypeInfoRequest` and the backend owns the rows, filtering, ordering,
+  version family, and rejection SQLSTATEs. The fallback remains until Slice 2;
+  the fallback assertions run with `MOCK_SIDECAR_TYPE_INFO=0` and the
+  sidecar-backed assertions against the mock default. This spec's earlier
+  "host-local, no sidecar state testable" note applied before Slice 1.
 - **The `HY010` in the prepared-state scenario is `SQLExecute`'s.** The
   reference's `HY010` row (async/streamed parameters) is unreachable through
   this function; the spec reads the following `SQLExecute`'s `HY010` to prove

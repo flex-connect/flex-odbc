@@ -49,6 +49,24 @@ fn read_supports_raw_sql() -> bool {
     supports_raw_sql
 }
 
+/// Allocate an environment, read the decoded `supports_type_info` bit, then
+/// free it.
+fn read_supports_type_info() -> bool {
+    let env = alloc_env();
+    let supports_type_info = {
+        let environment =
+            flex_odbc::odbc::handles::get_env(flex_odbc::odbc::handles::EnvId::from(env as usize))
+                .expect("environment");
+        environment.capabilities().supports_type_info
+    };
+    assert_eq!(
+        free_handle(SQL_HANDLE_ENV, env),
+        SQL_SUCCESS,
+        "SQLFreeHandle(ENV)"
+    );
+    supports_type_info
+}
+
 #[test]
 fn sidecar_capabilities() {
     let config = SidecarConfig::new(std::path::Path::new(MOCK));
@@ -74,4 +92,12 @@ fn sidecar_capabilities() {
     assert!(read_supports_raw_sql());
     config.clear_mode();
     assert!(!read_supports_raw_sql());
+
+    // `supports_type_info` is advertised by default (ADR 0026) and withheld by
+    // `MOCK_SIDECAR_TYPE_INFO=0`.
+    assert!(read_supports_type_info());
+    config.set_env("MOCK_SIDECAR_TYPE_INFO", "0");
+    assert!(!read_supports_type_info());
+    config.set_env("MOCK_SIDECAR_TYPE_INFO", "1");
+    assert!(read_supports_type_info());
 }

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 /// The governed `Request.body` entries (ADR 0007 §4a).
-const GOVERNED: [&str; 23] = [
+const GOVERNED: [&str; 24] = [
     "connect",
     "prepare",
     "execute",
@@ -25,6 +25,7 @@ const GOVERNED: [&str; 23] = [
     "set_pos",
     "more_results",
     "enumerate",
+    "get_type_info",
 ];
 
 /// The exempt `Request.body` entries (ADR 0007 §4a).

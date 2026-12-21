@@ -73,6 +73,9 @@ message Request {
         // Sent only when the sidecar advertised
         // `HelloResponse.supports_enumeration`.
         EnumerateRequest enumerate = 43;
+        // Backend-owned SQL type catalog (ADR 0026). Sent only when the
+        // sidecar advertised `HelloResponse.supports_type_info`.
+        GetTypeInfoRequest get_type_info = 44;
     }
 }
 
@@ -106,6 +109,7 @@ message HelloRequest {
     bool supports_bookmarks = 10; // the host can send bookmark fetches and reads Row.bookmark
     bool supports_set_pos = 11; // the host can send SetPosRequest
     bool supports_enumeration = 12; // the host can send EnumerateRequest
+    bool supports_type_info = 13; // the host can send GetTypeInfoRequest
     bool supports_certificate_auth = 14; // the host can send CertificateAuth
     bool supports_get_info_advertisement = 15; // the host reads HelloResponse.get_info_values (ADR 0028)
 }
@@ -131,6 +135,7 @@ message HelloResponse {
     bool supports_enumeration = 15; // the sidecar can answer EnumerateRequest
     bool supports_wide_decimal = 16; // the sidecar reads/writes DecimalValue.unscaled_be
     bool supports_raw_sql = 17; // the sidecar accepts raw SQL text and owns dialect handling
+    bool supports_type_info = 18; // the sidecar can answer GetTypeInfoRequest (ADR 0026)
     bool supports_get_info_advertisement = 20; // the sidecar populates get_info_values (ADR 0028)
     repeated GetInfoValue get_info_values = 21; // environment-scoped SQLGetInfo values (ADR 0028)
 }

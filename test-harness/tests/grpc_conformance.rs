@@ -23,7 +23,8 @@ use flex_odbc_proto::{
 };
 use flex_odbc_rust_sample::CUSTOMER_TYPES_SQL;
 use flex_odbc_test_harness::function_baseline_replay::{
-    CallAttribution, baseline_expects_success, call_attribution, skip_for_unsupported,
+    CallAttribution, baseline_expects_success, call_attribution, call_attribution_with_type_info,
+    skip_for_unsupported,
 };
 use flex_odbc_test_harness::grpc_conformance::{
     GrpcConfig, GrpcConfigOptions, Pki, StubCall, StubFactory, WAIT, start_csv_server,
@@ -1634,7 +1635,15 @@ fn skip_predicate_attribution_and_state() {
     assert_eq!(call_attribution("SQLGetData"), HostLocal);
     assert_eq!(call_attribution("SQLBindCol"), HostLocal);
     assert_eq!(call_attribution("SQLGetFunctions"), HostLocal);
-    assert_eq!(call_attribution("SQLGetTypeInfo"), HostLocal);
+    assert_eq!(call_attribution("SQLGetTypeInfo"), Sidecar);
+    assert_eq!(
+        call_attribution_with_type_info("SQLGetTypeInfo", true),
+        Sidecar
+    );
+    assert_eq!(
+        call_attribution_with_type_info("SQLGetTypeInfo", false),
+        HostLocal
+    );
     assert_eq!(call_attribution("SQLBrowseConnect"), HostLocal);
     assert_eq!(call_attribution("SQLExecDirect"), HostPreRoundTrip);
     assert_eq!(call_attribution("SQLExecute"), HostPreRoundTrip);

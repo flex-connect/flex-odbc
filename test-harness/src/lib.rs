@@ -186,6 +186,7 @@ impl SidecarConfig {
             "MOCK_SIDECAR_GET_INFO_VALUES",
             "MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES",
             "MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED",
+            "MOCK_SIDECAR_TYPE_INFO",
             "MOCK_SIDECAR_CALL_TIMEOUT_MS",
         ] {
             env.remove(name);

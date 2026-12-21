@@ -370,6 +370,10 @@ mod tests {
             hello.supports_cancel,
             "the backend observes the per-call token"
         );
+        assert!(
+            hello.supports_type_info,
+            "the backend serves the type-info catalog"
+        );
 
         let alloc_env = session.call(
             request(2, request::Body::AllocEnv(Default::default())),

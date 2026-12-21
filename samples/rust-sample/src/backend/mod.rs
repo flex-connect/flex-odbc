@@ -5,6 +5,7 @@ mod csv_backend;
 mod customer_types_provider;
 mod held_token;
 mod longvarchar_200kb_provider;
+mod type_info;
 
 use flex_odbc_proto::{
     AttributeResponse, AuthMaterial, DescribeParamResponse, GetInfoResponse, OAuth2Auth,
@@ -174,6 +175,16 @@ pub trait Backend {
     ) -> OperationResponse {
         ResponseFactory::failure("HYC00", "SQLSetPos is not supported")
     }
+
+    /// Return the data source's type catalog, replacing the statement's query
+    /// state with the catalog cursor (ADR 0026).
+    fn get_type_info(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        data_type: i32,
+        max_rows: u32,
+    ) -> OperationResponse;
 
     /// Return the tables matching the four catalog filters, replacing the
     /// statement's query state with the catalog cursor.
