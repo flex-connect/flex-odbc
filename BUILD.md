@@ -311,6 +311,51 @@ from the extracted root with `FLEX_ODBC_TEST_DATA` and
 failure. CI's `Developer bundle build` job builds the bundle and uploads it as
 the `flex-odbc-dev-bundle` artifact.
 
+### Release
+
+The release workflow `.github/workflows/release.yml` (`Release`) publishes the
+Windows installer (MSI) and the developer bundle from a `v<version>` tag.
+
+Procedure:
+
+1. Bump the workspace version in `Cargo.toml` (`[workspace.package] version`)
+   and commit.
+2. Tag the commit `v<version>` and push the tag:
+   `git push origin v<version>`.
+
+Tag/version rule: `v<version>` maps to `<version>`, which must be numeric
+`x.y.z` or `x.y.z.w` and must equal the `Cargo.toml` version. A mismatch or a
+non-matching tag fails the workflow.
+
+The workflow builds the release DLLs, the MSI via
+`scripts/build-installer.ps1`, and the developer bundle via
+`scripts/build-dev-bundle.ps1` from the same tag, runs
+`scripts/test-dev-bundle.ps1 -RequireRun` and
+`scripts/test-installer.ps1 -RequireRun`, and creates a GitHub release with
+four assets:
+
+- `flex-odbc-<version>-x64.msi`
+- `flex-odbc-<version>-x64.msi.sha256`
+- `flex-odbc-<version>-dev-x64.zip`
+- `flex-odbc-<version>-dev-x64.zip.sha256`
+
+Dry run: run the `Release` workflow manually (`workflow_dispatch`). It derives
+the version from `Cargo.toml`, builds and tests the same artifacts, uploads the
+`flex-odbc-release` artifact, and skips GitHub release creation.
+
+Verification: each `.sha256` file is one ASCII line
+`<lowercase sha256>  <filename>`; verify with
+`Get-FileHash -Algorithm SHA256` (or `certutil -hashfile`) against the
+downloaded asset.
+
+Signing: optional. The workflow signs the MSI when the repository secret
+`SIGNING_PFX_BASE64` (base64-encoded PFX) is configured, with optional
+`SIGNING_PFX_PASSWORD` for a password-protected PFX; when the PFX secret is
+absent the MSI is unsigned and the workflow succeeds. Signing material is
+operator-owned and never committed; the workflow removes temporary signing
+material. The developer bundle is not signed. The default timestamp URL is
+`http://timestamp.digicert.com`.
+
 ### `SQLGetInfo` overrides
 
 The same driver key may override the values the host answers itself by adding

@@ -590,6 +590,38 @@ retry and no reconnect after any of these failures.
   mode has nothing to rotate: each spawn mints a fresh token and certificate,
   and a relaunch after an idle stop picks them up.
 
+## Release
+
+The release workflow `.github/workflows/release.yml` publishes the Windows
+installer (MSI) and the developer bundle from a `v<version>` tag. The GitHub
+release carries four assets:
+
+- `flex-odbc-<version>-x64.msi`
+- `flex-odbc-<version>-x64.msi.sha256`
+- `flex-odbc-<version>-dev-x64.zip`
+- `flex-odbc-<version>-dev-x64.zip.sha256`
+
+Verify the downloaded assets against the `.sha256` files: each is one ASCII
+line `<lowercase sha256>  <filename>`; check with
+`Get-FileHash -Algorithm SHA256` or `certutil -hashfile`.
+
+The MSI installs the release driver (`flex_odbc.dll`, `flex_odbc_setup.dll`);
+the developer bundle ships `flex_odbc_test.dll` for `--dll` + `--sidecar`
+runs; the MSI-installed release driver is for `--dm` runs (see
+[Operations and verification](#operations-and-verification)).
+
+Signing is optional and operator-owned: the workflow signs the MSI when
+`SIGNING_PFX_BASE64` (and optionally `SIGNING_PFX_PASSWORD`) is configured;
+unsigned builds are allowed; signing material is never committed; the
+developer bundle is not signed.
+
+Dry run: `workflow_dispatch` derives the version from `Cargo.toml`, builds and
+tests the artifacts, uploads the `flex-odbc-release` artifact, and skips
+release creation.
+
+Procedure summary: bump `Cargo.toml`, commit, tag `v<version>`, push the tag.
+See [BUILD.md](../../BUILD.md#release) for the full procedure.
+
 ## Documentation follow-ups
 
 - `docs/architecture/code-map.md` and `docs/architecture/design-review.md` are
