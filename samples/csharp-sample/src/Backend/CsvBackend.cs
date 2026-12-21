@@ -9,8 +9,9 @@ using FlexOdbc.Sidecar.CSharp.View;
 namespace FlexOdbc.Sidecar.CSharp.Backend;
 
 /// <summary>
-/// The reduced CSV starter: one all-types fixture query and <c>HYC00</c> for
-/// every other data operation (ADR 0015 decision 6). It never answers
+/// The reduced CSV starter: the <c>customer_types</c> and
+/// <c>longvarchar_200kb</c> fixture queries and <c>HYC00</c> for every other
+/// data operation (ADR 0015 decision 6). It never answers
 /// <c>IM001</c>, the Driver Manager's classification, because this sample has
 /// no Driver Manager in front of it.
 /// </summary>

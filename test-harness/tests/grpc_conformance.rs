@@ -253,17 +253,19 @@ fn grpc_query_tier_matches_the_captured_baselines() {
     let cases: Vec<_> = query_baselines::query_cases()
         .expect("query baselines load")
         .into_iter()
-        .filter(|case| case.name == "customer_types")
+        .filter(|case| case.name == "customer_types" || case.name == "longvarchar_200kb")
         .collect();
-    assert_eq!(cases.len(), 1, "the starter implements one query case");
+    assert_eq!(cases.len(), 2, "the starter implements two query cases");
     let outcomes = query_baseline_replay::run_query_cases(&driver, &cases);
-    assert_eq!(outcomes.len(), 1, "only the starter case runs");
-    assert!(
-        outcomes[0].result.is_ok(),
-        "{}: {:?}",
-        outcomes[0].name,
-        outcomes[0].result
-    );
+    assert_eq!(outcomes.len(), 2, "only the starter cases run");
+    for outcome in &outcomes {
+        assert!(
+            outcome.result.is_ok(),
+            "{}: {:?}",
+            outcome.name,
+            outcome.result
+        );
+    }
 }
 
 #[test]

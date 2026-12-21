@@ -21,7 +21,7 @@ param(
     [string]$SidecarPrefix = '',
     [Parameter(ParameterSetName = 'Run', Mandatory)]
     [string]$SidecarPath,
-    # Opt-in starter-tier switch: runs the lifecycle and one query case instead
+    # Opt-in starter-tier switch: runs the lifecycle and the query cases instead
     # of the full function-replay wave (ADR 0015). The mock and the Java sample
     # are strict and leave it off.
     [Parameter(ParameterSetName = 'Run')]
@@ -137,13 +137,14 @@ function Invoke-SelfTest {
             # strict mock. A forwarded --replay --allow-unsupported would print
             # the strict-sidecar message, so this probe pins both the
             # query-bearing selection and the dropped replay wave.
-            $starterArgs = Get-StarterQueryArgs -Case @('customer_types')
+            $starterArgs = Get-StarterQueryArgs -Case @('customer_types', 'longvarchar_200kb')
             $exitCode = Invoke-SampleHarness -Harness $harness -Mode library -SidecarCommand $sidecar `
                 -ExtraArgs $starterArgs `
                 -RedirectStandardOutput $stdout -RedirectStandardError $stderr
             $output = (@(Get-Content -LiteralPath $stdout -ErrorAction SilentlyContinue) +
                        @(Get-Content -LiteralPath $stderr -ErrorAction SilentlyContinue)) -join "`n"
             if (($exitCode -ne 0) -or -not $output.Contains('PASS  customer_types') -or
+                -not $output.Contains('PASS  longvarchar_200kb') -or
                 $output.Contains('declares no unimplemented functions')) {
                 Write-Output 'self-test starter-mode: the query-only starter path did not run cleanly'
                 Write-Output ("  exit {0}: {1}" -f $exitCode, $output)
@@ -177,7 +178,7 @@ $path = Join-Path $workspace $SidecarPath
 $sidecar = New-SidecarCommandLine -Prefix $SidecarPrefix -Path $path
 
 # The base invocation with no tier flag is the unified run. Starter mode runs
-# one query case and no function-replay wave; strict acceptance runs the
+# the query cases and no function-replay wave; strict acceptance runs the
 # unified form with --strict-acceptance; every other form runs the unified
 # tiers with the caller's case selection.
 if ($StrictAcceptance -and $AllowUnsupported) {

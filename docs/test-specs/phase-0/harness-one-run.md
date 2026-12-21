@@ -100,7 +100,7 @@ lines stay. The summary lines are the machine surface scripts and CI parse.
 ### Documented exceptions (not defects)
 
 - The reduced Rust/C# starter jobs and the ABI/in-process query tier keep using
-  `--queries --case customer_types`.
+  `--queries --case customer_types --case longvarchar_200kb`.
 - The Java sample job stays on `--replay --queries --parameters` (ADR 0015 §8:
   the extended bar is the follow-on Java epic).
 

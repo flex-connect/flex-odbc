@@ -272,6 +272,58 @@ public class CsvBackendTests
     }
 
     [Fact]
+    public void LongVarchar200KbProviderHandlesCancelAndEmptyPages()
+    {
+        var provider = new LongVarchar200KbPageProvider();
+        Assert.Equal(1, provider.RowCount);
+
+        // A cancel observed before the row is built returns null.
+        Assert.Null(provider.FetchPage(0, 2, new CountingCancel(1)));
+
+        // A cancel observed before the page is committed also returns null.
+        Assert.Null(provider.FetchPage(0, 2, new CountingCancel(2)));
+
+        // start > 0 and size == 0 both build an empty page.
+        DataPage pastStart = provider.FetchPage(1, 2, NeverCancelToken.Instance)!;
+        Assert.Empty(pastStart.Rows);
+        Assert.False(pastStart.HasMore);
+        DataPage zeroSize = provider.FetchPage(0, 0, NeverCancelToken.Instance)!;
+        Assert.Empty(zeroSize.Rows);
+        Assert.False(zeroSize.HasMore);
+
+        // The first page carries the one 200,000-byte cell.
+        DataPage first = provider.FetchPage(0, 2, NeverCancelToken.Instance)!;
+        DataRow row = Assert.Single(first.Rows);
+        DataCell.TextCell cell = Assert.IsType<DataCell.TextCell>(Assert.Single(row.Cells));
+        Assert.Equal(200_000, cell.Value.Length);
+        Assert.False(first.HasMore);
+
+        // Row(1) is the long row; Row(2) is past the end.
+        Assert.NotNull(provider.Row(1));
+        Assert.Null(provider.Row(2));
+    }
+
+    [Fact]
+    public void PrepareReturnsLongVarchar200KbMetadata()
+    {
+        (CsvBackend backend, ulong connectionId) = Connected();
+
+        OperationResponse response = backend.Prepare(
+            connectionId,
+            1,
+            CsvBackend.LongVarchar200KbSql);
+
+        Assert.True(response.Success, response.ErrorMessage);
+        Column column = Assert.Single(response.Result.Columns);
+        Assert.Equal("long_text", column.Name);
+        Assert.Equal(-1, column.TypeCode);
+        Assert.Equal(2_147_483_647UL, column.ColumnSize);
+        Assert.Equal(0, column.DecimalDigits);
+        Assert.True(column.Nullable);
+        Assert.Null(response.Page);
+    }
+
+    [Fact]
     public void StaticExecDirectReturnsAStaticPage()
     {
         (CsvBackend backend, ulong connectionId) = Connected();
@@ -471,7 +523,7 @@ public class CsvBackendTests
         Assert.True(normalized.Page.HasMore);
 
         // T-SQL-only spellings reach the backend unnormalized here and match no
-        // catalog key: there is one normalized key and no raw fallback.
+        // catalog key: there are two normalized keys and no raw fallback.
         string[] rawVariants =
         {
             "select top 6 customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id",

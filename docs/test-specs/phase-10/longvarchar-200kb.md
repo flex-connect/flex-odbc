@@ -2,7 +2,7 @@
 
 Plan task: `longvarchar-200kb-fixture`. Resolves the fixture gap recorded as
 `DEF-2026-12-16-no-200-kb-longvarchar-query-case-for-the` in
-`docs/deferred/open.md` (`docs/deferred/archive/2026-12.md` lines 905-915):
+`docs/deferred/open.md` (`docs/deferred/archive/2026-12.md` lines 926-942):
 the Part 2 wire-evolution cross-impl row asks that the three samples run the
 query tier with a 200 KB `LONGVARCHAR` case, but no such
 `test-data/expected` query case existed.

@@ -120,8 +120,8 @@ temporary directory, write a minimal `test-data/` (`customers.csv`,
 `orders.csv`, and `expected/query-baselines.json`), and run the copied binary
 with `--library --queries --case <unique>` and `FLEX_ODBC_TEST_DATA`,
 `FLEX_ODBC_CONFORMANCE_SIDECARS`, and `FLEX_ODBC_SAMPLE_DATA` removed. The
-fixture uses the one query shape the in-process CSV server (the Rust starter
-sample) implements, with a distinctive customer name (`BesideExe`, `AboveExe`,
+fixture uses the `customer_types` query shape the in-process CSV server (the
+Rust starter sample) implements, with a distinctive customer name (`BesideExe`, `AboveExe`,
 `EnvOverride`) and matching expected rows, so a passing run also proves
 `FLEX_ODBC_SAMPLE_DATA` resolves to the same directory. Every spawned child is
 bounded by a deadline and killed and reaped in a drop guard.
@@ -170,7 +170,8 @@ Per-scenario outcome:
   `--test-threads=1`. Every child wait is bounded and the child is killed and
   reaped in a drop guard.
 - **In-process CSV server query shape.** The in-process CSV server is the Rust
-  starter sample and implements only the `customer_types` SQL shape. The
+  starter sample and implements only the `customer_types` and
+  `longvarchar_200kb` SQL shapes. The
   beside-exe fixtures use that shape with a distinctive customer name so the
   test also proves `FLEX_ODBC_SAMPLE_DATA` resolves to the beside-exe
   directory; the expected rows are schema-version-1 strings, so the query tier

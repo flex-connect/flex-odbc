@@ -29,7 +29,7 @@ deleted; the CSV backend is the sample's only backend.
   starter and the behavior template. Its C1/C2/C3/C4 dispositions apply here.
 - `docs/deferred.md` item "2026-12-12 — ADR 0015 starter tier wording conflicts
   with the skip rule": the starter gate is lifecycle plus
-  `--queries --case customer_types`; the full function-replay wave is the mock
+  `--queries --case customer_types --case longvarchar_200kb`; the full function-replay wave is the mock
   and Java obligation. `0-csharp-starter` follows that reading.
 - `proto/driver.proto` — `repeated string unimplemented_functions = 13`
   (additive ADR 0015 field).
@@ -161,20 +161,20 @@ the ODBC entrypoint is named in parentheses where it differs.
 | `GetInfo` any other type | `SQL_ERROR`/`HYC00` with a diagnostic (unchanged). |
 | `ExecDirect` of the `customer_types` SQL | Success; the 7-column `Result` and a 2-row first `Page`; later `Fetch` pages are 2 + 2 + 2 rows then an empty page with `has_more = false`. |
 | `ExecDirect` of the `customer_types` SQL with `staticCursor = true` | Static initial page with `first_row` and `row_count` (the snapshot total) set; a nonzero `rowLimit` truncates the truth rows before the page is taken. `rowLimit = 3` gives `row_count = 3` and pages 2 + 1, then stop. The default forward path (`staticCursor = false`, `rowLimit = 0`) is unchanged. |
-| `ExecDirect` of any other text | `SQL_ERROR`/`HYC00` with a diagnostic (today it is `HY000` "unknown query"). A new execution replaces the statement's cursor, including when the text is not the one query. |
-| `Prepare` | Success for any text; records the `?` marker count for `DescribeParam`; clears the statement's cursor. For the `customer_types` text it returns the 7-column `Result` metadata (the retained known-select path); any other text returns success with no `Result`. No text validation (unknown SQL still prepares). |
+| `ExecDirect` of any other text | `SQL_ERROR`/`HYC00` with a diagnostic (today it is `HY000` "unknown query"). A new execution replaces the statement's cursor, including when the text is not one of the fixture queries. |
+| `Prepare` | Success for any text; records the `?` marker count for `DescribeParam`; clears the statement's cursor. For the `customer_types` text it returns the 7-column `Result` metadata and for `longvarchar_200kb` the 1-column `long_text` metadata (the retained known-select path); any other text returns success with no `Result`. No text validation (unknown SQL still prepares). |
 | `DescribeParam` | One record per `?` marker from the prepared text: `SQL_VARCHAR` (12), size `10 * n`, 0 decimals, nullable = 1. A number below 1 or past the marker count is `SQL_ERROR`/`07009`; no prepared text is `HY010`. It answers from the prepared text only; a successful `ExecDirect` installs no describe state (the host defers describing a directly executed statement). |
 | `Prepare`/`DescribeParam` marker scan | The retained scan counts a `?` outside SQL string literals (doubled quote escape), quoted identifiers (doubled quote escape), bracketed identifiers (`]]` escape), `--` line comments, and nested `/* */` block comments; an unterminated construct swallows the rest. This matches `sdk/src/odbc/parameters.rs` and the Rust starter's `model/markers.rs`. |
 | `Execute` | `SQL_ERROR`/`HYC00` with a diagnostic after a successful prepare (and on a connected statement generally). The reduced starter never executes prepared text; the lifecycle never probes it. An unconnected connection stays `08003`. |
-| `Fetch` with an open `customer_types` cursor | Next page (forward, static by `startRow`, or by bookmark); success with `has_more` per `PagePolicy.PageRows = 2`. |
+| `Fetch` with an open fixture cursor | Next page (forward, static by `startRow`, or by bookmark); success with `has_more` per `PagePolicy.PageRows = 2`. |
 | `Fetch` with no cursor | `SQL_ERROR`/`HYC00` with a diagnostic (today it returns a successful empty page). |
 | `SetPos` | `SQL_ERROR`/`HYC00` with a diagnostic (today it updates/refreshes the snapshot). |
 | `MoreResults` | `OperationStatus.NO_DATA` (success false, no diagnostic); the host maps it to `SQL_NO_DATA`. There is no batch. |
 | `FreeCursor`, `FreeStmt` | Success; release the cursor, and for `FreeStmt` the prepared markers and attributes. These are cleanup, not optional features, and the host's close/free paths send them. An unconnected connection still succeeds (unchanged). |
 | `GetTables`, `GetColumns`, `GetPrimaryKeys`, `GetForeignKeys`, `GetStatistics`, `GetSpecialColumns`, `GetProcedures`, `GetProcedureColumns`, `GetTablePrivileges`, `GetColumnPrivileges` | `SQL_ERROR`/`HYC00` with a diagnostic (today they return catalog rows). |
 | `SetAttribute`, `GetAttribute`, `SetConnectionAttribute`, `GetConnectionAttribute` | `SQL_ERROR`/`HYC00` with a diagnostic for every forwarded id (host-owned ids never reach the sidecar). An unconnected connection stays `08003`. |
-| Query normalization | `QueryNormalizer.Normalize` (whitespace collapse plus lowercase) is a comparison fold only, not the host normalizer; it does not transform T-SQL. The one catalog key is the host normalizer's ANSI output for `customer_types` (see "Normalized-only starter catalogs"). |
-| `customer_types` result | Exactly the captured `query-baselines.json` case (see the expected result below). |
+| Query normalization | `QueryNormalizer.Normalize` (whitespace collapse plus lowercase) is a comparison fold only, not the host normalizer; it does not transform T-SQL. The catalog keys are the host normalizer's ANSI output for `customer_types` and `longvarchar_200kb` (see "Normalized-only starter catalogs"). |
+| `customer_types` and `longvarchar_200kb` results | Exactly the captured `query-baselines.json` cases (see the expected result below). |
 
 ### Deleted surface
 
@@ -189,8 +189,8 @@ the ODBC entrypoint is named in parentheses where it differs.
   `ForeignKeyCatalog`, `StatisticsCatalog`, `SpecialColumnsCatalog`,
   `ProceduresCatalog`, `ProcedureColumnsCatalog`, `TablePrivilegesCatalog`,
   `ColumnPrivilegesCatalog`) and `Model/QuerySelection.cs` remain only if still
-  reachable; `QueryEvaluator`/`QueryCatalog`/`QueryKind` reduce to the one
-  `customer_types` query. `Order`/`Money`/`SampleData`/`Data/` stay so both
+  reachable; `QueryEvaluator`/`QueryCatalog`/`QueryKind` reduce to the
+  `customer_types` and `longvarchar_200kb` queries. `Order`/`Money`/`SampleData`/`Data/` stay so both
   fixture CSVs still load. Batch planning (`SplitStatements`/`PlanBatch`/
   `ExecuteBatch`), `nocount`, the active-statement slot, output parameters, and
   searched-DML state are deleted.
@@ -289,25 +289,28 @@ no SQLSTATE.
    `SupportsAuthMaterial`, `SupportsAuthConfig`, `SupportsStaticCursor`,
    `SupportsBookmarks`, `SupportsSetPos`, `SupportsOutputParameters`,
    `SupportsAuthRefresh`, `SupportsIntegratedAuth`) stays unchanged.
-2. **Exactly one catalog key.** The catalog stores the host normalizer's ANSI
-   output for the `customer_types` query-tier case, exactly:
+2. **Exactly two catalog keys.** The catalog stores the host normalizer's ANSI
+   output for the `customer_types` and `longvarchar_200kb` query-tier cases,
+   exactly:
 
    ```text
    select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id
+   select cast(repeat(cast('a' as varchar(max)), 200000) as text) as long_text
    ```
 
-   That value is already `CsvBackend.CustomerTypesSql` and is a host normalizer
-   fixed point. There is no raw T-SQL key, no dual catalog, no mode selection,
-   and no raw-to-normalized fallback: a miss is a miss.
+   Those values are already `CsvBackend.CustomerTypesSql` and
+   `CsvBackend.LongVarchar200KbSql` and are host normalizer fixed points. There
+   is no raw T-SQL key, no dual catalog, no mode selection, and no
+   raw-to-normalized fallback: a miss is a miss.
 3. **The sample-local `QueryNormalizer` is a comparison fold only.** The
    whitespace-collapse + lowercase fold in
    `samples/csharp-sample/src/Model/QueryNormalizer.cs` is the same role the
-   mock's `normalize_sql` plays under the one-catalog rule. It is **not** the
+   mock's `normalize_sql` plays under the exact-catalog rule. It is **not** the
    host normalizer and must never transform T-SQL; it only folds both sides so
    casing and spacing do not affect an exact-text match. The catalog stores the
    normalized text.
 4. **No T-SQL handling in the sample.** A T-SQL-only spelling that reaches the
-   backend unnormalized does not match the one catalog and is `SQL_ERROR`/`HYC00`
+   backend unnormalized does not match the catalog and is `SQL_ERROR`/`HYC00`
    with a diagnostic. Examples: a plain `TOP` (`select top 6 ...`), a bracketed
    identifier (`select [customer_id], ...`), and an ODBC `{ fn ... }` escape.
    The host normalizes unconditionally, so it makes the query tier receive
@@ -320,16 +323,16 @@ no SQLSTATE.
 | Test id | Location | Assertion |
 |---|---|---|
 | `HelloDeclaresTheStarterGaps` | `samples/csharp-sample/test/Controller/RequestRouterTests.cs` | The hello has no `SupportsNormalizedSql` field (removed; field 12 reserved), so the old `Assert.False(hello.SupportsNormalizedSql)` is deleted; the exact 14-name `StarterGaps`, and every other capability bit, are unchanged. |
-| `ExecDirectMatchesOnlyTheNormalizedCatalog` | `samples/csharp-sample/test/Backend/CsvBackendTests.cs` | `ExecDirect` of `CsvBackend.CustomerTypesSql` (the one normalized key) returns success with the 7 columns and first page; the raw T-SQL variant `select top 6 customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id` reaching the backend unchanged is `!success`, `SqlState == "HYC00"`, with a non-empty message (never `IM001`, never `HY000`). The bracketed-identifier and `{ fn ... }` spellings are `HYC00` the same way. |
+| `ExecDirectMatchesOnlyTheNormalizedCatalog` | `samples/csharp-sample/test/Backend/CsvBackendTests.cs` | `ExecDirect` of `CsvBackend.CustomerTypesSql` (one of the normalized keys) returns success with the 7 columns and first page; the raw T-SQL variant `select top 6 customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id` reaching the backend unchanged is `!success`, `SqlState == "HYC00"`, with a non-empty message (never `IM001`, never `HY000`). The bracketed-identifier and `{ fn ... }` spellings are `HYC00` the same way. |
 
 ### Expected outcomes
 
 | Check | Sample | Expected |
 |---|---|---|
 | hello capability | C# starter | no `SupportsNormalizedSql` field (field 12 reserved); every other bit unchanged |
-| `ExecDirect` of the one normalized key | C# starter | `SQL_SUCCESS`; the `customer_types` 7-column first page |
+| `ExecDirect` of the normalized keys | C# starter | `SQL_SUCCESS`; the `customer_types` 7-column first page and the `longvarchar_200kb` 1-column first page |
 | raw T-SQL spelling at the backend | C# starter | `SQL_ERROR`/`HYC00` with a diagnostic |
-| query tier (normalization unconditional) | C# starter via the host | host sends the normalized text; `PASS  customer_types` |
+| query tier (normalization unconditional) | C# starter via the host | host sends the normalized text; `PASS  customer_types` and `PASS  longvarchar_200kb` |
 
 ### Replay plan
 
@@ -362,7 +365,7 @@ existing `with:` block:
           sidecar-prefix: dotnet
           sidecar-path: 'samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll'
           allow-unsupported: 'true'
-          case: 'customer_types'
+          case: 'customer_types,longvarchar_200kb'
 ```
 
 `dotnet test` and the release build steps stay. Java keeps its replay wave;
@@ -378,7 +381,7 @@ the mock jobs are unchanged.
 
 **No change needed.** `-AllowUnsupported` already selects the query-only starter
 path (`Get-StarterQueryArgs`: `--queries` plus repeated `--case`, defaulting to
-`customer_types`, no `--replay`/`--allow-unsupported`) at lines 42-48 and
+`customer_types` and `longvarchar_200kb`, no `--replay`/`--allow-unsupported`) at lines 42-48 and
 176-187, and `-SelfTest` already probes it at lines 129-144. The base `--dll`
 lifecycle stays first and unchanged.
 
@@ -387,7 +390,7 @@ lifecycle stays first and unchanged.
 - Parallel `Invoke-HarnessMatrix`: replace `replay-csharp` (line 315) with a
   query-only job, `@('--library', '--queries') + $csharpCaseArgs +
   @('--sidecar', $csharp)`, where `$csharpCaseArgs` is the caller's `-Case` when
-  non-empty and `@('--case', 'customer_types')` otherwise (same shape as
+  non-empty and `@('--case', 'customer_types', '--case', 'longvarchar_200kb')` otherwise (same shape as
   `$rustCaseArgs`). It sends no `--replay`, `--parameters`, or
   `--allow-unsupported`.
 - Sequential branch: the C# sample (index 1) runs `@('--queries') +
@@ -635,10 +638,10 @@ nullable). Rows ordered by `customer_id`: `(1, Alice, US, 2023-01-15 10:30:00,
 | Invocation | Sidecar | Expected |
 |---|---|---|
 | lifecycle (`--library` or `--dll`, no tier flags) | reduced C# starter | success, including the `prepare`/`describe_param` marker probe |
-| `--queries --case customer_types` | reduced C# starter | `PASS  customer_types`; 6 rows, 0 failed |
+| `--queries --case customer_types --case longvarchar_200kb` | reduced C# starter | `PASS  customer_types` and `PASS  longvarchar_200kb`; 7 rows, 0 failed |
 | `--allow-unsupported` with no `--replay` | reduced C# starter | accepted, no effect |
-| `--replay --allow-unsupported --queries --case customer_types` | reduced C# starter | non-zero (HostPreRoundTrip scenarios fail); not a gate (C1) |
-| starter mode (`-AllowUnsupported`) | `scripts/sample-conformance.ps1` | lifecycle + one query case, no replay wave |
+| `--replay --allow-unsupported --queries --case customer_types --case longvarchar_200kb` | reduced C# starter | non-zero (HostPreRoundTrip scenarios fail); not a gate (C1) |
+| starter mode (`-AllowUnsupported`) | `scripts/sample-conformance.ps1` | lifecycle + two query cases, no replay wave |
 | `dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj` | sample unit suite | green; pruned/rewritten inventory applied |
 | `--odbc` | reduced C# starter | unknown flag: stderr usage, exit 2 |
 | `-SelfTest` | strict mock | unchanged strict behavior |
@@ -721,10 +724,10 @@ nullable). Rows ordered by `customer_id`: `(1, Alice, US, 2023-01-15 10:30:00,
 - `DEVELOPMENT.md:759-766`: CSV-only backend, no `OdbcBackend`, no `--odbc`.
 - `samples/csharp-sample/README.md`: remove `--odbc`/`OdbcBackend` from the
   intro, usage block, run notes, layer tour, and the harness example (use
-  `--queries --case customer_types`).
+  `--queries --case customer_types --case longvarchar_200kb`).
 - `docs/sidecar-guide.md:825-836`: the golden replay runs against the mock and
   the Java sample, not "unchanged against the C# and Java samples"; the C#
-  starter is lifecycle plus `--queries --case customer_types`. Update the
+  starter is lifecycle plus `--queries --case customer_types --case longvarchar_200kb`. Update the
   full-matrix claim (Java and the C# server suite exercise the retained
   surface; catalog/execute/set_pos/attributes are declared gaps).
 - `docs/sidecar-guide.md:898-912`: the C# sample is CSV-only and the `Backend`
@@ -749,7 +752,7 @@ cargo build -q -p flex-odbc-test-harness
 cargo build -q --release -p flex-odbc
 $sidecar = "dotnet samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll"
 target\debug\flex-odbc-test-harness.exe --library --sidecar $sidecar
-target\debug\flex-odbc-test-harness.exe --library --queries --case customer_types --sidecar $sidecar
+target\debug\flex-odbc-test-harness.exe --library --queries --case customer_types --case longvarchar_200kb --sidecar $sidecar
 target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll --sidecar $sidecar
 target\debug\flex-odbc-test-harness.exe --library --allow-unsupported --sidecar $sidecar
 .\scripts\sample-conformance.ps1 -SelfTest
@@ -761,7 +764,7 @@ The build, `dotnet test`, the three lifecycle/query harness runs, the
 `--allow-unsupported` no-op run, the self-test, and the gate must pass; the
 last line must be empty. The `C# sample` CI job must be green with the new
 `with:` values, and the `Rust sample`, `Java sample`, and mock jobs unchanged.
-A deliberate `--replay --allow-unsupported --queries --case customer_types` run
+A deliberate `--replay --allow-unsupported --queries --case customer_types --case longvarchar_200kb` run
 is expected non-zero and is not acceptance (C1).
 
 ## Conflicts / pending

@@ -3,7 +3,8 @@
 The Java sample's catalog owns the descriptor of every checked-in query case,
 and its H2 backend executes the host-normalized text verbatim. This slice adds
 the five extended `test-data/expected/query-baselines.json` cases to the
-catalog and pins them with an in-process JUnit class:
+catalog and pins them with an in-process JUnit class (a sixth extended case,
+`longvarchar_200kb`, was added later by `longvarchar-200kb-fixture`):
 `empty_result`, `many_rows`, `scalar_edge_values`, `unicode_wchar`, and
 `wide_text`. Today `QueryCatalog.lookup` answers only the three legacy cases
 (`country_revenue`, `customer_types`, `order_types`); the five new keys fall
@@ -27,7 +28,7 @@ commands") and the H2-only CSV gap.
 - `docs/adr/0018-connection-factory-seam.md` §1 (JDBC confined to the backend),
   §3 (the execute/fetch/schema contract), §5 (catalog and metadata ownership).
 - Fixture sources: `docs/test-specs/phase-0/query-fixture-cases.md` (the
-  eight-case matrix and captured metadata) and
+  ten-case matrix and captured metadata) and
   `docs/test-specs/phase-0/query-fixture-portable-sql.md` (the ANSI/H2-common
   SQL: `N'...'` literals, `{ts '...'}` → `TIMESTAMP '...'`, 300-char literal).
 - Prior fixture: `docs/test-specs/phase-0/java-h2-query-path.md` (the seam and
@@ -187,7 +188,7 @@ select '<literal of exactly 300 lowercase chars = "abcdefghij" repeated 30 times
 - `PENDING_REPLAY` entries added or removed: none. The architect records the
   pinned CI bar in `docs/deferred.md`; the fixture itself adds no deferral.
 - Mock/harness/sdk/proto/test-data changes: none. The mock `GOLDEN_CASES`
-  mirror and `golden_queries_against_the_mock` already cover all eight cases
+  mirror and `golden_queries_against_the_mock` already cover all ten cases
   from `query-fixture-portable-sql`; this slice does not reopen them.
 - Per-scenario outcome: scenarios 1-3 are red before implementation (exact
   state below) and green after the coder adds the five `QueryCatalog` entries
@@ -207,7 +208,7 @@ mvn -B -q -f samples\java-sample\pom.xml test
 ```
 
 The cross-implementation gate builds the Java sidecar from this branch and runs
-the harness query wave with all eight case names plus the usual replay wave
+the harness query wave with all ten case names plus the usual replay wave
 (`scripts\test.ps1` packages the jar; the local wave is the `replay-java`
 job). With a built jar:
 
@@ -215,13 +216,13 @@ job). With a built jar:
 target\debug\flex-odbc-test-harness.exe --library --replay --queries --parameters `
   --case country_revenue --case customer_types --case order_types `
   --case empty_result --case many_rows --case scalar_edge_values `
-  --case unicode_wchar --case wide_text `
+  --case unicode_wchar --case wide_text --case longvarchar_200kb `
   --sidecar "java -jar samples\java-sample\target\java-sidecar.jar"
 ```
 
 The coder extends the `$javaCaseArgs` default list in both places in
 `scripts\test.ps1` (currently the three legacy `--case` names) to name all
-eight. The required CI job `samples_java` stays pinned to
+ten. The required CI job `samples_java` stays pinned to
 `case: country_revenue,customer_types,order_types` until
 `java-strict-acceptance` removes it; this task does not edit
 `.github/workflows/ci.yml`.
@@ -254,6 +255,6 @@ Only the three new tests fail; the other 213 tests (including the legacy
   from the checked-in capture that `query-fixture-cases.md` and
   `query-fixture-portable-sql.md` already record; the SQL is H2-common. ADR
   0015 §2 and ADR 0018 §1/§3/§5 are normative.
-- **The `--case` default list is the coder's edit.** The fixtures pin all eight
+- **The `--case` default list is the coder's edit.** The fixtures pin all ten
   names and the wave shape; `scripts\test.ps1` and CI selection stay
   implementation, not this fixture.

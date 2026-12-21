@@ -1,5 +1,6 @@
-//! The reduced CSV starter backend: one all-types fixture query and `HYC00`
-//! for every other data operation (ADR 0015 decision 6).
+//! The reduced CSV starter backend: the `customer_types` and `longvarchar_200kb`
+//! fixture queries and `HYC00` for every other data operation (ADR 0015
+//! decision 6).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -120,7 +121,7 @@ fn starter_gap(feature: &str) -> OperationResponse {
     ResponseFactory::failure("HYC00", &format!("{STARTER_GAP}: {feature}"))
 }
 
-/// The one query's ordered columns.
+/// The `customer_types` query's ordered columns.
 fn customer_types_schema() -> ResultSchema {
     ResultSchema::new(vec![
         ColumnSpec::new("customer_id", 4, 10, 0, false),
@@ -742,7 +743,9 @@ mod tests {
     use super::{
         Backend, CUSTOMER_TYPES_SQL, CsvBackend, LONGVARCHAR_200KB_SQL, SQL_ATTR_ODBC_VERSION,
     };
-    use crate::model::{CancelCheck, CancelFlag, Customer, Decimal, SampleData, Timestamp};
+    use crate::model::{
+        CancelCheck, CancelFlag, Customer, Decimal, PageProvider, SampleData, Timestamp,
+    };
     use crate::test_support::{backend, connected};
 
     fn cell_kind(cell: &Cell) -> value::Kind {
@@ -906,6 +909,52 @@ mod tests {
     }
 
     #[test]
+    fn longvarchar_200kb_provider_handles_cancel_and_empty_pages() {
+        use super::super::longvarchar_200kb_provider::LongVarchar200KbPageProvider;
+        let mut provider = LongVarchar200KbPageProvider::new();
+        assert_eq!(provider.row_count(), Some(1));
+
+        // A cancel observed before the row is built returns None.
+        let cancelled = CountingCancel::new(1).flag();
+        assert!(provider.fetch_page(0, 2, &cancelled).is_none());
+
+        // A cancel observed before the page is committed also returns None.
+        let late_cancel = CountingCancel::new(2).flag();
+        assert!(provider.fetch_page(0, 2, &late_cancel).is_none());
+
+        // start > 0 and size == 0 both build an empty page.
+        let never = CancelFlag::default();
+        let past_start = provider.fetch_page(1, 2, &never).expect("not cancelled");
+        assert!(past_start.rows.is_empty());
+        assert!(!past_start.has_more);
+        let zero_size = provider.fetch_page(0, 0, &never).expect("not cancelled");
+        assert!(zero_size.rows.is_empty());
+        assert!(!zero_size.has_more);
+
+        // The first page carries the one 200,000-byte cell.
+        let first = provider.fetch_page(0, 2, &never).expect("not cancelled");
+        assert_eq!(first.rows.len(), 1);
+        assert!(!first.has_more);
+    }
+
+    #[test]
+    fn longvarchar_200kb_static_cursor_and_prepare() {
+        let (mut backend, id) = connected();
+        let reply = backend.exec_direct_with(id, 1, LONGVARCHAR_200KB_SQL, &[], 0, true, 0);
+        assert!(reply.success, "{}", reply.error_message);
+        let page = reply.page.expect("the static initial page");
+        assert_eq!(page.first_row, 1);
+        assert_eq!(page.row_count, 1);
+        assert_eq!(page.rows.len(), 1);
+        assert!(!page.has_more);
+
+        assert!(backend.prepare(id, 2, LONGVARCHAR_200KB_SQL).success);
+        let described = backend.describe_param(id, 2, 1);
+        assert!(!described.success);
+        assert_eq!(described.sql_state, "07009");
+    }
+
+    #[test]
     fn static_exec_direct_returns_a_static_page() {
         let (mut backend, id) = connected();
         let reply = backend.exec_direct_with(id, 1, CUSTOMER_TYPES_SQL, &[], 0, true, 0);
@@ -973,7 +1022,7 @@ mod tests {
         assert!(page.has_more);
 
         // T-SQL-only spellings reach the backend unnormalized here and match no
-        // catalog key: there is one normalized key and no raw fallback.
+        // catalog key: there are two normalized keys and no raw fallback.
         let raw_variants = [
             "select top 6 customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id",
             "select [customer_id], name, country, created_at, credit_limit, active, rating from customers order by customer_id",
