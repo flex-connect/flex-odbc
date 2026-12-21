@@ -34,6 +34,59 @@ fn mock() -> PathBuf {
     path
 }
 
+/// Copy `cmd.exe` into a fresh temp directory so its DACL passes the launch
+/// check. The caller keeps the returned directory alive for the test.
+fn copy_cmd() -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let source = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("System32")
+        .join("cmd.exe");
+    let target = temp.path().join("cmd.exe");
+    std::fs::copy(source, &target).expect("copy cmd.exe");
+    (temp, target)
+}
+
+/// Kill and reap a helper process when a test exits or panics.
+struct HelperGuard(Option<std::process::Child>);
+
+impl HelperGuard {
+    fn new(child: std::process::Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn wait_for_exit(&mut self, timeout: Duration) -> Option<std::process::ExitStatus> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let status = {
+                let child = self.0.as_mut()?;
+                child.try_wait().expect("poll the helper")
+            };
+            if let Some(status) = status {
+                self.0 = None;
+                return Some(status);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for HelperGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            drop(child.kill());
+            drop(child.wait());
+        }
+    }
+}
+
+/// The environment variable naming the stderr-flood helper's ready file.
+const FLOOD_READY_ENV: &str = "FLEX_ODBC_FLOOD_READY_FILE";
+
 /// A launch-mode driver key with the standard mock arguments.
 fn launch_fixture() -> DriverConfigFixture {
     DriverConfigFixture::launch_mode(&mock(), LAUNCH_ARGS_TEMPLATE)
@@ -421,6 +474,8 @@ fn launch_readiness_timeout_fails_allocation() {
     env_guard.set("MOCK_SIDECAR_BIND_DELAY_MS", "10000");
     let pidfile = fixture.dir().join("child.pid");
     env_guard.set("MOCK_SIDECAR_PIDFILE", pidfile.display().to_string());
+    let trace = fixture.dir().join("trace.txt");
+    env_guard.set("FLEX_ODBC_TRACE_FILE", trace.display().to_string());
     fixture.set_timeouts(1000, 0);
     let library = open_library();
 
@@ -444,6 +499,26 @@ fn launch_readiness_timeout_fails_allocation() {
         wait_for_process_exit(pid, Duration::from_secs(5)),
         "the child that missed the readiness deadline is terminated"
     );
+    let trace_text = std::fs::read_to_string(&trace).expect("the host wrote the trace file");
+    let lines: Vec<&str> = trace_text
+        .lines()
+        .filter(|line| line.contains("flex-odbc: launched sidecar failed:"))
+        .collect();
+    assert_eq!(lines.len(), 1, "one launch failure line: {trace_text}");
+    let line = lines[0];
+    assert!(
+        line.contains(&format!("executable={}", mock().display())),
+        "{line}"
+    );
+    assert!(
+        line.contains(&format!(
+            "args=--bind-port-file \"{}\"",
+            fixture.bind_port_file().display()
+        )),
+        "{line}"
+    );
+    assert!(line.contains("exit code=unknown"), "{line}");
+    assert!(line.contains("stderr=(empty)"), "{line}");
 }
 
 #[test]
@@ -468,6 +543,163 @@ fn launch_early_exit_fails_allocation_promptly() {
         bound_ports(fixture.bind_port_file()).is_empty(),
         "the child never bound a port"
     );
+}
+
+#[test]
+fn launch_early_exit_diagnostic_reports_exit_code_and_stderr_marker() {
+    let (_temp, cmd) = copy_cmd();
+    let args = "/c more >nul & echo LAUNCH_STDERR_MARKER 1>&2 & exit /b 7 & rem";
+    let fixture = DriverConfigFixture::launch_mode(&cmd, args);
+    fixture.set_timeouts(30_000, 0);
+    let env_guard = EnvGuard::new();
+    let trace = fixture.dir().join("trace.txt");
+    env_guard.set("FLEX_ODBC_TRACE_FILE", trace.display().to_string());
+    let library = open_library();
+
+    let started = Instant::now();
+    let (return_code, env) = alloc(&library, SQL_HANDLE_ENV, std::ptr::null_mut());
+    let elapsed = started.elapsed();
+    assert_eq!(return_code, SQL_ERROR);
+    assert!(env.is_null(), "no environment handle is returned");
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "the early exit is reported promptly: {elapsed:?}"
+    );
+    assert!(
+        bound_ports(fixture.bind_port_file()).is_empty(),
+        "the child never bound a port"
+    );
+
+    let trace_text = std::fs::read_to_string(&trace).expect("the host wrote the trace file");
+    let lines: Vec<&str> = trace_text
+        .lines()
+        .filter(|line| line.contains("flex-odbc: launched sidecar failed:"))
+        .collect();
+    assert_eq!(lines.len(), 3, "one line per attempt: {trace_text}");
+    for line in &lines {
+        assert!(
+            line.contains(&format!("executable={}", cmd.display())),
+            "{line}"
+        );
+        assert!(line.contains(&format!("args={args}")), "{line}");
+        assert!(line.contains("exit code=7"), "{line}");
+        let tail = line
+            .split_once("stderr=")
+            .map(|(_, tail)| tail)
+            .expect("the line carries the captured stderr tail");
+        assert!(tail.contains("LAUNCH_STDERR_MARKER"), "{line}");
+    }
+    let marker = "flex-odbc: SQLAllocHandle(ENV) failed: the launched sidecar did not become ready after 3 attempts (exit code 7); stderr:";
+    let start = trace_text
+        .find(marker)
+        .unwrap_or_else(|| panic!("the allocation failure line is present: {trace_text}"));
+    assert!(
+        trace_text[start..].contains("LAUNCH_STDERR_MARKER"),
+        "the allocation failure carries the captured marker: {trace_text}"
+    );
+}
+
+#[test]
+fn launch_echoed_launch_material_is_redacted_in_the_diagnostic() {
+    let (_temp, cmd) = copy_cmd();
+    // `cmd` returns the last command's code; `exit /b 7` after the echo keeps
+    // the configured exit code while swallowing the host-appended arguments.
+    let args = r#"/c powershell -NoProfile -NonInteractive -Command "$s=[Console]::OpenStandardInput();$e=[Console]::OpenStandardError();$s.CopyTo($e);exit 7" & exit /b 7"#;
+    let fixture = DriverConfigFixture::launch_mode(&cmd, args);
+    let env_guard = EnvGuard::new();
+    let trace = fixture.dir().join("trace.txt");
+    env_guard.set("FLEX_ODBC_TRACE_FILE", trace.display().to_string());
+    let library = open_library();
+
+    let started = Instant::now();
+    let (return_code, env) = alloc(&library, SQL_HANDLE_ENV, std::ptr::null_mut());
+    let elapsed = started.elapsed();
+    assert_eq!(return_code, SQL_ERROR);
+    assert!(env.is_null(), "no environment handle is returned");
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "the echoed-material exit is reported promptly: {elapsed:?}"
+    );
+
+    let trace_text = std::fs::read_to_string(&trace).expect("the host wrote the trace file");
+    for expected in [
+        "[redacted-token]",
+        "[redacted-pem]",
+        "exit code 7",
+        "SQLAllocHandle(ENV) failed:",
+    ] {
+        assert!(
+            trace_text.contains(expected),
+            "missing {expected:?}: {trace_text}"
+        );
+    }
+    for forbidden in ["-----BEGIN", "-----END", "CERTIFICATE", "PRIVATE KEY"] {
+        assert!(
+            !trace_text.contains(forbidden),
+            "leaked {forbidden:?}: {trace_text}"
+        );
+    }
+}
+
+#[test]
+fn launch_stderr_flood_does_not_deadlock_readiness() {
+    let (_temp, cmd) = copy_cmd();
+    let args = format!(
+        r#"/c echo FLOOD_START 1>&2 & (for /L %i in (1,1,1500) do @echo XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX 1>&2) & "{}" --bind-port-file "{{port_file}}" --exit-on-free-env"#,
+        mock().display()
+    );
+    let fixture = DriverConfigFixture::launch_mode(&cmd, &args);
+    fixture.set_timeouts(20_000, 0);
+    let env_guard = EnvGuard::new();
+    let ready = fixture.dir().join("helper.ready");
+    let host_stderr = fixture.dir().join("host-stderr.txt");
+    env_guard.set(FLOOD_READY_ENV, ready.display().to_string());
+
+    let stderr_file = std::fs::File::create(&host_stderr).expect("create the host stderr file");
+    let helper =
+        std::process::Command::new(std::env::current_exe().expect("the ABI test executable"))
+            .args(["--ignored", "--exact", "stderr_flood_helper"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::from(stderr_file))
+            .spawn()
+            .expect("spawn the flood helper");
+    let mut guard = HelperGuard::new(helper);
+    let status = guard.wait_for_exit(Duration::from_secs(20));
+    assert!(status.is_some(), "the helper did not time out");
+    let status = status.expect("the helper exited");
+    assert!(
+        status.success(),
+        "the helper exits successfully: {status:?}"
+    );
+    assert!(ready.exists(), "the helper wrote its ready file");
+    let ports = bound_ports(fixture.bind_port_file());
+    assert_eq!(ports.len(), 1, "the mock bound exactly one port: {ports:?}");
+    let mirrored = std::fs::read_to_string(&host_stderr).expect("read the host stderr file");
+    assert!(
+        !mirrored.is_empty(),
+        "the mirror wrote to the host stderr file"
+    );
+    assert!(
+        mirrored.contains("FLOOD_START"),
+        "the mirror captured the start of the flood"
+    );
+}
+
+#[test]
+#[ignore = "re-exec'd by the stderr-flood test"]
+fn stderr_flood_helper() {
+    let Some(ready) = std::env::var_os(FLOOD_READY_ENV) else {
+        return;
+    };
+    let library = open_library();
+    let handles = alloc_pair(&library);
+    assert_eq!(
+        sql_connect(&library, handles.dbc, "user", "password"),
+        SQL_SUCCESS,
+        "the helper connects to the launched mock"
+    );
+    std::fs::write(&ready, b"ready").expect("write the ready file");
+    free_pair(&library, &handles);
 }
 
 #[test]

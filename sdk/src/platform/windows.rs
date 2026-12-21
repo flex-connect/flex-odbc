@@ -414,21 +414,22 @@ impl Drop for Job {
         unsafe { CloseHandle(self.0 as HANDLE) };
     }
 }
-/// Spawn a sidecar process for host-launched mode (ADR 0021 decision 3).
+/// Spawn a sidecar process for host-launched mode (ADR 0021 decision 3,
+/// ADR 0026 decision 1).
 ///
 /// The executable is the program (quoted as the first command-line token by
 /// the platform layer) and `args` is appended verbatim as one raw tail: no
 /// shell, no environment expansion, and no split by the host. The child's
-/// current directory is the executable's directory; stdout and stderr are
-/// inherited so sidecar output stays visible, and stdin is a pipe the host
-/// writes the launch material to before closing it. The child is created with
-/// `CREATE_NO_WINDOW` so a GUI host launching a console sidecar creates no
-/// console window.
+/// current directory is the executable's directory; stdout is inherited, and
+/// stdin and stderr are pipes: the host writes the launch material to stdin
+/// before closing it, and drains stderr through its capture so a chatty child
+/// cannot block on a full pipe. The child is created with `CREATE_NO_WINDOW` so
+/// a GUI host launching a console sidecar creates no console window.
 #[cfg(windows)]
 pub fn spawn_child(
     program: &Path,
     args: Option<&str>,
-) -> Result<(std::process::Child, std::process::ChildStdin), PlatformError> {
+) -> Result<super::SpawnedChild, PlatformError> {
     use std::os::windows::process::CommandExt;
 
     /// `CREATE_NO_WINDOW`: the child runs without a console window.
@@ -442,7 +443,7 @@ pub fn spawn_child(
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::inherit())
-        .stderr(std::process::Stdio::inherit());
+        .stderr(std::process::Stdio::piped());
     if let Some(args) = args.filter(|args| !args.is_empty()) {
         command.raw_arg(args);
     }
@@ -454,7 +455,125 @@ pub fn spawn_child(
         program: program.display().to_string(),
         source: std::io::Error::other("the child has no piped stdin"),
     })?;
-    Ok((child, stdin))
+    let stderr = child.stderr.take().ok_or_else(|| PlatformError::Spawn {
+        program: program.display().to_string(),
+        source: std::io::Error::other("the child has no piped stderr"),
+    })?;
+    Ok(super::SpawnedChild {
+        child,
+        stdin,
+        stderr,
+    })
+}
+
+/// A writer over a duplicated copy of this process's stderr handle (ADR 0026
+/// decision 1).
+///
+/// The mirror takes its own `DuplicateHandle` copy of `STD_ERROR_HANDLE` at
+/// capture start, so it never takes the process-wide Rust `stderr()` lock that
+/// `crate::trace::warn` holds across a write. A host with no valid stderr
+/// handle, or whose duplication fails, gets a writer that discards its bytes.
+#[cfg(windows)]
+pub fn host_stderr_mirror() -> Box<dyn std::io::Write + Send> {
+    use windows_sys::Win32::Foundation::{DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    /// `STD_ERROR_HANDLE`: the process standard-error handle id.
+    const STD_ERROR_HANDLE: u32 = -12_i32 as u32;
+    /// `DUPLICATE_SAME_ACCESS`: duplicate with the source handle's access.
+    const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
+
+    unsafe extern "system" {
+        fn GetStdHandle(std_handle: u32) -> *mut core::ffi::c_void;
+    }
+    // SAFETY: GetStdHandle has no preconditions.
+    let source = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    if source.is_null() || source == INVALID_HANDLE_VALUE {
+        return Box::new(DiscardingWriter);
+    }
+    let mut duplicated: HANDLE = std::ptr::null_mut();
+    // SAFETY: both process pseudo-handles come from GetCurrentProcess and the
+    // source handle is the process stderr handle; `duplicated` is writable.
+    let ok = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            source,
+            GetCurrentProcess(),
+            &mut duplicated,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    if ok == 0 || duplicated.is_null() {
+        return Box::new(DiscardingWriter);
+    }
+    // `duplicated` is closed when the writer drops.
+    Box::new(MirrorWriter(duplicated as usize))
+}
+
+/// A stderr writer over a duplicated `STD_ERROR_HANDLE` copy.
+#[cfg(windows)]
+struct MirrorWriter(usize);
+
+#[cfg(windows)]
+impl std::io::Write for MirrorWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::Storage::FileSystem::WriteFile;
+
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let length = u32::try_from(buf.len()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "chunk too large")
+        })?;
+        let mut written: u32 = 0;
+        // SAFETY: `self.0` is the duplicated stderr handle, `buf` is readable
+        // for `length` bytes, and `written` is writable.
+        let ok = unsafe {
+            WriteFile(
+                self.0 as HANDLE,
+                buf.as_ptr(),
+                length,
+                &mut written,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(written as usize)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for MirrorWriter {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+
+        // SAFETY: `self.0` came from DuplicateHandle and is closed once here.
+        unsafe { CloseHandle(self.0 as HANDLE) };
+    }
+}
+
+/// The sink used when there is no usable host stderr handle.
+#[cfg(windows)]
+struct DiscardingWriter;
+
+#[cfg(windows)]
+impl std::io::Write for DiscardingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 /// Keep a spawned sidecar from outliving the host (ADR 0001 follow-up, #22).
 ///

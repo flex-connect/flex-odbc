@@ -1262,6 +1262,28 @@ mod tests {
     }
 
     #[test]
+    fn establish_failure_launch_renders_the_launch_error_diagnostic() {
+        let expected = "the launched sidecar did not become ready after 3 attempts (exit code 2); stderr:\n--launch-material-stdin requires a value";
+        let error = EstablishFailure::Launch(LaunchError::NotReady {
+            attempts: 3,
+            exit_code: Some(2),
+            tail: "--launch-material-stdin requires a value".into(),
+        });
+        assert_eq!(error.to_string(), expected);
+        let wrapped = SidecarError::Launch(LaunchError::NotReady {
+            attempts: 3,
+            exit_code: Some(2),
+            tail: "--launch-material-stdin requires a value".into(),
+        });
+        let text = wrapped.to_string();
+        assert!(
+            text.starts_with("could not start the sidecar process: "),
+            "{text}"
+        );
+        assert!(text.ends_with(expected), "{text}");
+    }
+
+    #[test]
     fn handshake_records_the_advertised_enumeration_bit() {
         let (sidecar, host_advertised) = handshake_with(true);
 

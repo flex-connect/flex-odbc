@@ -80,6 +80,9 @@ pub enum ConfigError {
     #[error("could not prepare the launch material: {reason}")]
     LaunchMaterial { reason: String },
 
+    #[error("could not start the launch stderr capture: {reason}")]
+    StderrCapture { reason: String },
+
     #[error("could not read {path}: {source}")]
     UnreadableMaterial {
         path: PathBuf,
@@ -196,6 +199,10 @@ impl fmt::Debug for ConfigError {
                 .debug_struct("LaunchMaterial")
                 .field("reason", reason)
                 .finish(),
+            Self::StderrCapture { reason } => f
+                .debug_struct("StderrCapture")
+                .field("reason", reason)
+                .finish(),
             Self::UnreadableMaterial { path, source } => f
                 .debug_struct("UnreadableMaterial")
                 .field("path", path)
@@ -259,6 +266,7 @@ impl ConfigError {
             | ConfigError::InvalidServerName { .. }
             | ConfigError::CredentialRequired { .. }
             | ConfigError::LaunchMaterial { .. }
+            | ConfigError::StderrCapture { .. }
             | ConfigError::UnreadableMaterial { .. }
             | ConfigError::EmptyMaterialFile { .. }
             | ConfigError::EmptyTokenFile { .. }
@@ -374,20 +382,69 @@ impl ReestablishError {
 }
 
 /// A sidecar process launch failure.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum LaunchError {
-    #[error("the launched sidecar exited before it became ready")]
-    ChildExited,
-
-    #[error("the launched sidecar did not present the minted certificate")]
+    ChildExited {
+        exit_code: Option<i32>,
+        tail: String,
+    },
     PinMismatch,
-
-    #[error("the launched sidecar did not become ready after {attempts} attempts")]
-    NotReady { attempts: u32 },
-
-    #[error("the launched sidecar did not accept a connection within {timeout_ms} ms")]
-    Timeout { timeout_ms: u128 },
+    NotReady {
+        attempts: u32,
+        exit_code: Option<i32>,
+        tail: String,
+    },
+    Timeout {
+        timeout_ms: u128,
+    },
 }
+
+fn launch_exit_code(exit_code: Option<i32>) -> String {
+    match exit_code {
+        Some(code) => code.to_string(),
+        None => "unknown".to_owned(),
+    }
+}
+
+fn launch_stderr_suffix(tail: &str) -> String {
+    if tail.is_empty() {
+        String::new()
+    } else {
+        format!("; stderr:\n{tail}")
+    }
+}
+
+impl fmt::Display for LaunchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ChildExited { exit_code, tail } => write!(
+                f,
+                "the launched sidecar exited before it became ready (exit code {}){}",
+                launch_exit_code(*exit_code),
+                launch_stderr_suffix(tail)
+            ),
+            Self::PinMismatch => {
+                f.write_str("the launched sidecar did not present the minted certificate")
+            }
+            Self::NotReady {
+                attempts,
+                exit_code,
+                tail,
+            } => write!(
+                f,
+                "the launched sidecar did not become ready after {attempts} attempts (exit code {}){}",
+                launch_exit_code(*exit_code),
+                launch_stderr_suffix(tail)
+            ),
+            Self::Timeout { timeout_ms } => write!(
+                f,
+                "the launched sidecar did not accept a connection within {timeout_ms} ms"
+            ),
+        }
+    }
+}
+
+impl Error for LaunchError {}
 
 /// A transport failure with its diagnostic message and optional typed source.
 #[derive(Debug)]
@@ -683,6 +740,91 @@ mod tests {
         ] {
             assert_eq!(error.sql_state(), "IM001", "{error}");
         }
+    }
+
+    #[test]
+    fn launch_error_display_includes_exit_code_and_stderr_tail() {
+        assert_eq!(
+            LaunchError::ChildExited {
+                exit_code: Some(7),
+                tail: "marker".into(),
+            }
+            .to_string(),
+            "the launched sidecar exited before it became ready (exit code 7); stderr:\nmarker"
+        );
+        assert_eq!(
+            LaunchError::ChildExited {
+                exit_code: Some(-1073741819),
+                tail: String::new(),
+            }
+            .to_string(),
+            "the launched sidecar exited before it became ready (exit code -1073741819)"
+        );
+        assert_eq!(
+            LaunchError::ChildExited {
+                exit_code: None,
+                tail: String::new(),
+            }
+            .to_string(),
+            "the launched sidecar exited before it became ready (exit code unknown)"
+        );
+        assert_eq!(
+            LaunchError::NotReady {
+                attempts: 3,
+                exit_code: Some(2),
+                tail: "boom".into(),
+            }
+            .to_string(),
+            "the launched sidecar did not become ready after 3 attempts (exit code 2); stderr:\nboom"
+        );
+        assert_eq!(
+            LaunchError::NotReady {
+                attempts: 3,
+                exit_code: None,
+                tail: String::new(),
+            }
+            .to_string(),
+            "the launched sidecar did not become ready after 3 attempts (exit code unknown)"
+        );
+        let pin = LaunchError::PinMismatch.to_string();
+        assert_eq!(
+            pin,
+            "the launched sidecar did not present the minted certificate"
+        );
+        let timeout = LaunchError::Timeout { timeout_ms: 1500 }.to_string();
+        assert_eq!(
+            timeout,
+            "the launched sidecar did not accept a connection within 1500 ms"
+        );
+        for text in [pin, timeout] {
+            assert!(!text.contains("exit code"), "{text}");
+            assert!(!text.contains("stderr"), "{text}");
+        }
+    }
+
+    #[test]
+    fn stderr_capture_start_failure_is_host_only_im001() {
+        let error = ConfigError::StderrCapture {
+            reason: "the stderr reader thread could not be started: boom".into(),
+        };
+        assert_eq!(error.sql_state(), "IM001");
+        assert_eq!(
+            error.to_string(),
+            "could not start the launch stderr capture: the stderr reader thread could not be started: boom"
+        );
+        assert!(matches!(
+            classify(SidecarError::Config(error)),
+            EstablishOutcome::ConfigDefect(_)
+        ));
+        assert!(
+            SidecarError::Config(ConfigError::StderrCapture {
+                reason: "the stderr reader thread could not be started: boom".into(),
+            })
+            .to_string()
+            .contains(
+                "invalid gRPC client configuration: could not start the launch stderr capture: the stderr reader thread could not be started: boom"
+            )
+        );
     }
 
     #[test]

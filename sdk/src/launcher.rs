@@ -10,10 +10,10 @@
 //! per-entry state lock is never held across them either.
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 use std::path::PathBuf;
-use std::process::Child;
+use std::process::{Child, ChildStderr};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -22,7 +22,7 @@ use base64::Engine;
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{ConfigError, IpcError, LaunchError, SidecarError};
 use crate::odbc::handles::Channel;
@@ -69,6 +69,39 @@ const LAUNCH_BIND_HOST: &str = "127.0.0.1";
 /// The bare flag the host appends to the launch arguments so the child reads
 /// its authentication material from stdin (ADR 0021 decision 9).
 const LAUNCH_MATERIAL_FLAG: &str = "--launch-material-stdin";
+
+/// The newest redacted stderr bytes kept in the tail ring (ADR 0026 decision 3).
+const STDERR_TAIL_MAX_BYTES: usize = 4096;
+
+/// The newest lines kept in a stderr snapshot (ADR 0026 decision 3).
+const STDERR_TAIL_MAX_LINES: usize = 20;
+
+/// The largest read one stderr reader iteration takes (ADR 0026 decision 1).
+const STDERR_READ_CHUNK_BYTES: usize = 4096;
+
+/// The bounded mirror queue depth in chunks (ADR 0026 decision 1).
+const STDERR_MIRROR_QUEUE_CHUNKS: usize = 16;
+
+/// The one shared drain budget for a finish or non-consuming snapshot.
+const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// A held token prefix at least this long is redacted on mismatch or EOF.
+const REDACTED_TOKEN_PREFIX_MIN: usize = 16;
+
+/// The marker replacing the host-minted token's exact bytes.
+const REDACTED_TOKEN: &str = "[redacted-token]";
+
+/// The marker replacing a PEM block.
+const REDACTED_PEM: &str = "[redacted-pem]";
+
+/// The marker that starts a PEM block.
+const PEM_BEGIN: &[u8] = b"-----BEGIN ";
+
+/// The marker that ends a PEM block's body.
+const PEM_END: &[u8] = b"-----END ";
+
+/// The closing delimiter of a PEM end line.
+const PEM_CLOSE: &[u8] = b"-----";
 
 /// Encode 32 CSPRNG bytes as an unpadded base64url launch token and wipe the
 /// entropy buffer.
@@ -202,6 +235,366 @@ fn spki_sha256_of(cert_pem: &[u8]) -> Result<[u8; 32], SidecarError> {
     Ok(pin)
 }
 
+/// The bounded ring of newest redacted stderr bytes (ADR 0026 decision 3).
+struct StderrTail {
+    bytes: Vec<u8>,
+}
+
+impl StderrTail {
+    fn new() -> Self {
+        Self { bytes: Vec::new() }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        if bytes.len() >= STDERR_TAIL_MAX_BYTES {
+            self.bytes.clear();
+            self.bytes
+                .extend_from_slice(&bytes[bytes.len() - STDERR_TAIL_MAX_BYTES..]);
+            return;
+        }
+        self.bytes.extend_from_slice(bytes);
+        if self.bytes.len() > STDERR_TAIL_MAX_BYTES {
+            let excess = self.bytes.len() - STDERR_TAIL_MAX_BYTES;
+            self.bytes.drain(..excess);
+        }
+    }
+
+    fn snapshot(&self) -> String {
+        let decoded = String::from_utf8_lossy(&self.bytes);
+        let cleaned: String = decoded
+            .chars()
+            .filter(|character| !character.is_control() || *character == '\n' || *character == '\t')
+            .collect();
+        let mut lines: Vec<&str> = cleaned.split('\n').collect();
+        if cleaned.ends_with('\n') {
+            lines.pop();
+        }
+        if lines.len() > STDERR_TAIL_MAX_LINES {
+            lines.drain(..lines.len() - STDERR_TAIL_MAX_LINES);
+        }
+        let joined = lines.join("\n");
+        if joined.len() <= STDERR_TAIL_MAX_BYTES {
+            return joined;
+        }
+        let mut start = joined.len() - STDERR_TAIL_MAX_BYTES;
+        while !joined.is_char_boundary(start) {
+            start += 1;
+        }
+        joined[start..].to_owned()
+    }
+}
+
+/// Where the redactor's PEM suppression is while inside a block.
+enum PemScan {
+    /// Suppressing until `-----END ` appears.
+    SeekEnd { recent: Vec<u8> },
+    /// Suppressing the end label until the closing `-----` appears.
+    SeekClose { hyphens: usize },
+}
+
+/// Streaming redactor for the host-minted token and PEM blocks (ADR 0026
+/// decision 2).
+struct StderrRedactor {
+    token: Zeroizing<Vec<u8>>,
+    pending: Vec<u8>,
+    in_pem: Option<PemScan>,
+}
+
+impl StderrRedactor {
+    fn new(token: &[u8]) -> Self {
+        Self {
+            token: Zeroizing::new(token.to_vec()),
+            pending: Vec::new(),
+            in_pem: None,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
+        self.pending.extend_from_slice(bytes);
+        self.process(out);
+    }
+
+    fn finish(&mut self, out: &mut Vec<u8>) {
+        self.process(out);
+        let held = std::mem::take(&mut self.pending);
+        if !held.is_empty() {
+            let is_token_prefix = !self.token.is_empty()
+                && held.len() < self.token.len()
+                && self.token.starts_with(&held);
+            if is_token_prefix && held.len() >= REDACTED_TOKEN_PREFIX_MIN {
+                out.extend_from_slice(REDACTED_TOKEN.as_bytes());
+            } else {
+                out.extend_from_slice(&held);
+            }
+        }
+        self.in_pem = None;
+    }
+
+    fn process(&mut self, out: &mut Vec<u8>) {
+        let mut pos = 0usize;
+        let mut in_pem = self.in_pem.take();
+        loop {
+            if let Some(mut scan) = in_pem.take() {
+                if pos >= self.pending.len() {
+                    in_pem = Some(scan);
+                    break;
+                }
+                let byte = self.pending[pos];
+                pos += 1;
+                match &mut scan {
+                    PemScan::SeekEnd { recent } => {
+                        recent.push(byte);
+                        if recent.ends_with(PEM_END) {
+                            in_pem = Some(PemScan::SeekClose { hyphens: 0 });
+                        } else {
+                            if recent.len() >= PEM_END.len() {
+                                let excess = recent.len() - (PEM_END.len() - 1);
+                                recent.drain(..excess);
+                            }
+                            in_pem = Some(scan);
+                        }
+                    }
+                    PemScan::SeekClose { hyphens } => {
+                        if byte == b'-' {
+                            *hyphens += 1;
+                            if *hyphens >= PEM_CLOSE.len() {
+                                in_pem = None;
+                            } else {
+                                in_pem = Some(scan);
+                            }
+                        } else {
+                            *hyphens = 0;
+                            in_pem = Some(scan);
+                        }
+                    }
+                }
+                continue;
+            }
+            if pos >= self.pending.len() {
+                break;
+            }
+            let rest = &self.pending[pos..];
+            let token_bytes: &[u8] = &self.token;
+            let token_enabled = !token_bytes.is_empty();
+            if token_enabled
+                && rest.len() >= token_bytes.len()
+                && &rest[..token_bytes.len()] == token_bytes
+            {
+                out.extend_from_slice(REDACTED_TOKEN.as_bytes());
+                pos += token_bytes.len();
+                continue;
+            }
+            if rest.len() >= PEM_BEGIN.len() && &rest[..PEM_BEGIN.len()] == PEM_BEGIN {
+                out.extend_from_slice(REDACTED_PEM.as_bytes());
+                pos += PEM_BEGIN.len();
+                in_pem = Some(PemScan::SeekEnd { recent: Vec::new() });
+                continue;
+            }
+            let token_alive =
+                token_enabled && rest.len() < token_bytes.len() && token_bytes.starts_with(rest);
+            let pem_alive = rest.len() < PEM_BEGIN.len() && PEM_BEGIN.starts_with(rest);
+            if token_alive || pem_alive {
+                break;
+            }
+            if token_enabled {
+                let matched = rest
+                    .iter()
+                    .zip(token_bytes.iter())
+                    .take_while(|(left, right)| left == right)
+                    .count();
+                if matched >= REDACTED_TOKEN_PREFIX_MIN {
+                    out.extend_from_slice(REDACTED_TOKEN.as_bytes());
+                    pos += matched;
+                    continue;
+                }
+            }
+            out.push(rest[0]);
+            pos += 1;
+        }
+        if pos > 0 {
+            self.pending.drain(..pos);
+        }
+        self.in_pem = in_pem;
+    }
+}
+
+/// Completion flags shared by a capture's reader and mirror threads.
+struct CaptureDone {
+    reader: bool,
+    mirror: bool,
+}
+
+/// The tail ring and completion flags shared by one capture's threads.
+struct CaptureShared {
+    tail: Mutex<StderrTail>,
+    done: Mutex<CaptureDone>,
+    done_cond: Condvar,
+}
+
+/// Wait until `done` is true or `deadline` passes.
+fn wait_for_done<F>(shared: &CaptureShared, deadline: Instant, done: F) -> bool
+where
+    F: Fn(&CaptureDone) -> bool,
+{
+    let mut guard = shared.done.lock_recover();
+    loop {
+        if done(&guard) {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let (next, _) = shared.done_cond.wait_timeout_recover(guard, deadline - now);
+        guard = next;
+    }
+}
+
+/// The host's stderr capture for one launched child (ADR 0026 decision 1).
+struct StderrCapture {
+    shared: Arc<CaptureShared>,
+    reader: Option<JoinHandle<()>>,
+    mirror: Option<JoinHandle<()>>,
+}
+
+impl StderrCapture {
+    fn start(stderr: ChildStderr, token: &[u8]) -> Result<Self, SidecarError> {
+        Self::start_with_mirror(stderr, token, platform::host_stderr_mirror())
+    }
+
+    fn start_with_mirror(
+        stderr: ChildStderr,
+        token: &[u8],
+        sink: Box<dyn Write + Send>,
+    ) -> Result<Self, SidecarError> {
+        let shared = Arc::new(CaptureShared {
+            tail: Mutex::new(StderrTail::new()),
+            done: Mutex::new(CaptureDone {
+                reader: false,
+                mirror: false,
+            }),
+            done_cond: Condvar::new(),
+        });
+        let (sender, receiver) =
+            std::sync::mpsc::sync_channel::<Vec<u8>>(STDERR_MIRROR_QUEUE_CHUNKS);
+        let mirror_shared = Arc::clone(&shared);
+        let mirror = std::thread::Builder::new()
+            .name("flex-odbc-launch-stderr-mirror".to_owned())
+            .spawn(move || {
+                let mut sink = sink;
+                for chunk in receiver {
+                    drop(sink.write_all(&chunk));
+                }
+                let mut done = mirror_shared.done.lock_recover();
+                done.mirror = true;
+                mirror_shared.done_cond.notify_all();
+            })
+            .map_err(|error| {
+                SidecarError::Config(ConfigError::StderrCapture {
+                    reason: format!("the stderr mirror thread could not be started: {error}"),
+                })
+            })?;
+        let token = Zeroizing::new(token.to_vec());
+        let reader_shared = Arc::clone(&shared);
+        let reader = std::thread::Builder::new()
+            .name("flex-odbc-launch-stderr-reader".to_owned())
+            .spawn(move || {
+                let mut stderr = stderr;
+                let mut redactor = StderrRedactor::new(&token);
+                let mut buffer = [0_u8; STDERR_READ_CHUNK_BYTES];
+                let mut redacted = Vec::new();
+                loop {
+                    match stderr.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(read) => {
+                            redacted.clear();
+                            redactor.push(&buffer[..read], &mut redacted);
+                            if !redacted.is_empty() {
+                                reader_shared.tail.lock_recover().push(&redacted);
+                                drop(sender.try_send(redacted.clone()));
+                            }
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+                redacted.clear();
+                redactor.finish(&mut redacted);
+                if !redacted.is_empty() {
+                    reader_shared.tail.lock_recover().push(&redacted);
+                    drop(sender.try_send(redacted));
+                }
+                drop(sender);
+                let mut done = reader_shared.done.lock_recover();
+                done.reader = true;
+                reader_shared.done_cond.notify_all();
+            });
+        let reader = match reader {
+            Ok(handle) => handle,
+            Err(error) => {
+                // The failed spawn dropped the closure and its sender, closing
+                // the mirror channel so the mirror thread exits.
+                drop(mirror.join());
+                return Err(SidecarError::Config(ConfigError::StderrCapture {
+                    reason: format!("the stderr reader thread could not be started: {error}"),
+                }));
+            }
+        };
+        Ok(Self {
+            shared,
+            reader: Some(reader),
+            mirror: Some(mirror),
+        })
+    }
+
+    fn snapshot(&self) -> String {
+        self.shared.tail.lock_recover().snapshot()
+    }
+
+    fn snapshot_after_drain(&self) -> String {
+        let deadline = Instant::now() + STDERR_DRAIN_TIMEOUT;
+        let _ = wait_for_done(&self.shared, deadline, |done| done.reader);
+        self.snapshot()
+    }
+
+    fn finish(mut self) -> String {
+        let deadline = Instant::now() + STDERR_DRAIN_TIMEOUT;
+        if wait_for_done(&self.shared, deadline, |done| done.reader) {
+            if let Some(handle) = self.reader.take() {
+                drop(handle.join());
+            }
+        } else {
+            drop(self.reader.take());
+        }
+        if wait_for_done(&self.shared, deadline, |done| done.mirror) {
+            if let Some(handle) = self.mirror.take() {
+                drop(handle.join());
+            }
+        } else {
+            drop(self.mirror.take());
+        }
+        self.snapshot()
+    }
+}
+
+/// Why a write to the child's launch-material stdin failed.
+#[derive(Debug, PartialEq, Eq)]
+enum StdinWriteFailure {
+    ChildExited { exit_code: Option<i32> },
+    MaterialDefect,
+}
+
+/// Classify a stdin write failure by checking whether the child already
+/// exited (ADR 0026 decision 3).
+fn classify_stdin_write_failure(child: &mut Child) -> StdinWriteFailure {
+    match child.try_wait() {
+        Ok(Some(status)) => StdinWriteFailure::ChildExited {
+            exit_code: status.code(),
+        },
+        Ok(None) | Err(_) => StdinWriteFailure::MaterialDefect,
+    }
+}
+
 /// The fixed values of one launched entry; they never change for a key.
 #[derive(Clone)]
 struct LaunchSpec {
@@ -234,9 +627,15 @@ enum RunState {
     Running,
 }
 
+/// One live child together with the host's stderr capture for it.
+struct RunningChild {
+    child: Child,
+    stderr: StderrCapture,
+}
+
 struct EntryState {
     run: RunState,
-    child: Option<Child>,
+    child: Option<RunningChild>,
     spec: LaunchSpec,
     /// The port the live child was told to bind.
     port: Option<u16>,
@@ -344,12 +743,19 @@ enum Ensured {
     AlreadyRunning,
 }
 
+/// The diagnostic record of one failed launch attempt.
+#[derive(Debug, PartialEq, Eq)]
+struct AttemptFailure {
+    exit_code: Option<i32>,
+    tail: String,
+}
+
 /// Why a readiness dial failed.
 enum DialFailure {
     /// The child exited before it became ready. A child this acquire spawned
     /// is reaped and retried on a new port; an already-running child is not
     /// respawned.
-    ChildExited,
+    ChildExited(AttemptFailure),
     /// The readiness deadline expired with a live child; no new port is drawn.
     Deadline,
     /// The presented leaf did not match the minted pin. The child is the wrong
@@ -363,7 +769,10 @@ enum DialFailure {
 impl DialFailure {
     fn into_error(self, launch_timeout: Option<Duration>) -> SidecarError {
         match self {
-            Self::ChildExited => SidecarError::Launch(LaunchError::ChildExited),
+            Self::ChildExited(failure) => SidecarError::Launch(LaunchError::ChildExited {
+                exit_code: failure.exit_code,
+                tail: failure.tail,
+            }),
             Self::Deadline => launch_timeout_error(launch_timeout),
             Self::PinMismatch => SidecarError::Launch(LaunchError::PinMismatch),
             Self::Fatal(error) => error,
@@ -419,16 +828,21 @@ pub(crate) fn acquire(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarErro
         tried.push(port);
         let spawned = matches!(&ensured, Ensured::Spawned);
         let dial = plan.for_launch_dial(port, material.token().clone(), material.pin());
-        match entry.dial(&dial, &ensured, deadline) {
+        match entry.dial(&dial, &ensured, deadline, &material) {
             Ok(sidecar) => return Ok(sidecar),
-            Err(DialFailure::ChildExited | DialFailure::PinMismatch) if spawned => {
+            Err(DialFailure::ChildExited(_) | DialFailure::PinMismatch) if spawned => {
                 attempts += 1;
                 // Terminate and reap the failed child, record its port, and
                 // draw a new one (with fresh material) for the next attempt.
-                entry.fail_launch();
+                let failure = entry.fail_launch(&material).unwrap_or(AttemptFailure {
+                    exit_code: None,
+                    tail: String::new(),
+                });
                 if attempts >= MAX_LAUNCH_ATTEMPTS {
                     return Err(SidecarError::Launch(LaunchError::NotReady {
                         attempts: attempts as u32,
+                        exit_code: failure.exit_code,
+                        tail: failure.tail,
                     }));
                 }
             }
@@ -507,7 +921,11 @@ impl Entry {
                             state = self.wait(state);
                             continue;
                         }
-                        if !state.child.as_mut().is_some_and(platform::child_exited) {
+                        if !state
+                            .child
+                            .as_mut()
+                            .is_some_and(|running| platform::child_exited(&mut running.child))
+                        {
                             let port = state.port.expect("a running child was told its port");
                             let material = state
                                 .material
@@ -546,8 +964,8 @@ impl Entry {
             let spawned = spawn(&spec, port);
             let mut state = self.lock();
             match spawned {
-                Ok((child, material)) => {
-                    state.child = Some(child);
+                Ok((child, stderr, material)) => {
+                    state.child = Some(RunningChild { child, stderr });
                     state.run = RunState::Running;
                     state.port = Some(port);
                     state.material = Some(Arc::clone(&material));
@@ -580,8 +998,9 @@ impl Entry {
             }
             child
         };
-        if let Some(mut child) = child {
-            platform::terminate_child(&mut child);
+        if let Some(mut running) = child {
+            platform::terminate_child(&mut running.child);
+            drop(running.stderr.finish());
         }
     }
 
@@ -593,10 +1012,11 @@ impl Entry {
         plan: &GrpcClientPlan,
         ensured: &Ensured,
         deadline: Option<Instant>,
+        material: &Arc<LaunchMaterial>,
     ) -> Result<Arc<Sidecar>, DialFailure> {
         loop {
             if self.child_has_exited() {
-                return Err(DialFailure::ChildExited);
+                return Err(DialFailure::ChildExited(self.child_exit_failure(ensured)));
             }
             match Sidecar::connect_grpc(plan) {
                 Ok(sidecar) => return Ok(Arc::new(sidecar)),
@@ -622,13 +1042,13 @@ impl Entry {
                         .is_some_and(|started| started.elapsed() < READINESS_SETTLE);
                     if !retryable || (endpoint_accepts(plan) && !settling) {
                         if matches!(ensured, Ensured::Spawned) {
-                            self.fail_launch();
+                            drop(self.fail_launch(material));
                         }
                         return Err(DialFailure::Fatal(error));
                     }
                     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                         if matches!(ensured, Ensured::Spawned) {
-                            self.fail_launch();
+                            drop(self.fail_launch(material));
                             return Err(DialFailure::Deadline);
                         }
                         return Err(DialFailure::Fatal(error));
@@ -639,28 +1059,96 @@ impl Entry {
         }
     }
 
+    /// Build the `ChildExited` diagnostic for the dial path. A spawned child is
+    /// consumed and logged by `fail_launch`; an already-running child is
+    /// snapshotted without consuming the capture and logged here.
+    fn child_exit_failure(&self, ensured: &Ensured) -> AttemptFailure {
+        if matches!(ensured, Ensured::Spawned) {
+            return AttemptFailure {
+                exit_code: None,
+                tail: String::new(),
+            };
+        }
+        let (running, spec) = {
+            let mut state = self.lock();
+            let spec = state.spec.clone();
+            (state.child.take(), spec)
+        };
+        let Some(mut running) = running else {
+            return AttemptFailure {
+                exit_code: None,
+                tail: String::new(),
+            };
+        };
+        let exit_code = platform::child_exit_code(&mut running.child);
+        let tail = running.stderr.snapshot_after_drain();
+        log_launch_failure(&spec, exit_code, &tail);
+        let mut leftover = None;
+        {
+            let mut state = self.lock();
+            if state.run == RunState::Running && state.child.is_none() {
+                state.child = Some(running);
+            } else {
+                leftover = Some(running);
+            }
+            self.changed.notify_all();
+        }
+        if let Some(mut running) = leftover {
+            platform::terminate_child(&mut running.child);
+            drop(running.stderr.finish());
+        }
+        AttemptFailure { exit_code, tail }
+    }
+
     fn child_has_exited(&self) -> bool {
         let mut state = self.lock();
-        state.child.as_mut().is_some_and(platform::child_exited)
+        state
+            .child
+            .as_mut()
+            .is_some_and(|running| platform::child_exited(&mut running.child))
     }
 
     /// Terminate and reap the child after a launch failure and record the
     /// process gone, so the next attempt spawns fresh on a new port.
-    fn fail_launch(&self) {
-        let child = {
+    ///
+    /// Bound to the attempt's minted material: a concurrent acquire that has
+    /// already replaced the child leaves the replacement untouched and returns
+    /// `None`.
+    fn fail_launch(&self, material: &Arc<LaunchMaterial>) -> Option<AttemptFailure> {
+        let (running, spec) = {
             let mut state = self.lock();
-            let child = state.child.take();
+            if !state
+                .material
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, material))
+            {
+                return None;
+            }
+            let running = state.child.take();
             state.run = RunState::Gone;
             state.last_port = state.port.take();
             state.material = None;
             state.started_at = None;
             state.idle_deadline = None;
             self.changed.notify_all();
-            child
+            (running, state.spec.clone())
         };
-        if let Some(mut child) = child {
-            platform::terminate_child(&mut child);
-        }
+        let Some(mut running) = running else {
+            return Some(AttemptFailure {
+                exit_code: None,
+                tail: String::new(),
+            });
+        };
+        let exit_code = match platform::child_exit_code(&mut running.child) {
+            Some(code) => Some(code),
+            None => {
+                platform::terminate_child(&mut running.child);
+                None
+            }
+        };
+        let tail = running.stderr.finish();
+        log_launch_failure(&spec, exit_code, &tail);
+        Some(AttemptFailure { exit_code, tail })
     }
 
     /// A channel claim failed because the channel was busy: undo the stop
@@ -674,33 +1162,90 @@ impl Entry {
     }
 }
 
+/// The one host diagnostic line for a failed launch attempt (ADR 0026
+/// decision 4), without the trailing newline.
+fn launch_failure_diagnostic(spec: &LaunchSpec, exit_code: Option<i32>, tail: &str) -> String {
+    let args = spec
+        .args
+        .as_deref()
+        .filter(|args| !args.trim().is_empty())
+        .unwrap_or("(none)");
+    let code = match exit_code {
+        Some(code) => code.to_string(),
+        None => "unknown".to_owned(),
+    };
+    let tail = if tail.is_empty() { "(empty)" } else { tail };
+    format!(
+        "flex-odbc: launched sidecar failed: executable={} args={args} exit code={code} stderr={tail}",
+        spec.executable.display()
+    )
+}
+
+/// Emit the host diagnostic line for a failed launch attempt.
+fn log_launch_failure(spec: &LaunchSpec, exit_code: Option<i32>, tail: &str) {
+    let line = launch_failure_diagnostic(spec, exit_code, tail);
+    crate::trace::warn(format_args!("{line}"));
+}
+
 /// Spawn the child with the configured arguments followed by the host-owned
-/// `--bind 127.0.0.1:<port>` and the bare launch-material flag, write the
-/// minted material to the child's stdin, and assign it to the host-exit job.
-/// The private key is dropped after the write; only the token and pin remain
-/// in the returned material. A nesting refusal is reported and is not fatal.
-fn spawn(spec: &LaunchSpec, port: u16) -> Result<(Child, Arc<LaunchMaterial>), SidecarError> {
+/// `--bind 127.0.0.1:<port>` and the bare launch-material flag, start its
+/// stderr capture, write the minted material to the child's stdin, and assign
+/// it to the host-exit job. The private key is dropped after the write; only
+/// the token and pin remain in the returned material. A nesting refusal is
+/// reported and is not fatal.
+fn spawn(
+    spec: &LaunchSpec,
+    port: u16,
+) -> Result<(Child, StderrCapture, Arc<LaunchMaterial>), SidecarError> {
     crate::config::recheck_launch_path(&spec.executable, spec.sha256)?;
     let args = launch_args(spec.args.as_deref(), port);
 
     let mut material = LaunchMaterial::mint()?;
     let framed = material.frame();
-    let (mut child, mut stdin) =
-        platform::spawn_child(&spec.executable, Some(&args)).map_err(|error| {
-            crate::trace::warn(format_args!(
-                "flex-odbc: could not start the launched sidecar {}: {error}",
-                spec.executable.display()
-            ));
-            SidecarError::Config(ConfigError::InvalidLaunchPath {
-                value: spec.executable.display().to_string(),
-                reason: "the sidecar process could not be started",
-            })
-        })?;
-    if let Err(error) = stdin.write_all(framed.expose()) {
+    let platform::SpawnedChild {
+        mut child,
+        mut stdin,
+        stderr,
+    } = platform::spawn_child(&spec.executable, Some(&args)).map_err(|error| {
+        crate::trace::warn(format_args!(
+            "flex-odbc: could not start the launched sidecar {}: {error}",
+            spec.executable.display()
+        ));
+        SidecarError::Config(ConfigError::InvalidLaunchPath {
+            value: spec.executable.display().to_string(),
+            reason: "the sidecar process could not be started",
+        })
+    })?;
+
+    if let Err(error) = crate::platform::pin_module(crate::platform::PinSite::Launcher) {
+        drop(stdin);
         platform::terminate_child(&mut child);
-        return Err(launch_material_error(format!(
-            "the launch material could not be written to the sidecar's stdin: {error}"
-        )));
+        return Err(SidecarError::Config(ConfigError::StderrCapture {
+            reason: format!("the host module could not be pinned: {error}"),
+        }));
+    }
+
+    let stderr = match StderrCapture::start(stderr, material.token().expose().as_bytes()) {
+        Ok(capture) => capture,
+        Err(error) => {
+            drop(stdin);
+            platform::terminate_child(&mut child);
+            return Err(error);
+        }
+    };
+
+    if let Err(error) = stdin.write_all(framed.expose()) {
+        match classify_stdin_write_failure(&mut child) {
+            StdinWriteFailure::ChildExited { .. } => {}
+            StdinWriteFailure::MaterialDefect => {
+                drop(stdin);
+                platform::terminate_child(&mut child);
+                drop(stderr.finish());
+                return Err(launch_material_error(format!(
+                    "the launch material could not be written to the sidecar's stdin: {error}"
+                )));
+            }
+        }
     }
     drop(stdin);
     drop(framed);
@@ -711,7 +1256,7 @@ fn spawn(spec: &LaunchSpec, port: u16) -> Result<(Child, Arc<LaunchMaterial>), S
             "flex-odbc: could not keep the launched sidecar in the host job: {error}"
         ));
     }
-    Ok((child, Arc::new(material)))
+    Ok((child, stderr, Arc::new(material)))
 }
 
 /// The full argument text passed to the child: the configured arguments
@@ -935,8 +1480,9 @@ fn idle_loop(entry: &Weak<Entry>) {
         for channel in &claimed {
             channel.close_for_process_stop();
         }
-        if let Some(mut child) = child {
-            platform::terminate_child(&mut child);
+        if let Some(mut running) = child {
+            platform::terminate_child(&mut running.child);
+            drop(running.stderr.finish());
         }
 
         let mut state = entry.lock();
@@ -1063,12 +1609,13 @@ mod tests {
             idle_timeout: None,
             sha256: Some(digest),
         };
-        let (mut child, _material) = spawn(&spec, 0).expect("a matching pin spawns");
+        let (mut child, capture, _material) = spawn(&spec, 0).expect("a matching pin spawns");
         assert!(
             matches!(child.try_wait(), Ok(None)),
             "the child is running after the spawn"
         );
         platform::terminate_child(&mut child);
+        drop(capture.finish());
     }
 
     #[test]
@@ -1270,6 +1817,62 @@ mod tests {
             .expect("install the test trust root")
     }
 
+    /// Kill and reap a spawned child when a test exits or panics.
+    struct ChildGuard(Option<Child>);
+
+    impl ChildGuard {
+        fn new(child: Child) -> Self {
+            Self(Some(child))
+        }
+
+        fn child_mut(&mut self) -> &mut Child {
+            self.0.as_mut().expect("the guarded child is present")
+        }
+    }
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                platform::terminate_child(&mut child);
+            }
+        }
+    }
+
+    /// Wait for `child` to exit, at most `timeout`, polling every 20 ms.
+    fn wait_for_child_exit(child: &mut Child, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A shared in-memory sink for the capture's mirror thread.
+    #[derive(Clone, Default)]
+    struct SharedSink(Arc<Mutex<Vec<u8>>>);
+
+    impl SharedSink {
+        fn bytes(&self) -> Vec<u8> {
+            self.0.lock_recover().clone()
+        }
+    }
+
+    impl Write for SharedSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock_recover().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn lost_port_retries_three_distinct_ports_then_fails() {
         let _roots = test_roots();
@@ -1366,12 +1969,12 @@ mod tests {
             sha256: None,
         }));
 
-        let (ensured, first, _material) = entry.ensure_running(&[]).expect("the first spawn");
+        let (ensured, first, material) = entry.ensure_running(&[]).expect("the first spawn");
         assert!(matches!(ensured, Ensured::Spawned));
         wait_for_lines(&log, 1, Duration::from_secs(5));
 
-        entry.fail_launch();
-        let (ensured, second, _material) = entry.ensure_running(&[]).expect("the relaunch");
+        drop(entry.fail_launch(&material));
+        let (ensured, second, material) = entry.ensure_running(&[]).expect("the relaunch");
         assert!(matches!(ensured, Ensured::Spawned));
         let lines = wait_for_lines(&log, 2, Duration::from_secs(5));
         assert_eq!(lines.len(), 2);
@@ -1382,7 +1985,7 @@ mod tests {
             "the child was told its port"
         );
         assert_ne!(first, second, "a relaunch never reuses the stopped port");
-        entry.fail_launch();
+        drop(entry.fail_launch(&material));
     }
 
     #[test]
@@ -1408,6 +2011,469 @@ mod tests {
             "the placeholder port is not dialed"
         );
         drop(listener);
+    }
+
+    #[test]
+    fn spawning_a_child_pins_the_module_without_an_idle_timeout() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let entry = Arc::new(Entry::new(LaunchSpec {
+            executable: launchable_cmd(temp.path()),
+            args: Some("/c \"ping -n 30 127.0.0.1 >nul & rem\"".to_owned()),
+            launch_timeout: Some(Duration::from_secs(10)),
+            idle_timeout: None,
+            sha256: None,
+        }));
+
+        let (ensured, _port, material) = entry.ensure_running(&[]).expect("spawn the child");
+        assert!(matches!(ensured, Ensured::Spawned));
+        assert!(
+            crate::platform::pinned_sites() & (1 << crate::platform::PinSite::Launcher as u32) != 0,
+            "the spawned child pins the host module even without an idle timeout"
+        );
+        drop(entry.fail_launch(&material));
+    }
+
+    #[test]
+    fn stderr_tail_keeps_the_newest_bytes() {
+        let mut bytes = b"OLD-MARKER-".to_vec();
+        bytes.extend(std::iter::repeat_n(b'a', 5000));
+        bytes.extend_from_slice(b"-NEW-MARKER");
+        let mut tail = StderrTail::new();
+        tail.push(&bytes);
+        let snapshot = tail.snapshot();
+        assert_eq!(snapshot.len(), 4096);
+        assert!(snapshot.starts_with('a'), "{snapshot:?}");
+        assert!(snapshot.ends_with("-NEW-MARKER"), "{snapshot:?}");
+        assert!(!snapshot.contains("OLD-MARKER"));
+
+        let mut exact = StderrTail::new();
+        exact.push(&[b'x'; 4096]);
+        assert_eq!(exact.snapshot(), "x".repeat(4096));
+
+        let mut over = StderrTail::new();
+        let mut bytes = vec![b'y'; 4097];
+        bytes[1..].fill(b'x');
+        over.push(&bytes);
+        assert_eq!(over.snapshot(), "x".repeat(4096));
+    }
+
+    #[test]
+    fn stderr_tail_keeps_the_newest_twenty_lines() {
+        let mut tail = StderrTail::new();
+        let mut input = String::new();
+        for line in 1..=25 {
+            input.push_str(&format!("line-{line:02}\n"));
+        }
+        tail.push(input.as_bytes());
+        let snapshot = tail.snapshot();
+        let expected = (6..=25)
+            .map(|line| format!("line-{line:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(snapshot, expected);
+        assert_eq!(snapshot.matches('\n').count(), 19);
+        assert!(!snapshot.contains("line-05"));
+        assert!(!snapshot.contains("line-01"));
+
+        let mut tail = StderrTail::new();
+        tail.push(b"one\ntwo\n");
+        assert_eq!(tail.snapshot(), "one\ntwo");
+
+        let tail = StderrTail::new();
+        assert_eq!(tail.snapshot(), "");
+    }
+
+    #[test]
+    fn stderr_tail_strips_control_characters() {
+        let mut tail = StderrTail::new();
+        tail.push(b"a\x00b\x07c\x1bd\x08e\x7ff\r\ng\th\x1b[31m");
+        tail.push(&[0xff, 0xfe]);
+        tail.push("\u{85}".as_bytes());
+        assert_eq!(tail.snapshot(), "abcdef\ng\th[31m\u{FFFD}\u{FFFD}");
+    }
+
+    #[test]
+    fn stderr_tail_bound_holds_after_lossy_decoding() {
+        let mut tail = StderrTail::new();
+        tail.push(&[0xff; 4096]);
+        let snapshot = tail.snapshot();
+        assert_eq!(snapshot.len(), 4095);
+        assert_eq!(snapshot.chars().count(), 1365);
+        assert!(snapshot.chars().all(|character| character == '\u{FFFD}'));
+        assert!(snapshot.len() <= 4096);
+    }
+
+    #[test]
+    fn stderr_redactor_redacts_the_minted_token_across_chunks() {
+        let material = LaunchMaterial::mint().expect("mint the material");
+        let token = material.token().expose();
+        let prefix = &token[..10];
+        let pieces = [&token[..10], &token[10..25], &token[25..]];
+        let mut redactor = StderrRedactor::new(token.as_bytes());
+        let mut out = Vec::new();
+        redactor.push(b"before ", &mut out);
+        for piece in pieces {
+            redactor.push(piece.as_bytes(), &mut out);
+        }
+        redactor.push(b" after ", &mut out);
+        redactor.push(prefix.as_bytes(), &mut out);
+        redactor.push(b"!", &mut out);
+        redactor.finish(&mut out);
+        let text = String::from_utf8(out).expect("the redacted output is UTF-8");
+        assert_eq!(text, format!("before [redacted-token] after {prefix}!"));
+        assert_eq!(text.matches(REDACTED_TOKEN).count(), 1);
+        assert!(!text.contains(token));
+
+        let mut redactor = StderrRedactor::new(token.as_bytes());
+        let mut out = Vec::new();
+        redactor.push(format!("{token}{token}").as_bytes(), &mut out);
+        redactor.finish(&mut out);
+        let text = String::from_utf8(out).expect("the redacted output is UTF-8");
+        assert_eq!(text, "[redacted-token][redacted-token]");
+        assert!(!text.contains(token));
+    }
+
+    #[test]
+    fn stderr_redactor_redacts_a_near_complete_token_prefix() {
+        let material = LaunchMaterial::mint().expect("mint the material");
+        let token = material.token().expose();
+        let p = &token[..42];
+        let p16 = &token[..16];
+        let p15 = &token[..15];
+
+        let redact = |chunks: &[&[u8]], finish: bool| {
+            let mut redactor = StderrRedactor::new(token.as_bytes());
+            let mut out = Vec::new();
+            for chunk in chunks {
+                redactor.push(chunk, &mut out);
+            }
+            if finish {
+                redactor.finish(&mut out);
+            }
+            String::from_utf8(out).expect("the redacted output is UTF-8")
+        };
+
+        assert_eq!(redact(&[p.as_bytes(), b"\n"], false), "[redacted-token]\n");
+        assert_eq!(redact(&[p.as_bytes()], true), "[redacted-token]");
+        assert_eq!(redact(&[p16.as_bytes(), b"X"], false), "[redacted-token]X");
+        assert_eq!(redact(&[p15.as_bytes(), b"X"], false), format!("{p15}X"));
+        assert!(!redact(&[p.as_bytes(), b"\n"], false).contains(p));
+        assert!(!redact(&[p.as_bytes()], true).contains(p));
+        assert!(!redact(&[p16.as_bytes(), b"X"], false).contains(p));
+    }
+
+    #[test]
+    fn stderr_redactor_redacts_pem_blocks_across_chunks() {
+        let material = LaunchMaterial::mint().expect("mint the material");
+        let token = material.token().expose().to_owned();
+        let framed = material.frame();
+        let mut redactor = StderrRedactor::new(token.as_bytes());
+        let mut out = Vec::new();
+        for chunk in framed.expose().chunks(7) {
+            redactor.push(chunk, &mut out);
+        }
+        redactor.finish(&mut out);
+        let text = String::from_utf8_lossy(&out).into_owned();
+        assert_eq!(text.matches(REDACTED_PEM).count(), 2, "{text}");
+        assert_eq!(text.matches(REDACTED_TOKEN).count(), 1, "{text}");
+        let cert = String::from_utf8_lossy(material.cert_pem().expose()).into_owned();
+        let key = String::from_utf8_lossy(material.key_pem().expose()).into_owned();
+        for forbidden in [
+            "-----BEGIN",
+            "-----END",
+            "CERTIFICATE",
+            "PRIVATE KEY",
+            cert.as_str(),
+            key.as_str(),
+            token.as_str(),
+        ] {
+            assert!(!text.contains(forbidden), "leaked {forbidden:?}");
+        }
+
+        let mut redactor = StderrRedactor::new(token.as_bytes());
+        let mut out = Vec::new();
+        redactor.push(b"before -----BEGIN PRIVATE KEY-----\nkeybytes", &mut out);
+        redactor.finish(&mut out);
+        assert_eq!(String::from_utf8_lossy(&out), "before [redacted-pem]");
+
+        let mut redactor = StderrRedactor::new(token.as_bytes());
+        let mut out = Vec::new();
+        redactor.push(b"-----BEGINNING text", &mut out);
+        redactor.finish(&mut out);
+        assert_eq!(String::from_utf8_lossy(&out), "-----BEGINNING text");
+    }
+
+    #[test]
+    fn stderr_capture_redacts_the_minted_token_in_tail_and_mirror() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let executable = launchable_cmd(temp.path());
+        let args = r#"/c powershell -NoProfile -NonInteractive -Command "$s=[Console]::OpenStandardInput();$e=[Console]::OpenStandardError();$s.CopyTo($e);exit 7" & exit /b 7"#;
+        let platform::SpawnedChild {
+            child,
+            mut stdin,
+            stderr,
+        } = platform::spawn_child(&executable, Some(args)).expect("spawn cmd");
+        let mut guard = ChildGuard::new(child);
+        let material = LaunchMaterial::mint().expect("mint the material");
+        let token = material.token().expose().to_owned();
+        let sink = SharedSink::default();
+        let capture =
+            StderrCapture::start_with_mirror(stderr, token.as_bytes(), Box::new(sink.clone()))
+                .expect("capture starts");
+        let framed = material.frame();
+        stdin
+            .write_all(framed.expose())
+            .expect("write the launch material");
+        drop(stdin);
+        assert!(
+            wait_for_child_exit(guard.child_mut(), Duration::from_secs(10)),
+            "the echoing child exits"
+        );
+        let tail = capture.finish();
+
+        let cert = String::from_utf8_lossy(material.cert_pem().expose()).into_owned();
+        let key = String::from_utf8_lossy(material.key_pem().expose()).into_owned();
+        let mirrored = String::from_utf8_lossy(&sink.bytes()).into_owned();
+        for text in [tail.as_str(), mirrored.as_str()] {
+            assert_eq!(text.matches(REDACTED_PEM).count(), 2, "{text}");
+            for forbidden in [
+                token.as_str(),
+                "-----BEGIN",
+                "-----END",
+                "CERTIFICATE",
+                "PRIVATE KEY",
+                cert.as_str(),
+                key.as_str(),
+            ] {
+                assert!(!text.contains(forbidden), "leaked {forbidden:?}");
+            }
+        }
+        assert!(tail.contains(REDACTED_TOKEN));
+        assert!(mirrored.contains(REDACTED_TOKEN));
+    }
+
+    #[test]
+    fn failed_attempt_reports_exit_code_and_stderr_tail() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let spec = LaunchSpec {
+            executable: launchable_cmd(temp.path()),
+            args: Some("/c more >nul & echo UNIT_MARKER 1>&2 & exit /b 7 & rem".to_owned()),
+            launch_timeout: Some(Duration::from_secs(10)),
+            idle_timeout: None,
+            sha256: None,
+        };
+        let entry = Arc::new(Entry::new(spec));
+        let (ensured, _port, material) = entry.ensure_running(&[]).expect("spawn the child");
+        assert!(matches!(ensured, Ensured::Spawned));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !entry.child_has_exited() {
+            assert!(Instant::now() < deadline, "the child did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let failure = entry
+            .fail_launch(&material)
+            .expect("the attempt matches the spawned child");
+        assert_eq!(failure.exit_code, Some(7));
+        assert!(failure.tail.contains("UNIT_MARKER"), "{}", failure.tail);
+        assert!(!failure.tail.contains(material.token().expose()));
+        let state = entry.lock();
+        assert_eq!(state.run, RunState::Gone);
+        assert!(state.child.is_none());
+    }
+
+    #[test]
+    fn stale_fail_launch_leaves_a_replacement_child_running() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let entry = Arc::new(Entry::new(LaunchSpec {
+            executable: launchable_cmd(temp.path()),
+            args: Some("/c \"ping -n 30 127.0.0.1 >nul & rem\"".to_owned()),
+            launch_timeout: None,
+            idle_timeout: None,
+            sha256: None,
+        }));
+        let (ensured, port_a, material_a) = entry.ensure_running(&[]).expect("the first spawn");
+        assert!(matches!(ensured, Ensured::Spawned));
+
+        let mut attempt_a = {
+            let mut state = entry.lock();
+            state.child.take().expect("the first child is installed")
+        };
+        platform::terminate_child(&mut attempt_a.child);
+        drop(attempt_a.stderr.finish());
+
+        let spec = entry.lock().spec.clone();
+        let port_b = choose_loopback_port(&[port_a]).expect("a replacement port");
+        let (child_b, capture_b, material_b) = spawn(&spec, port_b).expect("spawn replacement");
+        {
+            let mut state = entry.lock();
+            state.child = Some(RunningChild {
+                child: child_b,
+                stderr: capture_b,
+            });
+            state.run = RunState::Running;
+            state.port = Some(port_b);
+            state.material = Some(Arc::clone(&material_b));
+            state.started_at = Some(Instant::now());
+            state.idle_deadline = None;
+        }
+
+        assert!(
+            entry.fail_launch(&material_a).is_none(),
+            "a stale attempt does not touch the replacement"
+        );
+        {
+            let mut state = entry.lock();
+            assert_eq!(state.run, RunState::Running);
+            let running = state.child.as_mut().expect("the replacement is kept");
+            assert!(
+                matches!(running.child.try_wait(), Ok(None)),
+                "the replacement child is still running"
+            );
+            assert!(Arc::ptr_eq(
+                state.material.as_ref().expect("the replacement material"),
+                &material_b
+            ));
+        }
+
+        let failure = entry
+            .fail_launch(&material_b)
+            .expect("the replacement attempt matches");
+        assert_eq!(failure.exit_code, None);
+        let state = entry.lock();
+        assert_eq!(state.run, RunState::Gone);
+        assert!(state.child.is_none());
+    }
+
+    #[test]
+    fn stdin_write_failure_classifies_an_exited_child_as_early_exit() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let executable = launchable_cmd(temp.path());
+        let platform::SpawnedChild {
+            child,
+            stdin,
+            stderr,
+        } = platform::spawn_child(&executable, Some("/c exit /b 7")).expect("spawn cmd");
+        drop(stdin);
+        drop(stderr);
+        let mut guard = ChildGuard::new(child);
+        assert!(
+            wait_for_child_exit(guard.child_mut(), Duration::from_secs(5)),
+            "the child exits"
+        );
+        assert_eq!(
+            classify_stdin_write_failure(guard.child_mut()),
+            StdinWriteFailure::ChildExited { exit_code: Some(7) }
+        );
+        assert_eq!(
+            platform::child_exit_code(guard.child_mut()),
+            Some(7),
+            "the observed exit code survives classification"
+        );
+
+        let platform::SpawnedChild {
+            child,
+            stdin,
+            stderr,
+        } = platform::spawn_child(&executable, Some("/c \"ping -n 30 127.0.0.1 >nul & rem\""))
+            .expect("spawn cmd");
+        drop(stdin);
+        drop(stderr);
+        let mut guard = ChildGuard::new(child);
+        assert_eq!(
+            classify_stdin_write_failure(guard.child_mut()),
+            StdinWriteFailure::MaterialDefect,
+            "a live child is a material write defect"
+        );
+    }
+
+    #[test]
+    fn acquire_exhausted_attempts_reports_exit_code_and_marker() {
+        let _roots = test_roots();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let plan = plan(
+            launchable_cmd(temp.path()),
+            "acquire_exhausted_attempts_reports_exit_code_and_marker",
+            "/c more >nul & echo UNIT_MARKER 1>&2 & exit /b 7 & rem".to_owned(),
+            Some(Duration::from_secs(10)),
+        );
+        let started = Instant::now();
+        let error = match acquire(&plan) {
+            Ok(_) => panic!("every child exits before it is ready"),
+            Err(error) => error,
+        };
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+        match &error {
+            SidecarError::Launch(LaunchError::NotReady {
+                attempts,
+                exit_code,
+                tail,
+            }) => {
+                assert_eq!(*attempts, 3);
+                assert_eq!(*exit_code, Some(7));
+                assert!(tail.contains("UNIT_MARKER"), "{tail}");
+                assert!(tail.len() <= 4096);
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        let text = error.to_string();
+        assert!(
+            text.contains("did not become ready after 3 attempts (exit code 7); stderr:"),
+            "{text}"
+        );
+        assert!(text.contains("UNIT_MARKER"), "{text}");
+    }
+
+    #[test]
+    fn launch_failure_diagnostic_names_executable_args_exit_code_and_tail() {
+        let spec = LaunchSpec {
+            executable: PathBuf::from(r"C:\sidecar\mock.exe"),
+            args: Some("--flag \"a b\"".to_owned()),
+            launch_timeout: None,
+            idle_timeout: None,
+            sha256: None,
+        };
+        let line = launch_failure_diagnostic(&spec, Some(7), "marker");
+        assert_eq!(
+            line,
+            r#"flex-odbc: launched sidecar failed: executable=C:\sidecar\mock.exe args=--flag "a b" exit code=7 stderr=marker"#
+        );
+
+        let material = LaunchMaterial::mint().expect("mint the material");
+        let token = material.token().expose();
+        assert!(!line.contains(token));
+        assert!(!line.contains("-----BEGIN"));
+        assert!(!line.contains("-----END"));
+
+        let no_args = LaunchSpec {
+            args: None,
+            ..spec.clone()
+        };
+        assert!(
+            launch_failure_diagnostic(&no_args, Some(7), "marker").contains(" args=(none) "),
+            "absent arguments render as (none)"
+        );
+        let blank_args = LaunchSpec {
+            args: Some("  \t ".to_owned()),
+            ..spec.clone()
+        };
+        assert!(
+            launch_failure_diagnostic(&blank_args, Some(7), "marker").contains(" args=(none) "),
+            "whitespace-only arguments render as (none)"
+        );
+        assert!(
+            launch_failure_diagnostic(&spec, None, "marker").contains(" exit code=unknown "),
+            "an unknown exit code renders as unknown"
+        );
+        assert!(
+            launch_failure_diagnostic(&spec, Some(-1073741819), "marker")
+                .contains(" exit code=-1073741819 "),
+            "a negative exit code renders in decimal"
+        );
+        assert!(
+            launch_failure_diagnostic(&spec, Some(7), "").contains(" stderr=(empty)"),
+            "an empty tail renders as (empty)"
+        );
     }
 
     /// Host-minted launch material (ADR 0021 decision 9).
@@ -1551,9 +2617,9 @@ mod tests {
             let temp = tempfile::tempdir().expect("tempdir");
             let entry = entry(launchable_cmd(temp.path()));
             let (_, first_port, first) = entry.ensure_running(&[]).expect("the first spawn");
-            entry.fail_launch();
+            drop(entry.fail_launch(&first));
             let (_, second_port, second) = entry.ensure_running(&[]).expect("the relaunch");
-            entry.fail_launch();
+            drop(entry.fail_launch(&second));
 
             assert_ne!(first_port, second_port, "a relaunch draws a new port");
             assert_ne!(

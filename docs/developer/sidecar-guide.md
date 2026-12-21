@@ -74,8 +74,9 @@ deployment mode (ADR 0021):
   and the next sidecar-backed call relaunches it on a new port.
 
 The wire below is identical in both modes; a launched sidecar speaks the same
-protocol, though the host authenticates it with a per-child certificate pin and
-delivers its material over stdin.
+protocol, though the host authenticates it with a per-child certificate pin,
+delivers its material over stdin, and captures, redacts, and mirrors its stderr
+for launch diagnostics (section 10).
 
 ```text
 SQLAllocHandle(ENV)
@@ -200,7 +201,8 @@ Rules every sidecar must honor:
   metadata value.
 - Log to stderr only. `stdout` carries no protocol traffic; keeping logs off
   it preserves the existing deployment guidance and keeps the process usable
-  under a supervisor.
+  under a supervisor. In launch mode the host captures, drains, redacts, and
+  mirrors that stderr; stdout stays inherited.
 - Do not put secrets in `error_message`. The host never logs a token, key
   bytes, or PEM contents, and a sidecar should follow the same rule.
 
@@ -984,6 +986,16 @@ SidecarLaunchArgs       = --flag value
 - A launch-only key is *present* configuration, so a missing `ProtocolType` or
   other unusable launch value is `IM001` at the connect entrypoints, never
   `IM002`.
+- The host captures the child's stderr through a pipe (stdout stays inherited).
+  A reader thread drains it for the child's whole lifetime, redacts exact
+  contiguous token bytes and literal PEM blocks before anything is stored or
+  mirrored, keeps a bounded redacted tail (newest 4096 bytes, at most 20
+  lines), and mirrors it through its own duplicated host-stderr handle. Each
+  failed attempt emits one `flex-odbc: launched sidecar failed:` line; an early
+  exit or pin-mismatch exhaustion carries the exit code and bounded tail in the
+  failure message, while a readiness-deadline expiry keeps the `Timeout` message
+  and puts the tail only on the diagnostic line. Finishing a capture uses one
+  shared 2 s drain budget and detaches a still-blocked thread at the bound.
 
 A sidecar may accept a bare `--launch-material-stdin` instead of the three
 material file flags. With it, the server reads its certificate chain PEM (leaf
@@ -996,7 +1008,12 @@ and the key must match the leaf certificate. The flag cannot be combined with
 mismatched payload is a stderr startup error that opens no listener and
 contains no secret. The host appends this flag itself in launch mode and writes
 the payload; a sample or sidecar started by the harness still gets the file
-flags.
+flags. A sidecar built before #739 rejects the host-appended
+`--launch-material-stdin` at argument parsing with a non-zero exit: the Java
+and Rust samples print `--launch-material-stdin requires a value`, and the C#
+sample prints `unknown flag: --launch-material-stdin`. The host does not
+special-case the message; it captures and surfaces it like any other early
+exit. Rebuild the sidecar to fix it.
 
 ```text
 TransportIdleTimeoutMs  = 300000
@@ -1130,7 +1147,11 @@ flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries]
   three-block payload from the child's stdin instead of the material files.
   The harness appends the file flags, so the two cannot be combined; use the
   stdin flag only with a supervisor that writes the payload itself. The host
-  appends it in launch mode (ADR 0021 decision 9).
+  appends it in launch mode (ADR 0021 decision 9). An older sample that predates
+  #739 rejects the flag (the Java and Rust samples print
+  `--launch-material-stdin requires a value`; the C# sample prints
+  `unknown flag: --launch-material-stdin`); in launch mode that rejection is
+  captured and surfaced in the diagnostic.
 - If no `--sidecar` is given, the harness reads newline-separated commands from
   `FLEX_ODBC_CONFORMANCE_SIDECARS`; with neither, it runs an in-process TLS
   CSV server.
@@ -1329,7 +1350,10 @@ points for a Rust server.
   sequence, timeout, and transport SQLSTATEs. Never return `08001` or `08S01`
   for a data-source condition.
 - Log to stderr only and never log the connection string, auth material,
-  token, key bytes, or PEM contents.
+  token, key bytes, or PEM contents. In launch mode the host captures, drains,
+  and mirrors stderr; its redactor covers exact contiguous token bytes and
+  literal PEM blocks, so a sidecar that echoes or transforms the material can
+  still leak a transformed copy.
 - Clean up a session exactly once: on the `free_env` reply, channel close,
   idle close, or shutdown. Make `close` idempotent.
 - Answer a cancel promptly if you advertise `supports_cancel`. Do not block a

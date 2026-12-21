@@ -106,7 +106,12 @@ token. It writes `ProtocolType`, `SidecarLaunchExecutable`, `SidecarLaunchArgs`
 `TransportEndpoint` and the retired `SidecarLaunch` value. `SidecarLaunchSha256` is an optional driver-key value set directly; `-Register`
 does not write it. `-NoTrustStore` has
 no effect in launch mode. The host starts the sidecar at the first environment
-allocation and chooses a free loopback port at each spawn.
+allocation and chooses a free loopback port at each spawn. It also captures the
+child's stderr through a pipe (stdout stays inherited), drains and mirrors it
+through a duplicated host-stderr handle, redacts exact contiguous token bytes
+and literal PEM blocks, keeps a bounded redacted tail, and emits one failure
+diagnostic line when a launch attempt fails; see
+[docs/developer/grpc-deployment.md](docs/developer/grpc-deployment.md#host-launched-sidecar).
 
 ```powershell
 .\scripts\build-sdk.ps1 -Register -SidecarLaunchExecutable "$PWD\target\debug\rust-sidecar.exe"
@@ -198,7 +203,12 @@ operator cannot pin a port. A relative/missing executable, arguments that set
 empty means no pin; otherwise it must be 64 hexadecimal characters
 (case-insensitive), and a malformed value, a mismatch, or an unreadable file
 is `IM001` before any process is created. The check runs at configuration
-load and again at every spawn. See
+load and again at every spawn. An older sidecar built before #739 rejects the
+appended `--launch-material-stdin` at argument parsing with a non-zero exit
+(the Java and Rust samples print `--launch-material-stdin requires a value`;
+the C# sample prints `unknown flag: --launch-material-stdin`); the host
+captures that stderr and surfaces it in the launch failure diagnostic. Rebuild
+the sidecar. See
 [docs/developer/grpc-deployment.md](docs/developer/grpc-deployment.md#host-launched-sidecar).
 
 ### Windows installer

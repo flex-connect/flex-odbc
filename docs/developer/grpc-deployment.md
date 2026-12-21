@@ -251,18 +251,49 @@ SidecarLaunchSha256       = <64 hex characters>   # optional
   token and the configured args plus the host's bind and material flags are
   appended; the host environment is
   inherited, the child's current directory is the executable's directory,
-  stdin is the launch-material pipe (stdout and stderr are inherited), and the
-  child joins the process-wide kill-on-close Job Object so it dies with the
-  host. A nesting refusal is reported on stderr and is not fatal. The host
-  writes the framed payload, closes stdin, and then dials the chosen port,
-  retrying connection-level failures until `SidecarLaunchTimeoutMs`
-  (absent/empty `10000`, `0` disables); it stops retrying if the child exits.
-  A pinned-certificate mismatch is recorded explicitly and is a failed
-  attempt: the host terminates the child, draws a new port, mints fresh
-  material, and respawns, bounded by the deadline and the attempt cap. A
-  bounded 2 s readiness settle covers a listener that has not finished its TLS
-  startup; any other handshake failure is fatal. There is no system-store
-  fallback (the settle is recorded in `docs/deferred.md`).
+  stdin is the launch-material pipe, stdout is inherited, and stderr is a pipe
+  owned by the host (ADR 0026), and the child joins the process-wide
+  kill-on-close Job Object so it dies with the host. A nesting refusal is
+  reported on stderr and is not fatal. The host writes the framed payload,
+  closes stdin, and then dials the chosen port, retrying connection-level
+  failures until `SidecarLaunchTimeoutMs` (absent/empty `10000`, `0` disables);
+  it stops retrying if the child exits. A pinned-certificate mismatch is
+  recorded explicitly and is a failed attempt: the host terminates the child,
+  draws a new port, mints fresh material, and respawns, bounded by the deadline
+  and the attempt cap. A bounded 2 s readiness settle covers a listener that
+  has not finished its TLS startup; any other handshake failure is fatal. There
+  is no system-store fallback (the settle is recorded in `docs/deferred.md`).
+- **Stderr capture and redaction.** Immediately after the spawn, on every
+  attempt (independent of `SidecarIdleTimeoutMs`), the launcher pins the host
+  module and starts a stderr reader thread and a mirror thread. The reader
+  drains the pipe for the child's whole lifetime, so a chatty child cannot
+  block on a full pipe, and never waits on the host's stderr or on the mirror.
+  It redacts before anything is stored or mirrored: every exact contiguous
+  occurrence of the host-minted token becomes `[redacted-token]` (including a
+  token split across reads, and a near-complete prefix of at least 16
+  characters at a mismatch or EOF), and every literal PEM block from
+  `-----BEGIN ` through `-----END `, its label, and the closing `-----` becomes
+  one `[redacted-pem]` (an unterminated block suppresses through EOF). The
+  redacted bytes feed a bounded tail (newest 4096 bytes, at most 20 lines,
+  control characters removed, lossy UTF-8) and a bounded mirror queue; when
+  the queue is full the chunk is dropped from the mirror only and the pipe
+  keeps draining. The mirror writes through its own duplicated copy of the
+  host's stderr handle, not the process-wide Rust stderr lock, so a slow
+  mirror does not serialize the diagnostic line; with no valid host stderr
+  handle it discards. Finishing a capture uses one shared 2 s drain budget for
+  reader EOF and mirror drain, and detaches a still-blocked thread at the
+  bound (its residual read end lives until a descendant closes stderr or the
+  host exits). Redaction covers exact contiguous token bytes and literal PEM
+  blocks only: a child that line-wraps or encodes the token, or prints bare
+  certificate or key bodies without PEM markers, is out of scope and can still
+  leak them. The material itself stays stdin-only; no secret is written to
+  disk, argv, or the environment.
+- **Older sidecars.** A sidecar built before #739 rejects the host-appended
+  `--launch-material-stdin` at argument parsing with a non-zero exit: the Java
+  and Rust samples print `--launch-material-stdin requires a value`, and the
+  C# sample prints `unknown flag: --launch-material-stdin`. The host does not
+  special-case the message; it captures and surfaces it like any other early
+  exit. Rebuild the sidecar to fix it.
 - **One process per driver key.** One launched process serves every environment
   of that driver key; each environment keeps its own TLS channel and
   `hello`/`alloc_env` session. Each host process has its own entry and its own
@@ -282,8 +313,17 @@ SidecarLaunchSha256       = <64 hex characters>   # optional
   not respawned under that environment; a new environment may launch a
   replacement. A child that exits before readiness, a pin mismatch that
   exhausts the attempt cap, or a missed deadline fails the environment
-  allocation as `08001`, with details on stderr. A local material mint, frame,
-  or stdin-write defect is `IM001`.
+  allocation as `08001`, with details on stderr. The early-exit and
+  pin-mismatch failure messages carry the exit code (decimal, negative for an
+  exception termination) and the bounded redacted stderr tail, so the
+  allocation failure line and the setup dialog's Test message show them; a
+  readiness-deadline expiry keeps the `Timeout` message and its captured tail
+  appears only on the host diagnostic line. Each failed attempt emits one
+  `flex-odbc: launched sidecar failed: executable=<path> args=<args> exit
+  code=<code|unknown> stderr=<tail|(empty)>` line to stderr (or to
+  `FLEX_ODBC_TRACE_FILE` when set). A local material mint, frame, or stdin-write
+  defect (child still alive) is `IM001`; a failure to start the stderr capture
+  is a host-only `IM001` configuration defect, not a fabricated early exit.
 
 ### Remote with a client certificate or a token
 
@@ -511,7 +551,8 @@ the same flags; see their READMEs for the language-specific build commands.
 - One application session is created per accepted channel and cleaned up
   exactly once on a `free_env` reply, channel close, idle close, or server
   shutdown.
-- Logs go to stderr only; the wire is gRPC, not a stdio stream.
+- Logs go to stderr only; the wire is gRPC, not a stdio stream. In launch mode
+  the host captures, redacts, and mirrors that stderr for diagnostics.
 
 The server SDK's idle policy closes a channel after `DEFAULT_IDLE_TIMEOUT`
 (300 seconds) with no activity. A connected connection counts as activity: the
@@ -555,8 +596,8 @@ connection disconnects. `--idle-timeout-ms 0` disables the idle close.
 | Condition | SQLSTATE |
 |---|---|
 | Missing or invalid key, unreadable or malformed PEM, cert/key pair mismatch, unreadable or empty token source, invalid token value, invalid endpoint syntax, an endpoint with neither a client certificate nor a token | `IM001` |
-| `SidecarLaunchExecutable` relative, missing, or a directory; `SidecarLaunchArgs` setting `--bind`/`-bind` or containing `{port}`; a launch-material mint, frame, or stdin-write failure; a loopback port that cannot be chosen | `IM001` |
-| TLS handshake failure, untrusted/expired/hostname-mismatched server certificate, a launched child's pinned-certificate mismatch that exhausts the attempt cap, rejected client certificate, required token rejected on the first call, unreachable endpoint | `08001` |
+| `SidecarLaunchExecutable` relative, missing, or a directory; `SidecarLaunchArgs` setting `--bind`/`-bind` or containing `{port}`; a launch-material mint, frame, or stdin-write failure (child alive); a failure to start the launch stderr capture; a loopback port that cannot be chosen | `IM001` |
+| TLS handshake failure, untrusted/expired/hostname-mismatched server certificate, a launched child that exits before readiness or whose pinned-certificate mismatch exhausts the attempt cap, rejected client certificate, required token rejected on the first call, unreachable endpoint | `08001` |
 | A later call rejected as `UNAUTHENTICATED`/`PERMISSION_DENIED`, expired or revoked token, closed channel, transport failure mid-operation | `08S01` |
 | A chosen port taken before the launched child binds, or a launched child that presents a certificate the pin rejects | No SQLSTATE: the host chooses another port, mints fresh material, and retries (up to 3 spawn attempts within `SidecarLaunchTimeoutMs`); exhausting them fails the allocation as `08001` |
 
@@ -567,7 +608,11 @@ port and fresh material (up to 3 spawn attempts within
 `SidecarLaunchTimeoutMs`); the application sees only the final outcome. An
 exhausted attempt cap or a readiness deadline that expires with a live child
 fails the environment allocation as `08001`, with details on stderr because no
-handle exists. There is never a fallback to the system store.
+handle exists. An early exit or pin-mismatch exhaustion carries the exit code
+and bounded redacted stderr tail in the failure message (and the setup dialog's
+Test message); a readiness-deadline expiry keeps the `Timeout` message and its
+tail appears only on the host diagnostic line. A failure to start the stderr
+capture is host-only `IM001`. There is never a fallback to the system store.
 
 A local configuration defect is never `08001`: the environment is allocated
 host-only with the stored `IM001`, and the connect entrypoints report it.
@@ -593,8 +638,13 @@ retry and no reconnect after any of these failures.
   `test-trust-roots` seam; the MSI-installed release driver is for `--dm` runs.
 - The sample data comes from `FLEX_ODBC_SAMPLE_DATA`; the harness sets it for
   every sidecar it starts.
-- Troubleshoot from the sidecar's stderr. A TLS or authentication failure is
-  summarized by category; secrets are never logged.
+- Troubleshoot from the sidecar's stderr. In launch mode the host drains and
+  mirrors the child's stderr to the host's stderr, keeps the newest redacted
+  bytes as the diagnostic tail, and includes it in the `launched sidecar
+  failed` line and in early-exit or pin-mismatch failure messages. A TLS or
+  authentication failure is summarized by category; secrets are never logged,
+  and redaction covers only exact contiguous token bytes and literal PEM blocks
+  (transformed encodings are out of scope).
 - Rotating a certificate, a system-store root, or a token means allocating a
   new environment after deployment tooling updates the material; an existing
   environment keeps the material it read. Follow
