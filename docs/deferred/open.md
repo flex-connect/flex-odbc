@@ -98,11 +98,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: an owner decision on the intended `HY`/`HYT` class origin; until then the host …
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`
 
-### DEF-2026-12-16-no-200-kb-longvarchar-query-case-for-the — No 200 KB LONGVARCHAR query case for th… — open
-- Function: cross-cutting
-- Needed: tester fixture revision; the coder does not edit the baseline.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-no-200-kb-longvarchar-query-case-for-the`
-
 ### DEF-2026-12-16-the-checked-in-mock-driver-manager-basel — The checked-in mock Driver Manager base… — open
 - Function: ci
 - Needed: regenerate both DM baselines (`tools/perf/baselines/mock-dm.json` and `java-h2-dm.json`) with the new calibrator phase and update the phase counts…
