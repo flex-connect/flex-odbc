@@ -1356,11 +1356,6 @@ fn catalog_entry_points_fold_onto_template() {
                     ));
                 }
             }
-            if contains_identifier_tokens(&body, "request_with_refresh") {
-                failures.push(format!(
-                    "{label}: `get_type_info` is host-local and must not send a request"
-                ));
-            }
         }
         None => failures.push("sdk/src/odbc/ffi must define `fn get_type_info`".to_string()),
     }

@@ -3,6 +3,8 @@ use crate::model::{DateValue, Decimal, TimeValue, Timestamp};
 /// One result cell: a typed SQL value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DataCell {
+    /// An explicit SQL NULL cell.
+    Null,
     Integer(i64),
     Decimal(Decimal),
     Double(f64),
@@ -18,6 +20,10 @@ pub enum DataCell {
 }
 
 impl DataCell {
+    pub fn null() -> Self {
+        Self::Null
+    }
+
     pub fn integer(value: i64) -> Self {
         Self::Integer(value)
     }

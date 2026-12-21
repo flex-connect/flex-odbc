@@ -28,16 +28,21 @@ impl ResultProjection {
     }
 
     pub fn cell(cell: &DataCell) -> Cell {
-        Cell {
-            null: false,
-            value: Some(Value {
-                kind: Some(Self::kind(cell)),
-            }),
+        match Self::kind(cell) {
+            Some(kind) => Cell {
+                null: false,
+                value: Some(Value { kind: Some(kind) }),
+            },
+            None => Cell {
+                null: true,
+                value: None,
+            },
         }
     }
 
-    fn kind(cell: &DataCell) -> value::Kind {
-        match cell {
+    fn kind(cell: &DataCell) -> Option<value::Kind> {
+        Some(match cell {
+            DataCell::Null => return None,
             DataCell::Integer(integer) => value::Kind::Integer(*integer),
             DataCell::Decimal(decimal) => value::Kind::DecimalValue(DecimalValue {
                 unscaled: decimal.unscaled,
@@ -67,7 +72,7 @@ impl ResultProjection {
                 second: time.second,
                 nanosecond: time.nanosecond,
             }),
-        }
+        })
     }
 
     /// Project one row with its 1-based static-snapshot bookmark; 0 means the

@@ -161,6 +161,17 @@ message MoreResultsRequest {
     uint32 max_bytes = 4; // page byte budget; 0 = no limit
 }
 
+// SQLGetTypeInfo request (ADR 0026). `data_type` is the application's
+// SQLSMALLINT DataType forwarded unchanged (0 = SQL_ALL_TYPES); the backend
+// owns validity (HY004) and the version code family.
+message GetTypeInfoRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+    int32 data_type = 3; // the application's SQLSMALLINT DataType; 0 = SQL_ALL_TYPES
+    uint32 max_rows = 4; // page size; 0 asks the sidecar for its default
+    uint32 max_bytes = 5; // page byte budget; 0 = no limit
+}
+
 // SQLTables filters. Field presence is the ODBC null-pointer distinction: an
 // unset field is a null pointer (unconstrained) while a set field is the
 // application's text, including a valid zero-length filter.

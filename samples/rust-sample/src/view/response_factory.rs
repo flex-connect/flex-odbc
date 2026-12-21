@@ -246,6 +246,8 @@ impl ResponseFactory {
             supports_wide_decimal: true,
             // The sample stays on the host-normalized path (ADR 0022 §8).
             supports_raw_sql: false,
+            // The CSV backend serves its own SQL type catalog (ADR 0026).
+            supports_type_info: true,
             // The sample does not advertise SQLGetInfo capability values
             // (ADR 0028 Slice 2 adopts).
             supports_get_info_advertisement: false,

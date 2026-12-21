@@ -640,6 +640,20 @@ impl Descriptor {
     /// outside its valid set. Both leave the existing records untouched; the
     /// caller reports such a reply as `HY000` and installs no result.
     pub fn materialize(&self, columns: &[Column]) -> Result<(), MaterializeError> {
+        self.validate_columns(columns)?;
+        let mut records = lock(&self.records);
+        records.clear();
+        records.extend(columns.iter().cloned().map(DescriptorRecord::metadata));
+        Ok(())
+    }
+
+    /// Check column metadata without changing the descriptor records.
+    ///
+    /// Returns `Err(MaterializeError::Nullability)` when a column's nullability
+    /// is malformed (present outside the three ODBC values), or
+    /// `Err(MaterializeError::Detail)` when a present column detail value is
+    /// outside its valid set.
+    pub fn validate_columns(&self, columns: &[Column]) -> Result<(), MaterializeError> {
         if columns
             .iter()
             .any(|column| column_nullability(column).is_none())
@@ -649,9 +663,6 @@ impl Descriptor {
         if columns.iter().any(|column| !column_detail_valid(column)) {
             return Err(MaterializeError::Detail);
         }
-        let mut records = lock(&self.records);
-        records.clear();
-        records.extend(columns.iter().cloned().map(DescriptorRecord::metadata));
         Ok(())
     }
 

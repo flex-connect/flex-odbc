@@ -392,9 +392,10 @@ fn bookmark_gates_follow_the_reference_not_the_capture() {
 
 #[test]
 fn host_local_catalog_pages_carry_bookmarks() {
-    let _config = SidecarConfig::new(std::path::Path::new(env!(
+    let config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
+    config.set_env("MOCK_SIDECAR_TYPE_INFO", "0");
     let env = alloc_env();
     let dbc = alloc_connect(env);
     connect(dbc);
@@ -457,6 +458,87 @@ fn host_local_catalog_pages_carry_bookmarks() {
     let (return_code, text, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(text.as_deref(), Some("bit"));
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn sidecar_catalog_pages_carry_bookmarks() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = open(dbc);
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
+        SQL_SUCCESS
+    );
+
+    let mut bookmark = [0u8; 4];
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: a fixed bookmark is a 4-byte SQL_C_BOOKMARK cell, and the caller
+    // keeps both buffers alive while the binding is in effect.
+    assert_eq!(
+        unsafe {
+            SQLBindCol(
+                stmt,
+                0,
+                SQL_C_BOOKMARK,
+                bookmark.as_mut_ptr().cast::<c_void>(),
+                0,
+                &mut indicator,
+            )
+        },
+        SQL_SUCCESS
+    );
+
+    assert_eq!(get_type_info(stmt, SQL_ALL_TYPES), SQL_SUCCESS);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 4);
+    assert_eq!(u32::from_le_bytes(bookmark), 1);
+    let (return_code, text, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("wvarchar"));
+
+    // SQL_FETCH_BOOKMARK positions at row 3 through a sidecar bookmark fetch.
+    let mut bookmark_cell = fixed_bookmark_cell(3);
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_FETCH_BOOKMARK_PTR,
+            bookmark_cell.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_BOOKMARK, 0),
+        SQL_SUCCESS,
+        "catalog bookmark fetch: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(u32::from_le_bytes(bookmark), 3);
+    let (return_code, text, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("bit"));
+
+    let reported = config.reported();
+    assert!(
+        reported.lines().any(|line| line == "request get_type_info"),
+        "the sidecar catalog must be requested: {reported}"
+    );
+    assert!(
+        reported.lines().any(|line| line.starts_with("fetch ")),
+        "the bookmark fetch must reach the sidecar: {reported}"
+    );
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");

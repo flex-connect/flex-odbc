@@ -570,6 +570,7 @@ fn static_host_catalog_is_served_locally() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
+    config.set_env("MOCK_SIDECAR_TYPE_INFO", "0");
     let env = alloc_env();
     let dbc = alloc_connect(env);
     connect(dbc);
@@ -616,6 +617,73 @@ fn static_host_catalog_is_served_locally() {
         !reported.lines().any(|line| line.starts_with("fetch")),
         "a host-built catalog must not request a sidecar page: {reported}"
     );
+    assert!(
+        !reported.lines().any(|line| line == "request get_type_info"),
+        "a host-built catalog must not send get_type_info: {reported}"
+    );
+    free_all(env, dbc, stmt);
+}
+
+/// With the mock's default `supports_type_info` advertisement, a static cursor
+/// over `SQLGetTypeInfo` requests the sidecar catalog and serves each
+/// orientation through `FetchRequest` by absolute row.
+#[test]
+fn static_sidecar_catalog_is_served_by_the_sidecar() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+
+    clear_report(&config);
+    assert_eq!(get_type_info(stmt, SQL_ALL_TYPES), SQL_SUCCESS);
+
+    // The mock's ODBC 3.x table starts with wvarchar and has fifteen rows.
+    assert_eq!(fetch_scroll_orientation(stmt, SQL_FETCH_FIRST), SQL_SUCCESS);
+    let (return_code, name, _) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        (return_code, name.as_deref()),
+        (SQL_SUCCESS, Some("wvarchar"))
+    );
+
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 4), SQL_SUCCESS);
+    let (return_code, name, _) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        (return_code, name.as_deref()),
+        (SQL_SUCCESS, Some("bigint"))
+    );
+
+    assert_eq!(fetch_scroll_orientation(stmt, SQL_FETCH_LAST), SQL_SUCCESS);
+    let (return_code, name, _) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        (return_code, name.as_deref()),
+        (SQL_SUCCESS, Some("timestamp"))
+    );
+
+    // Past the end is SQL_NO_DATA, and FIRST recovers.
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 16), SQL_NO_DATA);
+    assert_eq!(fetch_scroll_orientation(stmt, SQL_FETCH_FIRST), SQL_SUCCESS);
+
+    let reported = config.reported();
+    assert!(
+        reported.lines().any(|line| line == "request get_type_info"),
+        "the sidecar catalog must be requested: {reported}"
+    );
+    for start_row in [1, 4, 15] {
+        assert!(
+            reported.lines().any(|line| {
+                line.starts_with("fetch ") && line.ends_with(&format!("start_row={start_row}"))
+            }),
+            "the static catalog must request row {start_row}: {reported}"
+        );
+    }
     free_all(env, dbc, stmt);
 }
 

@@ -202,6 +202,11 @@ pub(crate) fn request_context<'a>(
         Some(request::Body::GetSpecialColumns(catalog)) => {
             (id(catalog.connection_id), id(catalog.statement_id), None)
         }
+        Some(request::Body::GetTypeInfo(type_info)) => (
+            id(type_info.connection_id),
+            id(type_info.statement_id),
+            None,
+        ),
         Some(request::Body::DescribeParam(describe)) => {
             (id(describe.connection_id), id(describe.statement_id), None)
         }

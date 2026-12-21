@@ -5,7 +5,7 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|raw-sql|bench|bench-floor|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|execute-malformed-static-page|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|free-connect-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|disconnect-fail|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//! - `MOCK_SIDECAR_MODE=ok|raw-sql|bench|bench-floor|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|execute-malformed-static-page|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|type-info-fail|type-info-no-result|type-info-no-page|type-info-malformed-page|type-info-distinct|type-info-static|type-info-extra-column|type-info-warn|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|free-connect-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|disconnect-fail|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
 //!
 //! The default is `ok`. `bench` clones a prebuilt `Result` and first `Page`
 //! (and the multi-page remainder) from a process cache keyed by the exact raw
@@ -124,6 +124,17 @@
 //! the bound decimal literal and echoes it as the same column, so a 38-digit
 //! `SQLBindParameter` value round-trips through the wire. The mock advertises
 //! `HelloResponse.supports_wide_decimal` unless `MOCK_SIDECAR_WIDE_DECIMAL=0`.
+//!
+//! The type-info catalog is served by `get_type_info` and advertises
+//! `HelloResponse.supports_type_info` unless `MOCK_SIDECAR_TYPE_INFO=0`. The
+//! default table has 15 rows for the effective ODBC version (ODBC 3.x reports
+//! datetime codes 91/92/93; ODBC 2.x reports 9/10/11 and approximate-numeric
+//! `COLUMN_SIZE` 24/53). `type-info-fail` rejects the request,
+//! `type-info-no-result` and `type-info-no-page` omit the result or first page,
+//! `type-info-malformed-page` returns a malformed page, `type-info-distinct`
+//! serves a multi-page table of distinct types, `type-info-static` serves a
+//! static/bookmark snapshot, `type-info-extra-column` appends a column after
+//! column 19, and `type-info-warn` answers `SUCCESS_WITH_INFO`.
 
 #![allow(clippy::too_many_lines)]
 
@@ -156,6 +167,7 @@ use handlers::auth::*;
 use handlers::catalog::*;
 use handlers::info::*;
 use handlers::statement::*;
+use handlers::type_info::*;
 
 const PROTOCOL_VERSION: u32 = 1;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
@@ -1871,6 +1883,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::Disconnect(_) => "disconnect",
         request::Body::FreeConnect(_) => "free_connect",
         request::Body::GetInfo(_) => "get_info",
+        request::Body::GetTypeInfo(_) => "get_type_info",
         request::Body::GetTables(_) => "get_tables",
         request::Body::GetColumns(_) => "get_columns",
         request::Body::GetPrimaryKeys(_) => "get_primary_keys",
@@ -1922,6 +1935,7 @@ fn unimplemented_reply(
     };
     let message = "mock unimplemented function".to_owned();
     match body {
+        request::Body::GetTypeInfo(_) if declared("SQLGetTypeInfo") => Some(operation_failure()),
         request::Body::GetTables(_) if declared("SQLTables") => Some(operation_failure()),
         request::Body::GetColumns(_) if declared("SQLColumns") => Some(operation_failure()),
         request::Body::GetPrimaryKeys(_) if declared("SQLPrimaryKeys") => Some(operation_failure()),
@@ -2048,6 +2062,10 @@ struct Session {
     /// keyed by `connection_id`; created by `alloc_connect` and cleared by
     /// `free_connect`, so it survives connect and disconnect.
     connection_attributes: HashMap<u64, ConnectionAttributeStore>,
+    /// The effective `SQL_ATTR_ODBC_VERSION` (2 for `SQL_OV_ODBC2`, otherwise
+    /// 3 for the host default `SQL_OV_ODBC3`). `get_type_info` uses it to pick
+    /// the datetime code family (ADR 0026 decision 4).
+    odbc_version: i32,
 }
 
 /// The per-connection forwarded attribute store: integer/pointer values plus
@@ -2073,27 +2091,62 @@ struct CatalogCursor {
 
 impl CatalogCursor {
     fn take_page(&mut self, max_rows: u32, max_bytes: u32) -> Page {
-        self.take_page_at(max_rows, max_bytes, 0)
+        self.take_page_request(max_rows, max_bytes, 0, 0, 0)
     }
 
-    /// Take a page starting at a 1-based absolute row (0 = the next page).
+    fn total(&self) -> u64 {
+        self.rows.len() as u64
+    }
+
+    /// Take a page starting at a 1-based absolute row (0 = the next page), or
+    /// at `bookmark + bookmark_offset` when a bookmark fetch names one.
     /// `row_count` is the retained catalog list's total, so a static cursor's
-    /// host can record the snapshot.
-    fn take_page_at(&mut self, max_rows: u32, max_bytes: u32, start_row: u64) -> Page {
-        let start = if start_row == 0 {
+    /// host can record the snapshot, and each returned row carries its 1-based
+    /// snapshot position in `Row.bookmark` (ADR 0026 decision 3).
+    fn take_page_request(
+        &mut self,
+        max_rows: u32,
+        max_bytes: u32,
+        start_row: u64,
+        bookmark: u64,
+        bookmark_offset: i64,
+    ) -> Page {
+        let total = self.rows.len();
+        let requested_start = if bookmark != 0 {
+            let target = i64::try_from(bookmark)
+                .unwrap_or(i64::MAX)
+                .saturating_add(bookmark_offset);
+            if target < 1 {
+                return Page {
+                    first_row: 0,
+                    row_count: total as u64,
+                    ..Default::default()
+                };
+            }
+            if target > total as i64 {
+                return Page {
+                    first_row: target as u64,
+                    row_count: total as u64,
+                    ..Default::default()
+                };
+            }
+            target as u64
+        } else {
+            start_row
+        };
+        let start = if requested_start == 0 {
             self.next
         } else {
-            usize::try_from(start_row - 1).unwrap_or(usize::MAX)
+            usize::try_from(requested_start - 1).unwrap_or(usize::MAX)
         };
-        let first_row = if start_row > 0 {
-            start_row
-        } else if start >= self.rows.len() {
+        let first_row = if requested_start > 0 {
+            requested_start
+        } else if start >= total {
             0
         } else {
             (start + 1) as u64
         };
-        let total = self.rows.len();
-        let (rows, next) = bounded_rows(
+        let (mut rows, next) = bounded_rows(
             &self.rows,
             start,
             max_rows,
@@ -2101,6 +2154,9 @@ impl CatalogCursor {
             first_row,
             total as u64,
         );
+        for (offset, row) in rows.iter_mut().enumerate() {
+            row.bookmark = (start + offset) as u64 + 1;
+        }
         self.next = next;
         Page {
             rows,
@@ -2309,6 +2365,7 @@ impl Session {
             reject_remaining: 0,
             statement_attributes: HashMap::new(),
             connection_attributes: HashMap::new(),
+            odbc_version: 3,
         }
     }
 
@@ -2994,6 +3051,7 @@ fn page_bounds_violation(body: &request::Body) -> Option<&'static str> {
         request::Body::ExecDirect(r) => (r.max_rows, r.max_bytes),
         request::Body::Fetch(r) => (r.max_rows, r.max_bytes),
         request::Body::MoreResults(r) => (r.max_rows, r.max_bytes),
+        request::Body::GetTypeInfo(r) => (r.max_rows, r.max_bytes),
         request::Body::GetTables(r) => (r.max_rows, r.max_bytes),
         request::Body::GetColumns(r) => (r.max_rows, r.max_bytes),
         request::Body::GetPrimaryKeys(r) => (r.max_rows, r.max_bytes),
@@ -3731,6 +3789,10 @@ impl MockState {
                         // Only the `raw-sql` mode opts out of host
                         // normalization (ADR 0022 §4).
                         supports_raw_sql: raw_sql_advertised(&mode),
+                        // Advertised by default; `MOCK_SIDECAR_TYPE_INFO=0`
+                        // withholds it so the host-local fallback stays
+                        // testable (ADR 0026).
+                        supports_type_info: type_info_advertised(),
                         // Advertised by default with an empty list; the
                         // request bit and the withhold switch gate the list
                         // (ADR 0028).
@@ -3787,6 +3849,7 @@ impl MockState {
                         None,
                     )
                 } else {
+                    session.odbc_version = attribute.value as i32;
                     operation(request_id, true, "", "", 0, None)
                 }
             }
@@ -4146,6 +4209,124 @@ impl MockState {
                         _ => info_failure(request_id, "HYC00", "unsupported information type"),
                     },
                     _ => info_failure(request_id, "08003", "connection not open"),
+                }
+            }
+            request::Body::GetTypeInfo(type_info) => {
+                match session.connections.get(&type_info.connection_id) {
+                    None => operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "unknown connection id",
+                        type_info.connection_id,
+                        None,
+                    ),
+                    Some(false) => operation(
+                        request_id,
+                        false,
+                        "08003",
+                        "connection not open",
+                        type_info.connection_id,
+                        None,
+                    ),
+                    Some(true) if mode == "type-info-fail" => {
+                        let state =
+                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                        let message = env_var("MOCK_SIDECAR_MESSAGE")
+                            .unwrap_or_else(|| "mock get_type_info failure".to_owned());
+                        operation(
+                            request_id,
+                            false,
+                            &state,
+                            &message,
+                            type_info.connection_id,
+                            None,
+                        )
+                    }
+                    Some(true) if mode == "type-info-no-result" => {
+                        catalog_no_result(request_id, type_info.connection_id, false)
+                    }
+                    Some(true) if mode == "type-info-no-page" => {
+                        catalog_no_page(request_id, type_info.connection_id, type_info_result())
+                    }
+                    Some(true) if mode == "type-info-malformed-page" => {
+                        type_info_malformed_reply(request_id, type_info.connection_id)
+                    }
+                    Some(true)
+                        if session.is_busy(type_info.connection_id, type_info.statement_id) =>
+                    {
+                        busy_operation(request_id, type_info.connection_id)
+                    }
+                    Some(true) => {
+                        let distinct = mode == "type-info-distinct";
+                        // `type-info-static` uses the same static/bookmark
+                        // catalog cursor as the default; the mode name records
+                        // the test's intent.
+                        let extra_column = mode == "type-info-extra-column";
+                        match filtered_type_info(
+                            type_info.data_type,
+                            session.odbc_version,
+                            distinct,
+                        ) {
+                            Err(()) => operation(
+                                request_id,
+                                false,
+                                "HY004",
+                                "Invalid SQL data type",
+                                type_info.connection_id,
+                                None,
+                            ),
+                            Ok(mut rows) => {
+                                let mut result = type_info_result();
+                                if extra_column {
+                                    // ADR 0026 decision 3: a driver may add
+                                    // columns beyond column 19; the host passes
+                                    // them through verbatim.
+                                    result.columns.push(Column {
+                                        name: "USERTYPE".to_owned(),
+                                        type_code: SQL_INTEGER,
+                                        column_size: 10,
+                                        decimal_digits: 0,
+                                        nullable: true,
+                                        nullability: known_nullability(true),
+                                        detail: None,
+                                    });
+                                    for row in &mut rows {
+                                        row.cells.push(integer_cell(7));
+                                    }
+                                }
+                                // A valid success replaces the statement's
+                                // query state; a rejected request above leaves
+                                // it unchanged.
+                                let key = (type_info.connection_id, type_info.statement_id);
+                                session.pending_fetch.remove(&key);
+                                session.prepared.remove(&key);
+                                let mut cursor = CatalogCursor { rows, next: 0 };
+                                let page =
+                                    cursor.take_page(type_info.max_rows, type_info.max_bytes);
+                                session.catalog_cursors.insert(key, cursor);
+                                session.activate(type_info.connection_id, type_info.statement_id);
+                                if mode == "type-info-warn" {
+                                    operation_with_status(
+                                        request_id,
+                                        OperationStatus::SuccessWithInfo,
+                                        "01000",
+                                        "mock get_type_info warning",
+                                        type_info.connection_id,
+                                        Some(result),
+                                        Some(page),
+                                    )
+                                } else {
+                                    result_operation(
+                                        request_id,
+                                        type_info.connection_id,
+                                        result,
+                                        page,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
             request::Body::GetTables(tables) => {
@@ -5018,57 +5199,78 @@ impl MockState {
                         ));
                     }
                     let page = if let Some(cursor) = session.catalog_cursors.get_mut(&key) {
-                        cursor.take_page_at(fetch.max_rows, fetch.max_bytes, fetch.start_row)
+                        if fetch.bookmark != 0 && fetch.bookmark > cursor.total() {
+                            Err("invalid bookmark value")
+                        } else {
+                            Ok(cursor.take_page_request(
+                                fetch.max_rows,
+                                fetch.max_bytes,
+                                fetch.start_row,
+                                fetch.bookmark,
+                                fetch.bookmark_offset,
+                            ))
+                        }
                     } else if let Some(snapshot) = session.static_snapshots.get(&key) {
                         let total = snapshot.rows.len() as u64;
                         if fetch.bookmark != 0 {
                             // A bookmark names a snapshot row; the offset
                             // moves the rowset start relative to it.
                             if fetch.bookmark > total {
-                                return Dispatch::new(operation(
-                                    request_id,
-                                    false,
-                                    "HY111",
-                                    "invalid bookmark value",
-                                    fetch.connection_id,
-                                    None,
-                                ));
-                            }
-                            let target = i64::try_from(fetch.bookmark)
-                                .unwrap_or(i64::MAX)
-                                .saturating_add(fetch.bookmark_offset);
-                            if target < 1 {
-                                Page {
-                                    first_row: 0,
-                                    row_count: total,
-                                    ..Default::default()
-                                }
-                            } else if target > total as i64 {
-                                Page {
-                                    first_row: target as u64,
-                                    row_count: total,
-                                    ..Default::default()
-                                }
+                                Err("invalid bookmark value")
                             } else {
-                                static_page_from_rows(
-                                    &snapshot.rows,
-                                    target as u64,
-                                    fetch.max_rows,
-                                    fetch.max_bytes,
-                                )
+                                let target = i64::try_from(fetch.bookmark)
+                                    .unwrap_or(i64::MAX)
+                                    .saturating_add(fetch.bookmark_offset);
+                                Ok(if target < 1 {
+                                    Page {
+                                        first_row: 0,
+                                        row_count: total,
+                                        ..Default::default()
+                                    }
+                                } else if target > total as i64 {
+                                    Page {
+                                        first_row: target as u64,
+                                        row_count: total,
+                                        ..Default::default()
+                                    }
+                                } else {
+                                    static_page_from_rows(
+                                        &snapshot.rows,
+                                        target as u64,
+                                        fetch.max_rows,
+                                        fetch.max_bytes,
+                                    )
+                                })
                             }
                         } else {
-                            static_page_from_rows(
+                            Ok(static_page_from_rows(
                                 &snapshot.rows,
                                 fetch.start_row,
                                 fetch.max_rows,
                                 fetch.max_bytes,
-                            )
+                            ))
                         }
                     } else {
-                        take_pending_page(&mut session, key, fetch.max_rows, fetch.max_bytes)
+                        Ok(take_pending_page(
+                            &mut session,
+                            key,
+                            fetch.max_rows,
+                            fetch.max_bytes,
+                        ))
                     };
-                    operation(request_id, true, "", "", fetch.connection_id, Some(page))
+                    match page {
+                        Ok(page) => {
+                            operation(request_id, true, "", "", fetch.connection_id, Some(page))
+                        }
+                        Err(message) => operation(
+                            request_id,
+                            false,
+                            "HY111",
+                            message,
+                            fetch.connection_id,
+                            None,
+                        ),
+                    }
                 }
             },
             request::Body::SetPos(set) => {
@@ -5429,13 +5631,14 @@ mod grpc_mode {
     };
 
     /// Every governed operation name the authorization policy can deny.
-    const GOVERNED_OPERATIONS: [&str; 23] = [
+    const GOVERNED_OPERATIONS: [&str; 24] = [
         "connect",
         "prepare",
         "execute",
         "exec_direct",
         "fetch",
         "get_info",
+        "get_type_info",
         "get_tables",
         "get_columns",
         "get_primary_keys",

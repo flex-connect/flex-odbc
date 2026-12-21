@@ -1,22 +1,31 @@
+use flex_odbc_proto::GetTypeInfoRequest;
+
+use crate::odbc::result_set::validate_static_page;
+
 use super::*;
 
 /// Return information about the SQL data types the driver supports.
 ///
 /// Shared by `SQLGetTypeInfo` (ANSI) and `SQLGetTypeInfoW`: the two signatures
 /// are identical because the only argument is `DataType`, so the width changes
-/// nothing. This is host-local: the driver builds its basic-type catalog
-/// result set and sends nothing to the sidecar. `SQL_ALL_TYPES` returns every
-/// basic type, one of the seven supported type codes returns that type's row,
-/// and a valid ODBC SQL type the driver does not support returns the same 19
-/// columns with no rows. Any other value is `SQL_ERROR`/`HY004`. An open
-/// cursor is `SQL_ERROR`/`24000` before any state change, and a stale handle
-/// or disconnected connection is `SQL_INVALID_HANDLE`. A successful call
-/// replaces the statement's result and clears any prepared state, so a
+/// nothing.
+///
+/// When the sidecar advertised `HelloResponse.supports_type_info`, the call is
+/// sidecar-backed: the host forwards `data_type` unchanged in a
+/// `get_type_info` request and installs the backend's catalog reply verbatim
+/// (ADR 0026). Otherwise it is host-local: the driver builds its basic-type
+/// catalog result set and sends nothing to the sidecar. `SQL_ALL_TYPES`
+/// returns every basic type, one of the supported type codes returns that
+/// type's row, and a valid ODBC SQL type the driver does not support returns
+/// the same 19 columns with no rows. Any other value is `SQL_ERROR`/`HY004`.
+/// An open cursor is `SQL_ERROR`/`24000` before any state change, and a stale
+/// handle or disconnected connection is `SQL_INVALID_HANDLE`. A successful
+/// call replaces the statement's result and clears any prepared state, so a
 /// following `SQLExecute` is `SQL_ERROR`/`HY010`. The catalog is read through
 /// `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/`SQLDescribeCol`/`SQLColAttribute`
 /// like any other result set.
 fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETURN {
-    let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
+    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
     clear_statement_diags(&stmt);
@@ -28,6 +37,12 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
     // one; the check comes before any state change.
     if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
         return SQL_ERROR;
+    }
+
+    // The capability decides who produces the catalog. A missing environment
+    // falls through to the host-local path, whose `resolve_env` reports it.
+    if type_info_sidecar_backed(&dbc) {
+        return get_type_info_sidecar(&stmt, &dbc, stmt_id, data_type);
     }
 
     // An invalid DataType leaves the statement unchanged; a valid one
@@ -100,6 +115,140 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
             )),
         ),
     }
+}
+
+/// Whether the connection's environment advertised
+/// `HelloResponse.supports_type_info` (ADR 0026 decision 6).
+fn type_info_sidecar_backed(dbc: &handles::Connection) -> bool {
+    handles::get_env(dbc.env()).is_some_and(|env| env.capabilities().supports_type_info)
+}
+
+/// Run the capability-gated sidecar-backed `SQLGetTypeInfo` path (ADR 0026
+/// decision 5).
+///
+/// The backend owns `DataType` validity and the row set, so the host does not
+/// clear local state before sending: a rejected reply (`success = false`,
+/// including `HY004`) leaves the statement unchanged, matching the backend's
+/// unchanged state. A malformed success reply, a cancellation (`HY008`), a
+/// timeout, a transport failure, or an unexpected reply clears the statement's
+/// local prepared/result state because the backend may have committed.
+fn get_type_info_sidecar(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    stmt_id: usize,
+    data_type: SQLSMALLINT,
+) -> SQLRETURN {
+    let env = match resolve_env(stmt, dbc) {
+        Ok(env) => env,
+        Err(return_code) => return return_code,
+    };
+    let statement_id = WireStmtId::from(stmt_id).get();
+    let data_type = i32::from(data_type);
+    match env.request_with_refresh(
+        dbc,
+        |connection_id| {
+            request::Body::GetTypeInfo(GetTypeInfoRequest {
+                connection_id,
+                statement_id,
+                data_type,
+                max_rows: stmt.page_rows(),
+                max_bytes: HOST_PAGE_BYTES,
+            })
+        },
+        stmt.attributes().query_timeout(),
+    ) {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            install_type_info_reply(stmt, &env, operation)
+        }
+        Ok(response::Body::Operation(operation)) => {
+            // A cancellation answered `HY008` may still commit in the backend,
+            // so the local state is cleared like a lost reply.
+            if operation.sql_state == "HY008" {
+                stmt.begin_catalog_call();
+            }
+            handle_statement_operation(stmt, &operation)
+        }
+        Ok(_) => {
+            stmt.begin_catalog_call();
+            stmt.diags()
+                .unexpected_reply(SqlState::GeneralError, "get_type_info");
+            SQL_ERROR
+        }
+        Err(error) => {
+            stmt.begin_catalog_call();
+            finish(
+                stmt.diags(),
+                &env,
+                Err(request_failure(
+                    error,
+                    SqlState::TimeoutExpired,
+                    SqlState::CommunicationLinkFailure,
+                    "",
+                )),
+            )
+        }
+    }
+}
+
+/// Install a successful sidecar-backed `get_type_info` reply.
+///
+/// The reply shape is validated before any local state changes: a missing
+/// `Result`, an invalid column nullability/detail, or a malformed static-cursor
+/// page is `SQL_ERROR`/`HY000` with the local state cleared. A valid reply
+/// installs the backend's rows verbatim (no ODBC-version map) and returns the
+/// reply's code, so `SUCCESS_WITH_INFO` keeps its warning diagnostic.
+fn install_type_info_reply(
+    stmt: &handles::Statement,
+    env: &handles::Environment,
+    operation: flex_odbc_proto::OperationResponse,
+) -> SQLRETURN {
+    let static_supported = env.capabilities().supports_static_cursor;
+    let cursor_type = if static_supported && stmt.attributes().cursor_type() == CursorType::Static {
+        CursorType::Static
+    } else {
+        CursorType::ForwardOnly
+    };
+    let Some(result) = operation.result.as_ref() else {
+        return type_info_malformed(
+            stmt,
+            "The sidecar returned a successful response to get_type_info without a result"
+                .to_owned(),
+        );
+    };
+    if let Err(error) = stmt.ird().validate_columns(&result.columns) {
+        return type_info_malformed(
+            stmt,
+            format!("Malformed catalog column metadata: {}", error.message()),
+        );
+    }
+    if cursor_type == CursorType::Static {
+        let empty = Page::default();
+        let page = operation.page.as_ref().unwrap_or(&empty);
+        if let Err(error) = validate_static_page(page, None) {
+            return type_info_malformed(
+                stmt,
+                format!("Malformed static cursor page: {}", error.message),
+            );
+        }
+    }
+    // A SUCCESS_WITH_INFO reply installs its payload exactly like SUCCESS and
+    // then returns the warning code with its diagnostic.
+    let return_code = handle_operation(stmt.diags(), &operation);
+    stmt.begin_catalog_call();
+    let result = operation.result.unwrap_or_default();
+    let page = operation.page.unwrap_or_default();
+    let installed = stmt.install_type_info_result(result, page, static_supported);
+    if installed != SQL_SUCCESS {
+        return installed;
+    }
+    return_code
+}
+
+/// Clear the statement's local state and post a malformed-reply `HY000`.
+fn type_info_malformed(stmt: &handles::Statement, message: String) -> SQLRETURN {
+    stmt.begin_catalog_call();
+    stmt.diags().set(SqlState::GeneralError, 0, message);
+    SQL_ERROR
 }
 
 /// Return information about the SQL data types the driver supports.

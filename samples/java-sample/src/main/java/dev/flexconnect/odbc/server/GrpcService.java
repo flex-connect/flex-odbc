@@ -243,6 +243,7 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
             case EXEC_DIRECT -> "exec_direct";
             case FETCH -> "fetch";
             case GET_INFO -> "get_info";
+            case GET_TYPE_INFO -> "get_type_info";
             case GET_TABLES -> "get_tables";
             case GET_COLUMNS -> "get_columns";
             case GET_PRIMARY_KEYS -> "get_primary_keys";
@@ -306,6 +307,10 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
                 break;
             case GET_INFO:
                 connectionId = id(request.getGetInfo().getConnectionId());
+                break;
+            case GET_TYPE_INFO:
+                connectionId = id(request.getGetTypeInfo().getConnectionId());
+                statementId = id(request.getGetTypeInfo().getStatementId());
                 break;
             case GET_TABLES:
                 connectionId = id(request.getGetTables().getConnectionId());

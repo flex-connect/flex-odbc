@@ -110,6 +110,16 @@ impl StatementHandler {
         backend.more_results(connection_id, statement_id, max_rows)
     }
 
+    pub fn get_type_info<B: Backend>(
+        backend: &mut B,
+        connection_id: u64,
+        statement_id: u64,
+        data_type: i32,
+        max_rows: u32,
+    ) -> OperationResponse {
+        backend.get_type_info(connection_id, statement_id, data_type, max_rows)
+    }
+
     pub fn get_tables<B: Backend>(
         backend: &mut B,
         connection_id: u64,

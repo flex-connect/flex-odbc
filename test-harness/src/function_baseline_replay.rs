@@ -716,7 +716,16 @@ pub enum CallAttribution {
 /// [`CallAttribution::HostLocal`], so a new replay call must be classified
 /// deliberately.
 pub fn call_attribution(call: &str) -> CallAttribution {
+    call_attribution_with_type_info(call, true)
+}
+
+/// Classify a captured call for a sidecar whose `supports_type_info`
+/// capability is `supports_type_info` (ADR 0026). The default mock advertises
+/// it, so [`call_attribution`] uses `true`; with the capability withheld
+/// `SQLGetTypeInfo` stays host-local.
+pub fn call_attribution_with_type_info(call: &str, supports_type_info: bool) -> CallAttribution {
     match call {
+        "SQLGetTypeInfo" if supports_type_info => CallAttribution::Sidecar,
         "SQLPrepare"
         | "SQLDescribeParam"
         | "SQLTables"

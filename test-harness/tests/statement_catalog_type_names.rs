@@ -5,10 +5,12 @@
 
 //! SDK conformance: `SQLColumns` `TYPE_NAME` parity with `SQLGetTypeInfo`.
 //!
-//! `SQLColumns` is sidecar-backed, so its `TYPE_NAME` is data-source-dependent;
-//! `SQLGetTypeInfo` is host-local and publishes the driver's eighteen canonical
-//! ANSI names. An application (Power BI in particular) matches the two result sets
-//! by exact `TYPE_NAME`, so every `SQLColumns` `TYPE_NAME` must resolve to a
+//! `SQLColumns` is sidecar-backed, so its `TYPE_NAME` is data-source-dependent.
+//! With the mock's default `supports_type_info` advertisement, `SQLGetTypeInfo`
+//! is sidecar-backed too and publishes the mock's version-family table; with
+//! the capability withheld it is the host-local eighteen-row table. An
+//! application (Power BI in particular) matches the two result sets by exact
+//! `TYPE_NAME`, so every `SQLColumns` `TYPE_NAME` must resolve to a
 //! `SQLGetTypeInfo` row whose `SEARCHABLE` is 2 (`SQL_PRED_BASIC`) or 3
 //! (`SQL_SEARCHABLE`).
 
@@ -74,15 +76,30 @@ fn read_rows<T>(stmt: SQLHSTMT, mut read: impl FnMut(SQLHSTMT) -> T) -> Vec<T> {
     rows
 }
 
-/// Every `SQLColumns` `TYPE_NAME` resolves to a host `SQLGetTypeInfo` row whose
+/// Every `SQLColumns` `TYPE_NAME` resolves to a `SQLGetTypeInfo` row whose
 /// `SEARCHABLE` is 2 or 3, and the three names the sidecar previously
-/// misspelled are the driver's spellings.
+/// misspelled are the driver's spellings. This is the sidecar-backed default
+/// (mock advertises `supports_type_info`).
 #[test]
 fn columns_type_names_resolve_to_get_type_info() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
+    assert_columns_type_names_parity(15);
+}
 
+/// With the type-info capability withheld, the host-local eighteen-row table
+/// still resolves every `SQLColumns` `TYPE_NAME`.
+#[test]
+fn columns_type_names_resolve_to_get_type_info_fallback() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_env("MOCK_SIDECAR_TYPE_INFO", "0");
+    assert_columns_type_names_parity(18);
+}
+
+fn assert_columns_type_names_parity(expected_type_info_rows: usize) {
     let env = alloc_env();
     let dbc = alloc_connect(env);
     connect(dbc);
@@ -101,21 +118,24 @@ fn columns_type_names_resolve_to_get_type_info() {
         SQL_SUCCESS
     );
     let column_type_names: Vec<String> = read_rows(stmt, |stmt| {
-        read_text(stmt, COLUMNS_TYPE_NAME).expect("SQLColumns TYPE_NAME is not NULL")
+        read_text(stmt, COLUMNS_TYPE_NAME)
+            .unwrap_or_else(|| panic!("SQLColumns TYPE_NAME is not NULL"))
     });
     assert_eq!(column_type_names.len(), 14);
-    // Close the SQLColumns cursor before opening the host catalog on the same
+    // Close the SQLColumns cursor before opening the catalog on the same
     // statement; SQLGetTypeInfo rejects an open cursor with 24000.
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
-    // The host catalog's TYPE_NAME and SEARCHABLE, keyed by name.
+    // The catalog's TYPE_NAME and SEARCHABLE, keyed by name.
     assert_eq!(get_type_info(stmt, SQL_ALL_TYPES), SQL_SUCCESS);
     let type_info: Vec<(String, String)> = read_rows(stmt, |stmt| {
-        let name = read_text(stmt, TYPE_INFO_TYPE_NAME).expect("TYPE_NAME is not NULL");
-        let searchable = read_text(stmt, TYPE_INFO_SEARCHABLE).expect("SEARCHABLE is not NULL");
+        let name =
+            read_text(stmt, TYPE_INFO_TYPE_NAME).unwrap_or_else(|| panic!("TYPE_NAME is not NULL"));
+        let searchable = read_text(stmt, TYPE_INFO_SEARCHABLE)
+            .unwrap_or_else(|| panic!("SEARCHABLE is not NULL"));
         (name, searchable)
     });
-    assert_eq!(type_info.len(), 18);
+    assert_eq!(type_info.len(), expected_type_info_rows);
 
     // (a) every SQLColumns TYPE_NAME resolves to a SQLGetTypeInfo row, and
     // (b) that row's SEARCHABLE is 2 or 3.
@@ -130,16 +150,16 @@ fn columns_type_names_resolve_to_get_type_info() {
         );
     }
 
-    // The sample's SQLColumns names are a subset of the host catalog: every
-    // name it publishes resolves to a host row, including the three it
-    // previously misspelled.
+    // The sample's SQLColumns names are a subset of the catalog: every name it
+    // publishes resolves to a row, including the three it previously
+    // misspelled.
     let column_names: BTreeSet<&str> = column_type_names.iter().map(String::as_str).collect();
     let host_names: BTreeSet<&str> = type_info.iter().map(|(name, _)| name.as_str()).collect();
     assert!(
         column_names.is_subset(&host_names),
         "SQLColumns TYPE_NAME set is a subset of the SQLGetTypeInfo catalog"
     );
-    // (c) the names the host publishes in ANSI form.
+    // (c) the names the catalog publishes in ANSI form.
     for expected in ["integer", "wvarchar", "double precision"] {
         assert!(
             column_names.contains(expected),

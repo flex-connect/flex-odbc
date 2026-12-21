@@ -1192,6 +1192,30 @@ impl Statement {
         page: Page,
         static_supported: bool,
     ) -> SQLRETURN {
+        self.install_catalog_result_with(result, page, static_supported, true)
+    }
+
+    /// Install a successful sidecar-backed type-info reply.
+    ///
+    /// Like [`Self::install_catalog_result`] but the rows are installed
+    /// verbatim: the backend owns the ODBC version code family (ADR 0026
+    /// decision 4), so fetched pages skip the host's catalog version map.
+    pub fn install_type_info_result(
+        &self,
+        result: ResultMeta,
+        page: Page,
+        static_supported: bool,
+    ) -> SQLRETURN {
+        self.install_catalog_result_with(result, page, static_supported, false)
+    }
+
+    fn install_catalog_result_with(
+        &self,
+        result: ResultMeta,
+        page: Page,
+        static_supported: bool,
+        map_catalog: bool,
+    ) -> SQLRETURN {
         let row_count = if page.rows.is_empty() && !page.has_more {
             0
         } else {
@@ -1216,6 +1240,7 @@ impl Statement {
                 let mut result_set = result_set;
                 result_set.bookmark_mode = self.attributes.bookmark_mode();
                 result_set.catalog = true;
+                result_set.catalog_map = map_catalog;
                 self.set_diag_row_count(row_count);
                 let mut state = lock(&self.state);
                 update_effective(&mut state, |_| StmtState::Executed {

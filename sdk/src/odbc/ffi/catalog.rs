@@ -845,6 +845,8 @@ impl CatalogCall for ProcedureColumnsCall {
 
 #[cfg(test)]
 mod tests {
+    use flex_odbc_proto::GetTypeInfoRequest;
+
     use super::*;
 
     fn max_bytes(body: request::Body) -> u32 {
@@ -859,6 +861,7 @@ mod tests {
             request::Body::GetTablePrivileges(request) => request.max_bytes,
             request::Body::GetColumnPrivileges(request) => request.max_bytes,
             request::Body::GetProcedureColumns(request) => request.max_bytes,
+            request::Body::GetTypeInfo(request) => request.max_bytes,
             _ => panic!("unexpected catalog request"),
         }
     }
@@ -965,6 +968,16 @@ mod tests {
                 rows,
                 bytes
             )),
+            bytes
+        );
+        assert_eq!(
+            max_bytes(request::Body::GetTypeInfo(GetTypeInfoRequest {
+                connection_id: 7,
+                statement_id: 8,
+                data_type: 0,
+                max_rows: rows,
+                max_bytes: bytes,
+            })),
             bytes
         );
     }

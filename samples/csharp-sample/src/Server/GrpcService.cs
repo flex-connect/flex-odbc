@@ -274,6 +274,8 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
                 return "fetch";
             case Request.BodyOneofCase.GetInfo:
                 return "get_info";
+            case Request.BodyOneofCase.GetTypeInfo:
+                return "get_type_info";
             case Request.BodyOneofCase.GetTables:
                 return "get_tables";
             case Request.BodyOneofCase.GetColumns:
@@ -369,6 +371,10 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
                 break;
             case Request.BodyOneofCase.GetInfo:
                 connectionId = Id(request.GetInfo.ConnectionId);
+                break;
+            case Request.BodyOneofCase.GetTypeInfo:
+                connectionId = Id(request.GetTypeInfo.ConnectionId);
+                statementId = Id(request.GetTypeInfo.StatementId);
                 break;
             case Request.BodyOneofCase.GetTables:
                 connectionId = Id(request.GetTables.ConnectionId);

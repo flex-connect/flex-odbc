@@ -91,9 +91,10 @@ fn with_stmt(handle: SQLHSTMT, body: impl FnOnce(StmtCtx) -> SQLRETURN) -> SQLRE
 /// `SQL_OV_ODBC2` the datetime `DATA_TYPE` reports the 2.x concise code
 /// (9/10/11) and approximate-numeric `COLUMN_SIZE` is the binary precision
 /// (`SQL_REAL` 24, `SQL_FLOAT`/`SQL_DOUBLE` 53). Under `SQL_OV_ODBC3` the
-/// sidecar's `COLUMN_SIZE` passes through unchanged; `SQLGetTypeInfo` stays
-/// version-independent and declares the binary form through `NUM_PREC_RADIX`
-/// 2. A result without a `DATA_TYPE` column is untouched.
+/// sidecar's `COLUMN_SIZE` passes through unchanged. `SQLGetTypeInfo` is
+/// backend-owned (ADR 0026): the sidecar publishes the effective ODBC version
+/// family and the host does not remap its rows. A result without a `DATA_TYPE`
+/// column is untouched.
 fn map_catalog_page(env: &handles::Environment, columns: &[Column], page: &mut Page) {
     let Some(data_type_index) = columns.iter().position(|column| column.name == "DATA_TYPE") else {
         return;
