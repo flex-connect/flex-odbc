@@ -6,6 +6,8 @@
   - refetched 2026-12-15; syntax, arguments, return codes, diagnostics, the
   character-vs-numeric buffer rules, the "Information Types" table, and the
   default values for unsupported or inapplicable information types.
+  - refetched 2026-12-21 for the ADR 0031 widening: the `SQL_SUBQUERIES`,
+  `SQL_UNION`, and `SQL_KEYWORDS` rows in the Reference digest below.
 - [SQLGetData function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17)
   - `SQL_GETDATA_EXTENSIONS` bits (`SQL_GD_ANY_COLUMN` 0x1,
   `SQL_GD_ANY_ORDER` 0x2, `SQL_GD_BLOCK` 0x4, `SQL_GD_BOUND` 0x8).
@@ -282,6 +284,31 @@ The numeric InfoType id 46 and the five `SQL_TC_*` values come from the Windows
 SDK headers (`um/sqlext.h`), as with the other catalog constants; the Learn
 table gives names, versions, and descriptions, not numeric ids.
 
+### SQL_SUBQUERIES, SQL_UNION, and SQL_KEYWORDS (verbatim)
+
+The capability widening (effective with Slice 1 (ADR 0031)) reuses the page's
+Returns, SQLSTATE, and default-value text quoted above. The rows below are
+verbatim from the same page's "Information Types" table (Information Type |
+ODBC Version | Description).
+
+> SQL\_SUBQUERIES | 2.0 | An SQLUINTEGER bitmask enumerating the predicates that support subqueries:SQL\_SQ\_CORRELATED\_SUBQUERIESSQL\_SQ\_COMPARISONSQL\_SQ\_EXISTSSQL\_SQ\_INSQL\_SQ\_QUANTIFIEDThe SQL\_SQ\_CORRELATED\_SUBQUERIES bitmask indicates that all predicates that support subqueries support correlated subqueries.A SQL-92 Entry level-conformant driver will always return a bitmask in which all of these bits are set.
+
+> SQL\_UNION | 2.0 | An SQLUINTEGER bitmask enumerating the support for the **UNION** clause:SQL\_U\_UNION = The data source supports the **UNION** clause.SQL\_U\_UNION\_ALL = The data source supports the **ALL** keyword in the **UNION** clause. (**SQLGetInfo** returns both SQL\_U\_UNION and SQL\_U\_UNION\_ALL in this case.)A SQL-92 Entry level-conformant driver will always return both of these options as supported.
+
+> SQL\_KEYWORDS | 2.0 | A character string that contains a comma-separated list of all data source-specific keywords. This list does not contain keywords specific to ODBC or keywords used by both the data source and ODBC. This list represents all the reserved keywords; interoperable applications should not use these words in object names.For a list of ODBC keywords, see [Reserved Keywords](../appendixes/reserved-keywords) in [Appendix C: SQL Grammar](../appendixes/appendix-c-sql-grammar). The **#define** value SQL\_ODBC\_KEYWORDS contains a comma-separated list of ODBC keywords.
+
+The reference states no maximum length for `SQL_KEYWORDS`; the 8192-byte cap
+is a host validation bound (driver-defined), not a reference requirement. The
+reference's default-value table gives `SQLUINTEGER` bitmask 0L and character
+string (not `"Y"`/`"N"`) the empty string, which are the host built-in defaults
+for 95/96/89. The reference's SQL-92 Entry implication (all `SQL_SUBQUERIES`
+bits, both `SQL_UNION` bits) is a tension with the host's fixed
+`SQL_SQL_CONFORMANCE = SQL_SC_SQL92_ENTRY` while its built-in defaults for
+95/96 are 0; see "Conflicts / pending". The reference defines `SQL_KEYWORDS`
+as "all data source-specific keywords", so it is data-source-attributed: the
+sidecar advertises it only when the keyword list holds for every connection
+the environment serves (a multi-data-source sidecar omits it).
+
 ## Defined InfoTypes (ODBC 3.5)
 
 One row per InfoType introduced in ODBC 1.0 through 3.5, including the
@@ -550,13 +577,19 @@ own value, but this driver supports none in that range.
 
 `SQL_DBMS_NAME` and `SQL_DBMS_VER` cross the process boundary through the
 `get_info` request; everything else is host-local. Effective with Slice 1
-(ADR 0028), the 61 advertisable capability ids may also arrive in the hello
+(ADR 0028), the advertisable capability ids may also arrive in the hello
 handshake as an environment-scoped advertisement (see "Hello capability
 advertisement (effective with Slice 1 (ADR 0028))" below); they still never
-cross the wire as a `get_info` request.
+cross the wire as a `get_info` request. Effective with Slice 1 (ADR 0031), the
+advertisable set widens from 61 to 64 ids: `SQL_KEYWORDS` (89),
+`SQL_SUBQUERIES` (95), and `SQL_UNION` (96) join it.
 
 The capability slice below adds 57 host-owned values, and those InfoTypes stop
-returning the inapplicable default. The three-way classification above still
+returning the inapplicable default. Effective with Slice 1 (ADR 0031),
+`SQL_KEYWORDS` (89), `SQL_SUBQUERIES` (95), and `SQL_UNION` (96) also join the
+host-owned set with the reference's inapplicable defaults (empty string / 0 /
+0), so they answer before connect and are `08003` after a later disconnect; the
+host built-in defaults stay 0/0/empty. The three-way classification above still
 applies to every other InfoType, and `SQL_GROUP_BY` (88) moves from the default
 to the capability value. `SQL_DRIVER_ODBC_VER`, the cursor values, and the
 forwarded `SQL_DBMS_*` values are unchanged.
@@ -570,18 +603,25 @@ the three-way classification unchanged for every other InfoType (defined
 default, `HY096`, `HYC00`). The values are host-designed: the SQL Server
 capture is a checklist and the scenarios match only the return code.
 
-**Effective with Slice 1 (ADR 0028).** The 61 advertisable capability ids (the
-65 `capability_value` ids minus `SQL_MAX_IDENTIFIER_LEN` 10005,
+**Effective with Slice 1 (ADR 0028).** The advertisable capability ids (the
+`capability_value` ids minus `SQL_MAX_IDENTIFIER_LEN` 10005,
 `SQL_MAX_STATEMENT_LEN` 105, `SQL_SQL_CONFORMANCE` 118, and
 `SQL_ODBC_INTERFACE_CONFORMANCE` 152) become host defaults that a sidecar hello
 advertisement can override (see "Hello capability advertisement (effective with
 Slice 1 (ADR 0028))" below); the host built-in value in the table stays the
-default when no valid advertisement or override is present. The four
-`SQL_MAX_*_NAME_LEN` advertised values are bounded by 128
-(`descriptor::MAX_IDENTIFIER_LEN`), consistent with the fixed
-`SQL_MAX_IDENTIFIER_LEN = 128`. The four excluded ids stay host-only:
-`SQL_MAX_IDENTIFIER_LEN`, `SQL_MAX_STATEMENT_LEN`, `SQL_SQL_CONFORMANCE`, and
-`SQL_ODBC_INTERFACE_CONFORMANCE` are not advertisable (see Scope below).
+default when no valid advertisement or override is present. **Effective with
+Slice 1 (ADR 0031),** `SQL_KEYWORDS` (89), `SQL_SUBQUERIES` (95), and
+`SQL_UNION` (96) join `capability_value` with the reference's inapplicable
+defaults (`InfoValue::Text("")`, `InfoValue::Integer(0)`,
+`InfoValue::Integer(0)`), so the set is 68 `capability_value` ids minus the
+same four excluded ids = 64 advertisable ids. The host built-in defaults for
+95/96 stay 0 and for 89 stay the empty string (the H2 ADR owns the SQL-92
+Entry tension; see "Conflicts / pending"). The four `SQL_MAX_*_NAME_LEN`
+advertised values are bounded by 128 (`descriptor::MAX_IDENTIFIER_LEN`),
+consistent with the fixed `SQL_MAX_IDENTIFIER_LEN = 128`. The four excluded
+ids stay host-only: `SQL_MAX_IDENTIFIER_LEN`, `SQL_MAX_STATEMENT_LEN`,
+`SQL_SQL_CONFORMANCE`, and `SQL_ODBC_INTERFACE_CONFORMANCE` are not
+advertisable (see Scope below).
 
 **Host values.** Numeric values are `SQLUINTEGER` bitmasks unless the format
 says `SQLUSMALLINT` or `SQLUINTEGER`. The `SQL_CVT_*` bit values are
@@ -652,6 +692,9 @@ WVARCHAR, `0x1000000` GUID.
 | `SQL_CATALOG_TERM` (42) | other char | `"database"` | **`"catalog"`** |
 | `SQL_SCHEMA_TERM` (39) | other char | `"owner"` | **`"schema"`** |
 | `SQL_TABLE_TERM` (45) | other char | `"table"` | **`"table"`** |
+| `SQL_KEYWORDS` (89) | other char | - (no capture) | **`""`** (empty string; effective with Slice 1 (ADR 0031)) |
+| `SQL_SUBQUERIES` (95) | bitmask | - (no capture) | **0** (effective with Slice 1 (ADR 0031)) |
+| `SQL_UNION` (96) | bitmask | - (no capture) | **0** (effective with Slice 1 (ADR 0031)) |
 
 **Conversion masks.** The per-type `SQL_CONVERT_*` value is the union of the
 target types the host can run through its SQL/C conversion matrix plus the
@@ -712,15 +755,28 @@ sidecar's ANSI `CAST`:
   `SQL_ODBC_INTERFACE_CONFORMANCE` is `SQL_OIC_CORE`; the capture's LEVEL2
   (3) advertises scrollable cursors, positioned updates, and stored procedures
   that an ANSI sidecar does not guarantee.
+- **Effective with Slice 1 (ADR 0031),** `SQL_SUBQUERIES` (95) and `SQL_UNION`
+  (96) stay at the reference's inapplicable default 0 and `SQL_KEYWORDS` (89)
+  at the empty string until a sidecar advertises; the host does not claim the
+  SQL-92 Entry floor for 95/96 (the reference says an Entry driver always
+  returns all `SQL_SQ_*` bits and both `SQL_U_*` bits; see "Conflicts /
+  pending"). A sidecar that supports them advertises the full Entry bitmask;
+  the host does not validate the bits.
 
 **Connection rule.** The capability values join the host-owned set, so they
 follow the existing host-owned rule: answerable on an allocated-but-never-
-connected DBC (the DM carve-out) and `08003` after a later disconnect. Cursor
-values stay gated on the sidecar's `supports_static_cursor` bit. No other
-connection rule changes. `SQL_TXN_CAPABLE` is not one of these host-owned
-capability defaults; effective with Slice 1 (ADR 0027) it follows the
-`SQL_TXN_CAPABLE` forwarding contract below and keeps its open-connection
-requirement.
+connected DBC (the DM carve-out) and `08003` after a later disconnect. Effective
+with Slice 1 (ADR 0031), `SQL_KEYWORDS` (89), `SQL_SUBQUERIES` (95), and
+`SQL_UNION` (96) join the host-owned set and follow the same rule; the
+pre-connect answer is the existing documented deviation from the reference's
+`08003` row extended to these three ids (see "Conflicts / pending").
+`SQL_KEYWORDS` is data-source-attributed: the sidecar advertises it only when
+the keyword list holds for every connection the environment serves (a
+multi-data-source sidecar omits it). Cursor values stay gated on the sidecar's
+`supports_static_cursor` bit. No other connection rule changes.
+`SQL_TXN_CAPABLE` is not one of these host-owned capability defaults; effective
+with Slice 1 (ADR 0027) it follows the `SQL_TXN_CAPABLE` forwarding contract
+below and keeps its open-connection requirement.
 
 **Audit of InfoTypes 110-173.** `defined_format()` in
 `sdk/src/odbc/info.rs` covers every id in 110-173 with the reference's format:
@@ -752,6 +808,15 @@ unchanged (see Availability below), and the forwarding contract is in
 Slice 1 lands, `SQL_TXN_CAPABLE` is not an override name and the current-slice
 rules and tests below remain the contract.
 
+**Effective with Slice 1 (ADR 0031), `SQL_KEYWORDS` (89), `SQL_SUBQUERIES`
+(95), and `SQL_UNION` (96) join `INFO_OVERRIDE_NAMES` and the host-owned set.**
+The table grows from 77 spellings / 72 distinct ids to 80 spellings / 75
+distinct ids (no new aliases; the three ids have no ODBC 2.0 alias). The
+invariant "override names are the host-owned set plus `SQL_TXN_CAPABLE`" stays
+true. The precedence chain for the three ids is the uniform one: ODBCINST
+override > hello advertisement > host built-in default (empty string / 0 / 0)
+> connector-side override.
+
 ### Precedence
 
 One chain, highest first:
@@ -760,8 +825,9 @@ One chain, highest first:
    value on the resolved driver key (this slice).
 2. **Hello advertisement (effective with Slice 1 (ADR 0028))** - a valid
    `GetInfoValue` entry for that `info_type` in the environment's hello reply,
-   for the 61 advertisable capability ids only (see "Hello capability
-   advertisement" below). For every other value this step is absent.
+   for the 64 advertisable capability ids only (effective with Slice 1
+   (ADR 0031); see "Hello capability advertisement" below). For every other
+   value this step is absent.
 3. **Host built-in default** - the driver identity values and the capability
    defaults table above (the current `host_value`/`capability_value` answers).
 4. **Connector-side `SQLGetInfo` override** - last resort, implemented in
@@ -770,14 +836,14 @@ One chain, highest first:
 The override replaces only the value. It never changes the InfoType's
 classification or output format and never crosses the process boundary; when
 absent or unappliable it falls through to the next source in the chain (for the
-61 advertisable capability ids, the hello advertisement, then the host built-in
+64 advertisable capability ids, the hello advertisement, then the host built-in
 default; for the other host-owned values, the host built-in default; or the
 sidecar value/fallback for `SQL_TXN_CAPABLE`, effective with Slice 1
 (ADR 0027)).
 
 **Advertisable capability precedence (effective with Slice 1 (ADR 0028)).**
-For the 61 advertisable capability InfoTypes (Scope below), one chain, highest
-first:
+For the 64 advertisable capability InfoTypes (Scope below; effective with
+Slice 1 (ADR 0031)), one chain, highest first:
 
 1. **Per-driver `ODBCINST.INI` `SqlGetInfo.<InfoTypeName>` override** - the
    existing registry spelling, case-insensitivity, empty-as-absent,
@@ -799,8 +865,12 @@ first:
 `SQL_TXN_CAPABLE` (46) is not advertisable and its chain is unchanged from
 ADR 0027: override > sidecar `get_info` when `supports_txn_capable` >
 `SQL_TC_NONE` fallback > connector-side. ADR 0028 adds no second gate for it
-and keeps `supports_txn_capable = 19` as decided. Non-advertisable InfoTypes
-are unchanged; a hello entry for one is ignored.
+and keeps `supports_txn_capable = 19` as decided. Effective with Slice 1
+(ADR 0031), `SQL_KEYWORDS` (89), `SQL_SUBQUERIES` (95), and `SQL_UNION` (96)
+are advertisable and follow the uniform chain: ODBCINST override > hello
+advertisement > host built-in default (empty string / 0 / 0) > connector-side
+override. Non-advertisable InfoTypes are unchanged; a hello entry for one is
+ignored.
 
 **`SQL_TXN_CAPABLE` precedence (effective with Slice 1 (ADR 0027)).** One
 chain, highest first:
@@ -846,7 +916,13 @@ chain, highest first:
   `SQL_TXN_CAPABLE` also joins `INFO_OVERRIDE_NAMES`:** the set grows from 76
   to 77 spellings and its distinct-id set grows from 71 to 72 (five ODBC 2.0
   alias pairs share ids). The invariant "override names are exactly the
-  host-owned set" becomes "the host-owned set plus `SQL_TXN_CAPABLE`". A name
+  host-owned set" becomes "the host-owned set plus `SQL_TXN_CAPABLE`".
+  **Effective with Slice 1 (ADR 0031), `SQL_KEYWORDS`, `SQL_SUBQUERIES`, and
+  `SQL_UNION` also join `INFO_OVERRIDE_NAMES`:** the set grows from 77 to 80
+  spellings and its distinct-id set grows from 72 to 75 (still five ODBC 2.0
+  alias pairs share ids; the three new ids have no ODBC 2.0 alias). The
+  invariant "override names are the host-owned set plus `SQL_TXN_CAPABLE`"
+  stays true. A name
   outside that set - an undefined name, a numeric id, a name without the
   `SQL_` prefix, a value symbol such as `SQL_CL_START`, a forwarded name such
   as `SQL_DBMS_NAME`, a connection-scoped cursor value, or a
@@ -861,9 +937,9 @@ InfoTypes table (`defined_format`):
 | Format | Accepted text | Examples |
 |---|---|---|
 | Y/N character | exactly `Y` or `N` (uppercase) | `SQL_COLUMN_ALIAS`, `SQL_ORDER_BY_COLUMNS_IN_SELECT`, `SQL_CATALOG_NAME` |
-| other character | the literal text, used verbatim | `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DRIVER_ODBC_VER`, `SQL_ODBC_VER`, `SQL_IDENTIFIER_QUOTE_CHAR`, `SQL_CATALOG_NAME_SEPARATOR`, `SQL_CATALOG_TERM`, `SQL_SCHEMA_TERM`, `SQL_TABLE_TERM` |
+| other character | the literal text, used verbatim | `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DRIVER_ODBC_VER`, `SQL_ODBC_VER`, `SQL_IDENTIFIER_QUOTE_CHAR`, `SQL_CATALOG_NAME_SEPARATOR`, `SQL_CATALOG_TERM`, `SQL_SCHEMA_TERM`, `SQL_TABLE_TERM`, `SQL_KEYWORDS` (effective with Slice 1 (ADR 0031)) |
 | `SQLUSMALLINT` | one or more ASCII decimal digits, no sign, whitespace, or `0x`; value 0-65535 (except `SQL_TXN_CAPABLE`: 0-4 only, effective with Slice 1 (ADR 0027)) | InfoType 1, `SQL_GROUP_BY`, the max-column and max-name lengths, `SQL_CATALOG_LOCATION`, `SQL_MAX_IDENTIFIER_LEN`; `SQL_TXN_CAPABLE` (0-4 only) |
-| `SQLUINTEGER` | the same decimal form; value 0-4294967295 | `SQL_GETDATA_EXTENSIONS` and the capability bitmask/plain-value rows |
+| `SQLUINTEGER` | the same decimal form; value 0-4294967295 | `SQL_GETDATA_EXTENSIONS` and the capability bitmask/plain-value rows, including `SQL_SUBQUERIES`/`SQL_UNION` (effective with Slice 1 (ADR 0031)) |
 | `SQLULEN` | the same decimal form; value 0-2^64-1 | none host-owned: `SQL_DRIVER_HDBC` and the other handle InfoTypes are defined at `SQLULEN` but Driver-Manager-owned and not override names, so the arm exists for format completeness |
 
 A numeric text with a leading `+`/`-`, surrounding whitespace, `0x`, a letter,
@@ -872,6 +948,14 @@ override of any other text (including lowercase `y`/`n`, `yes`, or `1`) is
 malformed. Numeric values are not validated against the InfoType's enumerated
 value set (for example `SQL_GROUP_BY` accepts any `SQLUSMALLINT`); the operator
 owns semantic correctness.
+
+**Effective with Slice 1 (ADR 0031),** `SQL_SUBQUERIES`/`SQL_UNION` overrides
+are ASCII decimal `SQLUINTEGER` (0-4294967295) per the existing `Integer`
+payload rule; `SQL_KEYWORDS` is literal text per the existing `Text` payload
+rule (no new override cap; the 8192-byte cap is the wire advertisement bound,
+see "Hello capability advertisement - Validation and fallback" below). The
+host does not validate the bitmask bits or parse the keyword list (semantic
+correctness is the operator's/sidecar's).
 
 **`SQL_TXN_CAPABLE` payload exception (effective with Slice 1 (ADR 0027)).**
 The `SqlGetInfo.SQL_TXN_CAPABLE` payload is ASCII decimal at the InfoType's
@@ -897,6 +981,11 @@ replaced without a code change.
 the sidecar value and the fallback, and it does not change `is_host_owned` or
 availability.
 
+**Effective with Slice 1 (ADR 0031), `SQL_KEYWORDS`, `SQL_SUBQUERIES`, and
+`SQL_UNION` are also in the set** (host-owned and override names): their
+overrides are consulted before the hello advertisement and the built-in
+default.
+
 It does **not** apply to:
 
 - `SQL_DBMS_NAME`/`SQL_DBMS_VER`, which the sidecar forwards;
@@ -913,13 +1002,16 @@ InfoType the driver does not answer itself (other than `SQL_TXN_CAPABLE`, which
 is in the set effective with Slice 1 (ADR 0027)).
 
 **Advertisable capability ids (effective with Slice 1 (ADR 0028)).** The
-override scope above (`INFO_OVERRIDE_NAMES`) is unchanged: the 61 advertisable
-ids are all already override names and no name joins or leaves the table (76
-spellings / 71 distinct ids today; 77 / 72 after ADR 0027 Slice 1). A separate
-set, the 61 **advertisable** capability ids, is the 65 InfoType ids
-`capability_value` answers minus four host-enforced or conformance ids; an
-entry for one of the 61 in the hello advertisement can override the host
-built-in default, and an entry for any other id is ignored:
+override scope above (`INFO_OVERRIDE_NAMES`) is unchanged by ADR 0028: the 61
+advertisable ids are all already override names and no name joins or leaves
+the table (76 spellings / 71 distinct ids today; 77 / 72 after ADR 0027
+Slice 1). **Effective with Slice 1 (ADR 0031),** the override table grows to
+80 spellings / 75 distinct ids: the 64 advertisable ids are all override names
+and the three new ids join both sets. A separate set, the 64 **advertisable**
+capability ids, is the 68 InfoType ids `capability_value` answers minus the
+same four host-enforced or conformance ids; an entry for one of the 64 in the
+hello advertisement can override the host built-in default, and an entry for
+any other id is ignored:
 
 - The 7 early capability arms other than `SQL_MAX_STATEMENT_LEN`:
   `SQL_AGGREGATE_FUNCTIONS`, `SQL_CORRELATION_NAME`, `SQL_IDENTIFIER_CASE`,
@@ -945,6 +1037,11 @@ built-in default, and an entry for any other id is ignored:
   `SQL_MAX_SCHEMA_NAME_LEN`, `SQL_MAX_TABLE_NAME_LEN`,
   `SQL_MAX_COLUMN_NAME_LEN`, `SQL_CATALOG_TERM`, `SQL_SCHEMA_TERM`,
   `SQL_TABLE_TERM`.
+- The three ids added by ADR 0031 (effective with Slice 1 (ADR 0031)):
+  `SQL_KEYWORDS` (89), `SQL_SUBQUERIES` (95), and `SQL_UNION` (96).
+  `SQL_KEYWORDS` is data-source-attributed: the sidecar advertises it only
+  when the keyword list holds for every connection the environment serves (a
+  multi-data-source sidecar omits it).
 
 The four excluded capability ids, and everything else outside the set, is not
 advertisable; a hello entry for one is ignored:
@@ -1001,6 +1098,21 @@ inapplicable default and a sidecar can state environment-wide:
 `SQL_DESCRIBE_PARAMETER` (10002). A widening ADR extends the host's
 advertisable-set predicate and the sidecar contract; the wire does not change.
 
+**Effective with Slice 1 (ADR 0031), the set widens from 61 to 64 ids:**
+`SQL_SUBQUERIES` (95), `SQL_UNION` (96), and `SQL_KEYWORDS` (89) join the
+advertisable set (and `capability_value`, the host-owned set, and
+`INFO_OVERRIDE_NAMES`). `SQL_SUBQUERIES` and `SQL_UNION` are named candidates;
+`SQL_KEYWORDS` is added under ADR 0028's widening clause read as covering
+environment-wide capability values (the reference defines it as "all data
+source-specific keywords", so it is data-source-attributed: advertisable only
+when the keyword list holds for every connection the environment serves; a
+multi-data-source sidecar omits it). The other named candidates
+(`SQL_PROCEDURES` 21, `SQL_CONCAT_NULL_BEHAVIOR` 22, `SQL_BATCH_SUPPORT` 121,
+`SQL_ASYNC_MODE` 10021, `SQL_DESCRIBE_PARAMETER` 10002) remain
+non-advertisable for a later widening ADR. The wire does not change: the wire
+already carries numeric `info_type` ids and typed `GetInfoValue` values; the
+host's advertisable-set predicate and validation bounds change host-side only.
+
 ### Availability
 
 - The override map is read at `SQLAllocHandle(SQL_HANDLE_ENV)` as part of the
@@ -1052,25 +1164,30 @@ advertisable-set predicate and the sidecar contract; the wire does not change.
   but whose establishment failed (`08001` or `HY000`) stores the failure, stays
   host-only, reports that stored failure on every connect precheck, and has no
   advertisement and no later handshake (a new `SQLAllocHandle(SQL_HANDLE_ENV)`
-  is required). Availability and the C ABI are unchanged: all 61 ids are
-  host-owned, answer on an allocated-but-never-connected DBC from the
-  advertisement installed at ENV allocation, are `08003` after a later
-  disconnect, and a stale or unknown handle is `SQL_INVALID_HANDLE`. The
+  is required). Availability and the C ABI are unchanged: all 64 ids are
+  host-owned (effective with Slice 1 (ADR 0031): the 61 plus `SQL_KEYWORDS`
+  89, `SQL_SUBQUERIES` 95, `SQL_UNION` 96), answer on an
+  allocated-but-never-connected DBC from the advertisement installed at ENV
+  allocation, are `08003` after a later disconnect, and a stale or unknown
+  handle is `SQL_INVALID_HANDLE`. That pre-connect answer is the existing
+  documented host deviation from the reference's `08003` row; effective with
+  Slice 1 (ADR 0031) it extends to 89/95/96 (see "Conflicts / pending"). The
   advertisement never relaxes the connection rule, the C-width/`HY090`/
   truncation rules, or the `HY096`/`HYC00` range rules. `SQLGetInfoW` shares the
   path: the same value is written as UTF-16LE with byte-counted
-  `BufferLength`/`StringLengthPtr` for character output and at the InfoType's
-  ANSI width for numeric output.
+  `BufferLength`/`StringLengthPtr` for character output (`SQL_KEYWORDS` is
+  UTF-16LE text) and at the InfoType's ANSI width for numeric output
+  (`SQL_SUBQUERIES`/`SQL_UNION` are 4-byte `SQLUINTEGER`).
 
 ### Validation and fallback
 
 Validation is driver-defined (the reference is silent). An override that
-cannot be applied is ignored and the built-in path applies (for the 61
+cannot be applied is ignored and the built-in path applies (for the 64
 advertisable capability ids, the hello advertisement, then the host built-in
-default, effective with Slice 1 (ADR 0028); the host default for the other
-host-owned values; for `SQL_TXN_CAPABLE`, the sidecar value or the fallback,
-effective with Slice 1 (ADR 0027)): no SQLSTATE, no diagnostic record, and no
-connection failure. The cases are:
+default, effective with Slice 1 (ADR 0028) and widened by Slice 1 (ADR 0031);
+the host default for the other host-owned values; for `SQL_TXN_CAPABLE`, the
+sidecar value or the fallback, effective with Slice 1 (ADR 0027)): no
+SQLSTATE, no diagnostic record, and no connection failure. The cases are:
 
 - unknown/undefined InfoType name;
 - a defined InfoType that is not an override name: a forwarded
@@ -1088,40 +1205,61 @@ connection failure. The cases are:
 
 All spellings that resolve to one InfoType are parsed together: if every one
 parses and they are equal, that value applies; otherwise the next source in the
-chain applies (for the 61 advertisable capability ids, the hello advertisement,
+chain applies (for the 64 advertisable capability ids, the hello advertisement,
 then the host built-in default; otherwise the host built-in default). Different
 InfoTypes are independent.
 
 **Hello advertisement validation and fallback (effective with Slice 1
-(ADR 0028)).** For the 61 advertisable capability ids the fall-through after a
-malformed or ambiguous override is the hello advertisement, then the host
-built-in default. The advertisement itself is validated once when the
-handshake's channel is installed (establish or reopen), and only when
-`HelloResponse.supports_get_info_advertisement` is true; a false or absent
-response bit ignores the list in full. An entry is accepted only
-when its `info_type` is in the 61-id advertisable set, its oneof `value` is
-present, its variant matches the InfoType's `defined_format` (`text` for a
+(ADR 0028)).** For the 64 advertisable capability ids (effective with Slice 1
+(ADR 0031)) the fall-through after a malformed or ambiguous override is the
+hello advertisement, then the host built-in default. The advertisement itself
+is validated once when the handshake's channel is installed (establish or
+reopen), and only when `HelloResponse.supports_get_info_advertisement` is true;
+a false or absent response bit ignores the list in full. An entry is accepted
+only when its `info_type` is in the 64-id advertisable set, its oneof `value`
+is present, its variant matches the InfoType's `defined_format` (`text` for a
 `Text` format, `number` for `SmallInt`/`Integer`/`Size`), a Y/N InfoType
 (`SQL_COLUMN_ALIAS`, `SQL_CATALOG_NAME`, `SQL_ORDER_BY_COLUMNS_IN_SELECT`,
 `SQL_MULT_RESULT_SETS`) carries exactly `"Y"` or `"N"` (uppercase), any `Text`
-value is at most 128 UTF-8 bytes, the number fits the InfoType's C width
-(`SmallInt` <= 65535, `Integer` <= 4294967295, `Size` any `uint64`), the four
-`SQL_MAX_*_NAME_LEN` ids (`SQL_MAX_CATALOG_NAME_LEN` 34,
+value is at most 128 UTF-8 bytes except `SQL_KEYWORDS` (89), which is at most
+8192 UTF-8 bytes (effective with Slice 1 (ADR 0031)), the number fits the
+InfoType's C width (`SmallInt` <= 65535, `Integer` <= 4294967295, `Size` any
+`uint64`), the four `SQL_MAX_*_NAME_LEN` ids (`SQL_MAX_CATALOG_NAME_LEN` 34,
 `SQL_MAX_SCHEMA_NAME_LEN` 32, `SQL_MAX_TABLE_NAME_LEN` 35,
 `SQL_MAX_COLUMN_NAME_LEN` 30) are <= 128
 (`descriptor::MAX_IDENTIFIER_LEN`), and no other entry has the same `info_type`
-(a duplicated id is malformed-as-absent, independent of list order). An entry
+(a duplicated id is malformed-as-absent, independent of list order). Effective
+with Slice 1 (ADR 0031), `SQL_SUBQUERIES` (95) and `SQL_UNION` (96) are
+`Integer` (SQLUINTEGER bitmask): the entry must carry `Number` <= 4294967295
+and the host does not validate the bitmask bits; `number: 0` is a valid
+advertised value. `SQL_KEYWORDS` (89) is `Text`: the entry must carry `Text`,
+an empty string is a valid advertised value, and the host does not parse or
+validate the comma-separated keyword list. An entry
 that fails is ignored for that id: malformed-as-absent, no SQLSTATE, no
 diagnostic record, it does not fail `SQLAllocHandle(SQL_HANDLE_ENV)`, does not
 shut the sidecar down, and leaves the remaining valid entries in effect; the id
 falls through to the host built-in default (the override above it still wins if
 present). A non-advertisable, unknown, undefined, or inapplicable `info_type`,
 a DM-owned id, or an id in the `HY096`/`HYC00` ranges is ignored. The host
-scans the decoded list once and keeps a map keyed by the 61 advertisable ids
-(at most 61 accepted entries); the list is bounded by the existing 64 MiB
-`MAX_MESSAGE_SIZE` envelope check and the 128-byte text cap bounds what the
-environment retains. The host does not validate numeric values against an
-enumerated set (semantic correctness is the sidecar's, as for the override).
+scans the decoded list once and keeps a map keyed by the 64 advertisable ids
+(at most 64 accepted entries); the list is bounded by the existing 64 MiB
+`MAX_MESSAGE_SIZE` envelope check. The retained text is at most 8192 bytes for
+`SQL_KEYWORDS` and 128 bytes for each other advertisable `Text` id (the 10
+other advertisable `Text`/`YesNo` ids: `SQL_MULT_RESULT_SETS`,
+`SQL_SEARCH_PATTERN_ESCAPE`, `SQL_COLUMN_ALIAS`, `SQL_CATALOG_NAME`,
+`SQL_ORDER_BY_COLUMNS_IN_SELECT`, `SQL_IDENTIFIER_QUOTE_CHAR`,
+`SQL_CATALOG_NAME_SEPARATOR`, `SQL_CATALOG_TERM`, `SQL_SCHEMA_TERM`,
+`SQL_TABLE_TERM`), so the environment retains at most 8192 + 10*128 = 9472
+bytes of advertised text plus the numeric entries. The host does not validate
+numeric values against an enumerated set (semantic correctness is the
+sidecar's, as for the override).
+
+**Override asymmetry (effective with Slice 1 (ADR 0031)).** The 8192-byte cap
+is the wire advertisement validation bound; the ODBCINST override payload for
+`SQL_KEYWORDS` remains literal text with no new cap (operator-owned local
+registry configuration, existing rule). The host does not truncate an
+advertised or overridden `SQL_KEYWORDS` value at the `SQLGetInfo` boundary; the
+existing `BufferLength`/`01004` truncation rules apply.
 
 ### Implementation touch points
 
@@ -1138,9 +1276,16 @@ enumerated set (semantic correctness is the sidecar's, as for the override).
   validated against 0-4, and the module gains the numeric forward/validate/
   cache/fallback path (see "SQL_TXN_CAPABLE forwarding" below). Effective with
   Slice 1 (ADR 0028), the hello advertisement joins the precedence between the
-  override and the built-in default for the 61 advertisable capability ids, and
+  override and the built-in default for the advertisable capability ids, and
   the module gains the advertisable-set predicate and the validation helper
-  (see "Hello capability advertisement" below).
+  (see "Hello capability advertisement" below). Effective with Slice 1
+  (ADR 0031), the three `capability_value` entries (`SQL_KEYWORDS` 89
+  `Text("")`, `SQL_SUBQUERIES` 95 `Integer(0)`, `SQL_UNION` 96 `Integer(0)`),
+  the three `INFO_OVERRIDE_NAMES` entries, the per-InfoType text cap
+  (`SQL_KEYWORDS` 8192 UTF-8 bytes, all other `Text`/`YesNo` 128), the 64-id
+  advertisable set, and the doc comments (`sdk/src/odbc/info.rs:282-285`,
+  `:384-386`) change; `sdk/src/odbc/mod.rs` gains the `SQL_KEYWORDS`,
+  `SQL_SUBQUERIES`, and `SQL_UNION` constants. No proto change.
 - `sdk/src/odbc/handles/env.rs`: store the parsed override map on
   `Environment` at allocation and expose it to `info::get_info`.
 - `sdk/src/odbc/ffi/`: no behavior change beyond reading the resolved value;
@@ -1153,6 +1298,13 @@ enumerated set (semantic correctness is the sidecar's, as for the override).
   `sdk/src/odbc/handles/connection.rs`, `test-harness/src/lib.rs`, the mock,
   the exhaustive `HelloResponse` literals, and the
   `tools/sqlserver-baseline/Scenarios/InfoScenarios.cs` scenario source).
+- **Slice 1 (ADR 0031) touch points** are listed in "Hello capability
+  advertisement - Mock fixture switches (Slice 1)" and "Test plan for Slice 1"
+  below (`sdk/src/odbc/info.rs`, `sdk/src/odbc/mod.rs`,
+  `test-harness/src/bin/mock_sidecar/handlers/info.rs`,
+  `test-harness/src/bin/mock_sidecar/mod.rs`, `test-harness/src/lib.rs`, the
+  SDK conformance and ABI tests, and the docs). No proto, sample, server-crate,
+  scenario, capture, or baseline change.
 
 ### Required tests
 
@@ -1161,7 +1313,9 @@ enumerated set (semantic correctness is the sidecar's, as for the override).
 1. `sqlgetinfo_name_parses_to_info_type` - every InfoType name in the
    override set and its ODBC 2.0 aliases map to its numeric InfoType: the
    host-owned set plus `SQL_TXN_CAPABLE` (effective with Slice 1 (ADR 0027)),
-   72 distinct ids and 77 spellings (five ODBC 2.0 alias pairs share ids). An
+   75 distinct ids and 80 spellings (five ODBC 2.0 alias pairs share ids;
+   effective with Slice 1 (ADR 0031), the three new names `SQL_KEYWORDS`,
+   `SQL_SUBQUERIES`, and `SQL_UNION` parse to 89/95/96). An
    unknown name, a numeric id, a name without `SQL_`, `SQL_CL_START`, and
    representative defined-but-non-host-owned names (`SQL_DBMS_NAME`,
    `SQL_ROW_UPDATES`) do not parse to an override; `SQL_TXN_CAPABLE` moves out
@@ -1184,7 +1338,8 @@ enumerated set (semantic correctness is the sidecar's, as for the override).
    0 (not 6225), `SQL_COLUMN_ALIAS` `"N"` (not `"Y"`), `SQL_CATALOG_TERM`
    `"katalog"` (not `"catalog"`).
 9. `absent_override_keeps_every_built_in_value` - an empty map reports the
-   current identity, alias, and 57 capability values unchanged.
+   current identity, alias, and 60 capability values unchanged (the 57 plus the
+   three ADR 0031 ids with their inapplicable defaults empty string / 0 / 0).
 10. `non_host_owned_names_are_ignored` - the parser returns no override for
     `SQL_DBMS_NAME`, `SQL_ROW_UPDATES`, `SQL_SCROLL_OPTIONS`, and
     `SQL_CURSOR_COMMIT_BEHAVIOR` (it does not need to recognize them as
@@ -1203,10 +1358,13 @@ enumerated set (semantic correctness is the sidecar's, as for the override).
 12. `override_resolves_on_an_allocated_but_unconnected_dbc` - with the map
     installed on an environment whose DBC was never connected, `get_info`
     returns the override for `SQL_GROUP_BY`, `SQL_DRIVER_ODBC_VER`, and
-    `SQL_ODBC_VER`.
+    `SQL_ODBC_VER`; effective with Slice 1 (ADR 0031), also for
+    `SQL_KEYWORDS`, `SQL_SUBQUERIES`, and `SQL_UNION`.
 13. `override_does_not_change_the_output_format` - a `SQL_GROUP_BY` override is
     still `SmallInt` (2-byte width) and a character override is still `Text`;
-    `numeric_width` is unchanged.
+    `numeric_width` is unchanged. Effective with Slice 1 (ADR 0031),
+    `SQL_KEYWORDS` is still `Text` and `SQL_SUBQUERIES`/`SQL_UNION` are still
+    `Integer` (4-byte width).
 
 **ABI tests** (`sdk/abi-tests/tests/connect.rs`, under
 `FLEX_ODBC_ODBCINST_ROOT` via `DriverConfigFixture::with_sidecar`, with every
@@ -1229,6 +1387,12 @@ enumerated set (semantic correctness is the sidecar's, as for the override).
     `set("SqlGetInfo.SQL_ODBC_VER", "override")`: before connect both answer;
     after connect and a later `SQLDisconnect`, `SQL_GROUP_BY` is
     `SQL_ERROR`/`08003` while `SQL_ODBC_VER` still returns `"override"`.
+19. `sqlgetinfo_keywords_subqueries_union_overrides` (effective with Slice 1
+    (ADR 0031)) - `SqlGetInfo.SQL_KEYWORDS` literal text (including a
+    comma-separated list and an empty value as absent),
+    `SqlGetInfo.SQL_SUBQUERIES`/`SqlGetInfo.SQL_UNION` ASCII decimal
+    0-4294967295 (4294967296 malformed-as-absent), and the three names parse to
+    89/95/96; `INFO_OVERRIDE_NAMES` is 80 spellings / 75 distinct ids.
 
 ### Fixture and replay impact
 
@@ -1257,6 +1421,14 @@ scenario, capture, `REQUIRED_SCENARIOS`, or `test-data/expected` change. The
 mock advertises the mechanism by default with an empty list, so every existing
 scenario keeps the host built-in defaults and stays green; no `PENDING_REPLAY`
 entry is added or removed.
+
+**ADR 0031 (effective with Slice 1).** Slice 0 (this spec revision) adds no
+scenario, capture, `REQUIRED_SCENARIOS`, or `test-data/expected` change. The
+mock's `GET_INFO_FIXTURE` grows from 61 to 64 entries and gains
+`MOCK_SIDECAR_GET_INFO_KEYWORDS`; the default mock advertises no values, so
+every existing scenario keeps the host built-in defaults and stays green; no
+`PENDING_REPLAY` entry is added or removed. The advertised values are
+host/sidecar contract values, not SQL Server captures.
 
 The sidecar hello capability advertisement is no longer deferred: ADR 0028
 defines the contract, effective with Slice 1 (ADR 0028) (see "Hello capability
@@ -1414,6 +1586,13 @@ mock, sample, server-crate, scenario, capture, or baseline change lands until
 Slice 1. Until Slice 1 lands, the host answers the Capability defaults table
 above and the current-slice override rules and tests remain the contract.
 
+**Effective with Slice 1 (ADR 0031),** the advertisable set widens from 61 to
+64 ids (`SQL_KEYWORDS` 89, `SQL_SUBQUERIES` 95, `SQL_UNION` 96), the text cap
+becomes per-InfoType (`SQL_KEYWORDS` 8192 UTF-8 bytes, all other `Text`/`YesNo`
+128), and the mock fixture table grows to 64 entries with a dedicated
+`MOCK_SIDECAR_GET_INFO_KEYWORDS` variable. The wire shape, handshake rules,
+precedence order, malformed-as-absent rule, and lifetime are unchanged.
+
 ### Wire (effective with Slice 1 (ADR 0028))
 
 - Additive optional bool `HelloRequest.supports_get_info_advertisement = 15`
@@ -1465,11 +1644,19 @@ above and the current-slice override rules and tests remain the contract.
   ADR 0026 (`supports_type_info`): the request bit lets a sidecar omit a
   potentially long list for an old host, and the response bit gates the list
   and distinguishes "no advertisement" from "advertised, no overrides".
+- **Effective with Slice 1 (ADR 0031),** the wire does not change: no proto
+  field, message, capability bit, `Request.body` entry, governed operation,
+  `build.rs` classification, or `PROTOCOL_VERSION` bump. The wire already
+  carries numeric `info_type` ids and typed `GetInfoValue` values; the host's
+  advertisable-set predicate and validation bounds change host-side only. An
+  old sidecar that does not advertise the three ids keeps the host built-in
+  defaults; an old host ignores entries for the three ids (they are outside its
+  61-id set) and keeps its built-in defaults.
 
 ### Precedence (effective with Slice 1 (ADR 0028))
 
-For the 61 advertisable capability InfoTypes (defined in "Per-driver ODBCINST
-override - Scope" above), highest first:
+For the 64 advertisable capability InfoTypes (defined in "Per-driver ODBCINST
+override - Scope" above; effective with Slice 1 (ADR 0031)), highest first:
 
 1. **Per-driver ODBCINST `SqlGetInfo.<InfoTypeName>` override** - existing
    registry spelling, case-insensitivity, empty-as-absent, malformed-as-absent,
@@ -1490,10 +1677,15 @@ override - Scope" above), highest first:
 ADR 0027 decision 2: override > sidecar `get_info` when
 `supports_txn_capable` > `SQL_TC_NONE` fallback > connector-side. ADR 0028
 adds no second gate for it and keeps `supports_txn_capable = 19` as decided.
-Non-advertisable InfoTypes are unchanged; a hello entry for one is ignored.
-The override table (`INFO_OVERRIDE_NAMES`) and `is_host_owned` are unchanged:
-all 61 advertisable ids are already override names, all are host-owned, and the
-host still answers them without IPC.
+Effective with Slice 1 (ADR 0031), `SQL_KEYWORDS` (89), `SQL_SUBQUERIES` (95),
+and `SQL_UNION` (96) are advertisable and follow the same chain: ODBCINST
+override > hello advertisement > host built-in default (empty string / 0 / 0)
+> connector-side override. Non-advertisable InfoTypes are unchanged; a hello
+entry for one is ignored. The override table (`INFO_OVERRIDE_NAMES`) and
+`is_host_owned` are unchanged by ADR 0028: all 61 advertisable ids are already
+override names, all are host-owned, and the host still answers them without
+IPC. Effective with Slice 1 (ADR 0031), the table grows to 80 spellings / 75
+distinct ids and all 64 advertisable ids are override names and host-owned.
 
 ### Sidecar contract (effective with Slice 1 (ADR 0028))
 
@@ -1502,7 +1694,11 @@ host still answers them without IPC.
   under this environment. Omit a value that varies per connection or per data
   source (for example `SQL_IDENTIFIER_CASE` when it depends on the connected
   backend's collation, or a `SQL_CONVERT_*` mask that differs by server
-  version); the host built-in default then applies.
+  version); the host built-in default then applies. Effective with Slice 1
+  (ADR 0031), `SQL_KEYWORDS` is data-source-attributed: the sidecar advertises
+  it only when the keyword list holds for every connection the environment
+  serves; a multi-data-source sidecar omits it (the host built-in default empty
+  string then applies).
 - Advertise only ids the sidecar knows; omit ids it wants the host default for.
   Omission is not an error and falls through to the host built-in default.
 - Semantic correctness (enumerated values, bitmask bits, text semantics) is
@@ -1518,13 +1714,18 @@ host still answers them without IPC.
   consistent with the claim; the host does not validate this. The existing
   tension between the Entry claim and the host's own defaults (for example
   `SQL_GROUP_BY = SQL_GB_NO_RELATION`) is the H2 ADR's (ADR 0027 decision 3)
-  and is not changed here.
+  and is not changed here. Effective with Slice 1 (ADR 0031), the reference's
+  SQL-92 Entry implication for `SQL_SUBQUERIES` (all `SQL_SQ_*` bits) and
+  `SQL_UNION` (both `SQL_U_*` bits) is recorded in "Conflicts / pending"; a
+  sidecar advertising 95/96 should advertise the full Entry bitmask when its
+  backend supports them, or omit the id; the host does not validate the bits.
 - Advertised text is UTF-8 (proto `string`). The sidecar sends typed values
   (`text` or `number`), not the ODBCINST override's string payload; the
   override's Y/N and ASCII-decimal text grammar does not apply to the wire
-  advertisement (only the Y/N exact-`"Y"`/`"N"` value check and the text-length
-  cap apply). ANSI/UTF-16 conversion at the `SQLGetInfo`/`SQLGetInfoW` boundary
-  is unchanged.
+  advertisement (only the Y/N exact-`"Y"`/`"N"` value check and the
+  per-InfoType text-length cap apply: 8192 UTF-8 bytes for `SQL_KEYWORDS`, 128
+  for every other `Text` id; effective with Slice 1 (ADR 0031)). ANSI/UTF-16
+  conversion at the `SQLGetInfo`/`SQLGetInfoW` boundary is unchanged.
 
 ### Validation and fallback (effective with Slice 1 (ADR 0028))
 
@@ -1533,7 +1734,8 @@ channel is installed (establish or reopen), when
 `HelloResponse.supports_get_info_advertisement` is true. An entry is accepted
 only when all of the following hold:
 
-- `info_type` is in the 61-id advertisable set (Scope above);
+- `info_type` is in the 64-id advertisable set (Scope above; effective with
+  Slice 1 (ADR 0031));
 - `value` is present (oneof set);
 - the variant matches the InfoType's `defined_format`: `Text` for a `Text`
   format (Y/N char and other char), `Number` for `SmallInt`, `Integer`, and
@@ -1541,11 +1743,18 @@ only when all of the following hold:
 - for a Y/N InfoType (`SQL_COLUMN_ALIAS`, `SQL_CATALOG_NAME`,
   `SQL_ORDER_BY_COLUMNS_IN_SELECT`, `SQL_MULT_RESULT_SETS`), the text is
   exactly `"Y"` or `"N"` (uppercase); any other text is malformed;
-- for any `Text` InfoType, the text is at most 128 UTF-8 bytes; a longer text
-  is malformed;
+- for any `Text` InfoType, the text is at most 128 UTF-8 bytes, except
+  `SQL_KEYWORDS` (89), which is at most 8192 UTF-8 bytes (effective with
+  Slice 1 (ADR 0031)); a longer text is malformed. An empty string is a valid
+  advertised value (the reference's inapplicable default / no
+  data-source-specific keywords; oneof presence). The host does not parse or
+  validate the comma-separated keyword list;
 - the number fits the InfoType's C width: `SmallInt` <= 65535, `Integer` <=
   4294967295, `Size` any `uint64` (no advertisable id is `Size` today; the
-  width check is defined for completeness);
+  width check is defined for completeness). Effective with Slice 1 (ADR 0031),
+  `SQL_SUBQUERIES` (95) and `SQL_UNION` (96) are `Integer` (SQLUINTEGER
+  bitmask): the entry must carry `Number` <= 4294967295 and the host does not
+  validate the bitmask bits; `number: 0` is a valid advertised value;
 - for the four `SQL_MAX_*_NAME_LEN` ids (`SQL_MAX_CATALOG_NAME_LEN` 34,
   `SQL_MAX_SCHEMA_NAME_LEN` 32, `SQL_MAX_TABLE_NAME_LEN` 35,
   `SQL_MAX_COLUMN_NAME_LEN` 30), the number is <= 128
@@ -1555,10 +1764,23 @@ only when all of the following hold:
   that id malformed-as-absent, so the result does not depend on list order.
 
 **Bounded.** The host scans the decoded list once and keeps a map keyed by the
-61 advertisable ids (at most 61 accepted entries); non-advertisable entries are
+64 advertisable ids (at most 64 accepted entries); non-advertisable entries are
 not stored, and an id seen twice is marked malformed and removed. The list
-itself is bounded by the existing 64 MiB `MAX_MESSAGE_SIZE` envelope check; the
-61-entry map and the 128-byte text cap bound what the environment retains.
+itself is bounded by the existing 64 MiB `MAX_MESSAGE_SIZE` envelope check. The
+retained text is at most 8192 bytes for `SQL_KEYWORDS` and 128 bytes for each
+other advertisable `Text` id (the 10 other advertisable `Text`/`YesNo` ids:
+`SQL_MULT_RESULT_SETS`, `SQL_SEARCH_PATTERN_ESCAPE`, `SQL_COLUMN_ALIAS`,
+`SQL_CATALOG_NAME`, `SQL_ORDER_BY_COLUMNS_IN_SELECT`,
+`SQL_IDENTIFIER_QUOTE_CHAR`, `SQL_CATALOG_NAME_SEPARATOR`, `SQL_CATALOG_TERM`,
+`SQL_SCHEMA_TERM`, `SQL_TABLE_TERM`), so the environment retains at most
+8192 + 10*128 = 9472 bytes of advertised text plus the numeric entries.
+
+**Override asymmetry (effective with Slice 1 (ADR 0031)).** The 8192-byte cap
+is the wire advertisement validation bound; the ODBCINST override payload for
+`SQL_KEYWORDS` remains literal text with no new cap (operator-owned local
+registry configuration, existing rule). The host does not truncate an
+advertised or overridden `SQL_KEYWORDS` value at the `SQLGetInfo` boundary; the
+existing `BufferLength`/`01004` truncation rules apply.
 
 **Malformed-as-absent.** An entry that fails validation is ignored for that id:
 it posts no SQLSTATE and no diagnostic record, it does not fail
@@ -1605,17 +1827,21 @@ the ODBCINST override's malformed-as-absent rule.
   (`08001` or `HY000`) stores the failure, stays host-only, reports that stored
   failure on every connect precheck, and has no advertisement and no later
   handshake (a new `SQLAllocHandle(SQL_HANDLE_ENV)` is required).
-- Availability and the C ABI are unchanged: all 61 are host-owned
-  (`is_host_owned`), answer on an allocated-but-never-connected DBC from the
-  advertisement installed at ENV allocation, are `08003` after a later
-  disconnect, and a stale or unknown handle is `SQL_INVALID_HANDLE`. That
-  pre-connect answer is the existing documented host deviation from the
-  reference's `08003` row; the advertisement leaves the host's availability
-  rule unchanged and never relaxes the connection rule, the
-  C-width/`HY090`/truncation rules, or the `HY096`/`HYC00` range rules.
-  `SQLGetInfoW` shares the path: the same value is written as UTF-16LE with
-  byte-counted `BufferLength`/`StringLengthPtr` for character output and at
-  the InfoType's ANSI width for numeric output.
+- Availability and the C ABI are unchanged: all 64 are host-owned
+  (`is_host_owned`; effective with Slice 1 (ADR 0031): the 61 plus
+  `SQL_KEYWORDS` 89, `SQL_SUBQUERIES` 95, `SQL_UNION` 96), answer on an
+  allocated-but-never-connected DBC from the advertisement installed at ENV
+  allocation, are `08003` after a later disconnect, and a stale or unknown
+  handle is `SQL_INVALID_HANDLE`. That pre-connect answer is the existing
+  documented host deviation from the reference's `08003` row; effective with
+  Slice 1 (ADR 0031) it extends to 89/95/96 (see "Conflicts / pending"). The
+  advertisement leaves the host's availability rule unchanged and never relaxes
+  the connection rule, the C-width/`HY090`/truncation rules, or the
+  `HY096`/`HYC00` range rules. `SQLGetInfoW` shares the path: the same value is
+  written as UTF-16LE with byte-counted `BufferLength`/`StringLengthPtr` for
+  character output (`SQL_KEYWORDS` is UTF-16LE text) and at the InfoType's ANSI
+  width for numeric output (`SQL_SUBQUERIES`/`SQL_UNION` are 4-byte
+  `SQLUINTEGER`).
 - Per-call precedence, no new cache: override (read at ENV allocation) ->
   advertisement (installed when the channel is installed) -> built-in default.
   No per-connection cache is added for advertised values (they are
@@ -1635,6 +1861,10 @@ the ODBCINST override's malformed-as-absent rule.
   `.or_else(|| host_value(...))` `.unwrap_or_else(||
   format.default_value())`.
 - `sdk/src/config.rs`, `INFO_OVERRIDE_NAMES`, and `is_host_owned` are
+  unchanged by ADR 0028. Effective with Slice 1 (ADR 0031),
+  `INFO_OVERRIDE_NAMES` and `is_host_owned` change (the three ids join both),
+  `capability_value` gains the three entries, the text cap becomes
+  per-InfoType, and the advertisable set is 64; `sdk/src/config.rs` is
   unchanged.
 
 ### Mock fixture switches (Slice 1)
@@ -1649,29 +1879,56 @@ the ODBCINST override's malformed-as-absent rule.
   list empty) so the no-advertisement path stays testable.
 - `MOCK_SIDECAR_GET_INFO_VALUES=<InfoTypeName>=<payload>[,<InfoTypeName>=<payload>...]`
   (for example `MOCK_SIDECAR_GET_INFO_VALUES=SQL_GROUP_BY=1,SQL_CATALOG_TERM=db`).
-  The mock has its own `const` table of the 61 advertisable names (canonical
+  The mock has its own `const` table of the 64 advertisable names (canonical
   ODBC 3.x names, no aliases), ids, and formats in `handlers/info.rs`; it does
-  not import the host's `info` module and needs no host visibility change. An
+  not import the host's `info` module and needs no host visibility change.
+  Effective with Slice 1 (ADR 0031), the table grows from 61 to 64 entries:
+  `("SQL_KEYWORDS", 89, GetInfoFixtureFormat::Text)`, `("SQL_SUBQUERIES", 95,
+  GetInfoFixtureFormat::Integer)`, and `("SQL_UNION", 96,
+  GetInfoFixtureFormat::Integer)`. An
   unknown name, or a numeric payload that does not parse as ASCII decimal per
   the ODBCINST override grammar, is a fixture error: the mock prints a stderr
   message and exits non-zero at startup. An empty payload for a `Text` InfoType
   emits `text: ""` (the oneof-presence case); a text payload must not contain a
   comma. For a Y/N InfoType any payload is emitted as the text (including a
   lowercase value, so the host's malformed-as-absent path is reachable through
-  this switch too).
+  this switch too). `SQL_SUBQUERIES`/`SQL_UNION` use the existing `Integer`
+  decimal payload (0-4294967295). A comma-free `SQL_KEYWORDS` value (for
+  example `SELECT`) is expressible in this variable; a comma-containing keyword
+  list is not, because the grammar splits on commas.
+- `MOCK_SIDECAR_GET_INFO_KEYWORDS=<text>` (effective with Slice 1 (ADR 0031))
+  is the dedicated `SQL_KEYWORDS` variable: its value is the literal keyword
+  list (commas allowed), emitted as `GetInfoValue { info_type: 89, text:
+  <value> }` when set (including the empty string). The mock reads it with
+  `std::env::var` directly, not the `env_var` helper
+  (`test-harness/src/bin/mock_sidecar/mod.rs:1852-1854`), which filters empty
+  values, so an empty value is distinguishable from unset. If both variables
+  supply `SQL_KEYWORDS`, the mock emits two entries for id 89 and the host's
+  existing duplicate-id rule treats it as malformed-as-absent (no new mock
+  check).
 - `MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED=<case>` appends one malformed entry
   to the list: `unknown` (an undefined id such as 180), `non-advertisable`
   (`SQL_SQL_CONFORMANCE` 118; ignored, the host default 1 applies),
   `txn-capable` (`SQL_TXN_CAPABLE` 46; ignored, ADR 0027 behavior unchanged),
   `driver-name` (`SQL_DRIVER_NAME` 6; ignored, the host identity
   `flex_odbc.dll` applies), `wrong-variant` (a number for a text InfoType or
-  text for a numeric one), `out-of-width` (65536 for a `SmallInt`),
+  text for a numeric one; InfoType 88 `SQL_GROUP_BY` with `Text`, which does
+  not cover 89/95/96), `out-of-width` (65536 for a `SmallInt`),
   `missing-value` (a `GetInfoValue` with no oneof arm), `duplicate` (two
   entries for the same id), `bad-yes-no` (`"y"` for a Y/N InfoType),
-  `long-text` (129 bytes of text), or `name-len-over-128` (129 for
-  `SQL_MAX_TABLE_NAME_LEN`).
-- The three fixed variable names join the removal list in
-  `SidecarConfig::with_config` (`test-harness/src/lib.rs`); no
+  `long-text` (129 bytes of text for `SQL_CATALOG_TERM`; still covers the
+  128-byte cap for the other `Text` ids), or `name-len-over-128` (129 for
+  `SQL_MAX_TABLE_NAME_LEN`). Effective with Slice 1 (ADR 0031), the cases add
+  `long-keywords` (8193 bytes of `SQL_KEYWORDS` text; malformed-as-absent, host
+  default empty string applies), `integer-out-of-width` (4294967296 for
+  `SQL_SUBQUERIES`; malformed-as-absent, host default 0 applies),
+  `keywords-number` (89 with the `Number` variant), `subqueries-text` (95 with
+  the `Text` variant), and `union-text` (96 with the `Text` variant).
+- The four fixed variable names (`MOCK_SIDECAR_GET_INFO_VALUES`,
+  `MOCK_SIDECAR_WITHHOLD_GET_INFO_VALUES`,
+  `MOCK_SIDECAR_GET_INFO_VALUES_MALFORMED`, and
+  `MOCK_SIDECAR_GET_INFO_KEYWORDS`) join the removal list in
+  `SidecarConfig::with_config` (`test-harness/src/lib.rs:186-188`); no
   `flex-odbc-test-support` change is needed. The `get_info` dispatch and
   `request_name` are unchanged: advertised capability values never cross the
   wire as a `get_info` request.
@@ -1679,18 +1936,32 @@ the ODBCINST override's malformed-as-absent rule.
 ### Test plan for Slice 1
 
 - **Host unit tests** in `sdk/src/odbc/info.rs`: the advertisable-set predicate
-  (61 ids accepted; the 4 excluded capability ids and the identity/ABI,
+  (64 ids accepted; the 4 excluded capability ids and the identity/ABI,
   cursor, forwarded, and H2-owned ids rejected); per-format validation
   (`Text`/`Number` mismatch, missing oneof, `SmallInt` 65535 vs 65536,
   `Integer` 4294967295 vs 4294967296, Y/N exact vs lowercase, text of 128 bytes
-  accepted vs 129 rejected, `SQL_MAX_TABLE_NAME_LEN` 128 accepted vs 129
+  accepted vs 129 rejected for the other `Text` ids (for example
+  `SQL_CATALOG_TERM`), `SQL_MAX_TABLE_NAME_LEN` 128 accepted vs 129
   rejected, duplicate id); precedence (override beats advertisement;
   advertisement beats built-in default; malformed or ambiguous-alias override
   falls through to the advertisement; malformed advertisement falls through to
   the built-in default); an advertised `SQL_GROUP_BY = 0` and an advertised
   empty string are accepted (oneof presence); `SQL_TXN_CAPABLE` and
   `SQL_SQL_CONFORMANCE` entries ignored; non-advertisable ids keep their
-  behavior.
+  behavior. Effective with Slice 1 (ADR 0031), the tests add: the advertisable
+  set is 64 ids (the 61 plus 89, 95, 96); `SQL_SUBQUERIES`/`SQL_UNION` accept
+  `Number` 0, 31/3, 4294967295 and reject 4294967296 and `Text`; `SQL_KEYWORDS`
+  accepts `Text` `""` and a comma-separated list of 8192 bytes and rejects 8193
+  bytes and `Number`; the 128-byte cap still rejects 129 bytes for
+  `SQL_CATALOG_TERM`; `is_host_owned` true for 89/95/96; `INFO_OVERRIDE_NAMES`
+  is 80 spellings / 75 distinct ids and parses the three new names; a
+  never-connected DBC returns the advertised value (or built-in default) for
+  the three ids and `08003` after disconnect. The existing count assertions are
+  updated: `host_owned.len()` 71 -> 74 (`info.rs:1386`), `capability.len()`
+  65 -> 68 (`:1517`), `advertisable.len()` 61 -> 64 (`:1518`), and
+  `expected.len()` 65 -> 68 in
+  `capability_values_replace_the_inapplicable_default` (`:1131`, plus the three
+  new capability rows).
 - **Handshake and environment tests** (`sdk/src/sidecar.rs` and
   `sdk/src/odbc/handles/env.rs`): the host hello sets
   `supports_get_info_advertisement = true`; a reply with the bit true and a
@@ -1721,14 +1992,25 @@ the ODBCINST override's malformed-as-absent rule.
   `SQLGetInfoW` returns the same value with UTF-16LE text and the InfoType's
   ANSI numeric width. The override test uses the existing
   `SidecarConfig::set_driver_value(name, value)` in `test-harness/src/lib.rs`
-  (the ABI tier already has `DriverConfigFixture::set`).
+  (the ABI tier already has `DriverConfigFixture::set`). Effective with
+  Slice 1 (ADR 0031), the tests add: advertised `SQL_SUBQUERIES=31`,
+  `SQL_UNION=3`, `SQL_KEYWORDS=SELECT,FROM,WHERE` are returned; an empty
+  `MOCK_SIDECAR_GET_INFO_KEYWORDS` advertises the empty string;
+  `SqlGetInfo.SQL_SUBQUERIES=1` beats the advertised 31;
+  `SqlGetInfo.SQL_KEYWORDS=...` beats the advertised list; `long-keywords`,
+  `integer-out-of-width`, `keywords-number`, `subqueries-text`, and
+  `union-text` are ignored with the host defaults (empty string / 0) and
+  `SQL_SUCCESS`; `SQLGetInfoW` returns UTF-16LE text for `SQL_KEYWORDS` and
+  4-byte numeric for 95/96; a never-connected DBC returns the advertised
+  values; `08003` after disconnect.
 - **`grpc_conformance`** (`test-harness/src/grpc_conformance.rs`): a raw hello
   with `HelloRequest.supports_get_info_advertisement` false receives a response
   without the response bit and with an empty list, even when the mock's
   `MOCK_SIDECAR_GET_INFO_VALUES` is set.
 - **ABI** (`sdk/abi-tests/tests/connect.rs`): an advertised value and the
   override-over-advertisement precedence at the C ABI (via
-  `DriverConfigFixture::set`).
+  `DriverConfigFixture::set`); effective with Slice 1 (ADR 0031), for the
+  three ids `SQL_KEYWORDS`, `SQL_SUBQUERIES`, and `SQL_UNION`.
 - **Proto** (`crates/flex-odbc-proto/tests/wire.rs`): pin
   `HelloRequest.supports_get_info_advertisement` field 15 (tag `(15 << 3) | 0 =
   120`, varint `0x78`), `HelloResponse.supports_get_info_advertisement` field
@@ -1771,6 +2053,15 @@ sql-get-info.md` (this contract, marked "effective with Slice 1 (ADR 0028)").
 The wire-protocol and ODBC-behavior rule updates are delivered as an
 operator-applied draft under `docs/agent-changes/` if the implementation lane
 cannot write `.claude/`. No `test-data/expected` edit.
+
+Effective with Slice 1 (ADR 0031), the docs impact adds:
+`docs/developer/sidecar-guide.md` §5 (advertisable set 61 -> 64;
+`SQL_KEYWORDS` 8192-byte cap; the three ids) and §6 (hello table unchanged);
+`docs/developer/conformance-matrix.md` (SQLGetInfo row: 64 advertisable ids,
+`SQL_KEYWORDS` cap); `BUILD.md` §`SQLGetInfo` overrides (the three new override
+names and `SQL_TXN_CAPABLE`); `sdk/src/odbc/info.rs` doc comments
+(`:282-285`, `:384-386`). No wire-protocol rule change (the wire is unchanged);
+no `docs/deferred/open.md` or archive edit in this task (lane 2 owns them).
 
 ## Scenarios
 
@@ -1860,12 +2151,21 @@ and are appended to `Catalog.All` after `Bind`.
 - `get_info_table_term` - `SQL_TABLE_TERM` (45, other char); host `"table"`.
 - `get_info_txn_capable` - `SQL_TXN_CAPABLE` (46, `SQLUSMALLINT`); the host reports `SQL_TC_NONE` today and forwards the sidecar value after ADR 0027 Slice 1; the captured value is recorded, not asserted.
 
+Effective with Slice 1 (ADR 0031), no scenario is added: `SQL_KEYWORDS` (89),
+`SQL_SUBQUERIES` (95), and `SQL_UNION` (96) are host/sidecar contract values,
+not SQL Server captures.
+
 ## Expected outcomes
 
 The existing records come from the baseline's `SQLSRV32.DLL` capture; the
 capability records were captured through `ODBC Driver 18 for SQL Server`
 against a SQL Server 2022 container. The `Match` column is the fixture's
 matcher policy; `result` is never matched.
+
+Effective with Slice 1 (ADR 0031), no scenario is added for `SQL_KEYWORDS`
+(89), `SQL_SUBQUERIES` (95), or `SQL_UNION` (96): the advertised values are
+host/sidecar contract values, not SQL Server captures; the host built-in
+defaults (empty string / 0 / 0) are pinned by the host-only tests.
 
 | Scenario | InfoType | Buffer | Return | SQLSTATE | Match | Classification |
 |---|---|---|---|---|---|---|
@@ -2066,7 +2366,9 @@ Values recorded for reference only (never matched):
   strings. `SQL_MAX_CONCURRENT_ACTIVITIES` and `SQL_ACTIVE_STATEMENTS` are
   `SQLUSMALLINT`. `SQL_GETDATA_EXTENSIONS` is an `SQLUINTEGER` bitmask.
   `SQL_ASYNC_MODE` is a plain `SQLUINTEGER` value. `SQL_DRIVER_HDBC` is
-  `SQLULEN`.
+  `SQLULEN`. Effective with Slice 1 (ADR 0031), `SQL_KEYWORDS` is a
+  null-terminated character string and `SQL_SUBQUERIES`/`SQL_UNION` are
+  `SQLUINTEGER` bitmasks.
 - **BufferLength.** Used only for character output; must not be negative.
   For numeric output it is ignored and the driver assumes the C width named by
   the InfoType. A null `InfoValuePtr` ignores it.
@@ -2085,7 +2387,10 @@ Values recorded for reference only (never matched):
   driver as ODBC 3.x; this is a documented DM-required deviation from the
   reference's open-connection rule. After a later disconnect they are `08003`
   again. In particular `SQL_DRIVER_ODBC_VER` is available only before the first
-  connect.
+  connect. Effective with Slice 1 (ADR 0031), the host-owned pre-connect answer
+  extends to `SQL_KEYWORDS` (89), `SQL_SUBQUERIES` (95), and `SQL_UNION` (96);
+  the reference's `08003` row requires an open connection, so this is the
+  existing documented deviation extended to the three ids.
 - **Error precedence.** A negative `BufferLength` is `HY090` for character
   output with a non-null `InfoValuePtr` (DM-screened); numeric output and a
   null `InfoValuePtr` ignore `BufferLength`. A null handle is
@@ -2163,10 +2468,18 @@ Values recorded for reference only (never matched):
   numeric ids; for the new numeric ids it falls back to the character shape,
   which is harmless because `result` is never in `match`.
 - **Mock/sidecar.** The capability values are host-local and never cross the
-  wire as a `get_info` request; effective with Slice 1 (ADR 0028) the 61
+  wire as a `get_info` request; effective with Slice 1 (ADR 0028) the
   advertisable ids may cross the hello handshake as an environment-scoped
   advertisement (see "Hello capability advertisement" above), and the forwarded
-  `SQL_DBMS_NAME`/`SQL_DBMS_VER` path is unchanged.
+  `SQL_DBMS_NAME`/`SQL_DBMS_VER` path is unchanged. Effective with Slice 1
+  (ADR 0031), the 64 advertisable ids include `SQL_KEYWORDS` (89),
+  `SQL_SUBQUERIES` (95), and `SQL_UNION` (96); no scenario, capture,
+  `REQUIRED_SCENARIOS`, or `test-data/expected` change; the advertised values
+  are host/sidecar contract values, not SQL Server captures.
+- **ADR 0031 adds no scenario and no `PENDING_REPLAY` entry.** The three ids
+  are host/sidecar contract values; the mock's default advertises no values, so
+  every existing scenario keeps the host built-in defaults and stays green;
+  `replayable_scenarios_are_the_expected_set` does not change.
 - **Mock/sidecar.** `SQL_DBMS_NAME`/`SQL_DBMS_VER` are forwarded; the mock
   sidecar answers the `get_info` request. Defaults, `HY096`, and `HYC00` are
   host-local and never cross the wire.
@@ -2278,6 +2591,11 @@ Server value is recorded but never matched and the host already answers
 | `get_info_schema_term` | green | green; host `"schema"` |
 | `get_info_table_term` | green | green; host `"table"` |
 
+Effective with Slice 1 (ADR 0031), no scenario is added for `SQL_KEYWORDS`
+(89), `SQL_SUBQUERIES` (95), or `SQL_UNION` (96); the host built-in defaults
+(empty string / 0 / 0) are unchanged and the advertised values are pinned by
+the host-only tests.
+
 ## Host-only conformance test
 
 The coder extends the direct-FFI conformance test (for example
@@ -2334,8 +2652,10 @@ capture cannot portably assert:
   becomes a capability-gated forwarded value with a per-driver override and a
   `SQL_TC_NONE` (0) fallback (see "SQL_TXN_CAPABLE forwarding" above); Slice 0
   adds no baseline or scenario change.
-- **Capability values replace the default for the 65 InfoTypes in the
-  Capability defaults table above.** Add one assertion per row in
+- **Capability values replace the default for the 68 InfoTypes
+  `capability_value` answers (the 65 plus `SQL_KEYWORDS` 89, `SQL_SUBQUERIES`
+  95, `SQL_UNION` 96; effective with Slice 1 (ADR 0031)).** Add one assertion
+  per row in
   `test-harness/tests/connection_get_info.rs` at the row's named C width:
   `SQLUSMALLINT` rows (`GROUP_BY` 3, the three max-column values 64/64/255,
   `MAX_IDENTIFIER_LEN` 128, `CATALOG_LOCATION` 1, and the four name lengths
@@ -2344,12 +2664,25 @@ capture cannot portably assert:
   `SQL92_RELATIONAL_JOIN_OPERATORS` 346, `SQL92_VALUE_EXPRESSIONS` 15,
   `CONVERT_FUNCTIONS` 2, the four function masks 6225/4200993/1998116/4, the
   two interval masks 350, `SQL_SQL_CONFORMANCE` 1,
-  `SQL_ODBC_INTERFACE_CONFORMANCE` 1, `CATALOG_USAGE` 5, `SCHEMA_USAGE` 5)
-  read 4 bytes and report 4; character rows (`COLUMN_ALIAS` `"Y"`,
-  `IDENTIFIER_QUOTE_CHAR` `"`, `ORDER_BY_COLUMNS_IN_SELECT` `"N"`,
-  `CATALOG_NAME` `"Y"`, `CATALOG_NAME_SEPARATOR` `"."`, `CATALOG_TERM`
-  `"catalog"`, `SCHEMA_TERM` `"schema"`, `TABLE_TERM` `"table"`) use a
-  256-byte buffer and report the untruncated ANSI byte count.
+  `SQL_ODBC_INTERFACE_CONFORMANCE` 1, `CATALOG_USAGE` 5, `SCHEMA_USAGE` 5,
+  `SQL_SUBQUERIES` 0, `SQL_UNION` 0) read 4 bytes and report 4; character rows
+  (`COLUMN_ALIAS` `"Y"`, `IDENTIFIER_QUOTE_CHAR` `"`,
+  `ORDER_BY_COLUMNS_IN_SELECT` `"N"`, `CATALOG_NAME` `"Y"`,
+  `CATALOG_NAME_SEPARATOR` `"."`, `CATALOG_TERM` `"catalog"`, `SCHEMA_TERM`
+  `"schema"`, `TABLE_TERM` `"table"`, `SQL_KEYWORDS` `""`) use a 256-byte
+  buffer and report the untruncated ANSI byte count.
+- **ADR 0031 widening (effective with Slice 1).** Pin the advertised
+  `SQL_SUBQUERIES=31`, `SQL_UNION=3`, `SQL_KEYWORDS=SELECT,FROM,WHERE`; an
+  empty `MOCK_SIDECAR_GET_INFO_KEYWORDS` advertises the empty string;
+  `SqlGetInfo.SQL_SUBQUERIES=1` beats the advertised 31;
+  `SqlGetInfo.SQL_KEYWORDS=...` beats the advertised list; the five malformed
+  cases (`long-keywords`, `integer-out-of-width`, `keywords-number`,
+  `subqueries-text`, `union-text`) are ignored with the host defaults (empty
+  string / 0) and `SQL_SUCCESS`; `SQLGetInfoW` returns UTF-16LE text for
+  `SQL_KEYWORDS` and 4-byte numeric for 95/96; a never-connected DBC returns
+  the advertised values; `08003` after disconnect. The ABI tier pins an
+  advertised value and the override-over-advertisement precedence for the
+  three ids via `DriverConfigFixture::set`.
 - **Existing default assertion to update.** The current
   `test-harness/tests/connection_get_info.rs` block asserts
   `SQL_STRING_FUNCTIONS` is `SQLUINTEGER` 0 at 4 bytes; it must become 6225.
@@ -2358,9 +2691,11 @@ capture cannot portably assert:
 - **Capability availability.** The capability values are host-owned, so they
   answer with `SQL_SUCCESS` on an allocated-but-never-connected DBC and after
   a later disconnect they are `SQL_ERROR`/`08003`, like the other host-owned
-  values. `sdk/src/odbc/info.rs` unit tests pin the host value map; the
-  `sdk/abi-tests` wide path pins one representative numeric and one
-  character capability value.
+  values. Effective with Slice 1 (ADR 0031), `SQL_KEYWORDS` (89),
+  `SQL_SUBQUERIES` (95), and `SQL_UNION` (96) join the host-owned set and
+  follow the same availability rule. `sdk/src/odbc/info.rs` unit tests pin the
+  host value map; the `sdk/abi-tests` wide path pins one representative
+  numeric and one character capability value.
 - Every other ODBC 3.5-defined-but-inapplicable InfoType follows the same
   default rule at its named width. A value in the reserved blocks (0-999 or
   10000-19999) that ODBC 3.5 does not define (for example 999) ->
@@ -2404,6 +2739,13 @@ replay scenarios for 122, 123, 124, 125, 126, and 173 (`get_info_convert_wchar`,
 
 This fixture adds 57 `ScenarioDefinition` entries and 57 baseline records; see
 the Scenarios, Expected-outcomes, and Replay-plan sections above.
+
+Effective with Slice 1 (ADR 0031), `defined_format()` already classifies
+`SQL_KEYWORDS` (89) as `Text` and `SQL_SUBQUERIES` (95)/`SQL_UNION` (96) as
+`Integer` (SQLUINTEGER bitmask), so the widening changes no format-table row;
+the catalog stays 181 ids and no `defined_format()` test is added beyond the
+existing `catalog_matches_the_odbc_35_table` and
+`wide_conversion_information_types_are_uint_bitmasks` unit tests.
 
 ## Conflicts / pending
 
@@ -2510,12 +2852,46 @@ the Scenarios, Expected-outcomes, and Replay-plan sections above.
   `HelloResponse.supports_txn_capable = true`, while the companion InfoTypes
   `SQL_TXN_ISOLATION_OPTION` (72), `SQL_SUBQUERIES` (95), and `SQL_UNION`
   (96) stay at 0 until the H2 transaction-policy ADR decides, and the fallback
-  (no advertised bit) stays `SQL_TC_NONE` (0). The H2 transaction-policy ADR
+  (no advertised bit) stays `SQL_TC_NONE` (0). **Effective with Slice 1
+  (ADR 0031),** `SQL_SUBQUERIES` (95) and `SQL_UNION` (96) become advertisable
+  and may be non-zero when a sidecar advertises; the host built-in defaults
+  stay 0 and `SQL_TXN_ISOLATION_OPTION` (72) stays at 0 until the H2
+  transaction-policy ADR decides; the H2 ADR still owns the conformance claim.
+  The reference says an SQL-92 Entry level-conformant driver always returns all
+  `SQL_SQ_*` bits set for `SQL_SUBQUERIES` and both `SQL_U_UNION`/
+  `SQL_U_UNION_ALL` bits set for `SQL_UNION`; the host's fixed
+  `SQL_SQL_CONFORMANCE = SQL_SC_SQL92_ENTRY` while its built-in defaults for
+  95/96 are 0 is a tension the H2 ADR owns. A sidecar advertising 95/96 should
+  advertise the full Entry bitmask when its backend supports them, or omit the
+  id; the host does not validate the bits. The H2 transaction-policy ADR
   owns the final transaction capability shape and may redefine, extend, or
   reserve `supports_txn_capable` (ADR 0017 precedent) with no second
   independent gate. `SQL_SQL_CONFORMANCE`, `SQLEndTran`,
   `SQL_ATTR_AUTOCOMMIT`, and `SQL_ATTR_TXN_ISOLATION` are unchanged by
   ADR 0027. Recorded here rather than silently claiming full Entry behavior.
+- **Host-owned pre-connect answer extends to 89/95/96 (effective with Slice 1
+  (ADR 0031)).** The reference's `08003` row requires an open connection for
+  every InfoType except `SQL_ODBC_VER`; the host's existing documented
+  deviation answers host-owned values on an allocated-but-never-connected DBC
+  (the Windows DM probe path). Effective with Slice 1 (ADR 0031),
+  `SQL_KEYWORDS` (89), `SQL_SUBQUERIES` (95), and `SQL_UNION` (96) join the
+  host-owned set and inherit that pre-connect answer; after a later disconnect
+  they are `08003`, like the other host-owned values. Recorded here rather
+  than silently claiming strict reference behavior.
+- **`SQL_KEYWORDS` 8192-byte cap is driver-defined (effective with Slice 1
+  (ADR 0031)).** The reference states no maximum length for `SQL_KEYWORDS`;
+  the 8192 UTF-8 byte cap is a host validation bound for the wire
+  advertisement (the ODBCINST override payload has no new cap). A longer
+  advertised text is malformed-as-absent and the host built-in default empty
+  string applies. The reference's default-value table gives character string
+  (not `"Y"`/`"N"`) the empty string, which is the host built-in default for
+  89.
+- **`SQL_KEYWORDS` is data-source-attributed (effective with Slice 1
+  (ADR 0031)).** The reference defines it as "all data source-specific
+  keywords"; the sidecar advertises it only when the keyword list holds for
+  every connection the environment serves, and a multi-data-source sidecar
+  omits it (the host built-in default empty string applies). The host does not
+  parse or validate the comma-separated list.
 - **Usage bits are conservative below the reference's Entry floor.**
   `SQL_CATALOG_USAGE` and `SQL_SCHEMA_USAGE` report 5
   (`SQL_CU_DML_STATEMENTS | SQL_CU_TABLE_DEFINITION`) where the reference's
@@ -2581,4 +2957,7 @@ the Scenarios, Expected-outcomes, and Replay-plan sections above.
   `SQL_TXN_CAPABLE`, exercises ADR 0027's delegated scope decision for
   environment-wide values, carries no connection-scoped data-source values in
   `hello`, and is limited to environment-wide values. Slice 0 (ADR 0028) adds
-  no scenario, capture, or `test-data/expected` change.
+  no scenario, capture, or `test-data/expected` change. Effective with Slice 1
+  (ADR 0031), the three new ids (`SQL_KEYWORDS` 89, `SQL_SUBQUERIES` 95,
+  `SQL_UNION` 96) are also host/sidecar contract values with no SQL Server
+  capture; Slice 0 adds no scenario, capture, or `test-data/expected` change.
