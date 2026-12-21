@@ -127,12 +127,19 @@ function is supported, and SQL_FALSE otherwise.
 
 ## Scope of this slice
 
-`SQLGetFunctions` is host-local: it reports the driver's own supported-function
-surface and never crosses the process boundary. No sidecar or protocol change
-is needed. The capture is the SQL Server driver seen through the Windows
-Driver Manager; its values are driver-specific and are recorded for reference
-only. The host's table is pinned by a host-only conformance test
-(`test-harness/tests/connection_get_functions.rs`).
+`SQLGetFunctions` is no longer purely host-local: it consumes the sidecar's
+existing `HelloResponse.unimplemented_functions` advertisement (field 13)
+through the environment's capability state, so a sidecar-backed function the
+sidecar declares unimplemented is reported `SQL_FALSE`. There is still no wire
+change and `SQLGetFunctions` sends no request of its own; the advertisement
+rides the handshake that already exists. Host-local functions remain
+host-owned and stay `SQL_TRUE` even if the sidecar lists them. The capture is
+the SQL Server driver seen through the Windows Driver Manager; its values are
+driver-specific and are recorded for reference only. The host's table is pinned
+by a host-only conformance test (`test-harness/tests/connection_get_functions.rs`),
+and the mock sidecar drives the new override tests through
+`MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS` (and `MOCK_SIDECAR_TYPE_INFO=0` for the
+`SQLGetTypeInfo` gate).
 
 ## Reference-derived rules
 
@@ -177,6 +184,74 @@ only. The host's table is pinned by a host-only conformance test
   `SQL_INVALID_HANDLE` is the null/bogus-handle return.
 - **Return codes.** `SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO`, `SQL_ERROR`,
   `SQL_INVALID_HANDLE`.
+
+## Sidecar-unimplemented override
+
+A sidecar advertises the functions it does not implement in
+`HelloResponse.unimplemented_functions` (field 13, already on the wire). The
+host consumes that advertisement through the environment's capability state:
+`SidecarCapabilities.unimplemented` is a `FunctionBitmap` built at handshake
+(`FunctionBitmap::from_names`), `FunctionBitmap::contains` is the id predicate,
+and `Environment::unimplemented_functions()` is the existing names accessor.
+`SQLGetFunctions` sends no new request; the override is computed host-side from
+the handshake state.
+
+**Rule.** Report `SQL_FALSE` for a defined function id only when it is BOTH
+(a) in the host's sidecar-backed set below and (b) listed in the sidecar's
+`unimplemented_functions`. Host-local functions stay `SQL_TRUE` even if the
+sidecar lists them: intersect only sidecar-backed ids; do not report
+`SQL_FALSE` for host-local functions the DLL implements.
+
+**Sidecar-backed set** (ids verified against `sdk/src/odbc/functions.rs` and
+the `CallAttribution::Sidecar` classifier in
+`test-harness/src/function_baseline_replay.rs`):
+
+| Function | Id | Gate |
+|---|---|---|
+| `SQLPrepare` | 19 | always sidecar-backed |
+| `SQLColumns` | 40 | always sidecar-backed |
+| `SQLSpecialColumns` | 52 | always sidecar-backed |
+| `SQLStatistics` | 53 | always sidecar-backed |
+| `SQLTables` | 54 | always sidecar-backed |
+| `SQLColumnPrivileges` | 56 | always sidecar-backed |
+| `SQLDescribeParam` | 58 | always sidecar-backed |
+| `SQLForeignKeys` | 60 | always sidecar-backed |
+| `SQLPrimaryKeys` | 65 | always sidecar-backed |
+| `SQLProcedureColumns` | 66 | always sidecar-backed |
+| `SQLProcedures` | 67 | always sidecar-backed |
+| `SQLSetPos` | 68 | always sidecar-backed |
+| `SQLTablePrivileges` | 70 | always sidecar-backed |
+| `SQLGetConnectAttr` | 1007 | always sidecar-backed |
+| `SQLGetStmtAttr` | 1014 | always sidecar-backed |
+| `SQLSetConnectAttr` | 1016 | always sidecar-backed |
+| `SQLSetStmtAttr` | 1020 | always sidecar-backed |
+| `SQLGetTypeInfo` | 47 | only when the sidecar advertises `supports_type_info`; otherwise the host-local fallback implements it and it stays `SQL_TRUE` |
+
+**Host-local / host-pre-round-trip functions stay `SQL_TRUE` even if listed:**
+`SQLGetFunctions`, `SQLDataSources`, `SQLDrivers`, `SQLFetch`, `SQLFetchScroll`,
+`SQLExtendedFetch`, `SQLGetData`, `SQLExecDirect`, `SQLExecute`, `SQLGetInfo`,
+`SQLCancel`, `SQLCancelHandle`, `SQLAllocHandle`, `SQLFreeHandle`,
+`SQLSetEnvAttr`, `SQLGetEnvAttr`, `SQLGetDiagRec`, `SQLGetDiagField`,
+`SQLBindCol`, `SQLBindParameter`, `SQLNumResultCols`, `SQLDescribeCol`,
+`SQLColAttribute`, `SQLRowCount`, `SQLNumParams`, `SQLNativeSql`, `SQLEndTran`,
+`SQLGetCursorName`, `SQLSetCursorName`, `SQLCloseCursor`, `SQLFreeStmt`, and the
+descriptor functions. `SQLGetInfo` is `HostPreRoundTrip` (host-local for most
+InfoTypes) and is not declarable; it stays `SQL_TRUE`.
+
+**Selectors.** The override applies to all three selectors:
+
+- the individual `FunctionId` query;
+- the `SQL_API_ODBC3_ALL_FUNCTIONS` (999) 250-word bitmap (clear the bit for an
+  overridden id);
+- the `SQL_API_ALL_FUNCTIONS` (0) 100-element array (for ids below 100; ids at
+  or above 100 are absent by construction, so the attribute pass-through ids
+  1007/1014/1016/1020 never appear there).
+
+**No-op cases.** An empty list, a host-only or idle-closed environment (no
+sidecar), or an unknown/undefined name in the list changes nothing. Names are
+matched case-insensitively with or without the `SQL_API_` prefix (existing
+`FunctionBitmap::from_names` behavior: `SQLColumns` and `SQL_API_SQLCOLUMNS`
+both map to id 40).
 
 ## Scenarios
 
@@ -264,7 +339,34 @@ conformance test pins them:
   (44), `SQLDataSources` (57), and `SQLDrivers` (71) to be reported supported
   in both formats, because the Driver Manager implements them. The capture
   agrees (all three are in both captured lists).
-- **Host-local, no sidecar.** No protocol or sidecar request is added.
+- **Sidecar-unimplemented override.** The host consumes
+  `HelloResponse.unimplemented_functions` through the environment's capability
+  state (`SidecarCapabilities.unimplemented`, a `FunctionBitmap` built at
+  handshake; `FunctionBitmap::contains` is the id predicate;
+  `Environment::unimplemented_functions()` is the existing names accessor). No
+  protocol or sidecar request is added by `SQLGetFunctions`. The intersection
+  rule, sidecar-backed id table, selector coverage, and no-op cases are in
+  "Sidecar-unimplemented override" above.
+- **Unit tests in `sdk/src/odbc/functions.rs`.** Pin the intersection:
+  - a sidecar-backed id listed in the bitmap answers `SQL_FALSE` in the
+    individual selector, the ODBC3 bitmap, and the ODBC2 array (for ids below
+    100);
+  - a host-local id listed in the bitmap stays `SQL_TRUE` in all three
+    selectors;
+  - an undefined/unknown name in the list is ignored (no id changes);
+  - an empty bitmap leaves the supported surface unchanged;
+  - the `supports_type_info` gate for `SQLGetTypeInfo` (47): listed and
+    `supports_type_info` true → `SQL_FALSE`; listed and `supports_type_info`
+    false → `SQL_TRUE` (host-local fallback).
+- **ABI tests in `sdk/abi-tests/`.** Use the mock sidecar's
+  `MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS` env var (set before ENV allocation) to
+  verify through the DLL: the individual per-function query, the
+  `SQL_API_ODBC3_ALL_FUNCTIONS` (999) bitmap, and the `SQL_API_ALL_FUNCTIONS`
+  (0) array for a sidecar-backed id; a listed host-local id stays `SQL_TRUE`;
+  an unknown name changes nothing; and the `SQLGetTypeInfo` gate with
+  `MOCK_SIDECAR_TYPE_INFO=0` (withheld `supports_type_info`) keeps 47
+  `SQL_TRUE` while the default mock (advertised) reports it `SQL_FALSE` when
+  listed.
 - **DM-screened paths.** Direct-FFI callers also see the host's own behavior:
   a null/bogus handle is `SQL_INVALID_HANDLE`; an unconnected or
   after-disconnect connection is `SQL_ERROR`/`HY010` (the reference's
@@ -294,8 +396,11 @@ conformance test pins them:
   four flex/portable scenarios are in the golden list.
 - **`PENDING_REPLAY`.** No entries are added or removed. The entrypoint has
   landed, so there is no pending dependency.
-- **Mock/sidecar.** The call is host-local, so the mock sidecar needs no
-  change.
+- **Mock/sidecar.** The replay scenarios are unchanged and the mock sidecar
+  needs no change for them. The mock sidecar drives the new override tests
+  through its existing `MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS` env var (and
+  `MOCK_SIDECAR_TYPE_INFO=0` for the `SQLGetTypeInfo` gate); no new scenario or
+  capture is added.
 - **Assertions.** `step_matches`; `match` is `["return"]` for the successful
   individual/array scenarios and `["return", "sql_state"]` for the DM-screened
   sequence errors. No `result` field is matched.
@@ -338,3 +443,11 @@ Per-scenario replay outcome:
   `SQLGetFunctions`/`SQLDataSources`/`SQLDrivers` rule, the `HY095` invalid-id
   answer, the `HY010` before-connect/after-disconnect sequence error, and the
   `SQL_INVALID_HANDLE` null-handle return all agree with the reference.
+- **ADR 0015 refinement (deliberate, not a reference/capture conflict).**
+  ADR 0015 says "`SQLGetFunctions` stays host-owned and reports driver
+  support". This slice refines that: host-local functions remain host-owned
+  and stay `SQL_TRUE`; sidecar-backed ids follow the sidecar's
+  `HelloResponse.unimplemented_functions` declaration and report `SQL_FALSE`
+  when the sidecar declares them unimplemented. The reference's per-driver
+  support answer is still honored — the driver's support surface now reflects
+  the connected sidecar's declared gaps — and no capture or SQLSTATE changes.
