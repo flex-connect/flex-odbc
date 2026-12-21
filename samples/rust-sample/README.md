@@ -98,7 +98,7 @@ ignored: the host chooses the loopback port at each spawn. Configured args that
 set `--bind`/`-bind` or contain `{port}` are `IM001`. The host then spawns the
 process at the first environment allocation, shares it across environments, and
 stops it after `SidecarIdleTimeoutMs` with no connected connection. See
-[docs/user/grpc-deployment.md](../../docs/user/grpc-deployment.md#host-launched-sidecar).
+[docs/developer/grpc-deployment.md](../../docs/developer/grpc-deployment.md#host-launched-sidecar).
 
 The sidecar accepts any non-empty connection string and rejects strings
 containing `FAIL` so the error path can be exercised. It loads the fixture

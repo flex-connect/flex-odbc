@@ -8,7 +8,7 @@ in-memory H2 database from the source CSVs and executes the host-normalized
 ANSI text. The implementer-facing contract is
 [docs/developer/sidecar-guide.md](../../docs/developer/sidecar-guide.md).
 
-A step-by-step Power BI Desktop demo is in [docs/user/java-power-bi-demo.md](../../docs/user/java-power-bi-demo.md).
+A step-by-step Power BI Desktop demo is in [docs/developer/java-power-bi-demo.md](../../docs/developer/java-power-bi-demo.md).
 
 The catalog keys are the host normalizer's ANSI output; the host normalizes
 unconditionally (ADR 0017 §7), so a raw T-SQL spelling that reaches the backend
@@ -103,7 +103,7 @@ ignored: the host chooses the loopback port at each spawn. Configured args that
 set `--bind`/`-bind` or contain `{port}` are `IM001`. The host then spawns the
 process at the first environment allocation, shares it across environments, and
 stops it after `SidecarIdleTimeoutMs` with no connected connection. See
-[docs/user/grpc-deployment.md](../../docs/user/grpc-deployment.md#host-launched-sidecar).
+[docs/developer/grpc-deployment.md](../../docs/developer/grpc-deployment.md#host-launched-sidecar).
 
 The H2 backend loads `customers.csv` and `orders.csv` from the directory named
 by `FLEX_ODBC_SAMPLE_DATA` when it creates a channel's session; an unset

@@ -18,13 +18,13 @@ Writing, deploying, and checking a sidecar:
   host-verified behavior and test of record.
 - [conversion-matrix.md](./developer/conversion-matrix.md) — data type
   conversion matrix for `SQLGetData`, `SQLBindCol`, and `SQLBindParameter`.
-- [odbc-support.md](./user/odbc-support.md) — supported ODBC entrypoints by use
-  case, with status and known gaps.
-- [grpc-deployment.md](./user/grpc-deployment.md) — TLS gRPC deployment,
+- [odbc-support.md](./developer/odbc-support.md) — supported ODBC entrypoints by
+  use case, with status and known gaps.
+- [grpc-deployment.md](./developer/grpc-deployment.md) — TLS gRPC deployment,
   certificates, tokens, configuration, and the Windows installer.
-- [java-power-bi-demo.md](./user/java-power-bi-demo.md) — Power BI Desktop
+- [java-power-bi-demo.md](./developer/java-power-bi-demo.md) — Power BI Desktop
   walkthrough with the H2-backed Java sidecar.
-- [power-bi-connector-oauth-discovery.md](./user/power-bi-connector-oauth-discovery.md)
+- [power-bi-connector-oauth-discovery.md](./developer/power-bi-connector-oauth-discovery.md)
   — OAuth2 discovery design note for a Power Query connector.
 - [test-harness/README.md](../test-harness/README.md) — reusable conformance
   harness for a sidecar.

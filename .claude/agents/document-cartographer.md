@@ -20,9 +20,9 @@ Scope (current-facing):
 - `docs/roadmap.md` — ledger rows, phase status, counts, and queue/role
   mechanics.
 - `docs/deferred.md` — current deferrals and their stated reasons.
-- `docs/developer/conformance-matrix.md` and `docs/user/odbc-support.md` —
+- `docs/developer/conformance-matrix.md` and `docs/developer/odbc-support.md` —
   export lists, wide counts, and supported/unsupported tables.
-- `docs/user/grpc-deployment.md`, `docs/developer/sidecar-guide.md`,
+- `docs/developer/grpc-deployment.md`, `docs/developer/sidecar-guide.md`,
   `docs/odbcinst-config-plan.md`, `docs/ai-assisted-development.md`,
   `docs/queue-lanes.md`, `docs/queue-progress.md`.
 - `.claude/rules/odbc-behavior.md` and `.claude/rules/wire-protocol.md`.

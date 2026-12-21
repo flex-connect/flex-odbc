@@ -199,7 +199,7 @@ empty means no pin; otherwise it must be 64 hexadecimal characters
 (case-insensitive), and a malformed value, a mismatch, or an unreadable file
 is `IM001` before any process is created. The check runs at configuration
 load and again at every spawn. See
-[docs/user/grpc-deployment.md](docs/user/grpc-deployment.md#host-launched-sidecar).
+[docs/developer/grpc-deployment.md](docs/developer/grpc-deployment.md#host-launched-sidecar).
 
 ### Windows installer
 
