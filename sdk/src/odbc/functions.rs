@@ -1,9 +1,9 @@
 //! The driver's supported-function surface (`SQLGetFunctions`).
 //!
-//! Host-local: the table below is the single source of truth for which
-//! `SQL_API_*` identifiers the ODBC SDK defines and which of them this driver
-//! supports. The FFI adapter only marshals the answer into the shape the caller
-//! selected; it owns no policy (ADR 0003).
+//! The table below is the single source of truth for which `SQL_API_*`
+//! identifiers the ODBC SDK defines and which of them this driver supports.
+//! The FFI adapter only marshals the answer into the shape the caller selected;
+//! it owns no policy (ADR 0003).
 //!
 //! The supported column is the driver's real surface: every exported
 //! entrypoint (including `SQLGetFunctions`) plus the two always-supported
@@ -11,8 +11,15 @@
 //! function that is not exported is reported `SQL_FALSE`; only an undefined
 //! identifier is `HY095` (a Driver Manager answer the host enforces for
 //! direct-FFI callers too).
+//!
+//! A sidecar-backed function the connected sidecar advertised in
+//! `HelloResponse.unimplemented_functions` is reported `SQL_FALSE` too. The
+//! override intersects the sidecar's advertisement with the host's
+//! sidecar-backed set, so a host-local function stays `SQL_TRUE` even if the
+//! sidecar lists it.
 
 use crate::odbc::*;
+use crate::sidecar::SidecarCapabilities;
 
 /// `SQL_API_ALL_FUNCTIONS`: the ODBC 2.x selector. `SupportedPtr` points at a
 /// 100-element `SQLUSMALLINT` array indexed directly by the function id.
@@ -191,32 +198,87 @@ pub fn is_supported(function_id: SQLUSMALLINT) -> bool {
     entry(function_id).is_some_and(|entry| entry.supported)
 }
 
-/// The individual-selector answer for a defined function id.
-pub fn individual(function_id: SQLUSMALLINT) -> SQLUSMALLINT {
-    if is_supported(function_id) {
+/// The sidecar-backed function ids: the host forwards these to the sidecar, so
+/// the sidecar's `unimplemented_functions` advertisement can turn them off.
+///
+/// `SQLGetTypeInfo` (47) is sidecar-backed only when the sidecar advertises
+/// `supports_type_info`; otherwise the host-local fallback implements it and it
+/// stays `SQL_TRUE`.
+const SIDECAR_BACKED: &[SQLUSMALLINT] = &[
+    SQL_API_SQLPREPARE,
+    SQL_API_SQLCOLUMNS,
+    SQL_API_SQLSPECIALCOLUMNS,
+    SQL_API_SQLSTATISTICS,
+    SQL_API_SQLTABLES,
+    SQL_API_SQLCOLUMNPRIVILEGES,
+    SQL_API_SQLDESCRIBEPARAM,
+    SQL_API_SQLFOREIGNKEYS,
+    SQL_API_SQLPRIMARYKEYS,
+    SQL_API_SQLPROCEDURECOLUMNS,
+    SQL_API_SQLPROCEDURES,
+    SQL_API_SQLSETPOS,
+    SQL_API_SQLTABLEPRIVILEGES,
+    SQL_API_SQLGETCONNECTATTR,
+    SQL_API_SQLGETSTMTATTR,
+    SQL_API_SQLSETCONNECTATTR,
+    SQL_API_SQLSETSTMTATTR,
+];
+
+/// Whether `function_id` is in the host's sidecar-backed set under
+/// `capabilities`.
+fn is_sidecar_backed(function_id: SQLUSMALLINT, capabilities: &SidecarCapabilities) -> bool {
+    if function_id == SQL_API_SQLGETTYPEINFO {
+        return capabilities.supports_type_info;
+    }
+    SIDECAR_BACKED.contains(&function_id)
+}
+
+/// Whether the sidecar's `unimplemented_functions` advertisement overrides the
+/// host's supported answer for `function_id`.
+///
+/// Only sidecar-backed ids are overridden; a host-local function stays
+/// `SQL_TRUE` even if the sidecar lists it.
+fn is_overridden(function_id: SQLUSMALLINT, capabilities: &SidecarCapabilities) -> bool {
+    is_sidecar_backed(function_id, capabilities) && capabilities.unimplemented.contains(function_id)
+}
+
+/// The individual-selector answer for a defined function id under
+/// `capabilities`.
+pub fn individual(function_id: SQLUSMALLINT, capabilities: &SidecarCapabilities) -> SQLUSMALLINT {
+    if is_supported(function_id) && !is_overridden(function_id, capabilities) {
         SQL_TRUE
     } else {
         SQL_FALSE
     }
 }
 
-/// The `SQL_API_ALL_FUNCTIONS` entry at `function_id`.
+/// The `SQL_API_ALL_FUNCTIONS` entry at `function_id` under `capabilities`.
 ///
 /// The ODBC 2.x array is indexed directly by the id, so ids at or above its
 /// length cannot be represented and are always `SQL_FALSE`.
-pub fn all_functions_entry(function_id: SQLUSMALLINT) -> SQLUSMALLINT {
-    if usize::from(function_id) < SQL_API_ALL_FUNCTIONS_SIZE && is_supported(function_id) {
+pub fn all_functions_entry(
+    function_id: SQLUSMALLINT,
+    capabilities: &SidecarCapabilities,
+) -> SQLUSMALLINT {
+    if usize::from(function_id) < SQL_API_ALL_FUNCTIONS_SIZE
+        && is_supported(function_id)
+        && !is_overridden(function_id, capabilities)
+    {
         SQL_TRUE
     } else {
         SQL_FALSE
     }
 }
 
-/// Build one word of the `SQL_API_ODBC3_ALL_FUNCTIONS` bitmap.
-pub fn odbc3_all_functions_word(word: usize) -> SQLUSMALLINT {
+/// Build one word of the `SQL_API_ODBC3_ALL_FUNCTIONS` bitmap under
+/// `capabilities`.
+pub fn odbc3_all_functions_word(word: usize, capabilities: &SidecarCapabilities) -> SQLUSMALLINT {
     let mut value = 0;
     for entry in FUNCTIONS {
-        if entry.supported && usize::from(entry.id >> 4) == word {
+        if entry.supported
+            && !is_overridden(entry.id, capabilities)
+            && usize::from(entry.id >> 4) == word
+        {
             value |= 1 << (entry.id & 0x000F);
         }
     }
@@ -234,6 +296,22 @@ pub fn sql_func_exists(bitmap: &[SQLUSMALLINT], function_id: SQLUSMALLINT) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sidecar::FunctionBitmap;
+
+    fn capabilities_with(names: &[&str], supports_type_info: bool) -> SidecarCapabilities {
+        let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+        SidecarCapabilities {
+            supports_type_info,
+            unimplemented: FunctionBitmap::from_names(&names),
+            ..SidecarCapabilities::default()
+        }
+    }
+
+    fn bitmap(capabilities: &SidecarCapabilities) -> Vec<SQLUSMALLINT> {
+        (0..SQL_API_ODBC3_ALL_FUNCTIONS_SIZE)
+            .map(|word| odbc3_all_functions_word(word, capabilities))
+            .collect()
+    }
 
     #[test]
     fn function_ids_are_sorted_and_unique() {
@@ -345,42 +423,51 @@ mod tests {
 
     #[test]
     fn individual_answers_distinguish_defined_and_supported() {
-        assert_eq!(individual(id("SQL_API_SQLFETCH").unwrap()), SQL_TRUE);
-        assert_eq!(individual(id("SQL_API_SQLCANCELHANDLE").unwrap()), SQL_TRUE);
-        assert_eq!(individual(id("SQL_API_SQLMORERESULTS").unwrap()), SQL_TRUE);
+        let capabilities = SidecarCapabilities::default();
+        assert_eq!(
+            individual(id("SQL_API_SQLFETCH").unwrap(), &capabilities),
+            SQL_TRUE
+        );
+        assert_eq!(
+            individual(id("SQL_API_SQLCANCELHANDLE").unwrap(), &capabilities),
+            SQL_TRUE
+        );
+        assert_eq!(
+            individual(id("SQL_API_SQLMORERESULTS").unwrap(), &capabilities),
+            SQL_TRUE
+        );
     }
 
     #[test]
     fn odbc2_array_is_indexed_by_id() {
+        let capabilities = SidecarCapabilities::default();
         assert_eq!(
-            all_functions_entry(id("SQL_API_SQLFETCH").unwrap()),
+            all_functions_entry(id("SQL_API_SQLFETCH").unwrap(), &capabilities),
             SQL_TRUE
         );
         assert_eq!(
-            all_functions_entry(id("SQL_API_SQLGETFUNCTIONS").unwrap()),
+            all_functions_entry(id("SQL_API_SQLGETFUNCTIONS").unwrap(), &capabilities),
             SQL_TRUE
         );
         assert_eq!(
-            all_functions_entry(id("SQL_API_SQLPRIVATEDRIVERS").unwrap()),
+            all_functions_entry(id("SQL_API_SQLPRIVATEDRIVERS").unwrap(), &capabilities),
             SQL_FALSE
         );
         assert_eq!(
-            all_functions_entry(id("SQL_API_SQLCANCEL").unwrap()),
+            all_functions_entry(id("SQL_API_SQLCANCEL").unwrap(), &capabilities),
             SQL_TRUE
         );
         // SQL_API_SQLCANCELHANDLE is 1550, beyond the 100-element array.
         assert_eq!(
-            all_functions_entry(id("SQL_API_SQLCANCELHANDLE").unwrap()),
+            all_functions_entry(id("SQL_API_SQLCANCELHANDLE").unwrap(), &capabilities),
             SQL_FALSE
         );
     }
 
     #[test]
     fn odbc3_bitmap_sets_the_documented_bits() {
-        let mut bitmap = vec![0; SQL_API_ODBC3_ALL_FUNCTIONS_SIZE];
-        for (word, value) in bitmap.iter_mut().enumerate() {
-            *value = odbc3_all_functions_word(word);
-        }
+        let capabilities = SidecarCapabilities::default();
+        let words = bitmap(&capabilities);
 
         for supported in [
             "SQL_API_SQLFETCH",
@@ -393,18 +480,128 @@ mod tests {
             "SQL_API_SQLCANCELHANDLE",
         ] {
             assert!(
-                sql_func_exists(&bitmap, id(supported).unwrap()),
+                sql_func_exists(&words, id(supported).unwrap()),
                 "{supported} bit must be set"
             );
         }
         assert!(sql_func_exists(
-            &bitmap,
+            &words,
             id("SQL_API_SQLMORERESULTS").unwrap()
         ));
 
         // SQL_API_SQLFETCH is 13: word 0, bit 13.
-        assert_eq!(bitmap[0] & (1 << 13), 1 << 13);
+        assert_eq!(words[0] & (1 << 13), 1 << 13);
         // SQL_API_SQLCANCELHANDLE is 1550: word 96, bit 14, which is set.
-        assert_eq!(bitmap[96] & (1 << 14), 1 << 14);
+        assert_eq!(words[96] & (1 << 14), 1 << 14);
+    }
+
+    #[test]
+    fn sidecar_unimplemented_overrides_sidecar_backed_ids_in_all_selectors() {
+        let capabilities = capabilities_with(
+            &["SQLColumns", "SQL_API_SQLTABLES", "SQLGetConnectAttr"],
+            true,
+        );
+
+        for function_id in [
+            id("SQL_API_SQLCOLUMNS").unwrap(),
+            id("SQL_API_SQLTABLES").unwrap(),
+        ] {
+            assert_eq!(individual(function_id, &capabilities), SQL_FALSE);
+            assert_eq!(all_functions_entry(function_id, &capabilities), SQL_FALSE);
+            assert!(!sql_func_exists(&bitmap(&capabilities), function_id));
+        }
+
+        // SQLGetConnectAttr (1007) is beyond the 100-element ODBC2 array.
+        let get_connect_attr = id("SQL_API_SQLGETCONNECTATTR").unwrap();
+        assert_eq!(individual(get_connect_attr, &capabilities), SQL_FALSE);
+        assert!(!sql_func_exists(&bitmap(&capabilities), get_connect_attr));
+        assert_eq!(
+            all_functions_entry(get_connect_attr, &capabilities),
+            SQL_FALSE
+        );
+    }
+
+    #[test]
+    fn sidecar_unimplemented_does_not_override_host_local_ids() {
+        let capabilities = capabilities_with(
+            &[
+                "SQLFetch",
+                "SQLGetFunctions",
+                "SQLGetInfo",
+                "SQLGetData",
+                "SQLCancelHandle",
+            ],
+            true,
+        );
+
+        for function_id in [
+            id("SQL_API_SQLFETCH").unwrap(),
+            id("SQL_API_SQLGETFUNCTIONS").unwrap(),
+            id("SQL_API_SQLGETINFO").unwrap(),
+            id("SQL_API_SQLGETDATA").unwrap(),
+        ] {
+            assert_eq!(individual(function_id, &capabilities), SQL_TRUE);
+            assert_eq!(all_functions_entry(function_id, &capabilities), SQL_TRUE);
+            assert!(sql_func_exists(&bitmap(&capabilities), function_id));
+        }
+
+        let cancel_handle = id("SQL_API_SQLCANCELHANDLE").unwrap();
+        assert_eq!(individual(cancel_handle, &capabilities), SQL_TRUE);
+        assert!(sql_func_exists(&bitmap(&capabilities), cancel_handle));
+    }
+
+    #[test]
+    fn unknown_unimplemented_names_change_nothing() {
+        let capabilities = capabilities_with(&["SQLNotAFunction", "SQL_API_SQLBOGUS"], true);
+        let baseline = capabilities_with(&[], true);
+
+        for entry in FUNCTIONS {
+            assert_eq!(
+                individual(entry.id, &capabilities),
+                individual(entry.id, &baseline)
+            );
+        }
+        for function_id in 0..SQL_API_ALL_FUNCTIONS_SIZE as SQLUSMALLINT {
+            assert_eq!(
+                all_functions_entry(function_id, &capabilities),
+                all_functions_entry(function_id, &baseline)
+            );
+        }
+        assert_eq!(bitmap(&capabilities), bitmap(&baseline));
+    }
+
+    #[test]
+    fn empty_unimplemented_bitmap_leaves_the_surface_unchanged() {
+        let capabilities = capabilities_with(&[], true);
+        let baseline = SidecarCapabilities::default();
+
+        for entry in FUNCTIONS {
+            assert_eq!(
+                individual(entry.id, &capabilities),
+                individual(entry.id, &baseline)
+            );
+        }
+        for function_id in 0..SQL_API_ALL_FUNCTIONS_SIZE as SQLUSMALLINT {
+            assert_eq!(
+                all_functions_entry(function_id, &capabilities),
+                all_functions_entry(function_id, &baseline)
+            );
+        }
+        assert_eq!(bitmap(&capabilities), bitmap(&baseline));
+    }
+
+    #[test]
+    fn get_type_info_override_is_gated_on_supports_type_info() {
+        let type_info = id("SQL_API_SQLGETTYPEINFO").unwrap();
+
+        let advertised = capabilities_with(&["SQLGetTypeInfo"], true);
+        assert_eq!(individual(type_info, &advertised), SQL_FALSE);
+        assert_eq!(all_functions_entry(type_info, &advertised), SQL_FALSE);
+        assert!(!sql_func_exists(&bitmap(&advertised), type_info));
+
+        let withheld = capabilities_with(&["SQLGetTypeInfo"], false);
+        assert_eq!(individual(type_info, &withheld), SQL_TRUE);
+        assert_eq!(all_functions_entry(type_info, &withheld), SQL_TRUE);
+        assert!(sql_func_exists(&bitmap(&withheld), type_info));
     }
 }
