@@ -26,6 +26,23 @@ use crate::setup_engine::{dsn, schema};
 const PADDING: i32 = 8;
 const ROW_HEIGHT: i32 = 28;
 
+/// The floor for the content-aware label column width.
+pub(crate) const MIN_LABEL_WIDTH: i32 = 40;
+/// The gap between the label column and the input column.
+pub(crate) const LABEL_GAP: i32 = 8;
+
+/// The content-aware label column width: the widest measured label, floored at
+/// [`MIN_LABEL_WIDTH`]. Negative measurements are treated as zero.
+pub(crate) fn label_column_width(measured: &[i32]) -> i32 {
+    measured
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(0)
+        .max(0)
+        .max(MIN_LABEL_WIDTH)
+}
+
 /// The inline status shown when the dialog cannot continue after a panic or a
 /// message-loop failure.
 pub(crate) const INTERNAL_ERROR_STATUS: &str = "Internal error: the dialog could not continue";
@@ -498,17 +515,22 @@ impl DialogModel {
     }
 
     /// Human-readable enumeration state; never contains a value or a secret.
+    ///
+    /// Idle and complete lists are silent; a truncated list notes that more
+    /// exist, and Unsupported/Failed keep their inline text.
     pub fn enumeration_status_text(&self) -> String {
         let text = match &self.enumeration_status {
-            EnumerationStatus::Idle => "No list requested.".to_owned(),
+            EnumerationStatus::Idle => String::new(),
+            EnumerationStatus::Listed {
+                scope: _,
+                names: _,
+                truncated: false,
+            } => String::new(),
             EnumerationStatus::Listed {
                 scope,
-                names,
-                truncated,
-            } => {
-                let note = if *truncated { "; more exist" } else { "" };
-                format!("{}: {} listed{note}.", scope_label(*scope), names.len())
-            }
+                names: _,
+                truncated: true,
+            } => format!("{}: more exist.", scope_label(*scope)),
             EnumerationStatus::Unsupported { scope } => {
                 format!("{} list is not available.", scope_label(*scope))
             }
@@ -667,6 +689,19 @@ fn scope_label(scope: EnumerateScope) -> &'static str {
     }
 }
 
+/// The complete inline Test status text: the status line followed by each
+/// validation problem on its own line.
+fn test_status_display_text(model: &DialogModel) -> String {
+    let mut text = model.test_status_text();
+    for problem in model.problems() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&problem.message);
+    }
+    text
+}
+
 fn clamp_offset(offset: i32, content: i32, page: i32) -> i32 {
     let page = page.max(0);
     let max = (content.saturating_sub(page)).max(0);
@@ -742,29 +777,37 @@ mod win32 {
     use std::sync::OnceLock;
 
     use windows_sys::Win32::Foundation::{
-        ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+        ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT, SIZE,
+        WPARAM,
     };
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateFontIndirectW, DEFAULT_GUI_FONT, DeleteObject, GetStockObject, HFONT,
+        CreateCompatibleDC, CreateFontIndirectW, DEFAULT_GUI_FONT, DT_CALCRECT, DT_NOPREFIX,
+        DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, GetStockObject, GetSysColor,
+        GetSysColorBrush, GetTextExtentPoint32W, GetTextMetricsW, HDC, HFONT, HGDIOBJ,
+        SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::{
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
         GetModuleHandleExW,
     };
     use windows_sys::Win32::UI::Controls::{INITCOMMONCONTROLSEX, InitCommonControlsEx};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        EnableWindow, GetFocus, IsWindowEnabled, SetFocus,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-        GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW,
-        IsWindow, MSG, MessageBoxW, MoveWindow, NONCLIENTMETRICSW, PostQuitMessage, RegisterClassW,
-        SPI_GETNONCLIENTMETRICS, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+        AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+        GetClientRect, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+        GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW, IsWindow, MSG, MessageBoxW,
+        MoveWindow, NONCLIENTMETRICSW, PostQuitMessage, RegisterClassW, SPI_GETNONCLIENTMETRICS,
+        SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
         SystemParametersInfoW, TranslateMessage, UnregisterClassW, WM_SETFONT, WNDCLASSW,
     };
 
     use super::{
-        ConnectionTester, ControlKind, DialogModel, DialogOutcome, DialogPlan, ES_AUTOHSCROLL,
-        EnumerateScope, EnumerationStatus, Enumerator, ROW_HEIGHT, WS_BORDER, control_kind,
-        control_style, scope_label,
+        ConnectionTester, ControlKind, DialogField, DialogModel, DialogOutcome, DialogPlan,
+        ES_AUTOHSCROLL, EnumerateScope, EnumerationStatus, Enumerator, LABEL_GAP, MIN_LABEL_WIDTH,
+        ROW_HEIGHT, WS_BORDER, control_kind, control_style, label_column_width, scope_label,
+        test_status_display_text,
     };
 
     // Window styles and messages; pinned so the adapter does not depend on the
@@ -777,16 +820,26 @@ mod win32 {
     const WS_SYSMENU: u32 = 0x0008_0000;
     const WS_POPUP: u32 = 0x8000_0000;
     const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
+    #[cfg(test)]
     const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
 
     const WM_SETFONT_REDRAW: usize = 1;
 
     const ES_READONLY: u32 = 0x0800;
+    const ES_MULTILINE: u32 = 0x0004;
+    const ES_AUTOVSCROLL: u32 = 0x0040;
     const BS_AUTOCHECKBOX: u32 = 0x0000_0003;
     const BS_PUSHBUTTON: u32 = 0x0000_0000;
     const BS_DEFPUSHBUTTON: u32 = 0x0000_0001;
+    const BS_TYPEMASK: u32 = 0x0000_000F;
+    const BS_CHECKBOX: u32 = 0x0000_0002;
+    const BS_3STATE: u32 = 0x0000_0005;
+    const BS_AUTO3STATE: u32 = 0x0000_0006;
     const CBS_DROPDOWNLIST: u32 = 0x0003;
     const CBS_HASSTRINGS: u32 = 0x0200;
+    const SS_RIGHT: u32 = 0x0002;
+    const SS_NOPREFIX: u32 = 0x0080;
+    const SS_CENTERIMAGE: u32 = 0x0200;
 
     const WM_DESTROY: u32 = 0x0002;
     const WM_SIZE: u32 = 0x0005;
@@ -798,6 +851,8 @@ mod win32 {
     const WM_VSCROLL: u32 = 0x0115;
     const WM_MOUSEWHEEL: u32 = 0x020A;
     const WM_NOTIFY: u32 = 0x004E;
+    const WM_CTLCOLORBTN: u32 = 0x0135;
+    const WM_CTLCOLORSTATIC: u32 = 0x0138;
 
     const BN_CLICKED: u32 = 0;
     const EN_CHANGE: u32 = 0x0300;
@@ -808,10 +863,15 @@ mod win32 {
     const CB_ADDSTRING: u32 = 0x0143;
     const CB_GETCURSEL: u32 = 0x0147;
     const CB_SETCURSEL: u32 = 0x014E;
+    #[cfg(test)]
+    const CB_GETDROPPEDCONTROLRECT: u32 = 0x0152;
+    const CB_GETITEMHEIGHT: u32 = 0x0154;
+    const CB_SETITEMHEIGHT: u32 = 0x0153;
 
     const TCM_FIRST: u32 = 0x1300;
     const TCM_INSERTITEMW: u32 = TCM_FIRST + 62;
     const TCM_GETCURSEL: u32 = TCM_FIRST + 11;
+    const TCM_ADJUSTRECT: u32 = TCM_FIRST + 40;
     const TCIF_TEXT: u32 = 0x0001;
     const TCN_SELCHANGE: u32 = 0xFFFF_FDD9;
 
@@ -828,9 +888,9 @@ mod win32 {
     const SBM_SETRANGE: u32 = 0x00E2;
     const SBM_SETPOS: u32 = 0x00E0;
     const WS_VSCROLL: u32 = 0x0020_0000;
-    const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
     const LB_RESETCONTENT: u32 = 0x0184;
     const LB_ADDSTRING: u32 = 0x0180;
+    const LB_GETITEMHEIGHT: u32 = 0x01A1;
 
     const VK_ESCAPE: usize = 0x1B;
     const VK_RETURN: usize = 0x0D;
@@ -840,14 +900,26 @@ mod win32 {
     const SW_HIDE: i32 = 0;
     const SW_SHOW: i32 = 5;
     const GWLP_USERDATA: i32 = -21;
+    const GWL_STYLE: i32 = -16;
+    const GWL_EXSTYLE: i32 = -20;
     #[cfg(test)]
     const GWLP_HINSTANCE: i32 = -6;
     #[cfg(test)]
     const PM_REMOVE: u32 = 0x0001;
     #[cfg(test)]
     const WM_APP: u32 = 0x8000;
-    const COLOR_WINDOW: u32 = 5;
+    const COLOR_WINDOW: i32 = 5;
+    const COLOR_WINDOWTEXT: i32 = 8;
+    const COLOR_GRAYTEXT: i32 = 17;
     const CW_USEDEFAULT: i32 = 0x8000_0000u32 as i32;
+
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+
+    const SM_CYBORDER: i32 = 6;
 
     const MB_OK: u32 = 0;
     const MB_ICONWARNING: u32 = 0x0030;
@@ -863,18 +935,18 @@ mod win32 {
     const FIELD_ID_BASE: i32 = 100;
 
     const WINDOW_WIDTH: i32 = 700;
-    const WINDOW_HEIGHT: i32 = 560;
     const MARGIN: i32 = 8;
+    const SECTION_GAP: i32 = MARGIN;
     const TAB_HEIGHT: i32 = 38;
     const NAME_HEIGHT: i32 = 34;
-    const BUTTON_HEIGHT: i32 = 26;
-    const LABEL_WIDTH: i32 = 170;
-    const INPUT_WIDTH: i32 = 400;
+    const CONTROL_HEIGHT: i32 = 24;
+    const MAX_FIELD_PAGE_HEIGHT: i32 = 240;
+    const LIST_VISIBLE_ROWS: i32 = 5;
+    const COMBO_VISIBLE_ITEMS: i32 = 6;
+    const MAX_STATUS_LINES: i32 = 6;
     const SCROLL_WIDTH: i32 = 16;
     const ENUM_LABEL_WIDTH: i32 = 90;
     const ENUM_BUTTON_WIDTH: i32 = 90;
-    const ENUM_ROW_HEIGHT: i32 = 24;
-    const ENUM_BAND_HEIGHT: i32 = 2 * ENUM_ROW_HEIGHT + 20;
     const ENUMERATE_SCOPES: [EnumerateScope; 2] =
         [EnumerateScope::Databases, EnumerateScope::Schemas];
     // Off-page field controls stay WS_VISIBLE (dialog tab navigation skips
@@ -1067,6 +1139,20 @@ mod win32 {
         field_top: Cell<i32>,
         field_page: Cell<i32>,
         input_width: Cell<i32>,
+        input_x: Cell<i32>,
+        label_column_width: Cell<i32>,
+        page_top: Cell<i32>,
+        tab_height: Cell<i32>,
+        status_top: Cell<i32>,
+        status_height: Cell<i32>,
+        enum_top: Cell<i32>,
+        enum_band_height: Cell<i32>,
+        enum_status_height: Cell<i32>,
+        button_y: Cell<i32>,
+        line_height: Cell<i32>,
+        max_status_height: Cell<i32>,
+        list_height: Cell<i32>,
+        combo_item_height: Cell<i32>,
         font: Cell<HFONT>,
         font_is_stock: Cell<bool>,
     }
@@ -1097,7 +1183,21 @@ mod win32 {
                 controls: RefCell::new(Vec::new()),
                 field_top: Cell::new(MARGIN),
                 field_page: Cell::new(0),
-                input_width: Cell::new(INPUT_WIDTH),
+                input_width: Cell::new(0),
+                input_x: Cell::new(MARGIN),
+                label_column_width: Cell::new(MIN_LABEL_WIDTH),
+                page_top: Cell::new(MARGIN),
+                tab_height: Cell::new(0),
+                status_top: Cell::new(MARGIN),
+                status_height: Cell::new(0),
+                enum_top: Cell::new(MARGIN),
+                enum_band_height: Cell::new(0),
+                enum_status_height: Cell::new(0),
+                button_y: Cell::new(MARGIN),
+                line_height: Cell::new(16),
+                max_status_height: Cell::new(16 * MAX_STATUS_LINES),
+                list_height: Cell::new(CONTROL_HEIGHT),
+                combo_item_height: Cell::new(16),
                 font: Cell::new(ptr::null_mut()),
                 font_is_stock: Cell::new(false),
             }
@@ -1423,6 +1523,21 @@ mod win32 {
         record_hinstance(hinstance);
         let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
         let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+        let client_height = initial_client_height(&state, WINDOW_WIDTH);
+        // SAFETY: `RECT` is plain-old data and zero is a valid bit pattern.
+        let mut window_rect = RECT {
+            left: 0,
+            top: 0,
+            right: WINDOW_WIDTH,
+            bottom: client_height,
+        };
+        // SAFETY: `window_rect` is a valid in/out rectangle and the style flags
+        // match the window created below.
+        unsafe {
+            AdjustWindowRectEx(&mut window_rect, style, 0, WS_EX_DLGMODALFRAME);
+        }
+        let window_width = window_rect.right - window_rect.left;
+        let window_height = window_rect.bottom - window_rect.top;
         // SAFETY: class_name and title are NUL-terminated buffers alive for the
         // call; owner is the installer-supplied window handle and no Rust
         // reference is passed as the creation parameter.
@@ -1434,8 +1549,8 @@ mod win32 {
                 style,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
-                WINDOW_WIDTH,
-                WINDOW_HEIGHT,
+                window_width,
+                window_height,
                 owner as HWND,
                 ptr::null_mut(),
                 hinstance,
@@ -1634,7 +1749,10 @@ mod win32 {
         state.panicked.set(true);
         state.done.set(true);
         state.model.borrow_mut().mark_internal_error();
-        let text = state.model.borrow().test_status_text();
+        let text = {
+            let model = state.model.borrow();
+            test_status_display_text(&model)
+        };
         let status = state.status.get();
         // SAFETY: a non-null status handle is a child of hwnd; IsWindow
         // validates it after a post-dispatch panic destroyed the window.
@@ -1722,12 +1840,322 @@ mod win32 {
         state.font_is_stock.set(false);
     }
 
+    /// Create the dialog font once if the caller has not already done so.
+    fn ensure_font(state: &DialogState<'_>) {
+        if state.font.get().is_null() {
+            let (font, is_stock) = ui_font();
+            state.font.set(font);
+            state.font_is_stock.set(is_stock);
+        }
+    }
+
+    /// A memory DC with the dialog font selected, for measuring labels and
+    /// wrapped status text.
+    struct TextMeasure {
+        hdc: HDC,
+        old_font: HGDIOBJ,
+        line_height: i32,
+    }
+
+    impl TextMeasure {
+        /// SAFETY: `font` is a live font handle or null.
+        unsafe fn new(font: HFONT) -> Self {
+            // SAFETY: a null reference DC creates a memory DC compatible with
+            // the screen.
+            let hdc = unsafe { CreateCompatibleDC(ptr::null_mut()) };
+            if hdc.is_null() {
+                return Self {
+                    hdc,
+                    old_font: ptr::null_mut(),
+                    line_height: 16,
+                };
+            }
+            // SAFETY: `hdc` is a live DC and `font` is a live font or null.
+            let old_font = unsafe { SelectObject(hdc, font as HGDIOBJ) };
+            // SAFETY: `TEXTMETRICW` is plain-old data and all-zero is valid.
+            let mut metrics: TEXTMETRICW = unsafe { std::mem::zeroed() };
+            // SAFETY: `hdc` is live and `metrics` is a valid out-parameter.
+            let ok = unsafe { GetTextMetricsW(hdc, &mut metrics) };
+            let line_height = if ok != 0 { metrics.tmHeight.max(1) } else { 16 };
+            Self {
+                hdc,
+                old_font,
+                line_height,
+            }
+        }
+
+        fn width(&self, text: &str) -> i32 {
+            if self.hdc.is_null() {
+                return text.chars().count() as i32 * 8;
+            }
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            // SAFETY: `SIZE` is plain-old data and all-zero is valid.
+            let mut size: SIZE = unsafe { std::mem::zeroed() };
+            // SAFETY: `self.hdc` is live, `wide` outlives the call, and `size`
+            // is a valid out-parameter.
+            let ok = unsafe {
+                GetTextExtentPoint32W(self.hdc, wide.as_ptr(), wide.len() as i32, &mut size)
+            };
+            if ok != 0 { size.cx } else { 0 }
+        }
+
+        fn wrapped_height(&self, text: &str, width: i32) -> i32 {
+            if text.is_empty() || width <= 0 {
+                return 0;
+            }
+            if self.hdc.is_null() {
+                return self.line_height;
+            }
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: 0,
+            };
+            // SAFETY: `self.hdc` is live, `wide` outlives the call, and `rect`
+            // is a valid in/out rectangle for `DT_CALCRECT`.
+            unsafe {
+                DrawTextW(
+                    self.hdc,
+                    wide.as_ptr(),
+                    wide.len() as i32,
+                    &mut rect,
+                    DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX,
+                );
+            }
+            (rect.bottom - rect.top).max(0)
+        }
+    }
+
+    impl Drop for TextMeasure {
+        fn drop(&mut self) {
+            if !self.hdc.is_null() {
+                // SAFETY: `self.hdc` is the memory DC created in `new` and
+                // `self.old_font` is the object it replaced.
+                unsafe {
+                    SelectObject(self.hdc, self.old_font);
+                    DeleteDC(self.hdc);
+                }
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Layout {
+        tabs_len: usize,
+        tab_height: i32,
+        page_top: i32,
+        name_top: i32,
+        field_top: i32,
+        field_page: i32,
+        label_column_width: i32,
+        input_x: i32,
+        input_width: i32,
+        enum_top: i32,
+        enum_status_height: i32,
+        enum_status_visible: bool,
+        enum_band_height: i32,
+        status_top: i32,
+        status_height: i32,
+        status_needed_height: i32,
+        enum_status_needed_height: i32,
+        button_y: i32,
+        client_height: i32,
+        line_height: i32,
+        max_status_height: i32,
+        list_height: i32,
+        combo_item_height: i32,
+    }
+
+    fn clamp_status_height(needed: i32, line_height: i32, max_status_height: i32) -> i32 {
+        needed
+            .max(line_height)
+            .min(max_status_height.max(line_height))
+    }
+
+    fn compute_layout(
+        state: &DialogState<'_>,
+        width: i32,
+        measure: &TextMeasure,
+        list_item_height: i32,
+        combo_item_height: i32,
+    ) -> Layout {
+        let line_height = measure.line_height;
+        let max_status_height = MAX_STATUS_LINES * line_height;
+        // SAFETY: GetSystemMetrics has no preconditions.
+        let border = unsafe { GetSystemMetrics(SM_CYBORDER) }.max(1);
+        let list_height = LIST_VISIBLE_ROWS * list_item_height + 2 * border;
+        let (tabs_len, name_present, test_visible, content_height, test_text, enum_text, labels) = {
+            let model = state.model.borrow();
+            let tabs = model.tabs();
+            let active_fields = tabs
+                .get(model.active_tab())
+                .map(|tab| tab.fields.clone())
+                .unwrap_or_default();
+            let mut labels = Vec::new();
+            if model.name_present() {
+                labels.push("Data source name".to_owned());
+            }
+            for field in &active_fields {
+                if control_kind(field) != ControlKind::Checkbox {
+                    labels.push(field.label.clone());
+                }
+            }
+            (
+                tabs.len(),
+                model.name_present(),
+                model.test_visible(),
+                model.layout().1,
+                test_status_display_text(&model),
+                model.enumeration_status_text(),
+                labels,
+            )
+        };
+        let measured: Vec<i32> = labels.iter().map(|label| measure.width(label)).collect();
+        let label_width = label_column_width(&measured);
+        let input_x = MARGIN + label_width + LABEL_GAP;
+        let input_width = (width - 2 * MARGIN - label_width - LABEL_GAP - SCROLL_WIDTH).max(0);
+        let tab_height = if tabs_len > 1 { TAB_HEIGHT } else { 0 };
+        let page_top = MARGIN + tab_height + if tab_height > 0 { MARGIN } else { 0 };
+        let name_top = page_top;
+        let field_top = if name_present {
+            page_top + NAME_HEIGHT
+        } else {
+            page_top
+        };
+        let field_page = content_height.clamp(0, MAX_FIELD_PAGE_HEIGHT);
+        let status_width = (width - 2 * MARGIN).max(0);
+        let text_width = (status_width - 4).max(1);
+        let enum_status_visible = test_visible && !enum_text.is_empty();
+        let enum_status_needed_height = if enum_status_visible {
+            measure.wrapped_height(&enum_text, text_width)
+        } else {
+            0
+        };
+        let enum_status_height = if enum_status_visible {
+            clamp_status_height(enum_status_needed_height, line_height, max_status_height)
+        } else {
+            0
+        };
+        let enum_top = field_top + field_page + SECTION_GAP;
+        let enum_band_height = if test_visible {
+            let scopes = ENUMERATE_SCOPES.len() as i32;
+            let status_part = if enum_status_height > 0 {
+                enum_status_height + SECTION_GAP
+            } else {
+                0
+            };
+            status_part + scopes * list_height + (scopes - 1) * SECTION_GAP
+        } else {
+            0
+        };
+        let status_top = if test_visible {
+            enum_top + enum_band_height + SECTION_GAP
+        } else {
+            field_top + field_page + SECTION_GAP
+        };
+        let status_needed_height = measure.wrapped_height(&test_text, text_width);
+        let status_height =
+            clamp_status_height(status_needed_height, line_height, max_status_height);
+        let button_y = status_top + status_height + SECTION_GAP;
+        let client_height = button_y + CONTROL_HEIGHT + MARGIN;
+        Layout {
+            tabs_len,
+            tab_height,
+            page_top,
+            name_top,
+            field_top,
+            field_page,
+            label_column_width: label_width,
+            input_x,
+            input_width,
+            enum_top,
+            enum_status_height,
+            enum_status_visible,
+            enum_band_height,
+            status_top,
+            status_height,
+            status_needed_height,
+            enum_status_needed_height,
+            button_y,
+            client_height,
+            line_height,
+            max_status_height,
+            list_height,
+            combo_item_height,
+        }
+    }
+
+    /// The tab control's display-rectangle insets relative to its window rect.
+    ///
+    /// SAFETY: `tab` is a live tab control.
+    unsafe fn tab_insets(tab: HWND) -> (i32, i32, i32, i32) {
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 100,
+            bottom: 100,
+        };
+        // SAFETY: `tab` is live and `rect` is a valid in/out rectangle; wParam 0
+        // converts a window rectangle to the display rectangle.
+        unsafe {
+            SendMessageW(tab, TCM_ADJUSTRECT, 0, &mut rect as *mut RECT as LPARAM);
+        }
+        if rect.left == 0 && rect.top == 0 && rect.right == 100 && rect.bottom == 100 {
+            return (2, TAB_HEIGHT, 2, 2);
+        }
+        (
+            rect.left.max(0),
+            rect.top.max(0),
+            (100 - rect.right).max(0),
+            (100 - rect.bottom).max(0),
+        )
+    }
+
+    /// SAFETY: `hwnd` is null or a live control window.
+    unsafe fn set_status_scrollable(hwnd: HWND, scrollable: bool) {
+        if hwnd.is_null() {
+            return;
+        }
+        // SAFETY: `hwnd` is a live window.
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        let new_style = if scrollable {
+            style | WS_VSCROLL
+        } else {
+            style & !WS_VSCROLL
+        };
+        if new_style != style {
+            // SAFETY: `hwnd` is a live window; the style change is applied with
+            // a frame refresh.
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, new_style as isize);
+                SetWindowPos(
+                    hwnd,
+                    ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
+    }
+
+    fn initial_client_height(state: &DialogState<'_>, width: i32) -> i32 {
+        ensure_font(state);
+        // SAFETY: the font is live or null.
+        let measure = unsafe { TextMeasure::new(state.font.get()) };
+        let item_height = measure.line_height + 2;
+        compute_layout(state, width, &measure, item_height, item_height).client_height
+    }
+
     // SAFETY: the caller passes a live window and a `state` that owns the
     // model; every control created here is parented to that window.
     unsafe fn init_ui(hwnd: HWND, state: &DialogState<'_>) {
-        let (font, font_is_stock) = ui_font();
-        state.font.set(font);
-        state.font_is_stock.set(font_is_stock);
+        ensure_font(state);
+        let font = state.font.get();
 
         let tabs = state.model.borrow().tabs();
         // SAFETY: `hwnd` is a live parent and the class/text are NUL-terminated.
@@ -1762,9 +2190,15 @@ mod win32 {
         };
         if name_present {
             // SAFETY: `hwnd` is a live parent and the class/text are terminated.
-            state
-                .name_label
-                .set(unsafe { child(hwnd, "STATIC", "Data source name", 0, NAME_ID - 1) });
+            state.name_label.set(unsafe {
+                child(
+                    hwnd,
+                    "STATIC",
+                    "Data source name",
+                    SS_RIGHT | SS_CENTERIMAGE | SS_NOPREFIX,
+                    NAME_ID - 1,
+                )
+            });
             let read_only = !name_editable;
             let mut style = WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP;
             if read_only {
@@ -1774,6 +2208,11 @@ mod win32 {
             state
                 .name_edit
                 .set(unsafe { child(hwnd, "EDIT", &dsn, style, NAME_ID) });
+            // SAFETY: the name edit is a live child window; the edit class
+            // drops `WS_BORDER` at creation, so restore it explicitly.
+            unsafe {
+                ensure_style(state.name_edit.get(), WS_BORDER);
+            }
             if read_only {
                 // SAFETY: the name edit is a live child; disabling it grays it
                 // so a read-only name does not look editable and tab navigation
@@ -1817,11 +2256,25 @@ mod win32 {
                 init_enumeration(hwnd, state);
             }
         }
-        let status_text = state.model.borrow().test_status_text();
+        let status_text = {
+            let model = state.model.borrow();
+            test_status_display_text(&model)
+        };
         // SAFETY: as above; the status area starts with the model's Idle text.
-        state
-            .status
-            .set(unsafe { child(hwnd, "STATIC", &status_text, 0, STATUS_ID) });
+        state.status.set(unsafe {
+            child(
+                hwnd,
+                "EDIT",
+                &status_text,
+                WS_BORDER | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+                STATUS_ID,
+            )
+        });
+        // SAFETY: the status edit is a live child window; the edit class drops
+        // `WS_BORDER` at creation, so restore it explicitly.
+        unsafe {
+            ensure_style(state.status.get(), WS_BORDER);
+        }
 
         // SAFETY: every listed handle is a live child of `hwnd` or null.
         unsafe {
@@ -1835,7 +2288,7 @@ mod win32 {
                 state.test.get(),
                 state.status.get(),
             ] {
-                set_control_font(control, state.font.get());
+                set_control_font(control, font);
             }
         }
 
@@ -1856,23 +2309,28 @@ mod win32 {
         for (index, scope) in ENUMERATE_SCOPES.iter().enumerate() {
             let id = ENUM_LIST_ID_BASE + index as i32;
             // SAFETY: `hwnd` is a live parent and the class/text are terminated.
-            let label = unsafe { child(hwnd, "STATIC", scope_label(*scope), 0, id + 100) };
-            // SAFETY: as above; the list is a read-only display control.
-            let list = unsafe {
+            let label = unsafe {
                 child(
                     hwnd,
-                    "LISTBOX",
-                    "",
-                    WS_BORDER | LBS_NOINTEGRALHEIGHT | WS_VSCROLL,
-                    id,
+                    "STATIC",
+                    scope_label(*scope),
+                    SS_CENTERIMAGE | SS_NOPREFIX,
+                    id + 100,
                 )
             };
+            // SAFETY: as above; the list is a read-only display control.
+            let list = unsafe { child(hwnd, "LISTBOX", "", WS_BORDER | WS_VSCROLL, id) };
+            // SAFETY: `list` is a live child window; the list box class drops
+            // `WS_VSCROLL` at creation, so restore it explicitly.
+            unsafe {
+                ensure_style(list, WS_VSCROLL);
+            }
             // SAFETY: as above.
             let button = unsafe {
                 child(
                     hwnd,
                     "BUTTON",
-                    "List...",
+                    "List\u{2026}",
                     BS_PUSHBUTTON | WS_TABSTOP,
                     ENUM_BUTTON_ID_BASE + index as i32,
                 )
@@ -1894,11 +2352,115 @@ mod win32 {
         }
         let status_text = state.model.borrow().enumeration_status_text();
         // SAFETY: `hwnd` is a live parent and the class/text are terminated.
-        let enum_status = unsafe { child(hwnd, "STATIC", &status_text, 0, ENUM_STATUS_ID) };
+        let enum_status = unsafe {
+            child(
+                hwnd,
+                "EDIT",
+                &status_text,
+                WS_BORDER | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+                ENUM_STATUS_ID,
+            )
+        };
+        // SAFETY: the enum status edit is a live child window; the edit class
+        // drops `WS_BORDER` at creation, so restore it explicitly.
+        unsafe {
+            ensure_style(enum_status, WS_BORDER);
+        }
         state.enum_status.set(enum_status);
         // SAFETY: the status control is a live child of `hwnd`.
         unsafe {
             set_control_font(enum_status, state.font.get());
+        }
+    }
+
+    /// Create the input control for one field.
+    ///
+    /// SAFETY: `hwnd` is a live parent window; the returned handle is a live
+    /// child of it.
+    unsafe fn create_field_input(
+        hwnd: HWND,
+        field: &DialogField,
+        kind: ControlKind,
+        id: i32,
+    ) -> HWND {
+        match kind {
+            ControlKind::Checkbox => {
+                // SAFETY: `hwnd` is a live parent and the class/text are
+                // terminated; the checkbox carries its own label.
+                let input = unsafe {
+                    child(
+                        hwnd,
+                        "BUTTON",
+                        &field.label,
+                        BS_AUTOCHECKBOX | WS_TABSTOP,
+                        id,
+                    )
+                };
+                // SAFETY: `input` is the live button just created.
+                unsafe {
+                    SendMessageW(
+                        input,
+                        BM_SETCHECK,
+                        if field.checked { BST_CHECKED } else { 0 },
+                        0,
+                    );
+                }
+                input
+            }
+            ControlKind::Dropdown => {
+                // SAFETY: `hwnd` is a live parent and the class is terminated.
+                let input = unsafe {
+                    child(
+                        hwnd,
+                        "COMBOBOX",
+                        "",
+                        CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_BORDER | WS_TABSTOP,
+                        id,
+                    )
+                };
+                // SAFETY: `input` is a live child window; restore the border if
+                // the combo class dropped it at creation.
+                unsafe {
+                    ensure_style(input, WS_BORDER);
+                }
+                for choice in &field.choices {
+                    let mut text: Vec<u16> = choice.encode_utf16().chain(Some(0)).collect();
+                    // SAFETY: `input` is live and `text` outlives the call.
+                    unsafe {
+                        SendMessageW(input, CB_ADDSTRING, 0, text.as_mut_ptr() as LPARAM);
+                    }
+                }
+                let selected = field
+                    .choices
+                    .iter()
+                    .position(|choice| choice == &field.text)
+                    .map(|position| position as isize)
+                    .unwrap_or(-1);
+                // SAFETY: `input` is the live combo box.
+                unsafe {
+                    SendMessageW(input, CB_SETCURSEL, selected as usize, 0);
+                }
+                input
+            }
+            ControlKind::Number | ControlKind::Password | ControlKind::Text => {
+                // SAFETY: `hwnd` is a live parent and the class/text are
+                // terminated.
+                let input = unsafe {
+                    child(
+                        hwnd,
+                        "EDIT",
+                        &field.text,
+                        control_style(kind) | WS_TABSTOP,
+                        id,
+                    )
+                };
+                // SAFETY: `input` is a live child window; the edit class drops
+                // `WS_BORDER` at creation, so restore it explicitly.
+                unsafe {
+                    ensure_style(input, WS_BORDER);
+                }
+                input
+            }
         }
     }
 
@@ -1925,74 +2487,36 @@ mod win32 {
         let font = state.font.get();
         for (index, field) in fields.iter().enumerate() {
             let id = FIELD_ID_BASE + index as i32;
-            // SAFETY: `hwnd` is a live parent and the class/text are terminated.
-            let label = unsafe { child(hwnd, "STATIC", &field.label, 0, id + 1000) };
             let kind = control_kind(field);
-            let input = match kind {
-                ControlKind::Checkbox => {
-                    // SAFETY: `hwnd` is a live parent and the class is terminated.
-                    let input =
-                        unsafe { child(hwnd, "BUTTON", "", BS_AUTOCHECKBOX | WS_TABSTOP, id) };
-                    // SAFETY: `input` is the live button just created.
-                    unsafe {
-                        SendMessageW(
-                            input,
-                            BM_SETCHECK,
-                            if field.checked { BST_CHECKED } else { 0 },
-                            0,
-                        );
-                    }
-                    input
-                }
-                ControlKind::Dropdown => {
-                    // SAFETY: `hwnd` is a live parent and the class is terminated.
-                    let input = unsafe {
-                        child(
-                            hwnd,
-                            "COMBOBOX",
-                            "",
-                            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_TABSTOP,
-                            id,
-                        )
-                    };
-                    for choice in &field.choices {
-                        let mut text: Vec<u16> = choice.encode_utf16().chain(Some(0)).collect();
-                        // SAFETY: `input` is live and `text` outlives the call.
-                        unsafe {
-                            SendMessageW(input, CB_ADDSTRING, 0, text.as_mut_ptr() as LPARAM);
-                        }
-                    }
-                    let selected = field
-                        .choices
-                        .iter()
-                        .position(|choice| choice == &field.text)
-                        .map(|position| position as isize)
-                        .unwrap_or(-1);
-                    // SAFETY: `input` is the live combo box.
-                    unsafe {
-                        SendMessageW(input, CB_SETCURSEL, selected as usize, 0);
-                    }
-                    input
-                }
-                ControlKind::Number | ControlKind::Password | ControlKind::Text => {
-                    // SAFETY: `hwnd` is a live parent and the class/text are
-                    // terminated.
-                    unsafe {
-                        child(
-                            hwnd,
-                            "EDIT",
-                            &field.text,
-                            control_style(kind) | WS_TABSTOP,
-                            id,
-                        )
-                    }
+            let label = if kind == ControlKind::Checkbox {
+                ptr::null_mut()
+            } else {
+                // SAFETY: `hwnd` is a live parent and the class/text are
+                // terminated.
+                unsafe {
+                    child(
+                        hwnd,
+                        "STATIC",
+                        &field.label,
+                        SS_RIGHT | SS_CENTERIMAGE | SS_NOPREFIX,
+                        id + 1000,
+                    )
                 }
             };
+            // SAFETY: `hwnd` is a live parent window.
+            let input = unsafe { create_field_input(hwnd, field, kind, id) };
             // SAFETY: the label and input are live children of the dialog
             // window, and the font outlives both.
             unsafe {
                 set_control_font(label, font);
                 set_control_font(input, font);
+            }
+            if kind == ControlKind::Dropdown {
+                // SAFETY: `input` is the live combo box; wParam -1 sets the
+                // selection field height after the font is applied.
+                unsafe {
+                    SendMessageW(input, CB_SETITEMHEIGHT, usize::MAX, CONTROL_HEIGHT as isize);
+                }
             }
             if field.disabled {
                 // SAFETY: the label and input are live children of the dialog
@@ -2019,6 +2543,147 @@ mod win32 {
         }
     }
 
+    /// Measure the list and combo item heights with the dialog font.
+    ///
+    /// SAFETY: the controls are live children of the dialog window.
+    unsafe fn measure_item_heights(
+        enum_controls: &[EnumerationControl],
+        controls: &[Control],
+        fallback: i32,
+    ) -> (i32, i32) {
+        let list_item_height = enum_controls
+            .first()
+            .map(|control| {
+                // SAFETY: the list is a live child of the dialog window.
+                let height = unsafe { SendMessageW(control.list, LB_GETITEMHEIGHT, 0, 0) } as i32;
+                if height > 0 { height } else { fallback }
+            })
+            .unwrap_or(fallback);
+        let combo_item_height = controls
+            .iter()
+            .find(|control| control.kind == ControlKind::Dropdown)
+            .map(|control| {
+                // SAFETY: the combo box is a live child of the dialog window.
+                let height = unsafe { SendMessageW(control.input, CB_GETITEMHEIGHT, 0, 0) } as i32;
+                if height > 0 { height } else { fallback }
+            })
+            .unwrap_or(fallback);
+        (list_item_height, combo_item_height)
+    }
+
+    fn store_layout(state: &DialogState<'_>, layout: &Layout) {
+        state.field_top.set(layout.field_top);
+        state.field_page.set(layout.field_page);
+        state.input_width.set(layout.input_width);
+        state.input_x.set(layout.input_x);
+        state.label_column_width.set(layout.label_column_width);
+        state.page_top.set(layout.page_top);
+        state.tab_height.set(layout.tab_height);
+        state.status_top.set(layout.status_top);
+        state.status_height.set(layout.status_height);
+        state.enum_top.set(layout.enum_top);
+        state.enum_band_height.set(layout.enum_band_height);
+        state.enum_status_height.set(layout.enum_status_height);
+        state.button_y.set(layout.button_y);
+        state.line_height.set(layout.line_height);
+        state.max_status_height.set(layout.max_status_height);
+        state.list_height.set(layout.list_height);
+        state.combo_item_height.set(layout.combo_item_height);
+    }
+
+    /// Resize the dialog window so its client area is `width` by `client_height`.
+    ///
+    /// SAFETY: `hwnd` is a live window.
+    unsafe fn resize_to_client_height(hwnd: HWND, width: i32, client_height: i32) {
+        // SAFETY: `hwnd` is live; the style queries and rect calls are valid.
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let exstyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let mut desired = RECT {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: client_height,
+            };
+            AdjustWindowRectEx(&mut desired, style, 0, exstyle);
+            let desired_width = desired.right - desired.left;
+            let desired_height = desired.bottom - desired.top;
+            let mut current: RECT = std::mem::zeroed();
+            GetWindowRect(hwnd, &mut current);
+            if current.right - current.left != desired_width
+                || current.bottom - current.top != desired_height
+            {
+                SetWindowPos(
+                    hwnd,
+                    ptr::null_mut(),
+                    0,
+                    0,
+                    desired_width,
+                    desired_height,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
+    /// Show and place the tab control: hidden for a single group, enclosing the
+    /// page area for multiple groups.
+    ///
+    /// SAFETY: `tab` is a live child of the dialog window.
+    unsafe fn layout_tab(tab: HWND, width: i32, layout: &Layout) {
+        if layout.tabs_len > 1 {
+            show_window(tab, SW_SHOW);
+            // SAFETY: `tab` is a live child of the dialog window.
+            let (inset_left, inset_top, inset_right, inset_bottom) = unsafe { tab_insets(tab) };
+            let tab_top = MARGIN.min(layout.page_top - inset_top);
+            let tab_left = MARGIN - inset_left;
+            let tab_right = width - MARGIN + inset_right;
+            let tab_bottom = layout.field_top + layout.field_page + inset_bottom;
+            // SAFETY: `tab` is a live child of the dialog window.
+            unsafe {
+                MoveWindow(
+                    tab,
+                    tab_left,
+                    tab_top,
+                    (tab_right - tab_left).max(0),
+                    (tab_bottom - tab_top).max(0),
+                    1,
+                );
+            }
+        } else {
+            show_window(tab, SW_HIDE);
+        }
+    }
+
+    /// Place the Test, terminal, and Cancel buttons in the bottom row.
+    ///
+    /// SAFETY: the button handles are live children of the dialog window or null.
+    unsafe fn layout_buttons(width: i32, button_y: i32, test: HWND, terminal: HWND, cancel: HWND) {
+        // SAFETY: the buttons are live children of the dialog window (the test
+        // control may be null).
+        unsafe {
+            if !test.is_null() {
+                MoveWindow(test, width - MARGIN - 300, button_y, 90, CONTROL_HEIGHT, 1);
+            }
+            MoveWindow(
+                terminal,
+                width - MARGIN - 200,
+                button_y,
+                90,
+                CONTROL_HEIGHT,
+                1,
+            );
+            MoveWindow(
+                cancel,
+                width - MARGIN - 100,
+                button_y,
+                90,
+                CONTROL_HEIGHT,
+                1,
+            );
+        }
+    }
+
     // SAFETY: the caller passes a live window and a `state` whose child
     // handles are live or null.
     unsafe fn relayout(hwnd: HWND, state: &DialogState<'_>) {
@@ -2028,8 +2693,7 @@ mod win32 {
         unsafe {
             GetClientRect(hwnd, &mut rect);
         }
-        let width = rect.right - rect.left;
-        let height = rect.bottom - rect.top;
+        let width = (rect.right - rect.left).max(0);
         let tab = state.tab.get();
         let scroll = state.scroll.get();
         let name_label = state.name_label.get();
@@ -2039,133 +2703,170 @@ mod win32 {
         let terminal = state.terminal.get();
         let cancel = state.cancel.get();
         let enum_controls = state.enum_controls.borrow().clone();
+        let controls = state.controls.borrow().clone();
+
+        ensure_font(state);
+        // SAFETY: the font is live or null.
+        let measure = unsafe { TextMeasure::new(state.font.get()) };
+        let fallback_item_height = measure.line_height + 2;
+        // SAFETY: the controls are live children of the dialog window.
+        let (list_item_height, combo_item_height) =
+            unsafe { measure_item_heights(&enum_controls, &controls, fallback_item_height) };
+        let layout = compute_layout(state, width, &measure, list_item_height, combo_item_height);
+        store_layout(state, &layout);
+
+        // SAFETY: `hwnd` is live.
+        unsafe {
+            resize_to_client_height(hwnd, width, layout.client_height);
+        }
 
         // SAFETY: `tab` is a live child of `hwnd`.
         unsafe {
-            MoveWindow(
-                tab,
-                MARGIN,
-                MARGIN,
-                (width - 2 * MARGIN).max(0),
-                TAB_HEIGHT,
-                1,
-            );
+            layout_tab(tab, width, &layout);
         }
-        let mut top = MARGIN + TAB_HEIGHT + MARGIN;
-        if !name_edit.is_null() {
-            // SAFETY: the name label/edit are live children of `hwnd`.
-            unsafe {
-                MoveWindow(name_label, MARGIN, top, LABEL_WIDTH, 18, 1);
-                MoveWindow(
-                    name_edit,
-                    MARGIN + LABEL_WIDTH,
-                    top,
-                    (width - 2 * MARGIN - LABEL_WIDTH - SCROLL_WIDTH).max(0),
-                    22,
-                    1,
-                );
-            }
-            top += NAME_HEIGHT;
-        }
-        state.field_top.set(top);
-        let enum_band = if enum_controls.is_empty() {
-            0
-        } else {
-            ENUM_BAND_HEIGHT + MARGIN
-        };
-        let field_page = (height - top - BUTTON_HEIGHT - 2 * MARGIN - enum_band).max(0);
-        state.field_page.set(field_page);
-        state
-            .input_width
-            .set((width - 2 * MARGIN - LABEL_WIDTH - SCROLL_WIDTH).max(0));
+
         // SAFETY: the scrollbar is a live child of `hwnd`.
         unsafe {
             MoveWindow(
                 scroll,
                 width - MARGIN - SCROLL_WIDTH,
-                top,
+                layout.field_top,
                 SCROLL_WIDTH,
-                field_page,
+                layout.field_page,
                 1,
             );
         }
 
-        let button_y = height - MARGIN - BUTTON_HEIGHT;
-        let buttons_width = if test.is_null() { 200 } else { 300 };
-        // SAFETY: the status, test, terminal, and cancel controls are live
-        // children of `hwnd` (the test control may be null).
-        unsafe {
-            MoveWindow(
-                status,
-                MARGIN,
-                button_y + 4,
-                (width - 2 * MARGIN - buttons_width).max(0),
-                18,
-                1,
-            );
-            if !test.is_null() {
-                MoveWindow(test, width - MARGIN - 300, button_y, 90, BUTTON_HEIGHT, 1);
+        if !name_edit.is_null() {
+            // SAFETY: the name label/edit are live children of `hwnd`.
+            unsafe {
+                MoveWindow(
+                    name_label,
+                    MARGIN,
+                    layout.name_top,
+                    layout.label_column_width,
+                    CONTROL_HEIGHT,
+                    1,
+                );
+                MoveWindow(
+                    name_edit,
+                    layout.input_x,
+                    layout.name_top,
+                    layout.input_width,
+                    CONTROL_HEIGHT,
+                    1,
+                );
             }
-            MoveWindow(
-                terminal,
-                width - MARGIN - 200,
-                button_y,
-                90,
-                BUTTON_HEIGHT,
-                1,
-            );
-            MoveWindow(cancel, width - MARGIN - 100, button_y, 90, BUTTON_HEIGHT, 1);
         }
+
         // SAFETY: `enum_controls` are the enumeration controls parented to `hwnd`.
         unsafe {
-            layout_enumeration(state, &enum_controls, width, button_y);
+            layout_enumeration(state, &enum_controls, width, &layout);
         }
-        let controls = state.controls.borrow().clone();
+
+        if !status.is_null() {
+            // SAFETY: the status control is a live child of `hwnd`.
+            unsafe {
+                MoveWindow(
+                    status,
+                    MARGIN,
+                    layout.status_top,
+                    (width - 2 * MARGIN).max(0),
+                    layout.status_height,
+                    1,
+                );
+                set_status_scrollable(
+                    status,
+                    layout.status_needed_height > layout.max_status_height,
+                );
+            }
+        }
+
+        // SAFETY: the buttons are live children of `hwnd` (test may be null).
+        unsafe {
+            layout_buttons(width, layout.button_y, test, terminal, cancel);
+        }
+
         // SAFETY: `controls` are the field controls parented to `hwnd`.
         unsafe {
             layout_controls(state, &controls);
         }
     }
 
-    /// Place the inline enumeration status line and the per-scope label, list,
-    /// and `List…` button in the band above the button row.
+    /// Place the inline enumeration status area and the per-scope label, list,
+    /// and `List…` button in the band directly below the field page.
     ///
     /// SAFETY: `enum_controls` are live enumeration controls parented to the dialog.
     unsafe fn layout_enumeration(
         state: &DialogState<'_>,
         enum_controls: &[EnumerationControl],
         width: i32,
-        button_y: i32,
+        layout: &Layout,
     ) {
         if enum_controls.is_empty() {
             return;
         }
-        let top = button_y - MARGIN - ENUM_BAND_HEIGHT;
         let enum_status = state.enum_status.get();
-        // SAFETY: the status control is a live child of the dialog window.
-        unsafe {
-            MoveWindow(enum_status, MARGIN, top, (width - 2 * MARGIN).max(0), 18, 1);
+        if !enum_status.is_null() {
+            if layout.enum_status_visible {
+                show_window(enum_status, SW_SHOW);
+                // SAFETY: the status control is a live child of the dialog window.
+                unsafe {
+                    MoveWindow(
+                        enum_status,
+                        MARGIN,
+                        layout.enum_top,
+                        (width - 2 * MARGIN).max(0),
+                        layout.enum_status_height,
+                        1,
+                    );
+                    set_status_scrollable(
+                        enum_status,
+                        layout.enum_status_needed_height > layout.max_status_height,
+                    );
+                }
+            } else {
+                show_window(enum_status, SW_HIDE);
+            }
         }
         let list_width = (width - 3 * MARGIN - ENUM_LABEL_WIDTH - ENUM_BUTTON_WIDTH).max(0);
+        let status_part = if layout.enum_status_visible {
+            layout.enum_status_height + SECTION_GAP
+        } else {
+            0
+        };
+        let list_height = layout.list_height;
+        let control_offset = ((list_height - CONTROL_HEIGHT) / 2).max(0);
         for (index, control) in enum_controls.iter().enumerate() {
-            let row_top = top + 20 + index as i32 * ENUM_ROW_HEIGHT;
+            let row_top =
+                layout.enum_top + status_part + index as i32 * (list_height + SECTION_GAP);
             // SAFETY: each handle is a live control owned by `state`.
             unsafe {
-                MoveWindow(control.label, MARGIN, row_top, ENUM_LABEL_WIDTH, 18, 1);
+                MoveWindow(
+                    control.label,
+                    MARGIN,
+                    row_top + control_offset,
+                    ENUM_LABEL_WIDTH,
+                    CONTROL_HEIGHT,
+                    1,
+                );
                 MoveWindow(
                     control.list,
                     MARGIN + ENUM_LABEL_WIDTH,
                     row_top,
                     list_width,
-                    ENUM_ROW_HEIGHT - 2,
+                    list_height,
                     1,
                 );
+                // The list box class drops `WS_VSCROLL` on resize when the
+                // list is empty, so restore it after every move.
+                ensure_style(control.list, WS_VSCROLL);
                 MoveWindow(
                     control.button,
                     MARGIN + ENUM_LABEL_WIDTH + list_width + MARGIN,
-                    row_top,
+                    row_top + control_offset,
                     ENUM_BUTTON_WIDTH,
-                    ENUM_ROW_HEIGHT - 4,
+                    CONTROL_HEIGHT,
                     1,
                 );
             }
@@ -2173,10 +2874,10 @@ mod win32 {
     }
 
     fn show_window(hwnd: HWND, command: i32) {
-        if headless() {
+        if hwnd.is_null() {
             return;
         }
-        // SAFETY: hwnd is null or a live window.
+        // SAFETY: hwnd is a live window.
         unsafe {
             ShowWindow(hwnd, command);
         }
@@ -2189,7 +2890,10 @@ mod win32 {
         let offset = state.model.borrow().scroll_offset();
         let field_top = state.field_top.get();
         let page = state.field_page.get();
+        let input_x = state.input_x.get();
         let input_width = state.input_width.get();
+        let label_width = state.label_column_width.get();
+        let combo_height = CONTROL_HEIGHT + COMBO_VISIBLE_ITEMS * state.combo_item_height.get();
 
         for (index, control) in controls.iter().enumerate() {
             let Some((_, y, height)) = rows.get(index) else {
@@ -2199,41 +2903,50 @@ mod win32 {
             let visible = row_top + height > field_top && row_top < field_top + page;
             show_window(control.label, SW_SHOW);
             show_window(control.input, SW_SHOW);
-            if visible {
-                // SAFETY: each handle is a live control owned by `state`.
-                unsafe {
-                    MoveWindow(control.label, MARGIN, row_top, LABEL_WIDTH, 18, 1);
-                    if control.kind == ControlKind::Checkbox {
-                        MoveWindow(control.input, MARGIN + LABEL_WIDTH, row_top, 20, 22, 1);
-                    } else {
-                        MoveWindow(
-                            control.input,
-                            MARGIN + LABEL_WIDTH,
-                            row_top,
-                            input_width,
-                            22,
-                            1,
-                        );
-                    }
-                }
+            let control_y = if visible { row_top } else { OFFSCREEN_Y };
+            let input_height = if control.kind == ControlKind::Dropdown {
+                combo_height
             } else {
-                // Park an off-page control outside the client area without
-                // hiding it, so tab navigation can still focus it and reveal it.
-                // SAFETY: each handle is a live control owned by `state`.
-                unsafe {
-                    MoveWindow(control.label, MARGIN, OFFSCREEN_Y, LABEL_WIDTH, 18, 1);
-                    if control.kind == ControlKind::Checkbox {
-                        MoveWindow(control.input, MARGIN + LABEL_WIDTH, OFFSCREEN_Y, 20, 22, 1);
-                    } else {
-                        MoveWindow(
-                            control.input,
-                            MARGIN + LABEL_WIDTH,
-                            OFFSCREEN_Y,
-                            input_width,
-                            22,
-                            1,
-                        );
-                    }
+                CONTROL_HEIGHT
+            };
+            // SAFETY: each handle is a live control owned by `state`.
+            unsafe {
+                MoveWindow(
+                    control.input,
+                    input_x,
+                    control_y,
+                    input_width,
+                    input_height,
+                    1,
+                );
+                let label_height = if control.kind == ControlKind::Dropdown {
+                    // Resizing the combo resets the selection field height to
+                    // the font height, so restore the shared control height.
+                    SendMessageW(
+                        control.input,
+                        CB_SETITEMHEIGHT,
+                        usize::MAX,
+                        CONTROL_HEIGHT as isize,
+                    );
+                    // The combo's window rect is its closed height (the
+                    // selection field plus its border), taller than
+                    // CONTROL_HEIGHT; match the label to it so the label is
+                    // vertically centered against the visible closed combo.
+                    let mut rect: RECT = std::mem::zeroed();
+                    GetWindowRect(control.input, &mut rect);
+                    (rect.bottom - rect.top).max(CONTROL_HEIGHT)
+                } else {
+                    CONTROL_HEIGHT
+                };
+                if !control.label.is_null() {
+                    MoveWindow(
+                        control.label,
+                        MARGIN,
+                        control_y,
+                        label_width,
+                        label_height,
+                        1,
+                    );
                 }
             }
         }
@@ -2260,11 +2973,7 @@ mod win32 {
         // is passed as the control's menu handle per the Win32 ABI.
         unsafe {
             CreateWindowExW(
-                if class_is_edit(&class) {
-                    WS_EX_CLIENTEDGE
-                } else {
-                    0
-                },
+                0,
                 class.as_ptr(),
                 text.as_ptr(),
                 WS_CHILD | WS_VISIBLE | style,
@@ -2280,8 +2989,16 @@ mod win32 {
         }
     }
 
-    fn class_is_edit(class: &[u16]) -> bool {
-        class.first() == Some(&(b'E' as u16))
+    // SAFETY: `hwnd` is a live window; `bits` are window style bits.
+    unsafe fn ensure_style(hwnd: HWND, bits: u32) {
+        // SAFETY: `hwnd` is live and the style is read and written on the same
+        // window.
+        unsafe {
+            let current = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            if current & bits != bits {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, (current | bits) as isize);
+            }
+        }
     }
 
     // SAFETY: `hwnd` is null or a live window owned by the dialog.
@@ -2386,6 +3103,16 @@ mod win32 {
                 }
                 0
             }
+            WM_CTLCOLORSTATIC => {
+                // SAFETY: `hwnd` is live and the message carries a live DC and
+                // control handle.
+                unsafe { handle_control_color(hwnd, wparam, lparam, false) }
+            }
+            WM_CTLCOLORBTN => {
+                // SAFETY: `hwnd` is live and the message carries a live DC and
+                // control handle.
+                unsafe { handle_control_color(hwnd, wparam, lparam, true) }
+            }
             WM_CLOSE => {
                 let outcome = {
                     let model = state.model.borrow();
@@ -2405,6 +3132,58 @@ mod win32 {
             }
             // SAFETY: unhandled messages belong to the default handler.
             _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+        }
+    }
+
+    /// Paint a static label, status area, or checkbox on the dialog background
+    /// with legible enabled/disabled text.
+    ///
+    /// SAFETY: `hwnd` is live, `wparam` is a live device context, and `lparam`
+    /// is the control handle the message was sent for.
+    unsafe fn handle_control_color(
+        hwnd: HWND,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        button: bool,
+    ) -> LRESULT {
+        let control = lparam as HWND;
+        if button {
+            // SAFETY: `control` is the live button handle from the message.
+            let style = unsafe { GetWindowLongPtrW(control, GWL_STYLE) } as u32;
+            let kind = style & BS_TYPEMASK;
+            if kind != BS_CHECKBOX
+                && kind != BS_AUTOCHECKBOX
+                && kind != BS_3STATE
+                && kind != BS_AUTO3STATE
+            {
+                // SAFETY: push buttons keep the default button painting.
+                return unsafe {
+                    DefWindowProcW(
+                        hwnd,
+                        if button {
+                            WM_CTLCOLORBTN
+                        } else {
+                            WM_CTLCOLORSTATIC
+                        },
+                        wparam,
+                        lparam,
+                    )
+                };
+            }
+        }
+        let hdc = wparam as HDC;
+        // SAFETY: `hdc` is the live device context from the message and
+        // `control` is the live control handle.
+        unsafe {
+            SetBkMode(hdc, TRANSPARENT as i32);
+            let enabled = IsWindowEnabled(control) != 0;
+            let color = GetSysColor(if enabled {
+                COLOR_WINDOWTEXT
+            } else {
+                COLOR_GRAYTEXT
+            });
+            SetTextColor(hdc, color);
+            GetSysColorBrush(COLOR_WINDOW) as LRESULT
         }
     }
 
@@ -2441,7 +3220,7 @@ mod win32 {
                 if notification == BN_CLICKED {
                     // SAFETY: `hwnd` is live and `state` owns the controls.
                     unsafe {
-                        test_connection(state);
+                        test_connection(hwnd, state);
                     }
                 }
             }
@@ -2465,9 +3244,10 @@ mod win32 {
                         // One probe per click, except after Unsupported (the
                         // model returns without calling the enumerator).
                         state.enumerate(scope);
-                        // SAFETY: `state` owns the live enumeration controls.
+                        // SAFETY: `hwnd` is live and `state` owns the live
+                        // enumeration controls.
                         unsafe {
-                            show_enumeration(state);
+                            show_enumeration(hwnd, state);
                         }
                     }
                 } else {
@@ -2542,35 +3322,28 @@ mod win32 {
         }
     }
 
-    // SAFETY: `state` owns the live controls and model. The injected tester
-    // allocates and frees its own handles; the dialog holds no handle or
-    // registry lock across the call.
-    unsafe fn test_connection(state: &DialogState<'_>) {
+    // SAFETY: `hwnd` is live and `state` owns the live controls and model. The
+    // injected tester allocates and frees its own handles; the dialog holds no
+    // handle or registry lock across the call.
+    unsafe fn test_connection(hwnd: HWND, state: &DialogState<'_>) {
         // SAFETY: the controls are live children of the dialog window.
         unsafe {
             sync_all(state);
         }
         state.test_connection();
-        // SAFETY: the status area is a live child of the dialog window.
+        // SAFETY: `hwnd` is live and the status area is a live child of it.
         unsafe {
-            show_test_status(state);
+            show_test_status(hwnd, state);
         }
     }
 
     /// Render the inline Test status and any validation problems.
     ///
-    /// SAFETY: `state.status` is a live control of the dialog window.
-    unsafe fn show_test_status(state: &DialogState<'_>) {
+    /// SAFETY: `hwnd` is live and `state.status` is a live control of it.
+    unsafe fn show_test_status(hwnd: HWND, state: &DialogState<'_>) {
         let text = {
             let model = state.model.borrow();
-            let mut text = model.test_status_text();
-            for problem in model.problems() {
-                if !text.is_empty() {
-                    text.push(' ');
-                }
-                text.push_str(&problem.message);
-            }
-            text
+            test_status_display_text(&model)
         };
         let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
         let status = state.status.get();
@@ -2578,14 +3351,15 @@ mod win32 {
         // status control is live.
         unsafe {
             SetWindowTextW(status, text.as_ptr());
+            relayout(hwnd, state);
         }
     }
 
     /// Refresh the inline enumeration status, the per-scope enabled state, and
     /// the display list of the scope that last listed successfully.
     ///
-    /// SAFETY: `state` owns its live enumeration controls.
-    unsafe fn show_enumeration(state: &DialogState<'_>) {
+    /// SAFETY: `hwnd` is live and `state` owns its live enumeration controls.
+    unsafe fn show_enumeration(hwnd: HWND, state: &DialogState<'_>) {
         let enum_status = state.enum_status.get();
         if enum_status.is_null() {
             return;
@@ -2619,6 +3393,7 @@ mod win32 {
         // status control is live.
         unsafe {
             SetWindowTextW(enum_status, text.as_ptr());
+            relayout(hwnd, state);
         }
     }
 
@@ -2876,21 +3651,99 @@ mod win32 {
         String::from_utf16_lossy(&buffer[..copied.max(0) as usize])
     }
 
+    /// Render the dialog headlessly and report `(enumerator calls, enumeration
+    /// status control visible)`.
+    #[cfg(test)]
+    pub(super) fn render_probe(plan: &DialogPlan) -> (usize, bool) {
+        let mut tester = super::ScriptedConnectionTester::new(Vec::<super::TestOutcome>::new());
+        let mut enumerator =
+            super::ScriptedEnumerator::new([super::EnumerateOutcome::Enumerated {
+                names: vec!["Sales".to_owned()],
+                truncated: false,
+            }]);
+        let hinstance = dialog_module_handle();
+        let name: Vec<u16> = format!("FlexOdbcDialogProbe_{:?}\0", std::thread::current().id())
+            .encode_utf16()
+            .collect();
+        // SAFETY: zeroed WNDCLASSW is valid, name is NUL-terminated and outlives
+        // the call.
+        let atom = unsafe {
+            let mut class: WNDCLASSW = std::mem::zeroed();
+            class.style = 0x0001 | 0x0002;
+            class.lpfnWndProc = Some(window_proc);
+            class.hInstance = hinstance;
+            class.hbrBackground = (COLOR_WINDOW as usize + 1) as *mut c_void;
+            class.lpszClassName = name.as_ptr();
+            RegisterClassW(&class)
+        };
+        assert_ne!(atom, 0, "probe class registration failed");
+        // SAFETY: name is NUL-terminated; no Rust reference is passed as the
+        // creation parameter.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                name.as_ptr(),
+                name.as_ptr(),
+                WS_POPUP,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                700,
+                150,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                hinstance,
+                ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null(), "probe window creation failed");
+        let state = DialogState::new(plan, &mut tester, &mut enumerator);
+        // SAFETY: hwnd is live and state outlives the window.
+        unsafe {
+            SetWindowLongPtrW(
+                hwnd,
+                GWLP_USERDATA,
+                &state as *const DialogState<'_> as isize,
+            );
+            init_ui(hwnd, &state);
+        }
+        let enum_status = state.enum_status.get();
+        let visible = !enum_status.is_null()
+            // SAFETY: enum_status is a live child of hwnd.
+            && (unsafe { GetWindowLongPtrW(enum_status, GWL_STYLE) } as u32 & WS_VISIBLE) != 0;
+        // SAFETY: hwnd is live; clear user data before destroying.
+        unsafe {
+            clear_user_data_and_destroy(hwnd);
+            release_font(&state);
+            UnregisterClassW(name.as_ptr(), hinstance);
+        }
+        drop(state);
+        (enumerator.observed().len(), visible)
+    }
+
     #[cfg(test)]
     mod tests {
         use std::sync::{Arc, Mutex};
 
+        use windows_sys::Win32::Graphics::Gdi::{GetBkMode, GetObjectW, GetTextColor, LOGBRUSH};
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-        use windows_sys::Win32::UI::WindowsAndMessaging::PeekMessageW;
+        use windows_sys::Win32::UI::Controls::NMHDR;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetClassLongPtrW, GetClassNameW, PeekMessageW,
+        };
 
-        use super::super::tests::plan;
+        use super::super::tests::{plan, values};
         use super::super::{
-            DialogOutcome, EnumerateOutcome, INTERNAL_ERROR_STATUS, ScriptedConnectionTester,
-            ScriptedEnumerator, TestOutcome,
+            DialogOutcome, EnumerateOutcome, INTERNAL_ERROR_STATUS, PADDING,
+            ScriptedConnectionTester, ScriptedEnumerator, TestOutcome,
         };
         use super::*;
         use crate::setup_engine::engine::Mode;
+        use crate::setup_engine::schema;
         use crate::sync::MutexExt;
+
+        const TCM_SETCURSEL: u32 = TCM_FIRST + 12;
+        const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
+        const GCLP_HBRBACKGROUND: i32 = -10;
 
         thread_local! {
             static RECORDED_DESTROY_USER_DATA: Cell<isize> = const { Cell::new(0) };
@@ -3007,6 +3860,131 @@ mod win32 {
 
         fn state_pointer(state: &DialogState<'_>) -> isize {
             state as *const DialogState<'_> as isize
+        }
+
+        fn create_hidden_window_sized(
+            name: &[u16],
+            hinstance: HINSTANCE,
+            width: i32,
+            height: i32,
+        ) -> HWND {
+            // SAFETY: name is NUL-terminated; no Rust reference is passed as the
+            // creation parameter.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    0,
+                    name.as_ptr(),
+                    name.as_ptr(),
+                    WS_POPUP,
+                    CW_USEDEFAULT,
+                    CW_USEDEFAULT,
+                    width,
+                    height,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    hinstance,
+                    ptr::null(),
+                )
+            };
+            assert!(!hwnd.is_null(), "CreateWindowExW failed");
+            hwnd
+        }
+
+        fn with_dialog<R>(
+            dialog_plan: &DialogPlan,
+            tester: &mut dyn ConnectionTester,
+            enumerator: &mut dyn Enumerator,
+            tag: &str,
+            width: i32,
+            f: impl FnOnce(HWND, &DialogState<'_>) -> R,
+        ) -> R {
+            let hinstance = dialog_module_handle();
+            let name = test_class_name(tag);
+            let class = register_test_class(&name, hinstance, recording_window_proc);
+            let hwnd = create_hidden_window_sized(&name, hinstance, width, 150);
+            let state = DialogState::new(dialog_plan, tester, enumerator);
+            // SAFETY: hwnd is live and state outlives the window.
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_pointer(&state));
+                init_ui(hwnd, &state);
+            }
+            let result = f(hwnd, &state);
+            // SAFETY: hwnd is live; clear user data before destroying.
+            unsafe {
+                clear_user_data_and_destroy(hwnd);
+                release_font(&state);
+                class.unregister();
+            }
+            result
+        }
+
+        fn window_rect(hwnd: HWND) -> RECT {
+            // SAFETY: `RECT` is plain-old data and zero is a valid bit pattern.
+            let mut rect: RECT = unsafe { std::mem::zeroed() };
+            // SAFETY: hwnd is live and rect is a valid out-parameter.
+            unsafe {
+                GetWindowRect(hwnd, &mut rect);
+            }
+            rect
+        }
+
+        fn relative_rect(parent: HWND, child: HWND) -> RECT {
+            let parent_rect = window_rect(parent);
+            let child_rect = window_rect(child);
+            RECT {
+                left: child_rect.left - parent_rect.left,
+                top: child_rect.top - parent_rect.top,
+                right: child_rect.right - parent_rect.left,
+                bottom: child_rect.bottom - parent_rect.top,
+            }
+        }
+
+        fn client_size(hwnd: HWND) -> (i32, i32) {
+            // SAFETY: `RECT` is plain-old data and zero is a valid bit pattern.
+            let mut rect: RECT = unsafe { std::mem::zeroed() };
+            // SAFETY: hwnd is live and rect is a valid out-parameter.
+            unsafe {
+                GetClientRect(hwnd, &mut rect);
+            }
+            (rect.right - rect.left, rect.bottom - rect.top)
+        }
+
+        fn style_of(hwnd: HWND) -> u32 {
+            // SAFETY: hwnd is live.
+            unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 }
+        }
+
+        fn ex_style_of(hwnd: HWND) -> u32 {
+            // SAFETY: hwnd is live.
+            unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 }
+        }
+
+        fn is_visible(hwnd: HWND) -> bool {
+            style_of(hwnd) & WS_VISIBLE != 0
+        }
+
+        fn class_name_of(hwnd: HWND) -> String {
+            let mut buffer = [0u16; 64];
+            // SAFETY: hwnd is live and buffer is a valid out-parameter.
+            let length = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+            String::from_utf16_lossy(&buffer[..length.max(0) as usize])
+        }
+
+        fn normalized_text(hwnd: HWND) -> String {
+            // SAFETY: hwnd is a live control window.
+            unsafe { window_text(hwnd) }.replace("\r\n", "\n")
+        }
+
+        fn click(hwnd: HWND, id: i32) {
+            // SAFETY: hwnd is live and WM_COMMAND is synchronous.
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_COMMAND,
+                    ((BN_CLICKED as usize) << 16) | id as usize,
+                    0,
+                );
+            }
         }
 
         #[test]
@@ -3467,6 +4445,1009 @@ mod win32 {
                 assert!(probe.class_existed_during_loop);
                 assert!(!class_exists(hinstance, &name));
             }
+        }
+
+        #[test]
+        fn static_labels_paint_on_the_dialog_background() {
+            let _reset = SeamReset::new();
+            let mut dialog_plan = plan(Mode::Add, Some("Sales"));
+            dialog_plan.required_only = true;
+            let (mut tester, mut enumerator) = scripted();
+            with_dialog(
+                &dialog_plan,
+                &mut tester,
+                &mut enumerator,
+                "static_bg",
+                700,
+                |hwnd, state| {
+                    // SAFETY: hwnd is live.
+                    let class_brush = unsafe { GetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND) };
+                    assert_eq!(class_brush, COLOR_WINDOW as usize + 1);
+                    // SAFETY: GetSysColorBrush has no preconditions.
+                    let background = unsafe { GetSysColorBrush(COLOR_WINDOW) };
+                    assert!(!background.is_null());
+                    // SAFETY: a null reference DC creates a memory DC.
+                    let hdc = unsafe { CreateCompatibleDC(ptr::null_mut()) };
+                    assert!(!hdc.is_null());
+
+                    let name_label = state.name_label.get();
+                    assert!(!name_label.is_null());
+                    // SAFETY: hwnd, hdc, and name_label are live.
+                    let result = unsafe {
+                        SendMessageW(hwnd, WM_CTLCOLORSTATIC, hdc as WPARAM, name_label as LPARAM)
+                    };
+                    assert_eq!(result, background as LRESULT);
+                    // SAFETY: hdc is live.
+                    assert_eq!(unsafe { GetBkMode(hdc) }, TRANSPARENT as i32);
+                    // SAFETY: hdc is live.
+                    assert_eq!(unsafe { GetTextColor(hdc) }, unsafe {
+                        GetSysColor(COLOR_WINDOWTEXT)
+                    });
+
+                    let controls = state.controls.borrow().clone();
+                    let disabled = controls
+                        .iter()
+                        .find(|control| control.disabled && !control.label.is_null())
+                        .expect("disabled field label");
+                    // SAFETY: hwnd, hdc, and the label are live.
+                    let result = unsafe {
+                        SendMessageW(
+                            hwnd,
+                            WM_CTLCOLORSTATIC,
+                            hdc as WPARAM,
+                            disabled.label as LPARAM,
+                        )
+                    };
+                    assert_eq!(result, background as LRESULT);
+                    // SAFETY: hdc is live.
+                    assert_eq!(unsafe { GetBkMode(hdc) }, TRANSPARENT as i32);
+                    // SAFETY: hdc is live.
+                    assert_eq!(unsafe { GetTextColor(hdc) }, unsafe {
+                        GetSysColor(COLOR_GRAYTEXT)
+                    });
+
+                    let checkbox = controls
+                        .iter()
+                        .find(|control| control.kind == ControlKind::Checkbox)
+                        .expect("checkbox");
+                    // SAFETY: hwnd, hdc, and the checkbox are live.
+                    let result = unsafe {
+                        SendMessageW(
+                            hwnd,
+                            WM_CTLCOLORBTN,
+                            hdc as WPARAM,
+                            checkbox.input as LPARAM,
+                        )
+                    };
+                    assert_eq!(result, background as LRESULT);
+                    // SAFETY: hdc is live.
+                    assert_eq!(unsafe { GetBkMode(hdc) }, TRANSPARENT as i32);
+                    // SAFETY: hdc is live.
+                    assert_eq!(unsafe { GetTextColor(hdc) }, unsafe {
+                        GetSysColor(COLOR_GRAYTEXT)
+                    });
+
+                    // SAFETY: `LOGBRUSH` is plain-old data and zero is valid.
+                    let mut logbrush: LOGBRUSH = unsafe { std::mem::zeroed() };
+                    // SAFETY: background is a live brush and logbrush is a valid
+                    // out-parameter.
+                    let got = unsafe {
+                        GetObjectW(
+                            background as HGDIOBJ,
+                            std::mem::size_of::<LOGBRUSH>() as i32,
+                            &mut logbrush as *mut LOGBRUSH as *mut c_void,
+                        )
+                    };
+                    assert_ne!(got, 0);
+                    // SAFETY: GetSysColor has no preconditions.
+                    assert_eq!(logbrush.lbColor, unsafe { GetSysColor(COLOR_WINDOW) });
+
+                    // SAFETY: hdc is the memory DC created above.
+                    unsafe {
+                        DeleteDC(hdc);
+                    }
+                },
+            );
+        }
+
+        #[test]
+        fn label_column_width_is_content_aware() {
+            let _reset = SeamReset::new();
+            assert_eq!(label_column_width(&[]), MIN_LABEL_WIDTH);
+            assert_eq!(label_column_width(&[0, 0]), MIN_LABEL_WIDTH);
+            assert_eq!(label_column_width(&[-5, 10]), MIN_LABEL_WIDTH);
+            assert_eq!(label_column_width(&[60, 120, 80]), 120);
+            assert_eq!(label_column_width(&[10, 20]), MIN_LABEL_WIDTH);
+
+            let shipped = schema::Schema::parse(include_str!("../../../config/setup-schema.json"))
+                .expect("shipped schema");
+            let mut shipped_plan = plan(Mode::Add, Some("Sales"));
+            shipped_plan.schema = shipped;
+            let model = DialogModel::new(&shipped_plan);
+            let tabs = model.tabs();
+            let mut labels = vec!["Data source name".to_owned()];
+            for field in &tabs[0].fields {
+                if control_kind(field) != ControlKind::Checkbox {
+                    labels.push(field.label.clone());
+                }
+            }
+            let (font, is_stock) = ui_font();
+            // SAFETY: font is a live font or null.
+            let measure = unsafe { TextMeasure::new(font) };
+            let measured: Vec<i32> = labels.iter().map(|label| measure.width(label)).collect();
+            let width = label_column_width(&measured);
+            assert!(width >= MIN_LABEL_WIDTH);
+            assert!(
+                width < 170,
+                "shipped label column {width} is narrower than the old 170 px"
+            );
+            drop(measure);
+            if !is_stock && !font.is_null() {
+                // SAFETY: the font was created by ui_font and is no longer
+                // selected into a DC.
+                unsafe {
+                    DeleteObject(font);
+                }
+            }
+        }
+
+        #[test]
+        fn label_column_is_shared_by_name_and_field_rows() {
+            let _reset = SeamReset::new();
+            let dialog_plan = plan(Mode::Add, Some("Sales"));
+            let (mut tester, mut enumerator) = scripted();
+            with_dialog(
+                &dialog_plan,
+                &mut tester,
+                &mut enumerator,
+                "label_column",
+                700,
+                |hwnd, state| {
+                    let input_x = state.input_x.get();
+                    assert_eq!(input_x, MARGIN + state.label_column_width.get() + LABEL_GAP);
+                    let name_edit = state.name_edit.get();
+                    let name_label = state.name_label.get();
+                    let name_rect = relative_rect(hwnd, name_edit);
+                    assert_eq!(name_rect.left, input_x);
+                    let name_label_rect = relative_rect(hwnd, name_label);
+                    assert_eq!(name_label_rect.right, input_x - LABEL_GAP);
+                    assert_ne!(style_of(name_label) & SS_RIGHT, 0);
+
+                    let controls = state.controls.borrow().clone();
+                    for control in &controls {
+                        let input_rect = relative_rect(hwnd, control.input);
+                        assert_eq!(input_rect.left, input_x, "input column shared");
+                        if !control.label.is_null() {
+                            let label_rect = relative_rect(hwnd, control.label);
+                            assert_eq!(label_rect.right, input_x - LABEL_GAP);
+                            assert_ne!(style_of(control.label) & SS_RIGHT, 0);
+                        }
+                    }
+                },
+            );
+
+            let two_group = r#"{
+              "version": 1,
+              "groups": [
+                {"name": "Long", "properties": [
+                  {"key": "A", "label": "A very long label name", "type": "string"}
+                ]},
+                {"name": "Short", "properties": [
+                  {"key": "B", "label": "X", "type": "string"}
+                ]}
+              ]
+            }"#;
+            let mut switch_plan = plan(Mode::ConnectPrompt, None);
+            switch_plan.schema = schema::Schema::parse(two_group).expect("schema");
+            let (mut tester, mut enumerator) = scripted();
+            with_dialog(
+                &switch_plan,
+                &mut tester,
+                &mut enumerator,
+                "label_column_switch",
+                700,
+                |hwnd, state| {
+                    let first_x = state.input_x.get();
+                    let first_width = state.label_column_width.get();
+                    assert!(first_width > MIN_LABEL_WIDTH);
+                    let tab = state.tab.get();
+                    // SAFETY: tab and hwnd are live; the header outlives the
+                    // synchronous message.
+                    unsafe {
+                        SendMessageW(tab, TCM_SETCURSEL, 1, 0);
+                        let mut header: NMHDR = std::mem::zeroed();
+                        header.code = TCN_SELCHANGE;
+                        SendMessageW(hwnd, WM_NOTIFY, 0, &header as *const NMHDR as LPARAM);
+                    }
+                    let second_x = state.input_x.get();
+                    let second_width = state.label_column_width.get();
+                    assert_eq!(second_width, MIN_LABEL_WIDTH);
+                    assert_ne!(first_x, second_x, "input column recomputed on tab switch");
+                    assert_eq!(second_x, MARGIN + second_width + LABEL_GAP);
+                    let controls = state.controls.borrow().clone();
+                    for control in &controls {
+                        let input_rect = relative_rect(hwnd, control.input);
+                        assert_eq!(input_rect.left, second_x);
+                    }
+                },
+            );
+        }
+
+        #[test]
+        fn layout_has_no_gap_between_fields_and_enumeration_band() {
+            let _reset = SeamReset::new();
+            let shipped = schema::Schema::parse(include_str!("../../../config/setup-schema.json"))
+                .expect("shipped schema");
+            let mut shipped_plan = plan(Mode::Add, Some("Sales"));
+            shipped_plan.schema = shipped;
+            let (mut tester, mut enumerator) = scripted();
+            let shipped_height = with_dialog(
+                &shipped_plan,
+                &mut tester,
+                &mut enumerator,
+                "layout_shipped",
+                700,
+                |hwnd, state| {
+                    assert_eq!(
+                        state.enum_top.get(),
+                        state.field_top.get() + state.field_page.get() + SECTION_GAP
+                    );
+                    let (_, client_height) = client_size(hwnd);
+                    assert_eq!(
+                        client_height,
+                        state.button_y.get() + CONTROL_HEIGHT + MARGIN
+                    );
+                    assert_ne!(client_height, 560, "content-driven, not the fixed 560 px");
+                    assert!(
+                        !is_visible(state.scroll.get()),
+                        "scrollbar hidden when content fits"
+                    );
+                    client_height
+                },
+            );
+
+            let one_field = r#"{
+              "version": 1,
+              "groups": [{"name": "Connection", "properties": [
+                {"key": "Server", "label": "Server", "type": "string"}
+              ]}]
+            }"#;
+            let mut short_plan = plan(Mode::Add, Some("Sales"));
+            short_plan.schema = schema::Schema::parse(one_field).expect("schema");
+            let (mut tester, mut enumerator) = scripted();
+            let short_height = with_dialog(
+                &short_plan,
+                &mut tester,
+                &mut enumerator,
+                "layout_short",
+                700,
+                |hwnd, _state| client_size(hwnd).1,
+            );
+            assert!(
+                short_height < shipped_height,
+                "fewer fields produce a shorter window"
+            );
+        }
+
+        #[test]
+        fn tall_schema_scrolls_with_content_driven_layout() {
+            let _reset = SeamReset::new();
+            let mut properties = Vec::new();
+            for index in 0..20 {
+                properties.push(format!(
+                    r#"{{"key": "F{index}", "label": "Field {index}", "type": "string"}}"#
+                ));
+            }
+            let tall = format!(
+                r#"{{"version": 1, "groups": [{{"name": "Connection", "properties": [{}]}}]}}"#,
+                properties.join(",")
+            );
+            let mut tall_plan = plan(Mode::Add, Some("Sales"));
+            tall_plan.schema = schema::Schema::parse(&tall).expect("schema");
+            let (mut tester, mut enumerator) = scripted();
+            with_dialog(
+                &tall_plan,
+                &mut tester,
+                &mut enumerator,
+                "tall_schema",
+                700,
+                |hwnd, state| {
+                    const {
+                        assert!(
+                            MAX_FIELD_PAGE_HEIGHT >= 4 * ROW_HEIGHT
+                                && MAX_FIELD_PAGE_HEIGHT <= 10 * ROW_HEIGHT
+                        );
+                    }
+                    let (_, content) = state.model.borrow().layout();
+                    assert!(content > MAX_FIELD_PAGE_HEIGHT);
+                    assert_eq!(state.field_page.get(), MAX_FIELD_PAGE_HEIGHT);
+                    assert!(
+                        is_visible(state.scroll.get()),
+                        "scrollbar visible for tall content"
+                    );
+                    assert_eq!(
+                        state.enum_top.get(),
+                        state.field_top.get() + state.field_page.get() + SECTION_GAP
+                    );
+                    assert!(state.enum_top.get() >= state.field_top.get() + state.field_page.get());
+                    assert!(
+                        state.status_top.get()
+                            >= state.enum_top.get() + state.enum_band_height.get()
+                    );
+                    assert!(
+                        state.button_y.get() >= state.status_top.get() + state.status_height.get()
+                    );
+
+                    // SAFETY: hwnd is live and state owns its controls.
+                    unsafe {
+                        scroll_by(hwnd, state, 100_000);
+                    }
+                    let offset = state.model.borrow().scroll_offset();
+                    assert_eq!(offset, content - state.field_page.get());
+                    // SAFETY: hwnd is live and state owns its controls.
+                    unsafe {
+                        scroll_by(hwnd, state, -100_000);
+                    }
+                    assert_eq!(state.model.borrow().scroll_offset(), 0);
+                },
+            );
+        }
+
+        #[test]
+        fn list_boxes_show_multiple_rows_and_scroll() {
+            let _reset = SeamReset::new();
+            let dialog_plan = plan(Mode::Add, Some("Sales"));
+            let (mut tester, mut enumerator) = scripted();
+            with_dialog(
+                &dialog_plan,
+                &mut tester,
+                &mut enumerator,
+                "list_rows",
+                700,
+                |hwnd, state| {
+                    let enum_controls = state.enum_controls.borrow().clone();
+                    assert_eq!(enum_controls.len(), 2);
+                    let status_rect = relative_rect(hwnd, state.status.get());
+                    let button_rect = relative_rect(hwnd, state.terminal.get());
+                    let mut previous_bottom = i32::MIN;
+                    for control in &enum_controls {
+                        // SAFETY: the list is a live child of hwnd.
+                        let item_height =
+                            unsafe { SendMessageW(control.list, LB_GETITEMHEIGHT, 0, 0) } as i32;
+                        assert!(item_height > 0);
+                        let rect = relative_rect(hwnd, control.list);
+                        let height = rect.bottom - rect.top;
+                        // SAFETY: GetSystemMetrics has no preconditions.
+                        let border = unsafe { GetSystemMetrics(SM_CYBORDER) }.max(1);
+                        let visible_rows = (height - 2 * border) / item_height;
+                        assert!(
+                            (4..=6).contains(&visible_rows),
+                            "list shows {visible_rows} rows (height {height}, item {item_height})"
+                        );
+                        let style = style_of(control.list);
+                        assert_eq!(style & LBS_NOINTEGRALHEIGHT, 0, "integral height enabled");
+                        assert_ne!(
+                            style & WS_VSCROLL,
+                            0,
+                            "list is scrollable (style {style:#x})"
+                        );
+                        assert_ne!(style & WS_BORDER, 0, "list has a border");
+                        assert!(rect.top >= previous_bottom, "lists do not overlap");
+                        previous_bottom = rect.bottom;
+                        assert!(rect.bottom <= status_rect.top, "list above status area");
+                        assert!(rect.bottom <= button_rect.top, "list above buttons");
+                    }
+                    assert!(
+                        state.enum_band_height.get() >= 2 * state.list_height.get(),
+                        "band reserves the list height"
+                    );
+                },
+            );
+        }
+
+        #[test]
+        fn combo_dropdown_shows_multiple_items() {
+            let _reset = SeamReset::new();
+            let dialog_plan = plan(Mode::Add, Some("Sales"));
+            let (mut tester, mut enumerator) = scripted();
+            with_dialog(
+                &dialog_plan,
+                &mut tester,
+                &mut enumerator,
+                "combo_items",
+                700,
+                |_hwnd, state| {
+                    let controls = state.controls.borrow().clone();
+                    let combo = controls
+                        .iter()
+                        .find(|control| control.kind == ControlKind::Dropdown)
+                        .expect("enum field combo");
+                    // SAFETY: the combo is a live child of hwnd.
+                    let item_height =
+                        unsafe { SendMessageW(combo.input, CB_GETITEMHEIGHT, 0, 0) } as i32;
+                    assert!(item_height > 0);
+                    // SAFETY: the combo is a live child of hwnd.
+                    let closed_height =
+                        unsafe { SendMessageW(combo.input, CB_GETITEMHEIGHT, usize::MAX, 0) }
+                            as i32;
+                    assert_eq!(closed_height, CONTROL_HEIGHT);
+                    // A CBS_DROPDOWNLIST combo's window rect is its closed
+                    // height; the drop-down list height is reported separately
+                    // by CB_GETDROPPEDCONTROLRECT.
+                    let mut drop_rect: RECT = unsafe { std::mem::zeroed() };
+                    // SAFETY: the combo is a live child of hwnd and drop_rect is
+                    // a valid out-parameter for CB_GETDROPPEDCONTROLRECT.
+                    let ok = unsafe {
+                        SendMessageW(
+                            combo.input,
+                            CB_GETDROPPEDCONTROLRECT,
+                            0,
+                            &mut drop_rect as *mut RECT as LPARAM,
+                        )
+                    };
+                    assert_ne!(ok, 0, "CB_GETDROPPEDCONTROLRECT succeeds");
+                    let drop_height = drop_rect.bottom - drop_rect.top;
+                    assert!(
+                        drop_height >= 4 * item_height,
+                        "drop-down height {drop_height} shows multiple items (item {item_height})"
+                    );
+                    assert!(
+                        drop_height <= 8 * item_height + 4,
+                        "drop-down height {drop_height} stays within 8 items"
+                    );
+                    let style = style_of(combo.input);
+                    assert_ne!(style & WS_BORDER, 0);
+                    assert_eq!(style & CBS_DROPDOWNLIST, CBS_DROPDOWNLIST);
+                    assert_ne!(style & CBS_HASSTRINGS, 0);
+                    assert_ne!(style & WS_TABSTOP, 0);
+                },
+            );
+        }
+
+        #[test]
+        fn enumeration_status_control_hides_when_text_is_empty() {
+            let _reset = SeamReset::new();
+            let dialog_plan = plan(Mode::Add, Some("Sales"));
+            let mut tester = ScriptedConnectionTester::new(Vec::<TestOutcome>::new());
+            let mut enumerator = ScriptedEnumerator::new([
+                EnumerateOutcome::Enumerated {
+                    names: vec!["Sales".to_owned()],
+                    truncated: false,
+                },
+                EnumerateOutcome::Enumerated {
+                    names: vec!["Sales".to_owned()],
+                    truncated: true,
+                },
+                EnumerateOutcome::Failed {
+                    sql_state: Some("IM002".to_owned()),
+                    message: "missing configuration".to_owned(),
+                },
+                EnumerateOutcome::Unsupported,
+            ]);
+            with_dialog(
+                &dialog_plan,
+                &mut tester,
+                &mut enumerator,
+                "enum_status_hide",
+                700,
+                |hwnd, state| {
+                    let enum_status = state.enum_status.get();
+                    assert!(!enum_status.is_null());
+                    assert!(!is_visible(enum_status), "idle enum status hidden");
+                    assert_eq!(state.enum_status_height.get(), 0);
+                    assert_eq!(
+                        state.enum_band_height.get(),
+                        2 * state.list_height.get() + SECTION_GAP
+                    );
+                    let list_button = state.enum_controls.borrow()[0].id;
+
+                    click(hwnd, list_button);
+                    assert!(!is_visible(enum_status), "complete list enum status hidden");
+                    assert_eq!(state.enum_status_height.get(), 0);
+                    assert_eq!(normalized_text(enum_status), "");
+
+                    click(hwnd, list_button);
+                    assert!(
+                        is_visible(enum_status),
+                        "truncated list enum status visible"
+                    );
+                    assert!(state.enum_status_height.get() > 0);
+                    assert_eq!(normalized_text(enum_status), "Databases: more exist.");
+                    assert_eq!(
+                        state.enum_band_height.get(),
+                        state.enum_status_height.get()
+                            + SECTION_GAP
+                            + 2 * state.list_height.get()
+                            + SECTION_GAP
+                    );
+
+                    click(hwnd, list_button);
+                    assert!(is_visible(enum_status), "failed list enum status visible");
+                    assert_eq!(
+                        normalized_text(enum_status),
+                        "Databases list failed (IM002): missing configuration"
+                    );
+
+                    click(hwnd, list_button);
+                    assert!(is_visible(enum_status), "unsupported enum status visible");
+                    assert_eq!(
+                        normalized_text(enum_status),
+                        "Databases list is not available."
+                    );
+                    let style = style_of(enum_status);
+                    assert_ne!(style & ES_MULTILINE, 0);
+                    assert_ne!(style & ES_READONLY, 0);
+                },
+            );
+        }
+
+        #[test]
+        fn status_area_shows_the_complete_long_failure_text() {
+            let _reset = SeamReset::new();
+            let mut dialog_plan = plan(Mode::Add, Some("Sales"));
+            dialog_plan.values = values(&[("Server", "db")]);
+            let launch_failure = "the launched sidecar did not become ready after 3 attempts (exit code 2); stderr:\n--launch-material-stdin requires a value".to_owned();
+            let long_failure = (0..30)
+                .map(|index| format!("line {index}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut tester = ScriptedConnectionTester::new([
+                TestOutcome::Failed {
+                    sql_state: None,
+                    message: launch_failure.clone(),
+                },
+                TestOutcome::Failed {
+                    sql_state: None,
+                    message: long_failure.clone(),
+                },
+            ]);
+            let mut enumerator = ScriptedEnumerator::new(Vec::<EnumerateOutcome>::new());
+            let message_shown = Arc::new(Mutex::new(false));
+            let message_shown_clone = Arc::clone(&message_shown);
+            set_show_message_hook(move |_| {
+                *message_shown_clone.lock_recover() = true;
+            });
+            with_dialog(
+                &dialog_plan,
+                &mut tester,
+                &mut enumerator,
+                "status_long_failure",
+                700,
+                |hwnd, state| {
+                    let status = state.status.get();
+                    let test_button = state.test.get();
+
+                    click(hwnd, TEST_ID);
+                    let expected = format!("Connection failed: {launch_failure}");
+                    assert_eq!(normalized_text(status), expected);
+                    assert!(normalized_text(status).contains('\n'));
+                    assert!(
+                        normalized_text(status)
+                            .contains("--launch-material-stdin requires a value")
+                    );
+                    let style = style_of(status);
+                    assert_ne!(style & ES_MULTILINE, 0);
+                    assert_ne!(style & ES_READONLY, 0);
+                    let (_, client_height) = client_size(hwnd);
+                    let status_height = state.status_height.get();
+                    let line_height = state.line_height.get();
+                    assert!(status_height >= line_height);
+                    assert!(status_height <= MAX_STATUS_LINES * line_height);
+                    assert!(
+                        status_height > line_height,
+                        "multi-line text grows the status row"
+                    );
+                    assert_eq!(
+                        client_height,
+                        state.button_y.get() + CONTROL_HEIGHT + MARGIN
+                    );
+                    assert!(!state.done.get());
+                    // SAFETY: hwnd is live.
+                    assert_ne!(unsafe { IsWindow(hwnd) }, 0);
+                    // SAFETY: the test button is a live child of hwnd.
+                    assert_ne!(unsafe { IsWindowEnabled(test_button) }, 0);
+                    assert!(!*message_shown.lock_recover(), "no message box for Test");
+
+                    click(hwnd, TEST_ID);
+                    let expected_long = format!("Connection failed: {long_failure}");
+                    assert_eq!(normalized_text(status), expected_long);
+                    assert_eq!(state.status_height.get(), MAX_STATUS_LINES * line_height);
+                    assert_ne!(
+                        style_of(status) & WS_VSCROLL,
+                        0,
+                        "long status is scrollable"
+                    );
+                    assert!(!*message_shown.lock_recover());
+                },
+            );
+        }
+
+        #[test]
+        fn status_area_shows_validation_problems_inline() {
+            let _reset = SeamReset::new();
+            let mut dialog_plan = plan(Mode::Add, Some("Sales"));
+            dialog_plan.values = values(&[
+                ("Server", "db"),
+                ("Port", "abc"),
+                ("Encrypt", "maybe"),
+                ("Authentication", "other"),
+            ]);
+            let mut tester = ScriptedConnectionTester::new([TestOutcome::Success]);
+            let mut enumerator = ScriptedEnumerator::new(Vec::<EnumerateOutcome>::new());
+            let message_shown = Arc::new(Mutex::new(false));
+            let message_shown_clone = Arc::clone(&message_shown);
+            set_show_message_hook(move |_| {
+                *message_shown_clone.lock_recover() = true;
+            });
+            with_dialog(
+                &dialog_plan,
+                &mut tester,
+                &mut enumerator,
+                "status_validation",
+                700,
+                |hwnd, state| {
+                    let status = state.status.get();
+                    let test_button = state.test.get();
+                    click(hwnd, TEST_ID);
+                    let problems: Vec<String> = {
+                        let model = state.model.borrow();
+                        model
+                            .problems()
+                            .iter()
+                            .map(|problem| problem.message.clone())
+                            .collect()
+                    };
+                    assert!(problems.len() >= 2, "multiple validation problems");
+                    let expected =
+                        format!("The current values are invalid.\n{}", problems.join("\n"));
+                    let text = normalized_text(status);
+                    assert_eq!(text, expected);
+                    let lines: Vec<&str> = text.split('\n').collect();
+                    assert_eq!(lines[0], "The current values are invalid.");
+                    assert_eq!(lines.len(), problems.len() + 1);
+                    for (line, problem) in lines[1..].iter().zip(problems.iter()) {
+                        assert_eq!(line, problem);
+                    }
+                    assert!(
+                        !*message_shown.lock_recover(),
+                        "no message box for validation"
+                    );
+                    assert!(!state.done.get());
+                    // SAFETY: hwnd is live.
+                    assert_ne!(unsafe { IsWindow(hwnd) }, 0);
+                    // SAFETY: the test button is a live child of hwnd.
+                    assert_ne!(unsafe { IsWindowEnabled(test_button) }, 0);
+                },
+            );
+        }
+
+        #[test]
+        fn status_area_grows_for_long_text_and_scrolls_past_the_max() {
+            let _reset = SeamReset::new();
+            let mut dialog_plan = plan(Mode::Add, Some("Sales"));
+            dialog_plan.values = values(&[("Server", "db")]);
+            let long_message = (0..30)
+                .map(|index| format!("line {index}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut tester = ScriptedConnectionTester::new([
+                TestOutcome::Success,
+                TestOutcome::Failed {
+                    sql_state: None,
+                    message: long_message.clone(),
+                },
+            ]);
+            let mut enumerator = ScriptedEnumerator::new(Vec::<EnumerateOutcome>::new());
+            with_dialog(
+                &dialog_plan,
+                &mut tester,
+                &mut enumerator,
+                "status_grow",
+                700,
+                |hwnd, state| {
+                    let status = state.status.get();
+                    click(hwnd, TEST_ID);
+                    let line_height = state.line_height.get();
+                    let short_height = state.status_height.get();
+                    assert_eq!(short_height, line_height, "short status is one line");
+                    let short_client = client_size(hwnd).1;
+                    assert_eq!(short_client, state.button_y.get() + CONTROL_HEIGHT + MARGIN);
+                    let status_rect = relative_rect(hwnd, status);
+                    assert_eq!(status_rect.top, state.status_top.get());
+                    assert_eq!(status_rect.bottom, state.status_top.get() + short_height);
+                    assert!(
+                        state.status_top.get()
+                            >= state.enum_top.get() + state.enum_band_height.get()
+                    );
+                    assert!(state.status_top.get() + short_height <= state.button_y.get());
+                    let button_rect = relative_rect(hwnd, state.terminal.get());
+                    assert!(status_rect.bottom <= button_rect.top);
+
+                    click(hwnd, TEST_ID);
+                    let long_height = state.status_height.get();
+                    assert_eq!(long_height, MAX_STATUS_LINES * line_height);
+                    assert!(long_height > short_height);
+                    let long_client = client_size(hwnd).1;
+                    assert!(long_client > short_client, "window grows with the status");
+                    assert_eq!(long_client, state.button_y.get() + CONTROL_HEIGHT + MARGIN);
+                    assert_ne!(style_of(status) & WS_VSCROLL, 0, "scrollable past the max");
+                    let expected = format!("Connection failed: {long_message}");
+                    assert_eq!(normalized_text(status), expected);
+                    let status_rect = relative_rect(hwnd, status);
+                    assert_eq!(status_rect.top, state.status_top.get());
+                    assert_eq!(status_rect.bottom, state.status_top.get() + long_height);
+                    assert!(
+                        state.status_top.get()
+                            >= state.enum_top.get() + state.enum_band_height.get()
+                    );
+                    assert!(state.status_top.get() + long_height <= state.button_y.get());
+                    let button_rect = relative_rect(hwnd, state.terminal.get());
+                    assert!(status_rect.bottom <= button_rect.top);
+                },
+            );
+        }
+
+        #[test]
+        fn controls_share_height_and_edge_treatment() {
+            let _reset = SeamReset::new();
+            let dialog_plan = plan(Mode::Add, Some("Sales"));
+            let (mut tester, mut enumerator) = scripted();
+            with_dialog(
+                &dialog_plan,
+                &mut tester,
+                &mut enumerator,
+                "control_heights",
+                700,
+                |hwnd, state| {
+                    let controls = state.controls.borrow().clone();
+                    for control in &controls {
+                        let input_rect = relative_rect(hwnd, control.input);
+                        let input_height = input_rect.bottom - input_rect.top;
+                        let style = style_of(control.input);
+                        let exstyle = ex_style_of(control.input);
+                        match control.kind {
+                            ControlKind::Checkbox => {
+                                assert_eq!(input_height, CONTROL_HEIGHT);
+                            }
+                            ControlKind::Dropdown => {
+                                // SAFETY: the combo is a live child of hwnd.
+                                let closed = unsafe {
+                                    SendMessageW(control.input, CB_GETITEMHEIGHT, usize::MAX, 0)
+                                } as i32;
+                                assert_eq!(closed, CONTROL_HEIGHT);
+                                assert_ne!(style & WS_BORDER, 0);
+                                assert_eq!(exstyle & WS_EX_CLIENTEDGE, 0);
+                            }
+                            _ => {
+                                assert_eq!(input_height, CONTROL_HEIGHT);
+                                assert_ne!(style & WS_BORDER, 0);
+                                assert_eq!(exstyle & WS_EX_CLIENTEDGE, 0);
+                            }
+                        }
+                        if !control.label.is_null() {
+                            let label_rect = relative_rect(hwnd, control.label);
+                            assert_eq!(label_rect.top, input_rect.top);
+                            assert_eq!(label_rect.bottom, input_rect.bottom);
+                            assert_eq!(
+                                label_rect.top + label_rect.bottom,
+                                input_rect.top + input_rect.bottom,
+                                "label vertically centered against input"
+                            );
+                        }
+                    }
+                    let name_edit_rect = relative_rect(hwnd, state.name_edit.get());
+                    let name_label_rect = relative_rect(hwnd, state.name_label.get());
+                    assert_eq!(name_edit_rect.bottom - name_edit_rect.top, CONTROL_HEIGHT);
+                    assert_eq!(name_label_rect.top, name_edit_rect.top);
+                    assert_eq!(name_label_rect.bottom, name_edit_rect.bottom);
+
+                    for button in [state.terminal.get(), state.cancel.get(), state.test.get()] {
+                        let rect = relative_rect(hwnd, button);
+                        assert_eq!(rect.bottom - rect.top, CONTROL_HEIGHT);
+                    }
+                    for control in state.enum_controls.borrow().iter() {
+                        let rect = relative_rect(hwnd, control.button);
+                        assert_eq!(rect.bottom - rect.top, CONTROL_HEIGHT);
+                        let list_rect = relative_rect(hwnd, control.list);
+                        let list_style = style_of(control.list);
+                        assert_ne!(list_style & WS_BORDER, 0);
+                        assert_eq!(ex_style_of(control.list) & WS_EX_CLIENTEDGE, 0);
+                        assert!(list_rect.bottom - list_rect.top > CONTROL_HEIGHT);
+                    }
+                },
+            );
+        }
+
+        #[test]
+        fn checkbox_carries_its_label_next_to_the_input_column() {
+            let _reset = SeamReset::new();
+            let dialog_plan = plan(Mode::Add, Some("Sales"));
+            let (mut tester, mut enumerator) = scripted();
+            with_dialog(
+                &dialog_plan,
+                &mut tester,
+                &mut enumerator,
+                "checkbox_label",
+                700,
+                |hwnd, state| {
+                    let controls = state.controls.borrow().clone();
+                    let checkbox = controls
+                        .iter()
+                        .find(|control| control.kind == ControlKind::Checkbox)
+                        .expect("bool field");
+                    assert!(checkbox.label.is_null(), "no separate STATIC label");
+                    assert_eq!(class_name_of(checkbox.input), "Button");
+                    let style = style_of(checkbox.input);
+                    assert_eq!(style & BS_TYPEMASK, BS_AUTOCHECKBOX);
+                    assert_ne!(style & WS_TABSTOP, 0);
+                    assert_eq!(normalized_text(checkbox.input), "Encrypt");
+                    let rect = relative_rect(hwnd, checkbox.input);
+                    assert_eq!(rect.left, state.input_x.get());
+                    assert_eq!(
+                        rect.left,
+                        MARGIN + state.label_column_width.get() + LABEL_GAP
+                    );
+                    assert_eq!(rect.bottom - rect.top, CONTROL_HEIGHT);
+                    // SAFETY: the checkbox is a live child of hwnd.
+                    assert_ne!(unsafe { IsWindowEnabled(checkbox.input) }, 0);
+                },
+            );
+
+            let mut disabled_plan = plan(Mode::Add, Some("Sales"));
+            disabled_plan.required_only = true;
+            let (mut tester, mut enumerator) = scripted();
+            with_dialog(
+                &disabled_plan,
+                &mut tester,
+                &mut enumerator,
+                "checkbox_disabled",
+                700,
+                |_hwnd, state| {
+                    let controls = state.controls.borrow().clone();
+                    let checkbox = controls
+                        .iter()
+                        .find(|control| control.kind == ControlKind::Checkbox)
+                        .expect("bool field");
+                    // SAFETY: the checkbox is a live child of the dialog.
+                    assert_eq!(unsafe { IsWindowEnabled(checkbox.input) }, 0);
+                },
+            );
+        }
+
+        #[test]
+        fn single_group_hides_the_tab_control_and_multi_group_shows_a_page() {
+            let _reset = SeamReset::new();
+            let shipped = schema::Schema::parse(include_str!("../../../config/setup-schema.json"))
+                .expect("shipped schema");
+            let mut single_plan = plan(Mode::Add, Some("Sales"));
+            single_plan.schema = shipped;
+            let (mut tester, mut enumerator) = scripted();
+            with_dialog(
+                &single_plan,
+                &mut tester,
+                &mut enumerator,
+                "single_group",
+                700,
+                |hwnd, state| {
+                    let tab = state.tab.get();
+                    assert!(!is_visible(tab), "single group hides the tab control");
+                    assert_eq!(state.tab_height.get(), 0);
+                    assert_eq!(state.page_top.get(), MARGIN);
+                    let name_edit_rect = relative_rect(hwnd, state.name_edit.get());
+                    assert_eq!(name_edit_rect.top, MARGIN);
+                    let controls = state.controls.borrow().clone();
+                    let first_input = relative_rect(hwnd, controls[0].input);
+                    assert_eq!(first_input.top, MARGIN + NAME_HEIGHT + PADDING);
+                },
+            );
+
+            let multi_plan = plan(Mode::Add, Some("Sales"));
+            let (mut tester, mut enumerator) = scripted();
+            with_dialog(
+                &multi_plan,
+                &mut tester,
+                &mut enumerator,
+                "multi_group",
+                700,
+                |hwnd, state| {
+                    let tab = state.tab.get();
+                    assert!(is_visible(tab), "multi group shows the tab control");
+                    assert_eq!(state.tab_height.get(), TAB_HEIGHT);
+                    assert_eq!(state.page_top.get(), MARGIN + TAB_HEIGHT + MARGIN);
+                    let tab_rect = relative_rect(hwnd, tab);
+                    let mut display = RECT {
+                        left: tab_rect.left,
+                        top: tab_rect.top,
+                        right: tab_rect.right,
+                        bottom: tab_rect.bottom,
+                    };
+                    // SAFETY: tab is live and display is a valid in/out rect.
+                    unsafe {
+                        SendMessageW(tab, TCM_ADJUSTRECT, 0, &mut display as *mut RECT as LPARAM);
+                    }
+                    let width = client_size(hwnd).0;
+                    assert!(display.left <= MARGIN, "display left encloses page");
+                    assert!(
+                        display.right >= width - MARGIN,
+                        "display right encloses page"
+                    );
+                    assert!(
+                        display.top <= state.page_top.get(),
+                        "display top encloses page"
+                    );
+                    assert!(
+                        display.bottom >= state.field_top.get() + state.field_page.get(),
+                        "display bottom encloses field page"
+                    );
+                    let name_edit_rect = relative_rect(hwnd, state.name_edit.get());
+                    assert!(
+                        name_edit_rect.left >= display.left
+                            && name_edit_rect.right <= display.right
+                    );
+                    assert!(
+                        name_edit_rect.top >= display.top
+                            && name_edit_rect.bottom <= display.bottom
+                    );
+                    let controls = state.controls.borrow().clone();
+                    for control in &controls {
+                        let rect = relative_rect(hwnd, control.input);
+                        assert!(rect.left >= display.left && rect.right <= display.right);
+                        assert!(rect.top >= display.top);
+                        let bottom = if control.kind == ControlKind::Dropdown {
+                            rect.top + CONTROL_HEIGHT
+                        } else {
+                            rect.bottom
+                        };
+                        assert!(bottom <= display.bottom);
+                    }
+
+                    let first_client = client_size(hwnd).1;
+                    let first_page = state.field_page.get();
+                    // SAFETY: tab and hwnd are live; the header outlives the
+                    // synchronous message.
+                    unsafe {
+                        SendMessageW(tab, TCM_SETCURSEL, 1, 0);
+                        let mut header: NMHDR = std::mem::zeroed();
+                        header.code = TCN_SELCHANGE;
+                        SendMessageW(hwnd, WM_NOTIFY, 0, &header as *const NMHDR as LPARAM);
+                    }
+                    let second_client = client_size(hwnd).1;
+                    let second_page = state.field_page.get();
+                    assert!(second_page < first_page, "second tab has fewer fields");
+                    assert!(
+                        second_client < first_client,
+                        "window resized to the new content height"
+                    );
+                    assert_eq!(
+                        second_client,
+                        state.button_y.get() + CONTROL_HEIGHT + MARGIN
+                    );
+                },
+            );
+        }
+
+        #[test]
+        fn list_button_uses_the_ellipsis_character() {
+            let _reset = SeamReset::new();
+            let dialog_plan = plan(Mode::Add, Some("Sales"));
+            let (mut tester, mut enumerator) = scripted();
+            with_dialog(
+                &dialog_plan,
+                &mut tester,
+                &mut enumerator,
+                "list_ellipsis",
+                700,
+                |_hwnd, state| {
+                    let enum_controls = state.enum_controls.borrow().clone();
+                    assert_eq!(enum_controls.len(), 2);
+                    for control in &enum_controls {
+                        // SAFETY: the button is a live child of the dialog.
+                        let text = unsafe { window_text(control.button) };
+                        assert_eq!(text, "List\u{2026}");
+                        assert_ne!(text, "List...");
+                    }
+                },
+            );
         }
     }
 }
@@ -4541,7 +6522,82 @@ mod tests {
         assert!(enumerator.observed().is_empty());
         assert!(model.enumeration_available(EnumerateScope::Databases));
         assert!(model.enumeration_available(EnumerateScope::Schemas));
-        assert_eq!(model.enumeration_status_text(), "No list requested.");
+        assert_eq!(model.enumeration_status_text(), "");
+
+        let mut plan = plan(Mode::Add, Some("Sales"));
+        plan.values = values(&[("Server", "db")]);
+        let (calls, enum_status_visible) = super::win32::render_probe(&plan);
+        assert_eq!(calls, 0, "render sends no enumerate probe");
+        assert!(!enum_status_visible, "idle enumeration status is hidden");
+    }
+
+    #[test]
+    fn enumeration_status_text_is_silent_for_idle_and_complete_lists() {
+        let idle = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        assert_eq!(idle.enumeration_status_text(), "");
+
+        let mut complete = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let mut enumerator = ScriptedEnumerator::new([EnumerateOutcome::Enumerated {
+            names: vec!["Sales".to_owned()],
+            truncated: false,
+        }]);
+        complete.enumerate(EnumerateScope::Databases, &mut enumerator);
+        assert_eq!(complete.enumeration_status_text(), "");
+
+        let mut truncated = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let mut enumerator = ScriptedEnumerator::new([EnumerateOutcome::Enumerated {
+            names: vec!["Sales".to_owned()],
+            truncated: true,
+        }]);
+        truncated.enumerate(EnumerateScope::Databases, &mut enumerator);
+        assert_eq!(
+            truncated.enumeration_status_text(),
+            "Databases: more exist."
+        );
+
+        let mut unsupported = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let mut enumerator = ScriptedEnumerator::new([EnumerateOutcome::Unsupported]);
+        unsupported.enumerate(EnumerateScope::Schemas, &mut enumerator);
+        assert_eq!(
+            unsupported.enumeration_status_text(),
+            "Schemas list is not available."
+        );
+
+        let mut failed_state = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let mut enumerator = ScriptedEnumerator::new([EnumerateOutcome::Failed {
+            sql_state: Some("IM002".to_owned()),
+            message: "missing configuration".to_owned(),
+        }]);
+        failed_state.enumerate(EnumerateScope::Databases, &mut enumerator);
+        assert_eq!(
+            failed_state.enumeration_status_text(),
+            "Databases list failed (IM002): missing configuration"
+        );
+
+        let mut failed_plain = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let mut enumerator = ScriptedEnumerator::new([EnumerateOutcome::Failed {
+            sql_state: None,
+            message: "missing configuration".to_owned(),
+        }]);
+        failed_plain.enumerate(EnumerateScope::Databases, &mut enumerator);
+        assert_eq!(
+            failed_plain.enumeration_status_text(),
+            "Databases list failed: missing configuration"
+        );
+
+        let mut redacted = model_with(
+            Mode::Add,
+            Some("Sales"),
+            &[("Server", "db"), ("PWD", "hunter2")],
+        );
+        let mut enumerator = ScriptedEnumerator::new([EnumerateOutcome::Failed {
+            sql_state: None,
+            message: "the value hunter2 was rejected".to_owned(),
+        }]);
+        redacted.enumerate(EnumerateScope::Databases, &mut enumerator);
+        let text = redacted.enumeration_status_text();
+        assert_eq!(text, "Databases list failed: the value *** was rejected");
+        assert!(!text.contains("hunter2"), "{text}");
     }
 
     #[test]
