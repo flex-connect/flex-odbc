@@ -74,14 +74,16 @@ ODBC-specific subclasses inside ISO classes: `01S00`/`01S02` (class `01`),
 `42S01`/`42S02` (class `42`), and `HY095`/`HYT00`/`HYT01` (class `HY`).
 
 The host's current `"ODBC 3.0"` for class `HY` is therefore a deviation from
-the reference. It is recorded as a documented deviation in
+the reference. Before this ADR it was recorded as a documented deviation in
 `docs/test-specs/phase-10/wire-evolution.md` Part 3 and
 `docs/test-specs/phase-5/sql-get-diag-field-record-fields.md` ("Conflicts /
-pending" and "Resolved / out of scope" item 2), with the owner decision
-tracked as `DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`. The
-host's timeout mapping uses `HYT00` and `HYT01` (ADR 0002, ADR 0007), so the
-decision affects the class origin of the host's own timeout records as well as
-any sidecar `HY` state.
+pending" and "Resolved / out of scope" item 2); the spec updates in this task
+now record the ADR 0035 decision with the implementation follow-up pending.
+The owner decision is tracked as
+`DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`. The host's timeout
+mapping uses `HYT00` and `HYT01` (ADR 0002, ADR 0007), so the decision affects
+the class origin of the host's own timeout records as well as any sidecar
+`HY` state.
 
 ## Decision
 
