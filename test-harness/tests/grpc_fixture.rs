@@ -177,6 +177,7 @@ fn mock_serves_the_lifecycle_with_report_and_pid() {
         Expectations {
             report: true,
             pidfile: true,
+            mock: true,
         },
     );
 
@@ -559,6 +560,7 @@ fn a_stale_transport_tls_ca_is_ignored() {
         Expectations {
             report: true,
             pidfile: true,
+            mock: true,
         },
     );
 }

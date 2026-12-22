@@ -24,6 +24,7 @@ fn process_lifecycle() {
         Expectations {
             report: true,
             pidfile: true,
+            mock: true,
         },
     );
 
