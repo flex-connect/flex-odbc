@@ -2850,6 +2850,32 @@ function Invoke-ToolingSelfTests {
         Set-Content -LiteralPath $prefixQueue -Value ($noFixtureQueue | ConvertTo-Json -Depth 12) -Encoding utf8
         $guard = Test-DeliveryGuard 'freeze-no-commit'
         Assert-TlTrue ((-not $guard.Ok) -and ([string]$guard.Message) -eq 'fixture freeze: no recorded fixture commit (fixture-committed event has no commit)') 'delivery-guard-freeze-prefix' ("expected one prefix on a bare reason; got $($guard.Message)")
+
+        # A task whose declared touches overlap no frozen path (for example an
+        # ADR task touching only docs/adr/) has no fixture commit to freeze and
+        # must pass the delivery guard.
+        $adrTask = [pscustomobject]@{
+            id = 'freeze-adr'; title = 'freeze-adr'; status = 'claimed'; stage = 'reviewed'
+            attempts = 1; queue = 1; branch = 'feat/prefix'; claimed_at = '2026-12-12T00:00:00Z'
+            claimed_by_pid = 1234; last_error = $null; notes = ''; progress = @()
+            touches = @('docs/adr/')
+        }
+        $adrQueue = [pscustomobject]@{ version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @($adrTask) }
+        Set-Content -LiteralPath $prefixQueue -Value ($adrQueue | ConvertTo-Json -Depth 12) -Encoding utf8
+        $guard = Test-DeliveryGuard 'freeze-adr'
+        Assert-TlTrue $guard.Ok 'delivery-guard-no-frozen-touch' ("expected the guard to pass; got Ok=$($guard.Ok) Message=$($guard.Message)")
+
+        # A touch that overlaps a frozen path still requires a fixture commit.
+        $specTask = [pscustomobject]@{
+            id = 'freeze-spec'; title = 'freeze-spec'; status = 'claimed'; stage = 'reviewed'
+            attempts = 1; queue = 1; branch = 'feat/prefix'; claimed_at = '2026-12-12T00:00:00Z'
+            claimed_by_pid = 1234; last_error = $null; notes = ''; progress = @()
+            touches = @('docs/test-specs/phase-3/')
+        }
+        $specQueue = [pscustomobject]@{ version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @($specTask) }
+        Set-Content -LiteralPath $prefixQueue -Value ($specQueue | ConvertTo-Json -Depth 12) -Encoding utf8
+        $guard = Test-DeliveryGuard 'freeze-spec'
+        Assert-TlTrue ((-not $guard.Ok) -and ([string]$guard.Message) -eq 'fixture freeze: no recorded fixture commit (fixture-committed event has no commit)') 'delivery-guard-frozen-touch' ("expected a fixture-freeze block; got Ok=$($guard.Ok) Message=$($guard.Message)")
     } finally {
         $script:RepoRoot = $savedPrefixRepoRoot
         $script:QueuePath = $savedPrefixQueuePath
@@ -4124,6 +4150,29 @@ function Invoke-FixtureFreezeSelfTests {
         $r = Test-FixtureFreezeForTask $toolingTask $repo
         Assert-FfTrue ($r.Ok -and $r.Skipped) 'fixture-freeze-tooling-skip' ("expected skipped/ok; got Ok=$($r.Ok) Skipped=$($r.Skipped) Reason=$($r.Reason)")
         Write-Host 'PASS fixture-freeze-tooling-skip'
+
+        # A task whose declared touches overlap no frozen path (for example an
+        # ADR task touching only docs/adr/) has no fixture commit to freeze.
+        $adrTask = New-FfTask 'ff-adr' 'reviewed' @()
+        $adrTask | Add-Member -NotePropertyName touches -NotePropertyValue @('docs/adr/')
+        $r = Test-FixtureFreezeForTask $adrTask $repo
+        Assert-FfTrue ($r.Ok -and $r.Skipped -and $r.Reason -eq 'task touches no frozen path') 'fixture-freeze-no-frozen-touch' ("expected skipped/ok; got Ok=$($r.Ok) Skipped=$($r.Skipped) Reason=$($r.Reason)")
+        Write-Host 'PASS fixture-freeze-no-frozen-touch'
+
+        # A touch that overlaps a frozen path still requires a fixture commit.
+        foreach ($frozenCase in @(
+                @{ Name = 'spec'; Touches = @('docs/test-specs/phase-3/') },
+                @{ Name = 'broad-docs'; Touches = @('docs/') },
+                @{ Name = 'baseline'; Touches = @('test-data/expected/function-baselines.json') },
+                @{ Name = 'scenario'; Touches = @('tools/sqlserver-baseline/Scenarios/Foo.cs') },
+                @{ Name = 'empty'; Touches = @() }
+            )) {
+            $frozenTask = New-FfTask ("ff-frozen-" + $frozenCase.Name) 'reviewed' @()
+            $frozenTask | Add-Member -NotePropertyName touches -NotePropertyValue @($frozenCase.Touches)
+            $r = Test-FixtureFreezeForTask $frozenTask $repo
+            Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'no recorded fixture commit (fixture-committed event has no commit)') ("fixture-freeze-frozen-touch-" + $frozenCase.Name) ("expected fail closed; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        }
+        Write-Host 'PASS fixture-freeze-frozen-touch'
 
         $noEvent = New-FfTask 'ff-no-event' 'reviewed' @()
         $r = Test-FixtureFreezeForTask $noEvent $repo
