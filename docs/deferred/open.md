@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-22-sqlsetpos-follow-up-refresh-failure-tests — SQLSetPos cross-page UPDATE follow-up REFRESH failure branches have no host-local tests — open
+- Function: SQLSetPos
+- Needed: a mock `set-pos` hook that can fail the follow-up `set_pos` REFRESH request (empty page, operation error/`NoData`, unexpected reply, transport/timeout, cursor closed) plus a cross-page UPDATE scenario covering those branches; the mock `set-pos` mode currently has no hook to fail the second request.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-sqlsetpos-follow-up-refresh-failure-tests`
+
 ### DEF-2026-12-22-claude-rules-odbc-behavior-sqlsetpos-positioning — `.claude/rules/odbc-behavior.md` `SQLSetPos` bullet still says UPDATE/DELETE positioning is open — open
 - Function: docs
 - Needed: an operator edit to `.claude/rules/odbc-behavior.md` replacing the `SQLSetPos` bullet's open-positioning fragment with the implemented behavior (every operation positions on `RowNumber`; UPDATE refreshes the buffered row from the updated rowset element); the lane cannot write `.claude/`. Draft: `docs/agent-changes/sqlsetpos-positioning-rule.md`.

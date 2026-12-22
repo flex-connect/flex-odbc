@@ -761,7 +761,7 @@ fn set_pos_reply(reply: SetPosReply<'_>) -> SQLRETURN {
                 // buffers are the application's SQLBindCol contract.
                 let update_code =
                     unsafe { set_pos_update_row(stmt, env, dbc, stmt_id, absolute, values) };
-                if update_code == SQL_ERROR {
+                if !matches!(update_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
                     // SAFETY: the status array is the application's contract.
                     unsafe { write_row_status(stmt, row_number, SQL_ROW_ERROR) };
                     return SQL_ERROR;
@@ -901,10 +901,11 @@ unsafe fn set_pos_refresh_row(
 /// existing `set_pos` REFRESH operation for the target absolute row; the
 /// cursor is not held across the round trip, and the application's bound
 /// buffers are left alone (they already hold the values it supplied for the
-/// UPDATE). A follow-up failure maps like any other `set_pos` reply: an
-/// operation error through `handle_statement_operation`/`handle_operation`, a
-/// transport or timeout failure through `request_failure`/`finish_dbc`; the
-/// caller marks the row status `SQL_ROW_ERROR` and returns `SQL_ERROR`.
+/// UPDATE). A follow-up failure maps like any other `set_pos` reply: a
+/// `NoData` reply (the target row left the snapshot) is `HY109`, an operation
+/// error goes through `handle_statement_operation`/`handle_operation`, and a
+/// transport or timeout failure goes through `request_failure`/`finish_dbc`;
+/// the caller marks the row status `SQL_ROW_ERROR` and returns `SQL_ERROR`.
 ///
 /// # Safety
 ///
@@ -990,7 +991,18 @@ unsafe fn set_pos_update_row(
             result_set.cursor.replace_rowset_row(row, absolute);
             return_code
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
+        Ok(response::Body::Operation(operation)) => {
+            if operation_status(&operation) == OperationStatus::NoData {
+                stmt.diags().set(
+                    SqlState::InvalidCursorPosition,
+                    0,
+                    "Invalid cursor position: the target row is no longer in the snapshot",
+                );
+                SQL_ERROR
+            } else {
+                handle_statement_operation(stmt, &operation)
+            }
+        }
         Ok(_) => {
             stmt.diags()
                 .unexpected_reply(SqlState::GeneralError, "SQLSetPos");
