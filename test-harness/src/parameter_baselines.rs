@@ -344,8 +344,14 @@ pub fn load(path: &Path) -> Result<ParameterBaselineDocument, String> {
 
 /// Every parameter case, validated and with each typed value parsed.
 pub fn parameter_cases() -> Result<Vec<ParameterCase>, String> {
-    let document = load(&parameter_baselines_path())?;
-    validate(&document)?;
+    parameter_cases_from(&parameter_baselines_path())
+}
+
+/// Every parameter case loaded from `path`, validated and with each typed
+/// value parsed.
+pub fn parameter_cases_from(path: &Path) -> Result<Vec<ParameterCase>, String> {
+    let document = load(path)?;
+    validate_at(&document, path)?;
     document
         .cases
         .into_iter()
@@ -383,19 +389,21 @@ pub fn parameter_cases() -> Result<Vec<ParameterCase>, String> {
         .collect()
 }
 
+#[cfg(test)]
 fn validate(document: &ParameterBaselineDocument) -> Result<(), String> {
+    validate_at(document, &parameter_baselines_path())
+}
+
+fn validate_at(document: &ParameterBaselineDocument, path: &Path) -> Result<(), String> {
     if document.schema_version != PARAMETER_SCHEMA_VERSION {
         return Err(format!(
             "{}: unsupported schemaVersion {}; expected {PARAMETER_SCHEMA_VERSION}",
-            parameter_baselines_path().display(),
+            path.display(),
             document.schema_version
         ));
     }
     if document.cases.is_empty() {
-        return Err(format!(
-            "{}: no parameter cases",
-            parameter_baselines_path().display()
-        ));
+        return Err(format!("{}: no parameter cases", path.display()));
     }
 
     let mut names = BTreeSet::new();

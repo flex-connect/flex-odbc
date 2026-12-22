@@ -5,9 +5,11 @@ use std::process::ExitCode;
 
 use flex_odbc_test_harness::grpc_conformance;
 use flex_odbc_test_harness::{
-    ConnectionInputs, DllTrustRootsGuard, DriverMode, configured_sidecar_commands,
-    connection_inputs_from_env, dm, parse_dsn_key, resolve_connections, target_dir,
+    BaselinePaths, ConnectionInputs, DllTrustRootsGuard, DriverMode, baseline_dir_from_env,
+    configured_sidecar_commands, connection_inputs_from_env, dm, parse_dsn_key, parse_sidecar_env,
+    resolve_connections, target_dir, validate_baseline_dir,
 };
+use flex_odbc_test_harness::{query_baselines, setup_sql};
 
 fn main() -> ExitCode {
     match run() {
@@ -43,6 +45,9 @@ fn run() -> Result<bool, String> {
     let mut parameters_connection_string: Option<String> = None;
     let mut dsn_keys: Vec<(String, String)> = Vec::new();
     let mut user_dsn: Option<String> = None;
+    let mut baseline_dir: Option<PathBuf> = None;
+    let mut setup_sql_path: Option<PathBuf> = None;
+    let mut sidecar_env: Vec<(String, String)> = Vec::new();
     let mut args = std::env::args().skip(1);
 
     while let Some(argument) = args.next() {
@@ -127,6 +132,20 @@ fn run() -> Result<bool, String> {
             }
             "--user-dsn" => {
                 user_dsn = Some(args.next().ok_or("--user-dsn needs a name")?);
+            }
+            "--baseline-dir" => {
+                baseline_dir = Some(PathBuf::from(
+                    args.next().ok_or("--baseline-dir needs a directory")?,
+                ));
+            }
+            "--setup-sql" => {
+                setup_sql_path = Some(PathBuf::from(
+                    args.next().ok_or("--setup-sql needs a file path")?,
+                ));
+            }
+            "--sidecar-env" => {
+                let value = args.next().ok_or("--sidecar-env needs KEY=VALUE")?;
+                sidecar_env.push(parse_sidecar_env(&value)?);
             }
             "-h" | "--help" => {
                 print_usage();
@@ -249,6 +268,12 @@ fn run() -> Result<bool, String> {
         ));
     }
 
+    let baseline_override = baseline_dir.or_else(baseline_dir_from_env);
+    if let Some(dir) = &baseline_override {
+        validate_baseline_dir(dir)?;
+    }
+    let baseline_paths = BaselinePaths::resolve(baseline_override.as_deref());
+
     if do_dm {
         if mode.is_some() {
             return Err(format!(
@@ -317,6 +342,21 @@ fn run() -> Result<bool, String> {
                 return Err(format!("{flag} is not valid with --dm\n\n{}", usage()));
             }
         }
+        if setup_sql_path.is_some() {
+            return Err(format!(
+                "--setup-sql cannot be combined with --dm\n\n{}",
+                usage()
+            ));
+        }
+        if !sidecar_env.is_empty() {
+            return Err(format!(
+                "--sidecar-env cannot be combined with --dm\n\n{}",
+                usage()
+            ));
+        }
+        query_baselines::load_query_cases(&baseline_paths.query).map_err(|error| {
+            format!("--baseline-dir {}: {error}", baseline_paths.query.display())
+        })?;
         let Some(dsn) = dsn else {
             return Err(format!("--dm needs --dsn <name>\n\n{}", usage()));
         };
@@ -329,13 +369,33 @@ fn run() -> Result<bool, String> {
         };
         return Ok(match dm_config_failure {
             Some(shape) => dm::run_config_failure(shape, &dsn).succeeded(),
-            None => dm::run(&dsn).succeeded(),
+            None => dm::run_with_baselines(&dsn, &baseline_paths.query).succeeded(),
         });
     }
 
     if dsn.is_some() {
         return Err(format!("--dsn is only valid with --dm\n\n{}", usage()));
     }
+
+    if !sidecar_env.is_empty() && !explicit_sidecar {
+        return Err(
+            "--sidecar-env requires an explicit --sidecar flag; the in-process server and an environment-provided list are not addressed by --sidecar-env"
+                .to_owned(),
+        );
+    }
+    let loaded_setup_sql = match &setup_sql_path {
+        Some(path) => {
+            if !queries && !parameters {
+                return Err(format!(
+                    "--setup-sql requires a query-bearing or parameter-bearing run (the unified form, --queries, or --parameters)\n\n{}",
+                    usage()
+                ));
+            }
+            Some(setup_sql::load_setup_sql(path)?)
+        }
+        None => None,
+    };
+    let sidecar_env = dedupe_sidecar_env(&sidecar_env);
 
     let env_inputs = connection_inputs_from_env();
     let inputs = ConnectionInputs {
@@ -367,11 +427,29 @@ fn run() -> Result<bool, String> {
         scenario_names: &scenario_names,
         connections: &resolved.strings,
         user_dsn: resolved.user_dsn.as_ref(),
+        baselines: &baseline_paths,
+        setup_sql: loaded_setup_sql.as_deref(),
+        sidecar_env: &sidecar_env,
     };
     if commands.is_empty() {
         return grpc_conformance::run_cli(&mode, &selection);
     }
     grpc_conformance::run_cli_sidecars(&mode, &commands, &selection)
+}
+
+/// Apply `--sidecar-env` in argument order with ASCII case-insensitive keys;
+/// a later duplicate key wins and its last spelling is kept.
+fn dedupe_sidecar_env(pairs: &[(String, String)]) -> Vec<(String, String)> {
+    let mut deduped = Vec::new();
+    for (index, (key, value)) in pairs.iter().enumerate() {
+        let shadowed = pairs[index + 1..]
+            .iter()
+            .any(|(later, _)| later.eq_ignore_ascii_case(key));
+        if !shadowed {
+            deduped.push((key.clone(), value.clone()));
+        }
+    }
+    deduped
 }
 
 /// Inject the minted server certificate into the DLL the Driver Manager loads.
@@ -424,10 +502,13 @@ fn newest_driver_dll() -> Option<PathBuf> {
 
 fn usage() -> &'static str {
     "Usage: flex-odbc-test-harness [--library | --dll <path>]
-       [--sidecar <command>]... [--allow-unsupported] [--strict-acceptance]
+       [--sidecar <command>]... [--sidecar-env KEY=VALUE]...
+       [--allow-unsupported] [--strict-acceptance]
        [--case <name>]... [--scenario <name>]...
+       [--baseline-dir <dir>] [--setup-sql <file>]
        flex-odbc-test-harness --dm --dsn <name> [--dm-config-failure <missing|unusable>]
                               [--test-trust-dll <path> --test-trust-roots <pem>]
+                              [--baseline-dir <dir>]
 
 With no tier flag, one run executes every tier in order: the SDK conformance
 lifecycle (connect, reconnect, disconnect, SQLConnect, non-ASCII, free) as
@@ -446,6 +527,19 @@ strict sidecar (the mock, the Java sample, and the in-process CSV server).
 With --case, the query tier runs only the named query cases in fixture order;
 every name must match exactly. With --scenario, the function replay runs only
 the named baseline scenarios in fixture order; every name must match exactly.
+With --baseline-dir (or FLEX_ODBC_HARNESS_BASELINE_DIR; the flag wins and an
+empty environment value counts as unset), the query, parameter, function, and
+--dm query baselines load from <dir>/{query,parameter,function}-baselines.json
+instead of the checked-in files; sample CSVs stay in the resolved data_dir().
+The directory and each selected tier's file are validated before any server
+starts. With --setup-sql, the file's statements run once per driver/server
+iteration after the lifecycle and replay and before the query or parameter
+tier, using the resolved queries connection string; a query- or
+parameter-bearing run is required and --dm is rejected. With --sidecar-env,
+repeatable KEY=VALUE pairs are added to every --sidecar child process,
+overriding inherited values; key matching is ASCII case-insensitive and a later
+duplicate wins. Values are never printed or logged. --sidecar-env requires an
+explicit --sidecar and is rejected with --dm.
 With --strict-acceptance, the unified run verifies the counts it derives from
 the loaded fixtures (lifecycle passed; replay passed and pending equal to the
 coverage, with zero failures and skips; every query and parameter case passed)
@@ -486,6 +580,39 @@ with one it starts each command once as a gRPC server.
                        channel). Each command is started once with freshly
                        minted PKI and a token, and the lifecycle and every
                        selected tier run against it.
+  --sidecar-env KEY=VALUE
+                       Repeatable; add an environment variable to every child
+                       process spawned from --sidecar, overriding inherited
+                       values. Split at the first '=' (an empty value or values
+                       containing '=' are allowed). A missing '=' or empty key
+                       is a usage error naming --sidecar-env and KEY=VALUE
+                       without echoing the value. Keys match ASCII
+                       case-insensitively and a later duplicate wins with its
+                       last spelling. Values are never printed or logged. Legal
+                       only with an explicit --sidecar and rejected with --dm.
+  --baseline-dir <dir>
+                       Load query-baselines.json, parameter-baselines.json, and
+                       function-baselines.json from <dir> instead of
+                       test-data/expected/; sample CSVs stay in the resolved
+                       data_dir(). FLEX_ODBC_HARNESS_BASELINE_DIR supplies the
+                       same directory (empty counts as unset); the flag wins.
+                       The directory must exist and be a directory, and every
+                       selected tier's file must exist, be readable, and parse.
+                       Errors name --baseline-dir and the offending path, and
+                       validation runs before any server starts. Unselected
+                       tier files are not required.
+  --setup-sql <file>   Optional data-seeding statements executed once per
+                       driver/server iteration after the lifecycle and replay
+                       and before the query or parameter tier, using the
+                       resolved queries connection string. Split on top-level
+                       semicolons; single-quoted literals, double-quoted and
+                       bracketed identifiers, and -- and /* */ comments do not
+                       split. Requires a query- or parameter-bearing run and is
+                       rejected with --dm. A missing, unreadable, empty, or
+                       comment-only file is a usage error naming --setup-sql.
+                       Prints SUMMARY tier=setup passed=<n> failed=<0|1>.
+                       Statement or connect failures print FAIL lines with
+                       diagnostics and skip the query/parameter tiers.
   --dm                 Run the Driver Manager lifecycle through odbc32.dll:
                        allocate the environment, set SQL_ATTR_ODBC_VERSION,
                        allocate and connect the DBC with SQLConnectW, then run

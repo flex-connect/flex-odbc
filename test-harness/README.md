@@ -7,7 +7,7 @@ implement is in
 [docs/developer/sidecar-guide.md](../docs/developer/sidecar-guide.md).
 
 ```
-cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--case <name>]... [--scenario <name>]... [--strict-acceptance] [--sidecar <command>]...
+cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--case <name>]... [--scenario <name>]... [--strict-acceptance] [--baseline-dir <dir>] [--setup-sql <file>] [--sidecar-env KEY=VALUE]... [--sidecar <command>]...
 ```
 
 Connection strings are configurable per tier for real-driver runs:
@@ -104,6 +104,62 @@ query tier, and the parameter tier.
   parameter case passed). Rejected with a tier alias, `--case`, `--scenario`,
   `--allow-unsupported`, or `--dm`.
 
+### Driver options
+
+- `--baseline-dir <dir>` / `FLEX_ODBC_HARNESS_BASELINE_DIR` — load
+  `query-baselines.json`, `parameter-baselines.json`, and
+  `function-baselines.json` from `<dir>` instead of `test-data/expected/`.
+  Every harness baseline load uses the override: the query tier, the parameter
+  tier, the function replay, and the `--dm` query coverage. Sample data
+  (`customers.csv`, `orders.csv`, `FLEX_ODBC_SAMPLE_DATA`) is not overridden;
+  it stays in the resolved `data_dir()`. The environment variable's empty value
+  counts as unset and the CLI flag wins over it. Validation runs before any
+  server starts: `<dir>` must exist and be a directory, and each selected
+  tier's file must exist, be readable, and parse/validate with the existing
+  loader (`--case`/`--scenario` selection and `--strict-acceptance` counts use
+  the overridden documents). Unselected tier files are not required, so a
+  partial override directory works for a subset run. Errors name
+  `--baseline-dir` and the offending path. The harness never writes to the
+  override directory or the checked-in baselines.
+- `--setup-sql <file>` — optional data-seeding statements executed once per
+  driver/server iteration (once in `run_cli`, once per `--sidecar` command)
+  after the lifecycle and replay tiers and immediately before the query tier
+  (or before the parameter tier when the query tier is not selected). Rejected
+  unless the run is query- or parameter-bearing, and rejected with `--dm`. The
+  file must exist, be readable, and contain at least one statement; missing,
+  unreadable, empty, and comment-only files are usage errors naming
+  `--setup-sql`. Statements split on top-level `;` outside single-quoted
+  literals (`''` escapes a quote), double-quoted identifiers (`""` escapes a
+  quote), bracketed identifiers, `--` line comments, and `/* ... */` block
+  comments; comments inside a statement stay verbatim, empty or comment-only
+  segments are skipped, and an unterminated construct swallows the rest of the
+  text. Execution connects with the resolved queries connection string
+  (`selection.connections.queries`, including `--queries-connection-string`,
+  base, environment, and `--user-dsn`), runs each statement with ANSI
+  `SQLExecDirect` and `SQL_NTS` (accepting `SQL_SUCCESS`,
+  `SQL_SUCCESS_WITH_INFO`, and `SQL_NO_DATA`), closes the cursor with
+  `SQLFreeStmt(SQL_CLOSE)`, frees the statement, and disconnects and frees
+  handles at the end. Output is `SUMMARY tier=setup passed=<n> failed=0` on
+  success. A statement failure prints `FAIL  setup statement <1-based index>`
+  with the driver diagnostics, `SUMMARY tier=setup passed=<n> failed=1`, skips
+  the query/parameter tiers, and exits non-zero; a connect failure prints
+  `FAIL  setup connect` with the DBC diagnostics and `SUMMARY tier=setup
+  passed=0 failed=1`. Without `--setup-sql` there is no setup connection and no
+  `SUMMARY tier=setup` line.
+- `--sidecar-env KEY=VALUE` — repeatable; adds an environment variable to every
+  child process spawned from `--sidecar`, overriding inherited values (the
+  rest of the environment, including `FLEX_ODBC_SAMPLE_DATA`, still reaches
+  the child). Split at the first `=`: the value may be empty or contain `=`. A
+  pair without `=` or with an empty key is a usage error naming
+  `--sidecar-env` and `KEY=VALUE`; the error never echoes the value or the
+  malformed argument. Duplicate keys match ASCII case-insensitively, are
+  applied in argument order, and a later duplicate wins with its last spelling.
+  Rejected with `--dm`, and rejected when no explicit `--sidecar` flag is
+  present (including the in-process CSV path and commands supplied only through
+  `FLEX_ODBC_CONFORMANCE_SIDECARS`). The harness's own process environment is
+  not modified, and values are never printed or logged in errors, usage,
+  `--help`, or run output.
+
 The deprecated single-tier aliases (`--replay`, `--queries`, `--parameters`)
 are hidden from `--help` but still accepted; each selects exactly its own tier
 and they may combine. The unified form replaces them.
@@ -122,6 +178,7 @@ addition to the human `PASS`/`FAIL`/`PEND` output:
 ```text
 SUMMARY tier=lifecycle passed=<n> failed=<n>
 SUMMARY tier=replay passed=<n> failed=<n> pending=<n> skipped=<n>
+SUMMARY tier=setup passed=<n> failed=<n>
 SUMMARY tier=queries passed=<n> failed=<n>
 SUMMARY tier=parameters passed=<n> failed=<n>
 ```
