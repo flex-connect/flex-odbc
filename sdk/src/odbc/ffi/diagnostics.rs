@@ -1467,7 +1467,8 @@ mod tests {
         // SQLGetInfo(SQL_DATA_SOURCE_NAME) agrees with SQL_DIAG_SERVER_NAME.
         match info::get_info(&dbc, 2) {
             Ok(InfoValue::Text(name)) => assert_eq!(name, "db.example"),
-            other => panic!("expected SQL_DATA_SOURCE_NAME text, got {other:?}"),
+            Ok(_) => panic!("expected SQL_DATA_SOURCE_NAME text, got a different value"),
+            Err(_) => panic!("expected SQL_DATA_SOURCE_NAME text, got an error"),
         }
 
         // A statement and an explicit descriptor inherit the connection's

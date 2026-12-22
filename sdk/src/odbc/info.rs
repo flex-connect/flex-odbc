@@ -2160,7 +2160,8 @@ mod tests {
                     assert_eq!(state, "HYC00");
                     assert_eq!(message, "not supported");
                 }
-                other => panic!("expected a sidecar failure, got {other:?}"),
+                Ok(_) => panic!("expected a sidecar failure, got a success"),
+                Err(_) => panic!("expected a sidecar failure, got a different error"),
             },
         );
     }
@@ -2385,7 +2386,8 @@ mod tests {
                     assert_eq!(state, "HYC00");
                     assert_eq!(message, "not supported");
                 }
-                other => panic!("expected a sidecar failure, got {other:?}"),
+                Ok(_) => panic!("expected a sidecar failure, got a success"),
+                Err(_) => panic!("expected a sidecar failure, got a different error"),
             },
         );
     }
