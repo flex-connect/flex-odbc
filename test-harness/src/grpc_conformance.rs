@@ -858,8 +858,12 @@ fn probe_declarations(server: &GrpcCommandServer) -> Result<Vec<String>, String>
 ///
 /// A repeated name selects its case once. Any unmatched name is an error that
 /// lists every unmatched name in argument order.
-fn select_query_cases(case_names: &[String]) -> Result<Vec<query_baselines::QueryCase>, String> {
-    let cases = query_baselines::query_cases()?;
+fn select_query_cases(
+    path: &Path,
+    case_names: &[String],
+) -> Result<Vec<query_baselines::QueryCase>, String> {
+    let cases = query_baselines::load_query_cases(path)
+        .map_err(|error| format!("--baseline-dir {}: {error}", path.display()))?;
     if case_names.is_empty() {
         return Ok(cases);
     }
@@ -967,6 +971,9 @@ pub struct RunSelection<'a> {
     pub scenario_names: &'a [String],
     pub connections: &'a ConnectionStrings,
     pub user_dsn: Option<&'a UserDsnSeed>,
+    pub baselines: &'a crate::BaselinePaths,
+    pub setup_sql: Option<&'a [String]>,
+    pub sidecar_env: &'a [(String, String)],
 }
 
 /// The counts the strict acceptance run derives once from the loaded fixtures.
@@ -982,13 +989,36 @@ struct StrictExpectation {
 pub fn run_cli(mode: &DriverMode, selection: &RunSelection<'_>) -> Result<bool, String> {
     // Selection and unmatched-name checks precede any server start.
     let cases = if selection.queries {
-        Some(select_query_cases(selection.case_names)?)
+        Some(select_query_cases(
+            &selection.baselines.query,
+            selection.case_names,
+        )?)
     } else {
         None
     };
     let document = if selection.replay {
-        let document = function_baselines::load(&function_baselines::baselines_path())?;
+        let document =
+            function_baselines::load(&selection.baselines.function).map_err(|error| {
+                format!(
+                    "--baseline-dir {}: {error}",
+                    selection.baselines.function.display()
+                )
+            })?;
         Some(select_scenarios(document, selection.scenario_names)?)
+    } else {
+        None
+    };
+    let parameter_cases = if selection.parameters {
+        Some(
+            parameter_baselines::parameter_cases_from(&selection.baselines.parameter).map_err(
+                |error| {
+                    format!(
+                        "--baseline-dir {}: {error}",
+                        selection.baselines.parameter.display()
+                    )
+                },
+            )?,
+        )
     } else {
         None
     };
@@ -1071,6 +1101,15 @@ pub fn run_cli(mode: &DriverMode, selection: &RunSelection<'_>) -> Result<bool, 
         );
         all_passed &= summary.failed.is_empty();
     }
+    if let Some(statements) = selection.setup_sql
+        && !crate::setup_sql::run_setup_statements(
+            driver.as_ref(),
+            &selection.connections.queries,
+            statements,
+        )
+    {
+        return Ok(false);
+    }
     if let Some(cases) = &cases {
         let outcomes = query_baseline_replay::run_query_cases_with(
             driver.as_ref(),
@@ -1095,11 +1134,10 @@ pub fn run_cli(mode: &DriverMode, selection: &RunSelection<'_>) -> Result<bool, 
         println!("SUMMARY tier=queries passed={passed} failed={failed}");
         all_passed &= failed == 0;
     }
-    if selection.parameters {
-        let cases = parameter_baselines::parameter_cases()?;
+    if let Some(cases) = &parameter_cases {
         let outcomes = parameter_baseline_replay::run_parameter_cases_with(
             driver.as_ref(),
-            &cases,
+            cases,
             &selection.connections.parameters,
         );
         let (_, failed) = print_parameter_outcomes(outcomes);
@@ -1200,18 +1238,36 @@ pub fn run_cli_sidecars(
 
     // Selection and unmatched-name checks precede starting any sidecar.
     let document = if selection.replay {
-        let document = function_baselines::load(&function_baselines::baselines_path())?;
+        let document =
+            function_baselines::load(&selection.baselines.function).map_err(|error| {
+                format!(
+                    "--baseline-dir {}: {error}",
+                    selection.baselines.function.display()
+                )
+            })?;
         Some(select_scenarios(document, selection.scenario_names)?)
     } else {
         None
     };
     let cases = if selection.queries {
-        Some(select_query_cases(selection.case_names)?)
+        Some(select_query_cases(
+            &selection.baselines.query,
+            selection.case_names,
+        )?)
     } else {
         None
     };
     let parameter_cases = if selection.parameters {
-        Some(parameter_baselines::parameter_cases()?)
+        Some(
+            parameter_baselines::parameter_cases_from(&selection.baselines.parameter).map_err(
+                |error| {
+                    format!(
+                        "--baseline-dir {}: {error}",
+                        selection.baselines.parameter.display()
+                    )
+                },
+            )?,
+        )
     } else {
         None
     };
@@ -1237,7 +1293,7 @@ pub fn run_cli_sidecars(
     for command in commands {
         let env = EnvGuard::new();
         env.set(crate::SAMPLE_DATA_ENV, data_dir());
-        let server = GrpcCommandServer::start(command)
+        let server = GrpcCommandServer::start_with_env(command, selection.sidecar_env)
             .map_err(|error| format!("could not start {command}: {error}"))?;
         // The declared list comes from the sidecar's own hello reply, on the
         // harness's own channel. It is never a checked-in manifest or an
@@ -1372,7 +1428,18 @@ pub fn run_cli_sidecars(
                 summary.skipped.len(),
             ));
         }
-        if let Some(cases) = &cases {
+        let mut setup_failed = false;
+        if let Some(statements) = selection.setup_sql
+            && !crate::setup_sql::run_setup_statements(
+                driver.as_ref(),
+                &selection.connections.queries,
+                statements,
+            )
+        {
+            command_passed = false;
+            setup_failed = true;
+        }
+        if !setup_failed && let Some(cases) = &cases {
             println!("queries against: {command}");
             let outcomes = query_baseline_replay::run_query_cases_with(
                 driver.as_ref(),
@@ -1398,7 +1465,7 @@ pub fn run_cli_sidecars(
             command_passed &= failed == 0;
             query_counts = Some((passed, failed));
         }
-        if let Some(cases) = &parameter_cases {
+        if !setup_failed && let Some(cases) = &parameter_cases {
             println!("parameters against: {command}");
             let (passed, failed) =
                 print_parameter_outcomes(parameter_baseline_replay::run_parameter_cases_with(

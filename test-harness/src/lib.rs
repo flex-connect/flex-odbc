@@ -39,6 +39,7 @@ pub mod parameter_baseline_replay;
 pub mod parameter_baselines;
 pub mod query_baseline_replay;
 pub mod query_baselines;
+pub mod setup_sql;
 
 use flex_odbc::odbc::convert::types::{CType, SQL_C_WCHAR, SQL_VARCHAR};
 pub use flex_odbc::odbc::ffi::*;
@@ -165,6 +166,66 @@ pub fn parse_dsn_key(text: &str) -> Result<(String, String), String> {
     };
     if key.trim().is_empty() {
         return Err("--dsn-key expects a non-empty KEY in KEY=VALUE".to_owned());
+    }
+    Ok((key.to_owned(), value.to_owned()))
+}
+
+/// Environment variable overriding the harness baseline directory.
+pub const BASELINE_DIR_ENV: &str = "FLEX_ODBC_HARNESS_BASELINE_DIR";
+
+/// The three baseline file paths a harness run loads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaselinePaths {
+    pub query: PathBuf,
+    pub parameter: PathBuf,
+    pub function: PathBuf,
+}
+
+impl BaselinePaths {
+    /// Resolve the baseline files from an override directory, or the checked-in
+    /// `data_dir()/expected` directory when none is given.
+    pub fn resolve(override_dir: Option<&Path>) -> Self {
+        let dir = match override_dir {
+            Some(dir) => dir.to_path_buf(),
+            None => crate::query_baselines::data_dir().join("expected"),
+        };
+        Self {
+            query: dir.join("query-baselines.json"),
+            parameter: dir.join("parameter-baselines.json"),
+            function: dir.join("function-baselines.json"),
+        }
+    }
+}
+
+/// Read the baseline directory override from the environment; an empty value
+/// counts as unset.
+pub fn baseline_dir_from_env() -> Option<PathBuf> {
+    std::env::var_os(BASELINE_DIR_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Validate that `dir` exists and is a directory.
+///
+/// The error names `--baseline-dir` and the offending path.
+pub fn validate_baseline_dir(dir: &Path) -> Result<(), String> {
+    let metadata = std::fs::metadata(dir)
+        .map_err(|error| format!("--baseline-dir {}: {error}", dir.display()))?;
+    if !metadata.is_dir() {
+        return Err(format!("--baseline-dir {}: not a directory", dir.display()));
+    }
+    Ok(())
+}
+
+/// Parse one `--sidecar-env KEY=VALUE` pair without echoing the value.
+///
+/// The split is at the first `=`, so the value may be empty or contain `=`.
+pub fn parse_sidecar_env(text: &str) -> Result<(String, String), String> {
+    let Some((key, value)) = text.split_once('=') else {
+        return Err("--sidecar-env expects KEY=VALUE".to_owned());
+    };
+    if key.is_empty() {
+        return Err("--sidecar-env expects a non-empty KEY in KEY=VALUE".to_owned());
     }
     Ok((key.to_owned(), value.to_owned()))
 }

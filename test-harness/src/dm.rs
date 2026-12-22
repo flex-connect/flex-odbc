@@ -70,7 +70,7 @@ impl ConfigFailureShape {
 #[cfg(windows)]
 pub use config_failure::run_config_failure;
 #[cfg(windows)]
-pub use windows::{DiagnosticRecord, DriverManager, run};
+pub use windows::{DiagnosticRecord, DriverManager, run, run_with_baselines};
 
 #[cfg(windows)]
 mod config_failure;
@@ -89,7 +89,14 @@ pub fn run_config_failure(_shape: ConfigFailureShape, _dsn: &str) -> Outcome {
 
 /// Run the Driver Manager connect lifecycle and query coverage.
 #[cfg(not(windows))]
-pub fn run(_dsn: &str) -> Outcome {
+pub fn run(dsn: &str) -> Outcome {
+    run_with_baselines(dsn, &crate::BaselinePaths::resolve(None).query)
+}
+
+/// Run the Driver Manager connect lifecycle and query coverage against the
+/// query baselines at `query_baselines`.
+#[cfg(not(windows))]
+pub fn run_with_baselines(_dsn: &str, _query_baselines: &std::path::Path) -> Outcome {
     skip("the Driver Manager tier requires Windows".to_owned())
 }
 
@@ -1134,6 +1141,12 @@ mod windows {
     /// unset, exactly as a sidecar spawn does. The driver reads its values from
     /// the registered `ODBCINST.INI` driver key.
     pub fn run(dsn: &str) -> Outcome {
+        run_with_baselines(dsn, &crate::BaselinePaths::resolve(None).query)
+    }
+
+    /// Run the environment -> connect -> query coverage -> disconnect -> free
+    /// flow with the query baselines loaded from `query_baselines`.
+    pub fn run_with_baselines(dsn: &str, query_baselines: &std::path::Path) -> Outcome {
         if std::env::var_os(SAMPLE_DATA_ENV).is_none() {
             // SAFETY: the harness run is sequential and the driver's sidecar
             // inherits this variable.
@@ -1223,7 +1236,7 @@ mod windows {
         }
         println!("PASS  SQLGetInfo(SQL_DRIVER_ODBC_VER) = {value}");
 
-        let cases = match crate::query_baselines::query_cases() {
+        let cases = match crate::query_baselines::load_query_cases(query_baselines) {
             Ok(cases) => cases,
             Err(error) => {
                 println!("FAIL query baselines: {error}");

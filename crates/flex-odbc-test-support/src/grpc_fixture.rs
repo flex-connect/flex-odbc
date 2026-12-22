@@ -314,15 +314,20 @@ fn grpc_flags(paths: &Paths, bind: &str) -> Vec<String> {
     ]
 }
 
-fn spawn_child(command: &str, flags: &[String]) -> Result<Child, String> {
+fn spawn_child(command: &str, flags: &[String], env: &[(String, String)]) -> Result<Child, String> {
     let mut tokens = split_command_line(command)?;
     let program = tokens.remove(0);
-    Command::new(program)
+    let mut child = Command::new(program);
+    child
         .args(tokens)
         .args(flags)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in env {
+        child.env(key, value);
+    }
+    child
         .spawn()
         .map_err(|error| format!("spawn {command:?}: {error}"))
 }
@@ -662,7 +667,7 @@ fn handle_connection(
     if exit_on_free_env {
         flags.push("--exit-on-free-env".to_owned());
     }
-    let mut child = match spawn_child(command, &flags) {
+    let mut child = match spawn_child(command, &flags, &[]) {
         Ok(child) => child,
         Err(error) => {
             eprintln!("grpc fixture: {error}");
@@ -716,11 +721,18 @@ impl GrpcCommandServer {
     /// Mint material, start `command` with the gRPC flags, and wait for its
     /// listening line.
     pub fn start(command: &str) -> Result<Self, String> {
+        Self::start_with_env(command, &[])
+    }
+
+    /// Like [`start`](Self::start), adding `env` pairs to the child process's
+    /// environment. The pairs override inherited values for the child only;
+    /// this process's environment is not modified.
+    pub fn start_with_env(command: &str, env: &[(String, String)]) -> Result<Self, String> {
         let dir = tempfile::tempdir().map_err(|error| format!("tempdir: {error}"))?;
         let material = Material::generate();
         let paths = write_material(dir.path(), &material)?;
         let flags = grpc_flags(&paths, "127.0.0.1:0");
-        let mut child = spawn_child(command, &flags)?;
+        let mut child = spawn_child(command, &flags, env)?;
         // The command server exposes no capture; the local tail bounds the
         // pre-listening lines used for the startup error message.
         let tail = StderrTail::new();
