@@ -365,6 +365,13 @@ scenario; all are host-only SDK conformance tests in
 - `set_pos_update_rowset_one_refreshes_buffered_row` - fix scenario: rowset 1,
   fetch row 1, bind 42, UPDATE 1 -> `SQL_SUCCESS`, `SQLGetData(1)` = 42 without
   REFRESH.
+- `set_pos_update_row_wise_with_bind_offset_reads_target_element` - fix
+  scenario: rowset 2, row-wise binding (stride 16) with a bind offset cell of 8
+  and base addresses 8 bytes into padded arrays, fetch rows 1-2, set element 1
+  to 42; UPDATE 2 -> status `[SUCCESS, UPDATED]`, `ROW_NUMBER` 2,
+  `SQLGetData(1)` = 42 (element 1, not element 0); POSITION 1 then
+  `SQLGetData(1)` = 1. Covers the row-wise and bind-offset addressing of
+  `sqlsetpos-positioning.md` consequence 2.
 
 ## Expected outcomes
 
@@ -400,6 +407,7 @@ no SQL Server capture.
 | `set_pos_update_positions_on_row_and_refreshes_buffered_row` | UPDATE `SQL_SUCCESS`, status `[SUCCESS, UPDATED]`, `ROW_NUMBER` 2, `SQLGetData` 42; POSITION 1 then `SQLGetData` 1 |
 | `set_pos_delete_positions_on_deleted_row` | DELETE `SQL_SUCCESS`, status `[SUCCESS, DELETED]`, `ROW_NUMBER` `SQL_ERROR`/`HY109`, `SQLGetData` `SQL_ERROR`/`HY109` |
 | `set_pos_update_rowset_one_refreshes_buffered_row` | UPDATE `SQL_SUCCESS`, `SQLGetData` 42 |
+| `set_pos_update_row_wise_with_bind_offset_reads_target_element` | UPDATE `SQL_SUCCESS`, status `[SUCCESS, UPDATED]`, `ROW_NUMBER` 2, `SQLGetData` 42; POSITION 1 then `SQLGetData` 1 |
 
 ## Replay plan
 
@@ -416,10 +424,10 @@ no SQL Server capture.
   scenario and no capture, so no `function_baseline_replay.rs` change.
 - **Assertions**: direct conformance assertions; `step_matches` does not apply.
 - **Per-scenario outcome**: the original 23 scenarios landed with the Phase 9
-  `SQLSetPos` slice and are green. The three positioning/refresh fix scenarios
+  `SQLSetPos` slice and are green. The four positioning/refresh fix scenarios
   are frozen in `docs/test-specs/phase-9/sqlsetpos-positioning.md`: they are
-  red against the landed host and are expected green once the fix task
-  `sqlsetpos-positioning` lands; none is pending after that.
+  green once the fix task `sqlsetpos-positioning` lands; none is pending after
+  that.
 
 ## Conflicts / pending
 

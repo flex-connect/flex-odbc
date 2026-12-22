@@ -1334,6 +1334,133 @@ fn set_pos_update_rowset_one_refreshes_buffered_row() {
     teardown(env, dbc, stmt);
 }
 
+/// `SQL_UPDATE` reads the bound column at the row-wise, bind-offset-shifted
+/// element for `RowNumber` (rowset buffer element `RowNumber - 1`), not
+/// element 0 (sqlsetpos-positioning.md consequence 2).
+#[test]
+fn set_pos_update_row_wise_with_bind_offset_reads_target_element() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    set_rowset_size(stmt, 2);
+    // Row-wise binding with stride 16 and a bind offset cell of 8: the bound
+    // base addresses sit 8 bytes into padded arrays, so element 0 is at
+    // base + 8 and element 1 at base + 8 + 16.
+    const STRIDE: isize = 16;
+    const OFFSET: isize = 8;
+    let mut data = [0i32; 12];
+    let mut indicators = [0isize; 8];
+    let mut offset: SQLLEN = OFFSET;
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ROW_BIND_TYPE, STRIDE),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_BIND_OFFSET_PTR,
+            std::ptr::addr_of_mut!(offset).cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    // Base addresses 8 bytes into the padded arrays: data index 2 (8 bytes)
+    // and indicator index 1 (8 bytes).
+    // SAFETY: both arrays outlive the binding and hold the offset-shifted
+    // elements.
+    let base_data = unsafe { data.as_mut_ptr().add(2) };
+    // SAFETY: as above, for the indicator array.
+    let base_indicators = unsafe { indicators.as_mut_ptr().add(1) };
+    assert_eq!(bind_slong(stmt, base_data, base_indicators), SQL_SUCCESS);
+    let mut status = [SQL_ROW_NOROW; 2];
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_STATUS_PTR,
+            status.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        exec_query(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_NEXT, 0),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    // Element 0 is data index 4 (base 2 + offset 2) and indicator index 2;
+    // element 1 is data index 8 (base 2 + offset 2 + stride 4) and indicator
+    // index 4.
+    assert_eq!(data[4], 1);
+    assert_eq!(data[8], 2);
+    assert_eq!(
+        [data[2], data[6]],
+        [0, 0],
+        "the unshifted element addresses stay untouched"
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+
+    data[8] = 42;
+    indicators[4] = 0;
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "update: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_UPDATED]);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 2));
+
+    // The host read element 1, not element 0.
+    let (return_code, value, _) = get_data_slong(stmt, 1);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(value, 42);
+
+    // Row 1's element was untouched and remains readable.
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS
+    );
+    let (return_code, value, _) = get_data_slong(stmt, 1);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(value, 1);
+    assert_eq!(data[4], 1);
+
+    teardown(env, dbc, stmt);
+}
+
 #[test]
 fn set_pos_concurrency_without_capability() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(

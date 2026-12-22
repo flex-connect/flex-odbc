@@ -129,6 +129,15 @@ static cursor, `SQL_CONCUR_LOCK`, mock sidecar `set-pos` mode.
   bind 42, `SQLSetPos(SQL_UPDATE, 1)` -> `SQL_SUCCESS`, status
   `[SQL_ROW_UPDATED]`, `SQLGetData(1, SQL_C_SLONG)` (no `SQL_REFRESH`) ->
   `SQL_SUCCESS` with 42.
+- `set_pos_update_row_wise_with_bind_offset_reads_target_element` - rowset 2,
+  row-wise binding (`SQL_ATTR_ROW_BIND_TYPE` 16) with a bind offset cell of 8
+  and base addresses 8 bytes into padded arrays; fetch rows 1-2 (element 0 at
+  base + 8, element 1 at base + 8 + 16), set element 1 to 42, `SQLSetPos(
+  SQL_UPDATE, 2)` -> `SQL_SUCCESS`, status `[SQL_ROW_SUCCESS,
+  SQL_ROW_UPDATED]`, `SQL_ATTR_ROW_NUMBER` -> `SQL_SUCCESS` with 2,
+  `SQLGetData(1)` -> `SQL_SUCCESS` with 42 (element 1, not element 0); then
+  `SQLSetPos(SQL_POSITION, 1)` and `SQLGetData(1)` -> `SQL_SUCCESS` with 1.
+  Covers consequence 2's row-wise and bind-offset addressing.
 - `get_data_block_rowset_deleted_other_row_is_hy109` - revised existing test in
   `test-harness/tests/statement_get_data.rs`: static, rowset 2, `NEXT`,
   `SQLSetPos(SQL_DELETE, 2)` -> `SQL_SUCCESS`; `SQLGetData(1)` ->
@@ -141,6 +150,7 @@ static cursor, `SQL_CONCUR_LOCK`, mock sidecar `set-pos` mode.
 | `set_pos_update_positions_on_row_and_refreshes_buffered_row` | UPDATE `SQL_SUCCESS`, status `[SUCCESS, UPDATED]`, `ROW_NUMBER` 2, `SQLGetData` 42; `SQL_POSITION 1` then `SQLGetData` 1 |
 | `set_pos_delete_positions_on_deleted_row` | DELETE `SQL_SUCCESS`, status `[SUCCESS, DELETED]`, `ROW_NUMBER` `SQL_ERROR`/`HY109`, `SQLGetData` `SQL_ERROR`/`HY109` |
 | `set_pos_update_rowset_one_refreshes_buffered_row` | UPDATE `SQL_SUCCESS`, status `[UPDATED]`, `SQLGetData` 42 |
+| `set_pos_update_row_wise_with_bind_offset_reads_target_element` | UPDATE `SQL_SUCCESS`, status `[SUCCESS, UPDATED]`, `ROW_NUMBER` 2, `SQLGetData` 42; `SQL_POSITION 1` then `SQLGetData` 1 |
 | `get_data_block_rowset_deleted_other_row_is_hy109` | DELETE `SQL_SUCCESS`, `SQLGetData` `SQL_ERROR`/`HY109` |
 
 ## Replay plan
@@ -153,15 +163,17 @@ static cursor, `SQL_CONCUR_LOCK`, mock sidecar `set-pos` mode.
   (`flex_odbc_test_harness::*`) calling `SQLSetPos`, `SQLGetStmtAttr`,
   `SQLGetData`, `SQLBindCol`, and `SQLFetchScroll` directly.
 - **Replay test location and filter**: `test-harness/tests/statement_set_pos.rs`
-  (three `set_pos_*` tests) and `test-harness/tests/statement_get_data.rs` (the
+  (four `set_pos_*` tests) and `test-harness/tests/statement_get_data.rs` (the
   revised `get_data_block_rowset_deleted_other_row_is_hy109`), run with
   `--test-threads=1`.
 - **`PENDING_REPLAY` entries added or removed**: none. No baseline scenario and
   no capture, so no `function_baseline_replay.rs` change.
 - **Assertions**: direct conformance assertions; `step_matches` does not apply.
-- **Per-scenario outcome**: all four are red against the current host and are
-  expected green once the coder lands the positioning and update-refresh fix;
-  none is pending after that.
+- **Per-scenario outcome**: all five are red against the pre-fix host and are
+  green once the positioning and update-refresh fix lands; none is pending
+  after that. The row-wise bind-offset scenario
+  `set_pos_update_row_wise_with_bind_offset_reads_target_element` is green
+  against the `f3d047a4` implementation.
 
 ## Conflicts / pending
 
