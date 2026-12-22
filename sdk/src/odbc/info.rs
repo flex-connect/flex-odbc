@@ -118,6 +118,7 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
     match info_type {
         SQL_DBMS_NAME | SQL_DBMS_VER => forward(dbc, info_type),
         SQL_TXN_CAPABLE => txn_capable(dbc),
+        SQL_USER_NAME => user_name(dbc),
         // The connection's stored server name, recorded at the connect attempt;
         // empty when unknown. It is host-owned and never crosses the wire.
         SQL_DATA_SOURCE_NAME => Ok(InfoValue::Text(dbc.server_name())),
@@ -272,8 +273,8 @@ fn defined_format(info_type: SQLUSMALLINT) -> Option<InfoFormat> {
             InfoFormat::YesNo
         }
         // Other character.
-        2 | 6 | 7 | 10 | 13 | 14 | 16 | 17 | 18 | 29 | 38 | 39 | 40 | 41 | 42 | 45 | 47 | 77
-        | 89 | 94 | 171 | 10000 | 10004 => InfoFormat::Text,
+        2 | 6 | 7 | 10 | 13 | 14 | 16 | 17 | 18 | 29 | 38 | 39 | 40 | 41 | 42 | 45 | 77 | 89
+        | 94 | 171 | 10000 | 10004 | SQL_USER_NAME => InfoFormat::Text,
         // SQLUSMALLINT.
         0 | 1 | 9 | 15 | 22 | 23 | 24 | 28 | 30 | 31 | 32 | 33 | 34 | 35 | 74 | 75 | 84 | 85
         | 88 | 93 | 97 | 98 | 99 | 100 | 101 | 106 | 107 | 114 | 116 | 10005 | SQL_TXN_CAPABLE => {
@@ -300,8 +301,8 @@ fn defined_format(info_type: SQLUSMALLINT) -> Option<InfoFormat> {
 
 /// The `ODBCINST.INI` `SqlGetInfo.<InfoTypeName>` spellings the host accepts,
 /// including the ODBC 2.0 aliases that share an id. The values [`host_value`]
-/// answers itself plus `SQL_TXN_CAPABLE` are overridable; a name outside this
-/// table is not an override.
+/// answers itself plus `SQL_TXN_CAPABLE` and `SQL_USER_NAME` are overridable;
+/// a name outside this table is not an override.
 pub(crate) const INFO_OVERRIDE_NAMES: &[(&str, SQLUSMALLINT)] = &[
     ("SQL_ACTIVE_STATEMENTS", SQL_ACTIVE_STATEMENTS),
     (
@@ -398,11 +399,13 @@ pub(crate) const INFO_OVERRIDE_NAMES: &[(&str, SQLUSMALLINT)] = &[
     ("SQL_MAX_STATEMENT_LEN", SQL_MAX_STATEMENT_LEN),
     ("SQL_SQL92_PREDICATES", SQL_SQL92_PREDICATES),
     ("SQL_TXN_CAPABLE", SQL_TXN_CAPABLE),
+    ("SQL_USER_NAME", SQL_USER_NAME),
 ];
 
 /// The numeric InfoType an override name resolves to (the host-owned set plus
-/// `SQL_TXN_CAPABLE`). The name is matched ASCII case-insensitively; a name
-/// outside [`INFO_OVERRIDE_NAMES`] is not an override.
+/// `SQL_TXN_CAPABLE` and `SQL_USER_NAME`). The name is matched ASCII
+/// case-insensitively; a name outside [`INFO_OVERRIDE_NAMES`] is not an
+/// override.
 pub(crate) fn override_info_type(name: &str) -> Option<SQLUSMALLINT> {
     INFO_OVERRIDE_NAMES
         .iter()
@@ -883,6 +886,51 @@ fn txn_capable(dbc: &Connection) -> Result<InfoValue, InfoError> {
     }
 }
 
+/// Resolve `SQL_USER_NAME` (ADR 0037).
+///
+/// The per-driver override is consulted before the sidecar value and the
+/// fallback on every call. Without the sidecar's `supports_user_name` bit the
+/// host answers the reference's inapplicable-default empty string without a
+/// request. With the bit, the first successful reply is cached on the
+/// connection and reused; a failure or malformed reply caches nothing.
+fn user_name(dbc: &Connection) -> Result<InfoValue, InfoError> {
+    if let Some(value) = dbc.info_override(SQL_USER_NAME) {
+        return Ok(value);
+    }
+    if !dbc.capabilities().supports_user_name {
+        return Ok(InfoValue::Text(String::new()));
+    }
+    if let Some(value) = dbc.cached_user_name() {
+        return Ok(InfoValue::Text(value));
+    }
+    let env = dbc.env();
+    match env.request_with_refresh(
+        dbc,
+        |connection_id| {
+            request::Body::GetInfo(GetInfoRequest {
+                connection_id,
+                info_type: u32::from(SQL_USER_NAME),
+            })
+        },
+        dbc.attributes().connection_timeout(),
+    ) {
+        Ok(response::Body::GetInfo(reply)) if reply.success => match reply.value {
+            Some(get_info_response::Value::Text(text)) => {
+                dbc.cache_user_name(&text);
+                Ok(InfoValue::Text(text))
+            }
+            Some(get_info_response::Value::Number(_)) | None => Err(InfoError::Malformed),
+        },
+        Ok(response::Body::GetInfo(reply)) => Err(InfoError::Sidecar {
+            state: reply.sql_state,
+            message: reply.error_message,
+            diagnostics: reply.diagnostics,
+        }),
+        Ok(_) => Err(InfoError::Malformed),
+        Err(error) => Err(InfoError::Transport(error)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1305,8 +1353,8 @@ mod tests {
             assert_eq!(override_info_type(name), Some(*info_type), "{name}");
         }
 
-        // Exactly the host-owned set plus the forwarded SQL_TXN_CAPABLE, with
-        // no id missing and no extra id.
+        // Exactly the host-owned set plus the forwarded SQL_TXN_CAPABLE and
+        // SQL_USER_NAME, with no id missing and no extra id.
         let host_owned: std::collections::BTreeSet<SQLUSMALLINT> = (0..=u16::MAX)
             .filter(|info_type| host_value(*info_type).is_some())
             .collect();
@@ -1314,9 +1362,11 @@ mod tests {
             INFO_OVERRIDE_NAMES.iter().map(|(_, id)| *id).collect();
         let mut expected = host_owned;
         expected.insert(SQL_TXN_CAPABLE);
+        expected.insert(SQL_USER_NAME);
         assert_eq!(spelled, expected);
-        assert_eq!(spelled.len(), 72);
-        assert_eq!(INFO_OVERRIDE_NAMES.len(), 77);
+        assert_eq!(spelled.len(), 73);
+        assert_eq!(INFO_OVERRIDE_NAMES.len(), 78);
+        assert_eq!(override_info_type("SQL_USER_NAME"), Some(SQL_USER_NAME));
 
         for name in [
             "SQL_NOT_A_REAL_NAME",
@@ -1853,6 +1903,40 @@ mod tests {
         replies: Vec<response::Body>,
         body: impl FnOnce(&Connection, &std::sync::Arc<std::sync::atomic::AtomicUsize>),
     ) {
+        with_sidecar_capabilities(
+            SidecarCapabilities {
+                supports_txn_capable: advertised,
+                ..Default::default()
+            },
+            overrides,
+            replies,
+            body,
+        );
+    }
+
+    fn with_user_name_sidecar(
+        advertised: bool,
+        overrides: Vec<(SQLUSMALLINT, InfoValue)>,
+        replies: Vec<flex_odbc_proto::GetInfoResponse>,
+        body: impl FnOnce(&Connection, &std::sync::Arc<std::sync::atomic::AtomicUsize>),
+    ) {
+        with_sidecar_capabilities(
+            SidecarCapabilities {
+                supports_user_name: advertised,
+                ..Default::default()
+            },
+            overrides,
+            replies.into_iter().map(response::Body::GetInfo).collect(),
+            body,
+        );
+    }
+
+    fn with_sidecar_capabilities(
+        capabilities: SidecarCapabilities,
+        overrides: Vec<(SQLUSMALLINT, InfoValue)>,
+        replies: Vec<response::Body>,
+        body: impl FnOnce(&Connection, &std::sync::Arc<std::sync::atomic::AtomicUsize>),
+    ) {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1861,10 +1945,7 @@ mod tests {
         env.install_info_overrides(overrides);
         let (sidecar, requests) = Sidecar::test_stub();
         let sidecar = Arc::new(sidecar);
-        sidecar.install_capabilities(SidecarCapabilities {
-            supports_txn_capable: advertised,
-            ..Default::default()
-        });
+        sidecar.install_capabilities(capabilities);
         env.install_sidecar(sidecar.clone(), txn_plan(), 0);
         let handled = Arc::new(AtomicUsize::new(0));
         let responder = {
@@ -1899,6 +1980,14 @@ mod tests {
         flex_odbc_proto::GetInfoResponse {
             success: true,
             value: Some(get_info_response::Value::Number(value)),
+            ..Default::default()
+        }
+    }
+
+    fn user_text(text: &str) -> flex_odbc_proto::GetInfoResponse {
+        flex_odbc_proto::GetInfoResponse {
+            success: true,
+            value: Some(get_info_response::Value::Text(text.to_owned())),
             ..Default::default()
         }
     }
@@ -2071,7 +2160,8 @@ mod tests {
                     assert_eq!(state, "HYC00");
                     assert_eq!(message, "not supported");
                 }
-                other => panic!("expected a sidecar failure, got {other:?}"),
+                Ok(_) => panic!("expected a sidecar failure, got a success"),
+                Err(_) => panic!("expected a sidecar failure, got a different error"),
             },
         );
     }
@@ -2142,6 +2232,236 @@ mod tests {
     }
 
     #[test]
+    fn user_name_override_parses_literal_text_and_empty_is_absent() {
+        assert_eq!(
+            parse_override("SQL_USER_NAME", "alice"),
+            Some((SQL_USER_NAME, InfoValue::Text("alice".to_owned())))
+        );
+        assert_eq!(
+            parse_override("sql_user_name", "alice"),
+            Some((SQL_USER_NAME, InfoValue::Text("alice".to_owned())))
+        );
+        assert_eq!(parse_override("SQL_USER_NAME", ""), None);
+        assert_eq!(defined_format(SQL_USER_NAME), Some(InfoFormat::Text));
+        assert!(!is_host_owned(SQL_USER_NAME));
+    }
+
+    #[test]
+    fn user_name_override_beats_the_sidecar_value_and_the_fallback() {
+        with_user_name_sidecar(
+            true,
+            vec![(SQL_USER_NAME, InfoValue::Text("override".to_owned()))],
+            Vec::new(),
+            |connection, handled| {
+                assert_eq!(
+                    get_info(connection, SQL_USER_NAME).unwrap(),
+                    InfoValue::Text("override".to_owned())
+                );
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 0);
+            },
+        );
+        with_user_name_sidecar(
+            false,
+            vec![(SQL_USER_NAME, InfoValue::Text("override".to_owned()))],
+            Vec::new(),
+            |connection, handled| {
+                assert_eq!(
+                    get_info(connection, SQL_USER_NAME).unwrap(),
+                    InfoValue::Text("override".to_owned())
+                );
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 0);
+            },
+        );
+    }
+
+    #[test]
+    fn user_name_falls_back_to_empty_without_the_sidecar_bit() {
+        with_user_name_sidecar(false, Vec::new(), Vec::new(), |connection, handled| {
+            assert_eq!(
+                get_info(connection, SQL_USER_NAME).unwrap(),
+                InfoValue::Text(String::new())
+            );
+            assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 0);
+        });
+    }
+
+    #[test]
+    fn user_name_accepts_advertised_text_and_empty_reply() {
+        with_user_name_sidecar(
+            true,
+            Vec::new(),
+            vec![user_text("alice")],
+            |connection, handled| {
+                assert_eq!(
+                    get_info(connection, SQL_USER_NAME).unwrap(),
+                    InfoValue::Text("alice".to_owned())
+                );
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+            },
+        );
+        with_user_name_sidecar(
+            true,
+            Vec::new(),
+            vec![user_text("")],
+            |connection, handled| {
+                assert_eq!(
+                    get_info(connection, SQL_USER_NAME).unwrap(),
+                    InfoValue::Text(String::new())
+                );
+                assert_eq!(
+                    get_info(connection, SQL_USER_NAME).unwrap(),
+                    InfoValue::Text(String::new())
+                );
+                assert_eq!(
+                    handled.load(std::sync::atomic::Ordering::SeqCst),
+                    1,
+                    "an advertised empty reply is cached"
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn user_name_rejects_malformed_success_replies() {
+        let replies = [
+            flex_odbc_proto::GetInfoResponse {
+                success: true,
+                value: Some(get_info_response::Value::Number(47)),
+                ..Default::default()
+            },
+            flex_odbc_proto::GetInfoResponse {
+                success: true,
+                value: None,
+                ..Default::default()
+            },
+        ];
+        for reply in replies {
+            with_user_name_sidecar(true, Vec::new(), vec![reply], |connection, handled| {
+                assert!(matches!(
+                    get_info(connection, SQL_USER_NAME),
+                    Err(InfoError::Malformed)
+                ));
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+            });
+        }
+    }
+
+    #[test]
+    fn user_name_rejects_an_unexpected_response_body() {
+        with_sidecar_capabilities(
+            SidecarCapabilities {
+                supports_user_name: true,
+                ..Default::default()
+            },
+            Vec::new(),
+            vec![response::Body::Operation(
+                flex_odbc_proto::OperationResponse {
+                    success: true,
+                    ..Default::default()
+                },
+            )],
+            |connection, handled| {
+                assert!(matches!(
+                    get_info(connection, SQL_USER_NAME),
+                    Err(InfoError::Malformed)
+                ));
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+            },
+        );
+    }
+
+    #[test]
+    fn user_name_maps_a_sidecar_failure_reply() {
+        with_user_name_sidecar(
+            true,
+            Vec::new(),
+            vec![flex_odbc_proto::GetInfoResponse {
+                success: false,
+                sql_state: "HYC00".to_owned(),
+                error_message: "not supported".to_owned(),
+                ..Default::default()
+            }],
+            |connection, _| match get_info(connection, SQL_USER_NAME) {
+                Err(InfoError::Sidecar { state, message, .. }) => {
+                    assert_eq!(state, "HYC00");
+                    assert_eq!(message, "not supported");
+                }
+                Ok(_) => panic!("expected a sidecar failure, got a success"),
+                Err(_) => panic!("expected a sidecar failure, got a different error"),
+            },
+        );
+    }
+
+    #[test]
+    fn user_name_caches_the_first_successful_reply_and_clears_on_disconnect() {
+        with_user_name_sidecar(
+            true,
+            Vec::new(),
+            vec![user_text("alice"), user_text("bob")],
+            |connection, handled| {
+                assert_eq!(
+                    get_info(connection, SQL_USER_NAME).unwrap(),
+                    InfoValue::Text("alice".to_owned())
+                );
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+                assert_eq!(
+                    get_info(connection, SQL_USER_NAME).unwrap(),
+                    InfoValue::Text("alice".to_owned())
+                );
+                assert_eq!(
+                    handled.load(std::sync::atomic::Ordering::SeqCst),
+                    1,
+                    "the cache avoids a second request"
+                );
+                connection.clear_dbms_cache();
+                assert_eq!(
+                    get_info(connection, SQL_USER_NAME).unwrap(),
+                    InfoValue::Text("bob".to_owned())
+                );
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 2);
+            },
+        );
+    }
+
+    #[test]
+    fn user_name_failure_and_malformed_cache_nothing() {
+        with_user_name_sidecar(
+            true,
+            Vec::new(),
+            vec![
+                flex_odbc_proto::GetInfoResponse {
+                    success: false,
+                    sql_state: "HY000".to_owned(),
+                    ..Default::default()
+                },
+                flex_odbc_proto::GetInfoResponse {
+                    success: true,
+                    value: Some(get_info_response::Value::Number(47)),
+                    ..Default::default()
+                },
+                user_text("alice"),
+            ],
+            |connection, handled| {
+                assert!(matches!(
+                    get_info(connection, SQL_USER_NAME),
+                    Err(InfoError::Sidecar { .. })
+                ));
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+                assert!(matches!(
+                    get_info(connection, SQL_USER_NAME),
+                    Err(InfoError::Malformed)
+                ));
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 2);
+                assert_eq!(
+                    get_info(connection, SQL_USER_NAME).unwrap(),
+                    InfoValue::Text("alice".to_owned())
+                );
+                assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 3);
+            },
+        );
+    }
+
+    #[test]
     fn non_advertisable_hello_entries_keep_the_existing_behavior() {
         with_env_and_dbc_advertised(
             Vec::new(),
@@ -2149,12 +2469,18 @@ mod tests {
                 advertised_number(SQL_TXN_CAPABLE, 4),
                 advertised_number(SQL_SQL_CONFORMANCE, 0),
                 advertised_text(SQL_DRIVER_NAME, "advertised.dll"),
+                advertised_text(SQL_USER_NAME, "advertised"),
             ],
             |connection| {
                 assert_eq!(
                     get_info(connection, SQL_TXN_CAPABLE).unwrap(),
                     InfoValue::SmallInt(0),
                     "SQL_TXN_CAPABLE ignores a hello entry"
+                );
+                assert_eq!(
+                    get_info(connection, SQL_USER_NAME).unwrap(),
+                    InfoValue::Text(String::new()),
+                    "SQL_USER_NAME ignores a hello entry"
                 );
                 assert_eq!(
                     get_info(connection, SQL_SQL_CONFORMANCE).unwrap(),

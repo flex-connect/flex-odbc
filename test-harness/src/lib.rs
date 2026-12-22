@@ -520,6 +520,11 @@ impl SidecarConfig {
             "MOCK_SIDECAR_TRANSACTIONS",
             "MOCK_SIDECAR_END_TRAN_NO_DATA",
             "MOCK_SIDECAR_END_TRAN_UNEXPECTED",
+            "MOCK_SIDECAR_WITHHOLD_USER_NAME",
+            "MOCK_SIDECAR_USER_NAME",
+            "MOCK_SIDECAR_USER_NAME_FAIL_SQLSTATE",
+            "MOCK_SIDECAR_USER_NAME_FAIL_MESSAGE",
+            "MOCK_SIDECAR_USER_NAME_MALFORMED",
             "MOCK_SIDECAR_CALL_TIMEOUT_MS",
         ] {
             env.remove(name);

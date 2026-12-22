@@ -1003,3 +1003,296 @@ fn get_info_txn_capable_failure_switch_beats_global_malformed_mode() {
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }
+
+#[test]
+fn get_info_user_name_default_mock_answers_mock_user_and_caches() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    let before = report_count(&sidecar.reported(), "request get_info");
+    assert_text_info(dbc, SQL_USER_NAME, b"mock_user");
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        before + 1,
+        "the first SQL_USER_NAME read sends get_info"
+    );
+
+    // A second read reuses the cache and sends no request.
+    assert_text_info(dbc, SQL_USER_NAME, b"mock_user");
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        before + 1,
+        "the cached SQL_USER_NAME sends no request"
+    );
+
+    // SQLGetInfoW writes the same text as UTF-16LE with byte counts.
+    let mut wide_text = [0u8; 64];
+    let mut wide_length: SQLSMALLINT = -7;
+    // SAFETY: the connection handle is live, the buffer is writable for 64
+    // bytes, and the length pointer is valid.
+    let code = unsafe {
+        SQLGetInfoW(
+            dbc,
+            SQL_USER_NAME,
+            wide_text.as_mut_ptr().cast(),
+            64,
+            &mut wide_length,
+        )
+    };
+    assert_eq!((code, wide_length), (SQL_SUCCESS, 18));
+    let expected: Vec<u8> = "mock_user"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert_eq!(&wide_text[..expected.len()], expected.as_slice());
+    assert_eq!(&wide_text[expected.len()..expected.len() + 2], &[0, 0]);
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        before + 1,
+        "the wide form reuses the cache"
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_user_name_withheld_bit_falls_back_without_a_request() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_env("MOCK_SIDECAR_WITHHOLD_USER_NAME", "1");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    let before = report_count(&sidecar.reported(), "request get_info");
+    assert_text_info(dbc, SQL_USER_NAME, b"");
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        before,
+        "the fallback sends no get_info request"
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_user_name_value_comes_from_the_sidecar() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_env("MOCK_SIDECAR_USER_NAME", "alice");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    assert_text_info(dbc, SQL_USER_NAME, b"alice");
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_user_name_empty_reply_is_cached() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_env("MOCK_SIDECAR_USER_NAME", "");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    let before = report_count(&sidecar.reported(), "request get_info");
+    assert_text_info(dbc, SQL_USER_NAME, b"");
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        before + 1,
+        "an advertised empty reply is a successful reply"
+    );
+    assert_text_info(dbc, SQL_USER_NAME, b"");
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        before + 1,
+        "the cached empty reply sends no request"
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_user_name_override_beats_the_sidecar_value() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_env("MOCK_SIDECAR_USER_NAME", "alice");
+    sidecar.set_driver_value("SqlGetInfo.SQL_USER_NAME", "bob");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    // The override does not relax the connection rule.
+    assert_eq!(get_info(dbc, SQL_USER_NAME, 256, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "SQL_USER_NAME override before connect",
+    );
+
+    connect(dbc);
+    let before = report_count(&sidecar.reported(), "request get_info");
+    assert_text_info(dbc, SQL_USER_NAME, b"bob");
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        before,
+        "the override beats the sidecar value without a request"
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_user_name_malformed_replies_are_hy000() {
+    for case in ["number", "missing"] {
+        let sidecar = SidecarConfig::new(mock_sidecar_path());
+        sidecar.set_env("MOCK_SIDECAR_USER_NAME_MALFORMED", case);
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        connect(dbc);
+
+        assert_eq!(get_info(dbc, SQL_USER_NAME, 256, false).0, SQL_ERROR);
+        expect_sqlstate(
+            SQL_HANDLE_DBC,
+            dbc,
+            "HY000",
+            "malformed SQL_USER_NAME reply",
+        );
+
+        expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+        expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+    }
+}
+
+#[test]
+fn get_info_user_name_failure_switch_maps_its_sqlstate() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_env("MOCK_SIDECAR_USER_NAME_FAIL_SQLSTATE", "HYC00");
+    sidecar.set_env(
+        "MOCK_SIDECAR_USER_NAME_FAIL_MESSAGE",
+        "user name unavailable",
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    assert_eq!(get_info(dbc, SQL_USER_NAME, 256, false).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "SQL_USER_NAME failure switch");
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_user_name_requires_an_open_connection() {
+    let _sidecar = SidecarConfig::new(mock_sidecar_path());
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    assert_eq!(get_info(dbc, SQL_USER_NAME, 256, false).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "08003", "SQL_USER_NAME before connect");
+
+    connect(dbc);
+    assert_text_info(dbc, SQL_USER_NAME, b"mock_user");
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(get_info(dbc, SQL_USER_NAME, 256, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "SQL_USER_NAME after disconnect",
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_user_name_host_only_environment_is_08003() {
+    let _config = DriverConfigFixture::empty();
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    assert_eq!(get_info(dbc, SQL_USER_NAME, 256, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "SQL_USER_NAME on a host-only environment",
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_user_name_disconnect_reconnect_clears_the_cache() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    let before = report_count(&sidecar.reported(), "request get_info");
+    assert_text_info(dbc, SQL_USER_NAME, b"mock_user");
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        before + 1
+    );
+
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    connect(dbc);
+    assert_text_info(dbc, SQL_USER_NAME, b"mock_user");
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        before + 2,
+        "reconnect clears the cache and sends a new request"
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_user_name_switches_beat_the_global_get_info_modes() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_mode("get-info-fail");
+    sidecar.set_env("MOCK_SIDECAR_USER_NAME", "alice");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    assert_text_info(dbc, SQL_USER_NAME, b"alice");
+    // The global mode still applies to other InfoTypes.
+    assert_eq!(get_info(dbc, SQL_DBMS_NAME, 256, false).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY000", "global get-info-fail");
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn get_info_user_name_failure_switch_beats_global_malformed_mode() {
+    let sidecar = SidecarConfig::new(mock_sidecar_path());
+    sidecar.set_mode("get-info-malformed");
+    sidecar.set_env("MOCK_SIDECAR_USER_NAME_FAIL_SQLSTATE", "HYC00");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    assert_eq!(get_info(dbc, SQL_USER_NAME, 256, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "HYC00",
+        "SQL_USER_NAME failure switch beats global malformed mode",
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}

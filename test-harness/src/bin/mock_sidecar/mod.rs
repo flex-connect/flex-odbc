@@ -3906,6 +3906,10 @@ impl MockState {
                         // withholds it so the host's HYC00 gate stays testable
                         // (ADR 0029).
                         supports_parameter_arrays: parameter_arrays_advertised(),
+                        // Advertised by default; `MOCK_SIDECAR_WITHHOLD_USER_NAME=1`
+                        // withholds it so the host fallback stays testable
+                        // (ADR 0037).
+                        supports_user_name: user_name_advertised(),
                         // Advertised only when a test opts in (ADR 0015).
                         unimplemented_functions: env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS"),
                     }),
@@ -4338,6 +4342,9 @@ impl MockState {
                     Some(true) if get_info.info_type == 46 && txn_capable_configured() => {
                         txn_capable_reply(request_id, txn_default)
                     }
+                    Some(true) if get_info.info_type == 47 && user_name_configured() => {
+                        user_name_reply(request_id)
+                    }
                     Some(true) if mode == "get-info-fail" => {
                         info_failure(request_id, "HY000", "mock get_info failure")
                     }
@@ -4347,6 +4354,7 @@ impl MockState {
                         17 => info_text(request_id, "Microsoft SQL Server"),
                         18 => info_text(request_id, "16.00.4245"),
                         46 => txn_capable_reply(request_id, txn_default),
+                        47 => user_name_reply(request_id),
                         _ => info_failure(request_id, "HYC00", "unsupported information type"),
                     },
                     _ => info_failure(request_id, "08003", "connection not open"),
@@ -8562,7 +8570,8 @@ mod tests {
         ));
         match dispatch.reply.body {
             Some(response::Body::Hello(hello)) => hello,
-            other => panic!("expected a hello reply, got {other:?}"),
+            None => panic!("expected a hello reply, got no reply"),
+            Some(_) => panic!("expected a hello reply, got a different reply"),
         }
     }
 
@@ -8743,7 +8752,8 @@ mod tests {
             Some(response::Body::GetInfo(reply)) => {
                 assert_eq!(reply.value, Some(get_info_response::Value::Number(0)));
             }
-            other => panic!("expected a get_info reply, got {other:?}"),
+            None => panic!("expected a get_info reply, got no reply"),
+            Some(_) => panic!("expected a get_info reply, got a different reply"),
         }
         let off = transaction_set_attribute(&mut state, 5, connection_id, SQL_ATTR_AUTOCOMMIT, 0);
         assert_eq!(attribute_of(&off).sql_state, "HYC00");

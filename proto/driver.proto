@@ -146,6 +146,7 @@ message HelloResponse {
     repeated GetInfoValue get_info_values = 21; // environment-scoped SQLGetInfo values (ADR 0028)
     bool supports_parameter_arrays = 22; // the sidecar can execute Parameter.values and return parameter_rows (ADR 0029)
     bool supports_transactions = 23; // the sidecar can answer EndTranRequest (ADR 0036)
+    bool supports_user_name = 24; // the sidecar answers SQLGetInfo SQL_USER_NAME (ADR 0037)
 }
 
 // Out-of-band cancellation of one in-flight data request (ADR 0002).

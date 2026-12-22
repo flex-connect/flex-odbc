@@ -127,6 +127,15 @@ paths:
   `nullable` consistent (`true` iff the value is 1), so an older host never
   reports a nullable column as not nullable; for `SQL_NULLABLE_UNKNOWN` it sets
   `nullable = false` as the legacy best effort.
+- `SQL_USER_NAME` forwarding is negotiated by capability, not a protocol
+  version bump: `HelloResponse.supports_user_name = 24` says the sidecar
+  answers `get_info` InfoType 47 with the connection's database user as a text
+  value (ADR 0037). The host sends InfoType 47 only when the bit is true; a
+  sidecar that does not advertise it never receives the request and the host
+  returns the empty-string default. A sidecar that advertises it answers every
+  connected InfoType 47 with `success = true` and `text` (never `HYC00`); the
+  host maps any failure reply through the reply and caches only a successful
+  text value per connection.
 - Output parameters, bookmarks, and positioned updates are additive
   capabilities, negotiated in `HelloRequest`/`HelloResponse` without a
   protocol-version bump: `supports_output_parameters = 8`,

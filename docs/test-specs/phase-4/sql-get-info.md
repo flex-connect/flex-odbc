@@ -284,6 +284,21 @@ The numeric InfoType id 46 and the five `SQL_TC_*` values come from the Windows
 SDK headers (`um/sqlext.h`), as with the other catalog constants; the Learn
 table gives names, versions, and descriptions, not numeric ids.
 
+### SQL_USER_NAME (verbatim)
+
+> SQL\_USER\_NAME | 1.0 | A character string with the name used in a particular database, which can be different from the login name.
+
+The numeric InfoType id 47 and the `other char` output format come from the
+Windows SDK headers (`um/sqlext.h`), as with the other catalog constants; the
+Learn table gives names, versions, and descriptions, not numeric ids. The
+reference's default-value table gives a character string that is not `"Y"` or
+`"N"` the empty string when the information type does not apply. The value is
+connection-scoped and data-source-dependent ("the name used in a particular
+database, which can be different from the login name"), so the host cannot
+derive it from the connection string; effective with Slice 1 (ADR 0037) it is
+forwarded through `get_info` when the sidecar advertises
+`HelloResponse.supports_user_name = 24` (see "SQL_USER_NAME forwarding" below).
+
 ### SQL_SUBQUERIES, SQL_UNION, and SQL_KEYWORDS (verbatim)
 
 The capability widening (effective with Slice 1 (ADR 0031)) reuses the page's
@@ -817,6 +832,18 @@ true. The precedence chain for the three ids is the uniform one: ODBCINST
 override > hello advertisement > host built-in default (empty string / 0 / 0)
 > connector-side override.
 
+**Effective with Slice 1 (ADR 0037), `SQL_USER_NAME` (47) joins
+`INFO_OVERRIDE_NAMES`.** It is the second override name that is not host-owned:
+the invariant "override names are the host-owned set plus `SQL_TXN_CAPABLE`"
+becomes "the host-owned set plus `SQL_TXN_CAPABLE` and `SQL_USER_NAME`". On the
+current tree (ADR 0031 Slice 1 not landed) the table grows from 77 spellings /
+72 distinct ids to 78 spellings / 73 distinct ids; if ADR 0031 Slice 1 lands
+first, the counts are 80 / 75 → 81 / 76. `is_host_owned` and availability are
+unchanged (see Availability below), and the forwarding contract is in
+"SQL_USER_NAME forwarding (effective with Slice 1 (ADR 0037))" below. Until
+Slice 1 lands, `SQL_USER_NAME` is not an override name and the current-slice
+rules and tests below remain the contract.
+
 ### Precedence
 
 One chain, highest first:
@@ -839,7 +866,7 @@ absent or unappliable it falls through to the next source in the chain (for the
 64 advertisable capability ids, the hello advertisement, then the host built-in
 default; for the other host-owned values, the host built-in default; or the
 sidecar value/fallback for `SQL_TXN_CAPABLE`, effective with Slice 1
-(ADR 0027)).
+(ADR 0027), and `SQL_USER_NAME`, effective with Slice 1 (ADR 0037)).
 
 **Advertisable capability precedence (effective with Slice 1 (ADR 0028)).**
 For the 64 advertisable capability InfoTypes (Scope below; effective with
@@ -869,8 +896,10 @@ and keeps `supports_txn_capable = 19` as decided. Effective with Slice 1
 (ADR 0031), `SQL_KEYWORDS` (89), `SQL_SUBQUERIES` (95), and `SQL_UNION` (96)
 are advertisable and follow the uniform chain: ODBCINST override > hello
 advertisement > host built-in default (empty string / 0 / 0) > connector-side
-override. Non-advertisable InfoTypes are unchanged; a hello entry for one is
-ignored.
+override. Effective with Slice 1 (ADR 0037), `SQL_USER_NAME` (47) is not
+advertisable and its chain is override > sidecar `get_info` when
+`supports_user_name` > empty-string fallback > connector-side. Non-advertisable
+InfoTypes are unchanged; a hello entry for one is ignored.
 
 **`SQL_TXN_CAPABLE` precedence (effective with Slice 1 (ADR 0027)).** One
 chain, highest first:
@@ -922,7 +951,11 @@ chain, highest first:
   spellings and its distinct-id set grows from 72 to 75 (still five ODBC 2.0
   alias pairs share ids; the three new ids have no ODBC 2.0 alias). The
   invariant "override names are the host-owned set plus `SQL_TXN_CAPABLE`"
-  stays true. A name
+  stays true. **Effective with Slice 1 (ADR 0037), `SQL_USER_NAME` also joins
+  `INFO_OVERRIDE_NAMES`:** on the current tree the set grows from 77 to 78
+  spellings and its distinct-id set grows from 72 to 73 (if ADR 0031 Slice 1
+  lands first, 80 / 75 → 81 / 76). The invariant becomes "the host-owned set
+  plus `SQL_TXN_CAPABLE` and `SQL_USER_NAME`". A name
   outside that set - an undefined name, a numeric id, a name without the
   `SQL_` prefix, a value symbol such as `SQL_CL_START`, a forwarded name such
   as `SQL_DBMS_NAME`, a connection-scoped cursor value, or a
@@ -937,7 +970,7 @@ InfoTypes table (`defined_format`):
 | Format | Accepted text | Examples |
 |---|---|---|
 | Y/N character | exactly `Y` or `N` (uppercase) | `SQL_COLUMN_ALIAS`, `SQL_ORDER_BY_COLUMNS_IN_SELECT`, `SQL_CATALOG_NAME` |
-| other character | the literal text, used verbatim | `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DRIVER_ODBC_VER`, `SQL_ODBC_VER`, `SQL_IDENTIFIER_QUOTE_CHAR`, `SQL_CATALOG_NAME_SEPARATOR`, `SQL_CATALOG_TERM`, `SQL_SCHEMA_TERM`, `SQL_TABLE_TERM`, `SQL_KEYWORDS` (effective with Slice 1 (ADR 0031)) |
+| other character | the literal text, used verbatim | `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DRIVER_ODBC_VER`, `SQL_ODBC_VER`, `SQL_IDENTIFIER_QUOTE_CHAR`, `SQL_CATALOG_NAME_SEPARATOR`, `SQL_CATALOG_TERM`, `SQL_SCHEMA_TERM`, `SQL_TABLE_TERM`, `SQL_KEYWORDS` (effective with Slice 1 (ADR 0031)), `SQL_USER_NAME` (effective with Slice 1 (ADR 0037)) |
 | `SQLUSMALLINT` | one or more ASCII decimal digits, no sign, whitespace, or `0x`; value 0-65535 (except `SQL_TXN_CAPABLE`: 0-4 only, effective with Slice 1 (ADR 0027)) | InfoType 1, `SQL_GROUP_BY`, the max-column and max-name lengths, `SQL_CATALOG_LOCATION`, `SQL_MAX_IDENTIFIER_LEN`; `SQL_TXN_CAPABLE` (0-4 only) |
 | `SQLUINTEGER` | the same decimal form; value 0-4294967295 | `SQL_GETDATA_EXTENSIONS` and the capability bitmask/plain-value rows, including `SQL_SUBQUERIES`/`SQL_UNION` (effective with Slice 1 (ADR 0031)) |
 | `SQLULEN` | the same decimal form; value 0-2^64-1 | none host-owned: `SQL_DRIVER_HDBC` and the other handle InfoTypes are defined at `SQLULEN` but Driver-Manager-owned and not override names, so the arm exists for format completeness |
@@ -986,9 +1019,16 @@ availability.
 overrides are consulted before the hello advertisement and the built-in
 default.
 
+**Effective with Slice 1 (ADR 0037), `SQL_USER_NAME` is also in the set**
+(the host-owned set plus `SQL_TXN_CAPABLE` and `SQL_USER_NAME`): its override
+is consulted before the sidecar value and the fallback, and it does not change
+`is_host_owned` or availability.
+
 It does **not** apply to:
 
-- `SQL_DBMS_NAME`/`SQL_DBMS_VER`, which the sidecar forwards;
+- `SQL_DBMS_NAME`/`SQL_DBMS_VER`, which the sidecar forwards (other than
+  `SQL_TXN_CAPABLE` and `SQL_USER_NAME`, which are in the set effective with
+  Slice 1 (ADR 0027)/(ADR 0037));
 - the connection-scoped cursor values that depend on the hello bits:
   `SQL_SCROLL_OPTIONS`, `SQL_SCROLL_CONCURRENCY`, the cursor-attribute pairs,
   `SQL_FETCH_DIRECTION`, `SQL_STATIC_SENSITIVITY`, `SQL_ROW_UPDATES`, and
@@ -999,7 +1039,8 @@ It does **not** apply to:
 A name outside the set is ignored (built-in behavior, unchanged), whether the
 name is undefined, numeric, a value symbol such as `SQL_CL_START`, or a defined
 InfoType the driver does not answer itself (other than `SQL_TXN_CAPABLE`, which
-is in the set effective with Slice 1 (ADR 0027)).
+is in the set effective with Slice 1 (ADR 0027), and `SQL_USER_NAME`, which is
+in the set effective with Slice 1 (ADR 0037)).
 
 **Advertisable capability ids (effective with Slice 1 (ADR 0028)).** The
 override scope above (`INFO_OVERRIDE_NAMES`) is unchanged by ADR 0028: the 61
@@ -1007,7 +1048,11 @@ advertisable ids are all already override names and no name joins or leaves
 the table (76 spellings / 71 distinct ids today; 77 / 72 after ADR 0027
 Slice 1). **Effective with Slice 1 (ADR 0031),** the override table grows to
 80 spellings / 75 distinct ids: the 64 advertisable ids are all override names
-and the three new ids join both sets. A separate set, the 64 **advertisable**
+and the three new ids join both sets. **Effective with Slice 1 (ADR 0037),**
+`SQL_USER_NAME` (47) joins the override table (78 spellings / 73 distinct ids
+on the current tree; 81 / 76 if ADR 0031 Slice 1 lands first) but is not
+advertisable: it is not in `capability_value`, so `advertisable_info_type(47)`
+is false and a hello entry for 47 is ignored. A separate set, the 64 **advertisable**
 capability ids, is the 68 InfoType ids `capability_value` answers minus the
 same four host-enforced or conformance ids; an entry for one of the 64 in the
 hello advertisement can override the host built-in default, and an entry for
@@ -1081,6 +1126,7 @@ advertisable; a hello entry for one is ignored:
   the other cursor values.
 - **Connection-scoped/data-source values:** `SQL_DBMS_NAME` (17),
   `SQL_DBMS_VER` (18), `SQL_TXN_CAPABLE` (46; ADR 0027),
+  `SQL_USER_NAME` (47; ADR 0037),
   `SQL_DEFAULT_TXN_ISOLATION` (26), `SQL_TXN_ISOLATION_OPTION` (72) (H2-owned;
   ADR 0027 decisions 2-3).
 - **Everything else:** DM-owned handle values (`SQL_DRIVER_HDBC`, etc.),
@@ -1136,6 +1182,11 @@ host's advertisable-set predicate and validation bounds change host-side only.
   connection, and an override does not relax that. On an
   allocated-but-never-connected DBC and after a later disconnect the call is
   `SQL_ERROR`/`08003`, exactly as for the value it replaces.
+- **`SQL_USER_NAME` (effective with Slice 1 (ADR 0037)).** `is_host_owned`
+  and availability are unchanged: `SQL_USER_NAME` still requires an open
+  connection, and an override does not relax that. On an
+  allocated-but-never-connected DBC and after a later disconnect the call is
+  `SQL_ERROR`/`08003`, exactly as for the value it replaces.
 - `SQLGetInfoW` shares this host path: the same override supplies the same
   value, written as UTF-16LE with byte-counted `BufferLength`/
   `StringLengthPtr` for character output and at the InfoType's ANSI width for
@@ -1186,7 +1237,9 @@ cannot be applied is ignored and the built-in path applies (for the 64
 advertisable capability ids, the hello advertisement, then the host built-in
 default, effective with Slice 1 (ADR 0028) and widened by Slice 1 (ADR 0031);
 the host default for the other host-owned values; for `SQL_TXN_CAPABLE`, the
-sidecar value or the fallback, effective with Slice 1 (ADR 0027)): no
+sidecar value or the fallback, effective with Slice 1 (ADR 0027); for
+`SQL_USER_NAME`, the sidecar value or the empty-string fallback, effective with
+Slice 1 (ADR 0037)): no
 SQLSTATE, no diagnostic record, and no connection failure. The cases are:
 
 - unknown/undefined InfoType name;
@@ -1305,6 +1358,14 @@ existing `BufferLength`/`01004` truncation rules apply.
   `test-harness/src/bin/mock_sidecar/mod.rs`, `test-harness/src/lib.rs`, the
   SDK conformance and ABI tests, and the docs). No proto, sample, server-crate,
   scenario, capture, or baseline change.
+- **Slice 1 (ADR 0037) touch points** are listed in "SQL_USER_NAME forwarding -
+  Test plan for Slice 1" below (`proto/driver.proto`, `sdk/src/sidecar.rs`,
+  `sdk/src/odbc/mod.rs`, `sdk/src/odbc/info.rs`,
+  `sdk/src/odbc/handles/connection.rs`, `sdk/src/odbc/handles/env.rs`,
+  `test-harness/src/lib.rs`, the mock, the exhaustive `HelloResponse` literals,
+  the Rust sample literal, the SDK conformance and ABI tests, the proto wire
+  test, and the docs). No server-crate classification, authorization,
+  `ServerConfig`, scenario, capture, or baseline change.
 
 ### Required tests
 
@@ -1312,14 +1373,19 @@ existing `BufferLength`/`01004` truncation rules apply.
 
 1. `sqlgetinfo_name_parses_to_info_type` - every InfoType name in the
    override set and its ODBC 2.0 aliases map to its numeric InfoType: the
-   host-owned set plus `SQL_TXN_CAPABLE` (effective with Slice 1 (ADR 0027)),
-   75 distinct ids and 80 spellings (five ODBC 2.0 alias pairs share ids;
-   effective with Slice 1 (ADR 0031), the three new names `SQL_KEYWORDS`,
-   `SQL_SUBQUERIES`, and `SQL_UNION` parse to 89/95/96). An
+   host-owned set plus `SQL_TXN_CAPABLE` (effective with Slice 1 (ADR 0027))
+   and `SQL_USER_NAME` (effective with Slice 1 (ADR 0037)), 75 distinct ids
+   and 80 spellings (five ODBC 2.0 alias pairs share ids; effective with
+   Slice 1 (ADR 0031), the three new names `SQL_KEYWORDS`, `SQL_SUBQUERIES`,
+   and `SQL_UNION` parse to 89/95/96; effective with Slice 1 (ADR 0037),
+   `SQL_USER_NAME` parses to 47, giving 73 distinct ids / 78 spellings on the
+   current tree, or 76 / 81 if ADR 0031 Slice 1 lands first; the test asserts
+   the tree's actual counts). An
    unknown name, a numeric id, a name without `SQL_`, `SQL_CL_START`, and
    representative defined-but-non-host-owned names (`SQL_DBMS_NAME`,
    `SQL_ROW_UPDATES`) do not parse to an override; `SQL_TXN_CAPABLE` moves out
-   of the negative list.
+   of the negative list (effective with Slice 1 (ADR 0027)) and `SQL_USER_NAME`
+   moves out of it (effective with Slice 1 (ADR 0037)).
 2. `sqlgetinfo_name_and_prefix_match_ascii_case_insensitively` -
    `sqlgetinfo.sql_group_by` and `SQLGETINFO.SQL_GROUP_BY` apply.
 3. `numeric_payload_parses_at_the_information_type_width` - `SQLUSMALLINT`
@@ -1349,7 +1415,9 @@ existing `BufferLength`/`01004` truncation rules apply.
     InfoType 26 and the `get_info(connection, 26)` assertion are replaced:
     InfoType 26 is `SQL_DEFAULT_TXN_ISOLATION`, a plain `SQLUINTEGER` default
     0, and InfoType 46 (`SQL_TXN_CAPABLE`) falls back to `SmallInt(0)` when the
-    sidecar does not advertise the bit.
+    sidecar does not advertise the bit. Effective with Slice 1 (ADR 0037),
+    `SQL_USER_NAME` is removed from this list too: InfoType 47 falls back to
+    the empty string when the sidecar does not advertise `supports_user_name`.
 11. `conflicting_alias_spellings_fall_back` -
     `SqlGetInfo.SQL_MAX_CONCURRENT_ACTIVITIES=2` with
     `SqlGetInfo.SQL_ACTIVE_STATEMENTS=3` reports 1; equal 2/2 reports 2; the
@@ -1393,6 +1461,13 @@ existing `BufferLength`/`01004` truncation rules apply.
     `SqlGetInfo.SQL_SUBQUERIES`/`SqlGetInfo.SQL_UNION` ASCII decimal
     0-4294967295 (4294967296 malformed-as-absent), and the three names parse to
     89/95/96; `INFO_OVERRIDE_NAMES` is 80 spellings / 75 distinct ids.
+20. `sqlgetinfo_user_name_override` (effective with Slice 1 (ADR 0037)) -
+    `SqlGetInfo.SQL_USER_NAME` literal text (including an empty value as
+    absent, so an override cannot force the empty string) applies on a
+    connected DBC before the sidecar value and the fallback; the override on an
+    allocated-but-never-connected DBC and after a later disconnect is
+    `SQL_ERROR`/`08003`; `SQLGetInfoW` returns the same value as UTF-16LE with
+    byte-counted `BufferLength`/`StringLengthPtr`.
 
 ### Fixture and replay impact
 
@@ -1429,6 +1504,16 @@ mock's `GET_INFO_FIXTURE` grows from 61 to 64 entries and gains
 every existing scenario keeps the host built-in defaults and stays green; no
 `PENDING_REPLAY` entry is added or removed. The advertised values are
 host/sidecar contract values, not SQL Server captures.
+
+**ADR 0037 (effective with Slice 1).** Slice 0 (this spec revision) adds no
+scenario, capture, `REQUIRED_SCENARIOS`, or `test-data/expected` change. No
+`SQL_USER_NAME` baseline scenario is added: the value is connection-scoped and
+a SQL Server capture would record the capture login, not a portable
+expectation. The mock advertises `supports_user_name` by default and answers
+`"mock_user"`; existing scenarios do not call `SQLGetInfo(47)`, so they stay
+green; no `PENDING_REPLAY` entry is added or removed. A return-only
+`get_info_user_name` scenario source with an operator re-capture can be added
+later if baseline parity with `get_info_txn_capable` is wanted.
 
 The sidecar hello capability advertisement is no longer deferred: ADR 0028
 defines the contract, effective with Slice 1 (ADR 0028) (see "Hello capability
@@ -1485,7 +1570,7 @@ requires for the other ODBC constants.
 - `success = false` -> `SQL_ERROR` with the reply's SQLSTATE/diagnostics (an
   empty SQLSTATE becomes `HY000`).
 - Transport failure, timeout, or an unexpected response body -> the existing
-  mapping (`08S01`, `HYT00`, or `HY000`; a server failure is `HY000`).
+  mapping (`08S01`, `HYT01`, or `HY000`; a server failure is `HY000`).
 
 ### Cache (effective with Slice 1 (ADR 0027))
 
@@ -1581,6 +1666,189 @@ disconnect), and an override does not relax that.
   operator re-captures (baselines are never hand-edited); the replay matches
   `return` only; the captured value is recorded, not asserted, so the mock's
   default `SQL_TC_NONE` need not match SQL Server's value.
+
+## SQL_USER_NAME forwarding (effective with Slice 1 (ADR 0037))
+
+Effective with Slice 1 (ADR 0037), this section is the phase-4 contract for
+the forwarded `SQL_USER_NAME` value. Slice 0 (this fixture commit) changes
+only this spec and the deferred log: no proto, SDK, mock, sample, server-crate,
+scenario, or baseline change lands until Slice 1. Until Slice 1 lands,
+`SQL_USER_NAME` (47) stays a defined-but-inapplicable `Text` default (empty
+string) and the current-slice override rules and tests above remain the
+contract.
+
+`SQL_USER_NAME` is InfoType 47 (`Text`, `other char`); the reference defines
+it as "a character string with the name used in a particular database, which
+can be different from the login name". The value is connection-scoped and
+data-source-dependent, so the host cannot derive it from the connection
+string. Slice 1 adds the `SQL_USER_NAME: SQLUSMALLINT = 47` constant to
+`sdk/src/odbc/mod.rs` and replaces the literal `47` in `defined_format` with
+the constant; the coder confirms the header value against the local Windows
+SDK headers, as the spec requires for the other ODBC constants.
+
+### Wire (effective with Slice 1 (ADR 0037))
+
+- Additive optional bool `HelloResponse.supports_user_name = 24` (field 22 is
+  `supports_parameter_arrays`; field 23 is claimed by the pending ADR 0036
+  draft `supports_transactions`; the host sets no `HelloRequest` bit).
+- No `PROTOCOL_VERSION` bump and no new request/response message.
+- The value rides the existing governed connection-scoped `get_info` request
+  (`Request.get_info = 23`) with `info_type = 47` and the existing
+  `GetInfoResponse.text` arm. `get_info` is already governed and
+  `crates/flex-odbc-server/src/authorization.rs` already extracts
+  `connection_id`; `ServerConfig` is unchanged (no classification,
+  authorization, generated-operation, or `ServerConfig` change).
+- The host sends `get_info` InfoType 47 only when the connected sidecar
+  advertised `HelloResponse.supports_user_name = true`. A proto3 `false` or
+  absent bit is the absence semantics: an old sidecar omits field 24, so the
+  host uses the fallback and sends no request; an old host ignores field 24
+  and never sends InfoType 47.
+- `SQL_USER_NAME` is not advertisable: it is not in `capability_value`, so
+  `advertisable_info_type(47)` is false and a hello `get_info_values` entry
+  for 47 is ignored. It is not host-owned: `is_host_owned(47)` stays false.
+
+### Host reply validation (effective with Slice 1 (ADR 0037))
+
+- `success = true` with `value = Text(s)` -> `InfoValue::Text(s)`. Any text,
+  including the empty string, is a valid `SQL_USER_NAME` reply.
+- `success = true` with `value = Number(_)` or no value ->
+  `InfoError::Malformed` -> `SQL_ERROR`/`HY000`.
+- `success = false` -> `InfoError::Sidecar` -> `SQL_ERROR` with the reply's
+  SQLSTATE/diagnostics (an empty SQLSTATE becomes `HY000`). This includes a
+  sidecar `HYC00` reply: the host does not treat a failure reply as implicit
+  negotiation.
+- Transport failure, timeout, or an unexpected response body -> the existing
+  mapping (`08S01`, `HYT01`, or `HY000`; a server failure is `HY000`).
+
+### Cache (effective with Slice 1 (ADR 0037))
+
+- The first successful sidecar reply is cached on the `Connection` alongside
+  the DBMS name/version and `SQL_TXN_CAPABLE` cache (`DbmsCache` in
+  `sdk/src/odbc/handles/connection.rs`) and reused on later calls without a
+  request.
+- The cache is cleared on disconnect/teardown, on reconnect, and on a
+  transparent reopen (`clear_dbms_cache` is called from the disconnect
+  teardown, `release`, the connect/reconnect path, and `restore_connections_on`
+  after `set_connection_id`, consistent with `connect.rs:580`).
+- A failure or malformed reply caches nothing.
+- The override is consulted before the cache on every call.
+- The database user is fixed for the connection across an auth refresh
+  (`request_with_refresh` on `28000`), so the cache is not cleared on refresh.
+
+### C ABI (effective with Slice 1 (ADR 0037))
+
+Unchanged: `SQLGetInfo` and `SQLGetInfoW` share the path; character output is
+UTF-16LE for the wide form with byte-counted `BufferLength`/`StringLengthPtr`;
+a null, freed, or stale handle is `SQL_INVALID_HANDLE`; diagnostics are cleared
+on entry; an open connection is required (`08003` before connect and after a
+later disconnect), and an override does not relax that.
+
+### Sidecar contract (effective with Slice 1 (ADR 0037))
+
+- The bit is a reporting gate: a sidecar advertises
+  `supports_user_name = true` only when it answers `get_info` InfoType 47 with
+  the connection's database user.
+- The bit is environment-scoped, so it cannot express per-connection
+  availability; the reply carries that. A sidecar that advertises the bit
+  answers every connected connection's `get_info` InfoType 47 with
+  `success = true` and `Text`: the connection's database user, or the empty
+  string when the connection has none (for example an anonymous connection
+  with no database user). It never answers `HYC00` for a connected connection;
+  the host treats any failure reply, including `HYC00`, as
+  `InfoError::Sidecar` -> `SQL_ERROR` with the reply's SQLSTATE.
+- A sidecar that knows the database user must advertise the bit; the host
+  fallback is the reference's inapplicable-default empty string, not a
+  truthful value for a connected data source, and is recorded as a documented
+  deviation in `docs/deferred/open.md`.
+- For the originating flex-odbc-trino sidecar the expected values are: JWT
+  user-login token -> the token's `preferred_username`; JWT client-credentials
+  -> the service-account user; Basic auth -> the authenticated user; Anonymous
+  -> the connection user (or the sidecar's default). `SELECT current_user` and
+  `SQLGetInfo(SQL_USER_NAME)` agree because both read the same database user.
+  Those auth-mode acceptance criteria are verified in the flex-odbc-trino
+  sidecar's own tests; the host and mock tests in this repository cover the
+  forwarding mechanism.
+- **Privacy.** The host does not log the `SQL_USER_NAME` value; the sidecar
+  must not log the user name either. Diagnostics carry only the sidecar's own
+  error message.
+
+### Mock fixture switches (Slice 1)
+
+- `MOCK_SIDECAR_WITHHOLD_USER_NAME=1` withholds the bit.
+- `MOCK_SIDECAR_USER_NAME=<text>` sets the text answered; the default is
+  `"mock_user"`. The switch reads `std::env::var` directly (not the
+  empty-filtering `env_var` helper) so `MOCK_SIDECAR_USER_NAME=` expresses an
+  empty-string reply.
+- `MOCK_SIDECAR_USER_NAME_FAIL_SQLSTATE=<state>` with optional
+  `MOCK_SIDECAR_USER_NAME_FAIL_MESSAGE` returns a failure reply with that
+  SQLSTATE.
+- `MOCK_SIDECAR_USER_NAME_MALFORMED=<number|missing>` returns a malformed
+  success reply (a numeric value or no value).
+- The per-InfoType switches are checked before the value/default arm and take
+  precedence over the global `get-info-fail`/`get-info-malformed` modes for
+  InfoType 47; tests assert the exact SQLSTATE returned. `request_name`
+  already maps `GetInfo(_)` to `"get_info"`.
+- The five switches (`MOCK_SIDECAR_WITHHOLD_USER_NAME`,
+  `MOCK_SIDECAR_USER_NAME`, `MOCK_SIDECAR_USER_NAME_FAIL_SQLSTATE`,
+  `MOCK_SIDECAR_USER_NAME_FAIL_MESSAGE`, `MOCK_SIDECAR_USER_NAME_MALFORMED`)
+  join the `EnvGuard` cleanup list at `test-harness/src/lib.rs:414-462` that
+  removes every `MOCK_SIDECAR_*` variable before spawning a sidecar.
+
+### Test plan for Slice 1
+
+- **Host unit tests** in `sdk/src/odbc/info.rs`:
+  `sqlgetinfo_name_parses_to_info_type` changes the invariant to the
+  host-owned set plus `SQL_TXN_CAPABLE` and `SQL_USER_NAME` (73 distinct ids,
+  78 spellings on the current tree; the test asserts the tree's actual
+  counts); new tests cover the `SqlGetInfo.SQL_USER_NAME` parse (literal text
+  accepted, empty absent), override precedence over the sidecar value and the
+  fallback, availability unchanged, fallback without the bit (empty string,
+  no request), advertised + text reply, advertised + empty-string reply
+  (cached, no second request), number/missing -> `Malformed`, failure mapping,
+  the cache (hit, miss, clear on disconnect and on reopen), and that a hello
+  advertisement entry for 47 is ignored.
+- **SDK conformance** in `test-harness/tests/connection_get_info.rs`: the
+  default mock returns `"mock_user"` and sends `get_info` (report line
+  present); the withheld bit (`MOCK_SIDECAR_WITHHOLD_USER_NAME=1`) on a
+  connected DBC returns the empty string with no request;
+  `MOCK_SIDECAR_USER_NAME=alice` returns `"alice"`; `MOCK_SIDECAR_USER_NAME=`
+  (empty) returns the empty string and caches it (no second request);
+  `SqlGetInfo.SQL_USER_NAME=bob` beats the mock's value; the override on an
+  unconnected DBC is `08003`; malformed (`number`, `missing`) is `HY000`; the
+  failure switch maps its configured SQLSTATE; `08003` before connect, after
+  disconnect, and on a host-only environment; `SQLGetInfoW` returns the
+  UTF-16LE text; a cached second call sends no second request;
+  disconnect/reconnect clears the cache (a new request is sent after
+  reconnect). The fixture hook is `SidecarConfig::set_driver_value(name,
+  value)` in `test-harness/src/lib.rs`.
+- **ABI tests** in `sdk/abi-tests/tests/connect.rs`: override precedence and
+  `08003` availability for `SQL_USER_NAME`, alongside the existing override
+  tests.
+- **Proto tests** in `crates/flex-odbc-proto/tests/wire.rs`: pin
+  `HelloResponse.supports_user_name` field 24 (tag `(24 << 3) | 0 = 192`,
+  varint `0xC0 0x01`; encoded `[0xC0, 0x01, 0x01]`), absent decodes false, the
+  default reply adds no bytes; this ADR does not claim field 23 (the pending
+  ADR 0036 draft claims it), and field 24 is the next free field; the schema
+  compatibility guard (`PROTO_COMPAT_BASE=main; cargo test -q -p
+  flex-odbc-proto --test schema_compat`) must pass.
+- **Exhaustive `HelloResponse` literals** gain `supports_user_name`:
+  `sdk/src/ipc/grpc.rs`, `sdk/src/odbc/connect.rs`,
+  `sdk/src/odbc/ffi/cancel.rs`, `sdk/src/odbc/ffi/env.rs`,
+  `crates/flex-odbc-server/src/tests.rs`,
+  `test-harness/src/bin/mock_sidecar/mod.rs`,
+  `test-harness/src/grpc_conformance.rs`, `tools/perf/src/mock/server.rs`,
+  `samples/rust-sample/src/view/response_factory.rs`. The
+  `SidecarCapabilities` literals use `..Default::default()` and need no edit;
+  the struct and `From<&HelloResponse>` (`sdk/src/sidecar.rs`) add the field.
+  The host hello (`sdk/src/sidecar.rs`) is unchanged.
+- **`sdk/src/sidecar.rs` tests**: the handshake copies the bit into
+  `SidecarCapabilities`; a hello with the bit absent leaves it false.
+- **Baseline:** no `SQL_USER_NAME` scenario is added by this change. The value
+  is connection-scoped and the SQL Server capture would record the capture
+  login, not a portable expectation; the host unit and SDK conformance tests
+  pin both paths. A return-only `get_info_user_name` scenario source can be
+  added later with an operator re-capture if parity with
+  `get_info_txn_capable` is wanted.
 
 ## Hello capability advertisement (effective with Slice 1 (ADR 0028))
 
@@ -2966,3 +3234,14 @@ existing `catalog_matches_the_odbc_35_table` and
   (ADR 0031), the three new ids (`SQL_KEYWORDS` 89, `SQL_SUBQUERIES` 95,
   `SQL_UNION` 96) are also host/sidecar contract values with no SQL Server
   capture; Slice 0 adds no scenario, capture, or `test-data/expected` change.
+- **`SQL_USER_NAME` fallback is a documented deviation (effective with Slice 1
+  (ADR 0037)).** The reference defines `SQL_USER_NAME` as the database user
+  for the connection. When a connected sidecar does not advertise
+  `HelloResponse.supports_user_name = true`, the host returns the reference's
+  inapplicable-default empty string and sends no request; a sidecar that knows
+  the database user must advertise the bit and answer `get_info` InfoType 47.
+  The fallback is recorded in `docs/deferred/open.md`
+  (`DEF-2026-12-22-sql-user-name-empty-fallback`). No SQL Server baseline
+  scenario is added because a capture would record the capture login, not a
+  portable expectation; the host unit and SDK conformance tests pin both
+  paths.

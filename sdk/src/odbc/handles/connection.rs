@@ -86,13 +86,14 @@ struct ConnectionIdentity {
     server_name: String,
 }
 
-/// The cached `SQL_DBMS_NAME`, `SQL_DBMS_VER`, and `SQL_TXN_CAPABLE` values
-/// for one connection.
+/// The cached `SQL_DBMS_NAME`, `SQL_DBMS_VER`, `SQL_TXN_CAPABLE`, and
+/// `SQL_USER_NAME` values for one connection.
 #[derive(Default)]
 struct DbmsCache {
     name: Option<String>,
     version: Option<String>,
     txn_capable: Option<SQLUSMALLINT>,
+    user_name: Option<String>,
 }
 
 impl Connection {
@@ -568,8 +569,18 @@ impl Connection {
         self.dbms_cache.lock_recover().txn_capable = Some(value);
     }
 
-    /// Drop the cached DBMS name/version and transaction capability (disconnect
-    /// and teardown).
+    /// The cached `SQL_USER_NAME`, if a successful reply has recorded it.
+    pub(crate) fn cached_user_name(&self) -> Option<String> {
+        self.dbms_cache.lock_recover().user_name.clone()
+    }
+
+    /// Record a successful `SQL_USER_NAME` reply.
+    pub(crate) fn cache_user_name(&self, user_name: &str) {
+        self.dbms_cache.lock_recover().user_name = Some(user_name.to_owned());
+    }
+
+    /// Drop the cached DBMS name/version, transaction capability, and user name
+    /// (disconnect, teardown, reconnect, and transparent reopen).
     pub fn clear_dbms_cache(&self) {
         *self.dbms_cache.lock_recover() = DbmsCache::default();
     }
