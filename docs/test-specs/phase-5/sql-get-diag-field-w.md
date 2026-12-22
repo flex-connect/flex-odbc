@@ -502,6 +502,19 @@ capture, and no baseline scenario. The existing F14 assertions
 already pin the warning-return-code rule for warning-only successes; F2 extends
 the same rule to truncation.
 
+### 12. `SQL_DIAG_CLASS_ORIGIN` for class `HY` (ADR 0035)
+
+ADR 0035 decides that `SQL_DIAG_CLASS_ORIGIN` for a SQLSTATE in class `HY`
+(including `HYT00`/`HYT01`) is `"ISO 9075"` when the sidecar leaves
+`Diagnostic.class_origin` empty: the reference's class-origin rule names only
+class `IM` as `"ODBC 3.0"`, and ISO/IEC 9075-3 (SQL/CLI) subclause 5.3.7
+defines class `HY` as "CLI-specific condition". The ODBC-specific `HY`
+subclasses keep `"ODBC 3.0"` for `SQL_DIAG_SUBCLASS_ORIGIN` (see
+`sql-get-diag-field-record-fields.md`). The host currently returns `"ODBC 3.0"`
+for class `HY`; the implementation follow-up changes `default_class_origin`
+and the unit test. The wide form mirrors ANSI for this field (byte-counted,
+item 1); this task is docs-only and does not change `CLASS_ORIGIN` values.
+
 ## Host behavior contract
 
 `SQLGetDiagFieldW` mirrors ANSI `SQLGetDiagField`; only the boundary encoding

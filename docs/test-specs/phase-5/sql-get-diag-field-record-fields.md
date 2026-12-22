@@ -362,14 +362,19 @@ list:
 
 The wire `Diagnostic` message has no `subclass_origin` field and this spec adds
 none; the value is always host-derived. `SQL_DIAG_CLASS_ORIGIN` is **not**
-changed: it keeps the existing derivation (`"ODBC 3.0"` for class `IM` or `HY`,
-including `HYTxx`; `"ISO 9075"` otherwise) and the open owner decision
-`DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`. The two fields can
-therefore differ for a class-`HY` state that is not in the subclass list (for
-example `HY000`: class origin `"ODBC 3.0"`, subclass origin `"ISO 9075"`), and
-for a class-`42S` state (class origin `"ISO 9075"`, subclass origin
-`"ODBC 3.0"`). That is the reference's own split between the class and subclass
-rules.
+changed in this task: it keeps the existing derivation (`"ODBC 3.0"` for class
+`IM` or `HY`, including `HYTxx`; `"ISO 9075"` otherwise) and the open owner
+decision `DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`. ADR 0035
+decides class `HY` → `"ISO 9075"` (ISO/IEC 9075-3 SQL/CLI subclause 5.3.7
+defines class `HY` as "CLI-specific condition"); the implementation follow-up
+changes `default_class_origin` to return `"ODBC 3.0"` for class `IM` only and
+updates the unit test. Until that follow-up lands, the host keeps `"ODBC 3.0"`
+for class `HY`. The two fields can therefore differ for a class-`HY` state
+that is not in the subclass list (for example `HY000`: class origin
+`"ODBC 3.0"` today, `"ISO 9075"` after the follow-up; subclass origin
+`"ISO 9075"`), and for a class-`42S` state (class origin `"ISO 9075"`,
+subclass origin `"ODBC 3.0"`). That is the reference's own split between the
+class and subclass rules.
 
 ### 2. `SQL_DIAG_CONNECTION_NAME` is the DSN name, else the redacted connection string
 
@@ -985,14 +990,18 @@ Add two tests:
   truncation's `SQL_SUCCESS_WITH_INFO` carry no diagnostic record; there is no
   `HY090`, `HY091`, `HYC00`, or `01004`. This is a property of the reference,
   not a capture conflict.
-- **`SQL_DIAG_CLASS_ORIGIN` HY/HYT deviation remains open.** The existing
+- **`SQL_DIAG_CLASS_ORIGIN` HY/HYT deviation (ADR 0035).** The existing
   derivation returns `"ODBC 3.0"` for class `HY` (including `HYTxx`), while the
-  reference's `SQL_DIAG_CLASS_ORIGIN` row names only class `IM`; the owner
-  decision is `DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin` and is
-  left untouched. `SQL_DIAG_SUBCLASS_ORIGIN` follows the reference's explicit
-  42-code list, so `HY000`/`HY092` are `"ISO 9075"` there while
-  `SQL_DIAG_CLASS_ORIGIN` stays `"ODBC 3.0"`. Do not change `CLASS_ORIGIN` in
-  this task.
+  reference's `SQL_DIAG_CLASS_ORIGIN` row names only class `IM`; ADR 0035
+  decides class `HY` → `"ISO 9075"` (ISO/IEC 9075-3 SQL/CLI subclause 5.3.7
+  defines class `HY` as "CLI-specific condition"). The implementation
+  follow-up changes `default_class_origin` and the unit test; until it lands,
+  the host keeps `"ODBC 3.0"` for class `HY`. `SQL_DIAG_SUBCLASS_ORIGIN`
+  follows the reference's explicit 42-code list, so `HY000`/`HY092` are
+  `"ISO 9075"` there while `SQL_DIAG_CLASS_ORIGIN` stays `"ODBC 3.0"` until the
+  follow-up. Do not change `CLASS_ORIGIN` in this task. The owner decision
+  `DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin` is resolved by
+  ADR 0035; the owner/lane 2 closes it.
 - **`SQL_DIAG_ROW_COUNT` in a non-executed state.** The reference's state table
   (Appendix B) and `docs/test-specs/phase-11/stmt-state-conformance.md` pin
   `SQL_ERROR` for `SQL_DIAG_ROW_COUNT` on a statement in S1/S2/S3/S8-S10. The
@@ -1035,8 +1044,9 @@ All decisions resolved 2026-12-21.
 
 1. **Statement classification for `SQL_DIAG_DYNAMIC_FUNCTION(_CODE)`** is out of
    scope; the host returns the Unknown value.
-2. **Changing `SQL_DIAG_CLASS_ORIGIN` for class `HY`/`HYT`** is out of scope;
-   the open owner decision is untouched.
+2. **Changing `SQL_DIAG_CLASS_ORIGIN` for class `HY`/`HYT`** is out of scope
+   for this task; ADR 0035 decides class `HY` → `"ISO 9075"` and the
+   implementation follow-up changes the host.
 3. **Changing `SQL_DIAG_ROW_COUNT` in a non-executed state** is out of scope;
    the existing Appendix B rule stays.
 4. **Protocol changes** are out of scope; all fields are host-local.
