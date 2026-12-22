@@ -25,6 +25,13 @@ public interface SidecarBackend {
     }
 
     /**
+     * Record the host's {@code HelloRequest.supports_parameter_arrays} bit
+     * (ADR 0029). A backend that does not model parameter arrays ignores it.
+     */
+    default void setHostSupportsParameterArrays(boolean supported) {
+    }
+
+    /**
      * Connections under this backend that are currently connected. The server
      * treats a nonzero count as activity when deciding whether a channel is
      * idle. The default reports none.

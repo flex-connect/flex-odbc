@@ -6,6 +6,7 @@ import dev.flexconnect.odbc.proto.Result;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ResponseFactoryTest {
     @Test
@@ -22,5 +23,11 @@ class ResponseFactoryTest {
         assertEquals(
             OperationStatus.OPERATION_STATUS_ERROR,
             ResponseFactory.failure("HY000", "boom").getStatus());
+    }
+
+    @Test
+    void helloAdvertisesParameterArrays() {
+        assertTrue(ResponseFactory.hello(1, "java-sidecar")
+            .getHello().getSupportsParameterArrays());
     }
 }

@@ -97,6 +97,18 @@ pub enum DescriptorRole {
     Explicit,
 }
 
+/// The width the host writes through `SQL_DESC_ROWS_PROCESSED_PTR` (ADR 0029).
+///
+/// The statement attribute `SQL_ATTR_PARAMS_PROCESSED_PTR` is `SQLULEN *` and
+/// the IRD `SQL_ATTR_ROWS_FETCHED_PTR` is `SQLULEN *`; the `SQLSetDescField`
+/// prose types the IPD field as `SQLUINTEGER *`. The IPD header stores the
+/// width tag so the host writes the width the application selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowsProcessedWidth {
+    Ulen,
+    Uinteger,
+}
+
 /// Header fields the application can write through `SQLSetDescField`. The
 /// record count is not stored here; it is the length of the record list.
 #[derive(Debug, Clone, Copy)]
@@ -109,6 +121,7 @@ struct HeaderFields {
     /// set; the read path reports the null pointer (0) either way, and the
     /// application descriptors default to `Some(0)`.
     rows_processed_ptr: Option<usize>,
+    rows_processed_width: RowsProcessedWidth,
 }
 
 impl HeaderFields {
@@ -124,6 +137,7 @@ impl HeaderFields {
             array_status_ptr: 0,
             bind_offset_ptr: 0,
             rows_processed_ptr: if implementation { None } else { Some(0) },
+            rows_processed_width: RowsProcessedWidth::Ulen,
         }
     }
 }
@@ -436,9 +450,18 @@ impl Descriptor {
         lock(&self.header).rows_processed_ptr.unwrap_or(0)
     }
 
-    /// Store `SQL_DESC_ROWS_PROCESSED_PTR` directly; 0 clears it.
+    /// Store `SQL_DESC_ROWS_PROCESSED_PTR` directly; 0 clears it. The statement
+    /// attributes (`SQL_ATTR_ROWS_FETCHED_PTR`, `SQL_ATTR_PARAMS_PROCESSED_PTR`)
+    /// are `SQLULEN *`, so this sets the width tag to `SQLULEN`.
     pub fn set_rows_processed_ptr(&self, pointer: usize) {
-        lock(&self.header).rows_processed_ptr = Some(pointer);
+        let mut header = lock(&self.header);
+        header.rows_processed_ptr = Some(pointer);
+        header.rows_processed_width = RowsProcessedWidth::Ulen;
+    }
+
+    /// The width tag for `SQL_DESC_ROWS_PROCESSED_PTR` (ADR 0029).
+    pub fn rows_processed_width(&self) -> RowsProcessedWidth {
+        lock(&self.header).rows_processed_width
     }
 
     /// Whether this descriptor takes the application binding headers: the ARD,
@@ -1497,7 +1520,16 @@ impl Descriptor {
                 let DescriptorFieldValue::Pointer(pointer) = value else {
                     return Err(DescriptorSetError::InvalidIdentifier);
                 };
-                lock(&self.header).rows_processed_ptr = Some(*pointer);
+                let mut header = lock(&self.header);
+                header.rows_processed_ptr = Some(*pointer);
+                // ADR 0029: the IPD field set through SQLSetDescField is
+                // SQLUINTEGER *; the IRD and application descriptors stay
+                // SQLULEN *.
+                header.rows_processed_width = if self.kind() == Some(DescriptorKind::Ipd) {
+                    RowsProcessedWidth::Uinteger
+                } else {
+                    RowsProcessedWidth::Ulen
+                };
                 Ok(())
             }
             _ => Err(DescriptorSetError::InvalidIdentifier),

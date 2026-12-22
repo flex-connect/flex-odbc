@@ -121,6 +121,7 @@ pub struct SidecarCapabilities {
     pub supports_type_info: bool,
     pub supports_txn_capable: bool,
     pub supports_get_info_advertisement: bool,
+    pub supports_parameter_arrays: bool,
     pub unimplemented: FunctionBitmap,
 }
 
@@ -166,6 +167,7 @@ impl From<&HelloResponse> for SidecarCapabilities {
             supports_type_info: hello.supports_type_info,
             supports_txn_capable: hello.supports_txn_capable,
             supports_get_info_advertisement: hello.supports_get_info_advertisement,
+            supports_parameter_arrays: hello.supports_parameter_arrays,
             unimplemented: FunctionBitmap::from_names(&hello.unimplemented_functions),
         }
     }
@@ -850,6 +852,7 @@ pub(crate) fn run_handshake(
             supports_type_info: true,
             supports_certificate_auth: true,
             supports_get_info_advertisement: true,
+            supports_parameter_arrays: true,
         }),
         deadline,
     );

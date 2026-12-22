@@ -472,12 +472,19 @@ test, spec, baseline, or configuration changed in this intake.
 - **Authority.** SQLSetStmtAttr `SQL_ATTR_PARAMSET_SIZE` (the driver walks the
   set and fills the status/processed arrays) or refuses with `HYC00`/`01S02`.
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17
-- **Disposition.** The APD descriptor gate is tasked with
-  `10-type-binding-conformance` (reject or substitute, and write the processed
-  count/status for one set). Full multi-row parameter arrays reverse ADR 0012
-  decision 3 and need an ADR; the forwarded `SQL_ATTR_PARAM*` group is by
-  design and is not changed.
-- **Status.** ACCEPT (Medium, partial).
+- **Disposition.** Addressed by ADR 0029 (parameter arrays). The six
+  `SQL_ATTR_PARAM*` attributes are host-owned APD/IPD header state (amending
+  ADR 0012 decision 3), the host applies the operation array, converts and
+  pre-validates each proceeded set, sends `Parameter.values` when the sidecar
+  advertises `HelloResponse.supports_parameter_arrays`, and writes the status
+  array, processed count, per-row diagnostics, and per-set output parameters
+  from `OperationResponse.parameter_rows`; per-set results and row counts ride
+  the batch queue (`more_results`). The mock and the Java sample implement the
+  value list and advertise the bit; the Rust and C# CSV starters keep the bit
+  false and the host keeps the `HYC00` gate against them. The APD descriptor
+  gate for `10-type-binding-conformance` is subsumed by the same host-owned
+  path.
+- **Status.** ADDRESSED by ADR 0029 (Medium).
 
 ### C4-20 — F3 — refuted — SQLFetch after a non-query
 
@@ -680,10 +687,12 @@ test, spec, baseline, or configuration changed in this intake.
   `SQL_TXN_CAPABLE` from the capability. The `SQL_SQL_CONFORMANCE =
   SQL_SC_SQL92_ENTRY` contradiction is part of the decision. No task until the
   ADR records the choice.
-- **F2 — full parameter-array support.** Host-owned `PARAMSET_SIZE > 1`
-  gating (or real arrays) reverses ADR 0012 decision 3 and adds wire fields.
-  The shipped sidecars reject the group with `HYC00`; only the host-owned APD
-  descriptor path is tasked now.
+- **F2 — full parameter-array support.** Addressed by ADR 0029: host-owned
+  `SQL_ATTR_PARAM*` attributes (amending ADR 0012 decision 3), `Parameter.values`
+  and `OperationResponse.parameter_rows`, and the capability-gated array path.
+  The mock and the Java sample implement it and advertise the bit; the Rust and
+  C# CSV starters keep the bit false and the host keeps the `HYC00` gate
+  against them.
 
 ### Queue mapping
 

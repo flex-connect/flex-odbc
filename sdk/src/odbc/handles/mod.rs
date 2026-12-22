@@ -26,10 +26,10 @@ pub use registry::{
     live_handles, to_handle,
 };
 pub use statement::{
-    ColumnFilters, ColumnPrivilegeFilters, DataAtExecutionState, DataAtExecutionTarget,
-    ForeignKeyFilters, ParamDataOutcome, ParamDataStep, PrimaryKeyFilters, ProcedureColumnFilters,
-    ProceduresFilters, RowNumberState, SpecialColumnFilters, Statement, StatisticsFilters,
-    TableFilters, TablePrivilegeFilters, UNKNOWN_ROW_COUNT,
+    ColumnFilters, ColumnPrivilegeFilters, DataAtExecutionParameter, DataAtExecutionState,
+    DataAtExecutionTarget, ForeignKeyFilters, ParamDataOutcome, ParamDataStep, PrimaryKeyFilters,
+    ProcedureColumnFilters, ProceduresFilters, RowNumberState, SpecialColumnFilters, Statement,
+    StatisticsFilters, TableFilters, TablePrivilegeFilters, UNKNOWN_ROW_COUNT,
 };
 
 use std::sync::{Mutex, MutexGuard};

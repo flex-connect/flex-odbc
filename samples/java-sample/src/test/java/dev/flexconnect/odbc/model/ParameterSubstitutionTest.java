@@ -225,4 +225,177 @@ class ParameterSubstitutionTest {
                 "select ?, '?', \"?\", [?], 1 -- ?\n, /* ? */ 2",
                 List.of(integerParameter(1, 3))));
     }
+
+    private static Parameter arrayIntegerParameter(int number, long... values) {
+        Parameter.Builder builder = Parameter.newBuilder()
+            .setNumber(number)
+            .setSqlType(4);
+        for (long value : values) {
+            builder.addValues(Cell.newBuilder()
+                .setNull(false)
+                .setValue(Value.newBuilder().setInteger(value)));
+        }
+        return builder.build();
+    }
+
+    private static Parameter arrayTextParameter(int number, String... values) {
+        Parameter.Builder builder = Parameter.newBuilder()
+            .setNumber(number)
+            .setSqlType(12);
+        for (String value : values) {
+            builder.addValues(Cell.newBuilder()
+                .setNull(false)
+                .setValue(Value.newBuilder().setText(value)));
+        }
+        return builder.build();
+    }
+
+    @Test
+    void parameterArraySubstitutesEachSet() {
+        List<Parameter> parameters = List.of(arrayIntegerParameter(1, 1, 2, 3));
+        String query = "select name from customers where customer_id = ?";
+
+        assertEquals(
+            "select name from customers where customer_id = 1",
+            ParameterSubstitution.substituteSet(query, parameters, 0));
+        assertEquals(
+            "select name from customers where customer_id = 2",
+            ParameterSubstitution.substituteSet(query, parameters, 1));
+        assertEquals(
+            "select name from customers where customer_id = 3",
+            ParameterSubstitution.substituteSet(query, parameters, 2));
+        assertEquals(3, ParameterSubstitution.validateParameterArray(parameters, true));
+        assertEquals(
+            1L,
+            ParameterSubstitution.setParameters(parameters, 0).get(0)
+                .getValue().getValue().getInteger());
+        assertEquals(
+            2L,
+            ParameterSubstitution.setParameters(parameters, 1).get(0)
+                .getValue().getValue().getInteger());
+        assertEquals(
+            3L,
+            ParameterSubstitution.setParameters(parameters, 2).get(0)
+                .getValue().getValue().getInteger());
+    }
+
+    @Test
+    void parameterArrayRejectsMalformedRequestsWithHy000() {
+        Parameter both = Parameter.newBuilder()
+            .setNumber(1)
+            .setSqlType(4)
+            .setValue(Cell.newBuilder()
+                .setNull(false)
+                .setValue(Value.newBuilder().setInteger(1)))
+            .addValues(Cell.newBuilder()
+                .setNull(false)
+                .setValue(Value.newBuilder().setInteger(2)))
+            .build();
+        assertEquals(
+            "HY000",
+            assertThrows(
+                ParameterSubstitutionException.class,
+                () -> ParameterSubstitution.validateParameterArray(List.of(both), true))
+                .getSqlState());
+
+        assertEquals(
+            "HY000",
+            assertThrows(
+                ParameterSubstitutionException.class,
+                () -> ParameterSubstitution.validateParameterArray(
+                    List.of(arrayIntegerParameter(1, 1, 2)), false))
+                .getSqlState());
+
+        assertEquals(
+            "HY000",
+            assertThrows(
+                ParameterSubstitutionException.class,
+                () -> ParameterSubstitution.validateParameterArray(
+                    List.of(arrayIntegerParameter(1, 1, 2), arrayTextParameter(2, "a")),
+                    true))
+                .getSqlState());
+
+        Parameter outputWithValues = Parameter.newBuilder()
+            .setNumber(2)
+            .setSqlType(4)
+            .setInputOutputType(4)
+            .addValues(Cell.newBuilder()
+                .setNull(false)
+                .setValue(Value.newBuilder().setInteger(1)))
+            .build();
+        assertEquals(
+            "HY000",
+            assertThrows(
+                ParameterSubstitutionException.class,
+                () -> ParameterSubstitution.validateParameterArray(
+                    List.of(arrayIntegerParameter(1, 1), outputWithValues), true))
+                .getSqlState());
+
+        Parameter empty = Parameter.newBuilder()
+            .setNumber(1)
+            .setSqlType(4)
+            .build();
+        assertEquals(
+            "HY000",
+            assertThrows(
+                ParameterSubstitutionException.class,
+                () -> ParameterSubstitution.validateParameterArray(List.of(empty), true))
+                .getSqlState());
+    }
+
+    @Test
+    void parameterArrayCountMismatchIs07002() {
+        ParameterSubstitutionException mismatch = assertThrows(
+            ParameterSubstitutionException.class,
+            () -> ParameterSubstitution.validateArrayMarkerCount(
+                "select ?, ?", List.of(arrayIntegerParameter(1, 1, 2, 3))));
+        assertEquals("07002", mismatch.getSqlState());
+
+        // The count is per parameter number, not per set.
+        ParameterSubstitution.validateArrayMarkerCount(
+            "select ?, ?",
+            List.of(arrayIntegerParameter(1, 1, 2, 3), arrayIntegerParameter(2, 4, 5, 6)));
+        ParameterSubstitution.validateArrayMarkerCount(
+            "select ?", List.of(arrayIntegerParameter(1, 1, 2, 3)));
+    }
+
+    @Test
+    void parameterArrayOutputParametersArePerSet() {
+        String query = "{call usp_parameter_echo(?, ?)}";
+        List<Parameter> outputOnly = List.of(
+            arrayIntegerParameter(1, 3, 5),
+            outputParameter(2, 4, 4));
+        List<OutputParameter> first =
+            ParameterSubstitution.outputParametersForSet(query, outputOnly, 0);
+        assertEquals(1, first.size());
+        assertEquals(2, first.get(0).getNumber());
+        assertEquals(4L, first.get(0).getValue().getValue().getInteger());
+        List<OutputParameter> second =
+            ParameterSubstitution.outputParametersForSet(query, outputOnly, 1);
+        assertEquals(1, second.size());
+        assertEquals(2, second.get(0).getNumber());
+        assertEquals(6L, second.get(0).getValue().getValue().getInteger());
+
+        Parameter inputOutput = Parameter.newBuilder()
+            .setNumber(2)
+            .setSqlType(4)
+            .setInputOutputType(2)
+            .addValues(Cell.newBuilder()
+                .setNull(false)
+                .setValue(Value.newBuilder().setInteger(0)))
+            .addValues(Cell.newBuilder()
+                .setNull(false)
+                .setValue(Value.newBuilder().setInteger(0)))
+            .build();
+        List<Parameter> inputOutputParameters = List.of(
+            arrayIntegerParameter(1, 3, 5), inputOutput);
+        assertEquals(
+            4L,
+            ParameterSubstitution.outputParametersForSet(query, inputOutputParameters, 0)
+                .get(0).getValue().getValue().getInteger());
+        assertEquals(
+            6L,
+            ParameterSubstitution.outputParametersForSet(query, inputOutputParameters, 1)
+                .get(0).getValue().getValue().getInteger());
+    }
 }

@@ -112,6 +112,7 @@ message HelloRequest {
     bool supports_type_info = 13; // the host can send GetTypeInfoRequest
     bool supports_certificate_auth = 14; // the host can send CertificateAuth
     bool supports_get_info_advertisement = 15; // the host reads HelloResponse.get_info_values (ADR 0028)
+    bool supports_parameter_arrays = 16; // the host can send Parameter.values (ADR 0029)
 }
 
 message HelloResponse {
@@ -139,6 +140,7 @@ message HelloResponse {
     bool supports_txn_capable = 19; // the sidecar answers SQLGetInfo SQL_TXN_CAPABLE (ADR 0027)
     bool supports_get_info_advertisement = 20; // the sidecar populates get_info_values (ADR 0028)
     repeated GetInfoValue get_info_values = 21; // environment-scoped SQLGetInfo values (ADR 0028)
+    bool supports_parameter_arrays = 22; // the sidecar can execute Parameter.values and return parameter_rows (ADR 0029)
 }
 
 // Out-of-band cancellation of one in-flight data request (ADR 0002).
@@ -210,6 +212,21 @@ enum OperationStatus {
     OPERATION_STATUS_ERROR = 4;
 }
 
+// One executed parameter set's outcome (ADR 0029). Present only on a
+// parameter-array execute reply, one record per set the sidecar executed, in
+// the order the sets were sent. `row_number` is the 1-based set number in the
+// request's value list (the wire set number); the host maps it to the
+// application's set number.
+message ParameterRowResult {
+    uint32 row_number = 1;
+    bool success = 2;
+    string sql_state = 3;
+    string error_message = 4;
+    OperationStatus status = 5;
+    repeated OutputParameter output_parameters = 6;
+    repeated Diagnostic diagnostics = 7;
+}
+
 message OperationResponse {
     bool success = 1;
     string sql_state = 2;
@@ -223,6 +240,7 @@ message OperationResponse {
     optional bool affected_rows_unavailable = 10; // searched DML whose count the backend cannot report
     repeated OutputParameter output_parameters = 11; // returned output/input-output values
     repeated Diagnostic diagnostics = 12;
+    repeated ParameterRowResult parameter_rows = 13; // per-set outcomes for a parameter-array execute (ADR 0029)
 }
 
 // Database/schema name enumeration for the setup engine (ADR 0019).

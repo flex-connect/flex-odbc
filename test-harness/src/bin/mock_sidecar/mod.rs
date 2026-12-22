@@ -164,11 +164,12 @@ use flex_odbc_proto::{
     ExecDirectRequest, GetAttributeRequest, GetInfoResponse, GetInfoValue, HelloResponse,
     OAuth2ClientAuth, OAuth2ExpiryMode, OAuth2Flow, OAuth2Provider, OAuth2TokenResponseFields,
     OperationResponse, OperationStatus, OutputParameter, Page, Parameter, ParameterMetadata,
-    RefreshAuthRequest, RefreshAuthResponse, Request, Response, Result as ResultMeta, Row,
-    SetAttributeRequest, SetPosOperation, SetPosRequest, TimeValue, TimestampValue, Value,
-    attribute_response, auth_material, certificate_auth, get_info_response, get_info_value,
-    request, response, set_attribute_request, value,
+    ParameterRowResult, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
+    Result as ResultMeta, Row, SetAttributeRequest, SetPosOperation, SetPosRequest, TimeValue,
+    TimestampValue, Value, attribute_response, auth_material, certificate_auth, get_info_response,
+    get_info_value, request, response, set_attribute_request, value,
 };
+use flex_odbc_server::MAX_MESSAGE_SIZE;
 use prost::Message as _;
 
 mod handlers;
@@ -2077,6 +2078,9 @@ struct Session {
     /// 3 for the host default `SQL_OV_ODBC3`). `get_type_info` uses it to pick
     /// the datetime code family (ADR 0026 decision 4).
     odbc_version: i32,
+    /// Whether the host advertised `HelloRequest.supports_parameter_arrays`.
+    /// A request carrying `Parameter.values` without it is `HY000` (ADR 0029).
+    host_supports_parameter_arrays: bool,
 }
 
 /// The per-connection forwarded attribute store: integer/pointer values plus
@@ -2377,6 +2381,7 @@ impl Session {
             statement_attributes: HashMap::new(),
             connection_attributes: HashMap::new(),
             odbc_version: 3,
+            host_supports_parameter_arrays: false,
         }
     }
 
@@ -3448,6 +3453,7 @@ fn operation_with_status(
             affected_rows_unavailable: None,
             output_parameters: Vec::new(),
             diagnostics: mode_diagnostics(status),
+            parameter_rows: Vec::new(),
         }),
     )
 }
@@ -3515,6 +3521,7 @@ fn affected_rows_operation(request_id: u64, connection_id: u64, affected_rows: u
             affected_rows_unavailable: None,
             output_parameters: Vec::new(),
             diagnostics: Vec::new(),
+            parameter_rows: Vec::new(),
         }),
     )
 }
@@ -3536,6 +3543,7 @@ fn affected_rows_unavailable_operation(request_id: u64, connection_id: u64) -> R
             affected_rows_unavailable: Some(true),
             output_parameters: Vec::new(),
             diagnostics: Vec::new(),
+            parameter_rows: Vec::new(),
         }),
     )
 }
@@ -3746,6 +3754,7 @@ impl MockState {
         let mut skip_reply = false;
         let mut reply = match body {
             request::Body::Hello(hello_request) => {
+                session.host_supports_parameter_arrays = hello_request.supports_parameter_arrays;
                 let version = if mode == "bad-version" {
                     PROTOCOL_VERSION + 1
                 } else {
@@ -3817,6 +3826,10 @@ impl MockState {
                         } else {
                             Vec::new()
                         },
+                        // Advertised by default; `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS`
+                        // withholds it so the host's HYC00 gate stays testable
+                        // (ADR 0029).
+                        supports_parameter_arrays: parameter_arrays_advertised(),
                         // Advertised only when a test opts in (ADR 0015).
                         unimplemented_functions: env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS"),
                     }),
@@ -4994,24 +5007,30 @@ impl MockState {
                     None,
                 ),
                 Some(true) if mode == "exec-direct-wrong-body" => unexpected_body(request_id),
-                Some(true) => match substitute_parameters(&exec.query, &exec.parameters) {
-                    Err((state, message)) => {
-                        operation(request_id, false, state, &message, exec.connection_id, None)
-                    }
-                    Ok(query) => {
-                        // A new direct execution replaces the statement's
-                        // prepared and retained text; only a successful reply
-                        // retains the original query (before substitution).
-                        session
-                            .prepared
-                            .remove(&(exec.connection_id, exec.statement_id));
-                        session
-                            .direct_executed
-                            .remove(&(exec.connection_id, exec.statement_id));
-                        session.clear_batch_results(exec.connection_id, exec.statement_id);
-                        let reply =
-                            exec_direct_response(&mut session, request_id, &exec, &query, &mode);
-                        let reply = attach_output_parameters(reply, &exec.query, &exec.parameters);
+                Some(true) => {
+                    if let Some(reply) = parameter_array_response(
+                        &mut session,
+                        request_id,
+                        exec.connection_id,
+                        exec.statement_id,
+                        &exec.query,
+                        &exec.parameters,
+                        MAX_MESSAGE_SIZE,
+                        true,
+                    ) {
+                        let pre_execution = matches!(
+                            reply.body.as_ref(),
+                            Some(response::Body::Operation(operation))
+                                if !operation.success && operation.parameter_rows.is_empty()
+                        );
+                        if !pre_execution {
+                            session
+                                .prepared
+                                .remove(&(exec.connection_id, exec.statement_id));
+                            session
+                                .direct_executed
+                                .remove(&(exec.connection_id, exec.statement_id));
+                        }
                         if matches!(
                             reply.body.as_ref(),
                             Some(response::Body::Operation(operation)) if operation.success
@@ -5022,8 +5041,51 @@ impl MockState {
                             );
                         }
                         reply
+                    } else {
+                        match substitute_parameters(&exec.query, &exec.parameters) {
+                            Err((state, message)) => operation(
+                                request_id,
+                                false,
+                                state,
+                                &message,
+                                exec.connection_id,
+                                None,
+                            ),
+                            Ok(query) => {
+                                // A new direct execution replaces the statement's
+                                // prepared and retained text; only a successful reply
+                                // retains the original query (before substitution).
+                                session
+                                    .prepared
+                                    .remove(&(exec.connection_id, exec.statement_id));
+                                session
+                                    .direct_executed
+                                    .remove(&(exec.connection_id, exec.statement_id));
+                                session.clear_batch_results(exec.connection_id, exec.statement_id);
+                                let reply = exec_direct_response(
+                                    &mut session,
+                                    request_id,
+                                    &exec,
+                                    &query,
+                                    &mode,
+                                );
+                                let reply =
+                                    attach_output_parameters(reply, &exec.query, &exec.parameters);
+                                let reply = attach_malformed_non_array_rows(reply);
+                                if matches!(
+                                    reply.body.as_ref(),
+                                    Some(response::Body::Operation(operation)) if operation.success
+                                ) {
+                                    session.direct_executed.insert(
+                                        (exec.connection_id, exec.statement_id),
+                                        exec.query.clone(),
+                                    );
+                                }
+                                reply
+                            }
+                        }
                     }
-                },
+                }
             },
             request::Body::Prepare(prepare) => {
                 match session.connections.get(&prepare.connection_id) {
@@ -5130,40 +5192,58 @@ impl MockState {
                         match query {
                             // The prepared query is kept, so the statement can be
                             // executed again after its cursor is closed.
-                            Some(query) => match substitute_parameters(&query, &execute.parameters)
-                            {
-                                Err((state, message)) => operation(
+                            Some(query) => {
+                                if let Some(reply) = parameter_array_response(
+                                    &mut session,
                                     request_id,
-                                    false,
-                                    state,
-                                    &message,
                                     execute.connection_id,
-                                    None,
-                                ),
-                                Ok(query) => {
-                                    let reply = execute_prepared(
-                                        &mut session,
-                                        request_id,
-                                        execute.connection_id,
-                                        execute.statement_id,
-                                        &query,
-                                        execute.static_cursor,
-                                        execute.row_limit,
-                                        execute.max_rows,
-                                        execute.max_bytes,
-                                        &mode,
-                                    );
-                                    let reply = attach_output_parameters(
-                                        reply,
-                                        &query,
-                                        &execute.parameters,
-                                    );
+                                    execute.statement_id,
+                                    &query,
+                                    &execute.parameters,
+                                    MAX_MESSAGE_SIZE,
+                                    false,
+                                ) {
                                     if mode == "die-after-execute" {
                                         die_after = true;
                                     }
                                     reply
+                                } else {
+                                    match substitute_parameters(&query, &execute.parameters) {
+                                        Err((state, message)) => operation(
+                                            request_id,
+                                            false,
+                                            state,
+                                            &message,
+                                            execute.connection_id,
+                                            None,
+                                        ),
+                                        Ok(query) => {
+                                            let reply = execute_prepared(
+                                                &mut session,
+                                                request_id,
+                                                execute.connection_id,
+                                                execute.statement_id,
+                                                &query,
+                                                execute.static_cursor,
+                                                execute.row_limit,
+                                                execute.max_rows,
+                                                execute.max_bytes,
+                                                &mode,
+                                            );
+                                            let reply = attach_output_parameters(
+                                                reply,
+                                                &query,
+                                                &execute.parameters,
+                                            );
+                                            let reply = attach_malformed_non_array_rows(reply);
+                                            if mode == "die-after-execute" {
+                                                die_after = true;
+                                            }
+                                            reply
+                                        }
+                                    }
                                 }
-                            },
+                            }
                             None => operation(
                                 request_id,
                                 false,
@@ -5521,6 +5601,24 @@ impl MockState {
                                     more.connection_id,
                                     affected,
                                     unavailable,
+                                )
+                            }
+                            Some(BatchResult::Error {
+                                sql_state,
+                                error_message,
+                                diagnostics,
+                            }) => {
+                                session.pending_fetch.remove(&key);
+                                if session.batch_results.get(&key).is_some_and(Vec::is_empty) {
+                                    session.batch_results.remove(&key);
+                                    session.deactivate(more.connection_id, more.statement_id);
+                                }
+                                error_operation(
+                                    request_id,
+                                    more.connection_id,
+                                    &sql_state,
+                                    &error_message,
+                                    diagnostics,
                                 )
                             }
                         }
@@ -6164,6 +6262,7 @@ mod tests {
                 }),
             }),
             input_output_type: 0,
+            values: Vec::new(),
         }
     }
 
@@ -7967,5 +8066,352 @@ mod tests {
             direct_query_case(raw_convert).map(|case| case.name.as_str()),
             None
         );
+    }
+
+    fn array_parameter(number: u32, values: Vec<i64>) -> Parameter {
+        Parameter {
+            number,
+            sql_type: SQL_INTEGER,
+            value: None,
+            input_output_type: 0,
+            values: values
+                .into_iter()
+                .map(|integer| Cell {
+                    null: false,
+                    value: Some(Value {
+                        kind: Some(value::Kind::Integer(integer)),
+                    }),
+                })
+                .collect(),
+        }
+    }
+
+    fn text_array_parameter(number: u32, values: &[&str]) -> Parameter {
+        Parameter {
+            number,
+            sql_type: SQL_VARCHAR,
+            value: None,
+            input_output_type: 0,
+            values: values
+                .iter()
+                .map(|text| Cell {
+                    null: false,
+                    value: Some(Value {
+                        kind: Some(value::Kind::Text((*text).to_owned())),
+                    }),
+                })
+                .collect(),
+        }
+    }
+
+    fn array_session() -> Session {
+        let mut session = Session::new();
+        session.host_supports_parameter_arrays = true;
+        session
+    }
+
+    fn operation_of(reply: &Response) -> &OperationResponse {
+        match reply.body.as_ref() {
+            Some(response::Body::Operation(operation)) => operation,
+            _ => panic!("expected an operation reply"),
+        }
+    }
+
+    fn cell_text(cell: &Cell) -> Option<&str> {
+        match cell.value.as_ref()?.kind.as_ref()? {
+            value::Kind::Text(text) => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
+    fn cell_integer(cell: &Cell) -> Option<i64> {
+        if cell.null {
+            return None;
+        }
+        match cell.value.as_ref()?.kind.as_ref()? {
+            value::Kind::Integer(integer) => Some(*integer),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn parameter_array_substitution_executes_each_set() {
+        let mut session = array_session();
+        let query = "select name from customers where customer_id = ?";
+        let parameters = vec![array_parameter(1, vec![1, 2, 3])];
+        let reply = parameter_array_response(
+            &mut session,
+            1,
+            1,
+            1,
+            query,
+            &parameters,
+            MAX_MESSAGE_SIZE,
+            true,
+        )
+        .expect("array reply");
+        let operation = operation_of(&reply);
+        assert!(operation.success);
+        assert_eq!(operation.parameter_rows.len(), 3);
+        assert_eq!(
+            operation
+                .parameter_rows
+                .iter()
+                .map(|row| row.row_number)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert!(operation.parameter_rows.iter().all(|row| row.success));
+        let page = operation.page.as_ref().expect("first page");
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(cell_text(&page.rows[0].cells[0]), Some("Alice"));
+        let batch = session.batch_results.get(&(1, 1)).expect("batch queue");
+        assert_eq!(batch.len(), 2);
+        assert!(matches!(batch[0], BatchResult::Result { .. }));
+        assert!(matches!(batch[1], BatchResult::Result { .. }));
+    }
+
+    #[test]
+    fn parameter_array_rejects_malformed_requests_with_hy000() {
+        let query = "select name from customers where customer_id = ?";
+        let mut both = array_parameter(1, vec![1, 2]);
+        both.value = Some(Cell {
+            null: false,
+            value: Some(Value {
+                kind: Some(value::Kind::Integer(1)),
+            }),
+        });
+        let ragged = vec![array_parameter(1, vec![1, 2]), array_parameter(2, vec![3])];
+        let mut output_only = array_parameter(2, vec![1, 2]);
+        output_only.input_output_type = 4;
+        let cases: Vec<(Session, Vec<Parameter>)> = vec![
+            (array_session(), vec![both]),
+            (Session::new(), vec![array_parameter(1, vec![1, 2])]),
+            (array_session(), ragged),
+            (
+                array_session(),
+                vec![array_parameter(1, vec![1, 2]), output_only],
+            ),
+        ];
+        for (mut session, parameters) in cases {
+            let reply = parameter_array_response(
+                &mut session,
+                1,
+                1,
+                1,
+                query,
+                &parameters,
+                MAX_MESSAGE_SIZE,
+                true,
+            )
+            .expect("array reply");
+            let operation = operation_of(&reply);
+            assert!(!operation.success);
+            assert_eq!(operation.sql_state, "HY000");
+            assert!(operation.parameter_rows.is_empty());
+            assert!(session.batch_results.is_empty());
+        }
+        // An empty `values` list is indistinguishable from no value on the
+        // wire; the single-row substitution rejects it with HY000.
+        let empty = Parameter {
+            number: 1,
+            sql_type: SQL_INTEGER,
+            value: None,
+            input_output_type: 0,
+            values: Vec::new(),
+        };
+        assert!(!is_parameter_array(std::slice::from_ref(&empty)));
+        let error = substitute_parameters(query, &[empty]).expect_err("empty values is HY000");
+        assert_eq!(error.0, "HY000");
+    }
+
+    #[test]
+    fn parameter_array_rejects_a_marker_count_mismatch_with_07002() {
+        let mut session = array_session();
+        let query = "select name from customers where customer_id = ? and name = ?";
+        let parameters = vec![array_parameter(1, vec![1, 2, 3])];
+        let reply = parameter_array_response(
+            &mut session,
+            1,
+            1,
+            1,
+            query,
+            &parameters,
+            MAX_MESSAGE_SIZE,
+            true,
+        )
+        .expect("array reply");
+        let operation = operation_of(&reply);
+        assert!(!operation.success);
+        assert_eq!(operation.sql_state, "07002");
+        assert!(operation.parameter_rows.is_empty());
+        assert!(session.batch_results.is_empty());
+    }
+
+    #[test]
+    fn parameter_array_output_parameters_are_per_set() {
+        let mut session = array_session();
+        let query = "{call usp_parameter_echo(?, ?)}";
+        let parameters = vec![
+            array_parameter(1, vec![3, 5]),
+            Parameter {
+                number: 2,
+                sql_type: SQL_INTEGER,
+                value: None,
+                input_output_type: 4,
+                values: Vec::new(),
+            },
+        ];
+        let reply = parameter_array_response(
+            &mut session,
+            1,
+            1,
+            1,
+            query,
+            &parameters,
+            MAX_MESSAGE_SIZE,
+            true,
+        )
+        .expect("array reply");
+        let operation = operation_of(&reply);
+        assert!(operation.success);
+        assert_eq!(operation.parameter_rows.len(), 2);
+        assert_eq!(operation.output_parameters.len(), 1);
+        assert_eq!(operation.output_parameters[0].number, 2);
+        assert_eq!(
+            operation.output_parameters[0]
+                .value
+                .as_ref()
+                .and_then(cell_integer),
+            Some(4)
+        );
+        let second = &operation.parameter_rows[1];
+        assert_eq!(second.output_parameters.len(), 1);
+        assert_eq!(
+            second.output_parameters[0]
+                .value
+                .as_ref()
+                .and_then(cell_integer),
+            Some(6)
+        );
+        let batch = session.batch_results.get(&(1, 1)).expect("batch queue");
+        assert_eq!(batch.len(), 1);
+        assert!(matches!(
+            batch[0],
+            BatchResult::Count {
+                affected: 0,
+                unavailable: true
+            }
+        ));
+    }
+
+    #[test]
+    fn parameter_array_batch_queue_holds_one_item_per_set() {
+        let mut session = array_session();
+        let query = "select name from customers where customer_id = ?";
+        let parameters = vec![array_parameter(1, vec![1, 2, 3, 4])];
+        let reply = parameter_array_response(
+            &mut session,
+            1,
+            1,
+            1,
+            query,
+            &parameters,
+            MAX_MESSAGE_SIZE,
+            true,
+        )
+        .expect("array reply");
+        let operation = operation_of(&reply);
+        assert_eq!(operation.parameter_rows.len(), 4);
+        let batch = session.batch_results.get(&(1, 1)).expect("batch queue");
+        assert_eq!(batch.len(), 3);
+        // The queue is capped at 65,535 sets; a larger request is HY000.
+        let mut too_many = array_session();
+        let parameters = vec![array_parameter(1, (1..=65_536).collect())];
+        let reply = parameter_array_response(
+            &mut too_many,
+            1,
+            1,
+            1,
+            query,
+            &parameters,
+            MAX_MESSAGE_SIZE,
+            true,
+        )
+        .expect("array reply");
+        let operation = operation_of(&reply);
+        assert!(!operation.success);
+        assert_eq!(operation.sql_state, "HY000");
+        assert!(operation.parameter_rows.is_empty());
+    }
+
+    #[test]
+    fn parameter_array_reply_size_bound_returns_a_partial_array() {
+        let query = "select name from customers where customer_id = ?";
+        let parameters = vec![text_array_parameter(1, &["WARN", "WARN", "WARN", "WARN"])];
+        let full = parameter_array_response(
+            &mut array_session(),
+            1,
+            1,
+            1,
+            query,
+            &parameters,
+            MAX_MESSAGE_SIZE,
+            true,
+        )
+        .expect("array reply");
+        let full_operation = operation_of(&full);
+        assert_eq!(full_operation.parameter_rows.len(), 4);
+        assert_eq!(full_operation.parameter_rows[0].diagnostics.len(), 16);
+        let bound = full.encoded_len() / 2;
+        let mut session = array_session();
+        let reply =
+            parameter_array_response(&mut session, 1, 1, 1, query, &parameters, bound, true)
+                .expect("array reply");
+        let operation = operation_of(&reply);
+        assert!(!operation.success);
+        assert_eq!(operation.sql_state, "HY000");
+        assert!(!operation.parameter_rows.is_empty());
+        assert!(operation.parameter_rows.len() < 4);
+        assert!(
+            operation
+                .parameter_rows
+                .iter()
+                .all(|row| row.diagnostics.len() == 16)
+        );
+        let batch_len = session.batch_results.get(&(1, 1)).map_or(0, Vec::len);
+        assert_eq!(batch_len, operation.parameter_rows.len() - 1);
+    }
+
+    #[test]
+    fn parameter_array_withhold_switch_withholds_the_response_bit() {
+        let guard = flex_odbc_test_support::EnvGuard::new();
+        guard.remove("MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS");
+        assert!(parameter_arrays_advertised());
+        guard.set("MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS", "1");
+        assert!(!parameter_arrays_advertised());
+    }
+
+    #[test]
+    fn parameter_array_forwarded_attribute_group_stays_hyc00() {
+        let ids = [
+            SQL_ATTR_PARAM_BIND_OFFSET_PTR,
+            SQL_ATTR_PARAM_BIND_TYPE,
+            SQL_ATTR_PARAM_OPERATION_PTR,
+            SQL_ATTR_PARAM_STATUS_PTR,
+            SQL_ATTR_PARAMS_PROCESSED_PTR,
+            SQL_ATTR_PARAMSET_SIZE,
+        ];
+        let mut store = HashMap::new();
+        for id in ids {
+            assert!(matches!(
+                set_attribute_value(&mut store, id, 2),
+                AttributeOutcome::Failed("HYC00", _)
+            ));
+            assert!(matches!(
+                get_attribute_value(&store, id),
+                AttributeOutcome::Failed("HYC00", _)
+            ));
+        }
     }
 }

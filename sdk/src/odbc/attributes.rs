@@ -121,12 +121,18 @@ pub fn value_width(attribute: SQLINTEGER) -> usize {
         | SQL_ATTR_APP_ROW_DESC
         | SQL_ATTR_APP_PARAM_DESC
         | SQL_ATTR_IMP_ROW_DESC
-        | SQL_ATTR_IMP_PARAM_DESC => std::mem::size_of::<SQLULEN>(),
+        | SQL_ATTR_IMP_PARAM_DESC
+        | SQL_ATTR_PARAM_BIND_TYPE
+        | SQL_ATTR_PARAMSET_SIZE => std::mem::size_of::<SQLULEN>(),
         SQL_ATTR_QUIET_MODE
         | SQL_ATTR_ROW_BIND_OFFSET_PTR
         | SQL_ATTR_ROW_STATUS_PTR
         | SQL_ATTR_ROWS_FETCHED_PTR
-        | SQL_ATTR_FETCH_BOOKMARK_PTR => std::mem::size_of::<SQLPOINTER>(),
+        | SQL_ATTR_FETCH_BOOKMARK_PTR
+        | SQL_ATTR_PARAM_BIND_OFFSET_PTR
+        | SQL_ATTR_PARAM_OPERATION_PTR
+        | SQL_ATTR_PARAM_STATUS_PTR
+        | SQL_ATTR_PARAMS_PROCESSED_PTR => std::mem::size_of::<SQLPOINTER>(),
         _ => std::mem::size_of::<SQLUINTEGER>(),
     }
 }
@@ -199,6 +205,80 @@ pub(crate) fn set_row_status_ptr(ird: &Descriptor, pointer: usize) {
 /// `SQL_DESC_ROWS_PROCESSED_PTR`; any address, including null, is accepted.
 pub(crate) fn set_rows_fetched_ptr(ird: &Descriptor, pointer: usize) {
     ird.set_rows_processed_ptr(pointer);
+}
+
+/// Validate and store `SQL_ATTR_PARAM_BIND_TYPE` in the statement's APD header
+/// `SQL_DESC_BIND_TYPE` (ADR 0029).
+///
+/// `SQL_PARAM_BIND_BY_COLUMN` (0) selects column-wise binding and any positive
+/// value is a row-wise element size; a negative value is `HY024` and leaves the
+/// stored header unchanged.
+pub(crate) fn set_param_bind_type(
+    apd: &Descriptor,
+    value: isize,
+) -> Result<AttributeSet, AttributeError> {
+    if value < 0 {
+        return Err(AttributeError::InvalidValue(
+            "SQL_ATTR_PARAM_BIND_TYPE must be SQL_PARAM_BIND_BY_COLUMN or a row size".to_owned(),
+        ));
+    }
+    apd.set_bind_type(value as SQLLEN);
+    Ok(AttributeSet::Applied)
+}
+
+/// Store `SQL_ATTR_PARAM_BIND_OFFSET_PTR` in the statement's APD header
+/// `SQL_DESC_BIND_OFFSET_PTR`; a null pointer clears it.
+pub(crate) fn set_param_bind_offset_ptr(apd: &Descriptor, pointer: usize) {
+    apd.set_bind_offset_ptr(pointer);
+}
+
+/// Store `SQL_ATTR_PARAM_OPERATION_PTR` in the statement's APD header
+/// `SQL_DESC_ARRAY_STATUS_PTR`; a null pointer means every set proceeds.
+pub(crate) fn set_param_operation_ptr(apd: &Descriptor, pointer: usize) {
+    apd.set_array_status_ptr(pointer);
+}
+
+/// Store `SQL_ATTR_PARAM_STATUS_PTR` in the statement's IPD header
+/// `SQL_DESC_ARRAY_STATUS_PTR`; a null pointer means no status values.
+pub(crate) fn set_param_status_ptr(ipd: &Descriptor, pointer: usize) {
+    ipd.set_array_status_ptr(pointer);
+}
+
+/// Store `SQL_ATTR_PARAMS_PROCESSED_PTR` in the statement's IPD header
+/// `SQL_DESC_ROWS_PROCESSED_PTR` at `SQLULEN *` width (ADR 0029).
+pub(crate) fn set_param_processed_ptr(ipd: &Descriptor, pointer: usize) {
+    ipd.set_rows_processed_ptr(pointer);
+}
+
+/// Validate and store `SQL_ATTR_PARAMSET_SIZE` in the statement's APD header
+/// `SQL_DESC_ARRAY_SIZE` (ADR 0029).
+///
+/// A value in `1..=MAX_ROW_ARRAY_SIZE` is honored; 0, a negative value, and a
+/// value above the host cap are `HY024` and leave the stored size unchanged. A
+/// value above one against a sidecar without `supports_parameter_arrays` is
+/// `HYC00` and also leaves the stored size unchanged.
+pub(crate) fn set_param_set_size(
+    apd: &Descriptor,
+    value: isize,
+    supported: bool,
+) -> Result<AttributeSet, AttributeError> {
+    if value < 1 {
+        return Err(AttributeError::InvalidValue(
+            "SQL_ATTR_PARAMSET_SIZE must be at least 1".to_owned(),
+        ));
+    }
+    if value > MAX_ROW_ARRAY_SIZE as isize {
+        return Err(AttributeError::InvalidValue(format!(
+            "SQL_ATTR_PARAMSET_SIZE must not exceed {MAX_ROW_ARRAY_SIZE}"
+        )));
+    }
+    if value > 1 && !supported {
+        return Err(AttributeError::Unsupported(
+            "parameter arrays are not supported by this sidecar",
+        ));
+    }
+    apd.set_array_size(value as SQLLEN);
+    Ok(AttributeSet::Applied)
 }
 
 /// The statement attributes the host can honor or report.
@@ -292,6 +372,12 @@ impl StatementAttributes {
                 | SQL_ATTR_ROW_NUMBER
                 | SQL_ATTR_USE_BOOKMARKS
                 | SQL_ATTR_FETCH_BOOKMARK_PTR
+                | SQL_ATTR_PARAM_BIND_OFFSET_PTR
+                | SQL_ATTR_PARAM_BIND_TYPE
+                | SQL_ATTR_PARAM_OPERATION_PTR
+                | SQL_ATTR_PARAM_STATUS_PTR
+                | SQL_ATTR_PARAMS_PROCESSED_PTR
+                | SQL_ATTR_PARAMSET_SIZE
         )
     }
 
@@ -1060,7 +1146,6 @@ mod tests {
             SQL_ATTR_METADATA_ID,
             SQL_ATTR_MAX_LENGTH,
             SQL_ATTR_SIMULATE_CURSOR,
-            SQL_ATTR_PARAMSET_SIZE,
         ] {
             assert!(!StatementAttributes::owns(attribute), "{attribute}");
             assert_eq!(
@@ -1088,6 +1173,12 @@ mod tests {
             SQL_ATTR_APP_ROW_DESC,
             SQL_ATTR_IMP_PARAM_DESC,
             SQL_ATTR_ROW_NUMBER,
+            SQL_ATTR_PARAM_BIND_OFFSET_PTR,
+            SQL_ATTR_PARAM_BIND_TYPE,
+            SQL_ATTR_PARAM_OPERATION_PTR,
+            SQL_ATTR_PARAM_STATUS_PTR,
+            SQL_ATTR_PARAMS_PROCESSED_PTR,
+            SQL_ATTR_PARAMSET_SIZE,
         ] {
             assert!(StatementAttributes::owns(attribute), "{attribute}");
         }

@@ -1111,7 +1111,12 @@ deviation from a capture; the reference is the only oracle.
   (`SQL_ROW_UPDATED`, `SQL_ROW_DELETED`, `SQL_ROW_ADDED`).
 - Bookmark arrays and bulk bookmark operations.
 - Parameter arrays: `SQL_ATTR_PARAMSET_SIZE`, the APD/IPD status and
-  rows-processed pointers, and `SQL_ATTR_PARAM_OPERATION_PTR`.
+  rows-processed pointers, and `SQL_ATTR_PARAM_OPERATION_PTR` are implemented
+  by ADR 0029 and the phase-3 contract in
+  `docs/test-specs/phase-3/sql-bind-parameter.md` (host-owned attributes,
+  `Parameter.values`, `OperationResponse.parameter_rows`, per-set results and
+  row counts through the batch queue, per-set output parameters, and
+  data-at-execution with arrays).
 - `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC` explicit descriptor
   assignment (still `HYC00`).
 - `SQL_DIAG_ROW_NUMBER` / `SQL_DIAG_COLUMN_NUMBER` for per-row diagnostics.

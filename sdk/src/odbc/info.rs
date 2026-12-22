@@ -112,6 +112,9 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
     if let Some(value) = cursor_value(dbc, info_type) {
         return Ok(value);
     }
+    if let Some(value) = parameter_array_value(dbc, info_type) {
+        return Ok(value);
+    }
     match info_type {
         SQL_DBMS_NAME | SQL_DBMS_VER => forward(dbc, info_type),
         SQL_TXN_CAPABLE => txn_capable(dbc),
@@ -226,6 +229,23 @@ fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> 
         SQL_CURSOR_COMMIT_BEHAVIOR | SQL_CURSOR_ROLLBACK_BEHAVIOR => {
             InfoValue::SmallInt(SQL_CB_PRESERVE)
         }
+        _ => return None,
+    })
+}
+
+/// The connection-scoped parameter-array values (ADR 0029).
+///
+/// The host reports the batch mode when the connected sidecar advertised
+/// `supports_parameter_arrays` and the reference default 0 otherwise. They are
+/// not in [`host_value`], so they require an open connection (`08003` before
+/// connect or after disconnect).
+fn parameter_array_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> {
+    let supported = dbc.capabilities().supports_parameter_arrays;
+    Some(match info_type {
+        SQL_PARAM_ARRAY_ROW_COUNTS => {
+            InfoValue::Integer(if supported { SQL_PARC_BATCH } else { 0 })
+        }
+        SQL_PARAM_ARRAY_SELECTS => InfoValue::Integer(if supported { SQL_PAS_BATCH } else { 0 }),
         _ => return None,
     })
 }

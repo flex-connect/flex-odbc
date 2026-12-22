@@ -185,6 +185,7 @@ impl SessionHandler for TestSession {
                         supports_type_info: false,
                         supports_txn_capable: false,
                         supports_get_info_advertisement: false,
+                        supports_parameter_arrays: false,
                         get_info_values: Vec::new(),
                         unimplemented_functions: Vec::new(),
                     }),
@@ -286,6 +287,7 @@ fn operation_success(request_id: u64) -> Response {
             affected_rows_unavailable: None,
             output_parameters: Vec::new(),
             diagnostics: Vec::new(),
+            parameter_rows: Vec::new(),
         }),
     )
 }
@@ -317,6 +319,7 @@ fn hello(request_id: u64) -> Request {
             supports_enumeration: false,
             supports_type_info: false,
             supports_get_info_advertisement: true,
+            supports_parameter_arrays: true,
         }),
     )
 }

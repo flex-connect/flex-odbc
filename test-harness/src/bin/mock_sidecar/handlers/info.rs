@@ -90,6 +90,13 @@ pub(crate) fn txn_capable_advertised() -> bool {
     !env_flag("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE")
 }
 
+/// Whether the mock advertises `HelloResponse.supports_parameter_arrays`
+/// (ADR 0029). On by default; `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS=1`
+/// withholds it so the host's `HYC00` gate stays testable.
+pub(crate) fn parameter_arrays_advertised() -> bool {
+    !env_flag("MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS")
+}
+
 /// Whether any per-InfoType `SQL_TXN_CAPABLE` fixture switch is configured.
 pub(crate) fn txn_capable_configured() -> bool {
     env_var("MOCK_SIDECAR_TXN_CAPABLE").is_some()

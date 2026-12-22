@@ -2,6 +2,79 @@ use super::*;
 use crate::error::DriverError;
 use crate::odbc::sql_normalize::{Mode, Normalizer};
 
+/// The inputs of a data-at-execution execute.
+struct NeedDataSetup<'a> {
+    dbc: &'a handles::Connection,
+    env: &'a handles::Environment,
+    stmt: &'a handles::Statement,
+    bindings: Vec<(usize, ParameterBinding)>,
+    array: Option<&'a array::ArrayExecution>,
+    has_output: bool,
+    data_at_execution: Vec<handles::DataAtExecutionParameter>,
+}
+
+/// Validate the non-data-at-execution bindings and enter the need-data state
+/// for a data-at-execution execute.
+fn begin_data_at_execution(
+    setup: NeedDataSetup<'_>,
+    target: handles::DataAtExecutionTarget,
+) -> SQLRETURN {
+    let NeedDataSetup {
+        dbc,
+        env,
+        stmt,
+        bindings,
+        array,
+        has_output,
+        data_at_execution,
+    } = setup;
+    // Validate every other binding now; the data-at-execution buffers are not
+    // read until their SQLPutData chunks arrive.
+    if let Some(execution) = array {
+        if let Err(return_code) = array::validate_array_values(stmt, &bindings, execution) {
+            return return_code;
+        }
+    } else {
+        // SAFETY: forwarded from the caller; only non-assembled buffers are
+        // read.
+        if let Err(error) = unsafe { parameter::validate_parameter_values(&bindings) } {
+            stmt.diags().set(error.sql_state, 0, error.message);
+            return SQL_ERROR;
+        }
+    }
+    // An output-capable binding needs a sidecar that returns output values;
+    // reject before entering the need-data state.
+    if has_output && !dbc.capabilities().supports_output_parameters {
+        stmt.diags().set(
+            SqlState::OptionalFeatureNotImplemented,
+            0,
+            "Optional feature not implemented: the sidecar does not support output parameters",
+        );
+        return SQL_ERROR;
+    }
+    if let Some(execution) = array {
+        // The processed pointer is the set needing data (ADR 0029).
+        let first_set = data_at_execution[0].set;
+        // SAFETY: the processed pointer, when non-null, is writable.
+        unsafe { execution.array.write_processed(first_set) };
+        stmt.begin_data_at_execution(array::array_data_at_execution_state(
+            target,
+            bindings,
+            data_at_execution,
+            execution,
+        ));
+    } else {
+        let numbers = data_at_execution
+            .into_iter()
+            .map(|parameter| parameter.number)
+            .collect();
+        stmt.begin_data_at_execution(handles::DataAtExecutionState::new(
+            target, bindings, numbers,
+        ));
+    }
+    finish_dbc(stmt.diags(), env, dbc, Ok(SqlOk::NeedData))
+}
+
 /// Shared execution path behind `SQLExecDirect` and `SQLExecDirectW`.
 ///
 /// The caller has already validated the handle, the connection state, the text
@@ -28,20 +101,15 @@ pub(super) fn exec_direct(
     // Snapshot the APD before resetting execution state: a conversion
     // failure is a validation failure and leaves the previous state alone.
     let apd = stmt.effective_apd();
+    let ipd = stmt.ipd();
     let bindings = apd.bound_parameters();
-    // Multi-row parameter arrays are not implemented: a set size above one
-    // would make the APD pointers arrays. Reject before any request or state
-    // change. The reference ignores the parameter-set size when no parameter
-    // is bound, so an unused APD array size keeps the single-row behavior; a
-    // size of 0 or 1 does too.
-    if apd.array_size() > 1 && !bindings.is_empty() {
-        stmt.diags().set(
-            SqlState::OptionalFeatureNotImplemented,
-            0,
-            "Optional feature not implemented: multi-row parameter arrays",
-        );
-        return SQL_ERROR;
-    }
+    // A descriptor-set array size above one with a bound parameter requires
+    // the sidecar's parameter-array capability; with no bound parameter the
+    // size is ignored (ADR 0029).
+    let array = match array::array_execution(stmt, &apd, ipd, &bindings, dbc) {
+        Ok(array) => array,
+        Err(return_code) => return return_code,
+    };
     // The streamed-kind rules run before the output-capability check and the
     // data-at-execution path: a kind-8 input bound buffer is 07007, and any
     // streamed-kind binding is the unimplemented streaming slice (HYC00).
@@ -55,33 +123,20 @@ pub(super) fn exec_direct(
         .iter()
         .any(|(_, binding)| parameter::is_output_capable(binding));
 
-    // SAFETY: SQLBindParameter requires the application buffers to remain
-    // valid until the statement is executed.
-    let data_at_execution = unsafe { parameter::data_at_execution_numbers(&bindings) };
+    let data_at_execution = array::data_at_execution_targets(&bindings, array.as_ref());
     if !data_at_execution.is_empty() {
-        // Validate every other binding now; the data-at-execution buffers are
-        // not read until their SQLPutData chunks arrive.
-        // SAFETY: forwarded from the caller; only non-assembled buffers are read.
-        if let Err(error) = unsafe { parameter::validate_parameter_values(&bindings) } {
-            stmt.diags().set(error.sql_state, 0, error.message);
-            return SQL_ERROR;
-        }
-        // An output-capable binding needs a sidecar that returns output values;
-        // reject before entering the need-data state.
-        if has_output && !dbc.capabilities().supports_output_parameters {
-            stmt.diags().set(
-                SqlState::OptionalFeatureNotImplemented,
-                0,
-                "Optional feature not implemented: the sidecar does not support output parameters",
-            );
-            return SQL_ERROR;
-        }
-        stmt.begin_data_at_execution(handles::DataAtExecutionState::new(
+        return begin_data_at_execution(
+            NeedDataSetup {
+                dbc,
+                env: &env,
+                stmt,
+                bindings,
+                array: array.as_ref(),
+                has_output,
+                data_at_execution,
+            },
             handles::DataAtExecutionTarget::Direct(query),
-            bindings,
-            data_at_execution,
-        ));
-        return finish_dbc(stmt.diags(), &env, dbc, Ok(SqlOk::NeedData));
+        );
     }
 
     // Reserve the envelope and query text in the parameter budget so the
@@ -97,43 +152,154 @@ pub(super) fn exec_direct(
         row_limit: stmt.attributes().max_rows() as u64,
     }));
 
-    // SAFETY: SQLBindParameter requires the application buffers to remain
-    // valid until the statement is executed.
-    let values = match unsafe {
-        parameter::parameter_values_with_capabilities(
+    let (parameters, warning) = if let Some(execution) = &array {
+        if execution.proceeded.is_empty() {
+            return array::finish_all_ignored(dbc, &env, stmt, execution, Some(&query));
+        }
+        let values = match array::materialize_array(
+            stmt,
             &bindings,
+            execution,
+            None,
             dbc.capabilities().supports_wide_decimal,
             reserve,
-        )
-    } {
-        Ok(values) => values,
-        Err(error) => {
-            stmt.diags().set(error.sql_state, 0, error.message);
-            return SQL_ERROR;
-        }
+        ) {
+            Ok(values) => values,
+            Err(return_code) => return return_code,
+        };
+        (values.parameters, values.warning)
+    } else {
+        // SAFETY: SQLBindParameter requires the application buffers to remain
+        // valid until the statement is executed.
+        let values = match unsafe {
+            parameter::parameter_values_with_capabilities(
+                &bindings,
+                dbc.capabilities().supports_wide_decimal,
+                reserve,
+            )
+        } {
+            Ok(values) => values,
+            Err(error) => {
+                stmt.diags().set(error.sql_state, 0, error.message);
+                return SQL_ERROR;
+            }
+        };
+        (values.parameters, values.warning)
     };
 
     run_exec_direct(
-        dbc,
-        stmt,
-        statement_id,
+        ExecuteCall {
+            dbc,
+            stmt,
+            statement_id,
+            bindings: &bindings,
+            parameters,
+            parameter_warning: warning,
+            array: array.as_ref(),
+        },
         query,
-        &bindings,
-        values.parameters,
-        values.warning,
     )
 }
 
-/// Send an `exec_direct` request and install or map its reply.
-fn run_exec_direct(
-    dbc: &handles::Connection,
-    stmt: &handles::Statement,
+/// The shared inputs of an execute request.
+struct ExecuteCall<'a> {
+    dbc: &'a handles::Connection,
+    stmt: &'a handles::Statement,
     statement_id: usize,
-    query: String,
-    bindings: &[(usize, ParameterBinding)],
+    bindings: &'a [(usize, ParameterBinding)],
     parameters: Vec<flex_odbc_proto::Parameter>,
     parameter_warning: Option<&'static str>,
+    array: Option<&'a array::ArrayExecution>,
+}
+
+/// The statement and request context for installing a successful execute.
+#[derive(Clone, Copy)]
+struct ExecuteInstall<'a> {
+    stmt: &'a handles::Statement,
+    bindings: &'a [(usize, ParameterBinding)],
+    static_cursor: bool,
+    row_limit: usize,
+    parameter_warning: Option<&'static str>,
+    direct_query: Option<&'a str>,
+}
+
+/// Install a successful execute reply's result, row count, and output
+/// parameters.
+fn install_execute_success(
+    install: &ExecuteInstall<'_>,
+    operation: &mut flex_odbc_proto::OperationResponse,
+    fallback: SQLLEN,
 ) -> SQLRETURN {
+    let ExecuteInstall {
+        stmt,
+        bindings,
+        static_cursor,
+        row_limit,
+        parameter_warning,
+        direct_query,
+    } = *install;
+    let return_code = handle_operation(stmt.diags(), operation);
+    let Some(row_count) = reply_row_count(stmt, operation, fallback) else {
+        return SQL_ERROR;
+    };
+    let result = operation.result.take().unwrap_or_default();
+    // A successful statement without a page has no result set.
+    if let Some(page) = operation.page.take() {
+        // The IRD is the host's column-metadata source and is materialized
+        // from the result the sidecar returned.
+        let cursor_type = if static_cursor {
+            CursorType::Static
+        } else {
+            CursorType::ForwardOnly
+        };
+        let installed = install_result(stmt, result, page, row_limit, cursor_type);
+        if installed != SQL_SUCCESS {
+            return installed;
+        }
+    }
+    // The statement is now in the executed state even when it produced no
+    // result set.
+    stmt.mark_executed(row_count);
+    if let Some(query) = direct_query {
+        stmt.mark_direct_executed(query.to_string());
+    }
+    // SAFETY: every binding in the snapshot was validated at bind time; the C
+    // value and indicator pointers it stores remain the caller's until the
+    // statement is freed or rebound, and the FFI adapter holds the statement
+    // for this write.
+    let output_warning =
+        match unsafe { parameter::write_output_parameters(bindings, &operation.output_parameters) }
+        {
+            Ok(warning) => warning,
+            Err(error) => {
+                stmt.diags().set(error.sql_state, 0, error.message);
+                return SQL_ERROR;
+            }
+        };
+    if let Some(state) = output_warning {
+        stmt.diags()
+            .push(state, 0, conversion_warning_message(state));
+        return SQL_SUCCESS_WITH_INFO;
+    }
+    if let Some(state) = parameter_warning {
+        stmt.diags()
+            .push(state, 0, conversion_warning_message(state));
+        return SQL_SUCCESS_WITH_INFO;
+    }
+    return_code
+}
+
+/// Send an `exec_direct` request and install or map its reply.
+fn run_exec_direct(call: ExecuteCall<'_>, query: String) -> SQLRETURN {
+    let ExecuteCall {
+        dbc,
+        stmt,
+        statement_id,
+        bindings,
+        parameters,
+        parameter_warning,
+        array,
+    } = call;
     let Some(env) = handles::get_env(dbc.env()) else {
         stmt.diags().set(
             SqlState::UnableToConnect,
@@ -187,67 +353,55 @@ fn run_exec_direct(
         },
         query_deadline,
     ) {
-        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            // A SUCCESS_WITH_INFO reply installs its payload exactly like
-            // SUCCESS and then returns the warning code with its diagnostic.
-            let return_code = handle_operation(stmt.diags(), &operation);
-            // The row count is fixed when the result is installed: a searched
-            // DML reports its affected rows, an empty initial page is a
-            // zero-row result set, and every other successful execute (a
-            // non-empty result set or a non-query with no page) reports "not
-            // available".
-            let fallback = match operation.page.as_ref() {
-                Some(page) if page.rows.is_empty() && !page.has_more => 0,
-                _ => handles::UNKNOWN_ROW_COUNT,
-            };
-            let Some(row_count) = reply_row_count(stmt, &operation, fallback) else {
+        Ok(response::Body::Operation(mut operation)) => {
+            if let Some(execution) = &array {
+                return array::handle_array_reply(
+                    array::ArrayReply {
+                        dbc,
+                        env: &env,
+                        stmt,
+                        execution,
+                        bindings,
+                        direct_query: Some(&direct_query),
+                        prepared: false,
+                        static_cursor,
+                        row_limit,
+                        parameter_warning,
+                    },
+                    &mut operation,
+                );
+            }
+            if !operation.parameter_rows.is_empty() {
+                stmt.diags().set(
+                    SqlState::GeneralError,
+                    0,
+                    "The sidecar returned parameter_rows for a non-array execute",
+                );
                 return SQL_ERROR;
-            };
-            let result = operation.result.unwrap_or_default();
-            // A successful statement without a page has no result set.
-            if let Some(page) = operation.page {
-                // The IRD is the host's column-metadata source and is
-                // materialized from the result the sidecar returned.
-                let cursor_type = if static_cursor {
-                    CursorType::Static
-                } else {
-                    CursorType::ForwardOnly
+            }
+            if operation_succeeded(&operation) {
+                // The row count is fixed when the result is installed: a searched
+                // DML reports its affected rows, an empty initial page is a
+                // zero-row result set, and every other successful execute (a
+                // non-empty result set or a non-query with no page) reports "not
+                // available".
+                let fallback = match operation.page.as_ref() {
+                    Some(page) if page.rows.is_empty() && !page.has_more => 0,
+                    _ => handles::UNKNOWN_ROW_COUNT,
                 };
-                let installed = install_result(stmt, result, page, row_limit, cursor_type);
-                if installed != SQL_SUCCESS {
-                    return installed;
-                }
+                return install_execute_success(
+                    &ExecuteInstall {
+                        stmt,
+                        bindings,
+                        static_cursor,
+                        row_limit,
+                        parameter_warning,
+                        direct_query: Some(&direct_query),
+                    },
+                    &mut operation,
+                    fallback,
+                );
             }
-            // The statement is now in the executed state even when it
-            // produced no result set.
-            stmt.mark_executed(row_count);
-            stmt.mark_direct_executed(direct_query);
-            // SAFETY: every binding in the snapshot was validated at bind
-            // time; the C value and indicator pointers it stores remain the
-            // caller's until the statement is freed or rebound, and the
-            // FFI adapter holds the statement for this write.
-            let output_warning = match unsafe {
-                parameter::write_output_parameters(bindings, &operation.output_parameters)
-            } {
-                Ok(warning) => warning,
-                Err(error) => {
-                    stmt.diags().set(error.sql_state, 0, error.message);
-                    return SQL_ERROR;
-                }
-            };
-            if let Some(state) = output_warning {
-                stmt.diags()
-                    .push(state, 0, conversion_warning_message(state));
-                return SQL_SUCCESS_WITH_INFO;
-            }
-            if let Some(state) = parameter_warning {
-                stmt.diags()
-                    .push(state, 0, conversion_warning_message(state));
-                return SQL_SUCCESS_WITH_INFO;
-            }
-            return_code
-        }
-        Ok(response::Body::Operation(operation)) => {
             if operation_status(&operation) == OperationStatus::NoData {
                 // SQL_NO_DATA posts no diagnostic. The execution state and
                 // result/IRD were already reset before the request, so the
@@ -825,20 +979,15 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 // Snapshot the APD before resetting execution state: a conversion
                 // failure is a validation failure and leaves the previous state alone.
                 let apd = stmt.effective_apd();
+                let ipd = stmt.ipd();
                 let bindings = apd.bound_parameters();
-                // Multi-row parameter arrays are not implemented: a set size above one
-                // would make the APD pointers arrays. Reject before any request or
-                // state change. The reference ignores the parameter-set size when no
-                // parameter is bound, so an unused APD array size keeps the single-row
-                // behavior; a size of 0 or 1 does too.
-                if apd.array_size() > 1 && !bindings.is_empty() {
-                    stmt.diags().set(
-                        SqlState::OptionalFeatureNotImplemented,
-                        0,
-                        "Optional feature not implemented: multi-row parameter arrays",
-                    );
-                    return SQL_ERROR;
-                }
+                // A descriptor-set array size above one with a bound parameter requires
+                // the sidecar's parameter-array capability; with no bound parameter the
+                // size is ignored (ADR 0029).
+                let array = match array::array_execution(&stmt, &apd, ipd, &bindings, &dbc) {
+                    Ok(array) => array,
+                    Err(return_code) => return return_code,
+                };
                 // The streamed-kind rules run before the output-capability check and
                 // the data-at-execution path: a kind-8 input bound buffer is 07007,
                 // and any streamed-kind binding is the unimplemented streaming slice
@@ -852,34 +1001,20 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 let has_output = bindings
                     .iter()
                     .any(|(_, binding)| parameter::is_output_capable(binding));
-                // SAFETY: SQLBindParameter requires the application buffers to remain
-                // valid until the statement is executed.
-                let data_at_execution = unsafe { parameter::data_at_execution_numbers(&bindings) };
+                let data_at_execution = array::data_at_execution_targets(&bindings, array.as_ref());
                 if !data_at_execution.is_empty() {
-                    // Validate every other binding now; the data-at-execution buffers
-                    // are not read until their SQLPutData chunks arrive.
-                    // SAFETY: forwarded from the caller; only non-assembled buffers are
-                    // read.
-                    if let Err(error) = unsafe { parameter::validate_parameter_values(&bindings) } {
-                        stmt.diags().set(error.sql_state, 0, error.message);
-                        return SQL_ERROR;
-                    }
-                    // An output-capable binding needs a sidecar that returns output
-                    // values; reject before entering the need-data state.
-                    if has_output && !dbc.capabilities().supports_output_parameters {
-                        stmt.diags().set(
-                    SqlState::OptionalFeatureNotImplemented,
-                    0,
-                    "Optional feature not implemented: the sidecar does not support output parameters",
-                );
-                        return SQL_ERROR;
-                    }
-                    stmt.begin_data_at_execution(handles::DataAtExecutionState::new(
+                    return begin_data_at_execution(
+                        NeedDataSetup {
+                            dbc: &dbc,
+                            env: &env,
+                            stmt: &stmt,
+                            bindings,
+                            array: array.as_ref(),
+                            has_output,
+                            data_at_execution,
+                        },
                         handles::DataAtExecutionTarget::Prepared,
-                        bindings,
-                        data_at_execution,
-                    ));
-                    return finish_dbc(stmt.diags(), &env, &dbc, Ok(SqlOk::NeedData));
+                    );
                 }
 
                 // The execute request carries no query text; reserve the envelope and
@@ -894,30 +1029,50 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                     row_limit: stmt.attributes().max_rows() as u64,
                 }));
 
-                // SAFETY: SQLBindParameter requires the application buffers to remain
-                // valid until the statement is executed.
-                let values = match unsafe {
-                    parameter::parameter_values_with_capabilities(
+                let (parameters, warning) = if let Some(execution) = &array {
+                    if execution.proceeded.is_empty() {
+                        return array::finish_all_ignored(&dbc, &env, &stmt, execution, None);
+                    }
+                    let values = match array::materialize_array(
+                        &stmt,
                         &bindings,
+                        execution,
+                        None,
                         dbc.capabilities().supports_wide_decimal,
                         reserve,
-                    )
-                } {
-                    Ok(values) => values,
-                    Err(error) => {
-                        stmt.diags().set(error.sql_state, 0, error.message);
-                        return SQL_ERROR;
-                    }
+                    ) {
+                        Ok(values) => values,
+                        Err(return_code) => return return_code,
+                    };
+                    (values.parameters, values.warning)
+                } else {
+                    // SAFETY: SQLBindParameter requires the application buffers to
+                    // remain valid until the statement is executed.
+                    let values = match unsafe {
+                        parameter::parameter_values_with_capabilities(
+                            &bindings,
+                            dbc.capabilities().supports_wide_decimal,
+                            reserve,
+                        )
+                    } {
+                        Ok(values) => values,
+                        Err(error) => {
+                            stmt.diags().set(error.sql_state, 0, error.message);
+                            return SQL_ERROR;
+                        }
+                    };
+                    (values.parameters, values.warning)
                 };
 
-                run_execute(
-                    &dbc,
-                    &stmt,
-                    stmt_id,
-                    &bindings,
-                    values.parameters,
-                    values.warning,
-                )
+                run_execute(ExecuteCall {
+                    dbc: &dbc,
+                    stmt: &stmt,
+                    statement_id: stmt_id,
+                    bindings: &bindings,
+                    parameters,
+                    parameter_warning: warning,
+                    array: array.as_ref(),
+                })
             })
         },
         String::new,
@@ -925,14 +1080,16 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
 }
 
 /// Send an `execute` request and install or map its reply.
-fn run_execute(
-    dbc: &handles::Connection,
-    stmt: &handles::Statement,
-    statement_id: usize,
-    bindings: &[(usize, ParameterBinding)],
-    parameters: Vec<flex_odbc_proto::Parameter>,
-    parameter_warning: Option<&'static str>,
-) -> SQLRETURN {
+fn run_execute(call: ExecuteCall<'_>) -> SQLRETURN {
+    let ExecuteCall {
+        dbc,
+        stmt,
+        statement_id,
+        bindings,
+        parameters,
+        parameter_warning,
+        array,
+    } = call;
     let Some(env) = handles::get_env(dbc.env()) else {
         stmt.diags().set(
             SqlState::UnableToConnect,
@@ -979,79 +1136,69 @@ fn run_execute(
         },
         query_deadline,
     ) {
-        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            // A SUCCESS_WITH_INFO reply installs the prepared result
-            // exactly like SUCCESS and then returns the warning code.
-            let return_code = handle_operation(stmt.diags(), &operation);
-            // The row count is fixed when the result is installed: a
-            // searched DML reports its affected rows, an empty initial page
-            // is a zero-row result set, a prepared non-query with no page
-            // is 0 (the captured prepared path differs from SQLExecDirect's
-            // -1), and every other successful execute reports "not
-            // available".
-            let fallback = match operation.page.as_ref() {
-                Some(page) if page.rows.is_empty() && !page.has_more => 0,
-                Some(_) => handles::UNKNOWN_ROW_COUNT,
-                None => 0,
-            };
-            let Some(row_count) = reply_row_count(stmt, &operation, fallback) else {
+        Ok(response::Body::Operation(mut operation)) => {
+            if let Some(execution) = &array {
+                return array::handle_array_reply(
+                    array::ArrayReply {
+                        dbc,
+                        env: &env,
+                        stmt,
+                        execution,
+                        bindings,
+                        direct_query: None,
+                        prepared: true,
+                        static_cursor,
+                        row_limit,
+                        parameter_warning,
+                    },
+                    &mut operation,
+                );
+            }
+            if !operation.parameter_rows.is_empty() {
+                stmt.diags().set(
+                    SqlState::GeneralError,
+                    0,
+                    "The sidecar returned parameter_rows for a non-array execute",
+                );
                 return SQL_ERROR;
-            };
-            let result = operation.result.unwrap_or_default();
-            // A successful statement without a page has no result set.
-            if let Some(page) = operation.page {
-                let cursor_type = if static_cursor {
-                    CursorType::Static
-                } else {
-                    CursorType::ForwardOnly
+            }
+            if operation_succeeded(&operation) {
+                // The row count is fixed when the result is installed: a
+                // searched DML reports its affected rows, an empty initial page
+                // is a zero-row result set, a prepared non-query with no page
+                // is 0 (the captured prepared path differs from SQLExecDirect's
+                // -1), and every other successful execute reports "not
+                // available".
+                let fallback = match operation.page.as_ref() {
+                    Some(page) if page.rows.is_empty() && !page.has_more => 0,
+                    Some(_) => handles::UNKNOWN_ROW_COUNT,
+                    None => 0,
                 };
-                let installed = install_result(stmt, result, page, row_limit, cursor_type);
-                if installed != SQL_SUCCESS {
-                    return installed;
-                }
+                return install_execute_success(
+                    &ExecuteInstall {
+                        stmt,
+                        bindings,
+                        static_cursor,
+                        row_limit,
+                        parameter_warning,
+                        direct_query: None,
+                    },
+                    &mut operation,
+                    fallback,
+                );
             }
-            // The prepared state is retained so the statement can be
-            // executed again after its cursor is closed.
-            stmt.mark_executed(row_count);
-            // SAFETY: every binding in the snapshot was validated at
-            // bind time; the C value and indicator pointers it stores
-            // remain the caller's until the statement is freed or
-            // rebound, and the FFI adapter holds the statement for this
-            // write.
-            let output_warning = match unsafe {
-                parameter::write_output_parameters(bindings, &operation.output_parameters)
-            } {
-                Ok(warning) => warning,
-                Err(error) => {
-                    stmt.diags().set(error.sql_state, 0, error.message);
+            if operation_status(&operation) == OperationStatus::NoData {
+                // SQL_NO_DATA posts no diagnostic. The prepared state is
+                // retained; the statement is executed with no result set and a
+                // searched DML's affected rows (or 0 when the reply has none).
+                let Some(row_count) = reply_row_count(stmt, &operation, 0) else {
                     return SQL_ERROR;
-                }
-            };
-            if let Some(state) = output_warning {
-                stmt.diags()
-                    .push(state, 0, conversion_warning_message(state));
-                return SQL_SUCCESS_WITH_INFO;
+                };
+                stmt.mark_executed(row_count);
+                return finish_dbc(stmt.diags(), &env, dbc, Ok(SqlOk::NoData));
             }
-            if let Some(state) = parameter_warning {
-                stmt.diags()
-                    .push(state, 0, conversion_warning_message(state));
-                return SQL_SUCCESS_WITH_INFO;
-            }
-            return_code
+            handle_statement_operation(stmt, &operation)
         }
-        Ok(response::Body::Operation(operation))
-            if operation_status(&operation) == OperationStatus::NoData =>
-        {
-            // SQL_NO_DATA posts no diagnostic. The prepared state is
-            // retained; the statement is executed with no result set and a
-            // searched DML's affected rows (or 0 when the reply has none).
-            let Some(row_count) = reply_row_count(stmt, &operation, 0) else {
-                return SQL_ERROR;
-            };
-            stmt.mark_executed(row_count);
-            finish_dbc(stmt.diags(), &env, dbc, Ok(SqlOk::NoData))
-        }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
         Ok(_) => {
             stmt.diags()
                 .unexpected_reply(SqlState::GeneralError, "execute");
@@ -1132,24 +1279,51 @@ pub unsafe extern "system" fn SQLParamData(
                     }
                     if reported && supplied && is_last {
                         let validation = stmt.with_data_at_execution(|dae| {
-                            let assembled = dae.pending_assembled_values();
                             let wide_decimal = dbc.capabilities().supports_wide_decimal;
                             let reserve =
                                 data_at_execution_reserve(&dbc, &stmt, stmt_id, &dae.target);
-                            // SAFETY: the state machine validated each chunk and the
-                            // binding contract keeps the application buffers valid
-                            // until execution completes.
-                            unsafe {
-                                parameter::parameter_values_with_data_at_execution(
-                                    &dae.bindings,
-                                    Some(&assembled),
-                                    wide_decimal,
-                                    reserve,
-                                )
+                            if let Some((array, proceeded)) = dae.array_context() {
+                                let assembled = dae.pending_assembled_array_values();
+                                // SAFETY: the state machine validated each chunk and
+                                // the binding contract keeps the application buffers
+                                // valid until execution completes.
+                                match unsafe {
+                                    parameter::parameter_array_values(
+                                        &dae.bindings,
+                                        &array,
+                                        proceeded,
+                                        Some(&assembled),
+                                        wide_decimal,
+                                        reserve,
+                                    )
+                                } {
+                                    Ok(_) => Ok(()),
+                                    Err(error) => Err((error.error, Some((array, error.set)))),
+                                }
+                            } else {
+                                let assembled = dae.pending_assembled_values();
+                                // SAFETY: the state machine validated each chunk and
+                                // the binding contract keeps the application buffers
+                                // valid until execution completes.
+                                match unsafe {
+                                    parameter::parameter_values_with_data_at_execution(
+                                        &dae.bindings,
+                                        Some(&assembled),
+                                        wide_decimal,
+                                        reserve,
+                                    )
+                                } {
+                                    Ok(_) => Ok(()),
+                                    Err(error) => Err((error, None)),
+                                }
                             }
                         });
-                        if let Some(Err(error)) = validation {
-                            stmt.diags().set(error.sql_state, 0, error.message);
+                        if let Some(Err((error, array_set))) = validation {
+                            if let Some((array, set)) = array_set {
+                                array::report_data_at_execution_error(&stmt, &array, set, &error);
+                            } else {
+                                stmt.diags().set(error.sql_state, 0, error.message);
+                            }
                             return SQL_ERROR;
                         }
                     }
@@ -1169,6 +1343,16 @@ pub unsafe extern "system" fn SQLParamData(
                     Some(handles::ParamDataOutcome::NeedData(token)) => {
                         // SAFETY: the output pointer was checked non-null above.
                         unsafe { *value_ptr_ptr = token as SQLPOINTER };
+                        // For an array execute, the processed pointer is the set
+                        // needing data (ADR 0029).
+                        if let Some(Some((array, Some(set)))) = stmt.with_data_at_execution(|dae| {
+                            dae.array_context()
+                                .map(|(array, _)| (array, dae.current_set()))
+                        }) {
+                            // SAFETY: the processed pointer, when non-null, is
+                            // writable.
+                            unsafe { array.write_processed(set) };
+                        }
                         SQL_NEED_DATA
                     }
                     Some(handles::ParamDataOutcome::Execute(state)) => {
@@ -1194,14 +1378,69 @@ fn finish_data_at_execution(
     statement_id: usize,
     state: &handles::DataAtExecutionState,
 ) -> SQLRETURN {
-    let assembled = state.assembled_values();
     let wide_decimal = dbc.capabilities().supports_wide_decimal;
     let reserve = data_at_execution_reserve(dbc, stmt, statement_id, &state.target);
+    let bindings = &state.bindings;
+    if let Some(array) = state.array {
+        let execution = array::ArrayExecution {
+            array,
+            proceeded: state.proceeded.clone(),
+        };
+        let assembled = state.assembled_array_values();
+        // SAFETY: the state machine validated each chunk and the binding
+        // contract keeps the remaining application buffers valid until
+        // execution completes.
+        let values = match unsafe {
+            parameter::parameter_array_values(
+                bindings,
+                &execution.array,
+                &execution.proceeded,
+                Some(&assembled),
+                wide_decimal,
+                reserve,
+            )
+        } {
+            Ok(values) => values,
+            Err(error) => {
+                array::report_data_at_execution_error(
+                    stmt,
+                    &execution.array,
+                    error.set,
+                    &error.error,
+                );
+                return SQL_ERROR;
+            }
+        };
+        return match &state.target {
+            handles::DataAtExecutionTarget::Direct(query) => run_exec_direct(
+                ExecuteCall {
+                    dbc,
+                    stmt,
+                    statement_id,
+                    bindings,
+                    parameters: values.parameters,
+                    parameter_warning: values.warning,
+                    array: Some(&execution),
+                },
+                query.clone(),
+            ),
+            handles::DataAtExecutionTarget::Prepared => run_execute(ExecuteCall {
+                dbc,
+                stmt,
+                statement_id,
+                bindings,
+                parameters: values.parameters,
+                parameter_warning: values.warning,
+                array: Some(&execution),
+            }),
+        };
+    }
+    let assembled = state.assembled_values();
     // SAFETY: the state machine validated each chunk and the binding contract
     // keeps the remaining application buffers valid until execution completes.
     let values = match unsafe {
         parameter::parameter_values_with_data_at_execution(
-            &state.bindings,
+            bindings,
             Some(&assembled),
             wide_decimal,
             reserve,
@@ -1213,25 +1452,28 @@ fn finish_data_at_execution(
             return SQL_ERROR;
         }
     };
-    let bindings = &state.bindings;
     match &state.target {
         handles::DataAtExecutionTarget::Direct(query) => run_exec_direct(
-            dbc,
-            stmt,
-            statement_id,
+            ExecuteCall {
+                dbc,
+                stmt,
+                statement_id,
+                bindings,
+                parameters: values.parameters,
+                parameter_warning: values.warning,
+                array: None,
+            },
             query.clone(),
-            bindings,
-            values.parameters,
-            values.warning,
         ),
-        handles::DataAtExecutionTarget::Prepared => run_execute(
+        handles::DataAtExecutionTarget::Prepared => run_execute(ExecuteCall {
             dbc,
             stmt,
             statement_id,
             bindings,
-            values.parameters,
-            values.warning,
-        ),
+            parameters: values.parameters,
+            parameter_warning: values.warning,
+            array: None,
+        }),
     }
 }
 
@@ -1480,11 +1722,22 @@ pub unsafe extern "system" fn SQLPutData(
 
                 let outcome = stmt.with_data_at_execution(|state| {
                     if !state.is_reported() {
-                        return Err(crate::odbc::convert::ConvertError::function_sequence(
-                            "Function sequence error: SQLParamData has not reported a parameter",
+                        return Err((
+                            crate::odbc::convert::ConvertError::function_sequence(
+                                "Function sequence error: SQLParamData has not reported a parameter",
+                            ),
+                            None,
                         ));
                     }
-                    put_data_chunk(state, data_ptr, str_len_or_ind)
+                    match put_data_chunk(state, data_ptr, str_len_or_ind) {
+                        Ok(()) => Ok(()),
+                        Err(error) => {
+                            let context = state
+                                .array_context()
+                                .map(|(array, _)| (array, state.current_set().unwrap_or(1)));
+                            Err((error, context))
+                        }
+                    }
                 });
                 match outcome {
                     None => {
@@ -1495,8 +1748,12 @@ pub unsafe extern "system" fn SQLPutData(
                         SQL_ERROR
                     }
                     Some(Ok(())) => SQL_SUCCESS,
-                    Some(Err(error)) => {
-                        stmt.diags().set(error.sql_state, 0, error.message);
+                    Some(Err((error, context))) => {
+                        if let Some((array, set)) = context {
+                            array::report_data_at_execution_error(&stmt, &array, set, &error);
+                        } else {
+                            stmt.diags().set(error.sql_state, 0, error.message);
+                        }
                         SQL_ERROR
                     }
                 }
@@ -1611,6 +1868,8 @@ fn more_results(
                 );
                 return SQL_ERROR;
             }
+            // Advance the parameter-array set index for the next item.
+            let _ = stmt.advance_array_batch();
             return_code
         }
         Ok(response::Body::Operation(operation))
@@ -1622,7 +1881,15 @@ fn more_results(
             stmt.close_cursor();
             finish_dbc(stmt.diags(), &env, dbc, Ok(SqlOk::NoData))
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
+        Ok(response::Body::Operation(operation)) => {
+            let return_code = handle_statement_operation(stmt, &operation);
+            // An error batch item belongs to the next parameter-array set
+            // (ADR 0029).
+            if let Some(set) = stmt.advance_array_batch() {
+                stmt.diags().associate_row(set as i64);
+            }
+            return_code
+        }
         Ok(_) => {
             stmt.diags()
                 .unexpected_reply(SqlState::GeneralError, "more_results");

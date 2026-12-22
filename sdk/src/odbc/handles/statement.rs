@@ -9,6 +9,7 @@ use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
 use super::connection::Connection;
 use super::ids::{DbcId, DescId, StmtId};
 use super::lock;
+use crate::odbc::convert::parameter::ParameterArray;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind, ParameterBinding};
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::result_set::{
@@ -195,6 +196,14 @@ pub enum DataAtExecutionTarget {
     Prepared,
 }
 
+/// One data-at-execution target in an array execute: the original set number
+/// and the parameter number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DataAtExecutionParameter {
+    pub set: usize,
+    pub number: usize,
+}
+
 /// The host state between a `SQL_NEED_DATA` execute and the final
 /// `SQLParamData`.
 ///
@@ -206,8 +215,12 @@ pub struct DataAtExecutionState {
     pub target: DataAtExecutionTarget,
     /// The APD snapshot taken when the execute returned `SQL_NEED_DATA`.
     pub bindings: Vec<(usize, ParameterBinding)>,
-    /// The data-at-execution parameter numbers in ascending order.
-    pub parameters: Vec<usize>,
+    /// The data-at-execution targets in ascending set and parameter order.
+    pub parameters: Vec<DataAtExecutionParameter>,
+    /// The parameter-array header state for an array execute.
+    pub array: Option<ParameterArray>,
+    /// The original set numbers that proceed, in ascending order.
+    pub proceeded: Vec<usize>,
     /// The position in `parameters` whose value is being supplied.
     current: usize,
     /// Whether the current parameter's token has been returned.
@@ -237,17 +250,45 @@ pub enum ParamDataStep {
 }
 
 impl DataAtExecutionState {
-    /// Start a data-at-execution session. `parameters` must be non-empty.
+    /// Start a single-row data-at-execution session. `parameters` must be
+    /// non-empty.
     pub fn new(
         target: DataAtExecutionTarget,
         bindings: Vec<(usize, ParameterBinding)>,
         parameters: Vec<usize>,
+    ) -> Self {
+        let parameters = parameters
+            .into_iter()
+            .map(|number| DataAtExecutionParameter { set: 1, number })
+            .collect();
+        Self::with_parameters(target, bindings, parameters, None, Vec::new())
+    }
+
+    /// Start an array data-at-execution session.
+    pub fn new_array(
+        target: DataAtExecutionTarget,
+        bindings: Vec<(usize, ParameterBinding)>,
+        parameters: Vec<DataAtExecutionParameter>,
+        array: ParameterArray,
+        proceeded: Vec<usize>,
+    ) -> Self {
+        Self::with_parameters(target, bindings, parameters, Some(array), proceeded)
+    }
+
+    fn with_parameters(
+        target: DataAtExecutionTarget,
+        bindings: Vec<(usize, ParameterBinding)>,
+        parameters: Vec<DataAtExecutionParameter>,
+        array: Option<ParameterArray>,
+        proceeded: Vec<usize>,
     ) -> Self {
         let count = parameters.len();
         Self {
             target,
             bindings,
             parameters,
+            array,
+            proceeded,
             current: 0,
             reported: false,
             chunks: Vec::new(),
@@ -286,17 +327,32 @@ impl DataAtExecutionState {
         }
     }
 
-    /// The application's bound `ParameterValuePtr` token for a parameter number.
-    fn token(&self, number: usize) -> usize {
+    /// The application's bound `ParameterValuePtr` token for a target.
+    ///
+    /// For an array execute this is the scalar array address, not an element
+    /// (ADR 0029).
+    fn token(&self, parameter: DataAtExecutionParameter) -> usize {
         self.bindings
             .iter()
-            .find(|(bound, _)| *bound == number)
+            .find(|(bound, _)| *bound == parameter.number)
             .map_or(0, |(_, binding)| binding.value)
+    }
+
+    /// The original set number of the current target.
+    pub fn current_set(&self) -> Option<usize> {
+        self.parameters
+            .get(self.current)
+            .map(|parameter| parameter.set)
+    }
+
+    /// The parameter-array context, when this is an array execute.
+    pub fn array_context(&self) -> Option<(ParameterArray, &[usize])> {
+        self.array.map(|array| (array, self.proceeded.as_slice()))
     }
 
     /// The binding accepted by the `SQLParamData` call just returned, if any.
     pub fn current_binding(&self) -> Option<ParameterBinding> {
-        let number = *self.parameters.get(self.current)?;
+        let number = self.parameters.get(self.current)?.number;
         self.bindings
             .iter()
             .find(|(bound, _)| *bound == number)
@@ -359,8 +415,17 @@ impl DataAtExecutionState {
     pub fn assembled_values(&self) -> BTreeMap<usize, Option<Vec<u8>>> {
         self.parameters
             .iter()
-            .copied()
             .zip(self.assembled.iter().cloned())
+            .map(|(parameter, value)| (parameter.number, value))
+            .collect()
+    }
+
+    /// The assembled array values keyed by `(original set, parameter number)`.
+    pub fn assembled_array_values(&self) -> BTreeMap<(usize, usize), Option<Vec<u8>>> {
+        self.parameters
+            .iter()
+            .zip(self.assembled.iter().cloned())
+            .map(|(parameter, value)| ((parameter.set, parameter.number), value))
             .collect()
     }
 
@@ -372,13 +437,28 @@ impl DataAtExecutionState {
     /// The assembled values including the current parameter's pending chunks.
     pub fn pending_assembled_values(&self) -> BTreeMap<usize, Option<Vec<u8>>> {
         let mut values = self.assembled_values();
-        if let Some(&number) = self.parameters.get(self.current) {
+        if let Some(parameter) = self.parameters.get(self.current) {
             let value = if self.null {
                 None
             } else {
                 Some(self.chunks.clone())
             };
-            values.insert(number, value);
+            values.insert(parameter.number, value);
+        }
+        values
+    }
+
+    /// The assembled array values including the current parameter's pending
+    /// chunks.
+    pub fn pending_assembled_array_values(&self) -> BTreeMap<(usize, usize), Option<Vec<u8>>> {
+        let mut values = self.assembled_array_values();
+        if let Some(parameter) = self.parameters.get(self.current) {
+            let value = if self.null {
+                None
+            } else {
+                Some(self.chunks.clone())
+            };
+            values.insert((parameter.set, parameter.number), value);
         }
         values
     }
@@ -414,6 +494,15 @@ impl RowCount {
             RowCount::ZeroRowSearchedDml => 0,
         }
     }
+}
+
+/// The remaining parameter-array sets for `SQLMoreResults` (ADR 0029).
+#[derive(Debug, Clone)]
+struct ArrayBatch {
+    /// Original set numbers in ascending order, including the first set.
+    proceeded: Vec<usize>,
+    /// The index in `proceeded` of the next set `SQLMoreResults` steps to.
+    next: usize,
 }
 
 /// The statement lifecycle state (ODBC Appendix B S1-S10).
@@ -496,7 +585,7 @@ pub enum ParamDataOutcome {
     /// Return this parameter's token and wait for its `SQLPutData` chunks.
     NeedData(usize),
     /// Every value is supplied; the caller runs the execution with this state.
-    Execute(DataAtExecutionState),
+    Execute(Box<DataAtExecutionState>),
 }
 
 /// The `SQL_ATTR_ROW_NUMBER` report for the open cursor.
@@ -551,6 +640,8 @@ pub struct Statement {
     /// The `SQL_DIAG_ROW_COUNT` header field: the last execute's row count,
     /// reset to 0 at the start of every nondiagnostic statement call.
     diag_row_count: AtomicIsize,
+    /// The parameter-array sets remaining for `SQLMoreResults` (ADR 0029).
+    array_batch: Mutex<Option<ArrayBatch>>,
     diags: DiagSink,
 }
 
@@ -571,6 +662,7 @@ impl Statement {
             generated_cursor_name: generated_cursor_name(handle.get()),
             fetch_scratch: Mutex::new(FetchScratch::default()),
             diag_row_count: AtomicIsize::new(0),
+            array_batch: Mutex::new(None),
             diags: DiagSink::new(),
         }
     }
@@ -867,6 +959,31 @@ impl Statement {
     pub fn reset_execution(&self) {
         let mut state = lock(&self.state);
         *state = reset_state(std::mem::replace(&mut *state, StmtState::Allocated));
+        *lock(&self.array_batch) = None;
+    }
+
+    /// Record the proceeded sets of a successful parameter-array execute so
+    /// `SQLMoreResults` can map each batch item to its original set number.
+    pub fn set_array_batch(&self, proceeded: Vec<usize>) {
+        *lock(&self.array_batch) = if proceeded.len() > 1 {
+            Some(ArrayBatch { proceeded, next: 1 })
+        } else {
+            None
+        };
+    }
+
+    /// The original set number of the next parameter-array batch item, if any.
+    pub fn advance_array_batch(&self) -> Option<usize> {
+        let mut batch = lock(&self.array_batch);
+        let batch = batch.as_mut()?;
+        let set = *batch.proceeded.get(batch.next)?;
+        batch.next += 1;
+        Some(set)
+    }
+
+    /// Discard the parameter-array batch tracking.
+    pub fn clear_array_batch(&self) {
+        *lock(&self.array_batch) = None;
     }
 
     /// Enter the data-at-execution state returned by `SQL_NEED_DATA`.
@@ -916,7 +1033,7 @@ impl Statement {
                 }
                 ParamDataStep::Execute => {
                     *state = *prior;
-                    Some(ParamDataOutcome::Execute(dae))
+                    Some(ParamDataOutcome::Execute(Box::new(dae)))
                 }
             },
             other => {
@@ -1096,6 +1213,7 @@ impl Statement {
     /// execution state is cleared.
     pub fn mark_prepared(&self, query: String, columns: Vec<Column>) {
         *lock(&self.state) = StmtState::Prepared { query, columns };
+        *lock(&self.array_batch) = None;
     }
 
     /// Discard the prepared query, returning the statement to the idle state.

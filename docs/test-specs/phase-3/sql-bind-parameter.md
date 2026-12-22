@@ -56,6 +56,14 @@
   https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-data-types?view=sql-server-ver17
 - SQL Data Types:
   https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-data-types?view=sql-server-ver17
+- SQLSetStmtAttr:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17
+- SQLGetDiagField:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdiagfield-function?view=sql-server-ver17
+- SQLMoreResults:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlmoreresults-function?view=sql-server-ver17
+- Using Arrays of Parameters:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/using-arrays-of-parameters?view=sql-server-ver17
 
 ## Reference digest
 
@@ -998,6 +1006,408 @@ Verbatim excerpts from the pages above.
 | HY003 | Invalid application buffer type | The argument *TargetType* was neither a valid data type nor SQL\_C\_DEFAULT. |
 | HY090 | Invalid string or buffer length | (DM) The value specified for the argument *BufferLength* was less than 0. (DM) The driver was an ODBC 2.*x* driver, the *ColumnNumber* argument was set to 0, and the value specified for the argument *BufferLength* was not equal to 4. |
 
+### Parameter arrays — SQLSetStmtAttr
+
+Verbatim from
+https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17.
+
+**Returns**
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+**SQLSTATE rows applicable to the parameter-array attributes**
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01S02 | Option value changed | The driver did not support the value specified in *ValuePtr*, or the value specified in *ValuePtr* was invalid because of implementation working conditions, so the driver substituted a similar value. (**SQLGetStmtAttr** can be called to determine the temporarily substituted value.) The substitute value is valid for the *StatementHandle* until the cursor is closed, at which point the statement attribute reverts to its previous value. The statement attributes that can be changed are: SQL_ATTR_CONCURRENCY SQL_ATTR_CURSOR_TYPE SQL_ATTR_KEYSET_SIZE SQL_ATTR_MAX_LENGTH SQL_ATTR_MAX_ROWS SQL_ATTR_QUERY_TIMEOUT SQL_ATTR_ROW_ARRAY_SIZE SQL_ATTR_SIMULATE_CURSOR (Function returns SQL_SUCCESS_WITH_INFO.) |
+| HY009 | Invalid use of null pointer | The *Attribute* argument identified a statement attribute that required a string attribute, and the *ValuePtr* argument was a null pointer. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when the **SQLSetStmtAttr** function was called. (DM) **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** was called for the *StatementHandle* and returned SQL_PARAM_DATA_AVAILABLE. This function was called before data was retrieved for all streamed parameters. (DM) An asynchronously executing function was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL_NEED_DATA. This function was called before data was sent for all data-at-execution parameters or columns. |
+| HY024 | Invalid attribute value | Given the specified *Attribute* value, an invalid value was specified in *ValuePtr*. (The Driver Manager returns this SQLSTATE only for connection and statement attributes that accept a discrete set of values, such as SQL_ATTR_ACCESS_MODE or SQL_ATTR_ASYNC_ENABLE. For all other connection and statement attributes, the driver must verify the value specified in *ValuePtr*.) The *Attribute* argument was SQL_ATTR_APP_ROW_DESC or SQL_ATTR_APP_PARAM_DESC, and *ValuePtr* was an explicitly allocated descriptor handle that is not on the same connection as the *StatementHandle* argument. |
+| HY090 | Invalid string or buffer length | (DM) *\*ValuePtr* is a character string, and the *StringLength* argument was less than 0 but was not SQL_NTS. |
+| HY092 | Invalid attribute/option identifier | (DM) The value specified for the argument *Attribute* was not valid for the version of ODBC supported by the driver. (DM) The value specified for the argument *Attribute* was a read-only attribute. |
+| HYC00 | Optional feature not implemented | The value specified for the argument *Attribute* was a valid ODBC statement attribute for the version of ODBC supported by the driver but was not supported by the driver. The *Attribute* argument was SQL_ATTR_ASYNC_ENABLE, and a call to **SQLGetInfo** with an *InfoType* of SQL_ASYNC_MODE returns SQL_AM_CONNECTION. The *Attribute* argument was SQL_ATTR_ENABLE_AUTO_IPD, and the value of the connection attribute SQL_ATTR_AUTO_IPD was SQL_FALSE. |
+
+**Statement Attributes That Set Descriptor Fields** (the parameter-array rows)
+
+| Statement attribute | Header field | Desc. |
+| --- | --- | --- |
+| SQL_ATTR_PARAM_BIND_OFFSET_PTR | SQL_DESC_BIND_OFFSET_PTR | APD |
+| SQL_ATTR_PARAM_BIND_TYPE | SQL_DESC_BIND_TYPE | APD |
+| SQL_ATTR_PARAM_OPERATION_PTR | SQL_DESC_ARRAY_STATUS_PTR | APD |
+| SQL_ATTR_PARAM_STATUS_PTR | SQL_DESC_ARRAY_STATUS_PTR | IPD |
+| SQL_ATTR_PARAMS_PROCESSED_PTR | SQL_DESC_ROWS_PROCESSED_PTR | IPD |
+| SQL_ATTR_PARAMSET_SIZE | SQL_DESC_ARRAY_SIZE | APD |
+
+**Statement Attributes** (the six parameter-array descriptions)
+
+> SQL_ATTR_PARAM_BIND_OFFSET_PTR (ODBC 3.0): An SQLULEN * value that points to an offset added to pointers to change binding of dynamic parameters. If this field is non-null, the driver dereferences the pointer, adds the dereferenced value to each of the deferred fields in the descriptor record (SQL_DESC_DATA_PTR, SQL_DESC_INDICATOR_PTR, and SQL_DESC_OCTET_LENGTH_PTR), and uses the new pointer values when binding. It is set to null by default. The bind offset is always added directly to the SQL_DESC_DATA_PTR, SQL_DESC_INDICATOR_PTR, and SQL_DESC_OCTET_LENGTH_PTR fields. If the offset is changed to a different value, the new value is still added directly to the value in the descriptor field. The new offset is not added to the field value plus any earlier offsets. For more information, see Parameter Binding Offsets. Setting this statement attribute sets the SQL_DESC_BIND_OFFSET_PTR field in the APD header.
+
+> SQL_ATTR_PARAM_BIND_TYPE (ODBC 3.0): An SQLULEN value that indicates the binding orientation to be used for dynamic parameters. This field is set to SQL_PARAM_BIND_BY_COLUMN (the default) to select column-wise binding. To select row-wise binding, this field is set to the length of the structure or an instance of a buffer that will be bound to a set of dynamic parameters. This length must include space for all of the bound parameters and any padding of the structure or buffer to ensure that when the address of a bound parameter is incremented with the specified length, the result will point to the beginning of the same parameter in the next set of parameters. When using the sizeof operator in ANSI C, this behavior is guaranteed. For more information, see Binding Arrays of Parameters. Setting this statement attribute sets the SQL_DESC_BIND_TYPE field in the APD header.
+
+> SQL_ATTR_PARAM_OPERATION_PTR (ODBC 3.0): An SQLUSMALLINT * value that points to an array of SQLUSMALLINT values used to ignore a parameter during execution of a SQL statement. Each value is set to either SQL_PARAM_PROCEED (for the parameter to be executed) or SQL_PARAM_IGNORE (for the parameter to be ignored). A set of parameters can be ignored during processing by setting the status value in the array pointed to by SQL_DESC_ARRAY_STATUS_PTR in the APD to SQL_PARAM_IGNORE. A set of parameters is processed if its status value is set to SQL_PARAM_PROCEED or if no elements in the array are set. This statement attribute can be set to a null pointer, in which case the driver does not return parameter status values. This attribute can be set at any time, but the new value is not used until the next time SQLExecDirect or SQLExecute is called. This attribute is ignored when there is no bound parameter. For more information, see Using Arrays of Parameters. Setting this statement attribute sets the SQL_DESC_ARRAY_STATUS_PTR field in the APD header.
+
+> SQL_ATTR_PARAM_STATUS_PTR (ODBC 3.0): An SQLUSMALLINT * value that points to an array of SQLUSMALLINT values containing status information for each row of parameter values after a call to SQLExecute or SQLExecDirect. This field is required only if PARAMSET_SIZE is greater than 1. The status values can contain the following values: SQL_PARAM_SUCCESS: The SQL statement was successfully executed for this set of parameters. SQL_PARAM_SUCCESS_WITH_INFO: The SQL statement was successfully executed for this set of parameters; however, warning information is available in the diagnostics data structure. SQL_PARAM_ERROR: There was an error in processing this set of parameters. Additional error information is available in the diagnostics data structure. SQL_PARAM_UNUSED: This parameter set was unused, possibly due to the fact that some previous parameter set caused an error that aborted further processing, or because SQL_PARAM_IGNORE was set for that set of parameters in the array specified by the SQL_ATTR_PARAM_OPERATION_PTR. SQL_PARAM_DIAG_UNAVAILABLE: The driver treats arrays of parameters as a monolithic unit and so does not generate this level of error information. This statement attribute can be set to a null pointer, in which case the driver does not return parameter status values. This attribute can be set at any time, but the new value is not used until the next time SQLExecute or SQLExecDirect is called. Note that setting this attribute can affect the output parameter behavior implemented by the driver. For more information, see Using Arrays of Parameters. Setting this statement attribute sets the SQL_DESC_ARRAY_STATUS_PTR field in the IPD header.
+
+> SQL_ATTR_PARAMS_PROCESSED_PTR (ODBC 3.0): An SQLULEN * record field that points to a buffer in which to return the number of sets of parameters that have been processed, including error sets. No number will be returned if this is a null pointer. Setting this statement attribute sets the SQL_DESC_ROWS_PROCESSED_PTR field in the IPD header. If the call to SQLExecDirect or SQLExecute that fills in the buffer pointed to by this attribute does not return SQL_SUCCESS or SQL_SUCCESS_WITH_INFO, the contents of the buffer are undefined. For more information, see Using Arrays of Parameters.
+
+> SQL_ATTR_PARAMSET_SIZE (ODBC 3.0): An SQLULEN value that specifies the number of values for each parameter. If SQL_ATTR_PARAMSET_SIZE is greater than 1, SQL_DESC_DATA_PTR, SQL_DESC_INDICATOR_PTR, and SQL_DESC_OCTET_LENGTH_PTR of the APD point to arrays. The cardinality of each array is equal to the value of this field. This attribute is ignored when there is no bound parameter. For more information, see Using Arrays of Parameters. Setting this statement attribute sets the SQL_DESC_ARRAY_SIZE field in the APD header.
+
+### Parameter arrays — SQLSetDescField
+
+Verbatim from
+https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetdescfield-function?view=sql-server-ver17.
+
+**Returns**
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+**SQLSTATE rows applicable to the parameter-array header fields**
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01S02 | Option value changed | The driver did not support the value specified in *\*ValuePtr* (if *ValuePtr* was a pointer) or the value in *ValuePtr* (if *ValuePtr* was an integer value), or *\*ValuePtr* was invalid because of implementation working conditions, so the driver substituted a similar value. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07009 | Invalid descriptor index | The *FieldIdentifier* argument was a record field, the *RecNumber* argument was 0, and the *DescriptorHandle* argument referred to an IPD handle. The *RecNumber* argument was less than 0, and the *DescriptorHandle* argument referred to an ARD or an APD. The *RecNumber* argument was greater than the maximum number of columns or parameters that the data source can support, and the *DescriptorHandle* argument referred to an APD or ARD. (DM) The *FieldIdentifier* argument was SQL_DESC_COUNT, and *\*ValuePtr* argument was less than 0. The *RecNumber* argument was equal to 0, and the *DescriptorHandle* argument referred to an implicitly allocated APD. (This error does not occur with an explicitly allocated application descriptor, because it is not known whether an explicitly allocated application descriptor is an APD or ARD until execute time.) |
+| HY016 | Cannot modify an implementation row descriptor | The *DescriptorHandle* argument was associated with an IRD, and the *FieldIdentifier* argument was not SQL_DESC_ARRAY_STATUS_PTR or SQL_DESC_ROWS_PROCESSED_PTR. |
+| HY021 | Inconsistent descriptor information | The SQL_DESC_TYPE and SQL_DESC_DATETIME_INTERVAL_CODE fields do not form a valid ODBC SQL type or a valid driver-specific SQL type (for IPDs) or a valid ODBC C type (for APDs or ARDs). Descriptor information checked during a consistency check was not consistent. (See "Consistency Check" in **SQLSetDescRec**.) |
+| HY090 | Invalid string or buffer length | (DM) *\*ValuePtr* is a character string, and *BufferLength* was less than zero but was not equal to SQL_NTS. (DM) The driver was an ODBC 2.*x* driver, the descriptor was an ARD, the *ColumnNumber* argument was set to 0, and the value specified for the argument *BufferLength* was not equal to 4. |
+| HY091 | Invalid descriptor field identifier | The value specified for the *FieldIdentifier* argument was not an ODBC-defined field and was not an implementation-defined value. The *FieldIdentifier* argument was invalid for the *DescriptorHandle* argument. The *FieldIdentifier* argument was a read-only, ODBC-defined field. |
+| HY092 | Invalid attribute/option identifier | The value in *\*ValuePtr* was not valid for the *FieldIdentifier* argument. The *FieldIdentifier* argument was SQL_DESC_UNNAMED, and *ValuePtr* was SQL_NAMED. |
+
+**Header Fields** (the parameter-array header fields)
+
+> **SQL_DESC_ARRAY_SIZE [Application descriptors]** In ARDs, this SQLULEN header field specifies the number of rows in the rowset. This is the number of rows to be returned by a call to **SQLFetch** or **SQLFetchScroll** or to be operated on by a call to **SQLBulkOperations** or **SQLSetPos**.
+>
+> In APDs, this SQLULEN header field specifies the number of values for each parameter.
+>
+> The default value of this field is 1. If SQL_DESC_ARRAY_SIZE is greater than 1, SQL_DESC_DATA_PTR, SQL_DESC_INDICATOR_PTR, and SQL_DESC_OCTET_LENGTH_PTR of the APD or ARD point to arrays. The cardinality of each array is equal to the value of this field.
+>
+> This field in the ARD can also be set by calling **SQLSetStmtAttr** with the SQL_ATTR_ROW_ARRAY_SIZE attribute. This field in the APD can also be set by calling **SQLSetStmtAttr** with the SQL_ATTR_PARAMSET_SIZE attribute.
+
+> **SQL_DESC_ARRAY_STATUS_PTR [All]** For each descriptor type, this SQLUSMALLINT * header field points to an array of SQLUSMALLINT values. These arrays are named as follows: row status array (IRD), parameter status array (IPD), row operation array (ARD), and parameter operation array (APD).
+>
+> In the IPD, this header field points to a parameter status array containing status information for each set of parameter values after a call to **SQLExecute** or **SQLExecDirect**. If the call to **SQLExecute** or **SQLExecDirect** did not return SQL_SUCCESS or SQL_SUCCESS_WITH_INFO, the contents of the array pointed to by this field are undefined. The application must allocate an array of SQLUSMALLINTs and set this field to point to the array. The driver will populate the array - unless the SQL_DESC_ARRAY_STATUS_PTR field is set to a null pointer, in which case no status values are generated and the array is not populated. The elements in the array can contain the following values:
+>
+> - SQL_PARAM_SUCCESS: The SQL statement was successfully executed for this set of parameters.
+> - SQL_PARAM_SUCCESS_WITH_INFO: The SQL statement was successfully executed for this set of parameters; however, warning information is available in the diagnostics data structure.
+> - SQL_PARAM_ERROR: An error occurred in processing this set of parameters. Additional error information is available in the diagnostics data structure.
+> - SQL_PARAM_UNUSED: This parameter set was unused, possibly due to the fact that some previous parameter set caused an error that aborted further processing, or because SQL_PARAM_IGNORE was set for that set of parameters in the array specified by the SQL_DESC_ARRAY_STATUS_PTR field of the APD.
+> - SQL_PARAM_DIAG_UNAVAILABLE: Diagnostic information is not available. An example of this is when the driver treats arrays of parameters as a monolithic unit and so does not generate this level of error information.
+>
+> This field in the IPD can also be set by calling **SQLSetStmtAttr** with the SQL_ATTR_PARAM_STATUS_PTR attribute.
+>
+> In the APD, this header field points to a parameter operation array of values that can be set by the application to indicate whether this set of parameters is to be ignored when **SQLExecute** or **SQLExecDirect** is called. The elements in the array can contain the following values:
+>
+> - SQL_PARAM_PROCEED: The set of parameters is included in the **SQLExecute** or **SQLExecDirect** call.
+> - SQL_PARAM_IGNORE: The set of parameters is excluded from the **SQLExecute** or **SQLExecDirect** call.
+>
+> If no elements of the array are set, all sets of parameters in the array are used in the **SQLExecute** or **SQLExecDirect** calls. If the value in the SQL_DESC_ARRAY_STATUS_PTR field of the APD is a null pointer, all sets of parameters are used; the interpretation is the same as if the pointer pointed to a valid array and all elements of the array were SQL_PARAM_PROCEED.
+>
+> This field in the APD can also be set by calling **SQLSetStmtAttr** with the SQL_ATTR_PARAM_OPERATION_PTR attribute.
+
+> **SQL_DESC_BIND_OFFSET_PTR [Application descriptors]** This SQLLEN * header field points to the binding offset. It is set to a null pointer by default. If this field is not a null pointer, the driver dereferences the pointer and adds the dereferenced value to each of the deferred fields that has a non-null value in the descriptor record (SQL_DESC_DATA_PTR, SQL_DESC_INDICATOR_PTR, and SQL_DESC_OCTET_LENGTH_PTR) at fetch time and uses the new pointer values when binding.
+>
+> The binding offset is always added directly to the values in the SQL_DESC_DATA_PTR, SQL_DESC_INDICATOR_PTR, and SQL_DESC_OCTET_LENGTH_PTR fields. If the offset is changed to a different value, the new value is still added directly to the value in each descriptor field. The new offset is not added to the field value plus any earlier offset.
+>
+> This field is a *deferred field*: It is not used at the time it is set but is used at a later time by the driver when it needs to determine addresses for data buffers.
+>
+> This field in the ARD can also be set by calling **SQLSetStmtAttr** with the SQL_ATTR_ROW_BIND_OFFSET_PTR attribute. This field in the ARD can also be set by calling **SQLSetStmtAttr** with the SQL_ATTR_PARAM_BIND_OFFSET_PTR attribute.
+>
+> For more information, see the description of row-wise binding in [SQLFetchScroll](sqlfetchscroll-function) and [SQLBindParameter](sqlbindparameter-function).
+
+> **SQL_DESC_BIND_TYPE [Application descriptors]** This SQLUINTEGER header field sets the binding orientation to be used for binding either columns or parameters.
+>
+> In ARDs, this field specifies the binding orientation when **SQLFetchScroll** or **SQLFetch** is called on the associated statement handle.
+>
+> To select column-wise binding for columns, this field is set to SQL_BIND_BY_COLUMN (the default).
+>
+> This field in the ARD can also be set by calling **SQLSetStmtAttr** with the SQL_ATTR_ROW_BIND_TYPE *Attribute*.
+>
+> In APDs, this field specifies the binding orientation to be used for dynamic parameters.
+>
+> To select column-wise binding for parameters, this field is set to SQL_BIND_BY_COLUMN (the default).
+>
+> This field in the APD can also be set by calling **SQLSetStmtAttr** with the SQL_ATTR_PARAM_BIND_TYPE *Attribute*.
+
+> **SQL_DESC_ROWS_PROCESSED_PTR [Implementation descriptors]** In an IRD, this SQLULEN * header field points to a buffer containing the number of rows fetched after a call to **SQLFetch** or **SQLFetchScroll**, or the number of rows affected in a bulk operation performed by a call to **SQLBulkOperations** or **SQLSetPos**, including error rows.
+>
+> In an IPD, this SQLUINTEGER * header field points to a buffer containing the number of sets of parameters that have been processed, including error sets. No number will be returned if this is a null pointer.
+>
+> SQL_DESC_ROWS_PROCESSED_PTR is valid only after SQL_SUCCESS or SQL_SUCCESS_WITH_INFO has been returned after a call to **SQLFetch** or **SQLFetchScroll** (for an IRD field) or **SQLExecute**, **SQLExecDirect**, or **SQLParamData** (for an IPD field). If the call that fills in the buffer pointed to by this field does not return SQL_SUCCESS or SQL_SUCCESS_WITH_INFO, the contents of the buffer are undefined, unless it returns SQL_NO_DATA, in which case the value in the buffer is set to 0.
+>
+> This field in the ARD can also be set by calling **SQLSetStmtAttr** with the SQL_ATTR_ROWS_FETCHED_PTR attribute. This field in the APD can also be set by calling **SQLSetStmtAttr** with the SQL_ATTR_PARAMS_PROCESSED_PTR attribute.
+>
+> The buffer pointed to by this field is allocated by the application. It is a deferred output buffer that is set by the driver. It is set to a null pointer by default.
+
+### Parameter arrays — SQLBindParameter
+
+Verbatim from
+https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17.
+The Returns and SQLSTATE table are in the SQLBindParameter digest above; the
+array-specific sections follow.
+
+**ParameterValuePtr Argument** (array paragraphs)
+
+> If \**StrLen_or_IndPtr* is the result of the SQL_LEN_DATA_AT_EXEC(*length*) macro or SQL_DATA_AT_EXEC, then *ParameterValuePtr* is an application-defined pointer value that is associated with the parameter. It is returned to the application through **SQLParamData**. For example, *ParameterValuePtr* might be a non-zero token such as a parameter number, a pointer to data, or a pointer to a structure that the application used to bind input parameters. However, note that if the parameter is an input/output parameter, *ParameterValuePtr* must be a pointer to a buffer where the output value will be stored. If the value in the SQL_ATTR_PARAMSET_SIZE statement attribute is greater than 1, the application can use the value pointed to by the SQL_ATTR_PARAMS_PROCESSED_PTR statement attribute together with the *ParameterValuePtr* argument. For example, *ParameterValuePtr* might point to an array of values and the application might use the value pointed to by SQL_ATTR_PARAMS_PROCESSED_PTR to retrieve the correct value from the array. For more information, see "Passing Parameter Values" later in this section.
+>
+> If the *InputOutputType* argument is SQL_PARAM_INPUT_OUTPUT or SQL_PARAM_OUTPUT, *ParameterValuePtr* points to a buffer in which the driver returns the output value. If the procedure returns one or more result sets, the \**ParameterValuePtr* buffer is not guaranteed to be set until all result sets/row counts have been processed. If the buffer is not set until processing is complete, the output parameters and return values are unavailable until **SQLMoreResults** returns SQL_NO_DATA. Calling **SQLCloseCursor** or **SQLFreeStmt** with an Option of SQL_CLOSE will cause these values to be discarded.
+>
+> If the value in the SQL_ATTR_PARAMSET_SIZE statement attribute is greater than 1, *ParameterValuePtr* points to an array. A single SQL statement processes the complete array of input values for an input or input/output parameter and returns an array of output values for an input/output or output parameter.
+
+**BufferLength Argument** (array paragraphs)
+
+> For character and binary C data, the *BufferLength* argument specifies the length of the \**ParameterValuePtr* buffer (if it is a single element) or the length of an element in the \**ParameterValuePtr* array (if the value in the SQL_ATTR_PARAMSET_SIZE statement attribute is greater than 1). This argument sets the SQL_DESC_OCTET_LENGTH record field of the APD. If the application specifies multiple values, *BufferLength* is used to determine the location of values in the \**ParameterValuePtr* array, both on input and on output. For input/output and output parameters, it is used to determine whether to truncate character and binary C data on output:
+>
+> - For character C data, if the number of bytes available to return is greater than or equal to *BufferLength*, the data in \**ParameterValuePtr* is truncated to *BufferLength* less the length of a null-termination character and is null-terminated by the driver.
+> - For binary C data, if the number of bytes available to return is greater than *BufferLength*, the data in \**ParameterValuePtr* is truncated to *BufferLength* bytes.
+>
+> For all other types of C data, the *BufferLength* argument is ignored. The length of the \**ParameterValuePtr* buffer (if it is a single element) or the length of an element in the \**ParameterValuePtr* array (if the application calls **SQLSetStmtAttr** with an *Attribute* argument of SQL_ATTR_PARAMSET_SIZE to specify multiple values for each parameter) is assumed to be the length of the C data type.
+
+**StrLen_or_IndPtr Argument** (array paragraph)
+
+> If the value in the SQL_ATTR_PARAMSET_SIZE statement attribute is greater than 1, *StrLen_or_IndPtr* points to an array of SQLLEN values. These can be any of the values listed earlier in this section and are processed with a single SQL statement.
+
+**Using Arrays of Parameters**
+
+> When an application prepares a statement with parameter markers and passes in an array of parameters, there are two different ways this can be executed. One way is for the driver to rely on the array-processing capabilities of the back end, in which case the whole statement with the array of parameters is treated as one atomic unit. Oracle is an example of a data source that supports array processing capabilities. Another way to implement this feature is for the driver to generate a batch of SQL statements, one SQL statement for each set of parameters in the parameter array, and execute the batch. Arrays of parameters cannot be used with an **UPDATE WHERE CURRENT OF** statement.
+>
+> When an array of parameters is processed, individual result sets/row counts (one for each parameter set) can be available or result sets/rows counts can be rolled up into one. The SQL_PARAM_ARRAY_ROW_COUNTS option in **SQLGetInfo** indicates whether row counts are available for each set of parameters (SQL_PARC_BATCH) or only one row count is available (SQL_PARC_NO_BATCH).
+>
+> The SQL_PARAM_ARRAY_SELECTS option in **SQLGetInfo** indicates whether a result set is available for each set of parameters (SQL_PAS_BATCH) or only one result set is available (SQL_PAS_NO_BATCH). If the driver does not allow a result set-generating statement to be executed with an array of parameters, SQL_PARAM_ARRAY_SELECTS returns SQL_PAS_NO_SELECT.
+>
+> For more information, see [SQLGetInfo Function](sqlgetinfo-function).
+>
+> To support arrays of parameters, the SQL_ATTR_PARAMSET_SIZE statement attribute is set to specify the number of values for each parameter. If the field is greater than 1, the SQL_DESC_DATA_PTR, SQL_DESC_INDICATOR_PTR, and SQL_DESC_OCTET_LENGTH_PTR fields of the APD must point to arrays. The cardinality of each array is equal to the value of SQL_ATTR_PARAMSET_SIZE.
+>
+> The SQL_DESC_ROWS_PROCESSED_PTR field of the APD points to a buffer that contains the number of sets of parameters that have been processed, including error sets. As each set of parameters is processed, the driver stores a new value in the buffer. No number will be returned if this is a null pointer. When arrays of parameters are used, the value pointed to by the SQL_DESC_ROWS_PROCESSED_PTR field of the APD is populated even if SQL_ERROR is returned by the setting function. If SQL_NEED_DATA is returned, the value pointed to by the SQL_DESC_ROWS_PROCESSED_PTR field of the APD is set to the set of parameters that is being processed.
+>
+> What occurs when an array of parameters is bound and an **UPDATE WHERE CURRENT OF** statement is executed is driver-defined.
+
+**Column-Wise Parameter Binding**
+
+> In column-wise binding, the application binds separate parameter and length/indicator arrays to each parameter.
+>
+> To use column-wise binding, the application first sets the SQL_ATTR_PARAM_BIND_TYPE statement attribute to SQL_PARAM_BIND_BY_COLUMN. (This is the default.) For each column to be bound, the application performs the following steps:
+>
+> 1. Allocates a parameter buffer array.
+> 2. Allocates an array of length/indicator buffers.
+>
+>    Note
+>
+>    If the application writes directly to descriptors when column-wise binding is used, separate arrays can be used for length and indicator data.
+> 3. Calls **SQLBindParameter** with the following arguments:
+>
+>    - *ValueType* is the C type of a single element in the parameter buffer array.
+>    - *ParameterType* is the SQL type of the parameter.
+>    - *ParameterValuePtr* is the address of the parameter buffer array.
+>    - *BufferLength* is the size of a single element in the parameter buffer array. The *BufferLength* argument is ignored when the data is fixed-length data.
+>    - *StrLen_or_IndPtr* is the address of the length/indicator array.
+>
+> For more information about how this information is used, see "ParameterValuePtr Argument" in "Comments," later in this section. For more information about column-wise binding of parameters, see [Binding Arrays of Parameters](../develop-app/binding-arrays-of-parameters).
+
+**Row-Wise Parameter Binding**
+
+> In row-wise binding, the application defines a structure that contains parameter and length/indicator buffers for each parameter to be bound.
+>
+> To use row-wise binding, the application performs the following steps:
+>
+> 1. Defines a structure to hold a single set of parameters (including both parameter and length/indicator buffers) and allocates an array of these structures.
+>
+>    Note
+>
+>    If the application writes directly to descriptors when row-wise binding is used, separate fields can be used for length and indicator data.
+> 2. Sets the SQL_ATTR_PARAM_BIND_TYPE statement attribute to the size of the structure that contains a single set of parameters or to the size of an instance of a buffer into which the parameters will be bound. The length must include space for all the bound parameters, and any padding of the structure or buffer, to make sure that when the address of a bound parameter is incremented with the specified length, the result will point to the beginning of the same parameter in the next row. When you use the *sizeof* operator in ANSI C, this behavior is guaranteed.
+> 3. Calls **SQLBindParameter** with the following arguments for each parameter to be bound:
+>
+>    - *ValueType* is the type of the parameter buffer member to be bound to the column.
+>    - *ParameterType* is the SQL type of the parameter.
+>    - *ParameterValuePtr* is the address of the parameter buffer member in the first array element.
+>    - *BufferLength* is the size of the parameter buffer member.
+>    - *StrLen_or_IndPtr* is the address of the length/indicator member to be bound.
+>
+> For more information about how this information is used, see "*ParameterValuePtr* Argument," later in this section. For more information about row-wise binding of parameters, see the [Binding Arrays of Parameters](../develop-app/binding-arrays-of-parameters).
+
+**Error Information**
+
+> If a driver does not implement parameter arrays as batches (the SQL_PARAM_ARRAY_ROW_COUNTS option is equal to SQL_PARC_NO_BATCH), error situations are handled as if one statement were executed. If the driver does implement parameter arrays as batches, an application can use the SQL_DESC_ARRAY_STATUS_PTR header field of the IPD to determine which parameter of a SQL statement or which parameter in an array of parameters caused **SQLExecDirect** or **SQLExecute** to return an error. This field contains status information for each row of parameter values. If the field indicates that an error has occurred, fields in the diagnostic data structure will indicate the row and parameter number of the parameter that failed. The number of elements in the array will be defined by the SQL_DESC_ARRAY_SIZE header field in the APD, which can be set by the SQL_ATTR_PARAMSET_SIZE statement attribute.
+>
+> Note
+>
+> The SQL_DESC_ARRAY_STATUS_PTR header field in the APD is used to ignore parameters. For more information about ignoring parameters, see the next section, "Ignoring a Set of Parameters."
+>
+> When **SQLExecute** or **SQLExecDirect** returns SQL_ERROR, the elements in the array pointed to by the SQL_DESC_ARRAY_STATUS_PTR field in the IPD will contain SQL_PARAM_ERROR, SQL_PARAM_SUCCESS, SQL_PARAM_SUCCESS_WITH_INFO, SQL_PARAM_UNUSED, or SQL_PARAM_DIAG_UNAVAILABLE.
+>
+> For each element in this array, the diagnostic data structure contains one or more status records. The SQL_DIAG_ROW_NUMBER field of the structure indicates the row number of the parameter values that caused the error. If it is possible to determine the particular parameter in a row of parameters that caused the error, the parameter number will be entered in the SQL_DIAG_COLUMN_NUMBER field.
+>
+> SQL_PARAM_UNUSED is entered when a parameter has not been used because an error occurred in an earlier parameter that forced **SQLExecute** or **SQLExecDirect** to abort. For example, if there are 50 parameters and an error occurred while executing the fortieth set of parameters that caused **SQLExecute** or **SQLExecDirect** to abort, then SQL_PARAM_UNUSED is entered in the status array for parameters 41 through 50.
+>
+> SQL_PARAM_DIAG_UNAVAILABLE is entered when the driver treats arrays of parameters as a monolithic unit, so it does not generate this individual parameter level of error information.
+>
+> Some errors in the processing of a single set of parameters cause processing of the subsequent sets of parameters in the array to stop. Other errors do not affect the processing of subsequent parameters. Which errors will stop processing is driver-defined. If processing is not stopped, all parameters in the array are processed, SQL_SUCCESS_WITH_INFO is returned as a result of the error, and the buffer defined by SQL_ATTR_PARAMS_PROCESSED_PTR is set to the total number of sets of parameters processed (as defined by the SQL_ATTR_PARAMSET_SIZE statement attribute), which includes error sets.
+>
+> Caution
+>
+> ODBC behavior when an error occurs in the processing of an array of parameters is different in ODBC 3.*x* than it was in ODBC 2.*x*. In ODBC 2.*x*, the function returned SQL_ERROR and processing ceased. The buffer pointed to by the *pirow* argument of **SQLParamOptions** contained the number of the error row. In ODBC 3.*x*, the function returns SQL_SUCCESS_WITH_INFO and processing may either stop or continue. If it continues, the buffer specified by SQL_ATTR_PARAMS_PROCESSED_PTR will be set to the value of all parameters processed, including those that resulted in an error. This change in behavior may cause problems for existing applications.
+>
+> When **SQLExecute** or **SQLExecDirect** returns before completing the processing of all parameter sets in a parameter array, such as when SQL_ERROR or SQL_NEED_DATA is returned, the status array contains statuses for those parameters that have already been processed. The location pointed to by the SQL_DESC_ROWS_PROCESSED_PTR field in the IPD contains the row number in the parameter array that caused the SQL_ERROR or SQL_NEED_DATA error code. When an array of parameters is sent to a SELECT statement, the availability of status array values is driver-defined; they may be available after the statement has been executed or as result sets are fetched.
+
+**Ignoring a Set of Parameters**
+
+> The SQL_DESC_ARRAY_STATUS_PTR field of the APD (as set by the SQL_ATTR_PARAM_STATUS_PTR statement attribute) can be used to indicate that a set of bound parameters in a SQL statement should be ignored. To direct the driver to ignore one or more sets of parameters during execution, an application should follow these steps:
+>
+> 1. Call **SQLSetDescField** to set the SQL_DESC_ARRAY_STATUS_PTR header field of the APD to point to an array of SQLUSMALLINT values to contain status information. This field can also be set by calling **SQLSetStmtAttr** with an *Attribute* of SQL_ATTR_PARAM_OPERATION_PTR, which allows an application to set the field without obtaining a descriptor handle.
+> 2. Set each element of the array defined by the SQL_DESC_ARRAY_STATUS_PTR field of the APD to one of two values:
+>
+>    - SQL_PARAM_IGNORE, to indicate that the row is excluded from statement execution.
+>    - SQL_PARAM_PROCEED, to indicate that the row is included in statement execution.
+> 3. Call **SQLExecDirect** or **SQLExecute** to execute the prepared statement.
+>
+> The following rules apply to the array defined by the SQL_DESC_ARRAY_STATUS_PTR field of the APD:
+>
+> - The pointer is set to null by default.
+> - If the pointer is null, all sets of parameters are used, as if all elements were set to SQL_ROW_PROCEED.
+> - Setting an element to SQL_PARAM_PROCEED does not guarantee that the operation will use that particular set of parameters.
+> - SQL_PARAM_PROCEED is defined as 0 in the header file.
+>
+> An application can set the SQL_DESC_ARRAY_STATUS_PTR field in the APD to point to the same array as that pointed to by the SQL_DESC_ARRAY_STATUS_PTR field in the IRD. This is useful when binding parameters to row data. Parameters can then be ignored according to the status of the row data. In addition to SQL_PARAM_IGNORE, the following codes cause a parameter in a SQL statement to be ignored: SQL_ROW_DELETED, SQL_ROW_UPDATED, and SQL_ROW_ERROR. In addition to SQL_PARAM_PROCEED, the following codes cause a SQL statement to proceed: SQL_ROW_SUCCESS, SQL_ROW_SUCCESS_WITH_INFO, and SQL_ROW_ADDED.
+
+**Rebinding with Offsets**
+
+> Rebinding of parameters is especially useful when an application has a buffer area setup that can contain many parameters but a call to **SQLExecDirect** or **SQLExecute** uses only a few of the parameters. The remaining space in the buffer area can be used for the next set of parameters by modifying the existing binding by an offset.
+>
+> The SQL_DESC_BIND_OFFSET_PTR header field in the APD points to the binding offset. If the field is non-null, the driver dereferences the pointer and, if none of the values in the SQL_DESC_DATA_PTR, SQL_DESC_INDICATOR_PTR, and SQL_DESC_OCTET_LENGTH_PTR fields is a null pointer, adds the dereferenced value to those fields in the descriptor records at execution time. The new pointer values are used when the SQL statements are executed. The offset remains valid after rebinding. Because SQL_DESC_BIND_OFFSET_PTR is a pointer to the offset rather than the offset itself, an application can change the offset directly, without having to call [SQLSetDescField](sqlsetdescfield-function) or [SQLSetDescRec](sqlsetdescrec-function) to change the descriptor field. The pointer is set to null by default. The SQL_DESC_BIND_OFFSET_PTR field of the ARD can be set by a call to [SQLSetDescField](sqlsetdescfield-function) or by a call to [SQLSetStmtAttr](sqlsetstmtattr-function) with an *fAttribute* of SQL_ATTR_PARAM_BIND_OFFSET_PTR.
+>
+> The binding offset is always added directly to the values in the SQL_DESC_DATA_PTR, SQL_DESC_INDICATOR_PTR, and SQL_DESC_OCTET_LENGTH_PTR fields. If the offset is changed to a different value, the new value is still added directly to the value in each descriptor field. The new offset is not added to the sum of the field value and any earlier offsets.
+
+### Parameter arrays — SQLGetDiagField
+
+Verbatim from
+https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdiagfield-function?view=sql-server-ver17.
+
+**Returns**
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, SQL_INVALID_HANDLE, or SQL_NO_DATA.
+
+**Diagnostics**
+
+> **SQLGetDiagField** does not post diagnostic records for itself. It uses the following return values to report the outcome of its own execution:
+>
+> - SQL_SUCCESS: The function successfully returned diagnostic information.
+> - SQL_SUCCESS_WITH_INFO: \**DiagInfoPtr* was too small to hold the requested diagnostic field. Therefore, the data in the diagnostic field was truncated. To determine that a truncation occurred, the application must compare *BufferLength* to the actual number of bytes available, which is written to \**StringLengthPtr*.
+> - SQL_INVALID_HANDLE: The handle indicated by *HandleType* and *Handle* was not a valid handle.
+> - SQL_ERROR: One of the following occurred:
+>
+>     - *The DiagIdentifier* argument was not one of the valid values.
+>     - *The DiagIdentifier* argument was SQL_DIAG_CURSOR_ROW_COUNT, SQL_DIAG_DYNAMIC_FUNCTION, SQL_DIAG_DYNAMIC_FUNCTION_CODE, or SQL_DIAG_ROW_COUNT, but *Handle* was not a statement handle. (The Driver Manager returns this diagnostic.)
+>     - *The RecNumber* argument was negative or 0 when *DiagIdentifier* indicated a field from a diagnostic record. *RecNumber* is ignored for header fields.
+>     - The value requested was a character string and *BufferLength* was less than zero.
+>     - When using asynchronous notification, the asynchronous operation on the handle was not complete.
+> - SQL_NO_DATA: *RecNumber* was greater than the number of diagnostic records that existed for the handle specified in *Handle.* The function also returns SQL_NO_DATA for any positive *RecNumber* if there are no diagnostic records for *Handle*.
+
+**Header Fields** (row-count fields)
+
+| DiagIdentifier | Return type | Returns |
+| --- | --- | --- |
+| SQL_DIAG_CURSOR_ROW_COUNT | SQLLEN | This field contains the count of rows in the cursor. Its semantics depend on the **SQLGetInfo** information types SQL_DYNAMIC_CURSOR_ATTRIBUTES2, SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2, SQL_KEYSET_CURSOR_ATTRIBUTES2, and SQL_STATIC_CURSOR_ATTRIBUTES2, which indicate which row counts are available for each cursor type (in the SQL_CA2_CRC_EXACT and SQL_CA2_CRC_APPROXIMATE bits). The contents of this field are defined only for statement handles and only after **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** has been called. Calling **SQLGetDiagField** with a *DiagIdentifier* of SQL_DIAG_CURSOR_ROW_COUNT on other than a statement handle will return SQL_ERROR. |
+| SQL_DIAG_NUMBER | SQLINTEGER | The number of status records that are available for the specified handle. |
+| SQL_DIAG_RETURNCODE | SQLRETURN | Return code returned by the function. For a list of return codes, see [Return Codes](../develop-app/return-codes-odbc). The driver does not have to implement SQL_DIAG_RETURNCODE; it is always implemented by the Driver Manager. If no function has yet been called on the *Handle*, SQL_SUCCESS will be returned for SQL_DIAG_RETURNCODE. |
+| SQL_DIAG_ROW_COUNT | SQLLEN | The number of rows affected by an insert, delete, or update performed by **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos**. It is driver-defined after a *cursor specification* has been executed. The contents of this field are defined only for statement handles. Calling **SQLGetDiagField** with a *DiagIdentifier* of SQL_DIAG_ROW_COUNT on other than a statement handle will return SQL_ERROR. The data in this field is also returned in the *RowCountPtr* argument of **SQLRowCount**. The data in this field is reset after every nondiagnostic function call, whereas the row count returned by **SQLRowCount** remains the same until the statement is set back to the prepared or allocated state. |
+
+**Record Fields** (row/column association)
+
+| DiagIdentifier | Return type | Returns |
+| --- | --- | --- |
+| SQL_DIAG_CLASS_ORIGIN | SQLCHAR * | A string that indicates the document that defines the class portion of the SQLSTATE value in this record. Its value is "ISO 9075" for all SQLSTATEs defined by Open Group and ISO call-level interface. For ODBC-specific SQLSTATEs (all those whose SQLSTATE class is "IM"), its value is "ODBC 3.0". |
+| SQL_DIAG_COLUMN_NUMBER | SQLINTEGER | If the SQL_DIAG_ROW_NUMBER field is a valid row number in a rowset or a set of parameters, this field contains the value that represents the column number in the result set or the parameter number in the set of parameters. Result set column numbers always start at 1; if this status record pertains to a bookmark column, the field can be zero. Parameter numbers start at 1. It has the value SQL_NO_COLUMN_NUMBER if the status record is not associated with a column number or parameter number. If the driver cannot determine the column number or parameter number that this record is associated with, this field has the value SQL_COLUMN_NUMBER_UNKNOWN. The contents of this field are defined only for statement handles. |
+| SQL_DIAG_MESSAGE_TEXT | SQLCHAR * | An informational message on the error or warning. This field is formatted as described in [Diagnostic Messages](../develop-app/diagnostic-messages). There is no maximum length to the diagnostic message text. |
+| SQL_DIAG_NATIVE | SQLINTEGER | A driver/data source-specific native error code. If there is no native error code, the driver returns 0. |
+| SQL_DIAG_ROW_NUMBER | SQLLEN | This field contains the row number in the rowset, or the parameter number in the set of parameters, with which the status record is associated. Row numbers and parameter numbers start with 1. This field has the value SQL_NO_ROW_NUMBER if this status record is not associated with a row number or parameter number. If the driver cannot determine the row number or parameter number that this record is associated with, this field has the value SQL_ROW_NUMBER_UNKNOWN. The contents of this field are defined only for statement handles. |
+| SQL_DIAG_SQLSTATE | SQLCHAR * | A five-character SQLSTATE diagnostic code. For more information, see [SQLSTATEs](../develop-app/sqlstates). |
+
+**Sequence of Status Records**
+
+> If there are two or more status records, the sequence of the records is determined first by row number. The following rules apply to determining the sequence of diagnostic records by row:
+>
+> - Records that do not correspond to any row appear in front of records that correspond to a particular row, because SQL_NO_ROW_NUMBER is defined to be -1.
+> - Records for which the row number is unknown appear in front of all other records, because SQL_ROW_NUMBER_UNKNOWN is defined to be -2.
+> - For all records that pertain to specific rows, records are sorted by the value in the SQL_DIAG_ROW_NUMBER field. All errors and warnings of the first row affected are listed, and then all errors and warnings of the next row affected, and so on.
+
+### Parameter arrays — SQLMoreResults
+
+Verbatim from
+https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlmoreresults-function?view=sql-server-ver17.
+
+**Returns**
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_NO_DATA, SQL_ERROR, SQL_INVALID_HANDLE, OR SQL_PARAM_DATA_AVAILABLE.
+
+**SQLSTATE rows applicable to parameter arrays**
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 01S02 | Option value has changed | The value of a statement attribute changed as the batch was being processed. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when the **SQLMoreResults** function was called. (DM) An asynchronously executing function (not this one) was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL_NEED_DATA. This function was called before data was sent for all data-at-execution parameters or columns. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
+
+**Comments** (parameter arrays and row counts)
+
+> **SELECT** statements return result sets. **UPDATE**, **INSERT**, and **DELETE** statements return a count of affected rows. If any of these statements are batched, submitted with arrays of parameters (numbered in increasing parameter order, in the order that they appear in the batch), or in procedures, they can return multiple result sets or row counts. For information about batches of statements and arrays of parameters, see [Batches of SQL Statements](../develop-app/batches-of-sql-statements) and [Arrays of Parameter Values](../develop-app/arrays-of-parameter-values).
+>
+> After executing the batch, the application is positioned on the first result set. The application can call **SQLBindCol**, **SQLBulkOperations**, **SQLFetch**, **SQLGetData**, **SQLFetchScroll**, **SQLSetPos**, and all the metadata functions, on the first or any subsequent result sets, just as it would if there were just a single result set. Once it is done with the first result set, the application calls **SQLMoreResults** to move to the next result set. If another result set or count is available, **SQLMoreResults** returns SQL_SUCCESS and initializes the result set or count for additional processing. If any row count-generating statements appear in between result set-generating statements, they can be stepped over by calling **SQLMoreResults**. After calling **SQLMoreResults** for **UPDATE**, **INSERT**, or **DELETE** statements, an application can call **SQLRowCount**.
+>
+> If there was a current result set with unfetched rows, **SQLMoreResults** discards that result set and makes the next result set or count available. If all results have been processed, **SQLMoreResults** returns SQL_NO_DATA. For some drivers, output parameters and return values are not available until all result sets and row counts have been processed. For such drivers, output parameters and return values become available when **SQLMoreResults** returns SQL_NO_DATA.
+>
+> Calling **SQLCloseCursor**, or **SQLFreeStmt** with an *Option* of SQL_CLOSE, discards all the result sets and row counts that were available as a result of the execution of the batch. The statement handle returns to either the allocated or prepared state.
+>
+> If a searched update, insert, or delete statement in a batch of statements does not affect any rows at the data source, **SQLMoreResults** returns SQL_SUCCESS. This is different from the case of a searched update, insert, or delete statement that is executed through **SQLExecDirect**, **SQLExecute**, or **SQLParamData**, which returns SQL_NO_DATA if it does not affect any rows at the data source. If an application calls **SQLRowCount** to retrieve the row count after a call to **SQLMoreResults** has not affected any rows, **SQLRowCount** will return SQL_NO_DATA.
+
+**Availability of Row Counts**
+
+> When a batch contains multiple consecutive row count-generating statements, it is possible that these row counts are rolled up into just one row count. For example, if a batch has five insert statements, then certain data sources are capable of returning five individual row counts. Certain other data sources return only one row count that represents the sum of the five individual row counts.
+>
+> When a batch contains a combination of result set-generating and row count-generating statements, row counts may or may not be available at all. The behavior of the driver with respect to the availability of row counts is enumerated in the SQL_BATCH_ROW_COUNT information type available through a call to **SQLGetInfo**.
+
+### Parameter arrays — Using Arrays of Parameters
+
+Verbatim from
+https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/using-arrays-of-parameters?view=sql-server-ver17.
+
+> To use arrays of parameters, the application calls **SQLSetStmtAttr** with an *Attribute* argument of SQL_ATTR_PARAMSET_SIZE to specify the number of sets of parameters. It calls **SQLSetStmtAttr** with an *Attribute* argument of SQL_ATTR_PARAMS_PROCESSED_PTR to specify the address of a variable in which the driver can return the number of sets of parameters processed, including error sets. It calls **SQLSetStmtAttr** with an *Attribute* argument of SQL_ATTR_PARAM_STATUS_PTR to point to an array in which to return status information for each row of parameter values. The driver stores these addresses in the structure it maintains for the statement.
+>
+> Note
+>
+> In ODBC 2.*x*, **SQLParamOptions** was called to specify multiple values for a parameter. In ODBC 3.*x*, the call to **SQLParamOptions** has been replaced by calls to **SQLSetStmtAttr** to set the SQL_ATTR_PARAMSET_SIZE and SQL_ATTR_PARAMS_PROCESSED_ARRAY attributes.
+>
+> Before executing the statement, the application sets the value of each element of each bound array. When the statement is executed, the driver uses the information it stored to retrieve the parameter values and send them to the data source; if possible, the driver should send these values as arrays. Although the use of arrays of parameters is best implemented by executing the SQL statement with all of the parameters in the array with a single call to the data source, this capability is not widely available in DBMSs today. However, drivers can simulate it by executing a SQL statement multiple times, each with a single set of parameters.
+>
+> Before an application uses arrays of parameters, it must be sure that they are supported by the drivers used by the application. There are two ways to do this:
+>
+> - Use only drivers known to support arrays of parameters. The application can hard-code the names of these drivers, or the user can be instructed to use only these drivers. Custom applications and vertical applications commonly use a limited set of drivers.
+> - Check for support of arrays of parameters at run time. A driver supports arrays of parameters if it is possible to set the SQL_ATTR_PARAMSET_SIZE statement attribute to a value greater than 1. Generic applications and vertical applications commonly check for support of arrays of parameters at run time.
+>
+> The availability of row counts and result sets in parameterized execution can be determined by calling **SQLGetInfo** with the SQL_PARAM_ARRAY_ROW_COUNTS and SQL_PARAM_ARRAY_SELECTS options. For **INSERT**, **UPDATE**, and **DELETE** statements, the SQL_PARAM_ARRAY_ROW_COUNTS option indicates whether individual row counts (one for each parameter set) are available (SQL_PARC_BATCH) or whether row counts are rolled up into one (SQL_PARC_NO_BATCH). For **SELECT** statements, the SQL_PARAM_ARRAY_SELECTS option indicates whether a result set is available for each set of parameters (SQL_PAS_BATCH) or whether only one result set is available (SQL_PAS_NO_BATCH). If the driver does not allow result set-generating statements to be executed with an array of parameters, SQL_PARAM_ARRAY_SELECTS returns SQL_PAS_NO_SELECT. It is data source-specific whether arrays of parameters can be used with other types of statements, especially because the use of parameters in these statements would be data source-specific and would not follow ODBC SQL grammar.
+>
+> The array pointed to by the SQL_ATTR_PARAM_OPERATION_PTR statement attribute can be used to ignore rows of parameters. If an element of the array is set to SQL_PARAM_IGNORE, the set of parameters corresponding to that element is excluded from the **SQLExecute** or **SQLExecDirect** call. The array pointed to by the SQL_ATTR_PARAM_OPERATION_PTR attribute is allocated and filled in by the application and read by the driver. If fetched rows are used as input parameters, the values of the row status array can be used in the parameter operation array.
+
+**Error Processing**
+
+> If an error occurs while executing the statement, the execution function returns an error and sets the row number variable to the number of the row containing the error. It is data source-specific whether all rows except the error set are executed or whether all rows before (but not after) the error set are executed. Because it processes sets of parameters, the driver sets the buffer specified by the SQL_ATTR_PARAMS_PROCESSED_PTR statement attribute to the number of the row currently being processed. If all sets except the error set are executed, the driver sets this buffer to SQL_ATTR_PARAMSET_SIZE after all rows are processed.
+>
+> If the SQL_ATTR_PARAM_STATUS_PTR statement attribute has been set, **SQLExecute** or **SQLExecDirect** returns the *parameter status array,* which provides the status of each set of parameters. The parameter status array is allocated by the application and filled in by the driver. Its elements indicate whether the SQL statement was executed successfully for the row of parameters or whether an error occurred while processing the set of parameters. If an error occurred, the driver sets the corresponding value in the parameter status array to SQL_PARAM_ERROR and returns SQL_SUCCESS_WITH_INFO. The application can check the status array to determine which rows were processed. Using the row number, the application can often correct the error and resume processing.
+>
+> How the parameter status array is used is determined by the SQL_PARAM_ARRAY_ROW_COUNTS and SQL_PARAM_ARRAY_SELECTS options returned by a call to **SQLGetInfo**. For **INSERT**, **UPDATE**, and **DELETE** statements, the parameter status array is filled in with status information if SQL_PARC_BATCH is returned for SQL_PARAM_ARRAY_ROW_COUNTS, but not if SQL_PARC_NO_BATCH is returned. For **SELECT** statements, the parameter status array is filled in if SQL_PAS_BATCH is returned for SQL_PARAM_ARRAY_SELECT, but not if SQL_PAS_NO_BATCH or SQL_PAS_NO_SELECT is returned.
+
+**Data-at-Execution Parameters**
+
+> If any of the values in the length/indicator array are SQL_DATA_AT_EXEC or the result of the SQL_LEN_DATA_AT_EXEC(*length*) macro, the data for those values is sent with **SQLPutData** in the usual way. The following aspects of this process bear special comment because they are not readily obvious:
+>
+> - When the driver returns SQL_NEED_DATA, it must set the address of the row number variable to the row for which it needs data. As in the single-valued case, the application cannot make any assumptions about the order in which the driver will request parameter values within a single set of parameters. If an error occurs in the execution of a data-at-execution parameter, the buffer specified by the SQL_ATTR_PARAMS_PROCESSED_PTR statement attribute is set to the number of the row on which the error occurred, the status for the row in the row status array specified by the SQL_ATTR_PARAM_STATUS_PTR statement attribute is set to SQL_PARAM_ERROR, and the call to **SQLExecute**, **SQLExecDirect**, **SQLParamData**, or **SQLPutData** returns SQL_ERROR. The contents of this buffer are undefined if **SQLExecute**, **SQLExecDirect**, or **SQLParamData** return SQL_STILL_EXECUTING.
+> - Because the driver does not interpret the value in the *ParameterValuePtr* argument of **SQLBindParameter** for data-at-execution parameters, if the application provides a pointer to an array, **SQLParamData** does not extract and return an element of this array to the application. Instead, it returns the scalar value the application had supplied. This means the value returned by **SQLParamData** is not sufficient to specify the parameter for which the application needs to send data; the application also needs to consider the current row number.
+>
+>     When only some of the elements of an array of parameters are data-at-execution parameters, the application must pass the address of an array in *ParameterValuePtr* that contains elements for all the parameters. This array is interpreted normally for the parameters that are not data-at-execution parameters. For the data-at-execution parameters, the value that **SQLParamData** provides to the application, which normally could be used to identify the data that the driver is requesting on this occasion, is always the address of the array.
+
 ## Scope of this slice
 
 `SQLBindParameter` is host-local APD state and sends nothing to the sidecar at
@@ -1026,6 +1436,17 @@ regenerates `test-data/expected/function-baselines.json` against SQL Server
 driver). The capture is the oracle only where the reference is silent or
 driver-defined; a capture that contradicts the reference is a documented
 deviation, never the host expectation.
+
+The parameter-array slice (ADR 0029) moves the six `SQL_ATTR_PARAM*`
+attributes to host-owned APD/IPD header state, adds the capability-gated
+`Parameter.values`/`OperationResponse.parameter_rows` wire shape, and pins the
+status/processed/operation arrays, per-row diagnostics, per-set results and
+row counts through the batch queue, per-set output-parameter write-back,
+data-at-execution with arrays, and the `SQLGetInfo`
+`SQL_PARAM_ARRAY_ROW_COUNTS`/`SQL_PARAM_ARRAY_SELECTS` values. It is spec-only
+in this fixture commit: no SQL Server capture, no `ScenarioDefinition`, no
+`REQUIRED_SCENARIOS` entry, and no baseline change. See "Parameter arrays and
+multi-row execute (ADR 0029)".
 
 ### Resolved input-conversion rules
 
@@ -1996,6 +2417,423 @@ representable range, so this is a host policy bound, not a captured deviation
   `test-harness/tests/statement_bind_parameter.rs` pins `SQL_ERROR`/`07009` for
   32768 and 65535 and unchanged APD/IPD counts after an earlier in-range bind.
 
+## Parameter arrays and multi-row execute (ADR 0029)
+
+This section pins the full ADR 0029 contract for the `parameter-arrays` task
+(Slices 1–4). It is spec-only in this fixture commit: no SQL Server capture,
+no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline change,
+no golden-list entry, and no `PENDING_REPLAY` entry. The reference decides
+behavior and SQLSTATEs; the mock is the backend. The interim Slice 1 `HYC00`
+gate for data-at-execution and output-capable arrays is not final behavior:
+the task implements Slice 3, so the final behavior is the full array path.
+
+### Host-owned parameter-array attributes
+
+The six `SQL_ATTR_PARAM*` attributes move from forwarded to host-owned APD/IPD
+header state (amending ADR 0012 decision 3), sharing the descriptor header
+store the host already owns:
+
+| Statement attribute | Id | Descriptor header field | Descriptor |
+| --- | --- | --- | --- |
+| `SQL_ATTR_PARAM_BIND_OFFSET_PTR` | 17 | `SQL_DESC_BIND_OFFSET_PTR` | APD |
+| `SQL_ATTR_PARAM_BIND_TYPE` | 18 | `SQL_DESC_BIND_TYPE` | APD |
+| `SQL_ATTR_PARAM_OPERATION_PTR` | 19 | `SQL_DESC_ARRAY_STATUS_PTR` | APD |
+| `SQL_ATTR_PARAM_STATUS_PTR` | 20 | `SQL_DESC_ARRAY_STATUS_PTR` | IPD |
+| `SQL_ATTR_PARAMS_PROCESSED_PTR` | 21 | `SQL_DESC_ROWS_PROCESSED_PTR` | IPD |
+| `SQL_ATTR_PARAMSET_SIZE` | 22 | `SQL_DESC_ARRAY_SIZE` | APD |
+
+Validation and storage:
+
+- `SQL_ATTR_PARAMSET_SIZE` accepts `1..=MAX_ROW_ARRAY_SIZE` (65,535); 0 or a
+  larger value is `SQL_ERROR`/`HY024` and leaves the stored value unchanged.
+  The descriptor `SQL_DESC_ARRAY_SIZE` keeps its existing 0-allowed behavior
+  (0 is treated as one row at execute, phase-10 4.9).
+- `SQL_ATTR_PARAM_BIND_TYPE` accepts `SQL_PARAM_BIND_BY_COLUMN` (0) or a
+  non-negative row size; a negative value is `SQL_ERROR`/`HY024` (matching
+  `SQL_ATTR_ROW_BIND_TYPE`).
+- The four pointer attributes store the application's address; a null pointer
+  is allowed: `SQL_ATTR_PARAM_BIND_OFFSET_PTR` null means no offset,
+  `SQL_ATTR_PARAM_OPERATION_PTR` null means every set proceeds,
+  `SQL_ATTR_PARAM_STATUS_PTR` null means no status values are written, and
+  `SQL_ATTR_PARAMS_PROCESSED_PTR` null means no processed count is written.
+- `SQLGetStmtAttr` output widths: `SQLULEN` for `SQL_ATTR_PARAM_BIND_TYPE` and
+  `SQL_ATTR_PARAMSET_SIZE`; `SQLULEN *` for `SQL_ATTR_PARAM_BIND_OFFSET_PTR`
+  and `SQL_ATTR_PARAMS_PROCESSED_PTR`; `SQLUSMALLINT *` for
+  `SQL_ATTR_PARAM_OPERATION_PTR` and `SQL_ATTR_PARAM_STATUS_PTR`. A null output
+  pointer writes nothing and succeeds.
+- The APD/IPD header fields keep their existing `SQLSetDescField`/
+  `SQLGetDescField` behavior: `SQL_DESC_ARRAY_SIZE` on the IPD is `HY091`;
+  `SQL_DESC_BIND_TYPE` and `SQL_DESC_BIND_OFFSET_PTR` are application-descriptor
+  only; `SQL_DESC_ARRAY_SIZE` allows 0 and caps at 65,535; the statement
+  attribute and the descriptor header are the same store (setting
+  `SQL_ATTR_PARAMSET_SIZE` updates the APD `SQL_DESC_ARRAY_SIZE` and vice
+  versa; setting `SQL_ATTR_PARAM_STATUS_PTR` updates the IPD
+  `SQL_DESC_ARRAY_STATUS_PTR`; setting `SQL_ATTR_PARAMS_PROCESSED_PTR` updates
+  the IPD `SQL_DESC_ROWS_PROCESSED_PTR`).
+- `rows_processed_width` tag: the IPD header stores a width tag for
+  `SQL_DESC_ROWS_PROCESSED_PTR`: `SQLULEN` when set through
+  `SQL_ATTR_PARAMS_PROCESSED_PTR`, `SQLUINTEGER` when set through
+  `SQLSetDescField(SQL_DESC_ROWS_PROCESSED_PTR)` on the IPD, and the host
+  writes that width at execute. The existing IRD `SQL_DESC_ROWS_PROCESSED_PTR`
+  (`SQL_ATTR_ROWS_FETCHED_PTR`, `SQLULEN *`) is unchanged.
+- The host validates, stores, and reads back these attributes host-locally; the
+  sidecar never sees them. The mock and the Java sample keep the six ids in
+  the sidecar's forwarded `HYC00` group (an old host that still forwards them
+  sees `HYC00` as before; the new host never forwards them). The Rust and C#
+  CSV starters return `HYC00` for every statement attribute (unchanged).
+
+### Capability bits and gates
+
+- `HelloRequest.supports_parameter_arrays = 16` (the host can send `values`;
+  set unconditionally; an old sidecar ignores it) and
+  `HelloResponse.supports_parameter_arrays = 22` (the sidecar can execute a
+  value list and return `parameter_rows`). No `PROTOCOL_VERSION` bump.
+- Set-time gate: `SQLSetStmtAttr(SQL_ATTR_PARAMSET_SIZE)` with a value above
+  one against a sidecar that did not advertise
+  `HelloResponse.supports_parameter_arrays` returns `SQL_ERROR`/`HYC00` and
+  leaves the stored value unchanged (the reference's support probe: "A driver
+  supports arrays of parameters if it is possible to set the
+  SQL_ATTR_PARAMSET_SIZE statement attribute to a value greater than 1").
+  With the capability the set succeeds and stores the value.
+- Execute-time gate: a descriptor-set `SQL_DESC_ARRAY_SIZE` above one with a
+  bound parameter against a sidecar without the capability is
+  `SQL_ERROR`/`HYC00` before any request. With the capability the array
+  executes. With no bound parameter the size is ignored (`SQL_SUCCESS`, the
+  reference's "ignored when there is no bound parameter"), fixing the
+  forwarded-policy gap.
+- The host sends `values` only when the sidecar advertised the response bit; a
+  sidecar without it never receives `values`. A sidecar that receives `values`
+  without the host's request bit rejects with `HY000`.
+- `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS` withholds the mock's response bit
+  (the `MOCK_SIDECAR_WITHHOLD_CANCEL` pattern).
+
+### Wire shape
+
+- `Parameter` (`proto/statement.proto`) gains additive field
+  `repeated Cell values = 5`. `value` (field 3) stays the single-row value. A
+  request carries either `value` or `values` for a parameter number, never
+  both. `values` is present only when the statement's parameter-set size is
+  above one, at least one parameter is bound, and the sidecar advertised
+  `supports_parameter_arrays`; `value` is then absent. One cell per set to
+  execute, in ascending set order; sets the application marked
+  `SQL_PARAM_IGNORE` are omitted and the host maps the reply's dense per-row
+  results back to the original set numbers.
+- `OperationResponse` (`proto/driver.proto`) gains additive field
+  `repeated ParameterRowResult parameter_rows = 13`, and `proto/driver.proto`
+  gains `message ParameterRowResult` after `OperationStatus`:
+  `row_number = 1` (uint32, 1-based set number in the request's value list),
+  `success = 2` (bool), `sql_state = 3` (string), `error_message = 4`
+  (string), `status = 5` (`OperationStatus`), `output_parameters = 6`
+  (`repeated OutputParameter`), `diagnostics = 7` (`repeated Diagnostic`).
+  `ParameterRowResult` lives in `proto/driver.proto` because it uses
+  `OperationStatus` and `driver.proto` already imports `statement.proto` and
+  `diagnostic.proto`; placing it in `statement.proto` would create a circular
+  import. Per-set row counts are not on `ParameterRowResult`: the batch queue
+  (`more_results`/`SQLRowCount`) is authoritative for them.
+- The top-level `OperationResponse` carries the overall outcome (`success`,
+  `status`, `sql_state`, `error_message`, `diagnostics`) and the first set's
+  `result`/`page`/`affected_rows`. `parameter_rows` carries one record per
+  executed set, dense, in the order the sets were sent. The sidecar executes
+  sets in ascending order and stops at the first error set by default (the
+  reference leaves this data source-specific); a backend that can continue may
+  do so, and the reply's `parameter_rows` length and top-level status tell the
+  host which case applied.
+- All sets succeed: `success = true`, `status = SUCCESS` (or
+  `SUCCESS_WITH_INFO` if any set warned); each `ParameterRowResult` carries
+  its own `success`/`status`/`sql_state`/`diagnostics`.
+- Some sets fail and processing continues: `success = true`, `status =
+  SUCCESS_WITH_INFO`; the failed sets' records carry `success = false`,
+  `status = ERROR`, and their `sql_state`/`error_message`/`diagnostics`.
+- Processing stops on an error: `success = false`, `status = ERROR`,
+  `sql_state`/`error_message`/`diagnostics` carry the stopping error, and
+  `parameter_rows` carries the sets processed so far, including the error set.
+- Bounds: the sidecar caps each `ParameterRowResult.diagnostics` at 16 records
+  (the host's `MAX_RECORDS`), and checks the encoded reply size before
+  executing each set; it stops before the set whose record would exceed
+  `MAX_MESSAGE_SIZE`, returning a partial array with the top-level `HY000` and
+  the sets processed so far. The unreported sets were not executed and get
+  `SQL_PARAM_UNUSED`; the host writes the statuses and processed count for the
+  reported sets. The sidecar's batch queue holds at most one queued item per
+  set after the first; the host caps the set count at `MAX_ROW_ARRAY_SIZE`
+  (65,535); the sidecar may cap the queue at the same bound and reject a
+  larger request with `HY000`.
+
+### Operation array
+
+The host applies the operation array (`SQL_ATTR_PARAM_OPERATION_PTR` / APD
+`SQL_DESC_ARRAY_STATUS_PTR`) host-side:
+
+- A set whose entry is `SQL_PARAM_IGNORE` (1) or one of the row-status ignore
+  values (`SQL_ROW_DELETED` 1, `SQL_ROW_UPDATED` 2, `SQL_ROW_ERROR` 5) is
+  skipped and gets `SQL_PARAM_UNUSED` in the status array.
+- A set whose entry is `SQL_PARAM_PROCEED` (0) or one of the row-status
+  proceed values (`SQL_ROW_SUCCESS` 0, `SQL_ROW_SUCCESS_WITH_INFO` 6,
+  `SQL_ROW_ADDED` 4) proceeds.
+- Any other value (including `SQL_ROW_NOROW` 3 and an unrecognized value)
+  proceeds, matching the null-pointer default; the reference defines no error
+  for an out-of-set operation-array value.
+- The mapping is the `SQLBindParameter` "Ignoring a Set of Parameters" rule;
+  the `SQL_ROW_DELETED`/`SQL_PARAM_IGNORE` and
+  `SQL_ROW_SUCCESS`/`SQL_PARAM_PROCEED` numeric collisions are harmless because
+  both values in each pair mean the same thing.
+- The host sends only the proceeded sets, in ascending original set order, and
+  keeps the mapping from wire index to original set number. The host computes
+  each set's buffer address (`Bound Address + ((Row Number - 1) * Structure
+  Size) + Offset`), reads the C value, indicator, and octet-length per set,
+  and converts C→SQL per set with the existing conversion matrix (ADR 0004).
+- All-ignored case: when every set is ignored, the host sends no request,
+  returns `SQL_SUCCESS`, writes the processed count 0, and writes
+  `SQL_PARAM_UNUSED` for every set. An empty `values` list is forbidden
+  (`HY000`).
+
+### Status array and processed count
+
+- Status array (`SQL_ATTR_PARAM_STATUS_PTR` / IPD `SQL_DESC_ARRAY_STATUS_PTR`)
+  is written host-side from `parameter_rows` and the operation array. Values:
+  `SQL_PARAM_SUCCESS` (0), `SQL_PARAM_SUCCESS_WITH_INFO` (1),
+  `SQL_PARAM_ERROR` (2), `SQL_PARAM_UNUSED` (3),
+  `SQL_PARAM_DIAG_UNAVAILABLE` (4). A null pointer writes nothing. Ignored
+  sets get `SQL_PARAM_UNUSED`; a set with a warning gets
+  `SQL_PARAM_SUCCESS_WITH_INFO`; a failed set gets `SQL_PARAM_ERROR`; a set
+  the sidecar did not report because processing stopped before it gets
+  `SQL_PARAM_UNUSED` (the reference's "SQL_PARAM_UNUSED is entered when a
+  parameter has not been used because an error occurred in an earlier
+  parameter that forced SQLExecute or SQLExecDirect to abort").
+- Processed count (`SQL_ATTR_PARAMS_PROCESSED_PTR` / IPD
+  `SQL_DESC_ROWS_PROCESSED_PTR`) is written host-side at the width tag:
+  - the number of sets processed including error sets on
+    `SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO`;
+  - 0 on `SQL_NO_DATA`;
+  - the error set's original set number on a partial array (`SQL_ERROR` after
+    processing stopped);
+  - the set number needing data on `SQL_NEED_DATA`;
+  - 0 on a pre-execution error with no row (`07002`, `HY000`);
+  - the failing set's original set number on a host-side conversion error in a
+    set.
+  The reference says the buffer contents are undefined unless the call returns
+  `SQL_SUCCESS` or `SQL_SUCCESS_WITH_INFO` (and `SQL_NO_DATA` sets 0); the 0
+  on a pre-execution error is a host choice within that "undefined". A null
+  pointer writes nothing.
+
+### Pre-validation
+
+The host pre-validates all proceeded sets before the request. A conversion
+error in set k is `SQL_ERROR` with the existing conversion SQLSTATE and
+`SQL_DIAG_ROW_NUMBER` set to the original set number k; no request is sent,
+and the processed count is k (the reference's "sets the row number variable to
+the number of the row containing the error"). The status array is not written
+(no set executed). The per-set `SQL_PARAM_ERROR`/`SQL_SUCCESS_WITH_INFO` model
+applies to execution errors the sidecar reports.
+
+### `07002` and `HY000` rules
+
+- **`07002` (COUNT field incorrect).** The sidecar checks the number of
+  parameter numbers (records with `value` or `values`) against the `?` marker
+  count before executing any set; a mismatch is `07002` with no
+  `parameter_rows` (no set executed). The host writes no status entries and
+  sets the processed count to 0. This is the existing single-row rule extended
+  to the array: the count is per parameter number, not per set.
+- **`HY000` (malformed request).** The sidecar rejects with `HY000` before
+  executing any set when a `Parameter` carries both `value` and `values`;
+  `values` is present on a sidecar that did not advertise
+  `supports_parameter_arrays`; `values` lists have differing lengths across
+  parameter numbers (a ragged array); `values` is present on an output-only
+  parameter; a `values` list is empty; or the request's total parameter bytes
+  exceed the message bound (the host rejects this before enqueue). The host
+  writes no status entries and sets the processed count to 0.
+- **Parameter budget.** The host checks the running encoded size per set
+  during conversion and aborts with `HY090` (the existing
+  `ConvertError::invalid_length` budget path) before materializing the full
+  list; the final `Request::encoded_len() <= MAX_MESSAGE_SIZE` check is
+  `HY000` (the existing rule). The host reserves the envelope and query
+  overhead in the parameter budget and caps the total parameter bytes at
+  `MAX_MESSAGE_SIZE - reserve`.
+- **`HY000` (malformed reply).** The host treats a reply as malformed
+  (`HY000`, statement state unchanged) when `parameter_rows` is present on a
+  non-array execute; a `row_number` is 0 or out of range; a `row_number` is
+  duplicated; a `status` is outside the defined set; the list is longer than
+  the number of sets sent; or the top-level reply claims success (`success =
+  true`, `status = SUCCESS`/`SUCCESS_WITH_INFO`) while the list is shorter
+  than the number of sets sent. A non-empty short `parameter_rows` list on a
+  top-level error (`success = false`, `status = ERROR`) is a valid partial
+  array: the host writes the statuses for the reported sets and sets the
+  processed count to the error set's original set number (the last reported
+  set's original set number). An empty `parameter_rows` with a top-level
+  `07002`/`HY000` is a pre-execution error (no set executed, processed count
+  0, no status entries). A reply-size partial array (the sidecar stopped
+  before the set whose record would exceed `MAX_MESSAGE_SIZE`, top-level
+  `HY000`) is handled like the partial array: the host writes the statuses and
+  processed count for the reported sets and `SQL_PARAM_UNUSED` for the
+  unreported sets.
+- **Partial array.** A partial array is the reference's "processing stopped at
+  an error set" case: the reply carries the sets processed so far (including
+  the error set), the top-level error, and the host writes the status array
+  for those sets and the processed count to the error set's original set
+  number. The host writes `SQL_PARAM_UNUSED` for the unprocessed sets (the
+  reference's `SQL_PARAM_UNUSED` rule).
+
+### Per-row diagnostics
+
+The host posts the reply's per-row diagnostics with `SQL_DIAG_ROW_NUMBER` set
+to the original set number (the parameter set number) and
+`SQL_DIAG_COLUMN_NUMBER` set to the parameter number in the set of parameters
+when determinable, else `SQL_COLUMN_NUMBER_UNKNOWN`; `SQL_NO_ROW_NUMBER`/
+`SQL_NO_COLUMN_NUMBER` mean not associated (the `SQLGetDiagField`
+definitions). The host caps retained records at `MAX_RECORDS = 16` (the
+existing rule). The top-level diagnostic is posted for a statement-level
+error. `Diagnostic` already carries `row_number = 4` and `column_number = 5`
+(`proto/diagnostic.proto`).
+
+### Per-set results and row counts through the batch queue
+
+For `SQL_PAS_BATCH`/`SQL_PARC_BATCH`, the sidecar enqueues one batch item per
+set after the first (a result set, a row count, or an error) in set order; the
+top-level `OperationResponse` carries the first item; `more_results` steps
+through the rest; `fetch` pages within a result set. The host's
+`SQLMoreResults`/`SQLRowCount` wire behavior is unchanged; the host tracks the
+set index for `SQL_DIAG_ROW_NUMBER` and the status array. An error batch item
+is an `OperationResponse` with `success = false`, `status = ERROR`, and the
+set's `sql_state`/`error_message`/`diagnostics`; the host's `SQLMoreResults`
+maps it through the reply (`SQL_ERROR` with the set's diagnostic and
+`SQL_DIAG_ROW_NUMBER` set to the set's original set number), and a subsequent
+`SQLMoreResults` continues to the next item if the sidecar enqueued one (the
+sidecar decides whether processing stopped). The exact return code is pinned
+here: `SQLMoreResults` returns `SQL_ERROR` for the error item, and a subsequent
+`SQLMoreResults` returns `SQL_SUCCESS` for the next item (or `SQL_NO_DATA` at
+the end). `SQLRowCount` after `SQLMoreResults` reports the current set's
+count; after a zero-row intermediate searched DML, `SQLRowCount` is the
+reference's `SQL_NO_DATA` (the existing rule).
+
+### Output parameters per set
+
+The host writes each set's `output_parameters` back into the bound buffers at
+that set's address (row-wise/column-wise plus offset), with the existing
+SQL→C matrix; a null or absent value sets `SQL_NULL_DATA`. The
+output-capability check (`supports_output_parameters`) is unchanged and
+applies per set. The top-level `OperationResponse.output_parameters` carries
+the first set's output parameters; each `ParameterRowResult.output_parameters`
+carries that set's output parameters.
+
+### Data-at-execution with arrays
+
+When a set's indicator is `SQL_DATA_AT_EXEC` or
+`SQL_LEN_DATA_AT_EXEC(length)`, `SQLExecDirect`/`SQLExecute` enters the
+need-data state without sending a request and returns `SQL_NEED_DATA`; the
+processed pointer is set to the set number needing data (the reference: "When
+the driver returns SQL_NEED_DATA, it must set the address of the row number
+variable to the row for which it needs data"). `SQLParamData` returns the
+scalar `ParameterValuePtr` (the array address), not an element; the
+application uses the processed row number to find the element. `SQLPutData`
+supplies the chunks; the final `SQLParamData` assembles the chunks per set and
+executes all sets once. An error in a data-at-execution set sets the processed
+pointer to the row, the status for the row to `SQL_PARAM_ERROR`, and returns
+`SQL_ERROR`. The contents of the processed buffer are undefined if
+`SQLExecute`, `SQLExecDirect`, or `SQLParamData` return `SQL_STILL_EXECUTING`.
+
+### `SQLGetInfo` values
+
+`SQL_PARAM_ARRAY_ROW_COUNTS` (id 153) and `SQL_PARAM_ARRAY_SELECTS` (id 154)
+are host-local, connection-scoped values gated on the sidecar's
+`supports_parameter_arrays`: `SQL_PARC_BATCH` (1) and `SQL_PAS_BATCH` (1) when
+the bit is set; the current default 0 otherwise. The host reports the batch
+mode because the sidecar returns per-set results and row counts. The values
+are `SQLUINTEGER` (the reference's fallback default is 0L) and require an open
+connection (`08003` before connect or after disconnect).
+
+### New host constants
+
+`SQL_PARAM_SUCCESS` (0), `SQL_PARAM_SUCCESS_WITH_INFO` (1), `SQL_PARAM_ERROR`
+(2), `SQL_PARAM_UNUSED` (3), `SQL_PARAM_DIAG_UNAVAILABLE` (4),
+`SQL_PARAM_PROCEED` (0), `SQL_PARAM_IGNORE` (1), `SQL_PARAM_BIND_BY_COLUMN`
+(0), `SQL_PARC_BATCH` (1), `SQL_PARC_NO_BATCH` (2), `SQL_PAS_BATCH` (1),
+`SQL_PAS_NO_BATCH` (2), `SQL_PAS_NO_SELECT` (3) in `sdk/src/odbc/mod.rs` (the
+`SQL_ROW_*` constants already exist).
+
+### Mock and Java sample behavior
+
+The mock and the Java sample (`samples/java-sample/`) advertise
+`HelloResponse.supports_parameter_arrays = 22`, accept
+`HelloRequest.supports_parameter_arrays = 16`, handle `Parameter.values` in
+substitution, and return `parameter_rows`. The Rust and C# CSV starters keep
+the bit false and return `HYC00` for every statement attribute (unchanged).
+The mock and Java sample keep the six ids in the forwarded `HYC00` group.
+
+Deterministic multi-row modeling (mock and Java sample):
+
+- `select name from customers where customer_id = ?` with values `[1, 2, 3]`
+  executes three sets: set 1 returns `Alice`, set 2 `Bob`, set 3 `Carol`. The
+  top-level reply carries set 1's result/page; the batch queue enqueues one
+  result set per subsequent set; `parameter_rows` has three success records
+  (`row_number` 1, 2, 3). `SQLMoreResults` steps to `Bob`, then `Carol`, then
+  `SQL_NO_DATA`.
+- `update customers set name = name where customer_id = ?` with values
+  `[1, 2, 3]` executes three sets with affected rows 1, 1, 1; with values
+  `[1, 2, 99]` the third set affects 0 rows (customer 99 does not exist), so
+  `SQLRowCount` after the third `SQLMoreResults` is `SQL_NO_DATA` (the
+  existing zero-row intermediate DML rule). The top-level reply carries set
+  1's `affected_rows`; the batch queue enqueues one row count per subsequent
+  set.
+- `{call usp_parameter_echo(?, ?)}` with input parameter 1 values `[3, 5]`
+  and output-only parameter 2 (no values) executes two sets: set 1 returns
+  output parameter 2 = 4, set 2 returns 6. The top-level reply carries set 1's
+  `output_parameters`; each `ParameterRowResult.output_parameters` carries
+  that set's output parameter 2; the batch queue enqueues one non-query item
+  per subsequent set. An input/output parameter 2 with values `[0, 0]` also
+  returns 4 and 6.
+- Per-set tokens: for the array path, a set whose input parameter 1 is the
+  text value `FAIL`, `FAIL_CONTINUE`, or `WARN` triggers the token behavior
+  before substitution:
+  - `FAIL`: the set fails with `HY000` (or `MOCK_SIDECAR_SQLSTATE`), processing
+    stops at that set (the default); the top-level reply is `success = false`,
+    `status = ERROR`, with the stopping error; `parameter_rows` carries the
+    sets processed so far including the error set; the error set's record has
+    `success = false`, `status = ERROR`, `sql_state`, `error_message`, and
+    diagnostics; later sets are not reported and get `SQL_PARAM_UNUSED`.
+  - `FAIL_CONTINUE`: the set fails with `HY000`, processing continues; the
+    top-level reply is `success = true`, `status = SUCCESS_WITH_INFO`; the
+    failed set's record has `success = false`, `status = ERROR`, its
+    `sql_state`/`error_message`/`diagnostics`; later sets execute.
+  - `WARN`: the set succeeds with warning `01S02`; the top-level reply is
+    `status = SUCCESS_WITH_INFO`; the set's record has `success = true`,
+    `status = SUCCESS_WITH_INFO`, `sql_state = "01S02"`, and diagnostics.
+- Malformed request rules: the mock and Java sample reject with `HY000` before
+  executing any set when a `Parameter` carries both `value` and `values`;
+  `values` is present without the capability; `values` lists have differing
+  lengths across parameter numbers; `values` is present on an output-only
+  parameter; or a `values` list is empty. A marker-count mismatch is `07002`
+  per parameter number, with no `parameter_rows`.
+- Reply-size bound: the mock and Java sample cap each
+  `ParameterRowResult.diagnostics` at 16 records and stop before the set whose
+  record would exceed `MAX_MESSAGE_SIZE`, returning a partial array with the
+  top-level `HY000` and the sets processed so far. The batch queue holds at
+  most one queued item per set after the first, capped at 65,535 sets; a
+  larger request is `HY000`.
+- Test hooks: `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS` withholds the response
+  bit; `MOCK_SIDECAR_PARAMETER_ARRAY_MALFORMED_REPLY` selects a malformed
+  reply (`non-array`, `row-zero`, `row-out-of-range`, `row-duplicate`,
+  `status-invalid`, `list-too-long`, `short-success`);
+  `MOCK_SIDECAR_PARAMETER_ARRAY_REPLY_LIMIT=<n>` reports the first n sets and
+  returns the top-level `HY000` partial array.
+
+### Slice mapping
+
+- **Slice 1:** host-owned attributes, `rows_processed_width`, new constants,
+  capability bits, `Parameter.values`, `OperationResponse.parameter_rows`,
+  `ParameterRowResult`, capability plumbing and exhaustive literals, mock
+  (including `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS`), Java sample, C#/Rust
+  sample literals, server-crate literals, attribute tests, operation-array
+  ignore/proceed values and the `SQL_ROW_NOROW`/unrecognized fallback.
+- **Slice 2:** per-set results and row counts through the batch queue
+  (`more_results`), `SQLRowCount` per set, `SQLMoreResults` stepping,
+  `SQLGetInfo` `SQL_PARAM_ARRAY_ROW_COUNTS`/`SQL_PARAM_ARRAY_SELECTS` values.
+- **Slice 3:** per-set output-parameter write-back; data-at-execution with
+  arrays (`SQL_NEED_DATA` processed pointer, `SQLParamData` scalar token,
+  per-set assembly).
+- **Slice 4:** docs (`docs/developer/sidecar-guide.md`,
+  `docs/developer/conformance-matrix.md`, `docs/compliance/agreed-findings.md`
+  C4-19, and the deferred closure owned by lane 2's
+  `close-deferred-entries-lane1`).
+
 ## Scenarios
 
 These are direct SDK conformance tests (`test-harness/tests/statement_bind_parameter.rs`),
@@ -2078,6 +2916,98 @@ the ANSI and wide entrypoints.
 | `bind_parameter_apd_reports_datetime_descriptor_fields` | host-local | For `SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP` (91/92/93) and `SQL_C_DATE`/`TIME`/`TIMESTAMP` (9/10/11), the APD record 1 reports `SQL_DESC_TYPE` = `SQL_DATETIME` (9), `SQL_DESC_CONCISE_TYPE` = the concise C type, `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3, and `SQL_DESC_OCTET_LENGTH` = 6/6/16 through `SQLGetDescField`/`SQLGetDescFieldW`, and `TypePtr` = 9, `SubTypePtr` = 1/2/3, `LengthPtr` = 6/6/16 through `SQLGetDescRec`/`SQLGetDescRecW`. |
 | `bind_col_ard_reports_datetime_descriptor_fields` | host-local | For the same two identifier families as `SQLBindCol` `TargetType`, the ARD record 1 reports the same `SQL_DESC_TYPE`/`SQL_DESC_CONCISE_TYPE`/`SQL_DESC_DATETIME_INTERVAL_CODE`/`SQL_DESC_OCTET_LENGTH` fields and `SQLGetDescRec`/`W` `TypePtr`/`SubTypePtr`/`LengthPtr` values. |
 | `bind_parameter_ipd_reports_datetime_descriptor_fields` | host-local | For `SQL_TYPE_DATE`/`TIME`/`TIMESTAMP` (91/92/93) and `SQL_DATE`/`TIME`/`TIMESTAMP` (9/10/11) as `ParameterType`, the IPD record 1 reports `SQL_DESC_TYPE` = 9, `SQL_DESC_CONCISE_TYPE` = the concise SQL type, `SQL_DESC_DATETIME_INTERVAL_CODE` = 1/2/3, and `SQLGetDescRec`/`W` `TypePtr` = 9, `SubTypePtr` = 1/2/3. |
+
+### Parameter-array scenarios (ADR 0029)
+
+These are direct SDK conformance tests against the mock, not captured SQL
+Server scenarios. The new file is
+`test-harness/tests/statement_parameter_arrays.rs`; the attribute and
+array-size tests update `test-harness/tests/statement_attributes.rs`;
+`test-harness/tests/statement_parameter_execution.rs` needs no change (the
+array execution tests live in the new file). Each test's `SidecarConfig` runs
+the mock so a stray frame would be observable.
+
+`test-harness/tests/statement_parameter_arrays.rs`:
+
+| Scenario | Portability | What it proves |
+|---|---|---|
+| `parameter_array_executes_with_the_capability` | mock sidecar | `SQL_ATTR_PARAMSET_SIZE` 3 with `select name from customers where customer_id = ?` and values `[1,2,3]` executes; the request carries `values` (not `value`); the first set returns `Alice`; `parameter_rows` has three success records. |
+| `parameter_array_without_the_capability_is_hyc00_at_execute` | mock sidecar | With `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS`, a descriptor-set `SQL_DESC_ARRAY_SIZE` 2 with a bound parameter is `SQL_ERROR`/`HYC00` at `SQLExecDirect`/`SQLExecute` before any request; the mock report file is unchanged. |
+| `parameter_array_with_no_bound_parameter_is_ignored` | mock sidecar | `SQL_ATTR_PARAMSET_SIZE` 10 with no bound parameter executes a marker-free statement with `SQL_SUCCESS`; no `values` is sent. |
+| `parameter_array_operation_ignore_skips_the_set` | mock sidecar | Operation array `[SQL_PARAM_PROCEED, SQL_PARAM_IGNORE, SQL_PARAM_PROCEED]` sends only sets 1 and 3; set 2 gets `SQL_PARAM_UNUSED`; the reply's dense `parameter_rows` map back to original set numbers 1 and 3. |
+| `parameter_array_operation_row_status_ignore_values_skip_the_set` | mock sidecar | Operation array entries `SQL_ROW_DELETED` (1), `SQL_ROW_UPDATED` (2), and `SQL_ROW_ERROR` (5) skip the set and write `SQL_PARAM_UNUSED`. |
+| `parameter_array_operation_row_status_proceed_values_execute_the_set` | mock sidecar | Operation array entries `SQL_ROW_SUCCESS` (0), `SQL_ROW_SUCCESS_WITH_INFO` (6), and `SQL_ROW_ADDED` (4) execute the set. |
+| `parameter_array_operation_norow_and_unrecognized_values_proceed` | mock sidecar | Operation array entries `SQL_ROW_NOROW` (3) and an unrecognized value (for example 99) proceed, matching the null-pointer default. |
+| `parameter_array_all_sets_ignored_sends_no_request` | mock sidecar | Every set `SQL_PARAM_IGNORE`: no request, `SQL_SUCCESS`, processed count 0, every status `SQL_PARAM_UNUSED`. |
+| `parameter_array_status_array_reports_success_and_processed_count` | mock sidecar | Three successful sets: status array `[SQL_PARAM_SUCCESS, SQL_PARAM_SUCCESS, SQL_PARAM_SUCCESS]`, processed count 3. |
+| `parameter_array_status_array_reports_success_with_info` | mock sidecar | A `WARN` set: status `SQL_PARAM_SUCCESS_WITH_INFO`, top-level `SQL_SUCCESS_WITH_INFO`/`01S02`, processed count includes the set. |
+| `parameter_array_status_array_reports_error_and_unused` | mock sidecar | A `FAIL` set at set 2 of 4: status array `[SQL_PARAM_SUCCESS, SQL_PARAM_ERROR, SQL_PARAM_UNUSED, SQL_PARAM_UNUSED]`, processed count 2, top-level `SQL_ERROR`. |
+| `parameter_array_processed_count_is_zero_on_no_data` | mock sidecar | A zero-row DML array (`update customers set name = name where customer_id = ?` with `[99]`): `SQL_NO_DATA`, processed count 0. |
+| `parameter_array_processed_count_is_the_error_set_on_a_partial_array` | mock sidecar | `FAIL` at set 2 of 4: processed count 2 (the error set's original set number), statuses for the reported sets, `SQL_PARAM_UNUSED` for the rest. |
+| `parameter_array_processed_count_is_zero_on_a_pre_execution_error` | mock sidecar | A `07002` marker-count mismatch and an `HY000` malformed reply: processed count 0, no status entries. |
+| `parameter_array_processed_count_is_the_failing_set_on_a_conversion_error` | host-local | Set 2 of 3 has non-numeric text for `SQL_INTEGER`: `SQL_ERROR`/`22018`, `SQL_DIAG_ROW_NUMBER` = 2, no request, processed count 2, status array not written. |
+| `parameter_array_null_processed_pointer_writes_nothing` | mock sidecar | A null `SQL_ATTR_PARAMS_PROCESSED_PTR` succeeds and writes nothing. |
+| `parameter_array_null_status_pointer_writes_nothing` | mock sidecar | A null `SQL_ATTR_PARAM_STATUS_PTR` succeeds and writes nothing. |
+| `parameter_array_conversion_error_in_a_set_reports_the_original_set_number` | host-local | Set 1 ignored, set 2 fails conversion: `SQL_DIAG_ROW_NUMBER` = 2 (the original set number, not the wire index 1), processed count 2, no request, status array not written. |
+| `parameter_array_marker_count_mismatch_is_07002_per_parameter_number` | mock sidecar | One parameter with three values for two markers: `SQL_ERROR`/`07002`, no `parameter_rows`, processed count 0, no status entries. |
+| `parameter_array_malformed_request_is_hy000` | mock sidecar (direct wire) | Both `value` and `values`; `values` without the capability; ragged lengths; `values` on an output-only parameter; empty `values`: `HY000` before any set executes, no status entries, processed count 0. |
+| `parameter_array_oversize_request_is_rejected_before_enqueue` | host-local | A large array exceeding the parameter budget is `HY090` before materializing the full list; the final encoded-length check is `HY000`; no request. |
+| `parameter_array_malformed_reply_is_hy000` | mock sidecar | `MOCK_SIDECAR_PARAMETER_ARRAY_MALFORMED_REPLY` selects `non-array`, `row-zero`, `row-out-of-range`, `row-duplicate`, `status-invalid`, `list-too-long`, and `short-success`: each is `HY000` with the statement state unchanged. |
+| `parameter_array_reply_size_partial_array_is_hy000_with_reported_statuses` | mock sidecar | `MOCK_SIDECAR_PARAMETER_ARRAY_REPLY_LIMIT=2` on four sets: top-level `HY000`, statuses for sets 1–2, `SQL_PARAM_UNUSED` for sets 3–4, processed count 2. |
+| `parameter_array_partial_array_reports_the_error_set_and_unused_sets` | mock sidecar | `FAIL` at set 2 of 4: top-level `SQL_ERROR`, statuses `[SUCCESS, ERROR, UNUSED, UNUSED]`, processed count 2, `SQL_DIAG_ROW_NUMBER` = 2. |
+| `parameter_array_continue_after_error_reports_success_with_info` | mock sidecar | `FAIL_CONTINUE` at set 2 of 3: `SQL_SUCCESS_WITH_INFO`, statuses `[SUCCESS, ERROR, SUCCESS]`, processed count 3, per-row diagnostics for set 2. |
+| `parameter_array_per_row_diagnostics_report_the_original_set_number` | mock sidecar | `FAIL` at set 2: `SQL_DIAG_ROW_NUMBER` = 2, `SQL_DIAG_COLUMN_NUMBER` = the parameter number or `SQL_COLUMN_NUMBER_UNKNOWN`; `SQL_NO_ROW_NUMBER`/`SQL_NO_COLUMN_NUMBER` for unassociated records. |
+| `parameter_array_diagnostics_cap_at_sixteen_records` | mock sidecar | A set with more than 16 diagnostics: the host retains 16 records (evicting the oldest); the mock caps each `ParameterRowResult.diagnostics` at 16. |
+| `parameter_array_select_returns_one_result_set_per_set` | mock sidecar | `select name from customers where customer_id = ?` with `[1,2,3]`: `SQLMoreResults` steps `Alice`, `Bob`, `Carol`, then `SQL_NO_DATA`; `SQLRowCount` is -1 per set. |
+| `parameter_array_dml_returns_one_row_count_per_set` | mock sidecar | `update customers set name = name where customer_id = ?` with `[1,2,3]`: `SQLRowCount` 1, 1, 1 through `SQLMoreResults`; with `[1,2,99]` the third `SQLRowCount` is `SQL_NO_DATA`. |
+| `parameter_array_more_results_error_item_reports_the_set_and_continues` | mock sidecar | `FAIL_CONTINUE` at set 2: `SQLMoreResults` returns `SQL_ERROR` with `SQL_DIAG_ROW_NUMBER` = 2; a subsequent `SQLMoreResults` continues to set 3. |
+| `parameter_array_more_results_steps_through_sets_and_ends_with_no_data` | mock sidecar | `SQLMoreResults` returns `SQL_SUCCESS` per set and `SQL_NO_DATA` at the end; `SQLCloseCursor` discards the remaining sets. |
+| `parameter_array_output_parameters_write_back_per_set` | mock sidecar | `{call usp_parameter_echo(?, ?)}` with input `[3,5]` and output-only parameter 2: set 1 buffer 4, set 2 buffer 6; row-wise and column-wise plus offset addressing. |
+| `parameter_array_output_parameter_null_and_absent_sets_set_sql_null_data` | mock sidecar | `OUTPUT_NULL` sets each set's indicator `SQL_NULL_DATA`; an absent record sets `SQL_NULL_DATA`. |
+| `parameter_array_output_parameter_requires_the_output_capability_per_set` | mock sidecar | Withheld `supports_output_parameters`: `HYC00` before any request; with the capability: per-set write-back. |
+| `parameter_array_data_at_execution_reports_the_row_needing_data` | mock sidecar | Set 2 has `SQL_DATA_AT_EXEC`: `SQL_NEED_DATA`, processed pointer 2; `SQLParamData` returns the scalar `ParameterValuePtr` (the array address), not an element; `SQLPutData` supplies the chunk; the final `SQLParamData` executes all sets. |
+| `parameter_array_data_at_execution_error_sets_the_processed_row_and_status` | mock sidecar | An error in a data-at-execution set sets the processed pointer to the row, the status to `SQL_PARAM_ERROR`, and returns `SQL_ERROR`. |
+| `parameter_array_get_info_reports_batch_mode_with_the_capability` | mock sidecar | `SQLGetInfo(SQL_PARAM_ARRAY_ROW_COUNTS)` = `SQL_PARC_BATCH` (1) and `SQLGetInfo(SQL_PARAM_ARRAY_SELECTS)` = `SQL_PAS_BATCH` (1) with the capability. |
+| `parameter_array_get_info_reports_zero_without_the_capability` | mock sidecar | With `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS`, both values are 0; both are connection-scoped (`08003` before connect or after disconnect). |
+
+`test-harness/tests/statement_attributes.rs` (updates):
+
+| Scenario | Portability | What it proves |
+|---|---|---|
+| `statement_attributes` (revised) | mock sidecar | The six `SQL_ATTR_PARAM*` ids are host-owned (set/get round-trip, no sidecar frame); `SQL_ATTR_ROW_OPERATION_PTR` stays forwarded `HYC00`. |
+| `parameter_array_attributes_are_host_owned_and_round_trip` | host-local | Six ids set/get host-locally; `SQL_ATTR_PARAMSET_SIZE` accepts `1..=65535`, rejects 0 and 65536 with `HY024` leaving the stored value unchanged; `SQL_ATTR_PARAM_BIND_TYPE` accepts 0 and a non-negative row size, rejects a negative value with `HY024`; pointer attributes store addresses including null; `SQLGetStmtAttr` widths (`SQLULEN`, `SQLULEN *`, `SQLUSMALLINT *`); a null output pointer writes nothing and succeeds. |
+| `parameter_array_attributes_keep_descriptor_field_behavior` | host-local | `SQLSetDescField`/`SQLGetDescField` on the APD/IPD headers unchanged: `SQL_DESC_ARRAY_SIZE` on the IPD is `HY091`; `SQL_DESC_BIND_TYPE`/`SQL_DESC_BIND_OFFSET_PTR` are application-descriptor only; `SQL_DESC_ARRAY_SIZE` allows 0 and caps at 65,535; the statement attribute and descriptor header share the store; `rows_processed_width` is `SQLULEN` via `SQL_ATTR_PARAMS_PROCESSED_PTR` and `SQLUINTEGER` via `SQLSetDescField(SQL_DESC_ROWS_PROCESSED_PTR)` on the IPD; the IRD `SQL_DESC_ROWS_PROCESSED_PTR` stays `SQLULEN *`. |
+| `parameter_array_set_size_with_no_bound_parameter_succeeds_host_side` | mock sidecar | `SQLSetStmtAttr(SQL_ATTR_PARAMSET_SIZE, 10)` with no bound parameter succeeds host-side with no sidecar frame (fixing the forwarded-policy gap); execute with no bound parameter succeeds. |
+| `parameter_array_set_size_requires_the_capability_at_set_time` | mock sidecar | With `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS`, `SQLSetStmtAttr(SQL_ATTR_PARAMSET_SIZE, 2)` is `SQL_ERROR`/`HYC00` and leaves the stored value unchanged; value 1 succeeds; with the capability value 2 succeeds. |
+| `parameter_array_attributes_are_not_forwarded_to_the_sidecar` | mock sidecar | Set/get of the six ids sends no `set_attribute`/`get_attribute` frame (mock report file unchanged). |
+| `apd_array_size_above_one_executes_with_the_capability` | mock sidecar | Descriptor-set `SQL_DESC_ARRAY_SIZE` 2 with a bound parameter executes against the mock (the capability is advertised); the request carries `values`. |
+| `apd_array_size_above_one_is_rejected_without_the_capability` (revised from `apd_array_size_above_one_is_rejected_before_any_request`) | mock sidecar | With `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS`, descriptor-set `SQL_DESC_ARRAY_SIZE` 2 with a bound parameter is `SQL_ERROR`/`HYC00` before any request; the mock report file is unchanged. |
+| `apd_array_size_is_ignored_with_no_bound_parameter` (existing) | mock sidecar | Descriptor-set `SQL_DESC_ARRAY_SIZE` 10 with no bound parameter executes with `SQL_SUCCESS`. |
+
+Mock unit tests (`test-harness/src/bin/mock_sidecar/mod.rs`):
+
+| Scenario | Portability | What it proves |
+|---|---|---|
+| `parameter_array_substitution_executes_each_set` | mock unit | Per-set substitution and execution; `parameter_rows` dense in set order. |
+| `parameter_array_rejects_malformed_requests_with_hy000` | mock unit | Both `value` and `values`; `values` without the capability; ragged lengths; `values` on an output-only parameter; empty `values`: `HY000` before any set executes. |
+| `parameter_array_rejects_a_marker_count_mismatch_with_07002` | mock unit | The count is per parameter number, not per set; no `parameter_rows`. |
+| `parameter_array_output_parameters_are_per_set` | mock unit | The echo procedure returns per-set output parameter 2 (4, 6). |
+| `parameter_array_batch_queue_holds_one_item_per_set` | mock unit | One queued item per set after the first; the queue is capped at 65,535 sets; a larger request is `HY000`. |
+| `parameter_array_reply_size_bound_returns_a_partial_array` | mock unit | 16 diagnostics per row; stop before the set whose record would exceed `MAX_MESSAGE_SIZE`; top-level `HY000` partial array. |
+| `parameter_array_withhold_switch_withholds_the_response_bit` | mock unit | `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS` withholds `HelloResponse.supports_parameter_arrays`. |
+| `parameter_array_forwarded_attribute_group_stays_hyc00` | mock unit | Direct-wire `set_attribute`/`get_attribute` for the six ids returns `HYC00` (old host behavior). |
+
+Java tests (`samples/java-sample/`):
+
+| Scenario | Portability | What it proves |
+|---|---|---|
+| `ParameterSubstitutionTest.parameterArraySubstitutesEachSet` | Java unit | Per-set substitution and execution; `parameter_rows` dense in set order. |
+| `ParameterSubstitutionTest.parameterArrayRejectsMalformedRequestsWithHy000` | Java unit | Both `value` and `values`; `values` without the capability; ragged lengths; `values` on an output-only parameter; empty `values`: `HY000`. |
+| `ParameterSubstitutionTest.parameterArrayCountMismatchIs07002` | Java unit | The count is per parameter number, not per set. |
+| `ParameterSubstitutionTest.parameterArrayOutputParametersArePerSet` | Java unit | The echo procedure returns per-set output parameter 2 (4, 6). |
+| `AttributePolicyTest.statementAttributePolicyMatchesTheReferenceTable` (extended) | Java unit | The six ids stay in the forwarded `HYC00` group. |
+| `WireBackendParityTest.parameterArrayCapabilityAndRows` | Java unit | `HelloResponse.supports_parameter_arrays = 22`; `Parameter.values` handled; `parameter_rows` returned. |
+| `ResponseFactoryTest.helloAdvertisesParameterArrays` | Java unit | The `HelloResponse` literal advertises `supports_parameter_arrays = 22`. |
 
 ### Captured SQL Server scenarios (fixture commit)
 
@@ -2221,6 +3151,52 @@ only on `return`.
 | `SQL_C_TYPE_DATE` 2023-01-15 bound as `SQL_TYPE_TIMESTAMP`, execute, fetch | `SQL_SUCCESS`; text `Alice` | — | the temporal pair SQLSRV32 supports (captured) |
 | `SQL_C_SLONG` NULL (`SQL_NULL_DATA`) bound as `SQL_INTEGER`, execute, fetch | `SQL_SUCCESS`; `SQL_NO_DATA` | — | a NULL parameter matches no row (captured) |
 | `SQL_PARAM_INPUT_OUTPUT` / `SQL_PARAM_OUTPUT` parameter 2 on `{call usp_parameter_echo(?, ?)}`, execute | `SQL_SUCCESS`; output value 4, indicator 4 | — | real procedure write-back (captured) |
+
+### Parameter arrays (ADR 0029)
+
+| Call | Return | SQLSTATE | State |
+|---|---|---|---|
+| `SQLSetStmtAttr(stmt, SQL_ATTR_PARAMSET_SIZE, 1..=65535)` | `SQL_SUCCESS` | — | host-owned APD `SQL_DESC_ARRAY_SIZE`; no sidecar frame |
+| `SQLSetStmtAttr(stmt, SQL_ATTR_PARAMSET_SIZE, 0 or 65536)` | `SQL_ERROR` | `HY024` | stored value unchanged |
+| `SQLSetStmtAttr(stmt, SQL_ATTR_PARAM_BIND_TYPE, 0 or non-negative)` | `SQL_SUCCESS` | — | host-owned APD `SQL_DESC_BIND_TYPE` |
+| `SQLSetStmtAttr(stmt, SQL_ATTR_PARAM_BIND_TYPE, negative)` | `SQL_ERROR` | `HY024` | stored value unchanged |
+| `SQLSetStmtAttr(stmt, SQL_ATTR_PARAM_*_PTR, address or null)` | `SQL_SUCCESS` | — | host-owned APD/IPD header pointer; null allowed |
+| `SQLGetStmtAttr` for the six ids | `SQL_SUCCESS` | — | `SQLULEN` for `PARAM_BIND_TYPE`/`PARAMSET_SIZE`; `SQLULEN *` for `PARAM_BIND_OFFSET_PTR`/`PARAMS_PROCESSED_PTR`; `SQLUSMALLINT *` for `PARAM_OPERATION_PTR`/`PARAM_STATUS_PTR`; null output pointer writes nothing |
+| `SQLSetDescField(IPD, 0, SQL_DESC_ARRAY_SIZE, ...)` | `SQL_ERROR` | `HY091` | unchanged |
+| `SQLSetDescField(IPD, 0, SQL_DESC_ROWS_PROCESSED_PTR, ptr)` | `SQL_SUCCESS` | — | IPD `rows_processed_width` = `SQLUINTEGER`; `SQL_ATTR_PARAMS_PROCESSED_PTR` sets `SQLULEN` |
+| `SQLSetStmtAttr(SQL_ATTR_PARAMSET_SIZE, 2)` without the capability | `SQL_ERROR` | `HYC00` | stored value unchanged; no sidecar frame |
+| `SQLSetStmtAttr(SQL_ATTR_PARAMSET_SIZE, 10)` with no bound parameter | `SQL_SUCCESS` | — | host-side; no sidecar frame |
+| `SQLExecDirect`/`SQLExecute` with descriptor-set `SQL_DESC_ARRAY_SIZE` > 1 and a bound parameter without the capability | `SQL_ERROR` | `HYC00` | before any request |
+| `SQLExecDirect`/`SQLExecute` with an array and the capability | `SQL_SUCCESS` | — | request carries `Parameter.values`; reply carries `parameter_rows` |
+| `SQLExecDirect`/`SQLExecute` with an array and no bound parameter | `SQL_SUCCESS` | — | size ignored; no `values` |
+| Operation array entry `SQL_PARAM_IGNORE`/`SQL_ROW_DELETED`/`SQL_ROW_UPDATED`/`SQL_ROW_ERROR` | skipped | — | status `SQL_PARAM_UNUSED` |
+| Operation array entry `SQL_PARAM_PROCEED`/`SQL_ROW_SUCCESS`/`SQL_ROW_SUCCESS_WITH_INFO`/`SQL_ROW_ADDED` | proceeds | — | set executed |
+| Operation array entry `SQL_ROW_NOROW` or unrecognized | proceeds | — | null-pointer default |
+| All sets ignored | `SQL_SUCCESS` | — | no request; processed count 0; every status `SQL_PARAM_UNUSED` |
+| Status array values | — | — | `SQL_PARAM_SUCCESS` 0, `SQL_PARAM_SUCCESS_WITH_INFO` 1, `SQL_PARAM_ERROR` 2, `SQL_PARAM_UNUSED` 3, `SQL_PARAM_DIAG_UNAVAILABLE` 4 |
+| Processed count on success/with-info | — | — | number of sets processed including error sets |
+| Processed count on `SQL_NO_DATA` | — | — | 0 |
+| Processed count on a partial array | — | — | error set's original set number |
+| Processed count on `SQL_NEED_DATA` | — | — | set number needing data |
+| Processed count on a pre-execution error (`07002`, `HY000`) | — | — | 0 |
+| Processed count on a host conversion error in set k | — | — | k (the failing set's original set number) |
+| Null processed/status pointer | `SQL_SUCCESS` | — | writes nothing |
+| Conversion error in set k | `SQL_ERROR` | conversion SQLSTATE | `SQL_DIAG_ROW_NUMBER` = k; no request; processed count k; status array not written |
+| Marker-count mismatch | `SQL_ERROR` | `07002` | per parameter number; no `parameter_rows`; processed count 0; no status entries |
+| Malformed request (both `value` and `values`, `values` without capability, ragged lengths, `values` on output-only, empty `values`) | `SQL_ERROR` | `HY000` | before any set executes; processed count 0; no status entries |
+| Oversize parameter budget | `SQL_ERROR` | `HY090` (per-set budget) / `HY000` (final encoded length) | before enqueue |
+| Malformed reply (`parameter_rows` on non-array execute, `row_number` 0/out of range/duplicate, invalid `status`, list longer than sets sent, top-level success with short list) | `SQL_ERROR` | `HY000` | statement state unchanged |
+| Partial array (top-level error with non-empty short list) | `SQL_ERROR` | reply state | statuses for reported sets; `SQL_PARAM_UNUSED` for the rest; processed count = error set's original set number |
+| Reply-size partial array (top-level `HY000`) | `SQL_ERROR` | `HY000` | statuses for reported sets; `SQL_PARAM_UNUSED` for the rest; processed count = last reported set's original set number |
+| Per-row diagnostics | — | — | `SQL_DIAG_ROW_NUMBER` = original set number; `SQL_DIAG_COLUMN_NUMBER` = parameter number or `SQL_COLUMN_NUMBER_UNKNOWN`; `SQL_NO_ROW_NUMBER`/`SQL_NO_COLUMN_NUMBER` not associated; `MAX_RECORDS` 16 |
+| `SQLMoreResults` on a per-set result set | `SQL_SUCCESS` | — | installs the next set's result/page; `SQL_NO_DATA` at the end |
+| `SQLRowCount` after `SQLMoreResults` | `SQL_SUCCESS` | — | current set's count; `SQL_NO_DATA` after a zero-row intermediate searched DML |
+| `SQLMoreResults` on an error batch item | `SQL_ERROR` | set's SQLSTATE | `SQL_DIAG_ROW_NUMBER` = original set number; a subsequent `SQLMoreResults` continues |
+| Output parameters per set | `SQL_SUCCESS` | — | each set's `output_parameters` written at that set's address; null/absent sets `SQL_NULL_DATA`; output capability checked per set |
+| Data-at-execution with arrays | `SQL_NEED_DATA` | — | processed pointer = set needing data; `SQLParamData` returns the scalar `ParameterValuePtr`; per-set assembly |
+| `SQLGetInfo(SQL_PARAM_ARRAY_ROW_COUNTS)` / `SQL_PARAM_ARRAY_SELECTS` with the capability | `SQL_SUCCESS` | — | `SQL_PARC_BATCH` (1) / `SQL_PAS_BATCH` (1) |
+| `SQLGetInfo(SQL_PARAM_ARRAY_ROW_COUNTS)` / `SQL_PARAM_ARRAY_SELECTS` without the capability | `SQL_SUCCESS` | — | 0 / 0 |
+| `SQLGetInfo(SQL_PARAM_ARRAY_ROW_COUNTS)` / `SQL_PARAM_ARRAY_SELECTS` before connect or after disconnect | `SQL_ERROR` | `08003` | connection-scoped |
 
 ## Replay plan
 
@@ -2475,6 +3451,30 @@ only on `return`.
   implementation commit. No `ScenarioDefinition`, `REQUIRED_SCENARIOS` entry,
   baseline change, mock change, golden-list entry, or `PENDING_REPLAY` entry is
   added.
+- **Parameter arrays and multi-row execute (ADR 0029, task
+  `parameter-arrays`).** No SQL Server capture, no `ScenarioDefinition`, no
+  `REQUIRED_SCENARIOS` entry, no baseline change, no golden-list entry, and no
+  `PENDING_REPLAY` entry. The tests are direct SDK conformance tests against
+  the mock: the new `test-harness/tests/statement_parameter_arrays.rs`, the
+  updated `test-harness/tests/statement_attributes.rs` (the six host-owned
+  attributes, the capability gate, and the array-size tests), the mock unit
+  tests in `test-harness/src/bin/mock_sidecar/mod.rs`, and the Java tests in
+  `samples/java-sample/`. The mock and the Java sample advertise
+  `HelloResponse.supports_parameter_arrays = 22` and handle `Parameter.values`;
+  the Rust and C# CSV starters keep the bit false and return `HYC00` for every
+  statement attribute. The phase-10 Part 4 4.7–4.10 gate disposition is revised
+  in this fixture commit to the capability-gated array path. The tests are
+  red-first until the slices land: Slice 1 (host-owned attributes, capability
+  bits, wire shape, mock/samples/server-crate, attribute tests, operation
+  array), Slice 2 (per-set results and row counts through the batch queue,
+  `SQLGetInfo` values), Slice 3 (per-set output-parameter write-back and
+  data-at-execution with arrays), and Slice 4 (docs). The interim Slice 1
+  `HYC00` gate for data-at-execution and output-capable arrays is not pinned as
+  final behavior; the task implements Slice 3, so the final tests expect the
+  full array path. The deferred entry
+  `DEF-2026-12-17-parameter-arrays-are-single-row-an-apd-a` is closed by lane
+  2's `close-deferred-entries-lane1`; this task does not edit
+  `docs/deferred/open.md` or `docs/deferred/archive/2026-12.md`.
 - Assertions: direct return codes and `SQLSTATE`s; a successful conversion
   reaches the mock (a non-empty page, or the looked-up row for a scale-zero
   decimal), and a rejected conversion leaves the mock report file unchanged.
@@ -2795,3 +3795,60 @@ only on `return`.
   function's invalid-descriptor-index state, already used for the number gate),
   leaves both counts unchanged, and never grows the record list. This is a host
   cap, not a capture deviation; see "Host rule: ParameterNumber host cap".
+- **`SQL_ATTR_PARAMSET_SIZE` oversized value is `HY024`, not `01S02`.** The
+  reference's `SQLSetStmtAttr` `01S02` row names `SQL_ATTR_ROW_ARRAY_SIZE`
+  (and other attributes) for a substituted value; the repo's existing
+  `SQL_ATTR_ROW_ARRAY_SIZE` cap is `HY024` (recorded at
+  `docs/deferred/archive/2026-12.md:1049-1065`). The ADR follows the repo
+  convention: `SQL_ATTR_PARAMSET_SIZE` accepts `1..=65535`, rejects 0 and
+  larger with `HY024` leaving the stored value unchanged; the descriptor
+  `SQL_DESC_ARRAY_SIZE` keeps its 0-allowed behavior. This is a documented
+  deviation from the reference's `01S02` substitution for an oversized rowset
+  size.
+- **`SQL_DESC_ROWS_PROCESSED_PTR` width table/prose contradiction.** The
+  `SQLSetDescField` header table types `SQL_DESC_ROWS_PROCESSED_PTR` as
+  `SQLULEN *` for both IRD and IPD, while its prose says "In an IPD, this
+  SQLUINTEGER * header field points to a buffer containing the number of sets
+  of parameters that have been processed, including error sets" (4 bytes). The
+  host stores a width tag in the IPD header (`rows_processed_width`):
+  `SQLULEN` when set through `SQL_ATTR_PARAMS_PROCESSED_PTR`, `SQLUINTEGER`
+  when set through `SQLSetDescField(SQL_DESC_ROWS_PROCESSED_PTR)` on the IPD,
+  and writes that width at execute. The IRD `SQL_DESC_ROWS_PROCESSED_PTR`
+  (`SQLULEN *`) is unchanged. The reference is contradictory; the host follows
+  the prose for the IPD descriptor path and the statement-attribute type for
+  the attribute path.
+- **`SQL_ROW_SUCCESS_WITH_INFO` numeric collision.** The SDK values are
+  `SQL_ROW_SUCCESS` 0, `SQL_ROW_DELETED` 1, `SQL_ROW_UPDATED` 2,
+  `SQL_ROW_ADDED` 4, `SQL_ROW_ERROR` 5, `SQL_ROW_SUCCESS_WITH_INFO` 6;
+  `SQL_PARAM_PROCEED` 0, `SQL_PARAM_IGNORE` 1. `SQL_ROW_DELETED` = 1 collides
+  with `SQL_PARAM_IGNORE` and `SQL_ROW_SUCCESS` = 0 collides with
+  `SQL_PARAM_PROCEED`; both values in each pair mean the same thing, so the
+  collision is harmless. The reference's `SQLBindParameter` "Ignoring a Set of
+  Parameters" section defines the row-status mapping; the `SQLSetStmtAttr`
+  page names only `SQL_PARAM_PROCEED`/`SQL_PARAM_IGNORE`. The host accepts the
+  row-status values as the reference defines.
+- **Deferred entry closure is owned by lane 2's
+  `close-deferred-entries-lane1`.** `DEF-2026-12-17-parameter-arrays-are-single-row-an-apd-a`
+  is closed by lane 2's `close-deferred-entries-lane1` after this ADR lands;
+  this task does not edit `docs/deferred/open.md` or
+  `docs/deferred/archive/2026-12.md`.
+- **No SQL Server capture; the reference decides.** Parameter arrays are not
+  captured: the tests are direct SDK conformance tests against the mock, and
+  the reference decides behavior and SQLSTATEs. The mock is the backend; its
+  deterministic multi-row modeling is a sidecar convention, not a SQL Server
+  parity requirement. No `ScenarioDefinition`, `REQUIRED_SCENARIOS` entry,
+  baseline change, golden-list entry, or `PENDING_REPLAY` entry is added.
+- **The interim Slice 1 `HYC00` gate for data-at-execution/output-capable
+  arrays is not final behavior.** The ADR's Slice 1 gates data-at-execution
+  arrays and output-capable arrays with `HYC00` before any request until
+  Slice 3; the task implements Slice 3, so the final behavior is the full array
+  path with per-set output write-back and data-at-execution. The spec pins the
+  final behavior; the coder may land the interim gate in Slice 1 and remove it
+  in Slice 3, but the final tests expect the Slice 3 behavior.
+- **`SQLGetInfo` `SQL_PARAM_ARRAY_ROW_COUNTS`/`SQL_PARAM_ARRAY_SELECTS` are
+  host-local and capability-gated.** The reference's fallback default is 0L;
+  the host reports `SQL_PARC_BATCH` (1) and `SQL_PAS_BATCH` (1) when the
+  sidecar advertises `supports_parameter_arrays`, and 0 otherwise. The values
+  are connection-scoped (`08003` before connect or after disconnect). The
+  phase-4 `sql-get-info.md` spec lists these InfoTypes as plain UINTEGER; this
+  slice adds the capability-gated values.

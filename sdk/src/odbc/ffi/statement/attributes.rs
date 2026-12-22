@@ -677,6 +677,51 @@ fn forward_get_attribute(
     })
 }
 
+/// The parameter-array attributes live in the APD/IPD headers (ADR 0029),
+/// sharing the descriptor header store with `SQLSetDescField`. The set-time
+/// capability gate on `SQL_ATTR_PARAMSET_SIZE` above one is the reference's
+/// support probe. Returns `None` when the attribute is not one of the six.
+fn set_param_array_attr(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+) -> Option<SQLRETURN> {
+    let apd = stmt.effective_apd();
+    Some(match attribute {
+        SQL_ATTR_PARAM_BIND_TYPE => {
+            match attributes::set_param_bind_type(&apd, value_pointer as isize) {
+                Ok(_) => SQL_SUCCESS,
+                Err(error) => set_attribute_error(stmt.diags(), &error),
+            }
+        }
+        SQL_ATTR_PARAM_BIND_OFFSET_PTR => {
+            attributes::set_param_bind_offset_ptr(&apd, value_pointer as usize);
+            SQL_SUCCESS
+        }
+        SQL_ATTR_PARAM_OPERATION_PTR => {
+            attributes::set_param_operation_ptr(&apd, value_pointer as usize);
+            SQL_SUCCESS
+        }
+        SQL_ATTR_PARAM_STATUS_PTR => {
+            attributes::set_param_status_ptr(stmt.ipd(), value_pointer as usize);
+            SQL_SUCCESS
+        }
+        SQL_ATTR_PARAMS_PROCESSED_PTR => {
+            attributes::set_param_processed_ptr(stmt.ipd(), value_pointer as usize);
+            SQL_SUCCESS
+        }
+        SQL_ATTR_PARAMSET_SIZE => {
+            let supported = dbc.capabilities().supports_parameter_arrays;
+            match attributes::set_param_set_size(&apd, value_pointer as isize, supported) {
+                Ok(_) => SQL_SUCCESS,
+                Err(error) => set_attribute_error(stmt.diags(), &error),
+            }
+        }
+        _ => return None,
+    })
+}
+
 /// Shared body of `SQLSetStmtAttr` / `SQLSetStmtAttrW`.
 unsafe fn set_stmt_attr(
     statement_handle: SQLHSTMT,
@@ -778,6 +823,10 @@ unsafe fn set_stmt_attr(
             return SQL_SUCCESS;
         }
         _ => {}
+    }
+
+    if let Some(return_code) = set_param_array_attr(&stmt, &dbc, attribute, value_pointer) {
+        return return_code;
     }
 
     // Every remaining identifier is forwarded to the sidecar, which owns its
@@ -946,6 +995,18 @@ unsafe fn get_stmt_attr(
         AttributeValue::Integer(stmt.ird().array_status_ptr() as isize)
     } else if attribute == SQL_ATTR_ROWS_FETCHED_PTR {
         AttributeValue::Integer(stmt.ird().rows_processed_ptr() as isize)
+    } else if attribute == SQL_ATTR_PARAM_BIND_TYPE {
+        AttributeValue::Integer(stmt.effective_apd().bind_type())
+    } else if attribute == SQL_ATTR_PARAM_BIND_OFFSET_PTR {
+        AttributeValue::Integer(stmt.effective_apd().bind_offset_ptr() as isize)
+    } else if attribute == SQL_ATTR_PARAM_OPERATION_PTR {
+        AttributeValue::Integer(stmt.effective_apd().array_status_ptr() as isize)
+    } else if attribute == SQL_ATTR_PARAM_STATUS_PTR {
+        AttributeValue::Integer(stmt.ipd().array_status_ptr() as isize)
+    } else if attribute == SQL_ATTR_PARAMS_PROCESSED_PTR {
+        AttributeValue::Integer(stmt.ipd().rows_processed_ptr() as isize)
+    } else if attribute == SQL_ATTR_PARAMSET_SIZE {
+        AttributeValue::Integer(stmt.effective_apd().array_size())
     } else if let Some(handle) = stmt.descriptor_handle(attribute) {
         // The four implicit descriptors are reachable through a stable token,
         // written at SQLULEN width.

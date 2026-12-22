@@ -43,13 +43,18 @@ import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.CertificateAuth;
 import dev.flexconnect.odbc.proto.CertificateStore;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
+import dev.flexconnect.odbc.proto.Diagnostic;
 import dev.flexconnect.odbc.proto.EnumerateResponse;
 import dev.flexconnect.odbc.proto.EnumerateScope;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OAuth2Auth;
 import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.OperationStatus;
+import dev.flexconnect.odbc.proto.OutputParameter;
 import dev.flexconnect.odbc.proto.Parameter;
+import dev.flexconnect.odbc.proto.ParameterRowResult;
 import dev.flexconnect.odbc.proto.RefreshAuthResponse;
+import dev.flexconnect.odbc.proto.Response;
 import dev.flexconnect.odbc.proto.SetPosOperation;
 import dev.flexconnect.odbc.proto.SetPosRequest;
 import dev.flexconnect.odbc.proto.SetPosValue;
@@ -172,6 +177,13 @@ abstract class WireBackend implements SessionBackend {
     // cleared by freeConnect; it survives connect and disconnect.
     private final Map<Long, ConnectionAttributeStore> connectionAttributes = new HashMap<>();
     private long nextConnectionId = 1;
+    // Whether the host advertised HelloRequest.supports_parameter_arrays (ADR 0029).
+    private boolean hostSupportsParameterArrays;
+
+    @Override
+    public void setHostSupportsParameterArrays(boolean supported) {
+        this.hostSupportsParameterArrays = supported;
+    }
 
     /** The per-connection forwarded attribute store. */
     private static final class ConnectionAttributeStore {
@@ -181,19 +193,39 @@ abstract class WireBackend implements SessionBackend {
 
     /**
      * One remaining batch result: a statement to evaluate when it is reached
-     * ({@code query} non-null), or an already-known row count.
+     * ({@code query} non-null), an already-known row count, or a parameter-array
+     * set's error (ADR 0029).
      */
-    private record BatchItem(String query, long affectedRows) {
+    private record BatchItem(
+            String query,
+            long affectedRows,
+            boolean unavailable,
+            String sqlState,
+            String errorMessage,
+            List<Diagnostic> diagnostics) {
         static BatchItem ofSelect(String query) {
-            return new BatchItem(query, 0);
+            return new BatchItem(query, 0, false, null, null, List.of());
         }
 
         static BatchItem ofCount(long affectedRows) {
-            return new BatchItem(null, affectedRows);
+            return new BatchItem(null, affectedRows, false, null, null, List.of());
+        }
+
+        static BatchItem ofUnavailableCount() {
+            return new BatchItem(null, 0, true, null, null, List.of());
+        }
+
+        static BatchItem ofError(
+                String sqlState, String errorMessage, List<Diagnostic> diagnostics) {
+            return new BatchItem(null, 0, false, sqlState, errorMessage, diagnostics);
+        }
+
+        boolean isError() {
+            return sqlState != null;
         }
 
         boolean isCount() {
-            return query == null;
+            return query == null && sqlState == null;
         }
     }
 
@@ -637,6 +669,11 @@ abstract class WireBackend implements SessionBackend {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
+        if (ParameterSubstitution.isParameterArray(parameters)) {
+            return parameterArrayResponse(
+                connectionId, statementId, query, parameters, maxRows, staticCursor, rowLimit,
+                true);
+        }
         Key key = new Key(connectionId, statementId);
         String substituted;
         try {
@@ -795,6 +832,11 @@ abstract class WireBackend implements SessionBackend {
         if (query == null) {
             return ResponseFactory.failure("HY010", "statement is not prepared");
         }
+        if (ParameterSubstitution.isParameterArray(parameters)) {
+            return parameterArrayResponse(
+                connectionId, statementId, query, parameters, maxRows, staticCursor, rowLimit,
+                false);
+        }
         String substituted;
         try {
             substituted = ParameterSubstitution.substitute(query, parameters);
@@ -921,6 +963,541 @@ abstract class WireBackend implements SessionBackend {
             parameters);
     }
 
+    /** One parameter-array set's outcome (ADR 0029). */
+    private record SetOutcome(
+            Kind kind,
+            ResultSchema schema,
+            DataPage page,
+            String query,
+            RowCursor cursor,
+            long affected,
+            boolean unavailable,
+            String sqlState,
+            String errorMessage,
+            List<Diagnostic> diagnostics) {
+        enum Kind { RESULT, COUNT, NO_DATA, NON_QUERY, ERROR }
+
+        static SetOutcome result(
+                ResultSchema schema, DataPage page, String query, RowCursor cursor) {
+            return new SetOutcome(
+                Kind.RESULT, schema, page, query, cursor, 0, false, null, null, List.of());
+        }
+
+        static SetOutcome count(long affected, boolean unavailable) {
+            return new SetOutcome(
+                Kind.COUNT, null, null, null, null, affected, unavailable, null, null,
+                List.of());
+        }
+
+        static SetOutcome noData() {
+            return new SetOutcome(
+                Kind.NO_DATA, null, null, null, null, 0, false, null, null, List.of());
+        }
+
+        static SetOutcome nonQuery() {
+            return new SetOutcome(
+                Kind.NON_QUERY, null, null, null, null, 0, false, null, null, List.of());
+        }
+
+        static SetOutcome error(
+                String sqlState, String errorMessage, List<Diagnostic> diagnostics) {
+            return new SetOutcome(
+                Kind.ERROR, null, null, null, null, 0, false, sqlState, errorMessage,
+                diagnostics);
+        }
+    }
+
+    /** The top-level fields of a parameter-array reply (ADR 0029). */
+    private record ArrayTopLevel(
+            boolean success,
+            OperationStatus status,
+            String sqlState,
+            String errorMessage,
+            List<Diagnostic> diagnostics,
+            ResultSchema resultSchema,
+            DataPage page,
+            Long affectedRows,
+            Boolean affectedRowsUnavailable,
+            List<OutputParameter> outputParameters) {
+    }
+
+    /**
+     * Execute a parameter-array request (ADR 0029). The caller has already
+     * checked the connection and, for {@code execute}, the prepared query.
+     */
+    private OperationResponse parameterArrayResponse(
+            long connectionId,
+            long statementId,
+            String query,
+            List<Parameter> parameters,
+            int maxRows,
+            boolean staticCursor,
+            long rowLimit,
+            boolean direct) {
+        int setCount;
+        try {
+            setCount = ParameterSubstitution.validateParameterArray(
+                parameters, hostSupportsParameterArrays);
+            ParameterSubstitution.validateArrayMarkerCount(query, parameters);
+        } catch (ParameterSubstitutionException error) {
+            return ResponseFactory.failure(error.getSqlState(), error.getMessage());
+        }
+        Key key = new Key(connectionId, statementId);
+        // A validated array execution replaces the statement's cursor and batch
+        // queue.
+        closeCursor(key);
+        batchResults.remove(key);
+        if (direct) {
+            prepared.remove(key);
+            directExecuted.remove(key);
+        }
+
+        List<ParameterRowResult> records = new ArrayList<>();
+        List<SetOutcome> outcomes = new ArrayList<>();
+        List<String> tokens = new ArrayList<>();
+        boolean stoppedOnError = false;
+        boolean stoppedOnSize = false;
+        int lastRecordSize = 0;
+        for (int index = 0; index < setCount; index++) {
+            if (index > 0) {
+                // Check the encoded reply size before executing the next set:
+                // the previous record's size estimates the next one.
+                ArrayTopLevel partialTop =
+                    arrayTopLevel(outcomes, tokens, records, false, true);
+                OperationResponse partialOperation =
+                    buildArrayOperation(connectionId, partialTop, records);
+                int partialSize = Response.newBuilder()
+                    .setProtocolVersion(ResponseFactory.PROTOCOL_VERSION)
+                    .setRequestId(0)
+                    .setOperation(partialOperation)
+                    .build()
+                    .getSerializedSize();
+                int estimate = partialSize + repeatedMessageSize(lastRecordSize);
+                if (estimate > ParameterSubstitution.MAX_MESSAGE_SIZE) {
+                    stoppedOnSize = true;
+                    break;
+                }
+            }
+            List<Parameter> setParameters =
+                ParameterSubstitution.setParameters(parameters, index);
+            String token = ParameterSubstitution.arraySetToken(setParameters);
+            SetOutcome outcome;
+            if ("FAIL".equals(token) || "FAIL_CONTINUE".equals(token)) {
+                String state = "HY000";
+                String message = "mock execute failure";
+                outcome = SetOutcome.error(
+                    state, message, List.of(diagnostic(state, message, 1)));
+            } else if ("WARN".equals(token)) {
+                outcome = warnOutcome(query, setParameters);
+            } else {
+                outcome = executeArraySet(
+                    connectionId, query, setParameters, maxRows, staticCursor, rowLimit,
+                    index == 0);
+            }
+            List<OutputParameter> outputParameters =
+                outcome.kind() == SetOutcome.Kind.NON_QUERY
+                    ? ParameterSubstitution.outputParametersForSet(query, parameters, index)
+                    : List.of();
+            ParameterRowResult record =
+                arrayRowRecord(index + 1, outcome, token, outputParameters);
+            lastRecordSize = record.getSerializedSize();
+            records.add(record);
+            outcomes.add(outcome);
+            tokens.add(token);
+            if (outcome.kind() == SetOutcome.Kind.ERROR
+                    && !"FAIL_CONTINUE".equals(token)) {
+                stoppedOnError = true;
+                break;
+            }
+        }
+
+        ArrayTopLevel top =
+            arrayTopLevel(outcomes, tokens, records, stoppedOnError, stoppedOnSize);
+        OperationResponse reply = buildArrayOperation(connectionId, top, records);
+
+        // A busy connection rejects a result-set array before any state change.
+        if (!outcomes.isEmpty()
+                && outcomes.get(0).kind() == SetOutcome.Kind.RESULT
+                && isBusy(connectionId, statementId)) {
+            closeOutcomeCursors(outcomes);
+            return busyFailure();
+        }
+
+        List<BatchItem> batchItems = new ArrayList<>();
+        for (int index = 1; index < outcomes.size(); index++) {
+            SetOutcome outcome = outcomes.get(index);
+            switch (outcome.kind()) {
+                case RESULT -> batchItems.add(BatchItem.ofSelect(outcome.query()));
+                case COUNT -> batchItems.add(outcome.unavailable()
+                    ? BatchItem.ofUnavailableCount()
+                    : BatchItem.ofCount(outcome.affected()));
+                case NO_DATA -> batchItems.add(BatchItem.ofCount(0));
+                case NON_QUERY -> batchItems.add(BatchItem.ofUnavailableCount());
+                case ERROR -> batchItems.add(BatchItem.ofError(
+                    outcome.sqlState(), outcome.errorMessage(), outcome.diagnostics()));
+            }
+        }
+        boolean hasResult = !outcomes.isEmpty()
+            && outcomes.get(0).kind() == SetOutcome.Kind.RESULT;
+        if (hasResult || !batchItems.isEmpty()) {
+            activate(connectionId, statementId);
+        } else {
+            deactivate(connectionId, statementId);
+        }
+        if (!batchItems.isEmpty()) {
+            batchResults.put(key, batchItems);
+        }
+        if (hasResult) {
+            RowCursor cursor = outcomes.get(0).cursor();
+            if (cursor != null) {
+                putCursor(key, cursor);
+            }
+        }
+        if (direct && reply.getSuccess()) {
+            directExecuted.put(key, query);
+        }
+        return reply;
+    }
+
+    /** The WARN token's set succeeds with a warning; the modeled query still resolves. */
+    private static SetOutcome warnOutcome(String query, List<Parameter> setParameters) {
+        try {
+            String substituted = ParameterSubstitution.substitute(query, setParameters);
+            QueryCatalog.Spec spec =
+                QueryCatalog.lookup(QueryNormalizer.normalize(substituted));
+            if (spec != null && !spec.schema().columns().isEmpty()) {
+                return SetOutcome.result(spec.schema(), DataPage.EMPTY, substituted, null);
+            }
+        } catch (ParameterSubstitutionException ignored) {
+            // The WARN token still makes the set succeed with a warning.
+        }
+        return SetOutcome.nonQuery();
+    }
+
+    /** Execute one parameter-array set's substituted SQL (ADR 0029). */
+    private SetOutcome executeArraySet(
+            long connectionId,
+            String query,
+            List<Parameter> setParameters,
+            int maxRows,
+            boolean staticCursor,
+            long rowLimit,
+            boolean keepCursor) {
+        String substituted;
+        try {
+            substituted = ParameterSubstitution.substitute(query, setParameters);
+        } catch (ParameterSubstitutionException error) {
+            return SetOutcome.error(
+                error.getSqlState(),
+                error.getMessage(),
+                List.of(diagnostic(error.getSqlState(), error.getMessage(), 1)));
+        }
+        String normalized = QueryNormalizer.normalize(substituted);
+        QueryCatalog.Spec selected = QueryCatalog.lookup(normalized);
+        if (selected != null) {
+            switch (selected.kind()) {
+                case AFFECTED_ROWS:
+                    return SetOutcome.count(
+                        selected.affectedRows() == null ? 0 : selected.affectedRows(),
+                        nocount.contains(connectionId));
+                case NO_ROWS_AFFECTED:
+                    return SetOutcome.noData();
+                case NON_QUERY:
+                case EMPTY:
+                    return SetOutcome.nonQuery();
+                default:
+                    break;
+            }
+        }
+        QueryStream stream;
+        try {
+            stream = openQuery(substituted, maxRows, staticCursor, rowLimit, cancel);
+        } catch (BackendException error) {
+            return SetOutcome.error(
+                error.sqlState(),
+                error.getMessage(),
+                List.of(diagnostic(error.sqlState(), error.getMessage(), 1)));
+        }
+        if (stream == null) {
+            return SetOutcome.error(
+                "HY008",
+                "the operation was cancelled",
+                List.of(diagnostic("HY008", "the operation was cancelled", 0)));
+        }
+        if (stream.schema().columns().isEmpty()) {
+            Long count = stream.updateCount();
+            if (count == null) {
+                return SetOutcome.nonQuery();
+            }
+            if (count == 0) {
+                return SetOutcome.noData();
+            }
+            return SetOutcome.count(count, nocount.contains(connectionId));
+        }
+        RowCursor cursor = new RowCursor(stream.provider());
+        if (staticCursor) {
+            cursor.truncate(rowLimit);
+        }
+        if (!keepCursor) {
+            // The batch queue re-opens the substituted query on more_results.
+            cursor.close();
+            return SetOutcome.result(stream.schema(), DataPage.EMPTY, substituted, null);
+        }
+        DataPage page;
+        try {
+            page = staticCursor
+                ? cursor.tryTakeStaticPage(maxRows, 0, cursor.rowCount(), cancel)
+                : cursor.tryTakePage(maxRows, cancel);
+        } catch (PageProviderException error) {
+            cursor.close();
+            return SetOutcome.error(
+                error.sqlState(),
+                error.getMessage(),
+                List.of(diagnostic(error.sqlState(), error.getMessage(), 1)));
+        }
+        if (page == null) {
+            cursor.close();
+            return SetOutcome.error(
+                "HY008",
+                "the operation was cancelled",
+                List.of(diagnostic("HY008", "the operation was cancelled", 0)));
+        }
+        return SetOutcome.result(stream.schema(), page, substituted, cursor);
+    }
+
+    /** Build one ParameterRowResult for a set (ADR 0029). */
+    private static ParameterRowResult arrayRowRecord(
+            int rowNumber,
+            SetOutcome outcome,
+            String token,
+            List<OutputParameter> outputParameters) {
+        if (outcome.kind() == SetOutcome.Kind.ERROR) {
+            return ParameterRowResult.newBuilder()
+                .setRowNumber(rowNumber)
+                .setSuccess(false)
+                .setSqlState(outcome.sqlState())
+                .setErrorMessage(outcome.errorMessage())
+                .setStatus(OperationStatus.OPERATION_STATUS_ERROR)
+                .addAllDiagnostics(outcome.diagnostics())
+                .build();
+        }
+        if ("WARN".equals(token)) {
+            return ParameterRowResult.newBuilder()
+                .setRowNumber(rowNumber)
+                .setSuccess(true)
+                .setSqlState("01S02")
+                .setErrorMessage("Option value changed")
+                .setStatus(OperationStatus.OPERATION_STATUS_SUCCESS_WITH_INFO)
+                .addAllOutputParameters(outputParameters)
+                .addAllDiagnostics(ParameterSubstitution.warnDiagnostics())
+                .build();
+        }
+        return ParameterRowResult.newBuilder()
+            .setRowNumber(rowNumber)
+            .setSuccess(true)
+            .setStatus(OperationStatus.OPERATION_STATUS_SUCCESS)
+            .addAllOutputParameters(outputParameters)
+            .build();
+    }
+
+    /** Compute the top-level outcome from the executed sets (ADR 0029). */
+    private static ArrayTopLevel arrayTopLevel(
+            List<SetOutcome> outcomes,
+            List<String> tokens,
+            List<ParameterRowResult> records,
+            boolean stoppedOnError,
+            boolean stoppedOnSize) {
+        SetOutcome first = outcomes.isEmpty() ? null : outcomes.get(0);
+        ResultSchema resultSchema = null;
+        DataPage page = null;
+        Long affectedRows = null;
+        Boolean affectedRowsUnavailable = null;
+        List<OutputParameter> outputParameters = List.of();
+        if (first != null) {
+            switch (first.kind()) {
+                case RESULT -> {
+                    resultSchema = first.schema();
+                    page = first.page();
+                }
+                case COUNT -> {
+                    if (first.unavailable()) {
+                        affectedRowsUnavailable = true;
+                    } else {
+                        affectedRows = first.affected();
+                    }
+                }
+                case NON_QUERY -> {
+                    if (!records.isEmpty()) {
+                        outputParameters = records.get(0).getOutputParametersList();
+                    }
+                }
+                default -> {
+                }
+            }
+        }
+        if (stoppedOnSize) {
+            String message = "parameter array reply exceeds the message bound";
+            return new ArrayTopLevel(
+                false,
+                OperationStatus.OPERATION_STATUS_ERROR,
+                "HY000",
+                message,
+                List.of(diagnostic("HY000", message, 0)),
+                resultSchema,
+                page,
+                affectedRows,
+                affectedRowsUnavailable,
+                outputParameters);
+        }
+        if (stoppedOnError) {
+            String sqlState = "HY000";
+            String errorMessage = "parameter array failed";
+            for (int index = outcomes.size() - 1; index >= 0; index--) {
+                SetOutcome outcome = outcomes.get(index);
+                if (outcome.kind() == SetOutcome.Kind.ERROR) {
+                    sqlState = outcome.sqlState();
+                    errorMessage = outcome.errorMessage();
+                    break;
+                }
+            }
+            return new ArrayTopLevel(
+                false,
+                OperationStatus.OPERATION_STATUS_ERROR,
+                sqlState,
+                errorMessage,
+                List.of(diagnostic(sqlState, errorMessage, 0)),
+                resultSchema,
+                page,
+                affectedRows,
+                affectedRowsUnavailable,
+                outputParameters);
+        }
+        String firstErrorState = null;
+        String firstErrorMessage = null;
+        for (SetOutcome outcome : outcomes) {
+            if (outcome.kind() == SetOutcome.Kind.ERROR) {
+                firstErrorState = outcome.sqlState();
+                firstErrorMessage = outcome.errorMessage();
+                break;
+            }
+        }
+        if (firstErrorState != null) {
+            return new ArrayTopLevel(
+                true,
+                OperationStatus.OPERATION_STATUS_SUCCESS_WITH_INFO,
+                firstErrorState,
+                firstErrorMessage,
+                List.of(),
+                resultSchema,
+                page,
+                affectedRows,
+                affectedRowsUnavailable,
+                outputParameters);
+        }
+        if (tokens.contains("WARN")) {
+            return new ArrayTopLevel(
+                true,
+                OperationStatus.OPERATION_STATUS_SUCCESS_WITH_INFO,
+                "01S02",
+                "Option value changed",
+                List.of(),
+                resultSchema,
+                page,
+                affectedRows,
+                affectedRowsUnavailable,
+                outputParameters);
+        }
+        if (first != null && first.kind() == SetOutcome.Kind.NO_DATA) {
+            return new ArrayTopLevel(
+                false,
+                OperationStatus.OPERATION_STATUS_NO_DATA,
+                "",
+                "",
+                List.of(),
+                resultSchema,
+                page,
+                affectedRows,
+                affectedRowsUnavailable,
+                outputParameters);
+        }
+        return new ArrayTopLevel(
+            true,
+            OperationStatus.OPERATION_STATUS_SUCCESS,
+            "",
+            "",
+            List.of(),
+            resultSchema,
+            page,
+            affectedRows,
+            affectedRowsUnavailable,
+            outputParameters);
+    }
+
+    /** Build the OperationResponse for a parameter-array reply (ADR 0029). */
+    private static OperationResponse buildArrayOperation(
+            long connectionId,
+            ArrayTopLevel top,
+            List<ParameterRowResult> records) {
+        OperationResponse.Builder builder = OperationResponse.newBuilder()
+            .setSuccess(top.success())
+            .setSqlState(top.sqlState())
+            .setErrorMessage(top.errorMessage())
+            .setConnectionId(connectionId)
+            .setStatus(top.status())
+            .addAllDiagnostics(top.diagnostics())
+            .addAllParameterRows(records);
+        if (top.resultSchema() != null) {
+            builder.setResult(ResultProjection.toResult(top.resultSchema()));
+        }
+        if (top.page() != null) {
+            builder.setPage(ResultProjection.toPage(top.page()));
+        }
+        if (top.affectedRows() != null) {
+            builder.setAffectedRows(top.affectedRows());
+        }
+        if (top.affectedRowsUnavailable() != null) {
+            builder.setAffectedRowsUnavailable(top.affectedRowsUnavailable());
+        }
+        if (!top.outputParameters().isEmpty()) {
+            builder.addAllOutputParameters(top.outputParameters());
+        }
+        return builder.build();
+    }
+
+    private static Diagnostic diagnostic(String sqlState, String message, int columnNumber) {
+        return Diagnostic.newBuilder()
+            .setSqlState(sqlState)
+            .setNativeError(0)
+            .setMessage(message)
+            .setRowNumber(0)
+            .setColumnNumber(columnNumber)
+            .setClassOrigin("")
+            .build();
+    }
+
+    /** The encoded length of a protobuf varint. */
+    private static int varintLen(int value) {
+        int length = 1;
+        while (value >= 0x80) {
+            value >>>= 7;
+            length++;
+        }
+        return length;
+    }
+
+    /** The encoded size of one repeated message field (tag + length + body). */
+    private static int repeatedMessageSize(int encodedLen) {
+        return 1 + varintLen(encodedLen) + encodedLen;
+    }
+
+    private static void closeOutcomeCursors(List<SetOutcome> outcomes) {
+        for (SetOutcome outcome : outcomes) {
+            if (outcome.cursor() != null) {
+                outcome.cursor().close();
+            }
+        }
+    }
+
     @Override
     public OperationResponse fetch(
             long connectionId,
@@ -1045,11 +1622,19 @@ abstract class WireBackend implements SessionBackend {
         BatchItem item = items.get(0);
         boolean exhausted = items.size() == 1;
         OperationResponse reply;
-        if (item.isCount()) {
+        if (item.isError()) {
             items.remove(0);
             // Advancing discards the current result set and its fetch state.
             closeCursor(key);
-            reply = nocount.contains(connectionId)
+            reply = ResponseFactory.failure(item.sqlState(), item.errorMessage())
+                .toBuilder()
+                .addAllDiagnostics(item.diagnostics())
+                .build();
+        } else if (item.isCount()) {
+            items.remove(0);
+            // Advancing discards the current result set and its fetch state.
+            closeCursor(key);
+            reply = item.unavailable() || nocount.contains(connectionId)
                 ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
                 : ResponseFactory.successWithAffectedRows(connectionId, item.affectedRows());
         } else {

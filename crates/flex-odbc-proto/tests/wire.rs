@@ -122,6 +122,7 @@ fn exec_direct_parameter_bytes_are_pinned() {
             sql_type: 4,
             value: Some(integer_cell(7)),
             input_output_type: 0,
+            values: Vec::new(),
         }],
         ..Default::default()
     };
@@ -146,12 +147,14 @@ fn execute_request_parameters_round_trip() {
             sql_type: 4,
             value: Some(integer_cell(7)),
             input_output_type: 0,
+            values: Vec::new(),
         },
         Parameter {
             number: 2,
             sql_type: 12,
             value: Some(null_cell()),
             input_output_type: 0,
+            values: Vec::new(),
         },
     ];
     let request = ExecuteRequest {
@@ -442,6 +445,7 @@ fn operation_response_result_and_page_bytes_are_pinned() {
         affected_rows_unavailable: None,
         output_parameters: Vec::new(),
         diagnostics: Vec::new(),
+        parameter_rows: Vec::new(),
     };
     assert_eq!(
         operation.encode_to_vec(),
@@ -668,6 +672,7 @@ fn operation_response_carries_result_and_page() {
         affected_rows_unavailable: None,
         output_parameters: Vec::new(),
         diagnostics: Vec::new(),
+        parameter_rows: Vec::new(),
     };
     let encoded = operation.encode_to_vec();
     let decoded = OperationResponse::decode(encoded.as_slice()).expect("decode");

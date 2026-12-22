@@ -422,6 +422,7 @@ fn set_descriptor_set_error(diags: &crate::odbc::diag::DiagSink, error: Descript
     diags.set(error.sql_state(), 0, error.message());
 }
 
+mod array;
 mod attributes;
 mod catalog;
 mod descriptor;
