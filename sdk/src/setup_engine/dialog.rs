@@ -910,6 +910,7 @@ mod win32 {
     const WM_APP: u32 = 0x8000;
     const COLOR_WINDOW: i32 = 5;
     const COLOR_WINDOWTEXT: i32 = 8;
+    const COLOR_BTNFACE: i32 = 15;
     const COLOR_GRAYTEXT: i32 = 17;
     const CW_USEDEFAULT: i32 = 0x8000_0000u32 as i32;
 
@@ -1343,7 +1344,7 @@ mod win32 {
             class.style = 0x0001 | 0x0002; // CS_VREDRAW | CS_HREDRAW
             class.lpfnWndProc = Some(window_proc);
             class.hInstance = hinstance;
-            class.hbrBackground = (COLOR_WINDOW as usize + 1) as *mut c_void;
+            class.hbrBackground = (COLOR_BTNFACE as usize + 1) as *mut c_void;
             class.lpszClassName = name.as_ptr();
             RegisterClassW(&class)
         };
@@ -3105,14 +3106,14 @@ mod win32 {
                 0
             }
             WM_CTLCOLORSTATIC => {
-                // SAFETY: `hwnd` is live and the message carries a live DC and
-                // control handle.
-                unsafe { handle_control_color(hwnd, wparam, lparam, false) }
+                // SAFETY: `hwnd` is live, `state` owns the controls, and the
+                // message carries a live DC and control handle.
+                unsafe { handle_control_color(hwnd, state, wparam, lparam, false) }
             }
             WM_CTLCOLORBTN => {
-                // SAFETY: `hwnd` is live and the message carries a live DC and
-                // control handle.
-                unsafe { handle_control_color(hwnd, wparam, lparam, true) }
+                // SAFETY: `hwnd` is live, `state` owns the controls, and the
+                // message carries a live DC and control handle.
+                unsafe { handle_control_color(hwnd, state, wparam, lparam, true) }
             }
             WM_CLOSE => {
                 let outcome = {
@@ -3139,10 +3140,12 @@ mod win32 {
     /// Paint a static label, status area, or checkbox on the dialog background
     /// with legible enabled/disabled text.
     ///
-    /// SAFETY: `hwnd` is live, `wparam` is a live device context, and `lparam`
-    /// is the control handle the message was sent for.
+    /// SAFETY: `hwnd` is live, `state` owns the dialog's controls, `wparam` is
+    /// a live device context, and `lparam` is the control handle the message
+    /// was sent for.
     unsafe fn handle_control_color(
         hwnd: HWND,
+        state: &DialogState<'_>,
         wparam: WPARAM,
         lparam: LPARAM,
         button: bool,
@@ -3158,18 +3161,7 @@ mod win32 {
                 && kind != BS_AUTO3STATE
             {
                 // SAFETY: push buttons keep the default button painting.
-                return unsafe {
-                    DefWindowProcW(
-                        hwnd,
-                        if button {
-                            WM_CTLCOLORBTN
-                        } else {
-                            WM_CTLCOLORSTATIC
-                        },
-                        wparam,
-                        lparam,
-                    )
-                };
+                return unsafe { DefWindowProcW(hwnd, WM_CTLCOLORBTN, wparam, lparam) };
             }
         }
         let hdc = wparam as HDC;
@@ -3184,7 +3176,13 @@ mod win32 {
                 COLOR_GRAYTEXT
             });
             SetTextColor(hdc, color);
-            GetSysColorBrush(COLOR_WINDOW) as LRESULT
+            let status_edit = control == state.status.get() || control == state.enum_status.get();
+            let background = if status_edit {
+                COLOR_WINDOW
+            } else {
+                COLOR_BTNFACE
+            };
+            GetSysColorBrush(background) as LRESULT
         }
     }
 
@@ -3673,7 +3671,7 @@ mod win32 {
             class.style = 0x0001 | 0x0002;
             class.lpfnWndProc = Some(window_proc);
             class.hInstance = hinstance;
-            class.hbrBackground = (COLOR_WINDOW as usize + 1) as *mut c_void;
+            class.hbrBackground = (COLOR_BTNFACE as usize + 1) as *mut c_void;
             class.lpszClassName = name.as_ptr();
             RegisterClassW(&class)
         };
@@ -3725,7 +3723,9 @@ mod win32 {
     mod tests {
         use std::sync::{Arc, Mutex};
 
-        use windows_sys::Win32::Graphics::Gdi::{GetBkMode, GetObjectW, GetTextColor, LOGBRUSH};
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetBkMode, GetObjectW, GetTextColor, LOGBRUSH, OPAQUE,
+        };
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows_sys::Win32::UI::Controls::NMHDR;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -3811,7 +3811,7 @@ mod win32 {
                 class.style = 0x0001 | 0x0002;
                 class.lpfnWndProc = Some(proc);
                 class.hInstance = hinstance;
-                class.hbrBackground = (COLOR_WINDOW as usize + 1) as *mut c_void;
+                class.hbrBackground = (COLOR_BTNFACE as usize + 1) as *mut c_void;
                 class.lpszClassName = name.as_ptr();
                 RegisterClassW(&class)
             };
@@ -4463,10 +4463,13 @@ mod win32 {
                 |hwnd, state| {
                     // SAFETY: hwnd is live.
                     let class_brush = unsafe { GetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND) };
-                    assert_eq!(class_brush, COLOR_WINDOW as usize + 1);
+                    assert_eq!(class_brush, COLOR_BTNFACE as usize + 1);
                     // SAFETY: GetSysColorBrush has no preconditions.
-                    let background = unsafe { GetSysColorBrush(COLOR_WINDOW) };
+                    let background = unsafe { GetSysColorBrush(COLOR_BTNFACE) };
                     assert!(!background.is_null());
+                    // SAFETY: GetSysColorBrush has no preconditions.
+                    let window_brush = unsafe { GetSysColorBrush(COLOR_WINDOW) };
+                    assert!(!window_brush.is_null());
                     // SAFETY: a null reference DC creates a memory DC.
                     let hdc = unsafe { CreateCompatibleDC(ptr::null_mut()) };
                     assert!(!hdc.is_null());
@@ -4528,6 +4531,39 @@ mod win32 {
                         GetSysColor(COLOR_GRAYTEXT)
                     });
 
+                    let status = state.status.get();
+                    assert!(!status.is_null());
+                    // SAFETY: hwnd, hdc, and status are live.
+                    let result = unsafe {
+                        SendMessageW(hwnd, WM_CTLCOLORSTATIC, hdc as WPARAM, status as LPARAM)
+                    };
+                    assert_eq!(result, window_brush as LRESULT);
+                    // SAFETY: hdc is live.
+                    assert_eq!(unsafe { GetBkMode(hdc) }, TRANSPARENT as i32);
+                    // SAFETY: hdc is live.
+                    assert_eq!(unsafe { GetTextColor(hdc) }, unsafe {
+                        GetSysColor(COLOR_WINDOWTEXT)
+                    });
+
+                    let enum_status = state.enum_status.get();
+                    assert!(!enum_status.is_null());
+                    // SAFETY: hwnd, hdc, and enum_status are live.
+                    let result = unsafe {
+                        SendMessageW(
+                            hwnd,
+                            WM_CTLCOLORSTATIC,
+                            hdc as WPARAM,
+                            enum_status as LPARAM,
+                        )
+                    };
+                    assert_eq!(result, window_brush as LRESULT);
+                    // SAFETY: hdc is live.
+                    assert_eq!(unsafe { GetBkMode(hdc) }, TRANSPARENT as i32);
+                    // SAFETY: hdc is live.
+                    assert_eq!(unsafe { GetTextColor(hdc) }, unsafe {
+                        GetSysColor(COLOR_WINDOWTEXT)
+                    });
+
                     // SAFETY: `LOGBRUSH` is plain-old data and zero is valid.
                     let mut logbrush: LOGBRUSH = unsafe { std::mem::zeroed() };
                     // SAFETY: background is a live brush and logbrush is a valid
@@ -4541,7 +4577,24 @@ mod win32 {
                     };
                     assert_ne!(got, 0);
                     // SAFETY: GetSysColor has no preconditions.
-                    assert_eq!(logbrush.lbColor, unsafe { GetSysColor(COLOR_WINDOW) });
+                    assert_eq!(logbrush.lbColor, unsafe { GetSysColor(COLOR_BTNFACE) });
+
+                    // SAFETY: `LOGBRUSH` is plain-old data and zero is valid.
+                    let mut window_logbrush: LOGBRUSH = unsafe { std::mem::zeroed() };
+                    // SAFETY: window_brush is a live brush and window_logbrush is
+                    // a valid out-parameter.
+                    let got = unsafe {
+                        GetObjectW(
+                            window_brush as HGDIOBJ,
+                            std::mem::size_of::<LOGBRUSH>() as i32,
+                            &mut window_logbrush as *mut LOGBRUSH as *mut c_void,
+                        )
+                    };
+                    assert_ne!(got, 0);
+                    // SAFETY: GetSysColor has no preconditions.
+                    assert_eq!(window_logbrush.lbColor, unsafe {
+                        GetSysColor(COLOR_WINDOW)
+                    });
 
                     // SAFETY: hdc is the memory DC created above.
                     unsafe {
@@ -4563,9 +4616,6 @@ mod win32 {
                 "push_button_btn_color",
                 700,
                 |hwnd, state| {
-                    // SAFETY: GetSysColorBrush has no preconditions.
-                    let background = unsafe { GetSysColorBrush(COLOR_WINDOW) };
-                    assert!(!background.is_null());
                     // SAFETY: a null reference DC creates a memory DC.
                     let hdc = unsafe { CreateCompatibleDC(ptr::null_mut()) };
                     assert!(!hdc.is_null());
@@ -4574,14 +4624,147 @@ mod win32 {
                     let style = style_of(terminal);
                     let kind = style & BS_TYPEMASK;
                     assert!(kind == BS_PUSHBUTTON || kind == BS_DEFPUSHBUTTON);
+                    // SAFETY: hdc is live.
+                    unsafe {
+                        SetBkMode(hdc, OPAQUE as i32);
+                    }
                     // SAFETY: hwnd, hdc, and terminal are live.
                     let result = unsafe {
                         SendMessageW(hwnd, WM_CTLCOLORBTN, hdc as WPARAM, terminal as LPARAM)
                     };
-                    assert_ne!(
-                        result, background as LRESULT,
-                        "a push button keeps default painting, not the dialog background"
+                    // SAFETY: hdc is live.
+                    assert_eq!(
+                        unsafe { GetBkMode(hdc) },
+                        OPAQUE as i32,
+                        "a push button keeps default painting, not the transparent checkbox path"
                     );
+                    // SAFETY: hwnd, hdc, and terminal are live.
+                    let default = unsafe {
+                        DefWindowProcW(hwnd, WM_CTLCOLORBTN, hdc as WPARAM, terminal as LPARAM)
+                    };
+                    assert_eq!(result, default, "a push button keeps default painting");
+                    // SAFETY: hdc is the memory DC created above.
+                    unsafe {
+                        DeleteDC(hdc);
+                    }
+                },
+            );
+        }
+
+        #[test]
+        fn tab_page_background_matches_the_dialog_background() {
+            let _reset = SeamReset::new();
+            let dialog_plan = plan(Mode::Add, Some("Sales"));
+            let (mut tester, mut enumerator) = scripted();
+            with_dialog(
+                &dialog_plan,
+                &mut tester,
+                &mut enumerator,
+                "tab_page_bg",
+                700,
+                |hwnd, state| {
+                    let tab = state.tab.get();
+                    assert!(is_visible(tab), "multi-group schema shows the tab control");
+                    assert_eq!(class_name_of(tab), "SysTabControl32");
+                    // The SysTabControl32 page area paints with COLOR_BTNFACE, so
+                    // the dialog class brush must be the same system color.
+                    // SAFETY: hwnd is live.
+                    let class_brush = unsafe { GetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND) };
+                    assert_eq!(class_brush, COLOR_BTNFACE as usize + 1);
+                    // SAFETY: GetSysColorBrush has no preconditions.
+                    let background = unsafe { GetSysColorBrush(COLOR_BTNFACE) };
+                    assert!(!background.is_null());
+                    // SAFETY: GetSysColorBrush has no preconditions.
+                    let window_brush = unsafe { GetSysColorBrush(COLOR_WINDOW) };
+                    assert!(!window_brush.is_null());
+                    // SAFETY: a null reference DC creates a memory DC.
+                    let hdc = unsafe { CreateCompatibleDC(ptr::null_mut()) };
+                    assert!(!hdc.is_null());
+
+                    let tab_rect = relative_rect(hwnd, tab);
+                    let mut display = RECT {
+                        left: tab_rect.left,
+                        top: tab_rect.top,
+                        right: tab_rect.right,
+                        bottom: tab_rect.bottom,
+                    };
+                    // SAFETY: tab is live and display is a valid in/out rect.
+                    unsafe {
+                        SendMessageW(tab, TCM_ADJUSTRECT, 0, &mut display as *mut RECT as LPARAM);
+                    }
+
+                    let controls = state.controls.borrow().clone();
+                    let label = controls
+                        .iter()
+                        .find(|control| !control.label.is_null())
+                        .expect("field label on the tab page");
+                    let label_rect = relative_rect(hwnd, label.label);
+                    assert!(
+                        label_rect.left >= display.left
+                            && label_rect.right <= display.right
+                            && label_rect.top >= display.top
+                            && label_rect.bottom <= display.bottom,
+                        "label lies on the tab page"
+                    );
+                    // SAFETY: hwnd, hdc, and the label are live.
+                    let result = unsafe {
+                        SendMessageW(
+                            hwnd,
+                            WM_CTLCOLORSTATIC,
+                            hdc as WPARAM,
+                            label.label as LPARAM,
+                        )
+                    };
+                    assert_eq!(result, background as LRESULT);
+                    // SAFETY: hdc is live.
+                    assert_eq!(unsafe { GetBkMode(hdc) }, TRANSPARENT as i32);
+
+                    let checkbox = controls
+                        .iter()
+                        .find(|control| control.kind == ControlKind::Checkbox)
+                        .expect("checkbox on the tab page");
+                    let checkbox_rect = relative_rect(hwnd, checkbox.input);
+                    assert!(
+                        checkbox_rect.left >= display.left
+                            && checkbox_rect.right <= display.right
+                            && checkbox_rect.top >= display.top
+                            && checkbox_rect.bottom <= display.bottom,
+                        "checkbox lies on the tab page"
+                    );
+                    // SAFETY: hwnd, hdc, and the checkbox are live.
+                    let result = unsafe {
+                        SendMessageW(
+                            hwnd,
+                            WM_CTLCOLORBTN,
+                            hdc as WPARAM,
+                            checkbox.input as LPARAM,
+                        )
+                    };
+                    assert_eq!(result, background as LRESULT);
+                    // SAFETY: hdc is live.
+                    assert_eq!(unsafe { GetBkMode(hdc) }, TRANSPARENT as i32);
+
+                    let status = state.status.get();
+                    assert!(!status.is_null());
+                    // SAFETY: hwnd, hdc, and status are live.
+                    let result = unsafe {
+                        SendMessageW(hwnd, WM_CTLCOLORSTATIC, hdc as WPARAM, status as LPARAM)
+                    };
+                    assert_eq!(result, window_brush as LRESULT);
+
+                    let enum_status = state.enum_status.get();
+                    assert!(!enum_status.is_null());
+                    // SAFETY: hwnd, hdc, and enum_status are live.
+                    let result = unsafe {
+                        SendMessageW(
+                            hwnd,
+                            WM_CTLCOLORSTATIC,
+                            hdc as WPARAM,
+                            enum_status as LPARAM,
+                        )
+                    };
+                    assert_eq!(result, window_brush as LRESULT);
+
                     // SAFETY: hdc is the memory DC created above.
                     unsafe {
                         DeleteDC(hdc);
