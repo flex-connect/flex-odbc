@@ -106,7 +106,12 @@ Direct mode is hermetic. With `--scenario`, `--sidecar` defaults to the mock
 `target\debug\rust-sidecar.exe`. Pass any sidecar command line, including the
 mock, the C# sidecar (`dotnet ...`), or the Java sidecar (`java -jar ...`).
 `--sidecar` may be repeated; the replay runs once per command and fails if any
-run does. `--fixture` and `--scenario` are mutually exclusive.
+run does. `--fixture` and `--scenario` are mutually exclusive. With
+`--direct --dll`, the DLL must be built with the `test-trust-roots` feature
+(`cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll`);
+the simulator injects the run's fixture certificate into the loaded DLL through
+that seam, just as it does for the linked library. A DLL without the seam fails
+before the replay starts with `test trust seam absent`.
 
 - `--summary` prints only the counts and grouped pending functions.
 - `--strict` makes a DIFF fail the process (PENDING never fails).

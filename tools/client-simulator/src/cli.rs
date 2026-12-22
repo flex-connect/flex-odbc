@@ -46,8 +46,10 @@ trusts the Windows system store.
 
 Direct mode is hermetic. For --fixture, `--sidecar` defaults to the Rust sample
 sidecar in `target\\debug`; for --scenario it defaults to the mock sidecar
-`target\\debug\\flex-odbc-mock-sidecar.exe`. DM mode skips with a clear message
-when the DSN is not registered.";
+`target\\debug\\flex-odbc-mock-sidecar.exe`. With --direct --dll, the DLL must be
+built with the `test-trust-roots` feature; the simulator injects the run's
+fixture certificate into it just as it does for the linked library. DM mode
+skips with a clear message when the DSN is not registered.";
 
 /// One parsed command.
 pub enum Command {
@@ -304,6 +306,21 @@ fn install_test_trust(dll: &Path, roots: &Path) -> Result<DllTrustRootsGuard, St
     DllTrustRootsGuard::install_for(dll, &pem)
 }
 
+/// Inject the fixture's server certificate into a direct-mode DLL.
+///
+/// The fixture guard only reaches the linked SDK, so the loaded DLL gets the
+/// same roots through its `test-trust-roots` seam. A DLL without the seam is
+/// an explicit error before the replay starts.
+fn install_direct_dll_trust(
+    config: &SidecarConfig,
+    dll: &Path,
+) -> Result<Option<DllTrustRootsGuard>, String> {
+    let Some(certificate) = config.server_certificate() else {
+        return Ok(None);
+    };
+    install_test_trust(dll, certificate).map(Some)
+}
+
 fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
     args.next()
         .ok_or_else(|| format!("{flag} requires a value"))
@@ -402,6 +419,13 @@ fn replay(args: &ReplayArgs) -> Result<(), String> {
         // The config sets FLEX_ODBC_ODBCINST_ROOT/FLEX_ODBC_SAMPLE_DATA and is
         // dropped (clearing them) before the next sidecar starts.
         let _config = SidecarConfig::from_command(command);
+        // A loaded DLL has its own trust-root static: the fixture's in-process
+        // guard reaches only the linked SDK, so inject the fixture certificate
+        // into the DLL as well. The guard clears the roots when the run ends.
+        let _dll_roots = match &args.dll {
+            Some(dll) => install_direct_dll_trust(&_config, dll)?,
+            None => None,
+        };
         let mut backend = if let Some(dll) = &args.dll {
             DirectBackend::dll(dll)?
         } else {

@@ -272,6 +272,14 @@ impl SidecarConfig {
     pub fn stderr_tail(&self) -> String {
         self._config.stderr_tail().unwrap_or_default()
     }
+
+    /// The server certificate path for the fixture's in-process forwarder.
+    ///
+    /// The linked SDK trusts it through the guard this fixture installs; a
+    /// separate DLL needs it injected through [`DllTrustRootsGuard`].
+    pub fn server_certificate(&self) -> Option<&Path> {
+        self._config.server_certificate()
+    }
 }
 
 /// How much of the mock's behavior a scenario can observe.

@@ -52,6 +52,22 @@ fn fixture_path() -> PathBuf {
         .join("power-bi-import.json")
 }
 
+/// The `test-trust-roots` driver DLL, when one has been built.
+///
+/// `scripts/test.ps1` builds it into `target\test-dll` and exports
+/// `FLEX_ODBC_DLL`; a plain `cargo test` may not have it.
+fn test_dll() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("FLEX_ODBC_DLL").filter(|value| !value.is_empty()) {
+        let path = PathBuf::from(path);
+        return path.is_file().then_some(path);
+    }
+    let path = flex_odbc_test_harness::target_dir()
+        .join("test-dll")
+        .join("debug")
+        .join(format!("flex_odbc{}", std::env::consts::DLL_SUFFIX));
+    path.is_file().then_some(path)
+}
+
 fn direct_query_fixture_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("power-bi")
@@ -205,6 +221,43 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
             "fixture still lists the dispatched call {function}"
         );
     }
+}
+
+/// The same import fixture through the CLI's `--direct --dll` path.
+///
+/// A separate DLL has its own trust-root static: the fixture's in-process
+/// guard reaches only the linked SDK, so the simulator must inject the fixture
+/// certificate into the loaded DLL before replay.
+#[test]
+fn the_cli_replays_the_import_fixture_through_a_trust_seeded_dll() {
+    let Some(dll) = test_dll() else {
+        eprintln!(
+            "DLL replay test skipped: FLEX_ODBC_DLL is unset and target\\test-dll\\debug\\flex_odbc.dll is absent"
+        );
+        return;
+    };
+    let mock = mock_sidecar();
+    let output = Command::new(env!("CARGO_BIN_EXE_client-simulator"))
+        .arg("replay")
+        .arg("--fixture")
+        .arg(fixture_path())
+        .arg("--direct")
+        .arg("--dll")
+        .arg(&dll)
+        .arg("--sidecar")
+        .arg(format!("\"{}\"", mock.display()))
+        .arg("--summary")
+        .output()
+        .expect("run client-simulator");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "DLL replay failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("PASS 226"), "stdout: {stdout}");
+    assert!(stdout.contains("DIFF 0"), "stdout: {stdout}");
+    assert!(stdout.contains("FAIL 0"), "stdout: {stdout}");
 }
 
 /// The checked-in Power BI DirectQuery fixture replays against the mock's
