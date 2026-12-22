@@ -1560,13 +1560,20 @@ $script:FixtureFrozenPrefixes = @(
 )
 
 # $true when the task's declared touches overlap a frozen path, or when touches
-# are missing or empty (fail closed: an unknown touch set may include one).
+# are missing, empty, or non-normalized (fail closed: an unknown touch set may
+# include one).
 function Test-TaskTouchesFrozenPath($Task) {
     $touches = @(Get-TaskTouches $Task)
     if ($touches.Count -eq 0) { return $true }
     foreach ($touch in $touches) {
+        $raw = ([string]$touch).Trim() -replace '\\', '/'
+        $segments = @($raw -split '/' | Where-Object { $_ -and $_ -ne '.' })
+        # A parent segment can escape the declared prefix; fail closed.
+        if (@($segments | Where-Object { $_ -eq '..' }).Count -gt 0) { return $true }
+        $normalized = $segments -join '/'
+        if (-not $normalized) { return $true }
         foreach ($prefix in $script:FixtureFrozenPrefixes) {
-            if (Test-PathPrefixOverlap $touch $prefix) { return $true }
+            if (Test-PathPrefixOverlap $normalized $prefix) { return $true }
         }
     }
     $false
@@ -1578,13 +1585,6 @@ function Test-FixtureFreezeForTask($Task, [string]$RepoRoot = $script:RepoRoot) 
     # by the delivery guard, so there is no frozen path to protect.
     if ($Task -and $Task.PSObject.Properties['tooling_fix_for'] -and $Task.tooling_fix_for) {
         return [pscustomobject]@{ Ok = $true; Skipped = $true; Reason = 'tooling fix task has no fixture commit' }
-    }
-    # A task whose declared touches overlap no frozen path (for example an ADR
-    # task touching only docs/adr/) has no fixture commit to freeze: the guard
-    # protects only test-data/expected/, docs/test-specs/, and
-    # tools/sqlserver-baseline/Scenarios/. Missing or empty touches fail closed.
-    if (-not (Test-TaskTouchesFrozenPath $Task)) {
-        return [pscustomobject]@{ Ok = $true; Skipped = $true; Reason = 'task touches no frozen path' }
     }
     $entry = $null
     if ($Task -and $Task.PSObject.Properties['progress'] -and $Task.progress) {
@@ -1602,6 +1602,14 @@ function Test-FixtureFreezeForTask($Task, [string]$RepoRoot = $script:RepoRoot) 
     $commit = ''
     if ($entry -and $entry.PSObject.Properties['commit']) { $commit = ([string]$entry.commit).Trim() }
     if ([string]::IsNullOrWhiteSpace($commit)) {
+        # A task whose declared touches overlap no frozen path (for example an
+        # ADR task touching only docs/adr/) has no fixture commit to freeze:
+        # the guard protects only test-data/expected/, docs/test-specs/, and
+        # tools/sqlserver-baseline/Scenarios/. Missing or empty touches fail
+        # closed. A recorded fixture commit always runs the freeze check.
+        if (-not (Test-TaskTouchesFrozenPath $Task)) {
+            return [pscustomobject]@{ Ok = $true; Skipped = $true; Reason = 'task touches no frozen path' }
+        }
         return [pscustomobject]@{ Ok = $false; Reason = 'no recorded fixture commit (fixture-committed event has no commit)' }
     }
     $branch = ''

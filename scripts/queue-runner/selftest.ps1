@@ -4165,6 +4165,9 @@ function Invoke-FixtureFreezeSelfTests {
                 @{ Name = 'broad-docs'; Touches = @('docs/') },
                 @{ Name = 'baseline'; Touches = @('test-data/expected/function-baselines.json') },
                 @{ Name = 'scenario'; Touches = @('tools/sqlserver-baseline/Scenarios/Foo.cs') },
+                @{ Name = 'dot-slash'; Touches = @('./docs/test-specs/') },
+                @{ Name = 'double-slash'; Touches = @('docs//test-specs/') },
+                @{ Name = 'parent-segment'; Touches = @('docs/../test-data/expected/') },
                 @{ Name = 'empty'; Touches = @() }
             )) {
             $frozenTask = New-FfTask ("ff-frozen-" + $frozenCase.Name) 'reviewed' @()
@@ -4173,6 +4176,24 @@ function Invoke-FixtureFreezeSelfTests {
             Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'no recorded fixture commit (fixture-committed event has no commit)') ("fixture-freeze-frozen-touch-" + $frozenCase.Name) ("expected fail closed; got Ok=$($r.Ok) Reason=$($r.Reason)")
         }
         Write-Host 'PASS fixture-freeze-frozen-touch'
+
+        # A recorded fixture commit always runs the freeze check, even when the
+        # declared touches overlap no frozen path.
+        $adrViolation = New-FfTask 'ff-adr-violation' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $violationInfo.Fixture }
+        )
+        $adrViolation | Add-Member -NotePropertyName touches -NotePropertyValue @('docs/adr/')
+        $r = Test-FixtureFreezeForTask $adrViolation $violationRepo
+        Assert-FfTrue ((-not $r.Ok) -and $r.Reason -match '^fixture freeze: test-data/expected/function-baselines\.json changed after fixture commit') 'fixture-freeze-recorded-commit' ("expected violation reason; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS fixture-freeze-recorded-commit'
+
+        # The runner's frozen-prefix list must match check-fixture-freeze.ps1.
+        $freezeScriptText = Get-Content -LiteralPath (Join-Path $script:ScriptRoot 'check-fixture-freeze.ps1') -Raw
+        $prefixMatch = [regex]::Match($freezeScriptText, '(?s)\$script:FrozenPrefixes\s*=\s*@\((.*?)\)')
+        Assert-FfTrue $prefixMatch.Success 'fixture-freeze-prefix-list' 'check-fixture-freeze.ps1 defines $script:FrozenPrefixes'
+        $scriptPrefixes = @([regex]::Matches($prefixMatch.Groups[1].Value, "'([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+        Assert-FfEqual ($script:FixtureFrozenPrefixes -join ',') ($scriptPrefixes -join ',') 'fixture-freeze-prefix-list' 'the runner frozen prefixes match check-fixture-freeze.ps1'
+        Write-Host 'PASS fixture-freeze-prefix-list'
 
         $noEvent = New-FfTask 'ff-no-event' 'reviewed' @()
         $r = Test-FixtureFreezeForTask $noEvent $repo
