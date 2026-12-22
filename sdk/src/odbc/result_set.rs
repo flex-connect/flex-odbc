@@ -463,12 +463,43 @@ impl Cursor {
         self.current_valid = false;
     }
 
-    /// Record that the absolute row was deleted through `SQLSetPos`.
+    /// Record that the absolute row was deleted through `SQLSetPos` and
+    /// position the cursor on that deleted row. A positioned deleted row
+    /// reports `HY109` for `SQLGetData` and `SQL_ATTR_ROW_NUMBER` (ADR 0010
+    /// decisions 13 and 15).
     pub fn mark_row_deleted(&mut self, absolute: usize) {
         self.deleted_rows.insert(absolute);
-        if self.current_number == absolute {
-            self.current_valid = false;
+        let row = self.row_at(absolute).unwrap_or(Row {
+            cells: Vec::new(),
+            bookmark: absolute as u64,
+        });
+        // `install_rowset_current` derives `current_valid` from `deleted_rows`,
+        // so the positioned row is immediately invalid.
+        self.install_rowset_current(row, absolute);
+    }
+
+    /// The buffered row at `absolute`: the current page's row when the page
+    /// covers it, otherwise the current row when it is that row.
+    pub fn row_at(&self, absolute: usize) -> Option<Row> {
+        if let Some(index) = absolute.checked_sub(self.first_row)
+            && let Some(row) = self.page.rows.get(index)
+        {
+            return Some(row.clone());
         }
+        (self.current_number == absolute)
+            .then(|| self.current.clone())
+            .flatten()
+    }
+
+    /// Replace the buffered row at `absolute` with an updated row (an
+    /// `SQL_UPDATE` refresh) and make it the current row.
+    pub fn replace_rowset_row(&mut self, row: Row, absolute: usize) {
+        if let Some(index) = absolute.checked_sub(self.first_row)
+            && let Some(slot) = self.page.rows.get_mut(index)
+        {
+            *slot = row.clone();
+        }
+        self.install_rowset_current(row, absolute);
     }
 
     /// The cursor's positioned rowset (ADR 0010 decision 4).

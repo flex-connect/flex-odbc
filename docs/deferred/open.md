@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-22-claude-rules-odbc-behavior-sqlsetpos-positioning — `.claude/rules/odbc-behavior.md` `SQLSetPos` bullet still says UPDATE/DELETE positioning is open — open
+- Function: docs
+- Needed: an operator edit to `.claude/rules/odbc-behavior.md` replacing the `SQLSetPos` bullet's open-positioning fragment with the implemented behavior (every operation positions on `RowNumber`; UPDATE refreshes the buffered row from the updated rowset element); the lane cannot write `.claude/`. Draft: `docs/agent-changes/sqlsetpos-positioning-rule.md`.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-claude-rules-odbc-behavior-sqlsetpos-positioning`
+
 ### DEF-2026-12-21-queue-runner-hardening-spec-freeze-prefix — `docs/test-specs/phase-11/queue-runner-hardening.md` still describes the doubled `fixture freeze:` prefix — open
 - Function: tooling
 - Needed: a tester fixture revision to the frozen spec so `Reason` is defined as the unprefixed reason (or the spec states the single `fixture freeze: ` prefix) and `last_error`/`Message`/event detail match `Test-DeliveryGuard`; this task's scope forbids `docs/test-specs/` changes.
@@ -33,12 +38,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Task: dev-bundle-test-script-selftest
 - Needed: decide whether to add a pure-output self-test for `Assert-BundleSummary` and the missing-zip `-RequireRun` path (requires a spec revision to the `test-dev-bundle.ps1` contract); the script is exercised end-to-end by the `Developer bundle build` CI job.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-dev-bundle-test-script-no-selftest`
-
-### DEF-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row — `SQLSetPos` `SQL_UPDATE`/`SQL_DELETE` do not make the target row current — open
-- Function: SQLSetPos
-- Task: sqlsetpos-positioning
-- Needed: position the cursor on the target row for `SQL_UPDATE`/`SQL_DELETE` (and refresh the buffered row on update), with a host-local test; separate fix PR per D4.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row`
 
 ### DEF-2026-12-19-static-analysis-coverage-codeql-rust-only — Static analysis coverage: CodeQL analyzes Rust only — open
 - Function: ci
@@ -74,12 +73,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: ADR 0026 (`docs/adr/0026-type-info-request.md`) is Proposed (PR #863, commit `3ab6e18b`): an additive capability-gated type-info request (`Request.get_type_info = 44`, `HelloRequest.supports_type_info = 13`, `HelloResponse.supports_type_info = 18`, `max_rows` plus `fetch` pages, host-local fallback when absent or false); owner approval, then the follow-up Slice 1 implementation task.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-sqlgettypeinfo-is-host-only-a-backend-s`
 
-### DEF-2026-12-17-parameter-arrays-are-single-row-an-apd-a — Parameter arrays are single-row; an APD… — open
-- Function: cross-cutting
-- Task: parameter-arrays
-- Needed: ADR 0029 (`docs/adr/0029-parameter-arrays.md`) is Proposed (PR #874, commit `0cf3d1c4`): `HelloRequest.supports_parameter_arrays = 16`, `HelloResponse.supports_parameter_arrays = 22`, `Parameter.values = 5`, `OperationResponse.parameter_rows = 13`, and the `SQL_ATTR_PARAMSET_SIZE` set-time policy; owner approval, then the follow-up `parameter-arrays` implementation task.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-parameter-arrays-are-single-row-an-apd-a`
-
 ### DEF-2026-12-17-sql-txn-capable-stays-at-the-reference-d — `SQL_TXN_CAPABLE` stays at the referenc… — open
 - Function: cross-cutting
 - Needed: ADR 0027 (`docs/adr/0027-sql-txn-capable-forwarding.md`) is Proposed (PR #865, commit `076937f1`): `HelloResponse.supports_txn_capable = 19` gates forwarding `SQL_TXN_CAPABLE` (InfoType 46) through the existing connection-scoped `get_info` request, keeping `SQL_TC_NONE` when absent or false; owner approval, then the follow-up Slice 1 implementation task.
@@ -94,12 +87,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: cross-cutting
 - Needed: the GH-runner-only real-TLS tier already recorded (2026-12-07, 2026-12-08) adds…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-end-to-end-30x-no-resend-over-a-real-htt`
-
-### DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin — `SQL_DIAG_CLASS_ORIGIN` for the ODBC-de… — open
-- Function: docs
-- Task: sql-diag-class-origin-decision, sql-get-diag-field-record-fields
-- Needed: an owner decision on the intended `HY`/`HYT` class origin; until then the host …
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`
 
 ### DEF-2026-12-15-java-h2-signed-tinyint-keeps-the-sql-sma — Java H2 signed TINYINT keeps the SQL_SM… — open
 - Function: docs
