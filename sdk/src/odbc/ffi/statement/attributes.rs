@@ -29,7 +29,9 @@ pub unsafe extern "system" fn SQLSetCursorName(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) =
+                    StmtCtx::resolve_connected(statement_handle)
+                else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -102,7 +104,9 @@ pub unsafe extern "system" fn SQLSetCursorNameW(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) =
+                    StmtCtx::resolve_connected(statement_handle)
+                else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -265,7 +269,7 @@ pub unsafe extern "system" fn SQLGetCursorName(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve_connected(statement_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -339,7 +343,7 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve_connected(statement_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -400,7 +404,9 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) =
+                    StmtCtx::resolve_connected(statement_handle)
+                else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -416,12 +422,9 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
                     );
                     return SQL_ERROR;
                 }
-                let Some(env) = handles::get_env(dbc.env()) else {
-                    return SQL_INVALID_HANDLE;
-                };
                 // Closing the cursor returns the statement to its prepared state (with
                 // the prepare-time IRD) or, for a direct execute, to idle.
-                release_cursor(&stmt, &dbc, &env, stmt_id)
+                release_cursor(&stmt, &dbc, dbc.env(), stmt_id)
             })
         },
         String::new,
@@ -445,7 +448,9 @@ pub unsafe extern "system" fn SQLFreeStmt(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) =
+                    StmtCtx::resolve_connected(statement_handle)
+                else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -463,10 +468,7 @@ pub unsafe extern "system" fn SQLFreeStmt(
                         if !stmt.has_open_cursor() {
                             return SQL_SUCCESS;
                         }
-                        let Some(env) = handles::get_env(dbc.env()) else {
-                            return SQL_INVALID_HANDLE;
-                        };
-                        release_cursor(&stmt, &dbc, &env, stmt_id)
+                        release_cursor(&stmt, &dbc, dbc.env(), stmt_id)
                     }
                     // Unbind the ordinary columns and reset SQL_DESC_COUNT to 0; the
                     // bookmark record and its binding are kept. With nothing bound this
@@ -484,7 +486,7 @@ pub unsafe extern "system" fn SQLFreeStmt(
                     }
                     SQL_DROP => {
                         // Release the sidecar statement and invalidate the token.
-                        notify_free_stmt(stmt_id);
+                        notify_free_stmt(&stmt);
                         handles::free(SQL_HANDLE_STMT, statement_handle)
                     }
                     _ => {
@@ -581,7 +583,10 @@ fn set_app_descriptor(
         stmt.clear_app_descriptor(attribute);
         return SQL_SUCCESS;
     };
-    let Some(descriptor) = handles::get_desc(handles::DescId::from(handle)) else {
+    let Ok(DescCtx {
+        desc: descriptor, ..
+    }) = DescCtx::resolve(handle as SQLHANDLE)
+    else {
         stmt.diags().set(
             SqlState::InvalidAttributeValue,
             0,
@@ -603,7 +608,7 @@ fn set_app_descriptor(
         );
         return SQL_ERROR;
     }
-    if descriptor.parent() != DescriptorParent::Connection(stmt.connection()) {
+    if descriptor.parent().connection() != Some(stmt.connection().handle()) {
         stmt.diags().set(
             SqlState::InvalidAttributeValue,
             0,
@@ -728,7 +733,7 @@ unsafe fn set_stmt_attr(
     attribute: SQLINTEGER,
     value_pointer: SQLPOINTER,
 ) -> SQLRETURN {
-    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve_connected(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
     clear_statement_diags(&stmt);
@@ -834,14 +839,7 @@ unsafe fn set_stmt_attr(
     // The host never pre-checks a forwarded value; a rejection is mapped from
     // the reply.
     if !attributes::StatementAttributes::owns(attribute) {
-        let Some(env) = handles::get_env(dbc.env()) else {
-            stmt.diags().set(
-                SqlState::UnableToConnect,
-                0,
-                "The environment is not available",
-            );
-            return SQL_ERROR;
-        };
+        let env = dbc.env().clone();
         return forward_set_attribute(
             &stmt,
             &dbc,
@@ -975,7 +973,7 @@ unsafe fn get_stmt_attr(
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve_connected(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
     clear_statement_diags(&stmt);
@@ -1037,14 +1035,7 @@ unsafe fn get_stmt_attr(
             Err(error) => return set_attribute_error(stmt.diags(), &error),
         }
     } else {
-        let Some(env) = handles::get_env(dbc.env()) else {
-            stmt.diags().set(
-                SqlState::UnableToConnect,
-                0,
-                "The environment is not available",
-            );
-            return SQL_ERROR;
-        };
+        let env = dbc.env().clone();
         let reply =
             match forward_get_attribute(&stmt, &dbc, &env, WireStmtId::from(stmt_id), attribute) {
                 Ok(reply) => reply,

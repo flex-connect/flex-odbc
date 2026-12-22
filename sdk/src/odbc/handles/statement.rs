@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
 
 use super::connection::Connection;
-use super::ids::{DbcId, DescId, StmtId};
+use super::ids::{DescId, StmtId};
 use super::lock;
 use crate::odbc::convert::parameter::ParameterArray;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind, ParameterBinding};
@@ -601,7 +601,9 @@ pub enum RowNumberState {
 }
 
 pub struct Statement {
-    connection: DbcId,
+    connection: Arc<Connection>,
+    /// This statement's registry token.
+    handle: StmtId,
     /// The statement lifecycle state (ODBC Appendix B S1-S10).
     state: Mutex<StmtState>,
     /// Application row descriptor.
@@ -646,9 +648,10 @@ pub struct Statement {
 }
 
 impl Statement {
-    pub(super) fn new(handle: StmtId, connection: DbcId) -> Self {
+    pub(crate) fn new(handle: StmtId, connection: Arc<Connection>) -> Self {
         Self {
             connection,
+            handle,
             state: Mutex::new(StmtState::Allocated),
             ard: Arc::new(Descriptor::implicit(DescriptorKind::Ard, handle)),
             apd: Arc::new(Descriptor::implicit(DescriptorKind::Apd, handle)),
@@ -668,8 +671,13 @@ impl Statement {
     }
 
     /// The connection this statement belongs to.
-    pub fn connection(&self) -> DbcId {
-        self.connection
+    pub(crate) fn connection(&self) -> &Arc<Connection> {
+        &self.connection
+    }
+
+    /// This statement's registry token.
+    pub(crate) fn handle(&self) -> StmtId {
+        self.handle
     }
 
     /// The application row descriptor.
@@ -1238,7 +1246,7 @@ impl Statement {
     /// refresh on its static snapshot (ADR 0010 decision 13). A disconnected
     /// statement reports false.
     pub fn supports_set_pos(&self) -> bool {
-        super::get_dbc(self.connection).is_some_and(|dbc| dbc.capabilities().supports_set_pos)
+        self.connection.capabilities().supports_set_pos
     }
 
     /// Return the statement to the state a cursor close leaves it in. A
@@ -1499,14 +1507,20 @@ impl Statement {
         // observe the name as free. The snapshot is taken and released before
         // any sibling statement is locked.
         let _serialized = lock(dbc.cursor_name_lock());
-        let sibling_ids: Vec<usize> = lock(dbc.statements()).iter().copied().collect();
-        for id in sibling_ids {
+        let siblings: Vec<(usize, Weak<Statement>)> = lock(dbc.statements())
+            .iter()
+            .map(|(id, weak)| (*id, weak.clone()))
+            .collect();
+        for (id, weak) in siblings {
             if id == statement_id {
                 continue;
             }
-            let Some(sibling) = super::get_stmt(StmtId::from(id)) else {
+            let Some(sibling) = weak.upgrade() else {
                 continue;
             };
+            if !super::registry::is_live(id) {
+                continue;
+            }
             if let Some(existing) = sibling.cursor_name()
                 && duplicates_cursor_name(&existing, name)
             {
@@ -1690,11 +1704,11 @@ mod tests {
         MAX_CURSOR_NAME_LENGTH, ParamDataStep, ParameterBinding, ResultSet, RowNumberState,
         RowsetPosition, Statement, UNKNOWN_ROW_COUNT,
     };
-    use crate::odbc::handles::ids::{DbcId, EnvId, StmtId, WireConnId};
+    use crate::odbc::handles::ids::{DbcId, StmtId, WireConnId};
 
     #[test]
     fn a_new_statement_is_unexecuted() {
-        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
 
         assert_eq!(statement.num_result_cols(), None);
         assert_eq!(statement.row_count(), None);
@@ -1734,7 +1748,7 @@ mod tests {
 
     #[test]
     fn resetting_execution_clears_the_data_at_execution_state() {
-        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
         let state = DataAtExecutionState::new(
             DataAtExecutionTarget::Direct("select ?".to_owned()),
             Vec::new(),
@@ -1749,7 +1763,7 @@ mod tests {
 
     #[test]
     fn the_cursor_row_count_is_the_static_snapshot_clamped_by_max_rows() {
-        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
         assert_eq!(statement.cursor_row_count(), UNKNOWN_ROW_COUNT);
 
         let static_page = || flex_odbc_proto::Page {
@@ -1776,7 +1790,7 @@ mod tests {
 
     #[test]
     fn positioning_the_cursor_keeps_the_rowset_start() {
-        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
         let page = flex_odbc_proto::Page {
             rows: vec![flex_odbc_proto::Row::default(); 3],
             row_count: 3,
@@ -1812,7 +1826,7 @@ mod tests {
 
     #[test]
     fn a_successful_execute_reports_the_descriptor_count_until_it_is_reset() {
-        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
         statement
             .ird()
             .materialize(&[
@@ -1840,7 +1854,7 @@ mod tests {
 
     #[test]
     fn a_prepared_statement_reports_its_descriptor_without_a_row_count() {
-        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
         statement
             .ird()
             .materialize(&[
@@ -1885,7 +1899,7 @@ mod tests {
 
     #[test]
     fn preparing_replaces_the_previous_execution_state() {
-        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
         statement.mark_executed(UNKNOWN_ROW_COUNT);
 
         statement.mark_prepared("select 1".to_owned(), Vec::new());
@@ -1896,7 +1910,7 @@ mod tests {
 
     #[test]
     fn closing_a_prepared_cursor_restores_the_prepare_time_ird() {
-        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
         let prepared = vec![
             flex_odbc_proto::Column {
                 name: "customer_id".to_owned(),
@@ -1934,7 +1948,7 @@ mod tests {
 
     #[test]
     fn closing_a_direct_cursor_clears_the_ird() {
-        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
         statement
             .ird()
             .materialize(&[flex_odbc_proto::Column {
@@ -1953,7 +1967,7 @@ mod tests {
 
     #[test]
     fn the_row_count_is_fixed_by_the_execute_until_the_statement_resets() {
-        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
 
         statement.mark_executed(0);
         assert_eq!(statement.row_count(), Some(0));
@@ -1971,8 +1985,12 @@ mod tests {
 
     fn statement_and_connection() -> (Statement, Connection) {
         (
-            Statement::new(StmtId::from(1), DbcId::from(2)),
-            Connection::new(EnvId::from(3), WireConnId::new(4)),
+            Statement::new(StmtId::from(1), Connection::for_test(2)),
+            Connection::new(
+                Arc::new(crate::odbc::handles::Environment::new()),
+                DbcId::from(3),
+                WireConnId::new(4),
+            ),
         )
     }
 
@@ -1997,14 +2015,14 @@ mod tests {
 
     #[test]
     fn a_new_statement_reports_a_generated_sql_cur_name() {
-        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
         let name = statement.effective_cursor_name();
         assert!(name.starts_with("SQL_CUR"), "unexpected name {name:?}");
         assert!(name.len() <= 18, "generated name {name:?} is too long");
         assert_eq!(statement.effective_cursor_name(), name);
 
         // A second statement gets a different generated name.
-        let other = Statement::new(StmtId::from(2), DbcId::from(2));
+        let other = Statement::new(StmtId::from(2), Connection::for_test(2));
         assert_ne!(other.effective_cursor_name(), name);
     }
 
@@ -2224,7 +2242,7 @@ mod tests {
 
     #[test]
     fn page_rows_takes_the_larger_of_row_array_size_and_page_size() {
-        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        let statement = Statement::new(StmtId::from(1), Connection::for_test(2));
         assert_eq!(statement.page_rows(), crate::odbc::PAGE_SIZE);
 
         statement.effective_ard().set_array_size(1_000);

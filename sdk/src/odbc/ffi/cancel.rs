@@ -14,7 +14,7 @@ use crate::sidecar::{CancelOutcome, CancelTarget};
 #[cfg(test)]
 use crate::sync::MutexExt;
 
-use super::common::guard_with_handle;
+use super::common::{DbcCtx, DescCtx, EnvCtx, StmtCtx, guard_with_handle};
 
 /// `SQLCancel`: cancel the statement's in-flight operation.
 ///
@@ -86,27 +86,14 @@ pub unsafe extern "system" fn SQLCancelHandle(
 fn cancel_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
     match handle_type {
         SQL_HANDLE_DBC => {
-            let Some(id) = handles::from_handle(handle) else {
-                return SQL_INVALID_HANDLE;
-            };
-            let Some(dbc) = handles::get_dbc(handles::DbcId::from(id)) else {
+            let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(handle) else {
                 return SQL_INVALID_HANDLE;
             };
             // A connect in progress owns the DBC's diagnostic records: on the
             // another-thread path SQLCancelHandle returns no records and must
             // neither clear nor append them (ADR 0009 decision 11).
             let in_connect = dbc.connect_cancel().in_progress();
-            let Some(env) = handles::get_env(dbc.env()) else {
-                if !in_connect {
-                    dbc.diags().clear();
-                    dbc.diags().set(
-                        SqlState::UnableToConnect,
-                        0,
-                        "The environment is not available",
-                    );
-                }
-                return SQL_ERROR;
-            };
+            let env = dbc.env();
             let session = env.session_for_dbc(&dbc);
             let outcome = env.cancel_on(&session, || {
                 CancelTarget::Connection(dbc.connection_id().get())
@@ -142,27 +129,14 @@ fn cancel_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN 
             }
         }
         SQL_HANDLE_STMT => {
-            let Some(id) = handles::from_handle(handle) else {
+            let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(handle) else {
                 return SQL_INVALID_HANDLE;
             };
-            let Some(stmt) = handles::get_stmt(handles::StmtId::from(id)) else {
-                return SQL_INVALID_HANDLE;
-            };
-            let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-                return SQL_INVALID_HANDLE;
-            };
-            let Some(env) = handles::get_env(dbc.env()) else {
-                stmt.diags().set(
-                    SqlState::UnableToConnect,
-                    0,
-                    "The environment is not available",
-                );
-                return SQL_ERROR;
-            };
+            let env = dbc.env();
             let session = env.session_for_dbc(&dbc);
             let outcome = env.cancel_on(&session, || CancelTarget::Statement {
                 connection_id: dbc.connection_id().get(),
-                statement_id: handles::WireStmtId::from(id).get(),
+                statement_id: handles::WireStmtId::from(stmt.handle().get()).get(),
             });
             // A `SQL_NEED_DATA` sequence has no request in flight, so a
             // statement cancel ends it in the host; the original operation owns
@@ -176,10 +150,7 @@ fn cancel_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN 
         // The reference reports `HY092` for a valid handle whose type
         // cancellation does not accept; a freed or unknown token is invalid.
         SQL_HANDLE_ENV => {
-            let Some(id) = handles::from_handle(handle) else {
-                return SQL_INVALID_HANDLE;
-            };
-            let Some(env) = handles::get_env(handles::EnvId::from(id)) else {
+            let Ok(EnvCtx { env, .. }) = EnvCtx::resolve(handle) else {
                 return SQL_INVALID_HANDLE;
             };
             env.diags().clear();
@@ -191,10 +162,7 @@ fn cancel_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN 
             SQL_ERROR
         }
         SQL_HANDLE_DESC => {
-            let Some(id) = handles::from_handle(handle) else {
-                return SQL_INVALID_HANDLE;
-            };
-            let Some(desc) = handles::get_desc(handles::DescId::from(id)) else {
+            let Ok(DescCtx { desc, .. }) = DescCtx::resolve(handle) else {
                 return SQL_INVALID_HANDLE;
             };
             desc.diags.clear();

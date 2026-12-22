@@ -27,7 +27,7 @@ use crate::odbc::descriptor::{
 };
 use crate::odbc::diag::{STRING_TRUNCATED_MESSAGE, SqlState};
 use crate::odbc::error::{OdbcError, SqlOk};
-use crate::odbc::handles::{self, DescriptorParent, WireStmtId};
+use crate::odbc::handles::{self, WireStmtId};
 use crate::odbc::parameters;
 use crate::odbc::result_set::{
     self, BookmarkMode, BoundRow, BoundRowLayout, CursorType, FetchMode, FetchOrientation,
@@ -43,9 +43,9 @@ use super::catalog::{
     TablePrivilegesCall, TablesCall, Wide, read_filters, run_catalog,
 };
 use super::common::{
-    ResolveFailure, StmtCtx, finish_dbc, guard_with_handle, handle_operation, map_reply,
-    operation_status, operation_succeeded, request_attribute, request_failure, resolve_env,
-    set_attribute_error, write_attribute_output,
+    DbcCtx, DescCtx, ResolveFailure, StmtCtx, finish_dbc, guard_with_handle, handle_operation,
+    map_reply, operation_status, operation_succeeded, request_attribute, request_failure,
+    resolve_env, set_attribute_error, write_attribute_output,
 };
 use super::strings::{
     read_statement_bytes, read_statement_wide_units, read_string, read_wide_string,
@@ -63,11 +63,8 @@ pub(super) fn handle_statement_operation(
     stmt: &handles::Statement,
     operation: &flex_odbc_proto::OperationResponse,
 ) -> SQLRETURN {
-    if !operation.success
-        && operation.sql_state == crate::odbc::auth::STATE_AUTHORIZATION
-        && let Some(connection) = handles::get_dbc(stmt.connection())
-    {
-        connection.evict_oauth2_token();
+    if !operation.success && operation.sql_state == crate::odbc::auth::STATE_AUTHORIZATION {
+        stmt.connection().evict_oauth2_token();
     }
     handle_operation(stmt.diags(), operation)
 }
@@ -76,6 +73,9 @@ pub(super) fn handle_statement_operation(
 fn with_stmt(handle: SQLHSTMT, body: impl FnOnce(StmtCtx) -> SQLRETURN) -> SQLRETURN {
     let result = (|| -> Result<SQLRETURN, ResolveFailure> {
         let cx = StmtCtx::resolve(handle)?;
+        if !cx.dbc.is_connected() {
+            return Err(ResolveFailure(SQL_INVALID_HANDLE));
+        }
         Ok(body(cx))
     })();
     match result {
@@ -174,8 +174,7 @@ pub(super) fn install_catalog_reply(
     // list is empty.
     let mut page = operation.page.unwrap_or_default();
     map_catalog_page(env, &result.columns, &mut page);
-    let static_supported = handles::get_dbc(stmt.connection())
-        .is_some_and(|dbc| dbc.capabilities().supports_static_cursor);
+    let static_supported = stmt.connection().capabilities().supports_static_cursor;
     let installed = stmt.install_catalog_result(result, page, static_supported);
     if installed != SQL_SUCCESS {
         return installed;
@@ -188,19 +187,13 @@ pub(super) fn install_catalog_reply(
 /// The reply and any IPC error are ignored; the local handle free decides the
 /// return code. The send runs under the fixed teardown deadline, not the DBC
 /// connection timeout, because the reply is discarded.
-pub(super) fn notify_free_stmt(statement_id: usize) {
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(statement_id)) else {
-        return;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return;
-    };
-    let Some(env) = handles::get_env(dbc.env()) else {
-        return;
-    };
+pub(super) fn notify_free_stmt(stmt: &handles::Statement) {
+    let dbc = stmt.connection();
+    let env = dbc.env();
+    let statement_id = stmt.handle().get();
     let outcome = env.notify(
         "free_stmt",
-        &dbc,
+        dbc,
         |connection_id| {
             request::Body::FreeStmt(FreeStmtRequest {
                 connection_id,
@@ -304,8 +297,7 @@ fn release_cursor(
 /// true` or a position-addressed fetch.
 fn static_cursor_requested(_env: &handles::Environment, stmt: &handles::Statement) -> bool {
     stmt.attributes().cursor_type() == CursorType::Static
-        && handles::get_dbc(stmt.connection())
-            .is_some_and(|dbc| dbc.capabilities().supports_static_cursor)
+        && stmt.connection().capabilities().supports_static_cursor
 }
 
 /// The encoded length of a page-carrying request with no parameters.
@@ -409,12 +401,7 @@ fn finish_statement_error(
     dbc: &handles::Connection,
     error: OdbcError,
 ) -> SQLRETURN {
-    if let Some(env) = handles::get_env(dbc.env()) {
-        return finish_dbc(stmt.diags(), &env, dbc, Err(error));
-    }
-    stmt.diags()
-        .set(error.state, error.native, error.message.as_ref());
-    SQL_ERROR
+    finish_dbc(stmt.diags(), dbc.env(), dbc, Err(error))
 }
 
 /// Post the diagnostic a rejected descriptor write reports.
@@ -1869,7 +1856,7 @@ mod tests {
         });
         let sidecar =
             Arc::new(Sidecar::connect_grpc_plaintext(server.endpoint()).expect("sidecar"));
-        let next_request_id = crate::sidecar::run_handshake(&sidecar, 0, WAIT).expect("handshake");
+        let next_request_id = crate::sidecar::run_handshake(&*sidecar, 0, WAIT).expect("handshake");
         let env_id = handles::alloc_env();
         let env = handles::get_env(env_id).expect("environment");
         let plan = GrpcClientPlan {
@@ -1886,7 +1873,7 @@ mod tests {
             pin: None,
             launch: None,
         };
-        env.install_sidecar(Arc::clone(&sidecar), plan, next_request_id);
+        env.install_sidecar(sidecar, plan, next_request_id);
         let dbc = handles::alloc_dbc(env_id, handles::WireConnId::new(1)).expect("dbc");
         handles::get_dbc(dbc).expect("dbc").mark_connected();
         let stmt = handles::alloc_stmt(dbc).expect("stmt");
@@ -2666,7 +2653,7 @@ mod tests {
         let server = TestServer::start(FailingFreeCursor { fatal });
         let sidecar =
             Arc::new(Sidecar::connect_grpc_plaintext(server.endpoint()).expect("sidecar"));
-        let next_request_id = crate::sidecar::run_handshake(&sidecar, 0, WAIT).expect("handshake");
+        let next_request_id = crate::sidecar::run_handshake(&*sidecar, 0, WAIT).expect("handshake");
         let env_id = handles::alloc_env();
         let env = handles::get_env(env_id).expect("environment");
         let plan = GrpcClientPlan {
@@ -2683,7 +2670,7 @@ mod tests {
             pin: None,
             launch: None,
         };
-        env.install_sidecar(Arc::clone(&sidecar), plan, next_request_id);
+        env.install_sidecar(sidecar.clone(), plan, next_request_id);
         (env_id, sidecar, server)
     }
 

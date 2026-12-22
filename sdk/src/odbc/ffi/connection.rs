@@ -24,8 +24,8 @@ use crate::sidecar::NotifyOutcome;
 
 use super::catalog::{Ansi, OdbcText, Wide};
 use super::common::{
-    DbcCtx, ResolveFailure, finish_connection_error, finish_dbc, guard, guard_with_handle,
-    map_reply, request_attribute, request_failure, write_attribute_output,
+    DbcCtx, DescCtx, EnvCtx, ResolveFailure, StmtCtx, finish_connection_error, finish_dbc, guard,
+    guard_with_handle, map_reply, request_attribute, request_failure, write_attribute_output,
 };
 use super::strings::{
     quote_value, read_bytes, read_string, read_wide_string, read_wide_units, write_output_string,
@@ -770,9 +770,8 @@ unsafe fn get_info<E: OdbcText>(
                 SqlState::CommunicationLinkFailure
             };
             dbc.diags().transport(state, "", &error);
-            if let Some(env) = handles::get_env(dbc.env())
-                && !error.transport_applied_fate()
-            {
+            if !error.transport_applied_fate() {
+                let env = dbc.env();
                 let session = env.session_for_dbc(&dbc);
                 env.shutdown_on(&session);
             }
@@ -937,14 +936,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                         return SQL_ERROR;
                     }
 
-                    let Some(env) = handles::get_env(dbc.env()) else {
-                        dbc.diags().set(
-                            SqlState::UnableToConnect,
-                            0,
-                            "The environment is not available",
-                        );
-                        return SQL_ERROR;
-                    };
+                    let env = dbc.env().clone();
 
                     let session = env.session_for_dbc(&dbc);
                     // Tear the connection down locally; the sidecar notice is
@@ -1031,27 +1023,47 @@ pub unsafe extern "system" fn SQLEndTran(
                 let Some(id) = handles::from_handle(handle) else {
                     return SQL_INVALID_HANDLE;
                 };
-                let Some(object) = handles::get(id) else {
+                if !handles::is_live(id) {
                     return SQL_INVALID_HANDLE;
-                };
-
-                if handle_type != SQL_HANDLE_ENV && handle_type != SQL_HANDLE_DBC {
-                    object.diags().set(
-                        SqlState::InvalidAttributeIdentifier,
-                        0,
-                        format!("Invalid handle type {handle_type}"),
-                    );
-                    return SQL_ERROR;
                 }
 
-                match (handle_type, object) {
-                    (SQL_HANDLE_ENV, handles::HandleObject::Env(env)) => {
-                        env.end_tran(completion_type)
+                match handle_type {
+                    SQL_HANDLE_ENV => match EnvCtx::resolve(handle) {
+                        Ok(cx) => cx.env.end_tran(completion_type),
+                        Err(code) => code,
+                    },
+                    SQL_HANDLE_DBC => match DbcCtx::resolve(handle) {
+                        Ok(cx) => cx.dbc.end_tran(completion_type),
+                        Err(code) => code,
+                    },
+                    _ => {
+                        let message = format!("Invalid handle type {handle_type}");
+                        if let Ok(cx) = EnvCtx::resolve(handle) {
+                            cx.env
+                                .diags()
+                                .set(SqlState::InvalidAttributeIdentifier, 0, message);
+                            return SQL_ERROR;
+                        }
+                        if let Ok(cx) = DbcCtx::resolve(handle) {
+                            cx.dbc
+                                .diags()
+                                .set(SqlState::InvalidAttributeIdentifier, 0, message);
+                            return SQL_ERROR;
+                        }
+                        if let Ok(cx) = StmtCtx::resolve(handle) {
+                            cx.stmt
+                                .diags()
+                                .set(SqlState::InvalidAttributeIdentifier, 0, message);
+                            return SQL_ERROR;
+                        }
+                        if let Ok(cx) = DescCtx::resolve(handle) {
+                            cx.desc
+                                .diags
+                                .set(SqlState::InvalidAttributeIdentifier, 0, message);
+                            return SQL_ERROR;
+                        }
+                        SQL_INVALID_HANDLE
                     }
-                    (SQL_HANDLE_DBC, handles::HandleObject::Dbc(dbc)) => {
-                        dbc.end_tran(completion_type)
-                    }
-                    _ => SQL_INVALID_HANDLE,
                 }
             })
         },
@@ -1126,18 +1138,22 @@ fn driver_completion_is_valid(driver_completion: SQLUSMALLINT) -> bool {
 
 /// Whether any live statement on the connection has an open cursor.
 fn has_pending_result_set(dbc: &Connection) -> bool {
-    let statements: Vec<usize> = handles::lock(dbc.statements()).iter().copied().collect();
-    statements.into_iter().any(|id| {
-        handles::get_stmt(handles::StmtId::from(id)).is_some_and(|stmt| stmt.has_open_cursor())
+    let statements: Vec<std::sync::Weak<handles::Statement>> =
+        handles::lock(dbc.statements()).values().cloned().collect();
+    statements.into_iter().any(|weak| {
+        weak.upgrade()
+            .is_some_and(|stmt| handles::is_live(stmt.handle().get()) && stmt.has_open_cursor())
     })
 }
 
 /// Whether any live statement on the connection is in `SQL_NEED_DATA`.
 fn has_pending_need_data(dbc: &Connection) -> bool {
-    let statements: Vec<usize> = handles::lock(dbc.statements()).iter().copied().collect();
-    statements.into_iter().any(|id| {
-        handles::get_stmt(handles::StmtId::from(id))
-            .is_some_and(|stmt| stmt.has_data_at_execution())
+    let statements: Vec<std::sync::Weak<handles::Statement>> =
+        handles::lock(dbc.statements()).values().cloned().collect();
+    statements.into_iter().any(|weak| {
+        weak.upgrade().is_some_and(|stmt| {
+            handles::is_live(stmt.handle().get()) && stmt.has_data_at_execution()
+        })
     })
 }
 
@@ -1316,14 +1332,7 @@ unsafe fn set_connect_attr<E: OdbcText>(
         set_attribute_request::Value::Integer(value_pointer as usize as u64)
     };
 
-    let Some(env) = handles::get_env(dbc.env()) else {
-        dbc.diags().set(
-            SqlState::UnableToConnect,
-            0,
-            "The environment is not available",
-        );
-        return SQL_ERROR;
-    };
+    let env = dbc.env().clone();
     let recorded_value = value.clone();
     match request_attribute(
         &env,
@@ -1473,14 +1482,7 @@ unsafe fn get_connect_attr<E: OdbcText>(
             SQL_CD_TRUE
         })
     } else {
-        let Some(env) = handles::get_env(dbc.env()) else {
-            dbc.diags().set(
-                SqlState::UnableToConnect,
-                0,
-                "The environment is not available",
-            );
-            return SQL_ERROR;
-        };
+        let env = dbc.env().clone();
         let reply = match request_attribute(
             &env,
             &dbc,
@@ -2170,7 +2172,7 @@ mod tests {
         let connection = dbc_object(dbc);
         assert_eq!(connection.diags().records()[0].state_str(), "IM002");
         assert!(!connection.is_connected());
-        let env_object = handles::get_env(connection.env()).expect("env");
+        let env_object = connection.env();
         assert!(!env_object.has_sidecar());
 
         crate::platform::registry::delete(crate::platform::registry::Root::CurrentUser, &root)

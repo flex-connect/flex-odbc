@@ -97,14 +97,19 @@ pub(super) struct StmtCtx {
 impl StmtCtx {
     pub(super) fn resolve(statement_handle: SQLHSTMT) -> Result<Self, SQLRETURN> {
         let stmt_id = handles::from_handle(statement_handle).ok_or(SQL_INVALID_HANDLE)?;
-        let (stmt, dbc) =
-            handles::get_stmt_and_dbc(handles::StmtId::from(stmt_id)).ok_or(SQL_INVALID_HANDLE)?;
+        let stmt = handles::get_stmt(handles::StmtId::from(stmt_id)).ok_or(SQL_INVALID_HANDLE)?;
+        let dbc = Arc::clone(stmt.connection());
+        Ok(Self { stmt_id, stmt, dbc })
+    }
+
+    pub(super) fn resolve_connected(statement_handle: SQLHSTMT) -> Result<Self, SQLRETURN> {
+        let ctx = Self::resolve(statement_handle)?;
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
+        if !ctx.dbc.is_connected() {
             return Err(SQL_INVALID_HANDLE);
         }
-        Ok(Self { stmt_id, stmt, dbc })
+        Ok(ctx)
     }
 }
 
@@ -126,32 +131,45 @@ impl DbcCtx {
     }
 }
 
-/// Post a connection-local error through [`finish`] when the environment is live.
-pub(super) fn finish_connection_error(dbc: &handles::Connection, error: OdbcError) -> SQLRETURN {
-    if let Some(env) = handles::get_env(dbc.env()) {
-        return finish_dbc(dbc.diags(), &env, dbc, Err(error));
-    }
-    dbc.diags()
-        .set(error.state, error.native, error.message.as_ref());
-    SQL_ERROR
+/// A resolved environment handle.
+pub(super) struct EnvCtx {
+    pub(super) env_id: handles::EnvId,
+    pub(super) env: Arc<handles::Environment>,
 }
 
-/// Resolve the environment that owns `dbc`, posting `08001` when it is gone.
+impl EnvCtx {
+    pub(super) fn resolve(environment_handle: SQLHENV) -> Result<Self, SQLRETURN> {
+        let raw = handles::from_handle(environment_handle).ok_or(SQL_INVALID_HANDLE)?;
+        let env_id = handles::EnvId::from(raw);
+        let env = handles::env_object(env_id).ok_or(SQL_INVALID_HANDLE)?;
+        Ok(Self { env_id, env })
+    }
+}
+
+/// A resolved explicit descriptor handle.
+pub(super) struct DescCtx {
+    pub(super) desc_id: usize,
+    pub(super) desc: Arc<crate::odbc::descriptor::Descriptor>,
+}
+
+impl DescCtx {
+    pub(super) fn resolve(descriptor_handle: SQLHDESC) -> Result<Self, SQLRETURN> {
+        let desc_id = handles::from_handle(descriptor_handle).ok_or(SQL_INVALID_HANDLE)?;
+        let desc = handles::get_desc(handles::DescId::from(desc_id)).ok_or(SQL_INVALID_HANDLE)?;
+        Ok(Self { desc_id, desc })
+    }
+}
+
+/// Post a connection-local error through [`finish`] when the environment is live.
+pub(super) fn finish_connection_error(dbc: &handles::Connection, error: OdbcError) -> SQLRETURN {
+    finish_dbc(dbc.diags(), dbc.env(), dbc, Err(error))
+}
+
+/// The environment that owns `dbc`, reached through its explicit parent.
 pub(super) fn resolve_env(
-    stmt: &handles::Statement,
     dbc: &handles::Connection,
 ) -> Result<Arc<handles::Environment>, SQLRETURN> {
-    match handles::get_env(dbc.env()) {
-        Some(env) => Ok(env),
-        None => {
-            stmt.diags().set(
-                SqlState::UnableToConnect,
-                0,
-                "The environment is not available",
-            );
-            Err(SQL_ERROR)
-        }
-    }
+    Ok(Arc::clone(dbc.env()))
 }
 
 /// Write an attribute value into the application's buffer.

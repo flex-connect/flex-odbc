@@ -160,8 +160,7 @@ pub(super) fn connect_precheck_error_for_location(
     location: &RegistryLocation,
 ) -> Option<OdbcError> {
     if location.is_default()
-        && let Some(env) = handles::get_env(dbc.env())
-        && let Some(failure) = env.config_failure()
+        && let Some(failure) = dbc.env().config_failure()
     {
         return Some(OdbcError::new(
             SqlState::from_code(failure.sql_state).unwrap_or(SqlState::GeneralError),
@@ -174,13 +173,6 @@ pub(super) fn connect_precheck_error_for_location(
             SqlState::ConnectionNameInUse,
             0,
             "Connection name in use: the connection is already open",
-        ));
-    }
-    if handles::get_env(dbc.env()).is_none() {
-        return Some(OdbcError::new(
-            SqlState::UnableToConnect,
-            0,
-            "The environment is not available",
         ));
     }
     None
@@ -230,10 +222,25 @@ impl Drop for DbcRollback {
     }
 }
 
-/// A newly allocated connection handle and its successful outcome.
+/// A newly allocated connection handle, its resolved object, and its outcome.
 pub(crate) struct AllocatedConnection {
     pub(crate) id: DbcId,
+    pub(crate) dbc: Arc<Connection>,
     pub(crate) outcome: SqlOk,
+}
+
+/// Build the allocated-connection context from the environment's child map.
+fn allocated_connection(
+    env: &handles::Environment,
+    id: DbcId,
+    outcome: SqlOk,
+) -> Result<AllocatedConnection, AllocConnectError> {
+    let dbc = handles::lock(env.connections())
+        .get(&id.get())
+        .cloned()
+        .and_then(|weak| weak.upgrade())
+        .ok_or(AllocConnectError::InvalidHandle)?;
+    Ok(AllocatedConnection { id, dbc, outcome })
 }
 
 /// A connection-allocation failure.
@@ -293,10 +300,7 @@ pub(crate) fn alloc_connect_with_deadline(
                     panic!("test panic after dbc allocation");
                 }
                 rollback.commit();
-                Ok(AllocatedConnection {
-                    id,
-                    outcome: SqlOk::Success,
-                })
+                allocated_connection(env, id, SqlOk::Success)
             }
             None => Err(AllocConnectError::InvalidHandle),
         };
@@ -327,7 +331,7 @@ pub(crate) fn alloc_connect_with_deadline(
                         SqlOk::Success
                     };
                     rollback.commit();
-                    Ok(AllocatedConnection { id, outcome })
+                    allocated_connection(env, id, outcome)
                 }
                 None => Err(AllocConnectError::InvalidHandle),
             }
@@ -394,14 +398,7 @@ fn connect_forwarded_with_deadline(
     allow_interactive: bool,
     login_deadline: Option<Duration>,
 ) -> SQLRETURN {
-    let Some(env) = handles::get_env(dbc.env()) else {
-        dbc.diags().set(
-            SqlState::UnableToConnect,
-            0,
-            "The environment is not available",
-        );
-        return SQL_ERROR;
-    };
+    let env = dbc.env().clone();
     let location = resolve_connection_location(forwarded);
     let target_session = match session_for_connect(dbc, &env, &location) {
         Ok(session) => session,
@@ -1021,9 +1018,7 @@ fn acquire_oauth2(
     cancel: &ConnectCancel,
 ) -> Result<(AuthMaterial, Option<CacheKey>, auth::RefreshContext), OdbcError> {
     let explicit = parsed.cloned().unwrap_or_else(empty_connection_string);
-    let seams = handles::get_env(dbc.env())
-        .map(|env| env.seams().clone())
-        .unwrap_or_default();
+    let seams = dbc.env().seams().clone();
     auth::oauth2_material(&explicit, provider, allow_interactive, Some(cancel), &seams)
         .map_err(OdbcError::from)
 }
@@ -1043,10 +1038,7 @@ pub(in crate::odbc) fn report_config_failure_for_location(
     if !location.is_default() {
         return false;
     }
-    let Some(env) = handles::get_env(dbc.env()) else {
-        return false;
-    };
-    match env.config_failure() {
+    match dbc.env().config_failure() {
         Some(failure) => {
             dbc.diags().set(failure.sql_state, 0, failure.message);
             true
@@ -1071,20 +1063,16 @@ pub(crate) fn connect_with_string(
 /// reaps the sidecar. The DBC must go first because a live child blocks the ENV
 /// free.
 #[cfg(windows)]
-pub(crate) fn free_test_connection(dbc_id: DbcId, env_id: EnvId) {
-    if let Some(dbc) = handles::get_dbc(dbc_id) {
-        dbc.release();
-    }
-    let _ = handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get()));
-    free_test_environment(env_id);
+pub(crate) fn free_test_connection(dbc: &Arc<Connection>, env: &Arc<handles::Environment>) {
+    dbc.release();
+    let _ = handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.handle().get()));
+    free_test_environment(env);
 }
 
 #[cfg(windows)]
-pub(crate) fn free_test_environment(env_id: EnvId) {
-    if let Some(env) = handles::get_env(env_id) {
-        env.dissolve(env_handshake_deadline());
-    }
-    let _ = handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get()));
+pub(crate) fn free_test_environment(env: &Arc<handles::Environment>) {
+    env.dissolve(env_handshake_deadline());
+    let _ = handles::free_environment_object(env);
 }
 
 #[cfg(test)]

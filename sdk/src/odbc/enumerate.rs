@@ -12,6 +12,7 @@
 //! All failures are informational; the caller keeps the dialog usable.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{
@@ -22,7 +23,7 @@ use crate::config::{DriverConfig, RegistryLocation};
 use crate::error::{ConfigError, IpcError, SidecarError};
 use crate::odbc::connect;
 use crate::odbc::diag::DiagSink;
-use crate::odbc::handles::{self, DbcId, EnvId, Environment};
+use crate::odbc::handles::{self, Connection, EnvId, Environment};
 use crate::odbc::{SQL_SUCCESS, SQL_SUCCESS_WITH_INFO};
 use crate::platform;
 use crate::setup_engine::enumerate::{
@@ -116,16 +117,10 @@ fn enumerate_with_driver(
         Err(error) => return failure(error.sql_state(), error.to_string()),
     };
 
-    let env_id = handles::alloc_env();
-    let Some(env) = handles::get_env(env_id) else {
-        return state_failure(
-            Some("HY000"),
-            "could not allocate the enumeration environment",
-        );
-    };
+    let (env_id, env) = handles::alloc_env_object();
     let location = RegistryLocation::for_connection((!driver.trim().is_empty()).then_some(driver));
     if let Err(outcome) = establish(&env, driver_config, &location, plan, budget) {
-        connect::free_test_environment(env_id);
+        connect::free_test_environment(&env);
         return outcome;
     }
     run_probe(env_id, &env, driver, values, scope, limits, budget)
@@ -146,7 +141,7 @@ fn establish(
     // The shared launch-aware connect spawns or relaunches a host-launched
     // sidecar, so enumeration dials the child's chosen port instead of the
     // plan's placeholder.
-    let sidecar = match handles::connect_plan(&plan) {
+    let sidecar = match env.connect_sidecar(&plan) {
         Ok(sidecar) => sidecar,
         Err(SidecarError::Config(error)) => {
             return Err(failure(error.sql_state(), error.to_string()));
@@ -168,7 +163,7 @@ fn establish(
         sidecar.shutdown();
         return Err(probe_timeout("the probe timed out before the handshake"));
     };
-    match sidecar::run_handshake(&sidecar, 0, handshake_deadline) {
+    match sidecar::run_handshake(sidecar.as_ref(), 0, handshake_deadline) {
         Ok(next_request_id) => {
             env.install_probe_session(location, driver_config, sidecar, plan, next_request_id);
             Ok(())
@@ -202,7 +197,7 @@ fn establish(
 /// Check the capability, allocate one connection, probe it, then free both.
 fn run_probe(
     env_id: EnvId,
-    env: &Environment,
+    env: &Arc<Environment>,
     driver: &str,
     values: &BTreeMap<String, String>,
     scope: EnumerateScope,
@@ -213,16 +208,16 @@ fn run_probe(
         .sidecar_handle()
         .is_some_and(|sidecar| sidecar.capabilities().supports_enumeration);
     if !advertised {
-        connect::free_test_environment(env_id);
+        connect::free_test_environment(env);
         return EnumerateOutcome::Unsupported;
     }
 
     let Some(remaining) = budget.remaining() else {
-        connect::free_test_environment(env_id);
+        connect::free_test_environment(env);
         return probe_timeout("the probe timed out before alloc_connect");
     };
-    let dbc_id = match connect::alloc_connect_with_deadline(env_id, env, Some(remaining)) {
-        Ok(allocated) => allocated.id,
+    let dbc = match connect::alloc_connect_with_deadline(env_id, env, Some(remaining)) {
+        Ok(allocated) => allocated.dbc,
         Err(error) => {
             let _ = connect::finish_alloc_connect_error(env, error);
             let outcome = if budget.remaining().is_none() {
@@ -230,12 +225,12 @@ fn run_probe(
             } else {
                 outcome_from_diagnostics(env.diags())
             };
-            connect::free_test_environment(env_id);
+            connect::free_test_environment(env);
             return outcome;
         }
     };
-    let outcome = probe_connection(env, dbc_id, driver, values, scope, limits, budget);
-    connect::free_test_connection(dbc_id, env_id);
+    let outcome = probe_connection(env, &dbc, driver, values, scope, limits, budget);
+    connect::free_test_connection(&dbc, env);
     outcome
 }
 
@@ -243,22 +238,18 @@ fn run_probe(
 /// the remaining probe budget.
 fn probe_connection(
     env: &Environment,
-    dbc_id: DbcId,
+    dbc: &Connection,
     driver: &str,
     values: &BTreeMap<String, String>,
     scope: EnumerateScope,
     limits: EnumerateLimits,
     budget: ProbeBudget,
 ) -> EnumerateOutcome {
-    let Some(dbc) = handles::get_dbc(dbc_id) else {
-        return state_failure(Some("08001"), "the enumeration connection is not available");
-    };
     let connection_string = render_probe_string(driver, values);
     let Some(connect_deadline) = budget.remaining() else {
         return probe_timeout("the probe timed out before connect");
     };
-    let return_code =
-        connect::connect_with_string(&dbc, &connection_string, Some(connect_deadline));
+    let return_code = connect::connect_with_string(dbc, &connection_string, Some(connect_deadline));
     if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
         return outcome_from_diagnostics(dbc.diags());
     }
@@ -267,7 +258,7 @@ fn probe_connection(
         return probe_timeout("the probe timed out before the enumerate request");
     };
     let reply = env.request_with_connection(
-        &dbc,
+        dbc,
         |connection_id| {
             request::Body::Enumerate(WireEnumerateRequest {
                 connection_id,
@@ -280,7 +271,7 @@ fn probe_connection(
     match reply {
         Ok(response::Body::Enumerate(reply)) => reply_outcome(reply, limits.max_items),
         Ok(_) => unexpected_reply(),
-        Err(error) => transport_outcome(env, &dbc, &error),
+        Err(error) => transport_outcome(env, dbc, &error),
     }
 }
 

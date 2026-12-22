@@ -5,7 +5,11 @@
 //! Keeping them as distinct newtypes prevents a token from one domain being
 //! passed where another is expected.
 
+use std::hash::{Hash, Hasher};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+use super::connection::Connection;
 
 /// A statement handle token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -185,29 +189,63 @@ impl From<WireStmtId> for u64 {
 
 /// The parent of a descriptor: a statement for an implicit descriptor, a
 /// connection for an explicit one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DescriptorParent {
+#[derive(Clone)]
+pub(crate) enum DescriptorParent {
     /// An implicit statement descriptor.
     Statement(StmtId),
     /// An explicit connection descriptor.
-    Connection(DbcId),
+    Connection(Arc<Connection>),
 }
 
 impl DescriptorParent {
-    /// The statement parent, if this is an implicit descriptor.
-    pub fn statement(self) -> Option<StmtId> {
+    /// The token that identifies the parent object.
+    fn parent_token(&self) -> usize {
         match self {
-            Self::Statement(id) => Some(id),
+            Self::Statement(id) => id.get(),
+            Self::Connection(connection) => connection.handle().get(),
+        }
+    }
+
+    /// The statement parent, if this is an implicit descriptor.
+    pub(crate) fn statement(&self) -> Option<StmtId> {
+        match self {
+            Self::Statement(id) => Some(*id),
             Self::Connection(_) => None,
         }
     }
 
     /// The connection parent, if this is an explicit descriptor.
-    pub fn connection(self) -> Option<DbcId> {
+    pub(crate) fn connection(&self) -> Option<DbcId> {
         match self {
-            Self::Connection(id) => Some(id),
+            Self::Connection(connection) => Some(connection.handle()),
             Self::Statement(_) => None,
         }
+    }
+}
+
+impl std::fmt::Debug for DescriptorParent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Statement(id) => formatter.debug_tuple("Statement").field(id).finish(),
+            Self::Connection(connection) => formatter
+                .debug_tuple("Connection")
+                .field(&connection.handle())
+                .finish(),
+        }
+    }
+}
+
+impl PartialEq for DescriptorParent {
+    fn eq(&self, other: &Self) -> bool {
+        self.parent_token() == other.parent_token()
+    }
+}
+
+impl Eq for DescriptorParent {}
+
+impl Hash for DescriptorParent {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parent_token().hash(state);
     }
 }
 

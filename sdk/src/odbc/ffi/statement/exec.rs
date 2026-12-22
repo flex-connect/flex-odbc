@@ -89,14 +89,7 @@ pub(super) fn exec_direct(
     statement_id: usize,
     query: String,
 ) -> SQLRETURN {
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags().set(
-            SqlState::UnableToConnect,
-            0,
-            "The environment is not available",
-        );
-        return SQL_ERROR;
-    };
+    let env = dbc.env().clone();
 
     // Snapshot the APD before resetting execution state: a conversion
     // failure is a validation failure and leaves the previous state alone.
@@ -300,14 +293,7 @@ fn run_exec_direct(call: ExecuteCall<'_>, query: String) -> SQLRETURN {
         parameter_warning,
         array,
     } = call;
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags().set(
-            SqlState::UnableToConnect,
-            0,
-            "The environment is not available",
-        );
-        return SQL_ERROR;
-    };
+    let env = dbc.env().clone();
 
     // An output-capable binding needs a sidecar that returns output values;
     // reject before any execute frame.
@@ -514,7 +500,9 @@ pub unsafe extern "system" fn SQLExecDirect(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) =
+                    StmtCtx::resolve_connected(statement_handle)
+                else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -588,7 +576,9 @@ pub unsafe extern "system" fn SQLExecDirectW(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) =
+                    StmtCtx::resolve_connected(statement_handle)
+                else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -656,14 +646,7 @@ fn prepare(
     statement_id: usize,
     query: String,
 ) -> SQLRETURN {
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags().set(
-            SqlState::UnableToConnect,
-            0,
-            "The environment is not available",
-        );
-        return SQL_ERROR;
-    };
+    let env = dbc.env().clone();
 
     // A new prepare replaces the previous prepared query and any result
     // state. A request failure leaves the statement idle; a validation
@@ -746,7 +729,9 @@ pub unsafe extern "system" fn SQLPrepare(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) =
+                    StmtCtx::resolve_connected(statement_handle)
+                else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -828,7 +813,9 @@ pub unsafe extern "system" fn SQLPrepareW(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) =
+                    StmtCtx::resolve_connected(statement_handle)
+                else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -941,7 +928,9 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) =
+                    StmtCtx::resolve_connected(statement_handle)
+                else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -967,14 +956,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                     return SQL_ERROR;
                 }
 
-                let Some(env) = handles::get_env(dbc.env()) else {
-                    stmt.diags().set(
-                        SqlState::UnableToConnect,
-                        0,
-                        "The environment is not available",
-                    );
-                    return SQL_ERROR;
-                };
+                let env = dbc.env().clone();
 
                 // Snapshot the APD before resetting execution state: a conversion
                 // failure is a validation failure and leaves the previous state alone.
@@ -1090,14 +1072,7 @@ fn run_execute(call: ExecuteCall<'_>) -> SQLRETURN {
         parameter_warning,
         array,
     } = call;
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags().set(
-            SqlState::UnableToConnect,
-            0,
-            "The environment is not available",
-        );
-        return SQL_ERROR;
-    };
+    let env = dbc.env().clone();
 
     // An output-capable binding needs a sidecar that returns output values;
     // reject before any execute frame.
@@ -1241,7 +1216,9 @@ pub unsafe extern "system" fn SQLParamData(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) =
+                    StmtCtx::resolve_connected(statement_handle)
+                else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -1485,10 +1462,7 @@ fn data_at_execution_reserve(
     statement_id: usize,
     target: &handles::DataAtExecutionTarget,
 ) -> usize {
-    let env = handles::get_env(dbc.env());
-    let static_cursor = env
-        .as_ref()
-        .is_some_and(|env| static_cursor_requested(env, stmt));
+    let static_cursor = static_cursor_requested(dbc.env(), stmt);
     match target {
         handles::DataAtExecutionTarget::Direct(query) => {
             parameter_reserve(request::Body::ExecDirect(ExecDirectRequest {
@@ -1715,7 +1689,7 @@ pub unsafe extern "system" fn SQLPutData(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve_connected(statement_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -1789,22 +1763,9 @@ fn more_results(
     statement_id: usize,
 ) -> SQLRETURN {
     if !stmt.is_executed() {
-        return match handles::get_env(dbc.env()) {
-            Some(env) => finish_dbc(stmt.diags(), &env, dbc, Ok(SqlOk::NoData)),
-            None => {
-                stmt.diags().record_return(SQL_NO_DATA);
-                SQL_NO_DATA
-            }
-        };
+        return finish_dbc(stmt.diags(), dbc.env(), dbc, Ok(SqlOk::NoData));
     }
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags().set(
-            SqlState::UnableToConnect,
-            0,
-            "The environment is not available",
-        );
-        return SQL_ERROR;
-    };
+    let env = dbc.env().clone();
 
     let row_limit = stmt.attributes().max_rows();
     let query_deadline = stmt.attributes().query_timeout();
@@ -1918,7 +1879,9 @@ pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLR
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt_id, stmt, dbc }) =
+                    StmtCtx::resolve_connected(statement_handle)
+                else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -1980,7 +1943,7 @@ pub unsafe extern "system" fn SQLBindParameter(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve_connected(statement_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -2342,7 +2305,8 @@ pub unsafe extern "system" fn SQLNumParams(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve_connected(statement_handle)
+                else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -2409,7 +2373,7 @@ pub unsafe extern "system" fn SQLDescribeParam(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(ctx) = StmtCtx::resolve(statement_handle) else {
+                let Ok(ctx) = StmtCtx::resolve_connected(statement_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
                 describe_param(
@@ -2466,14 +2430,7 @@ fn describe_param(
         return SQL_ERROR;
     }
 
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags().set(
-            SqlState::UnableToConnect,
-            0,
-            "The environment is not available",
-        );
-        return SQL_ERROR;
-    };
+    let env = dbc.env().clone();
 
     let metadata = match env.request_with_connection(
         &dbc,
@@ -2607,7 +2564,7 @@ pub unsafe extern "system" fn SQLBindCol(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(ctx) = StmtCtx::resolve(statement_handle) else {
+                let Ok(ctx) = StmtCtx::resolve_connected(statement_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
                 bind_col(

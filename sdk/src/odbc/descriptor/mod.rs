@@ -19,7 +19,7 @@
 //! unsigned/updatable information) are derived from the column's SQL type,
 //! size, and scale when a metadata function reads a record.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::Column;
 
@@ -36,7 +36,7 @@ use crate::odbc::convert::types::{
     is_known_sql_type,
 };
 use crate::odbc::diag::DiagSink;
-use crate::odbc::handles::{DbcId, DescriptorParent, StmtId, lock};
+use crate::odbc::handles::{Connection, DescriptorParent, StmtId, lock};
 use crate::odbc::result_set::BookmarkMode;
 use crate::odbc::{
     SQL_COLUMN_LENGTH, SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE, SQL_DESC_ALLOC_AUTO,
@@ -245,7 +245,7 @@ impl Descriptor {
 
     /// An explicitly allocated descriptor owned by a connection. Its ARD/APD
     /// role is assigned when it is bound to a statement.
-    pub fn explicit(connection: DbcId) -> Self {
+    pub fn explicit(connection: Arc<Connection>) -> Self {
         Self {
             kind: DescriptorRole::Explicit,
             parent: DescriptorParent::Connection(connection),
@@ -265,8 +265,8 @@ impl Descriptor {
 
     /// The parent handle: the statement for an implicit descriptor, the
     /// connection for an explicit one.
-    pub fn parent(&self) -> DescriptorParent {
-        self.parent
+    pub(crate) fn parent(&self) -> DescriptorParent {
+        self.parent.clone()
     }
 
     /// `SQL_DESC_ALLOC_TYPE`: automatic for an implicit descriptor, user for an
@@ -1825,9 +1825,12 @@ mod tests {
         SQL_SMALLINT, SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME,
         SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
     };
-    use crate::odbc::handles::{DbcId, DescriptorParent, StmtId};
+    use crate::odbc::handles::{Connection, DescriptorParent, StmtId};
     use crate::odbc::result_set::BookmarkMode;
     use crate::odbc::*;
+    fn explicit_desc(token: usize) -> Descriptor {
+        Descriptor::explicit(Connection::for_test(token))
+    }
 
     fn record_for(column: Column) -> super::DescriptorRecord {
         super::DescriptorRecord::metadata(column)
@@ -1856,12 +1859,9 @@ mod tests {
 
     #[test]
     fn an_explicit_descriptor_has_no_role_until_it_is_bound() {
-        let descriptor = Descriptor::explicit(DbcId::from(3));
+        let descriptor = explicit_desc(3);
         assert_eq!(descriptor.kind(), None);
-        assert_eq!(
-            descriptor.parent(),
-            DescriptorParent::Connection(DbcId::from(3))
-        );
+        assert_eq!(descriptor.parent().connection().map(|id| id.get()), Some(3));
     }
 
     #[test]
@@ -3063,7 +3063,7 @@ mod tests {
 
         // A null data pointer with no indicator/octet-length pointer is
         // unbound.
-        let explicit = Descriptor::explicit(DbcId::from(1));
+        let explicit = explicit_desc(1);
         explicit
             .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0))
             .expect("null data pointer");
@@ -3548,7 +3548,7 @@ mod tests {
 
     #[test]
     fn array_size_rejects_values_above_the_host_cap() {
-        let descriptor = Descriptor::explicit(DbcId::from(1));
+        let descriptor = explicit_desc(1);
         descriptor
             .set_field(0, SQL_DESC_ARRAY_SIZE, DescriptorFieldValue::Integer(65535))
             .expect("array size at the host cap");
@@ -3562,7 +3562,7 @@ mod tests {
 
     #[test]
     fn header_and_record_writes_round_trip() {
-        let descriptor = Descriptor::explicit(DbcId::from(1));
+        let descriptor = explicit_desc(1);
         descriptor
             .set_field(0, SQL_DESC_COUNT, DescriptorFieldValue::Integer(3))
             .expect("count");
@@ -3610,7 +3610,7 @@ mod tests {
                 Some(DescriptorKind::Ipd),
                 Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1)),
             ),
-            (None, Descriptor::explicit(DbcId::from(1))),
+            (None, explicit_desc(1)),
         ];
         let fields = [
             (SQL_DESC_PRECISION, 10),
@@ -3654,7 +3654,7 @@ mod tests {
         let descriptors = [
             Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1)),
             Descriptor::implicit(DescriptorKind::Apd, StmtId::from(1)),
-            Descriptor::explicit(DbcId::from(1)),
+            explicit_desc(1),
         ];
         for descriptor in &descriptors {
             for field in [SQL_DESC_PARAMETER_TYPE, SQL_DESC_UNNAMED] {
@@ -3723,7 +3723,7 @@ mod tests {
 
     #[test]
     fn datetime_interval_code_override_wins_over_the_derived_code() {
-        let descriptor = Descriptor::explicit(DbcId::from(1));
+        let descriptor = explicit_desc(1);
         descriptor
             .set_field(
                 1,
@@ -3753,7 +3753,7 @@ mod tests {
 
     #[test]
     fn read_only_and_implementation_row_fields_are_rejected() {
-        let descriptor = Descriptor::explicit(DbcId::from(1));
+        let descriptor = explicit_desc(1);
         assert_eq!(
             descriptor.set_field(0, SQL_DESC_ALLOC_TYPE, DescriptorFieldValue::Integer(1)),
             Err(DescriptorSetError::ReadOnly)
@@ -3827,7 +3827,7 @@ mod tests {
         let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
         let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(1));
         let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
-        let explicit = Descriptor::explicit(DbcId::from(1));
+        let explicit = explicit_desc(1);
         for descriptor in [&ard, &apd] {
             assert_eq!(
                 descriptor.check_name_field(1, 129),
@@ -3846,7 +3846,7 @@ mod tests {
 
     #[test]
     fn data_ptr_check_accepts_default_and_consistent_records() {
-        let explicit = Descriptor::explicit(DbcId::from(1));
+        let explicit = explicit_desc(1);
         // A fresh application record is `SQL_C_DEFAULT` with no length.
         assert_eq!(explicit.check_data_ptr_record(1), Ok(()));
 
@@ -3863,7 +3863,7 @@ mod tests {
         assert_eq!(explicit.check_data_ptr_record(1), Ok(()));
 
         // A character target accepts any non-negative length.
-        let character = Descriptor::explicit(DbcId::from(2));
+        let character = explicit_desc(2);
         character
             .set_field(
                 1,
@@ -3939,7 +3939,7 @@ mod tests {
 
     #[test]
     fn data_ptr_check_rejects_inconsistent_type_and_length() {
-        let explicit = Descriptor::explicit(DbcId::from(1));
+        let explicit = explicit_desc(1);
         // A fixed-size type requires its byte size.
         explicit
             .set_field(
@@ -4029,7 +4029,7 @@ mod tests {
 
     #[test]
     fn data_ptr_write_runs_the_check_on_the_shared_set_path() {
-        let explicit = Descriptor::explicit(DbcId::from(1));
+        let explicit = explicit_desc(1);
         explicit
             .set_field(
                 1,
@@ -4047,7 +4047,7 @@ mod tests {
 
         // A null pointer write is still a write; a fresh record passes and
         // stores the null pointer.
-        let null_explicit = Descriptor::explicit(DbcId::from(2));
+        let null_explicit = explicit_desc(2);
         assert_eq!(
             null_explicit.set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0)),
             Ok(())
@@ -4064,7 +4064,7 @@ mod tests {
 
     #[test]
     fn copy_replaces_the_target_fields_but_keeps_its_allocation_type() {
-        let source = Descriptor::explicit(DbcId::from(1));
+        let source = explicit_desc(1);
         source
             .set_field(0, SQL_DESC_COUNT, DescriptorFieldValue::Integer(2))
             .expect("count");
@@ -4088,7 +4088,7 @@ mod tests {
             .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
             .expect("data pointer");
 
-        let target = Descriptor::explicit(DbcId::from(2));
+        let target = explicit_desc(2);
         target
             .set_field(0, SQL_DESC_ARRAY_SIZE, DescriptorFieldValue::Integer(7))
             .expect("target array size");
@@ -4418,7 +4418,7 @@ mod tests {
         // `BufferLength` is ignored for a fixed-size target. An explicit record
         // can: the data-pointer check runs only on the DATA_PTR write, so a
         // later type/length write leaves the record inconsistent.
-        let source = Descriptor::explicit(DbcId::from(3));
+        let source = explicit_desc(3);
         source
             .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
             .expect("data pointer");
@@ -4432,7 +4432,7 @@ mod tests {
         source
             .set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(8))
             .expect("length");
-        let target = Descriptor::explicit(DbcId::from(4));
+        let target = explicit_desc(4);
         assert_eq!(
             target.copy_from(&source),
             Err(DescriptorSetError::InconsistentData)
@@ -4464,7 +4464,7 @@ mod tests {
             Some(16)
         );
 
-        let descriptor = Descriptor::explicit(DbcId::from(9));
+        let descriptor = explicit_desc(9);
         descriptor
             .set_field(1, SQL_DESC_CONCISE_TYPE, DescriptorFieldValue::Integer(4))
             .expect("concise type");
@@ -4515,7 +4515,7 @@ mod tests {
 
         // An explicit record inside SQL_DESC_COUNT that was never written
         // reports the application default SQL_C_DEFAULT.
-        let descriptor = Descriptor::explicit(DbcId::from(9));
+        let descriptor = explicit_desc(9);
         descriptor
             .set_field(0, SQL_DESC_COUNT, DescriptorFieldValue::Integer(2))
             .expect("count");
@@ -4576,7 +4576,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_writes_the_record_fields_and_grows_the_count() {
-        let descriptor = Descriptor::explicit(DbcId::from(3));
+        let descriptor = explicit_desc(3);
 
         descriptor
             .set_desc_rec(3, 1, 0, 8, 0, 0, Some(0x1000), Some(0x2000), Some(0x3000))
@@ -4609,7 +4609,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_stores_numeric_precision_and_scale() {
-        let descriptor = Descriptor::explicit(DbcId::from(3));
+        let descriptor = explicit_desc(3);
 
         descriptor
             .set_desc_rec(1, 2, 0, 16, 10, 2, Some(1), Some(2), Some(3))
@@ -4630,7 +4630,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_null_data_ptr_unbinds_and_drops_the_count() {
-        let descriptor = Descriptor::explicit(DbcId::from(3));
+        let descriptor = explicit_desc(3);
         descriptor
             .set_desc_rec(1, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3))
             .expect("bound record");
@@ -4645,7 +4645,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_accepts_a_consistent_fixed_length_record() {
-        let descriptor = Descriptor::explicit(DbcId::from(3));
+        let descriptor = explicit_desc(3);
         assert_eq!(
             descriptor.set_desc_rec(1, SQL_C_SLONG, 0, 4, 0, 0, Some(1), Some(2), Some(3)),
             Ok(())
@@ -4664,7 +4664,7 @@ mod tests {
     #[test]
     fn set_desc_rec_rejects_inconsistent_type_and_length() {
         // A fixed-size C type requires its byte size.
-        let descriptor = Descriptor::explicit(DbcId::from(3));
+        let descriptor = explicit_desc(3);
         assert_eq!(
             descriptor.set_desc_rec(1, SQL_C_SLONG, 0, 2, 0, 0, Some(1), Some(2), Some(3)),
             Err(DescriptorSetError::InconsistentData)
@@ -4684,7 +4684,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_checks_the_datetime_interval_code_bullet() {
-        let descriptor = Descriptor::explicit(DbcId::from(1));
+        let descriptor = explicit_desc(1);
         assert_eq!(
             descriptor.set_desc_rec(
                 1,
@@ -4707,7 +4707,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_checks_the_numeric_precision_scale_bullet() {
-        let descriptor = Descriptor::explicit(DbcId::from(1));
+        let descriptor = explicit_desc(1);
         assert_eq!(
             descriptor.set_desc_rec(1, SQL_C_NUMERIC, 0, 16, 10, 2, Some(1), Some(2), Some(3)),
             Ok(())
@@ -4720,7 +4720,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_checks_the_seconds_precision_bullet() {
-        let descriptor = Descriptor::explicit(DbcId::from(1));
+        let descriptor = explicit_desc(1);
         assert_eq!(
             descriptor.set_desc_rec(
                 1,
@@ -4754,7 +4754,7 @@ mod tests {
     #[test]
     fn data_ptr_record_check_applies_the_datetime_and_precision_bullets() {
         // Bullet (1): an explicit datetime code override is checked.
-        let datetime = Descriptor::explicit(DbcId::from(1));
+        let datetime = explicit_desc(1);
         datetime
             .set_field(
                 1,
@@ -4783,7 +4783,7 @@ mod tests {
         );
 
         // Bullet (2): explicit precision and scale overrides are checked.
-        let numeric = Descriptor::explicit(DbcId::from(2));
+        let numeric = explicit_desc(2);
         numeric
             .set_field(
                 1,
@@ -4831,7 +4831,7 @@ mod tests {
         assert_eq!(apd.check_data_ptr_record(1), Ok(()));
 
         // Bullet (3): an explicit precision override on a timestamp is checked.
-        let timestamp = Descriptor::explicit(DbcId::from(4));
+        let timestamp = explicit_desc(4);
         timestamp
             .set_field(
                 1,
@@ -4854,7 +4854,7 @@ mod tests {
         // Bullet (3): the ODBC 2.x concise time and timestamp types carry a
         // seconds precision too.
         for (index, type_code) in [SQL_TIME, SQL_TIMESTAMP].into_iter().enumerate() {
-            let descriptor = Descriptor::explicit(DbcId::from(5 + index));
+            let descriptor = explicit_desc(5 + index);
             descriptor
                 .set_field(
                     1,
@@ -5164,7 +5164,7 @@ mod tests {
         // `SQL_DESC_TYPE` may name a valid ODBC SQL type; the datetime and
         // interval verbose codes are not C targets, so the check accepts them
         // without widening `CType`.
-        let descriptor = Descriptor::explicit(DbcId::from(3));
+        let descriptor = explicit_desc(3);
         assert_eq!(
             descriptor.set_desc_rec(1, SQL_DATETIME, 3, 16, 0, 0, Some(1), Some(2), Some(3)),
             Ok(())
@@ -5187,7 +5187,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_stores_and_derives_datetime_and_interval_subtypes() {
-        let descriptor = Descriptor::explicit(DbcId::from(3));
+        let descriptor = explicit_desc(3);
         descriptor
             .set_desc_rec(1, SQL_DATETIME, 3, 16, 0, 0, Some(1), Some(2), Some(3))
             .expect("datetime record");
@@ -5262,7 +5262,7 @@ mod tests {
     fn set_field_type_distinguishes_verbose_interval_from_concise_time() {
         // SQL_DESC_TYPE = SQL_INTERVAL (10) is the verbose interval family;
         // with subcode 1 it derives SQL_INTERVAL_YEAR (101).
-        let descriptor = Descriptor::explicit(DbcId::from(3));
+        let descriptor = explicit_desc(3);
         descriptor
             .set_field(
                 1,
@@ -5297,7 +5297,7 @@ mod tests {
 
         // The reverse order: SQL_DESC_TYPE first, then the subcode updates the
         // derived concise type.
-        let reverse = Descriptor::explicit(DbcId::from(4));
+        let reverse = explicit_desc(4);
         reverse
             .set_field(
                 1,
@@ -5328,7 +5328,7 @@ mod tests {
 
         // SQL_DESC_CONCISE_TYPE = 10 is concise SQL_TIME/SQL_C_TIME: it reports
         // SQL_DATETIME (9) and subcode 2.
-        let concise = Descriptor::explicit(DbcId::from(5));
+        let concise = explicit_desc(5);
         concise
             .set_field(
                 1,
@@ -5355,7 +5355,7 @@ mod tests {
     fn data_ptr_check_treats_concise_time_as_fixed_size() {
         // A concise SQL_TIME/SQL_C_TIME (10) is time (6 bytes), not the verbose
         // SQL_INTERVAL (10) that maps to an interval concise type.
-        let explicit = Descriptor::explicit(DbcId::from(1));
+        let explicit = explicit_desc(1);
         explicit
             .set_field(
                 1,
@@ -5377,7 +5377,7 @@ mod tests {
 
         // A verbose SQL_INTERVAL (10) with subcode 1 is an interval, which has
         // no fixed size in the host table.
-        let interval = Descriptor::explicit(DbcId::from(2));
+        let interval = explicit_desc(2);
         interval
             .set_field(
                 1,
@@ -5400,7 +5400,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_ignores_subtype_for_a_non_datetime_type() {
-        let descriptor = Descriptor::explicit(DbcId::from(3));
+        let descriptor = explicit_desc(3);
         descriptor
             .set_desc_rec(1, SQL_C_CHAR, 3, 32, 0, 0, Some(1), Some(2), Some(3))
             .expect("character record");
@@ -5505,7 +5505,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_clears_datetime_interval_code_on_a_non_datetime_rewrite() {
-        let descriptor = Descriptor::explicit(DbcId::from(3));
+        let descriptor = explicit_desc(3);
         descriptor
             .set_desc_rec(
                 1,
@@ -5596,7 +5596,7 @@ mod tests {
             Err(DescriptorSetError::InvalidIndex)
         );
 
-        let descriptor = Descriptor::explicit(DbcId::from(1));
+        let descriptor = explicit_desc(1);
         assert_eq!(
             descriptor.set_desc_rec(-1, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3)),
             Err(DescriptorSetError::InvalidIndex)
@@ -5924,7 +5924,7 @@ mod tests {
 
     #[test]
     fn explicit_descriptor_accepts_a_bookmark_record_while_apd_and_ipd_reject_it() {
-        let explicit = Descriptor::explicit(DbcId::from(1));
+        let explicit = explicit_desc(1);
         assert_eq!(
             explicit.set_field(0, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(8)),
             Ok(())
@@ -5978,7 +5978,7 @@ mod tests {
 
         // The ordinary record path is shared by every writable descriptor kind.
         for descriptor in [
-            Descriptor::explicit(DbcId::from(1)),
+            explicit_desc(1),
             Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1)),
             Descriptor::implicit(DescriptorKind::Apd, StmtId::from(1)),
             Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1)),
@@ -5999,7 +5999,7 @@ mod tests {
         // The bookmark record 0 path exists on an ARD and an explicit
         // application descriptor.
         for descriptor in [
-            Descriptor::explicit(DbcId::from(2)),
+            explicit_desc(2),
             Descriptor::implicit(DescriptorKind::Ard, StmtId::from(2)),
         ] {
             for type_code in &concise {
@@ -6019,7 +6019,7 @@ mod tests {
         // the SQL_DESC_TYPE argument position; 10 is verbose SQL_INTERVAL
         // here, not concise SQL_TIME.
         for descriptor in [
-            Descriptor::explicit(DbcId::from(3)),
+            explicit_desc(3),
             Descriptor::implicit(DescriptorKind::Ard, StmtId::from(3)),
         ] {
             for rec in [0, 1] {
@@ -6039,7 +6039,7 @@ mod tests {
 
         // Non-datetime concise types remain accepted on both paths.
         for type_code in [SQL_C_SLONG, SQL_INTEGER, SQL_C_CHAR, SQL_C_BINARY] {
-            let descriptor = Descriptor::explicit(DbcId::from(4));
+            let descriptor = explicit_desc(4);
             for rec in [0, 1] {
                 assert_eq!(
                     descriptor.set_field(
@@ -6079,7 +6079,7 @@ mod tests {
                 Err(DescriptorSetError::InvalidIndex)
             );
         }
-        let explicit = Descriptor::explicit(DbcId::from(5));
+        let explicit = explicit_desc(5);
         assert_eq!(
             explicit.set_field(
                 -1,
@@ -6113,7 +6113,7 @@ mod tests {
 
         // Every trigger field clears an explicit descriptor's data pointer.
         for (field, value) in triggers {
-            let explicit = Descriptor::explicit(DbcId::from(1));
+            let explicit = explicit_desc(1);
             explicit
                 .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
                 .expect("data pointer");
@@ -6136,7 +6136,7 @@ mod tests {
         // effective data pointer too: a trigger write clears it. With
         // indicator/octet-length pointers it becomes indicator-only; without
         // them it is fully unbound.
-        let explicit_column = Descriptor::explicit(DbcId::from(5));
+        let explicit_column = explicit_desc(5);
         explicit_column
             .bind_column(
                 1,
@@ -6166,7 +6166,7 @@ mod tests {
                 }
             )]
         );
-        let explicit_unbound = Descriptor::explicit(DbcId::from(6));
+        let explicit_unbound = explicit_desc(6);
         explicit_unbound
             .bind_column(
                 1,
@@ -6187,7 +6187,7 @@ mod tests {
 
         // An explicitly allocated descriptor's SQLBindParameter binding is
         // cleared by a trigger write, and a later rebind makes it usable again.
-        let explicit_parameter = Descriptor::explicit(DbcId::from(7));
+        let explicit_parameter = explicit_desc(7);
         let parameter = ParameterBinding {
             value_type: SQL_C_SLONG,
             parameter_type: SQL_INTEGER,
@@ -6296,7 +6296,7 @@ mod tests {
 
         // An explicit record with a data pointer and no indicator/octet-length
         // pointers is fully unbound too.
-        let explicit = Descriptor::explicit(DbcId::from(2));
+        let explicit = explicit_desc(2);
         explicit
             .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
             .expect("data pointer");
@@ -6315,7 +6315,7 @@ mod tests {
 
         // An explicit record with an indicator pointer keeps it as an
         // indicator-only binding.
-        let indicator_only = Descriptor::explicit(DbcId::from(3));
+        let indicator_only = explicit_desc(3);
         indicator_only
             .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
             .expect("data pointer");
@@ -6459,7 +6459,7 @@ mod tests {
 
         // Non-trigger record fields and header fields do not clear the data
         // pointer.
-        let non_trigger = Descriptor::explicit(DbcId::from(4));
+        let non_trigger = explicit_desc(4);
         non_trigger
             .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x4000))
             .expect("data pointer");
@@ -6541,7 +6541,7 @@ mod tests {
 
         // A trigger write when SQL_DESC_DATA_PTR is already null is a no-op
         // for SQL_DESC_DATA_PTR.
-        let already_null = Descriptor::explicit(DbcId::from(5));
+        let already_null = explicit_desc(5);
         assert_eq!(
             already_null.set_field(
                 1,
@@ -6563,7 +6563,7 @@ mod tests {
         );
 
         // Other fields are not affected by the clear.
-        let other = Descriptor::explicit(DbcId::from(6));
+        let other = explicit_desc(6);
         other
             .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
             .expect("data pointer");
@@ -6606,7 +6606,7 @@ mod tests {
 
         // A failed trigger write leaves the record undefined; no clear is
         // asserted after the failure.
-        let failed = Descriptor::explicit(DbcId::from(7));
+        let failed = explicit_desc(7);
         failed
             .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
             .expect("data pointer");
@@ -6672,7 +6672,7 @@ mod tests {
         for (field, value) in triggers {
             for descriptor in [
                 Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1)),
-                Descriptor::explicit(DbcId::from(1)),
+                explicit_desc(1),
             ] {
                 assert_eq!(
                     descriptor.set_field(
@@ -6769,7 +6769,7 @@ mod tests {
 
         // A trigger write when the bookmark data pointer is already null is a
         // no-op for SQL_DESC_DATA_PTR.
-        let already_null = Descriptor::explicit(DbcId::from(2));
+        let already_null = explicit_desc(2);
         assert_eq!(
             already_null.set_field(
                 0,
@@ -6783,7 +6783,7 @@ mod tests {
 
         // A failed trigger write leaves the record undefined; no clear is
         // asserted after the failure.
-        let failed = Descriptor::explicit(DbcId::from(3));
+        let failed = explicit_desc(3);
         assert_eq!(
             failed.set_field(0, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000)),
             Ok(())
@@ -6837,7 +6837,7 @@ mod tests {
         // An explicit concise datetime record: a subcode write re-derives the
         // concise type from the subcode and keeps SQL_DESC_TYPE in the
         // SQL_DATETIME family.
-        let explicit = Descriptor::explicit(DbcId::from(1));
+        let explicit = explicit_desc(1);
         explicit
             .set_field(
                 1,
@@ -6872,7 +6872,7 @@ mod tests {
 
         // An explicit concise interval record: the subcode write re-derives
         // the interval concise type and SQL_DESC_TYPE reads SQL_INTERVAL.
-        let interval = Descriptor::explicit(DbcId::from(2));
+        let interval = explicit_desc(2);
         interval
             .set_field(
                 1,
@@ -6903,7 +6903,7 @@ mod tests {
 
         // An ODBC 2.x concise datetime record (SQL_DATE 9) is in the datetime
         // family and re-derives to the ODBC 3.x concise type.
-        let legacy = Descriptor::explicit(DbcId::from(3));
+        let legacy = explicit_desc(3);
         legacy
             .set_field(
                 1,
@@ -7079,7 +7079,7 @@ mod tests {
 
         // A non-datetime record keeps its concise type and stores the code
         // override.
-        let character = Descriptor::explicit(DbcId::from(4));
+        let character = explicit_desc(4);
         character
             .set_field(
                 1,
@@ -7110,7 +7110,7 @@ mod tests {
 
         // An unset effective type keeps the override-only behavior: the code
         // is stored and no concise type is derived.
-        let unset = Descriptor::explicit(DbcId::from(5));
+        let unset = explicit_desc(5);
         unset
             .set_field(
                 1,
@@ -7132,7 +7132,7 @@ mod tests {
         // The existing verbose SQL_DESC_TYPE path is unchanged: a verbose
         // datetime type derives its concise type from the subcode, and a later
         // subcode write updates it.
-        let verbose = Descriptor::explicit(DbcId::from(6));
+        let verbose = explicit_desc(6);
         verbose
             .set_field(
                 1,
@@ -7162,7 +7162,7 @@ mod tests {
         );
 
         // The verbose interval path is unchanged too.
-        let verbose_interval = Descriptor::explicit(DbcId::from(7));
+        let verbose_interval = explicit_desc(7);
         verbose_interval
             .set_field(
                 1,

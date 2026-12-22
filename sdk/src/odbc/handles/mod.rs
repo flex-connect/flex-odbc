@@ -1,4 +1,4 @@
-//! Handle registry.
+//! Handle registry and parent-child handle relationships.
 //!
 //! Handles are opaque, non-zero integer tokens cast to `SQLHANDLE`; they are
 //! never dereferenced. An unknown or stale token misses the registry and yields
@@ -6,6 +6,13 @@
 //!
 //! Token IDs increase monotonically and are never reused, so a stale handle can
 //! never alias a freshly allocated object.
+//!
+//! A connection holds an explicit `parent` reference to its `Environment` and a
+//! statement holds one to its `Connection`, so domain code traverses the parent
+//! chain without another registry look-up. Parents track their children through
+//! `Weak` maps (`Environment.connections`, `Connection.statements`): an upgrade
+//! observes a concurrent free, and freeing a child removes its token from the
+//! parent map before the registry entry is dropped.
 
 mod channel;
 mod connection;
@@ -16,15 +23,18 @@ mod statement;
 
 pub(crate) use channel::Channel;
 pub use connection::Connection;
-pub(crate) use env::connect_plan;
 pub use env::{ConfigFailure, EnvReady, Environment};
 pub(crate) use env::{Session, SessionEstablishError};
-pub use ids::{DbcId, DescId, DescriptorParent, EnvId, StmtId, WireConnId, WireStmtId};
+pub(crate) use ids::DescriptorParent;
+pub use ids::{DbcId, DescId, EnvId, StmtId, WireConnId, WireStmtId};
+#[cfg(test)]
+pub(crate) use registry::alloc_env_with_connector;
 pub use registry::{
     HandleObject, alloc_dbc, alloc_desc, alloc_env, alloc_stmt, free, free_descriptors,
-    free_statements, from_handle, get, get_dbc, get_desc, get_env, get_stmt, get_stmt_and_dbc,
-    live_handles, to_handle,
+    free_statements, from_handle, get, get_dbc, get_desc, get_env, get_stmt, live_handles,
+    to_handle,
 };
+pub(crate) use registry::{alloc_env_object, env_object, free_environment_object, is_live};
 pub use statement::{
     ColumnFilters, ColumnPrivilegeFilters, DataAtExecutionParameter, DataAtExecutionState,
     DataAtExecutionTarget, ForeignKeyFilters, ParamDataOutcome, ParamDataStep, PrimaryKeyFilters,

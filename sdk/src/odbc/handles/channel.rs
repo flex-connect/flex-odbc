@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::IpcError;
 use crate::launcher::{self, LaunchKey};
-use crate::sidecar::Sidecar;
+use crate::sidecar::SidecarClient;
 use crate::sync::CondvarExt;
 use crate::transport::GrpcClientPlan;
 
@@ -26,7 +26,7 @@ use super::lock;
 /// Why a caller could not use the channel without reopening it.
 pub(super) enum Reopen {
     /// The channel is open; a request slot is already reserved.
-    Acquired(Arc<Sidecar>),
+    Acquired(Arc<dyn SidecarClient>),
     /// The channel was idle-closed; the caller owns the reopen.
     Plan(Box<GrpcClientPlan>),
     /// No reopen is possible: host-only, dead, or the environment is stopping.
@@ -36,7 +36,7 @@ pub(super) enum Reopen {
 /// The slot a notification-only request reserved on the channel.
 pub(super) enum Reservation {
     /// The channel is open and the in-flight slot is held.
-    Acquired(Arc<Sidecar>),
+    Acquired(Arc<dyn SidecarClient>),
     /// No session exists: host-only, or idle-closed after its server session
     /// ended with the channel.
     NoSession,
@@ -50,7 +50,7 @@ pub(super) enum Reservation {
 /// a waiting close re-evaluates.
 pub(super) struct Active {
     channel: Arc<Channel>,
-    pub(super) sidecar: Arc<Sidecar>,
+    pub(super) sidecar: Arc<dyn SidecarClient>,
 }
 
 impl Drop for Active {
@@ -62,7 +62,7 @@ impl Drop for Active {
 enum ChannelState {
     /// No plan was ever installed (a configuration failure).
     HostOnly,
-    Open(Arc<Sidecar>),
+    Open(Arc<dyn SidecarClient>),
     /// Closed by the idle thread and reopenable with the retained plan.
     IdleClosed,
     /// Terminated by a transport failure, free, or shutdown.
@@ -137,7 +137,7 @@ impl Channel {
     }
 
     /// Install a freshly established channel and arm the idle thread.
-    pub(super) fn install(self: &Arc<Self>, sidecar: Arc<Sidecar>, plan: GrpcClientPlan) {
+    pub(super) fn install(self: &Arc<Self>, sidecar: Arc<dyn SidecarClient>, plan: GrpcClientPlan) {
         let idle_timeout = plan.idle_timeout;
         let launch_key = plan.launch.as_ref().map(|launch| launch.key.clone());
         {
@@ -177,7 +177,7 @@ impl Channel {
     }
 
     /// Reserve an in-flight slot on the open channel, without reopening.
-    pub(super) fn reserve(&self) -> Option<Arc<Sidecar>> {
+    pub(super) fn reserve(&self) -> Option<Arc<dyn SidecarClient>> {
         let mut data = self.data();
         let sidecar = match &data.state {
             ChannelState::Open(sidecar) => Some(Arc::clone(sidecar)),
@@ -296,7 +296,10 @@ impl Channel {
     /// reopen ran; the freshly established sidecar is shut down instead of
     /// being installed, so `SQLFreeHandle(ENV)` cannot leave an open channel
     /// behind.
-    pub(super) fn finish_reopen(self: &Arc<Self>, sidecar: Arc<Sidecar>) -> Option<Active> {
+    pub(super) fn finish_reopen(
+        self: &Arc<Self>,
+        sidecar: Arc<dyn SidecarClient>,
+    ) -> Option<Active> {
         {
             let mut data = self.data();
             if data.stopping {
@@ -320,7 +323,7 @@ impl Channel {
     }
 
     /// Reserve the already-open channel for a reopen claimant that won a race.
-    pub(super) fn finish_acquired(self: &Arc<Self>, sidecar: Arc<Sidecar>) -> Active {
+    pub(super) fn finish_acquired(self: &Arc<Self>, sidecar: Arc<dyn SidecarClient>) -> Active {
         Active {
             channel: Arc::clone(self),
             sidecar,
@@ -454,7 +457,7 @@ impl Channel {
     }
 
     /// The installed sidecar, if the channel is open.
-    pub(super) fn sidecar(&self) -> Option<Arc<Sidecar>> {
+    pub(super) fn sidecar(&self) -> Option<Arc<dyn SidecarClient>> {
         match &self.data().state {
             ChannelState::Open(sidecar) => Some(Arc::clone(sidecar)),
             _ => None,
@@ -465,7 +468,7 @@ impl Channel {
     ///
     /// An idle-closed channel yields `None`: it already sent nothing to the
     /// sidecar and its server session is gone.
-    pub(super) fn stop_and_take(&self) -> Option<Arc<Sidecar>> {
+    pub(super) fn stop_and_take(&self) -> Option<Arc<dyn SidecarClient>> {
         self.stop();
         let mut data = self.data();
         match std::mem::replace(&mut data.state, ChannelState::Dead) {
@@ -509,6 +512,37 @@ impl Channel {
             Err(error) => crate::trace::warn(format_args!(
                 "flex-odbc: could not start the idle timer: {error}"
             )),
+        }
+    }
+}
+
+/// Releases an idle-reopen claim on every exit that does not install a channel.
+///
+/// `Channel::reopen_failed` is idempotent: it clears the claim and wakes the
+/// callers waiting on it, so it is safe after an explicit failure path too.
+pub(super) struct ReopenClaim<'a> {
+    channel: &'a Channel,
+    installed: bool,
+}
+
+impl<'a> ReopenClaim<'a> {
+    pub(super) fn claimed(channel: &'a Channel) -> Self {
+        Self {
+            channel,
+            installed: false,
+        }
+    }
+
+    /// Mark the channel installed so the claim is left in place.
+    pub(super) fn disarm(mut self) {
+        self.installed = true;
+    }
+}
+
+impl Drop for ReopenClaim<'_> {
+    fn drop(&mut self) {
+        if !self.installed {
+            self.channel.reopen_failed();
         }
     }
 }

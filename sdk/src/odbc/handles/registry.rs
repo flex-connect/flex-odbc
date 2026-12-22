@@ -13,6 +13,8 @@ use crate::odbc::{
 };
 use crate::sync::RwLockExt;
 
+use crate::sidecar::{GrpcSidecarConnector, SidecarConnector};
+
 use super::connection::Connection;
 use super::env::Environment;
 use super::ids::{DbcId, DescId, DescriptorParent, EnvId, StmtId, WireConnId};
@@ -105,6 +107,14 @@ pub fn get_env(id: EnvId) -> Option<Arc<Environment>> {
     }
 }
 
+/// Resolve an environment handle at the FFI boundary.
+///
+/// An environment has no parent object to traverse from, so the FFI context
+/// extractor reaches the handle table through this scoped accessor.
+pub(crate) fn env_object(id: EnvId) -> Option<Arc<Environment>> {
+    get_env(id)
+}
+
 pub fn get_dbc(id: DbcId) -> Option<Arc<Connection>> {
     match get(id.get())? {
         HandleObject::Dbc(dbc) => Some(dbc),
@@ -119,20 +129,12 @@ pub fn get_stmt(id: StmtId) -> Option<Arc<Statement>> {
     }
 }
 
-/// Resolve a statement token and its connection under one registry lock.
+/// Whether a token still names a live handle.
 ///
-/// The read path needs both objects; taking the lock once avoids a second
-/// acquisition per `SQLFetch`/`SQLGetData` call. The lock is released before
-/// the caller touches either object.
-pub fn get_stmt_and_dbc(id: StmtId) -> Option<(Arc<Statement>, Arc<Connection>)> {
-    let registry = registry_read();
-    let HandleObject::Stmt(stmt) = registry.get(&id.get())? else {
-        return None;
-    };
-    let HandleObject::Dbc(dbc) = registry.get(&stmt.connection().get())? else {
-        return None;
-    };
-    Some((stmt.clone(), dbc.clone()))
+/// A `Weak` upgrade races a concurrent free; checking the registry after the
+/// upgrade makes the race observable as the same miss `get_*` would return.
+pub(crate) fn is_live(id: usize) -> bool {
+    registry_read().contains_key(&id)
 }
 
 pub fn get_desc(id: DescId) -> Option<Arc<Descriptor>> {
@@ -154,24 +156,50 @@ pub fn from_handle(handle: SQLHANDLE) -> Option<usize> {
 }
 
 pub fn alloc_env() -> EnvId {
-    EnvId::from(register(HandleObject::Env(Arc::new(Environment::new()))))
+    alloc_env_with_connector(Arc::new(GrpcSidecarConnector))
+}
+
+/// Allocate an environment and return both its token and resolved object.
+pub(crate) fn alloc_env_object() -> (EnvId, Arc<Environment>) {
+    let env = Arc::new(Environment::new());
+    let id = register(HandleObject::Env(Arc::clone(&env)));
+    (EnvId::from(id), env)
+}
+
+pub(crate) fn alloc_env_with_connector(connector: Arc<dyn SidecarConnector>) -> EnvId {
+    alloc_env_object_with_connector(connector).0
+}
+
+/// Allocate an environment with an injected connector and return both its token
+/// and resolved object.
+pub(crate) fn alloc_env_object_with_connector(
+    connector: Arc<dyn SidecarConnector>,
+) -> (EnvId, Arc<Environment>) {
+    let env = Arc::new(Environment::with_connector(connector));
+    let id = register(HandleObject::Env(Arc::clone(&env)));
+    (EnvId::from(id), env)
 }
 
 pub fn alloc_dbc(env_id: EnvId, connection_id: WireConnId) -> Option<DbcId> {
     let env = get_env(env_id)?;
-    let id = register(HandleObject::Dbc(Arc::new(Connection::new_with_session(
-        env_id,
-        connection_id,
-        Some(env.default_session()),
-    ))));
-    lock(env.connections()).insert(id);
+    let id = register_with(|id| {
+        HandleObject::Dbc(Arc::new(Connection::new_with_session(
+            Arc::clone(&env),
+            DbcId::from(id),
+            connection_id,
+            Some(env.default_session()),
+        )))
+    });
+    let dbc = get_dbc(DbcId::from(id))?;
+    lock(env.connections()).insert(id, Arc::downgrade(&dbc));
     Some(DbcId::from(id))
 }
 
 pub fn alloc_stmt(dbc_id: DbcId) -> Option<StmtId> {
     let dbc = get_dbc(dbc_id)?;
-    let id =
-        register_with(|id| HandleObject::Stmt(Arc::new(Statement::new(StmtId::from(id), dbc_id))));
+    let id = register_with(|id| {
+        HandleObject::Stmt(Arc::new(Statement::new(StmtId::from(id), Arc::clone(&dbc))))
+    });
     let stmt = get_stmt(StmtId::from(id))?;
     // The four implicit descriptors share the statement's objects but get their
     // own stable registry tokens, so an application can reach them through
@@ -184,15 +212,32 @@ pub fn alloc_stmt(dbc_id: DbcId) -> Option<StmtId> {
         register(HandleObject::Desc(stmt.ipd().clone())),
     ];
     stmt.set_descriptor_handles(handles);
-    lock(dbc.statements()).insert(id);
+    lock(dbc.statements()).insert(id, Arc::downgrade(&stmt));
     Some(StmtId::from(id))
 }
 
 pub fn alloc_desc(dbc_id: DbcId) -> Option<DescId> {
     let dbc = get_dbc(dbc_id)?;
-    let id = register(HandleObject::Desc(Arc::new(Descriptor::explicit(dbc_id))));
+    let id = register(HandleObject::Desc(Arc::new(Descriptor::explicit(
+        Arc::clone(&dbc),
+    ))));
     lock(dbc.descriptors()).insert(id);
     Some(DescId::from(id))
+}
+
+/// Free an environment identified by its resolved object (test helpers hold
+/// the object rather than its token).
+pub(crate) fn free_environment_object(env: &Arc<Environment>) -> SQLRETURN {
+    let id = registry_read()
+        .iter()
+        .find_map(|(id, object)| match object {
+            HandleObject::Env(found) if Arc::ptr_eq(found, env) => Some(*id),
+            _ => None,
+        });
+    match id {
+        Some(id) => free(SQL_HANDLE_ENV, to_handle(id)),
+        None => SQL_INVALID_HANDLE,
+    }
 }
 
 /// Drop every statement allocated under a connection.
@@ -204,13 +249,14 @@ pub fn free_statements(dbc_id: DbcId) {
     let Some(dbc) = get_dbc(dbc_id) else {
         return;
     };
-    let ids: Vec<usize> = {
+    let entries: Vec<(usize, std::sync::Weak<Statement>)> = {
         let mut statements = lock(dbc.statements());
         statements.drain().collect()
     };
-    let implicit: Vec<usize> = ids
+    let ids: Vec<usize> = entries.iter().map(|(id, _)| *id).collect();
+    let implicit: Vec<usize> = entries
         .iter()
-        .filter_map(|id| get_stmt(StmtId::from(*id)))
+        .filter_map(|(_, weak)| weak.upgrade())
         .flat_map(|stmt| stmt.descriptor_handles())
         .filter(|handle| *handle != 0)
         .collect();
@@ -281,18 +327,14 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
                 );
                 return SQL_ERROR;
             }
-            if let Some(env) = get_env(dbc.env()) {
-                lock(env.connections()).remove(&id);
-            }
+            lock(dbc.env().connections()).remove(&id);
             registry_write().remove(&id);
             drop(dbc);
             SQL_SUCCESS
         }
         (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => {
             let implicit = stmt.descriptor_handles();
-            if let Some(dbc) = get_dbc(stmt.connection()) {
-                lock(dbc.statements()).remove(&id);
-            }
+            lock(stmt.connection().statements()).remove(&id);
             {
                 let mut registry = registry_write();
                 registry.remove(&id);
@@ -321,19 +363,17 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
             // implicit ARD/APD before the token disappears. The registry lock is
             // released before each statement's association lock is taken.
             let parent = match desc.parent() {
-                DescriptorParent::Connection(dbc_id) => Some(dbc_id),
+                DescriptorParent::Connection(dbc) => Some(dbc),
                 DescriptorParent::Statement(_) => None,
             };
-            let statement_ids: Vec<usize> = match parent.and_then(get_dbc) {
-                Some(dbc) => lock(dbc.statements()).iter().copied().collect(),
-                None => Vec::new(),
-            };
-            for statement_id in statement_ids {
-                if let Some(stmt) = get_stmt(StmtId::from(statement_id)) {
-                    stmt.dissociate_descriptor(DescId::from(id));
+            if let Some(dbc) = &parent {
+                let siblings: Vec<std::sync::Weak<Statement>> =
+                    lock(dbc.statements()).values().cloned().collect();
+                for weak in siblings {
+                    if let Some(stmt) = weak.upgrade() {
+                        stmt.dissociate_descriptor(DescId::from(id));
+                    }
                 }
-            }
-            if let Some(dbc) = parent.and_then(get_dbc) {
                 lock(dbc.descriptors()).remove(&id);
             }
             registry_write().remove(&id);
@@ -444,8 +484,8 @@ mod tests {
 
         assert!(get_desc(desc).is_some());
         assert_eq!(
-            get_desc(desc).expect("desc").parent(),
-            DescriptorParent::Connection(dbc),
+            get_desc(desc).expect("desc").parent().connection(),
+            Some(dbc),
             "the descriptor parent token is the connection"
         );
         assert!(lock(get_dbc(dbc).expect("dbc").descriptors()).contains(&desc.get()));
@@ -503,27 +543,6 @@ mod tests {
         assert!(get_stmt(stmt).is_none());
         let connection = get_dbc(dbc).expect("dbc");
         assert!(lock(connection.statements()).is_empty());
-        assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc.get())), SQL_SUCCESS);
-        assert_eq!(free(SQL_HANDLE_ENV, to_handle(env.get())), SQL_SUCCESS);
-    }
-
-    #[test]
-    fn get_stmt_and_dbc_returns_both_objects() {
-        let env = alloc_env();
-        let dbc = alloc_dbc(env, WireConnId::new(1)).expect("dbc");
-        let stmt = alloc_stmt(dbc).expect("stmt");
-
-        let (found_stmt, found_dbc) =
-            get_stmt_and_dbc(stmt).expect("the statement and its connection");
-        assert_eq!(found_stmt.connection(), dbc);
-        assert_eq!(found_dbc.connection_id(), WireConnId::new(1));
-
-        // A DBC token does not resolve to a statement pair, and a stale
-        // statement token resolves to nothing.
-        assert!(get_stmt_and_dbc(StmtId::from(dbc.get())).is_none());
-        free_statements(dbc);
-        assert!(get_stmt_and_dbc(stmt).is_none());
-
         assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc.get())), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, to_handle(env.get())), SQL_SUCCESS);
     }
