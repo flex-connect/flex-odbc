@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-22-describe-param-timeout-wire-rule — `.claude/rules/wire-protocol.md` still assigns `SQLDescribeParam` to `SQL_ATTR_QUERY_TIMEOUT` — open
+- Function: docs
+- Needed: an operator edit to `.claude/rules/wire-protocol.md` moving `SQLDescribeParam` from the `SQL_ATTR_QUERY_TIMEOUT` group to the `SQL_ATTR_CONNECTION_TIMEOUT` group in the data-dispatch deadline bullet; the lane cannot write `.claude/`. Draft: `docs/agent-changes/describe-param-timeout-wire-rule.md`.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-describe-param-timeout-wire-rule`
+
 ### DEF-2026-12-22-sqlsetpos-follow-up-refresh-failure-tests — SQLSetPos cross-page UPDATE follow-up REFRESH failure branches have no host-local tests — open
 - Function: SQLSetPos
 - Needed: a mock `set-pos` hook that can fail the follow-up `set_pos` REFRESH request (empty page, operation error/`NoData`, unexpected reply, transport/timeout, cursor closed) plus a cross-page UPDATE scenario covering those branches; the mock `set-pos` mode currently has no hook to fail the second request.
@@ -54,12 +59,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Task: codeql-scorecard-hygiene
 - Needed: decide whether to add `csharp`/`java-kotlin`/`actions` to the CodeQL matrix, enable GitHub Code Quality, or accept the gap; revisit when the samples ship in a release, a C#/Java sidecar becomes a supported implementation, a C#/Java security issue appears, or CI has budget for a compiled-language CodeQL build.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-static-analysis-coverage-codeql-rust-only`
-
-### DEF-2026-12-19-sql-describe-param-timeout-sqlstate — `SQLDescribeParam` timeout SQLSTATE `HYT00` vs the reference's `HYT01` — open
-- Function: SQLDescribeParam
-- Task: sql-describe-param-timeout-sqlstate
-- Needed: decide whether to keep `HYT00` (documented deviation) or switch to `HYT01`; update the spec/test if changed.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-sql-describe-param-timeout-sqlstate`
 
 ### DEF-2026-12-18-sidecar-client-seam-adr — Sidecar client seam and explicit handle parents (S6) — open
 - Function: cross-cutting

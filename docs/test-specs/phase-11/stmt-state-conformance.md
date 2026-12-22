@@ -4,8 +4,10 @@ Plan task: `11-stmt-state-conformance`. Follow-up to `11-stmt-state`; fixes the
 fourteen divergences recorded there as out of scope.
 
 This is a **host-only conformance fixture**, not a SQL Server capture. There is
-no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
-`PENDING_REPLAY` entry, and no `docs/deferred.md` change. Nothing under
+no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, and
+no `PENDING_REPLAY` entry. This follow-up records the resolved
+`SQLDescribeParam` timeout decision in `docs/deferred/` (the architect edits
+`docs/deferred/`). Nothing under
 `tools/sqlserver-baseline/`, `test-data/expected/`, `sdk/`, `proto/`,
 `samples/`, or `scripts/` changes. The tester changes this spec,
 `test-harness/tests/stmt_state_conformance.rs`, and
@@ -208,15 +210,19 @@ Quotes are verbatim.
 
 ### SQLDescribeParam
 
-- `HY010`: "(DM) The function was called before calling SQLPrepare or
-  SQLExecDirect for the StatementHandle. ... (DM) SQLExecute, SQLExecDirect,
-  SQLBulkOperations, or SQLSetPos was called for the StatementHandle and
-  returned SQL_NEED_DATA. This function was called before data was sent for all
-  data-at-execution parameters or columns."
-- `HYT01`: connection timeout (the reference lists `HYT01`, not `HYT00`; see
-  Conflicts / pending).
-- Returns: `SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO`, `SQL_ERROR`,
-  `SQL_INVALID_HANDLE`.
+Returns:
+
+> SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+SQLSTATE rows:
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| HY010 | Function sequence error | (DM) The function was called before calling **SQLPrepare** or **SQLExecDirect** for the *StatementHandle*. ... (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL_NEED_DATA. This function was called before data was sent for all data-at-execution parameters or columns. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
+
+The page lists no `HYT00` row; `HYT01` is its only timeout SQLSTATE, tied to
+`SQL_ATTR_CONNECTION_TIMEOUT`.
 
 ### SQLTables and the catalog functions
 
@@ -277,9 +283,10 @@ In scope (fourteen host conformance fixes):
 10. **`SQLGetStmtAttr(ROW_NUMBER)` in S7 with an invalid row** (deleted or
     unfetchable) returns `HY109`, not `24000`; no cursor / before start /
     after end stays `24000`.
-11. **Catalog functions and `SQLDescribeParam` use `SQL_ATTR_QUERY_TIMEOUT`**
-    (`HYT00`), not `SQL_ATTR_CONNECTION_TIMEOUT` (`HYT01`); `SQLGetInfo` stays
-    on `connection_timeout`.
+11. **Catalog functions use `SQL_ATTR_QUERY_TIMEOUT` (`HYT00`), not
+    `SQL_ATTR_CONNECTION_TIMEOUT`; `SQLDescribeParam` uses the DBC
+    `SQL_ATTR_CONNECTION_TIMEOUT` (`HYT01`), not `SQL_ATTR_QUERY_TIMEOUT`;
+    `SQLGetInfo` stays on `connection_timeout` (`HYT01`).**
 12. **`SQLGetTypeInfo` uses `begin_catalog_call`** (the catalog-call state reset
     including the IRD clear) instead of duplicating `reset_execution` +
     `clear_prepared`.
@@ -294,8 +301,9 @@ In scope (fourteen host conformance fixes):
 Out of scope:
 
 - No driver implementation in this fixture; the coder implements the fixes.
-- No `ScenarioDefinition`, `REQUIRED_SCENARIOS`, baseline JSON,
-  `PENDING_REPLAY`, or `docs/deferred.md` change.
+- No `ScenarioDefinition`, `REQUIRED_SCENARIOS`, baseline JSON, or
+  `PENDING_REPLAY` change; the resolved `SQLDescribeParam` decision is recorded
+  in `docs/deferred/` by the architect.
 - No change to `tools/sqlserver-baseline/`, `test-data/expected/`, `sdk/`,
   `proto/`, `samples/`, or `scripts/`.
 - No new dependencies.
@@ -307,12 +315,20 @@ Out of scope:
   Scenario 1 also associates an explicit descriptor as the statement's ARD and
   pins the explicit-descriptor need-data gate on the descriptor handle;
   scenario 6 also pins the `SQL_DIAG_ROW_COUNT` reset after a descriptor call
-  on an implicit descriptor.
+  on an implicit descriptor. Scenario 11 is
+  `catalog_uses_query_timeout_and_describe_param_uses_connection_timeout`:
+  `SQLTables` expires with `HYT00` under `SQL_ATTR_QUERY_TIMEOUT` (connection
+  timeout 30); `SQLDescribeParam` succeeds when only `SQL_ATTR_QUERY_TIMEOUT`
+  is 1 (connection timeout 30) and expires with `HYT01` under
+  `SQL_ATTR_CONNECTION_TIMEOUT` 1 (query timeout 30).
 - `test-harness/tests/ipc_deadline.rs`: revise
   `connection_timeout_catalog_reports_hyt01_on_the_statement` to
   `query_timeout_catalog_reports_hyt00_on_the_statement`, expecting `HYT00`
-  under `SQL_ATTR_QUERY_TIMEOUT`; add
-  `query_timeout_describe_param_reports_hyt00_on_the_statement`; keep
+  under `SQL_ATTR_QUERY_TIMEOUT`; replace
+  `query_timeout_describe_param_reports_hyt00_on_the_statement` with
+  `connection_timeout_describe_param_reports_hyt01_on_the_statement`, setting
+  `SQL_ATTR_CONNECTION_TIMEOUT` 1 and `SQL_ATTR_QUERY_TIMEOUT` 30 and
+  expecting `SQL_ERROR`/`HYT01` on the statement; keep
   `connection_timeout_info_reports_hyt01_on_the_connection` on
   `SQL_ATTR_CONNECTION_TIMEOUT`.
 - Existing tests that already pin a behavior stay unchanged unless the new
@@ -361,14 +377,15 @@ contract.
 | `failed_fetch_still_sets_the_fetch_family` | 8 | After a failed `SQLFetch`, `SQLExtendedFetch` is `SQL_ERROR`/`HY010`; after a failed `SQLExtendedFetch`, `SQLFetch` is `SQL_ERROR`/`HY010`; `SQLFreeStmt(SQL_CLOSE)` clears the family so a re-executed cursor can use the other family |
 | `param_data_validation_does_not_mutate_need_data` | 9 | A rejected `SQLParamData` (conversion error `22018`) leaves the need-data state intact; a repeated call is still `22018`, not `HY010` |
 | `row_number_in_s7_invalid_row_is_hy109` | 10 | A deleted or unfetchable row in S7 returns `HY109`; no cursor / before start / after end stays `24000` |
-| `catalog_and_describe_param_use_query_timeout` | 11 | `SQLTables` and `SQLDescribeParam` time out with `HYT00` under `SQL_ATTR_QUERY_TIMEOUT`; `SQLGetInfo` stays `HYT01` under `SQL_ATTR_CONNECTION_TIMEOUT` |
+| `catalog_uses_query_timeout_and_describe_param_uses_connection_timeout` | 11 | `SQLTables` expires with `HYT00` under `SQL_ATTR_QUERY_TIMEOUT` (connection timeout 30); `SQLDescribeParam` succeeds with query timeout 1 / connection timeout 30 (not governed by `SQL_ATTR_QUERY_TIMEOUT`) and expires with `HYT01` under `SQL_ATTR_CONNECTION_TIMEOUT` 1 (query timeout 30); `SQLGetInfo` stays `HYT01` under `SQL_ATTR_CONNECTION_TIMEOUT` in `ipc_deadline.rs` |
 | `get_type_info_resets_the_catalog_state` | 12 | `SQLGetTypeInfo` replaces the prepared/executed state and IRD; `SQLExecute` is `HY010`; the 19-column catalog is installed |
 | `diag_header_fields_ignore_rec_number` | 13 | `SQL_DIAG_NUMBER`, `SQL_DIAG_RETURNCODE`, `SQL_DIAG_CURSOR_ROW_COUNT`, and `SQL_DIAG_ROW_COUNT` ignore `RecNumber`; `SQL_DIAG_CURSOR_ROW_COUNT`/`SQL_DIAG_ROW_COUNT` on non-statement handles are `SQL_ERROR` |
 | `set_pos_position_keeps_the_rowset_start` | 14 | After `SQL_POSITION` on row 2 of a 3-row rowset, `SQL_ATTR_ROW_NUMBER` is 2; `SQL_REFRESH` with `RowNumber` 1 refreshes absolute row 1 (the rowset's first row) and `SQL_ATTR_ROW_NUMBER` becomes 1; `SQL_REFRESH` with `RowNumber` 2 refreshes absolute row 2 and `SQL_ATTR_ROW_NUMBER` becomes 2 |
 
-Scenario 11 waits out the mock's 2 s bounded hold after each `HYT00` and uses a
-fresh environment for the `SQLDescribeParam` phase, because the mock fixes its
-mode per process and keeps the data slot until the timed-out handler returns.
+Scenario 11 waits out the mock's 2 s bounded hold after each timed-out call and
+uses a fresh environment for the `SQLDescribeParam` phase, because the mock
+fixes its mode per process and keeps the data slot until the timed-out handler
+returns.
 
 ## Replay plan
 
@@ -396,7 +413,7 @@ Per-scenario outcome:
 | `failed_fetch_still_sets_the_fetch_family` | host-only tooling | red: a failed fetch clears `fetch_mode` to `None` | **green** |
 | `param_data_validation_does_not_mutate_need_data` | host-only tooling | red: the rejected call takes the state out | **green** |
 | `row_number_in_s7_invalid_row_is_hy109` | host-only tooling | red: returns `SQL_SUCCESS`/1 instead of `HY109` | **green** |
-| `catalog_and_describe_param_use_query_timeout` | host-only tooling | red: catalog/describe-param use connection timeout (`HYT01`) | **green** |
+| `catalog_uses_query_timeout_and_describe_param_uses_connection_timeout` | host-only tooling | red: `SQLDescribeParam` is governed by `SQL_ATTR_QUERY_TIMEOUT` and reports `HYT00`, not `SQL_ATTR_CONNECTION_TIMEOUT`/`HYT01` | **green** |
 | `get_type_info_resets_the_catalog_state` | host-only tooling | red: the need-data gate is missing; the state reset is pinned | **green** |
 | `diag_header_fields_ignore_rec_number` | host-only tooling | red: `SQL_DIAG_ROW_COUNT` is treated as a record field | **green** |
 | `set_pos_position_keeps_the_rowset_start` | host-only tooling | red: `SQL_POSITION` moves `RowsetPosition`, so `SQL_REFRESH` with `RowNumber` 1 refreshes absolute row 2 | **green** |
@@ -406,15 +423,22 @@ Per-scenario outcome:
 - **`wire-protocol.md` wording (divergence 11).** `.claude/rules/wire-protocol.md`
   says "`SQL_ATTR_CONNECTION_TIMEOUT` for catalog and information calls". The
   ODBC reference gives catalog functions `HYT00` (query timeout) and `HYT01`
-  (connection timeout), and the task requires catalog functions and
-  `SQLDescribeParam` to use `SQL_ATTR_QUERY_TIMEOUT`. The rule's wording should
-  be updated to "information calls" only; the host behavior follows the
-  reference. `SQLGetInfo` stays on `SQL_ATTR_CONNECTION_TIMEOUT`.
-- **`SQLDescribeParam` timeout SQLSTATE.** The reference page lists `HYT01`
-  (connection timeout) for `SQLDescribeParam` and does not list `HYT00`. The
-  task requires `SQLDescribeParam` to use `SQL_ATTR_QUERY_TIMEOUT` (`HYT00`).
-  The test pins `HYT00` per the task; the reference's `HYT01`-only listing is
-  recorded here for the architect.
+  (connection timeout); catalog functions use `SQL_ATTR_QUERY_TIMEOUT`, while
+  `SQLDescribeParam` and `SQLGetInfo` stay on `SQL_ATTR_CONNECTION_TIMEOUT`.
+  The rule's wording should be updated to "`SQLDescribeParam` and information
+  calls"; the host behavior follows the reference.
+- **`SQLDescribeParam` timeout SQLSTATE — resolved.** The reference page lists
+  `HYT01` (connection timeout, tied to `SQLSetConnectAttr`,
+  `SQL_ATTR_CONNECTION_TIMEOUT`) for `SQLDescribeParam` and does not list
+  `HYT00`. ADR 0007 and the frozen phase-7 deadline table
+  (`docs/test-specs/phase-7/grpc-only-slice2-deadlines.md`) already assign
+  describe requests to `SQL_ATTR_CONNECTION_TIMEOUT`/`HYT01`. The architect
+  decision resolves `DEF-2026-12-19-sql-describe-param-timeout-sqlstate`:
+  `SQLDescribeParam` uses the DBC `SQL_ATTR_CONNECTION_TIMEOUT` deadline and
+  reports `HYT01` on expiry. Catalog functions keep
+  `SQL_ATTR_QUERY_TIMEOUT`/`HYT00` (their reference pages list `HYT00`);
+  `SQLGetInfo` stays on connection timeout/`HYT01`. The architect records the
+  decision in `docs/deferred/`.
 - **`SQLGetDiagField` header fields (divergence 13).** The reference says
   header fields ignore `RecNumber` and that `SQL_DIAG_ROW_COUNT` and
   `SQL_DIAG_CURSOR_ROW_COUNT` on a non-statement handle are `SQL_ERROR`. The
