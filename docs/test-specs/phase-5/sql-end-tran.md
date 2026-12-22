@@ -962,9 +962,11 @@ through the DLL.
       (-1), `SQLCloseCursor` `SQL_SUCCESS`. `SQLPrepare(stmt, "select
       customer_id, name from customers order by customer_id")` ->
       `SQL_SUCCESS`; `SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_ROLLBACK)` ->
-      `SQL_SUCCESS`; `SQLExecute(stmt)` -> `SQL_SUCCESS`; `SQLNumResultCols`
-      2; `SQLCloseCursor` `SQL_SUCCESS`. `SQLDisconnect(dbc)` -> `SQL_SUCCESS`;
-      free STMT, DBC, ENV.
+      `SQL_SUCCESS`; `SQLExecute(stmt)` -> `SQL_SUCCESS` (opens a
+      transaction); `SQLNumResultCols` 2; `SQLCloseCursor` `SQL_SUCCESS`;
+      `SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT)` -> `SQL_SUCCESS` (ends the
+      transaction so the disconnect is not `25000`); `SQLDisconnect(dbc)` ->
+      `SQL_SUCCESS`; free STMT, DBC, ENV.
   19. **`SQL_NEED_DATA` `HY010` gate (DBC and ENV).** Fresh ENV with DBC A and
       DBC B, connect both, set both OFF. DBC A: allocate STMT A;
       `SQLBindParameter(stmt_a, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR,
@@ -1110,11 +1112,13 @@ through the DLL.
       `SQL_SUCCESS_WITH_INFO`/`01002`; the connection is torn down locally (a
       follow-up `SQLEndTran` -> `SQL_ERROR`/`08003`); free. Timeout: fresh
       ENV/DBC with
-      `MOCK_SIDECAR_MODE=hang-disconnect`; connect, set OFF, execute, set
+      `MOCK_SIDECAR_MODE=hang-disconnect`; connect, set OFF, set
       `SQL_ATTR_CONNECTION_TIMEOUT=1`, `SQLDisconnect` -> `SQL_ERROR`/`HYT01`;
       the connection stays active (wait for the bounded hold to release, raise
       the timeout above the hold, and retry `SQLDisconnect` -> `SQL_SUCCESS`);
-      free.
+      free. No execute: the observing path is taken whenever the mirror is Off,
+      even with no transaction open, so the retry succeeds without a mock
+      exception (`hang-disconnect` is a slow normal disconnect).
 - **Mock tests** (`test-harness/src/bin/mock_sidecar/mod.rs`): hello
   `supports_transactions` with/without the host request bit (bit 23 only when
   the mode and host bit 17 are set; `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1`
@@ -1136,7 +1140,8 @@ through the DLL.
   `08003`; no transaction support active -> `HYC00`), and `disconnect` `25000`
   (incomplete transaction with autocommit OFF; the connection and its
   attribute store stay intact on `25000`; a successful disconnect keeps the
-  existing behavior).
+  existing behavior; `hang-disconnect` is a slow normal disconnect that holds
+  the reply and then applies the normal contract, with no `25000` exception).
 - **Harness tests** (`test-harness/tests/connection_attributes.rs`): the
   transaction-mode attribute and `SQLEndTran` behavior through the DLL;
   `test-harness/tests/server_operation_enum.rs` updates its governed copy and
