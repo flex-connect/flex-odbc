@@ -2390,9 +2390,10 @@ pub unsafe extern "system" fn SQLNumParams(
 /// retained a successful direct execute (before any prepare/execute, after its
 /// direct cursor is closed, or after a failed direct execute) is
 /// `SQL_ERROR`/`HY010`; a parameter number below 1 is `07009` and a number the
-/// sidecar does not report is mapped from its reply. A stale handle or
-/// disconnected connection is `SQL_INVALID_HANDLE`, and null output pointers
-/// are guarded.
+/// sidecar does not report is mapped from its reply. The request is bounded by
+/// the connection's `SQL_ATTR_CONNECTION_TIMEOUT` deadline and a missed
+/// deadline is `SQL_ERROR`/`HYT01`. A stale handle or disconnected connection
+/// is `SQL_INVALID_HANDLE`, and null output pointers are guarded.
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLDescribeParam(
     statement_handle: SQLHSTMT,
@@ -2483,7 +2484,7 @@ fn describe_param(
                 parameter_number: u32::from(parameter_number),
             })
         },
-        stmt.attributes().query_timeout(),
+        dbc.attributes().connection_timeout(),
     ) {
         Ok(response::Body::DescribeParam(reply)) if reply.success => match reply.parameter {
             Some(parameter) => match parameter_metadata(parameter) {
@@ -2536,7 +2537,7 @@ fn describe_param(
                 &dbc,
                 Err(request_failure(
                     error,
-                    SqlState::TimeoutExpired,
+                    SqlState::ConnectionTimeoutExpired,
                     SqlState::CommunicationLinkFailure,
                     "",
                 )),

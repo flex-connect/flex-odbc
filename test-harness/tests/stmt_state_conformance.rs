@@ -1656,11 +1656,12 @@ fn row_number_in_s7_invalid_row_is_hy109() {
 }
 
 // -------------------------------------------------------------------------
-// 11. Catalog and SQLDescribeParam use SQL_ATTR_QUERY_TIMEOUT
+// 11. Catalog uses SQL_ATTR_QUERY_TIMEOUT; SQLDescribeParam uses
+//     SQL_ATTR_CONNECTION_TIMEOUT
 // -------------------------------------------------------------------------
 
 #[test]
-fn catalog_and_describe_param_use_query_timeout() {
+fn catalog_uses_query_timeout_and_describe_param_uses_connection_timeout() {
     let config = SidecarConfig::new(mock());
     config.set_mode("hang-get-tables");
     let env = alloc_env();
@@ -1729,8 +1730,9 @@ fn catalog_and_describe_param_use_query_timeout() {
     // a fresh process with the new mode.
     wait_for_exit(pid);
 
-    // SQLDescribeParam uses the query timeout too. The mock fixes its mode per
-    // process, so this phase needs a fresh environment.
+    // SQLDescribeParam uses the DBC connection timeout, not the query timeout.
+    // The mock fixes its mode per process, so this phase needs a fresh
+    // environment.
     config.set_mode("hang-describe-param");
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -1743,7 +1745,34 @@ fn catalog_and_describe_param_use_query_timeout() {
         "prepare: {}",
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
+
+    // A short query timeout does not govern SQLDescribeParam: the connection
+    // timeout is 30 s and the mock releases after its 2 s hold.
+    assert_eq!(
+        set_connect_attr(dbc, SQL_ATTR_CONNECTION_TIMEOUT, 30 as SQLPOINTER, 0),
+        SQL_SUCCESS
+    );
     assert_eq!(set_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 1), SQL_SUCCESS);
+    let started = std::time::Instant::now();
+    let (return_code, _, _, _, _) = describe_param(stmt, 1);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "SQLDescribeParam is not bounded by SQL_ATTR_QUERY_TIMEOUT: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "the describe-param call took {:?}",
+        started.elapsed()
+    );
+
+    // A connection timeout expires SQLDescribeParam with HYT01.
+    assert_eq!(
+        set_connect_attr(dbc, SQL_ATTR_CONNECTION_TIMEOUT, 1 as SQLPOINTER, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(set_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 30), SQL_SUCCESS);
     let started = std::time::Instant::now();
     let (return_code, _, _, _, _) = describe_param(stmt, 1);
     assert_eq!(
@@ -1752,14 +1781,14 @@ fn catalog_and_describe_param_use_query_timeout() {
     );
     assert!(
         started.elapsed() < std::time::Duration::from_secs(10),
-        "the describe-param deadline took {:?}",
+        "the connection deadline took {:?}",
         started.elapsed()
     );
     expect_sqlstate(
         SQL_HANDLE_STMT,
         stmt,
-        "HYT00",
-        "SQLDescribeParam query deadline",
+        "HYT01",
+        "SQLDescribeParam connection deadline",
     );
 
     // Wait out the mock's bounded hold before teardown.

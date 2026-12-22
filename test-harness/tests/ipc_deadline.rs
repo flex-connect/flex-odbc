@@ -237,10 +237,11 @@ fn query_timeout_catalog_reports_hyt00_on_the_statement() {
     config.clear_mode();
 }
 
-/// `SQLDescribeParam` expires under `SQL_ATTR_QUERY_TIMEOUT` with `HYT00` on
-/// the statement. A connection timeout does not become its source.
+/// `SQLDescribeParam` expires under the DBC `SQL_ATTR_CONNECTION_TIMEOUT` with
+/// `HYT01` on the statement. The statement's query timeout does not become its
+/// source.
 #[test]
-fn query_timeout_describe_param_reports_hyt00_on_the_statement() {
+fn connection_timeout_describe_param_reports_hyt01_on_the_statement() {
     let config = SidecarConfig::new(mock());
     config.set_mode("hang-describe-param");
 
@@ -257,7 +258,7 @@ fn query_timeout_describe_param_reports_hyt00_on_the_statement() {
     );
 
     assert_eq!(
-        set_connect_attribute(dbc, SQL_ATTR_CONNECTION_TIMEOUT, 30),
+        set_connect_attribute(dbc, SQL_ATTR_CONNECTION_TIMEOUT, 1),
         SQL_SUCCESS
     );
     let stmt = allocate_stmt(dbc);
@@ -269,7 +270,7 @@ fn query_timeout_describe_param_reports_hyt00_on_the_statement() {
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
     assert_eq!(
-        set_stmt_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 1),
+        set_stmt_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 30),
         SQL_SUCCESS
     );
 
@@ -281,14 +282,14 @@ fn query_timeout_describe_param_reports_hyt00_on_the_statement() {
     );
     assert!(
         started.elapsed() < Duration::from_secs(10),
-        "the query deadline took {:?}",
+        "the connection deadline took {:?}",
         started.elapsed()
     );
     expect_sqlstate(
         SQL_HANDLE_STMT,
         stmt,
-        "HYT00",
-        "SQLDescribeParam query deadline",
+        "HYT01",
+        "SQLDescribeParam connection deadline",
     );
 
     config.clear_mode();
