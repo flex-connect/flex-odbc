@@ -10,8 +10,9 @@ use crate::parameter_baselines::ParameterCase;
 use crate::query_baseline_replay::fetch_rows;
 use crate::query_baselines::compare_rows;
 use crate::{
-    DriverApi, SQL_ATTR_ODBC_VERSION, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NTS,
-    SQL_OV_ODBC3, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLHANDLE, SQLINTEGER, SQLLEN,
+    DEFAULT_PARAMETERS_CONNECTION_STRING, DriverApi, SQL_ATTR_ODBC_VERSION, SQL_HANDLE_DBC,
+    SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NTS, SQL_OV_ODBC3, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
+    SQLHANDLE, SQLINTEGER, SQLLEN,
 };
 
 /// One parameter case's result.
@@ -25,16 +26,30 @@ pub fn run_parameter_cases(
     driver: &dyn DriverApi,
     cases: &[ParameterCase],
 ) -> Vec<ParameterOutcome> {
+    run_parameter_cases_with(driver, cases, DEFAULT_PARAMETERS_CONNECTION_STRING)
+}
+
+/// Run every parameter case against one driver with a configured connection
+/// string.
+pub fn run_parameter_cases_with(
+    driver: &dyn DriverApi,
+    cases: &[ParameterCase],
+    connection_string: &str,
+) -> Vec<ParameterOutcome> {
     cases
         .iter()
         .map(|case| ParameterOutcome {
             name: case.name.clone(),
-            result: run_case(driver, case),
+            result: run_case(driver, case, connection_string),
         })
         .collect()
 }
 
-fn run_case(driver: &dyn DriverApi, case: &ParameterCase) -> Result<(), String> {
+fn run_case(
+    driver: &dyn DriverApi,
+    case: &ParameterCase,
+    connection_string: &str,
+) -> Result<(), String> {
     let mut env: SQLHANDLE = std::ptr::null_mut();
     let mut dbc: SQLHANDLE = std::ptr::null_mut();
     let mut stmt: SQLHANDLE = std::ptr::null_mut();
@@ -58,7 +73,8 @@ fn run_case(driver: &dyn DriverApi, case: &ParameterCase) -> Result<(), String> 
         if return_code != SQL_SUCCESS {
             return Err(format!("SQLAllocHandle(DBC) returned {return_code}"));
         }
-        let mut input = b"DSN=parameters;\0".to_vec();
+        let mut input = connection_string.as_bytes().to_vec();
+        input.push(0);
         let mut output = [0u8; 128];
         let (return_code, _) = driver.driver_connect(dbc, &mut input, &mut output);
         if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {

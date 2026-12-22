@@ -10,6 +10,71 @@ implement is in
 cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--case <name>]... [--scenario <name>]... [--strict-acceptance] [--sidecar <command>]...
 ```
 
+Connection strings are configurable per tier for real-driver runs:
+
+- `--connection-string <string>` — base connection string for every tier.
+- `--lifecycle-connection-string <string>`, `--replay-connection-string <string>`,
+  `--queries-connection-string <string>`, `--parameters-connection-string <string>`
+  — per-tier overrides. The query, parameter, and replay flags require their
+  tier (the unified run or the matching tier alias).
+- `--dsn-key KEY=VALUE` — repeatable; adds or replaces a key in the base
+  connection string (ASCII case-insensitive key, later duplicates win). The
+  value is never echoed in errors.
+- `--user-dsn <name>` — installs a per-user DSN named `<name>` under an
+  isolated `FLEX_ODBC_ODBCINI_ROOT` root, seeded from the base connection
+  string after `--dsn-key` (excluding `DSN`/`DRIVER`; `Driver` is the base's
+  non-empty `DRIVER`, else `flex-odbc`), and uses `DSN=<name>;` as the base.
+  The name follows the host's DSN-name rules.
+- Environment variables `FLEX_ODBC_HARNESS_CONNECTION_STRING` and
+  `FLEX_ODBC_HARNESS_LIFECYCLE_CONNECTION_STRING`,
+  `FLEX_ODBC_HARNESS_REPLAY_CONNECTION_STRING`,
+  `FLEX_ODBC_HARNESS_QUERIES_CONNECTION_STRING`, and
+  `FLEX_ODBC_HARNESS_PARAMETERS_CONNECTION_STRING` supply the same inputs; an
+  empty value counts as unset.
+
+Precedence per tier: tier CLI flag, tier environment variable, base CLI
+`--connection-string`, base environment variable, tier default (`DSN=mock;` for
+lifecycle, `DSN=replay;` for replay, `DSN=queries;` for queries,
+`DSN=parameters;` for parameters). Connection-string flags and env values are
+invalid with `--dm`. Connection values and credentials are never printed.
+
+The lifecycle body runs mock-shaped assertions (exact connection-string echo,
+redacted report line, non-ASCII DSN, truncated echo, `SQLDescribeParam` shape,
+`SQLConnect` success) only for the in-process CSV path, the mock in library
+`run_commands`, or a `--sidecar` whose executable stem is
+`flex-odbc-mock-sidecar` (case-insensitive, optional `.exe`). Every other
+sidecar runs real-driver mode: connect and `SQLConnect` accept
+`SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO`, a completed connection string must be
+non-empty, and the `SQLConnect` step is skipped when the configured lifecycle
+string has no `DSN`. Host-owned checks (`08002`, `HY010`, `08003`, `08001`,
+`IM002`) stay unconditional.
+
+### Authentication keys
+
+There are no `--auth` flags: authentication is expressed in the connection
+string, which is passed verbatim to `SQLDriverConnect`; credential keys ride
+verbatim and are never logged.
+
+| Family | Connection-string keys | Required sidecar capability |
+| --- | --- | --- |
+| Basic | `UID` + `PWD` | none |
+| UID-only | `UID` | none |
+| Anonymous | none | none |
+| Bearer | `AccessToken` | `supports_auth_material` |
+| API key | `ApiKey`, optional `ApiKeyName` | `supports_auth_material` |
+| OAuth2 | `OAuth2AccessToken`, `OAuth2RefreshToken`, `OAuth2ClientSecret` | `supports_auth_material`; `OAuth2RefreshToken` stays host-side only; refresh requires `supports_auth_refresh` on both peers; provider configuration is sidecar-owned via `supports_auth_config`/`auth_config` |
+| Integrated | `Trusted_Connection` or `Integrated Security` truthy | `supports_auth_material` + `supports_integrated_auth` |
+| Certificate | `CertificateStore`, `CertificateThumbprint`, `CertificateFile`, `CertificateKeyFile`, `CertificatePassword` | `supports_auth_material` + `supports_certificate_auth` |
+
+Removed keys are `IM001`: `ApiKeyFile`, `ApiKeyEnv`, `ApiKeyLocation`,
+`BearerToken`, `BearerTokenFile`, `BearerTokenEnv`, `OAuth2AccessTokenFile`,
+`OAuth2AccessTokenEnv`, `OAuth2RefreshTokenFile`, `OAuth2RefreshTokenEnv`,
+`OAuth2CaFile`, `OAuth2CaCert`. Sidecar-owned OAuth2 provider keys are also
+`IM001`: `OAuth2Preset`, `OAuth2Flow`, `OAuth2ClientId`, `OAuth2ClientAuth`,
+`OAuth2DiscoveryUrl`, `OAuth2Issuer`, `OAuth2AuthorizationEndpoint`,
+`OAuth2TokenEndpoint`, `OAuth2DeviceAuthorizationEndpoint`, `OAuth2Scope`,
+`OAuth2RedirectUri`, `OAuth2HttpTimeoutMs`, `OAuth2InteractiveTimeoutMs`.
+
 With no tier flag the run is unified: one invocation runs the lifecycle (step
 0) and then every tier, in order — the captured function-baseline replay, the
 query tier, and the parameter tier.
