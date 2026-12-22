@@ -1198,8 +1198,9 @@ detected conflicting paths.
   event. The repair architect is the authority: it may fix the failure itself
   or spawn `task-tester`, `task-coder`, and `task-reviewer`; it fast-forwards
   the branch, merge-forwards `origin/main`, runs the full D3 gate, commits the
-  fix, and checkpoints `reviewed` with `-Notes`. It does not push, open a PR,
-  or merge. The budget is one repair per distinct failure signature, with a
+  fix, checkpoints `review-fix-done` (recording the fix commit so the
+  reviewer-tree guard accepts the repair tip), and checkpoints `reviewed` with
+  `-Notes`. It does not push, open a PR, or merge. The budget is one repair per distinct failure signature, with a
   hard cap of three, counted only from `architect-repair` events and
   independent of `conflict_repair_attempts` and `pr-repair`. The same
   fingerprint is refused (`this failure signature was already repaired`), so a

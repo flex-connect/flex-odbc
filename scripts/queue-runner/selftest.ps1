@@ -3985,6 +3985,7 @@ Done.
     Assert-TrTrue ($repairBrief -match '(?m)^.*samples/.*task-coder.*$') 'triage-repair-brief-agent' 'the repair brief names task-coder for samples/'
     Assert-TrTrue ($repairBrief -match 'scripts/') 'triage-repair-brief-agent' 'the repair brief names the scripts/ limit'
     Assert-TrTrue ($repairBrief -match 'docs/') 'triage-repair-brief-agent' 'the repair brief names the docs/ limit'
+    Assert-TrTrue ($repairBrief -match 'review-fix-done') 'triage-repair-brief-agent' 'the repair brief instructs checkpointing review-fix-done so the repair commit is recorded'
     Write-Host 'PASS triage-repair-brief-agent'
 }
 
@@ -4433,6 +4434,18 @@ function Invoke-FixtureFreezeSelfTests {
         $r = Test-ReviewerTreeUnchanged $reviewFixTask $reviewFixRepo
         Assert-FfTrue $r.Ok 'reviewer-tree-review-fix-done' ("expected the recorded review-fix commit to pass; got Ok=$($r.Ok) Reason=$($r.Reason)")
         Write-Host 'PASS reviewer-tree-review-fix-done'
+
+        # A delivery repair records architect-repair, then the repair architect
+        # commits the fix and checkpoints review-fix-done (recording the commit)
+        # before reviewed. The guard accepts the repair tip.
+        $repairFlowTask = New-FfTask 'architect-repair-flow' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewFixInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'architect-repair'; detail = 'architect repair 1/3: checks failed' },
+            [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'architect: fixed; gate pass'; commit = $reviewFixTip }
+        )
+        $r = Test-ReviewerTreeUnchanged $repairFlowTask $reviewFixRepo
+        Assert-FfTrue $r.Ok 'reviewer-tree-architect-repair-flow' ("expected the repair fix commit to pass; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-architect-repair-flow'
 
         # A stale runner's reviewer-tree-violation event recorded after the
         # review-fix-done does not invalidate the recorded fix commit: the

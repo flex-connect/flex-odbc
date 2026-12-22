@@ -46,8 +46,10 @@ Repair procedure, in $script:RepoRoot:
    recur. Do not change behavior, spec, baseline, protocol, or wire
    expectations.
 6. Run the full D3 gate once: .\scripts\gate.ps1 -Base origin/main
-7. Commit the fix yourself, then checkpoint stage 'reviewed' with -Notes
-   recording the repair and the gate result.
+7. Commit the fix yourself, then checkpoint 'review-fix-done' with -Detail
+   'architect: <repair summary>; gate <result>' (it records the fix commit so
+   the reviewer-tree guard accepts the repair tip), then checkpoint stage
+   'reviewed' with -Notes recording the repair and the gate result.
 
 The runner delivered an early PR already; do not push, open a PR, or merge. The
 runner delivers after 'reviewed'. If the fix cannot stay minimal, or it would
