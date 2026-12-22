@@ -1346,6 +1346,7 @@ mod tests {
             supports_certificate_auth: true,
             supports_get_info_advertisement: true,
             supports_parameter_arrays: true,
+            supports_transactions: true,
         })
     }
 
@@ -1381,6 +1382,7 @@ mod tests {
                 supports_txn_capable: false,
                 supports_get_info_advertisement: false,
                 supports_parameter_arrays: false,
+                supports_transactions: false,
                 get_info_values: Vec::new(),
                 unimplemented_functions: Vec::new(),
             })),

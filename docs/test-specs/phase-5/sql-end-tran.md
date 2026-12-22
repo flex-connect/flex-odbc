@@ -388,12 +388,12 @@ two-phase commit); a sidecar-supplied value passes through.
 
 **ENV scope.** Snapshot the live DBC handles in ascending handle-id order
 without holding a registry or object lock across a round trip; resolve each
-fresh before its turn. Skip unconnected DBCs, DBCs whose mirror is `On`, and
-DBCs whose sidecar is not transaction-capable. If none is eligible (empty ENV,
-config-failed ENV, or only ineligible connections), clear the ENV diagnostics
-and return `SQL_SUCCESS` with no request. Otherwise send one `EndTranRequest`
-per eligible connection sequentially through its own connection-scoped path
-and deadline:
+fresh before its turn and skip one that was freed or disconnected meanwhile.
+Skip unconnected DBCs, DBCs whose mirror is `On`, and DBCs whose sidecar is
+not transaction-capable. If none is eligible (empty ENV, config-failed ENV, or
+only ineligible connections), clear the ENV diagnostics and return
+`SQL_SUCCESS` with no request. Otherwise send one `EndTranRequest` per eligible
+connection sequentially through its own connection-scoped path and deadline:
 
 - An eligible connection with a statement in `SQL_NEED_DATA` gets no request
   and counts as a per-connection `HY010` failure; the fan-out continues.
@@ -443,17 +443,25 @@ deliberately blocking: it waits behind another connection's in-flight request
 on the environment's data slot and can return `HYT01` where the notification
 path would return `SQL_SUCCESS`. A reply `success = false,
 sql_state = "25000"` (an incomplete transaction: not committed or rolled back
-with `SQLEndTran`) returns `SQL_ERROR`/`25000` on the DBC and keeps the
-connection connected with its statements, descriptors, transaction, and mirror
-unchanged. Any other failure reply keeps the existing `01002` teardown rule; a
-missed deadline is `HYT01` with the connection active; a successful disconnect
-tears down and resets the mirror to On. Every other connection (mirror `On` or
-not transaction-capable) keeps the notification-only path and behavior
-unchanged.
+with `SQLEndTran`) returns `SQL_ERROR`/`25000` on the DBC with the sidecar's
+message and keeps the connection connected with its statements, descriptors,
+transaction, and mirror unchanged (Off or Unknown); a repeated disconnect is
+still `25000` until `SQLEndTran` or an OFF→ON set ends the transaction. Any
+other failure reply (including a `28000` on the observing path) keeps the
+existing `01002` teardown rule; a transport failure tears down locally with
+`01002` and shuts the sidecar down if the transport has not already; a missed
+deadline is `HYT01` with the connection active; a successful disconnect tears
+down and resets the mirror to On. Every other connection (mirror `On` or not
+transaction-capable) keeps the notification-only path and behavior unchanged;
+a `25000` reply on that path (a sidecar contract violation, since no
+transaction can be active) remains `01002`.
 
 **InfoTypes.** `SQL_TXN_CAPABLE` keeps the ADR 0027 mechanism: a
 transaction-capable sidecar answers 1–4 and the host reports it; an
-autocommit-only sidecar answers `SQL_TC_NONE` or withholds bit 19.
+autocommit-only sidecar answers `SQL_TC_NONE` or withholds bit 19. The two
+hello bits are independent: bit 23 without bit 19 is execution-capable but
+reports the `SQL_TC_NONE` fallback; bit 19 without bit 23 reports 1–4 while
+`SQL_AUTOCOMMIT_OFF` is refused locally and `SQLEndTran` no-ops.
 `SQL_SQL_CONFORMANCE` stays the host-owned `SQL_SC_SQL92_ENTRY` constant for
 every DBC (including before connect). With a transaction-capable sidecar the
 `SQL_TXN_CAPABLE` SQL-92 sentence is satisfied; the SQL-92 Entry requirements
@@ -464,7 +472,9 @@ deviation stands. `SQL_DEFAULT_TXN_ISOLATION` (26) and
 not host-owned, and require an open connection (`08003` before connect);
 `SQL_ATTR_TXN_ISOLATION` stays sidecar-owned forwarded, and a
 transaction-capable sidecar answers `HY011` for an isolation change while a
-transaction is open.
+transaction is open. The mock's transaction mode keeps the isolation policy:
+`SQL_TXN_READ_COMMITTED` is accepted, the other three defined levels are
+`HYC00`, and an out-of-set value is `HY024`.
 
 ## Scenarios
 
@@ -493,11 +503,11 @@ noted.
 | `end_tran_null_handle` | A null token is `SQL_INVALID_HANDLE` with no diagnostic. | none / dm | 11 |
 | `end_tran_freed_handle` | Freed DBC and ENV tokens are `SQL_INVALID_HANDLE` with no diagnostic. | none / dm | 11 |
 | `end_tran_precedence` | Invalid token beats `HY092`/`HY012`; `HY092` beats `HY012`; `HY012` beats `08003`. | none / portable | 12 |
-| `end_tran_need_data_hy010` | A DBC with a statement in `SQL_NEED_DATA` is `SQL_ERROR`/`HY010` before any request (ADR 0036 adds this to both layers; shipped test step added in Slice 1). | none / portable | 12 |
+| `end_tran_need_data_hy010` | A DBC with a statement in `SQL_NEED_DATA` is `SQL_ERROR`/`HY010` before any request (ADR 0036 adds this to both layers; shipped test step 13 added in Slice 1). | none / portable | 13 |
 | `end_tran_preserves_open_cursor` | An open cursor, its position, `SQLNumResultCols`, `SQLRowCount`, and `SQLGetData` survive commit/rollback. | none / portable | 7 |
 | `end_tran_preserves_prepared_state` | A prepared statement stays prepared and re-executes without `SQLPrepare`. | none / portable | 8 |
-| `end_tran_diagnostics` | Success clears the resolved handle; `HY012`/`HY092` post on it; invalid handles post nothing. | none / portable | 13 |
-| `end_tran_get_functions` | Id 1005 is `SQL_TRUE`; the ODBC3 bit is set; `set_bits` 56; the ODBC2 array and `SQL_API_SQLTRANSACT` (23) are unchanged. | none / portable | 14 |
+| `end_tran_diagnostics` | Success clears the resolved handle; `HY012`/`HY092` post on it; invalid handles post nothing. | none / portable | 14 |
+| `end_tran_get_functions` | Id 1005 is `SQL_TRUE`; the ODBC3 bit is set; `set_bits` is unchanged (currently 64); the ODBC2 array and `SQL_API_SQLTRANSACT` (23) are unchanged (currently 45 represented ids). | none / portable | 15 |
 | `end_tran_export_surface` | `SQLEndTran` is in the exported-symbols list and the DLL export table; `SQLTransact` is not exported. | none / portable | 1 |
 
 The mechanical replay rules apply to `ScenarioDefinition`s only, so these rows
@@ -509,8 +519,10 @@ pinned flex/portable set do not change.
 These rows are the contract for the follow-up implementation and are not yet
 exercised by the shipped ABI test. They use the mock in transaction mode
 (`MOCK_SIDECAR_TRANSACTIONS=1`, host bit 17 advertised) unless the row names a
-fixture. `replay` is `none`; `portability` is `portable` except the one
-Driver-Manager-gated row.
+fixture. `replay` is `none`; `portability` is `portable` for every row (the
+`HY012`/`HY092`/`HY010` checks are host-enforced for direct-FFI callers even
+where the reference marks them (DM), and no forwarding row is a
+Driver-Manager-gated invalid-handle case).
 
 | Scenario | What it proves | Replay / portability | Owner |
 |---|---|---|---|
@@ -518,29 +530,35 @@ Driver-Manager-gated row.
 | `end_tran_forward_rollback_manual` | `SQL_ROLLBACK` sends `end_tran` rollback and returns `SQL_SUCCESS`. | none / portable | ABI + unit |
 | `end_tran_forward_autocommit_on_no_wire` | Mirror ON sends no `end_tran` and returns `SQL_SUCCESS` even when the sidecar is transaction-capable. | none / portable | ABI + unit |
 | `end_tran_forward_capability_absent_no_wire` | Sidecar without bit 23 keeps the local no-op and refuses autocommit OFF locally with `HYC00` (no request; mirror and pre-connect record unchanged). | none / portable | ABI + unit |
-| `end_tran_forward_autocommit_off_gate_pre_connect` | A pre-connect OFF on a non-capable effective session is `HYC00` at set time with no request; if the default session is capable but the bound session at connect is not, replay rejects the recorded OFF with `HYC00` and fails the connect. | none / portable | ABI + unit |
-| `end_tran_forward_autocommit_off_then_on_commits` | `SQLSetConnectAttr(AUTOCOMMIT, OFF)` stores OFF (getter returns OFF); setting ON commits and returns ON; the mirror follows only successful sets and is On/Off/Unknown. | none / portable | ABI |
+| `end_tran_forward_autocommit_off_gate_pre_connect` | A pre-connect OFF on a non-capable effective session is `HYC00` at set time with no request; if the default session is capable but the bound session at connect is not, replay rejects the recorded OFF with `HYC00` and fails the connect; a host-only config-failed ENV skips the gate and maps `08S01`. | none / portable | ABI + unit |
+| `end_tran_forward_autocommit_off_then_on_commits` | `SQLSetConnectAttr(AUTOCOMMIT, OFF)` stores OFF (getter returns OFF); setting ON commits and returns ON; the mirror follows only successful sets and is On/Off/Unknown; it resets to On on teardown and transparent reopen. | none / portable | ABI + unit |
 | `end_tran_forward_unknown_mirror_forwards` | A timed-out, cancelled, transport-failed, or malformed `SQL_AUTOCOMMIT` set leaves the mirror Unknown; `SQLEndTran` forwards `end_tran` and `SQLDisconnect` takes the observing path. | none / portable | unit |
-| `end_tran_forward_failure_reply` | A failure reply (`40001`/`HYC00`) is `SQL_ERROR` with the sidecar SQLSTATE and diagnostics on the DBC. | none / portable | ABI + unit |
-| `end_tran_forward_no_data_malformed` | `NO_DATA`, a non-operation reply, or a malformed body is `SQL_ERROR`/`HY000`; the session stays usable. | none / portable | ABI + unit |
-| `end_tran_forward_timeout` | A missed `SQL_ATTR_CONNECTION_TIMEOUT` deadline is `SQL_ERROR`/`HYT01`; the session stays usable. | none / portable | unit |
-| `end_tran_forward_cancel_hy008` | A cancelled forward request (`IpcError::Cancelled` or a sidecar `HY008` reply) is `SQL_ERROR`/`HY008`; the transaction outcome is unknown and the mirror is unchanged. | none / portable | unit |
-| `end_tran_forward_transport_failure` | A transport failure is `SQL_ERROR`/`08007` (outcome unknown) and shuts the sidecar down. | none / portable | unit |
+| `end_tran_forward_warning_reply` | A `SUCCESS_WITH_INFO` reply is `SQL_SUCCESS_WITH_INFO` with the reply's SQLSTATE (default `01000`) and diagnostics on the DBC. | none / portable | unit |
+| `end_tran_forward_failure_reply` | A failure reply (`40001`/`40002`/`HYC00`/`25S01`–`25S03`, or empty SQLSTATE -> `HY000`) is `SQL_ERROR` with the sidecar SQLSTATE and diagnostics on the DBC; `status = ERROR` with `success = true` and `status = SUCCESS` with `success = false` are `SQL_ERROR`. | none / portable | ABI + unit |
+| `end_tran_forward_no_data_malformed` | `NO_DATA` (`MOCK_SIDECAR_END_TRAN_NO_DATA=1`), a non-operation reply (`MOCK_SIDECAR_END_TRAN_UNEXPECTED=1`), or a malformed body is `SQL_ERROR`/`HY000`; the session stays usable. | none / portable | ABI + unit |
+| `end_tran_forward_timeout` | A missed `SQL_ATTR_CONNECTION_TIMEOUT` deadline (`MOCK_SIDECAR_MODE=hang-end-tran`) is `SQL_ERROR`/`HYT01`; the session stays usable. | none / portable | ABI + unit |
+| `end_tran_forward_cancel_hy008` | A cancelled forward request (`IpcError::Cancelled` via `MOCK_SIDECAR_MODE=cancel-end-tran`, or a sidecar `HY008` reply) is `SQL_ERROR`/`HY008`; the transaction outcome is unknown and the mirror is unchanged. | none / portable | ABI + unit |
+| `end_tran_forward_transport_failure` | A transport failure (`MOCK_SIDECAR_MODE=die-after-execute`) is `SQL_ERROR`/`08007` (outcome unknown) and shuts the sidecar down. | none / portable | ABI + unit |
 | `end_tran_forward_need_data_hy010` | A DBC with a statement in `SQL_NEED_DATA` is `SQL_ERROR`/`HY010` before any request, on both the shipped and forward paths. | none / portable | ABI + unit |
 | `end_tran_forward_env_fan_out` | ENV scope sends one request per eligible DBC in ascending handle-id order, skips unconnected/autocommit-ON/non-capable DBCs, and returns `SQL_SUCCESS`. | none / portable | ABI + unit |
 | `end_tran_forward_env_partial_failure` | One connection fails and the others succeed: ENV returns `SQL_ERROR` with the first failure on the ENV, each failed DBC keeps its diagnostic, and the fan-out continues. | none / portable | ABI + unit |
-| `end_tran_forward_env_need_data` | An eligible ENV connection with a statement in `SQL_NEED_DATA` gets no request, counts as a per-connection `HY010` failure, and the fan-out continues. | none / portable | unit |
+| `end_tran_forward_env_need_data` | An eligible ENV connection with a statement in `SQL_NEED_DATA` gets no request, counts as a per-connection `HY010` failure, and the fan-out continues. | none / portable | ABI + unit |
 | `end_tran_forward_env_transport_per_session` | A transport failure posts `08007` on that DBC, skips later DBCs bound to the same failed session (each gets `08007`), and continues with DBCs bound to other sessions. | none / portable | unit |
 | `end_tran_forward_env_warning` | A connection warns and none fails: ENV returns `SQL_SUCCESS_WITH_INFO` with the first warning on the ENV. | none / portable | unit |
-| `end_tran_forward_env_no_eligible` | ENV with only autocommit-ON/unconnected connections, an empty ENV, or a config-failed ENV returns `SQL_SUCCESS` with no request. | none / portable | ABI + unit |
+| `end_tran_forward_env_warning_and_error` | A warning on one connection and a failure on another: ENV returns `SQL_ERROR`; the failure takes precedence. | none / portable | unit |
+| `end_tran_forward_env_cancel_continues` | A cancelled per-connection request is `HY008` on that DBC and the fan-out continues. | none / portable | unit |
+| `end_tran_forward_env_malformed_continues` | A malformed/unexpected per-connection reply is `HY000` on that DBC and the fan-out continues. | none / portable | unit |
+| `end_tran_forward_env_no_eligible` | ENV with only autocommit-ON/unconnected/non-capable connections, an empty ENV, or a config-failed ENV returns `SQL_SUCCESS` with no request. | none / portable | ABI + unit |
 | `end_tran_forward_preserves_cursor_and_prepared` | Forwarded commit/rollback leaves the host cursor position, buffered page, prepared state, and bindings unchanged; the sidecar preserves its snapshot. | none / portable | ABI |
-| `end_tran_disconnect_active_transaction_25000` | `SQLDisconnect` with autocommit OFF and an incomplete transaction returns `SQL_ERROR`/`25000`, keeps the connection and transaction active, and a later commit + disconnect succeeds. | none / portable | ABI |
+| `end_tran_disconnect_active_transaction_25000` | `SQLDisconnect` with autocommit OFF and an incomplete transaction returns `SQL_ERROR`/`25000` with the sidecar's message, keeps the connection, statements, descriptors, transaction, and mirror active, and a later commit/rollback/OFF→ON + disconnect succeeds. | none / portable | ABI |
 | `end_tran_disconnect_observing_path_blocking` | The manual-commit disconnect uses the observing request path (`request_with_connection`); it waits behind an in-flight request on the data slot and can return `HYT01` where the notification path returns `SQL_SUCCESS`. | none / portable | unit |
-| `end_tran_disconnect_other_failure_01002` | Any other disconnect failure reply (including a `28000` on the observing path) keeps `SQL_SUCCESS_WITH_INFO`/`01002` and local teardown. | none / portable | unit |
-| `end_tran_isolation_change_open_txn_hy011` | `SQLSetConnectAttr(TXN_ISOLATION, ...)` while a transaction is open is `SQL_ERROR`/`HY011` in transaction mode. | none / portable | ABI |
-| `end_tran_txn_capable_reported` | Transaction mode reports `SQL_TXN_CAPABLE` 1 (`SQL_TC_DML`) by default and the `MOCK_SIDECAR_TXN_CAPABLE` override; the host returns it; `SQL_SQL_CONFORMANCE` stays `SQL_SC_SQL92_ENTRY`. | none / portable | ABI |
+| `end_tran_disconnect_other_failure_01002` | Any other disconnect failure reply (including a `28000` on the observing path), a transport failure, or a `25000` on the notification path keeps `SQL_SUCCESS_WITH_INFO`/`01002` and local teardown (transport failure also shuts the sidecar down). | none / portable | ABI + unit |
+| `end_tran_isolation_change_open_txn_hy011` | `SQLSetConnectAttr(TXN_ISOLATION, ...)` while a transaction is open is `SQL_ERROR`/`HY011` in transaction mode; READ_COMMITTED is accepted, the other three defined levels are `HYC00`, and an out-of-set value is `HY024`. | none / portable | ABI |
+| `end_tran_txn_capable_reported` | Transaction mode reports `SQL_TXN_CAPABLE` 1 (`SQL_TC_DML`) by default and the `MOCK_SIDECAR_TXN_CAPABLE` override; the host returns it; `SQL_SQL_CONFORMANCE` stays `SQL_SC_SQL92_ENTRY`; InfoTypes 26/72 stay 0. | none / portable | ABI |
+| `end_tran_forward_bit23_without_bit19` | `MOCK_SIDECAR_TRANSACTIONS=1` with `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1` is execution-capable (OFF accepted, `end_tran` forwarded) while `SQL_TXN_CAPABLE` reports the `SQL_TC_NONE` fallback. | none / portable | ABI + unit |
+| `end_tran_forward_bit19_without_bit23` | A sidecar with bit 19 and InfoType 46 = 1 but no bit 23 (`MOCK_SIDECAR_TXN_CAPABLE=1`, no transaction mode) reports `SQL_TXN_CAPABLE` 1 while `SQL_AUTOCOMMIT_OFF` is refused locally with `HYC00` and `SQLEndTran` no-ops. | none / portable | ABI + unit |
 | `end_tran_old_host_request_bit_absent` | With the host request bit 17 absent, the mock answers no bit 23, refuses OFF with `HYC00`, and reports `SQL_TC_NONE`. | none / portable | mock unit |
-| `end_tran_invalid_completion_precedence` | `CompletionType` 2/-1 on a manual-commit connection is `HY012` before any request; no `SQL_COMMIT_AND_ROLLBACK` value exists. | none / dm | ABI + unit |
+| `end_tran_invalid_completion_precedence` | `CompletionType` 2/-1 on a manual-commit connection is `HY012` before any request; no `SQL_COMMIT_AND_ROLLBACK` value exists. | none / portable | ABI + unit |
 
 ## Expected outcomes
 
@@ -580,8 +598,8 @@ first `SQLGetDiagRec` record.
 | `SQLSetConnectAttr(ACCESS_MODE, 99)` -> `HY024`, then commit | connected DBC | commit `SQL_SUCCESS` | — | `SQLGetDiagRec` returns `SQL_NO_DATA` |
 | `SQLSetEnvAttr(unknown)` -> `HY092`, then `SQLEndTran(ENV)` | valid ENV | commit `SQL_SUCCESS` | — | ENV `SQLGetDiagRec` returns `SQL_NO_DATA` |
 | `SQLGetFunctions(dbc, 1005, &supported)` | connected | `SQL_SUCCESS` | — | `SQL_TRUE` |
-| `SQLGetFunctions(dbc, 999, bitmap)` | connected | `SQL_SUCCESS` | — | bit 1005 set; `set_bits` 56 |
-| `SQLGetFunctions(dbc, 0, array)` | connected | `SQL_SUCCESS` | — | `array[23]` (`SQLTransact`) is `SQL_FALSE`; represented ids stay 39 |
+| `SQLGetFunctions(dbc, 999, bitmap)` | connected | `SQL_SUCCESS` | — | bit 1005 set; `set_bits` unchanged (currently 64) |
+| `SQLGetFunctions(dbc, 0, array)` | connected | `SQL_SUCCESS` | — | `array[23]` (`SQLTransact`) is `SQL_FALSE`; represented ids unchanged (currently 45) |
 | export table | loaded DLL | — | — | `SQLEndTran` present; `SQLTransact` absent |
 
 Shipped-path sentinel: with the shipped autocommit-only sidecar, no path
@@ -602,16 +620,22 @@ transaction (a successful execute). "Diagnostic" is the first
 | `SQLEndTran(DBC, dbc, SQL_COMMIT)` | manual commit, capable, transaction open | `SQL_SUCCESS` | — | `end_tran` commit sent; transaction cleared; DBC diagnostics cleared |
 | `SQLEndTran(DBC, dbc, SQL_ROLLBACK)` | manual commit, capable, transaction open | `SQL_SUCCESS` | — | `end_tran` rollback sent; transaction cleared |
 | `SQLEndTran(DBC, dbc, SQL_COMMIT)` | manual commit, capable, no transaction open | `SQL_SUCCESS` | — | `end_tran` commit sent; sidecar answers `SUCCESS` (no-op) |
+| `SQLEndTran(DBC, dbc, SQL_ROLLBACK)` | manual commit, capable, no transaction open | `SQL_SUCCESS` | — | `end_tran` rollback sent; sidecar answers `SUCCESS` (no-op) |
 | `SQLEndTran(DBC, dbc, SQL_COMMIT)` | autocommit ON, capable | `SQL_SUCCESS` | — | no wire; DBC diagnostics cleared |
-| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | sidecar without bit 23 | `SQL_SUCCESS` | — | no wire; shipped no-op |
+| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | sidecar without bit 23 | `SQL_SUCCESS` | — | no wire; shipped no-op; DBC diagnostics cleared |
+| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | mirror Unknown, sidecar without bit 23 | `SQL_SUCCESS` | — | no wire; local no-op |
 | `SQLEndTran(DBC, dbc, SQL_COMMIT)` | sidecar bit 23 without bit 19 | `SQL_SUCCESS` | — | forwarded; `SQL_TXN_CAPABLE` reports `SQL_TC_NONE` fallback |
+| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | sidecar bit 19 without bit 23 | `SQL_SUCCESS` | — | no wire; local no-op even though `SQL_TXN_CAPABLE` reports 1–4 |
 | `SQLEndTran(DBC, dbc, 2 or -1)` | manual commit, capable | `SQL_ERROR` | `HY012` | no request; DBC diagnostic |
 | `SQLEndTran(DBC, dbc, SQL_COMMIT)` | a statement on the DBC is in `SQL_NEED_DATA` | `SQL_ERROR` | `HY010` | no request; DBC diagnostic (shipped and forward paths) |
-| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | sidecar failure reply `40001`/`HYC00` | `SQL_ERROR` | sidecar | DBC diagnostic and diagnostics |
-| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | `NO_DATA`, non-operation, malformed | `SQL_ERROR` | `HY000` | session usable |
-| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | connection timeout expires | `SQL_ERROR` | `HYT01` | session usable |
-| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | cancelled via `SQLCancelHandle(dbc)` | `SQL_ERROR` | `HY008` | transaction outcome unknown; mirror unchanged |
-| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | transport failure | `SQL_ERROR` | `08007` | sidecar shut down; outcome unknown |
+| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | sidecar `SUCCESS_WITH_INFO` reply | `SQL_SUCCESS_WITH_INFO` | reply SQLSTATE (default `01000`) | reply diagnostics on the DBC |
+| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | sidecar failure reply `40001`/`40002`/`HYC00`/`25S01`–`25S03` | `SQL_ERROR` | sidecar | DBC diagnostic and diagnostics; transaction state is the sidecar's |
+| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | sidecar failure reply with empty SQLSTATE | `SQL_ERROR` | `HY000` | DBC diagnostic |
+| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | `status = ERROR` with `success = true`, or `status = SUCCESS` with `success = false` | `SQL_ERROR` | sidecar (empty -> `HY000`) | dedicated mapping, not shared `map_reply` |
+| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | `NO_DATA` (`MOCK_SIDECAR_END_TRAN_NO_DATA=1`), non-operation (`MOCK_SIDECAR_END_TRAN_UNEXPECTED=1`), malformed | `SQL_ERROR` | `HY000` | session usable |
+| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | connection timeout expires (`MOCK_SIDECAR_MODE=hang-end-tran`) | `SQL_ERROR` | `HYT01` | session usable |
+| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | cancelled via `SQLCancelHandle(dbc)` (`MOCK_SIDECAR_MODE=cancel-end-tran`) or a sidecar `HY008` reply | `SQL_ERROR` | `HY008` | transaction outcome unknown; mirror unchanged; a retry or `SQLDisconnect` applies |
+| `SQLEndTran(DBC, dbc, SQL_COMMIT)` | transport failure (`MOCK_SIDECAR_MODE=die-after-execute`) | `SQL_ERROR` | `08007` | sidecar shut down; outcome unknown |
 | `SQLEndTran(DBC, dbc, SQL_COMMIT)` | mirror Unknown (after a timed-out set) | `SQL_SUCCESS` | — | `end_tran` forwarded (conservative routing) |
 | `SQLEndTran(ENV, env, SQL_COMMIT)` | two manual-commit capable DBCs, one autocommit ON, one unconnected | `SQL_SUCCESS` | — | two `end_tran` requests in ascending handle-id order; skipped connections untouched |
 | `SQLEndTran(ENV, env, SQL_COMMIT)` | two eligible DBCs; first fails `40001`, second succeeds | `SQL_ERROR` | `40001` on ENV | first DBC keeps its `40001`; second committed; fan-out continued |
@@ -619,21 +643,44 @@ transaction (a successful execute). "Diagnostic" is the first
 | `SQLEndTran(ENV, env, SQL_ROLLBACK)` | two eligible DBCs; first times out | `SQL_ERROR` | `HYT01` on ENV | first DBC also `HYT01`; fan-out stopped; second untouched (recorded deviation) |
 | `SQLEndTran(ENV, env, SQL_COMMIT)` | two eligible DBCs on different sessions; first transport-fails | `SQL_ERROR` | `08007` on ENV and first DBC | first session's later DBCs skipped with `08007`; other session's DBC committed |
 | `SQLEndTran(ENV, env, SQL_COMMIT)` | one eligible DBC warns, none fails | `SQL_SUCCESS_WITH_INFO` | first warning on ENV | DBC keeps its warning |
-| `SQLEndTran(ENV, env, SQL_COMMIT)` | no eligible DBC (empty, config-failed, or all autocommit ON) | `SQL_SUCCESS` | — | no request; ENV diagnostics cleared |
+| `SQLEndTran(ENV, env, SQL_COMMIT)` | one eligible DBC warns, another fails | `SQL_ERROR` | first failure on ENV | failure takes precedence; each DBC keeps its own diagnostic |
+| `SQLEndTran(ENV, env, SQL_COMMIT)` | one eligible DBC is cancelled (`HY008`) and another succeeds | `SQL_ERROR` | `HY008` on ENV and that DBC | fan-out continued; the other DBC committed |
+| `SQLEndTran(ENV, env, SQL_COMMIT)` | one eligible DBC gets a malformed/unexpected reply and another succeeds | `SQL_ERROR` | `HY000` on ENV and that DBC | fan-out continued; the other DBC committed |
+| `SQLEndTran(ENV, env, SQL_COMMIT)` | no eligible DBC (empty, config-failed, or all autocommit ON/unconnected/non-capable) | `SQL_SUCCESS` | — | no request; ENV diagnostics cleared |
+| `SQLEndTran(ENV, env, SQL_COMMIT)` | a DBC is freed or disconnected during the fan-out | `SQL_SUCCESS` | — | the freed/disconnected DBC is skipped; no request for it |
 | `SQLSetConnectAttr(AUTOCOMMIT, OFF)` | capable sidecar | `SQL_SUCCESS` | — | sidecar stores OFF; getter returns OFF; mirror Off |
 | `SQLSetConnectAttr(AUTOCOMMIT, OFF)` | sidecar without bit 23 | `SQL_ERROR` | `HYC00` | no request; mirror and pre-connect record unchanged; getter returns ON |
-| `SQLSetConnectAttr(AUTOCOMMIT, OFF)` | capable sidecar, request times out or is cancelled | `SQL_ERROR` | `HYT01` / `HY008` | mirror becomes Unknown; later `SQLEndTran` forwards |
+| `SQLSetConnectAttr(AUTOCOMMIT, OFF)` | pre-connect, default session without bit 23 | `SQL_ERROR` | `HYC00` | no request; no pre-connect record; mirror unchanged (On) |
+| `SQLSetConnectAttr(AUTOCOMMIT, OFF)` | pre-connect, capable default session, then `SQLDriverConnect` to a non-capable bound session | `SQL_ERROR` | `HYC00` | connect fails; replay rejects the recorded OFF; mirror reset On |
+| `SQLSetConnectAttr(AUTOCOMMIT, OFF)` | config-failed ENV (no session) | `SQL_ERROR` | `08S01` | gate skipped; existing no-transport mapping |
+| `SQLSetConnectAttr(AUTOCOMMIT, OFF)` | capable sidecar, request times out, is cancelled, transport-fails, or gets a malformed/unexpected reply | `SQL_ERROR` | `HYT01` / `HY008` / `08S01` / `HY000` | mirror becomes Unknown; later `SQLEndTran` forwards and `SQLDisconnect` observes |
+| `SQLSetConnectAttr(AUTOCOMMIT, OFF)` | capable sidecar, non-success reply (e.g. `HY024`/`HYC00`) | `SQL_ERROR` | sidecar | mirror unchanged (known state kept) |
+| `SQLSetConnectAttr(AUTOCOMMIT, OFF)` | pre-connect, capable default and bound session | `SQL_SUCCESS` | — | pre-connect record and mirror Off; replay succeeds; getter returns OFF |
+| `SQLSetConnectAttr(AUTOCOMMIT, OFF)` | pre-connect replay outcome unknown (timeout/cancel/transport/malformed) | `SQL_ERROR` | `HYT01` / `HY008` / `08S01` / `HY000` | mirror Unknown; connect fails |
 | `SQLSetConnectAttr(AUTOCOMMIT, ON)` | manual commit, transaction open | `SQL_SUCCESS` | — | sidecar commits and switches to ON; getter returns ON; mirror On |
+| `SQLSetConnectAttr(AUTOCOMMIT, ON)` | sidecar without bit 23 | `SQL_SUCCESS` | — | forwarded raw; sidecar accepts ON; mirror On |
 | `SQLSetConnectAttr(AUTOCOMMIT, 7)` | capable sidecar | `SQL_ERROR` | `HY024` | mirror unchanged |
-| `SQLSetConnectAttr(TXN_ISOLATION, ...)` | transaction open | `SQL_ERROR` | `HY011` | stored isolation unchanged |
-| `SQLDisconnect(dbc)` | manual commit, capable, incomplete transaction | `SQL_ERROR` | `25000` | connection, statements, descriptors, transaction, and mirror kept (Off or Unknown); observing path blocks on the data slot |
+| `SQLSetConnectAttr(TXN_ISOLATION, SQL_TXN_READ_COMMITTED)` | transaction open | `SQL_ERROR` | `HY011` | stored isolation unchanged |
+| `SQLSetConnectAttr(TXN_ISOLATION, ...)` | no transaction open | `SQL_SUCCESS` for READ_COMMITTED; `HYC00` for the other three defined levels; `HY024` for an out-of-set value | — | stored isolation unchanged on failure |
+| `SQLGetConnectAttr(AUTOCOMMIT)` | mirror Unknown | `SQL_SUCCESS` | — | forwards to the sidecar and reports its stored value (the mirror is never read) |
+| `SQLDisconnect(dbc)` | manual commit, capable, incomplete transaction | `SQL_ERROR` | `25000` | connection, statements, descriptors, transaction, and mirror kept (Off or Unknown); sidecar message posted; observing path blocks on the data slot |
+| `SQLDisconnect(dbc)` | manual commit, capable, incomplete transaction, repeated | `SQL_ERROR` | `25000` | still active; connection kept |
 | `SQLEndTran(DBC, dbc, SQL_COMMIT)` then `SQLDisconnect(dbc)` | after the `25000` reply | `SQL_SUCCESS` then `SQL_SUCCESS` | — | transaction committed; connection closed; mirror reset On |
-| `SQLDisconnect(dbc)` | manual commit, capable, no transaction open | `SQL_SUCCESS` | — | local teardown; mirror reset On |
-| `SQLDisconnect(dbc)` | other sidecar failure reply | `SQL_SUCCESS_WITH_INFO` | `01002` | local teardown (existing rule) |
-| `SQLDisconnect(dbc)` | connection timeout expires | `SQL_ERROR` | `HYT01` | connection active for retry |
+| `SQLEndTran(DBC, dbc, SQL_ROLLBACK)` then `SQLDisconnect(dbc)` | after the `25000` reply | `SQL_SUCCESS` then `SQL_SUCCESS` | — | transaction rolled back; connection closed; mirror reset On |
+| `SQLSetConnectAttr(AUTOCOMMIT, ON)` then `SQLDisconnect(dbc)` | manual commit, transaction open | `SQL_SUCCESS` then `SQL_SUCCESS` | — | ON commits; disconnect succeeds; mirror On |
+| `SQLDisconnect(dbc)` | manual commit, capable, no transaction open | `SQL_SUCCESS` | — | observing path; sidecar answers success; local teardown; mirror reset On |
+| `SQLDisconnect(dbc)` | mirror Unknown, capable | `SQL_SUCCESS` or `SQL_ERROR`/`25000` | — | observing path; 25000 if a transaction is active; mirror reset On on success |
+| `SQLDisconnect(dbc)` | mirror On, capable | `SQL_SUCCESS` | — | notification-only path; no observing request; mirror On |
+| `SQLDisconnect(dbc)` | other sidecar failure reply (including `28000` on the observing path) | `SQL_SUCCESS_WITH_INFO` | `01002` | local teardown (existing rule) |
+| `SQLDisconnect(dbc)` | mirror On or non-capable, sidecar replies `25000` | `SQL_SUCCESS_WITH_INFO` | `01002` | contract violation; notification path keeps `01002` |
+| `SQLDisconnect(dbc)` | transport failure | `SQL_SUCCESS_WITH_INFO` | `01002` | local teardown; sidecar shut down if not already |
+| `SQLDisconnect(dbc)` | connection timeout expires (`MOCK_SIDECAR_MODE=hang-disconnect`) | `SQL_ERROR` | `HYT01` | connection active for retry |
 | `SQLGetInfo(dbc, SQL_TXN_CAPABLE)` | transaction mode | `SQL_SUCCESS` | — | 1 (`SQL_TC_DML`), or the `MOCK_SIDECAR_TXN_CAPABLE` override |
+| `SQLGetInfo(dbc, SQL_TXN_CAPABLE)` | transaction mode with `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1` | `SQL_SUCCESS` | — | 0 (`SQL_TC_NONE` fallback; bit 19 absent) |
+| `SQLGetInfo(dbc, SQL_TXN_CAPABLE)` | default mock with `MOCK_SIDECAR_TXN_CAPABLE=1` (bit 19, no bit 23) | `SQL_SUCCESS` | — | 1 (reported; execution still absent) |
 | `SQLGetInfo(dbc, SQL_SQL_CONFORMANCE)` | any DBC, before or after connect | `SQL_SUCCESS` | — | 1 (`SQL_SC_SQL92_ENTRY`) |
 | `SQLGetInfo(dbc, SQL_DEFAULT_TXN_ISOLATION / SQL_TXN_ISOLATION_OPTION)` | transaction mode | `SQL_SUCCESS` | — | 0 (documented deviation; Slice 3) |
+| `SQLGetInfo(dbc, SQL_CURSOR_COMMIT_BEHAVIOR / SQL_CURSOR_ROLLBACK_BEHAVIOR)` | any DBC | `SQL_SUCCESS` | — | 2 (`SQL_CB_PRESERVE`) |
 | cursor execute/fetch then forwarded commit | manual commit, capable | `SQL_SUCCESS` | — | cursor position, page, `SQLRowCount`, prepared state, bindings unchanged |
 
 ## Replay plan
@@ -650,10 +697,44 @@ transaction (a successful execute). "Diagnostic" is the first
 - `PENDING_REPLAY` entries this spec adds or removes: **none**.
 - Per-scenario outcome: 21 of the 22 shipped rows are green in the ABI test now
   and none is pending; the `HY010` `SQL_NEED_DATA` step in
-  `end_tran_need_data_hy010` is added by Slice 1. The
-  three `dm` rows are exercised by the direct-FFI test but do not enter the
-  captured replay set. The 27 forwarding rows are the follow-up task's
-  contract and are added to the ABI test or unit tests there.
+  `end_tran_need_data_hy010` is added by Slice 1 (shipped step 13). The three
+  `dm` rows (`end_tran_type_mismatch`, `end_tran_null_handle`,
+  `end_tran_freed_handle`) are exercised by the direct-FFI test but do not
+  enter the captured replay set. The 33 forwarding rows are the follow-up
+  task's contract; each is green in the ABI test step or unit/mock test named
+  below (no `PENDING_REPLAY` entry):
+  - ABI step 17: `end_tran_forward_commit_manual`,
+    `end_tran_forward_rollback_manual`, `end_tran_forward_autocommit_on_no_wire`,
+    `end_tran_forward_autocommit_off_then_on_commits`,
+    `end_tran_isolation_change_open_txn_hy011`,
+    `end_tran_txn_capable_reported`, `end_tran_invalid_completion_precedence`.
+  - ABI step 18: `end_tran_forward_preserves_cursor_and_prepared`.
+  - ABI step 19: `end_tran_forward_need_data_hy010`,
+    `end_tran_forward_env_need_data`.
+  - ABI step 20: `end_tran_forward_env_fan_out`,
+    `end_tran_forward_env_no_eligible`.
+  - ABI step 21: `end_tran_forward_env_partial_failure` (all-eligible-fail
+    case; the first-fails/second-succeeds case is unit-tested).
+  - ABI step 22: `end_tran_forward_failure_reply`.
+  - ABI step 23: `end_tran_forward_no_data_malformed`.
+  - ABI step 24: `end_tran_forward_timeout`.
+  - ABI step 25: `end_tran_forward_cancel_hy008`.
+  - ABI step 26: `end_tran_forward_transport_failure`.
+  - ABI step 27: `end_tran_forward_capability_absent_no_wire`,
+    `end_tran_forward_autocommit_off_gate_pre_connect` (pre-connect and
+    host-only cases; the connect-replay rejection is unit-tested).
+  - ABI step 28: `end_tran_forward_bit23_without_bit19`.
+  - ABI step 29: `end_tran_forward_bit19_without_bit23`.
+  - ABI step 30: `end_tran_disconnect_active_transaction_25000`,
+    `end_tran_disconnect_other_failure_01002`.
+  - Unit only: `end_tran_forward_unknown_mirror_forwards`,
+    `end_tran_forward_warning_reply`,
+    `end_tran_forward_env_transport_per_session`,
+    `end_tran_forward_env_warning`, `end_tran_forward_env_warning_and_error`,
+    `end_tran_forward_env_cancel_continues`,
+    `end_tran_forward_env_malformed_continues`,
+    `end_tran_disconnect_observing_path_blocking`.
+  - Mock unit only: `end_tran_old_host_request_bit_absent`.
 - Assertions: direct `assert_eq!` in the ABI test for return codes and values;
   `diagnostic_state` for `08003`, `HY012`, `HY092`, and `HY010`, and for the
   forwarding SQLSTATEs (`HYC00`, `HY011`, `25000`, `HYT01`, `HY000`, `HY008`,
@@ -661,9 +742,9 @@ transaction (a successful execute). "Diagnostic" is the first
 
 ## Export and surface expectations (coder)
 
-- `sdk/abi-tests/exported-symbols.txt`: add `SQLEndTran` with **no** `direct`
-  token (the client simulator does not dispatch it). This is the 83rd symbol.
-  Do not add `SQLTransact`.
+- `sdk/abi-tests/exported-symbols.txt`: `SQLEndTran` is already present (line
+  24) with **no** `direct` token (the client simulator does not dispatch it);
+  the list has since grown to 92 symbols. Do not add `SQLTransact`.
 - `sdk/src/odbc/ffi/`: add the `SQLEndTran` export under
   `guard`/`guard_with_handle` with a `SAFETY` comment; place the behavior on
   the owning `Env`/`Dbc` (ADR 0003) and re-export it from `ffi/mod.rs`.
@@ -672,23 +753,24 @@ transaction (a successful execute). "Diagnostic" is the first
 - `sdk/src/odbc/functions.rs`: flip `SQL_API_SQLENDTRAN = 1005` to `true`
   (line 152) and add it to `exported_entrypoints_are_supported`. Leave
   `SQL_API_SQLTRANSACT = 23` `false`.
-- `test-harness/tests/connection_get_functions.rs`: `set_bits` 55 -> 56; the
-  comment "82 exported symbols over 53 supported ids" -> "83 exported symbols
-  over 54 supported ids"; add 1005 to the supported-id checks. **`represented`
-  stays 39** (see Conflicts).
+- `test-harness/tests/connection_get_functions.rs`: **no count change** — the
+  counts have moved since this spec was first drafted (now `set_bits` 64 and
+  45 represented ids; see Conflicts). Add 1005 to the supported-id checks and
+  keep the existing counts unchanged.
 - `sdk/abi-tests/tests/connect.rs`: add `EndTranFn`, the `SQL_API_SQLENDTRAN`
   constant, and `end_tran_through_the_dll`; optionally assert 1005 in
   `get_functions_through_the_dll`.
 - `scripts/test.ps1`: **no edit needed.** It reads
   `sdk/abi-tests/exported-symbols.txt` through `Read-ExportList` (line 135)
   and compares set membership with the DLL export table.
-- `docs/conformance-matrix.md`: "the 82 exports" -> 83; add an `SQLEndTran`
-  row with the validation order, the no-op contract, `08003`/`HY012`/`HY092`,
-  and the ABI test name.
-- `docs/handoff.md`: line 29 "82 exports" -> 83; add `SQLEndTran` to the
-  surface list.
-- `DEVELOPMENT.md`: line 247 "82 exports" -> 83; the ABI test count
-  (line 209) 59 -> 60 for the one new test.
+- `docs/conformance-matrix.md`: add an `SQLEndTran` row with the validation
+  order, the no-op contract, `08003`/`HY012`/`HY092`, and the ABI test name
+  (the export count has since moved past the 82 -> 83 this spec first
+  drafted; update it to the current count, not 83).
+- `docs/handoff.md`: add `SQLEndTran` to the surface list and update the
+  export count to the current value.
+- `DEVELOPMENT.md`: update the export count and the ABI test count to the
+  current values (the 82/59 figures in this spec are stale).
 - `.claude/rules/odbc-behavior.md`: the coder/architect add the behavior
   bullet (the tester does not edit `.claude/`; the lane uses an
   operator-applied draft if it cannot write `.claude/`): the shipped
@@ -711,8 +793,12 @@ One sectioned test, under `CONFIG_ENV_LOCK` + `EnvGuard` like the other
 direct-FFI tests. Resolve `SQLAllocHandle`, `SQLFreeHandle`, `SQLSetEnvAttr`,
 `SQLDriverConnect`, `SQLDisconnect`, `SQLExecDirect`, `SQLFetch`,
 `SQLGetData`, `SQLNumResultCols`, `SQLRowCount`, `SQLPrepare`, `SQLExecute`,
-`SQLSetConnectAttr`, `SQLGetDiagRec`, `SQLGetFunctions`, and `SQLEndTran`
-(`unsafe extern "system" fn(i16, SqlHandle, i16) -> SqlReturn`).
+`SQLSetConnectAttr`, `SQLGetDiagRec`, `SQLGetFunctions`, `SQLBindParameter`,
+`SQLCancelHandle`, and `SQLEndTran`
+(`unsafe extern "system" fn(i16, SqlHandle, i16) -> SqlReturn`). The
+transaction-mode section below additionally resolves `SQLGetConnectAttr` and
+`SQLGetInfo` (and `SQLParamData`/`SQLPutData` if it completes the need-data
+sequence instead of cancelling it).
 
 1. **Export surface.** The generic `exports_all_entrypoints`,
    `exports_match_the_checked_in_list`, and `export_list_is_well_formed` tests
@@ -756,16 +842,29 @@ direct-FFI tests. Resolve `SQLAllocHandle`, `SQLFreeHandle`, `SQLSetEnvAttr`,
     `SQL_INVALID_HANDLE`; freed DBC + bad `HandleType` -> `SQL_INVALID_HANDLE`;
     live DBC + bad `HandleType` + bad `CompletionType` -> `HY092`; unconnected
     DBC + valid `HandleType` + bad `CompletionType` -> `HY012` (not `08003`).
-13. **Diagnostics.** Post `HY024` on the DBC with
+13. **`SQL_NEED_DATA` `HY010` gate (shipped path).** On the connected DBC
+    `dbc_b` with the live `stmt`, bind a data-at-execution parameter:
+    `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 10, 0,
+    token, 0, &mut SQL_DATA_AT_EXEC)` -> `SQL_SUCCESS`; `SQLExecDirect(stmt,
+    "select name from customers where customer_id = ?", SQL_NTS)` ->
+    `SQL_NEED_DATA` (host-local, no request). `SQLEndTran(SQL_HANDLE_DBC,
+    dbc_b, SQL_COMMIT)` -> `SQL_ERROR`/`HY010` on the DBC, before any request;
+    `SQLEndTran(SQL_HANDLE_DBC, dbc_b, SQL_ROLLBACK)` -> the same. End the
+    sequence with `SQLCancelHandle(SQL_HANDLE_STMT, stmt)` -> `SQL_SUCCESS`
+    (or complete it with `SQLPutData` + `SQLParamData`); then
+    `SQLEndTran(SQL_HANDLE_DBC, dbc_b, SQL_COMMIT)` -> `SQL_SUCCESS` (the gate
+    is cleared). The ENV-scope need-data case is forwarding-only (step 19).
+14. **Diagnostics.** Post `HY024` on the DBC with
     `SQLSetConnectAttr(SQL_ATTR_ACCESS_MODE, 99)` and `HY092` on the ENV with
     an unknown `SQLSetEnvAttr`; a successful `SQLEndTran` on each clears that
     handle (`SQLGetDiagRec` -> `SQL_NO_DATA`). Assert `HY012`/`HY092` records
     from steps 9-10 live on the resolved handle.
-14. **`SQLGetFunctions`.** On the connected DBC, id 1005 -> `SQL_TRUE`; the
-    ODBC3 bitmap bit is set; `set_bits` is 56; the ODBC2 array entry 23
-    (`SQLTransact`) is `SQL_FALSE`. The harness
-    `connection_get_functions` pins the same counts.
-15. **Teardown.** Free the STMTs, DBCs, and ENVs; remove
+15. **`SQLGetFunctions`.** On the connected DBC, id 1005 -> `SQL_TRUE`; the
+    ODBC3 bitmap bit is set; `set_bits` is unchanged (currently 64); the ODBC2
+    array entry 23 (`SQLTransact`) is `SQL_FALSE` and the represented-id count
+    is unchanged (currently 45). The harness `connection_get_functions` pins
+    the same counts.
+16. **Teardown.** Free the STMTs, DBCs, and ENVs; remove
     `FLEX_ODBC_CONFIG`.
 
 No unit test is required beyond the `functions.rs` supported-list update for
@@ -777,30 +876,272 @@ through the DLL.
 - **Unit tests** (`sdk/src/sidecar.rs`, `sdk/src/odbc/attributes.rs`,
   `sdk/src/odbc/handles/`, `sdk/src/odbc/ffi/connection.rs`,
   `sdk/src/odbc/response.rs`): capability copy (bit 23 execution alone, bit 19
-  reporting); the local `HYC00` gate for `SQL_AUTOCOMMIT_OFF` (connected,
-  pre-connect, and connect-replay); tri-state mirror update on successful
-  set/replay, unchanged on rejection, Unknown on timeout/cancel/transport/
-  malformed, reset on teardown and `restore_connections_on`; the `HY010`
-  `SQL_NEED_DATA` gate on both layers; DBC routing and the dedicated reply
-  mapping (success, warning, failure, `NO_DATA`, malformed, unexpected body,
-  timeout, cancel `HY008`, transport `08007`); ENV fan-out order, skip set,
-  `HY010`/failure/cancel continue-on-failure, timeout stop, per-session
-  transport stop, aggregate warning/error precedence, ENV/DBC diagnostics;
-  disconnect observing path (blocking/HYT01), `25000` keeps state, other
-  failure `01002`, timeout `HYT01`.
-- **ABI test** (`sdk/abi-tests/tests/connect.rs`): add a transaction-mode
-  section under the mock with `MOCK_SIDECAR_TRANSACTIONS=1` covering the
-  forwarding scenario rows above, including `SQLSetConnectAttr(AUTOCOMMIT,
-  OFF/ON/7)`, `SQLGetConnectAttr`, `SQLEndTran` commit/rollback, the
-  `SQL_NEED_DATA` `HY010` gate, ENV fan-out with a failure fixture,
-  `SQLDisconnect` `25000`, and the capability-absent fallback. Keep the 15
-  shipped steps (plus the new `HY010` step) unchanged otherwise.
+  reporting; bit 23 without bit 19 and bit 19 without bit 23); the local
+  `HYC00` gate for `SQL_AUTOCOMMIT_OFF` (connected, pre-connect, host-only
+  config-failed `08S01`, and connect-replay rejection when the default session
+  is capable but the bound session is not); tri-state mirror update on
+  successful set/replay, unchanged on rejection, Unknown on timeout/cancel/
+  transport/malformed, reset on failed connect, release/free, successful
+  disconnect, and `restore_connections_on` (transparent reopen loses the
+  transaction and reverts to On); the mirror is never read for
+  `SQLGetConnectAttr`; the `HY010` `SQL_NEED_DATA` gate on both layers; DBC
+  routing and the dedicated reply mapping (success, warning with default
+  `01000`, failure with empty SQLSTATE -> `HY000`, `status = ERROR` with
+  `success = true`, `status = SUCCESS` with `success = false`, sidecar
+  `25S01`–`25S03`/`40001`/`40002`/`HYC00` pass-through, `NO_DATA`, malformed,
+  unexpected body, timeout, cancel `HY008` from `IpcError::Cancelled` and from
+  a sidecar `HY008` reply, transport `08007`); ENV fan-out order, skip set,
+  fresh resolution of a freed/disconnected DBC, `HY010`/failure/cancel/
+  malformed continue-on-failure, timeout stop, per-session transport stop,
+  aggregate warning/error precedence, ENV/DBC diagnostics; disconnect
+  observing path (blocking/HYT01), `25000` keeps connection/statements/
+  descriptors/transaction/mirror and posts the sidecar message, other failure
+  `01002` (including `28000`), transport failure `01002` + sidecar shutdown,
+  `25000` on the notification path `01002`, timeout `HYT01`.
+- **ABI test** (`sdk/abi-tests/tests/connect.rs::end_tran_through_the_dll`):
+  keep the 16 shipped steps unchanged; add the transaction-mode section below.
+  Setup: after the shipped teardown, set `MOCK_SIDECAR_TRANSACTIONS=1` via
+  `EnvGuard` (clear `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE`,
+  `MOCK_SIDECAR_TXN_CAPABLE`, `MOCK_SIDECAR_MODE`, `MOCK_SIDECAR_SQLSTATE`,
+  `MOCK_SIDECAR_MESSAGE`, `MOCK_SIDECAR_END_TRAN_NO_DATA`,
+  `MOCK_SIDECAR_END_TRAN_UNEXPECTED`), point `MOCK_SIDECAR_REPORT` at a temp
+  file, and resolve `SQLGetConnectAttr`, `SQLGetInfo`, `SQLCancelHandle`,
+  `SQLBindParameter` (and `SQLParamData`/`SQLPutData` if completing the
+  need-data sequence). Each fixture that changes a mock env var allocates a
+  fresh ENV (a fresh mock sidecar process reads the env at startup) and frees
+  it before the next fixture. Helper `frames("request end_tran")` counts the
+  report lines. Constants: `SQL_ATTR_AUTOCOMMIT` 102, `SQL_AUTOCOMMIT_OFF` 0,
+  `SQL_AUTOCOMMIT_ON` 1, `SQL_ATTR_TXN_ISOLATION` 108,
+  `SQL_TXN_READ_COMMITTED` 2, `SQL_TXN_SERIALIZABLE` 8,
+  `SQL_ATTR_CONNECTION_TIMEOUT` 113, `SQL_TXN_CAPABLE` 46,
+  `SQL_SQL_CONFORMANCE` 118, `SQL_DEFAULT_TXN_ISOLATION` 26,
+  `SQL_TXN_ISOLATION_OPTION` 72, `SQL_CURSOR_COMMIT_BEHAVIOR` 23,
+  `SQL_CURSOR_ROLLBACK_BEHAVIOR` 24, `SQL_TC_NONE` 0, `SQL_TC_DML` 1,
+  `SQL_SC_SQL92_ENTRY` 1, `SQL_CB_PRESERVE` 2.
+
+  17. **Capability, attributes, commit/rollback, isolation, autocommit ON
+      no-wire.** Fresh ENV/DBC, connect `DSN=mock;`. `SQLGetInfo(dbc, 46)`
+      (`u16`) -> `SQL_SUCCESS`, 1 (`SQL_TC_DML`), length 2;
+      `SQLGetInfo(dbc, 118)` (`u32`) -> `SQL_SUCCESS`, 1
+      (`SQL_SC_SQL92_ENTRY`); `SQLGetInfo(dbc, 26)` and `SQLGetInfo(dbc, 72)`
+      (`u32`) -> `SQL_SUCCESS`, 0 (documented deviation; Slice 3);
+      `SQLGetInfo(dbc, 23)` and `SQLGetInfo(dbc, 24)` (`u16`) -> `SQL_SUCCESS`,
+      2 (`SQL_CB_PRESERVE`). `SQLGetConnectAttr(dbc, 102)` -> `SQL_SUCCESS`,
+      1 (`SQL_AUTOCOMMIT_ON`) default. `SQLSetConnectAttr(dbc, 102,
+      SQL_AUTOCOMMIT_OFF)` -> `SQL_SUCCESS`; `SQLGetConnectAttr(dbc, 102)` ->
+      0; report `request set_attribute` count +1. `SQLSetConnectAttr(dbc, 102,
+      7)` -> `SQL_ERROR`/`HY024`; `SQLGetConnectAttr(dbc, 102)` still 0.
+      `SQLSetConnectAttr(dbc, 108, SQL_TXN_READ_COMMITTED)` -> `SQL_SUCCESS`;
+      `SQLSetConnectAttr(dbc, 108, SQL_TXN_SERIALIZABLE)` -> `SQL_ERROR`/
+      `HYC00`; `SQLSetConnectAttr(dbc, 108, 99)` -> `SQL_ERROR`/`HY024`.
+      Allocate STMT; `SQLExecDirect(stmt, "select customer_id, name from
+      customers order by customer_id")` -> `SQL_SUCCESS` (opens a
+      transaction); `SQLSetConnectAttr(dbc, 108, SQL_TXN_READ_COMMITTED)` ->
+      `SQL_ERROR`/`HY011`; `SQLCloseCursor(stmt)` -> `SQL_SUCCESS`.
+      `SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT)` -> `SQL_SUCCESS`; report
+      `request end_tran` count +1; DBC diagnostics cleared. Execute again;
+      `SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_ROLLBACK)` -> `SQL_SUCCESS`; report
+      `request end_tran` count +1; `SQLCloseCursor(stmt)`. `SQLEndTran(
+      SQL_HANDLE_DBC, dbc, SQL_COMMIT)` with no transaction open ->
+      `SQL_SUCCESS`; report `request end_tran` count +1 (sidecar answers
+      `SUCCESS` no-op). `SQLEndTran(SQL_HANDLE_DBC, dbc, 2)` and `-1` ->
+      `SQL_ERROR`/`HY012`; no new `request end_tran` frame. Execute again;
+      `SQLSetConnectAttr(dbc, 102, SQL_AUTOCOMMIT_ON)` -> `SQL_SUCCESS`;
+      `SQLGetConnectAttr(dbc, 102)` -> 1; report `request set_attribute` count
+      +1; `SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT)` -> `SQL_SUCCESS` with
+      no new `request end_tran` frame (mirror On -> local no-op);
+      `SQLCloseCursor(stmt)`. `SQLDisconnect(dbc)` -> `SQL_SUCCESS`; free STMT,
+      DBC, ENV.
+  18. **Cursor and prepared state preserved across forwarded commit/rollback.**
+      Fresh ENV/DBC, connect, set OFF, allocate STMT. `SQLExecDirect(stmt,
+      "select customer_id, name from customers order by customer_id")` ->
+      `SQL_SUCCESS`; `SQLFetch(stmt)` -> `SQL_SUCCESS`;
+      `SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT)` -> `SQL_SUCCESS`; assert
+      `SQLNumResultCols` 2, next `SQLFetch` `SQL_SUCCESS`, `SQLGetData` reads
+      the current row (customer_id 2, name "Bob"), `SQLRowCount` unchanged
+      (-1), `SQLCloseCursor` `SQL_SUCCESS`. `SQLPrepare(stmt, "select
+      customer_id, name from customers order by customer_id")` ->
+      `SQL_SUCCESS`; `SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_ROLLBACK)` ->
+      `SQL_SUCCESS`; `SQLExecute(stmt)` -> `SQL_SUCCESS` (opens a
+      transaction); `SQLNumResultCols` 2; `SQLCloseCursor` `SQL_SUCCESS`;
+      `SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT)` -> `SQL_SUCCESS` (ends the
+      transaction so the disconnect is not `25000`); `SQLDisconnect(dbc)` ->
+      `SQL_SUCCESS`; free STMT, DBC, ENV.
+  19. **`SQL_NEED_DATA` `HY010` gate (DBC and ENV).** Fresh ENV with DBC A and
+      DBC B, connect both, set both OFF. DBC A: allocate STMT A;
+      `SQLBindParameter(stmt_a, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR,
+      10, 0, token, 0, &mut SQL_DATA_AT_EXEC)` -> `SQL_SUCCESS`;
+      `SQLExecDirect(stmt_a, "select name from customers where customer_id =
+      ?")` -> `SQL_NEED_DATA` (no request). `SQLEndTran(SQL_HANDLE_DBC, dbc_a,
+      SQL_COMMIT)` -> `SQL_ERROR`/`HY010` on DBC A; no new `request end_tran`
+      frame. DBC B: allocate STMT B; `SQLExecDirect(stmt_b, "select
+      customer_id, name from customers order by customer_id")` ->
+      `SQL_SUCCESS` (opens a transaction); `SQLCloseCursor(stmt_b)`.
+      `SQLEndTran(SQL_HANDLE_ENV, env, SQL_COMMIT)` -> `SQL_ERROR`; ENV
+      diagnostic `HY010`; DBC A diagnostic `HY010`; report `request end_tran`
+      count +1 (only DBC B; the fan-out continued); DBC B's transaction
+      committed. `SQLCancelHandle(SQL_HANDLE_STMT, stmt_a)` -> `SQL_SUCCESS`
+      (ends the need-data sequence); `SQLEndTran(SQL_HANDLE_DBC, dbc_a,
+      SQL_COMMIT)` -> `SQL_SUCCESS` (no transaction open; sidecar answers
+      `SUCCESS` no-op); report `request end_tran` count +1. `SQLDisconnect`
+      both DBCs -> `SQL_SUCCESS`; free STMTs, DBCs, ENV.
+  20. **ENV fan-out order, skip set, and no-eligible.** Fresh ENV, report file.
+      Allocate DBC A, B, C, D in that order (ascending handle ids). Connect A,
+      B, C; leave D unconnected. Set A and B OFF; leave C autocommit ON.
+      Execute on A and B to open transactions; close cursors.
+      `SQLEndTran(SQL_HANDLE_ENV, env, SQL_COMMIT)` -> `SQL_SUCCESS`; report
+      `request end_tran` count +2 (A and B only; C and D skipped); ENV
+      diagnostics cleared. (The ascending handle-id order is asserted by the
+      unit test; the report logs only request names.) Disconnect A, B, C ->
+      `SQL_SUCCESS`; free D, C, B, A, ENV. No-eligible: fresh ENV, allocate
+      DBC, connect, leave autocommit ON; `SQLEndTran(SQL_HANDLE_ENV, env,
+      SQL_COMMIT)` -> `SQL_SUCCESS`; report `request end_tran` count +0; ENV
+      diagnostics cleared; disconnect/free. (The empty ENV and config-failed
+      ENV cases are shipped steps 6 and 2.)
+  21. **ENV failure reply (all eligible fail; each DBC keeps its diagnostic).**
+      Fresh ENV with `MOCK_SIDECAR_TRANSACTIONS=1` and the `end_tran` failure
+      fixture (`MOCK_SIDECAR_SQLSTATE=40001`, `MOCK_SIDECAR_MESSAGE=...`; see
+      Conflicts for the gating mode name). Allocate DBC A and B, connect both,
+      set both OFF, execute on both to open transactions, close cursors.
+      `SQLEndTran(SQL_HANDLE_ENV, env, SQL_COMMIT)` -> `SQL_ERROR`; ENV
+      diagnostic `40001`; DBC A and DBC B each have `40001`; report `request
+      end_tran` count +2 (the fan-out continued after the first failure); both
+      transactions remain active (the failure fixture leaves `in_transaction`
+      unchanged). `SQLDisconnect(A)` and `SQLDisconnect(B)` -> `SQL_ERROR`/
+      `25000` (transactions still active); free the DBCs and ENV. The
+      first-fails/second-succeeds partial case is unit-tested (the mock's
+      failure switch is global; see Conflicts).
+  22. **Failure reply mapping (`40001`, `HYC00`, empty SQLSTATE -> `HY000`).**
+      Fresh ENV/DBC per fixture. `MOCK_SIDECAR_SQLSTATE=40001`: connect, set
+      OFF, execute, `SQLEndTran(SQL_COMMIT)` -> `SQL_ERROR`/`40001` on the
+      DBC; the sidecar's message is posted; the transaction remains active;
+      `SQLDisconnect` -> `SQL_ERROR`/`25000`; free. `MOCK_SIDECAR_SQLSTATE=
+      HYC00`: same with `SQLEndTran(SQL_ROLLBACK)` -> `SQL_ERROR`/`HYC00`;
+      transaction remains active; disconnect -> `25000`; free.
+      `MOCK_SIDECAR_SQLSTATE=""` (empty): `SQLEndTran(SQL_COMMIT)` ->
+      `SQL_ERROR`/`HY000`; free. The dedicated mapping cases `status = ERROR`
+      with `success = true` and `status = SUCCESS` with `success = false` are
+      unit-tested (no mock fixture named in ADR 0036 §7).
+  23. **`NO_DATA` and unexpected reply -> `HY000`, session usable.** Fresh
+      ENV/DBC per fixture. `MOCK_SIDECAR_END_TRAN_NO_DATA=1`: connect, set OFF,
+      execute, `SQLEndTran(SQL_COMMIT)` -> `SQL_ERROR`/`HY000`; a follow-up
+      `SQLGetInfo(dbc, 17)` -> `SQL_SUCCESS` (session usable); free.
+      `MOCK_SIDECAR_END_TRAN_UNEXPECTED=1`: same -> `SQL_ERROR`/`HY000`;
+      follow-up `SQLGetInfo(dbc, 17)` -> `SQL_SUCCESS`; free. A malformed body
+      is unit-tested (no mock fixture named).
+  24. **Timeout `HYT01`, session usable.** Fresh ENV/DBC with
+      `MOCK_SIDECAR_MODE=hang-end-tran`. Connect; set
+      `SQL_ATTR_CONNECTION_TIMEOUT=1`; set OFF; execute (opens a transaction);
+      `SQLEndTran(SQL_COMMIT)` -> `SQL_ERROR`/`HYT01`; wait for the bounded
+      hold to release (the mock holds `end_tran` for 2 s; sleep 2.5 s or poll
+      with a deadline); assert a follow-up `SQLGetInfo(dbc, 17)` ->
+      `SQL_SUCCESS` (session usable); free.
+  25. **Cancel `HY008`, mirror unchanged.** Fresh ENV/DBC with
+      `MOCK_SIDECAR_MODE=cancel-end-tran`. Connect; set OFF; execute (opens a
+      transaction). Spawn a thread calling `SQLEndTran(SQL_HANDLE_DBC, dbc,
+      SQL_COMMIT)`; wait (bounded, e.g., poll the report for `request
+      end_tran` up to 5 s) for the request to be in flight;
+      `SQLCancelHandle(SQL_HANDLE_DBC, dbc)` -> `SQL_SUCCESS`; join the thread
+      -> `SQL_ERROR`; DBC diagnostic `HY008`; wait for the cancel hold to
+      release (750 ms); `SQLGetConnectAttr(dbc, 102)` -> 0 (mirror unchanged;
+      the getter forwards to the sidecar); free the handles. Sidecar `HY008`
+      reply:
+      fresh ENV with `MOCK_SIDECAR_TRANSACTIONS=1` and the failure fixture
+      `MOCK_SIDECAR_SQLSTATE=HY008`; connect, set OFF, execute,
+      `SQLEndTran(SQL_COMMIT)` -> `SQL_ERROR`/`HY008`; `SQLGetConnectAttr(dbc,
+      102)` -> 0; free.
+  26. **Transport failure `08007`, sidecar shut down.** Fresh ENV/DBC with
+      `MOCK_SIDECAR_MODE=die-after-execute`. Connect; set OFF; `SQLPrepare` the
+      customers query then `SQLExecute` (succeeds; the mock exits after the
+      execute reply; `die-after-execute` triggers on `execute`, not
+      `exec_direct`); `SQLEndTran(SQL_COMMIT)` -> `SQL_ERROR`/`08007`; a
+      follow-up `SQLGetInfo(dbc, 17)` -> `SQL_ERROR`/`08S01` (the sidecar is
+      shut down); free the handles.
+  27. **Capability-absent fallback unchanged (default mock).** Fresh ENV/DBC
+      with `MOCK_SIDECAR_TRANSACTIONS` removed (default mock). Connect;
+      `SQLGetInfo(dbc, 46)` -> `SQL_SUCCESS`, 0 (`SQL_TC_NONE`);
+      `SQLSetConnectAttr(dbc, 102, SQL_AUTOCOMMIT_OFF)` -> `SQL_ERROR`/
+      `HYC00`; report `request set_attribute` count +0 (the gate is local);
+      `SQLGetConnectAttr(dbc, 102)` -> 1; `SQLEndTran(SQL_HANDLE_DBC, dbc,
+      SQL_COMMIT)` -> `SQL_SUCCESS`; report `request end_tran` count +0;
+      disconnect/free. Pre-connect OFF on the default mock: allocate DBC (not
+      connected); `SQLSetConnectAttr(dbc, 102, SQL_AUTOCOMMIT_OFF)` ->
+      `SQL_ERROR`/`HYC00`; report `request set_attribute` count +0;
+      `SQLGetConnectAttr(dbc, 102)` -> 1; connect -> `SQL_SUCCESS` (no recorded
+      OFF to replay); disconnect/free. Host-only config-failed ENV:
+      `DriverConfigFixture::unusable()`, allocate ENV/DBC;
+      `SQLSetConnectAttr(dbc, 102, SQL_AUTOCOMMIT_OFF)` -> `SQL_ERROR`/`08S01`
+      (the gate is skipped; the existing no-transport mapping applies); free.
+      The default-capable/bound-not-capable connect-replay rejection is
+      unit-tested (it needs two configuration locations; see the unit test
+      plan).
+  28. **Bit 23 without bit 19 (contract-violating fixture).** Fresh ENV/DBC
+      with `MOCK_SIDECAR_TRANSACTIONS=1` and
+      `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1`. Connect; `SQLGetInfo(dbc, 46)` ->
+      `SQL_SUCCESS`, 0 (`SQL_TC_NONE` fallback; bit 19 absent); set OFF ->
+      `SQL_SUCCESS`; execute; `SQLEndTran(SQL_COMMIT)` -> `SQL_SUCCESS`;
+      report `request end_tran` count +1 (execution-capable); disconnect/free.
+  29. **Bit 19 without bit 23 (contract-violating fixture).** Fresh ENV/DBC
+      with `MOCK_SIDECAR_TRANSACTIONS` removed and
+      `MOCK_SIDECAR_TXN_CAPABLE=1` (the default mock advertises bit 19 and
+      reports 1, but bit 23 is false). Connect; `SQLGetInfo(dbc, 46)` ->
+      `SQL_SUCCESS`, 1; `SQLSetConnectAttr(dbc, 102, SQL_AUTOCOMMIT_OFF)` ->
+      `SQL_ERROR`/`HYC00`; report `request set_attribute` count +0;
+      `SQLEndTran(SQL_COMMIT)` -> `SQL_SUCCESS`; report `request end_tran`
+      count +0; disconnect/free.
+  30. **Disconnect with an active transaction (`25000`), other failure
+      `01002`, timeout `HYT01`.** Fresh ENV/DBC with
+      `MOCK_SIDECAR_TRANSACTIONS=1`. Connect; set OFF; execute (opens a
+      transaction); allocate STMT; `SQLDisconnect(dbc)` -> `SQL_ERROR`/`25000`
+      on the DBC with the sidecar's message; the connection stays connected:
+      `SQLGetConnectAttr(dbc, 102)` -> 0 (mirror Off), the STMT is still valid
+      (`SQLCloseCursor(stmt)` -> `SQL_SUCCESS`), and a second `SQLDisconnect`
+      -> `SQL_ERROR`/`25000`. Then `SQLEndTran(SQL_HANDLE_DBC, dbc,
+      SQL_COMMIT)` -> `SQL_SUCCESS`; `SQLDisconnect(dbc)` -> `SQL_SUCCESS`;
+      free. Rollback path: fresh ENV/DBC, connect, set OFF, execute,
+      `SQLDisconnect` -> `25000`; `SQLEndTran(SQL_ROLLBACK)` -> `SQL_SUCCESS`;
+      `SQLDisconnect` -> `SQL_SUCCESS`; free. OFF→ON path: fresh ENV/DBC,
+      connect, set OFF, execute, `SQLSetConnectAttr(dbc, 102,
+      SQL_AUTOCOMMIT_ON)` -> `SQL_SUCCESS` (commits); `SQLDisconnect` ->
+      `SQL_SUCCESS`; free. No transaction open: fresh ENV/DBC, connect, set
+      OFF, `SQLDisconnect` -> `SQL_SUCCESS` (observing path; sidecar answers
+      success); free. Other failure reply: fresh ENV/DBC with
+      `MOCK_SIDECAR_MODE=disconnect-fail` (the existing fixture replies
+      `HY000`; it does not read `MOCK_SIDECAR_SQLSTATE`, so the `28000` case
+      is unit-tested); connect, set OFF, execute, `SQLDisconnect` ->
+      `SQL_SUCCESS_WITH_INFO`/`01002`; the connection is torn down locally (a
+      follow-up `SQLEndTran` -> `SQL_ERROR`/`08003`); free. Timeout: fresh
+      ENV/DBC with
+      `MOCK_SIDECAR_MODE=hang-disconnect`; connect, set OFF, set
+      `SQL_ATTR_CONNECTION_TIMEOUT=1`, `SQLDisconnect` -> `SQL_ERROR`/`HYT01`;
+      the connection stays active (wait for the bounded hold to release, raise
+      the timeout above the hold, and retry `SQLDisconnect` -> `SQL_SUCCESS`);
+      free. No execute: the observing path is taken whenever the mirror is Off,
+      even with no transaction open, so the retry succeeds without a mock
+      exception (`hang-disconnect` is a slow normal disconnect).
 - **Mock tests** (`test-harness/src/bin/mock_sidecar/mod.rs`): hello
-  `supports_transactions` with/without the host request bit, `request_name`
-  `"end_tran"`, unimplemented-function mapping, attribute policy in and out of
-  transaction mode, `in_transaction` transitions, `end_tran` fixtures (shared
-  `MOCK_SIDECAR_SQLSTATE`/`MESSAGE`, `hang-end-tran`, `NO_DATA`, `UNEXPECTED`),
-  and `disconnect` `25000`.
+  `supports_transactions` with/without the host request bit (bit 23 only when
+  the mode and host bit 17 are set; `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1`
+  withholds bit 19 while bit 23 stays set; with the mode on and the host bit
+  false the session behaves as default), `request_name` `"end_tran"`,
+  unimplemented-function mapping, attribute policy in and out of transaction
+  mode (`SQL_AUTOCOMMIT_OFF` accepted/stored in the mode, `HYC00` out of it;
+  `SQL_AUTOCOMMIT_ON` commits and clears `in_transaction`; `SQL_ATTR_TXN_ISOLATION`
+  READ_COMMITTED accepted, the other three defined levels `HYC00`, out-of-set
+  `HY024`, `HY011` while `in_transaction`), `in_transaction` transitions (a
+  successful execute/exec-direct in manual-commit mode sets it; `end_tran`
+  commit/rollback clears it; a commit/rollback failure fixture leaves it
+  unchanged), `end_tran` fixtures (`MOCK_SIDECAR_MODE=end-tran-fail` with the
+  shared `MOCK_SIDECAR_SQLSTATE`/`MESSAGE` — the `<operation>-fail` convention;
+  see Conflicts — `MOCK_SIDECAR_MODE=hang-end-tran`,
+  `MOCK_SIDECAR_END_TRAN_NO_DATA=1`,
+  `MOCK_SIDECAR_END_TRAN_UNEXPECTED=1`; `END_TRAN_OPERATION_UNSPECIFIED`/
+  unknown -> `HY012`; unknown connection id `HY000`; closed connection
+  `08003`; no transaction support active -> `HYC00`), and `disconnect` `25000`
+  (incomplete transaction with autocommit OFF; the connection and its
+  attribute store stay intact on `25000`; a successful disconnect keeps the
+  existing behavior; `hang-disconnect` is a slow normal disconnect that holds
+  the reply and then applies the normal contract, with no `25000` exception).
 - **Harness tests** (`test-harness/tests/connection_attributes.rs`): the
   transaction-mode attribute and `SQLEndTran` behavior through the DLL;
   `test-harness/tests/server_operation_enum.rs` updates its governed copy and
@@ -814,13 +1155,54 @@ through the DLL.
 
 - **Plan count conflict: the ODBC2 array count does not move.** The brief says
   "the ODBC2 array supported count 39 -> 40". The checked-in code says
-  otherwise: `test-harness/tests/connection_get_functions.rs:196-198` asserts
-  "Only the supported ids below 100 are representable in this array" and
-  `assert_eq!(represented, 39)`. `SQL_API_SQLENDTRAN` is 1005 (above 100), so
-  the ODBC2 array cannot represent it (the same rule already excludes
-  `SQL_API_SQLCANCELHANDLE` 1550). The correct expectation is **39
-  unchanged**; changing it to 40 would fail. This spec pins 39. The architect
-  should correct the brief; no behavior is in question.
+  otherwise: `test-harness/tests/connection_get_functions.rs` asserts "Only
+  the supported ids below 100 are representable in this array" and pins the
+  represented count. `SQL_API_SQLENDTRAN` is 1005 (above 100), so the ODBC2
+  array cannot represent it (the same rule already excludes
+  `SQL_API_SQLCANCELHANDLE` 1550). The counts have since moved with later
+  functions: the current code has `set_bits` 64 and 45 represented ids, and
+  `sdk/abi-tests/tests/connect.rs::end_tran_through_the_dll` asserts those
+  values. The correct expectation is **unchanged**; this spec pins "unchanged
+  (currently 64/45)". The architect should correct the brief; no behavior is
+  in question.
+- **Mock fixture gaps (ADR 0036 §7 names no fixture for these).** The ABI
+  steps above use only fixtures ADR 0036 §7 names or the existing generic
+  modes (`cancel-end-tran`, `hang-disconnect`, `die-after-execute`,
+  `disconnect-fail`). The following cases have no named mock fixture and are
+  unit-tested (or need a fixture the coder adds; the architect decides):
+  (a) the gating mode name for the `end_tran` failure reply — ADR 0036 §7
+  names `MOCK_SIDECAR_SQLSTATE`/`MESSAGE` but no mode; the existing convention
+  is `<operation>-fail` (`end-tran-fail`), which step 21/22/25 assume;
+  (b) a per-connection failure fixture (the failure switch is global, so the
+  first-fails/second-succeeds ENV partial case is unit-tested);
+  (c) a warning reply (`SUCCESS_WITH_INFO`) fixture;
+  (d) a malformed `end_tran` body fixture;
+  (e) a fixture for `status = ERROR` with `success = true` and `status =
+  SUCCESS` with `success = false`;
+  (f) the default-capable/bound-not-capable connect-replay rejection (needs
+  two configuration locations);
+  (g) the Unknown mirror observing path (the mock's `hang-set-attribute`
+  would also hang the `SQL_ATTR_CONNECTION_TIMEOUT` set, so the ABI test
+  cannot reach it) and the mirror On notification path;
+  (h) `25000` on the notification path (`01002`), `SQLDisconnect` transport
+  failure (`01002` + sidecar shutdown), and `28000` on the observing path
+  (`01002`) — the existing `disconnect-fail` fixture replies `HY000` and does
+  not read `MOCK_SIDECAR_SQLSTATE`, so ABI step 30 covers `disconnect-fail`
+  and the timeout; the `28000`, notification-path, and transport cases are
+  unit-tested;
+  (i) the ENV fan-out ascending handle-id order (the report logs request
+  names only), the freed/disconnected-during-fan-out case, the per-session
+  transport stop, and the ENV warning+error aggregate — unit-tested;
+  (j) the `SQL_NEED_DATA` gate on ENV scope with a config-failed or empty ENV
+  — unit-tested.
+- **`SQLDisconnect` `25000` keeps the connection and its children.** The
+  reference says the connection remains connected; this spec pins that the
+  connection, its statements and descriptors, the open transaction, and the
+  autocommit mirror all stay intact, and the sidecar's message is posted on
+  the DBC. A repeated `SQLDisconnect` returns `25000` again; a commit/rollback
+  or `SQL_AUTOCOMMIT_ON` then lets `SQLDisconnect` succeed. The reference is
+  silent on the mirror and on the repeated call, so this is a host choice
+  consistent with the reference's "remains connected".
 - **`08003` is marked (DM) in the reference.** The host enforces it directly
   for direct-FFI callers, as it already does for `SQLGetInfo`'s pre-connect
   `08003` and `SQLDisconnect`. This is a host choice, not a capture conflict.

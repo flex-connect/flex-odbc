@@ -186,6 +186,7 @@ impl SessionHandler for TestSession {
                         supports_txn_capable: false,
                         supports_get_info_advertisement: false,
                         supports_parameter_arrays: false,
+                        supports_transactions: false,
                         get_info_values: Vec::new(),
                         unimplemented_functions: Vec::new(),
                     }),
@@ -320,6 +321,7 @@ fn hello(request_id: u64) -> Request {
             supports_type_info: false,
             supports_get_info_advertisement: true,
             supports_parameter_arrays: true,
+            supports_transactions: true,
         }),
     )
 }
@@ -1678,6 +1680,16 @@ fn enumerate_request(request_id: u64, connection_id: u64) -> Request {
     )
 }
 
+fn end_tran_request(request_id: u64, connection_id: u64) -> Request {
+    request(
+        request_id,
+        request::Body::EndTran(flex_odbc_proto::EndTranRequest {
+            connection_id,
+            operation: flex_odbc_proto::EndTranOperation::Commit as i32,
+        }),
+    )
+}
+
 fn enumerate_reply(response: &Response) -> &EnumerateResponse {
     match &response.body {
         Some(response::Body::Enumerate(enumerate)) => enumerate,
@@ -2003,11 +2015,12 @@ fn new_governed_operations_carry_their_context() {
             set_pos_request(1, 5, 9),
             more_results_request(2, 5, 9),
             enumerate_request(3, 6),
+            end_tran_request(4, 7),
         ],
     );
     assert!(responses.iter().all(|response| operation(response).success));
     let contexts = policy.contexts();
-    assert_eq!(contexts.len(), 3);
+    assert_eq!(contexts.len(), 4);
     assert_eq!(contexts[0].operation, Operation::SetPos);
     assert_eq!(contexts[0].connection_id, Some(5));
     assert_eq!(contexts[0].statement_id, Some(9));
@@ -2017,6 +2030,9 @@ fn new_governed_operations_carry_their_context() {
     assert_eq!(contexts[2].operation, Operation::Enumerate);
     assert_eq!(contexts[2].connection_id, Some(6));
     assert_eq!(contexts[2].statement_id, None);
+    assert_eq!(contexts[3].operation, Operation::EndTran);
+    assert_eq!(contexts[3].connection_id, Some(7));
+    assert_eq!(contexts[3].statement_id, None);
 }
 
 #[test]

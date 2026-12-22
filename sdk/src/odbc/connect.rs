@@ -15,6 +15,7 @@ use std::time::Duration;
 use flex_odbc_proto::{
     AllocConnectRequest, AttributeScope, AuthMaterial, ConnectRequest, FreeConnectRequest,
     OAuth2Provider, OperationResponse, SetAttributeRequest, request, response,
+    set_attribute_request,
 };
 
 use crate::config::{RegistryLocation, select_driver_identifier};
@@ -22,6 +23,7 @@ use crate::connstr::ConnectionString;
 use crate::error::{ConfigError, IpcError};
 use crate::oauth::ConnectCancel;
 use crate::oauth::cache::CacheKey;
+use crate::odbc::attributes::AutocommitMirror;
 use crate::odbc::auth;
 use crate::odbc::diag::{SqlState, unexpected_reply_message};
 use crate::odbc::error::{Fate, OdbcError, SqlOk, finish, finish_dbc, finish_session};
@@ -398,6 +400,25 @@ fn connect_forwarded_with_deadline(
     allow_interactive: bool,
     login_deadline: Option<Duration>,
 ) -> SQLRETURN {
+    // A connect attempt starts from the autocommit-ON mirror; only a
+    // successful replay can move it, and a failed connect resets it to On
+    // unless the replay outcome was unknown (ADR 0036).
+    dbc.attributes().reset_autocommit();
+    let return_code = connect_forwarded_inner(dbc, forwarded, allow_interactive, login_deadline);
+    if !matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO)
+        && dbc.attributes().autocommit() != AutocommitMirror::Unknown
+    {
+        dbc.attributes().reset_autocommit();
+    }
+    return_code
+}
+
+fn connect_forwarded_inner(
+    dbc: &Connection,
+    forwarded: &str,
+    allow_interactive: bool,
+    login_deadline: Option<Duration>,
+) -> SQLRETURN {
     let env = dbc.env().clone();
     let location = resolve_connection_location(forwarded);
     let target_session = match session_for_connect(dbc, &env, &location) {
@@ -643,6 +664,26 @@ fn replay_pre_connect_attributes(
     login_deadline: Option<Duration>,
 ) -> Result<(), SQLRETURN> {
     for (attribute, value) in dbc.pre_connect_attributes() {
+        let autocommit_value = if attribute == SQL_ATTR_AUTOCOMMIT {
+            match &value {
+                set_attribute_request::Value::Integer(raw) => Some(*raw as isize),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        // A recorded `SQL_AUTOCOMMIT_OFF` cannot be replayed onto a bound
+        // session that lacks the execution capability (ADR 0036).
+        if autocommit_value == Some(SQL_AUTOCOMMIT_OFF)
+            && !session.capabilities().supports_transactions
+        {
+            dbc.diags().set(
+                SqlState::OptionalFeatureNotImplemented,
+                0,
+                "Optional feature not implemented: the sidecar does not support transactions",
+            );
+            return Err(SQL_ERROR);
+        }
         let reply = env.request_with_connection_then_on(
             session,
             dbc,
@@ -671,19 +712,31 @@ fn replay_pre_connect_attributes(
                     }
                     return Err(SQL_ERROR);
                 }
+                if let Some(value) = autocommit_value {
+                    dbc.attributes().record_autocommit(value);
+                }
             }
             Ok(response::Body::Operation(operation)) => {
                 let return_code = handle_operation(dbc.diags(), &operation);
                 if !matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
                     return Err(SQL_ERROR);
                 }
+                if let Some(value) = autocommit_value {
+                    dbc.attributes().record_autocommit(value);
+                }
             }
             Ok(_) => {
+                if autocommit_value.is_some() {
+                    dbc.attributes().record_autocommit_unknown();
+                }
                 dbc.diags()
                     .unexpected_reply(SqlState::GeneralError, "set_attribute");
                 return Err(SQL_ERROR);
             }
             Err(error) => {
+                if autocommit_value.is_some() {
+                    dbc.attributes().record_autocommit_unknown();
+                }
                 return Err(finish_session(
                     dbc.diags(),
                     session,
@@ -1185,6 +1238,7 @@ mod tests {
                             supports_txn_capable: false,
                             supports_get_info_advertisement: false,
                             supports_parameter_arrays: false,
+                            supports_transactions: false,
                             get_info_values: Vec::new(),
                             unimplemented_functions: Vec::new(),
                         })
@@ -1919,7 +1973,10 @@ mod tests {
         fail_alloc_connect: AtomicBool,
         fail_connect: AtomicBool,
         reject_set_attribute: AtomicBool,
+        unexpected_set_attribute: AtomicBool,
+        fail_set_attribute_transport: AtomicBool,
         hello_failure: AtomicBool,
+        supports_transactions: AtomicBool,
     }
 
     struct KeyState {
@@ -2066,6 +2123,14 @@ mod tests {
         ) -> Result<TonicResponse<Response>, Status> {
             let request = request.into_inner();
             let request_id = request.request_id;
+            if matches!(&request.body, Some(request::Body::SetAttribute(_)))
+                && self
+                    .flags
+                    .fail_set_attribute_transport
+                    .load(Ordering::SeqCst)
+            {
+                return Err(Status::unavailable("set_attribute transport failure"));
+            }
             let body = {
                 let mut state = self.state.lock_recover();
                 match request.body {
@@ -2077,6 +2142,10 @@ mod tests {
                         response::Body::Hello(HelloResponse {
                             version: PROTOCOL_VERSION,
                             implementation: "key-test".to_owned(),
+                            supports_transactions: self
+                                .flags
+                                .supports_transactions
+                                .load(Ordering::SeqCst),
                             ..Default::default()
                         })
                     }
@@ -2135,6 +2204,8 @@ mod tests {
                                 error_message: "attribute rejected".to_owned(),
                                 ..Default::default()
                             })
+                        } else if self.flags.unexpected_set_attribute.load(Ordering::SeqCst) {
+                            response::Body::Hello(HelloResponse::default())
                         } else {
                             response::Body::Attribute(AttributeResponse {
                                 success: true,
@@ -2192,16 +2263,30 @@ mod tests {
         key.write_value(REGISTRY_TRANSPORT_TLS_SERVER_NAME, "localhost");
     }
 
+    #[derive(Clone, Copy)]
+    struct ProbeSpec<'a> {
+        name: &'a str,
+        base_id: u64,
+        supports_transactions: bool,
+    }
+
     fn install_probe(
         target: &impl ValueWriter,
         identity: &TlsIdentity,
         token: &Path,
-        name: &str,
-        base_id: u64,
+        spec: ProbeSpec<'_>,
         servers: &mut Vec<TestServer>,
         probes: &mut BTreeMap<String, KeyProbe>,
     ) {
+        let ProbeSpec {
+            name,
+            base_id,
+            supports_transactions,
+        } = spec;
         let flags = Arc::new(KeyFlags::default());
+        flags
+            .supports_transactions
+            .store(supports_transactions, Ordering::SeqCst);
         let state = Arc::new(Mutex::new(KeyState {
             frames: Vec::new(),
             next_connection_id: base_id,
@@ -2253,8 +2338,11 @@ mod tests {
                 &key,
                 &identity,
                 &token,
-                "flex-odbc",
-                100,
+                ProbeSpec {
+                    name: "flex-odbc",
+                    base_id: 100,
+                    supports_transactions: false,
+                },
                 &mut servers,
                 &mut probes,
             );
@@ -2263,8 +2351,44 @@ mod tests {
                 &alt,
                 &identity,
                 &token,
-                "flex-odbc-alt",
-                200,
+                ProbeSpec {
+                    name: "flex-odbc-alt",
+                    base_id: 200,
+                    supports_transactions: false,
+                },
+                &mut servers,
+                &mut probes,
+            );
+            Self::with_parts(key, token, identity, roots, temp, servers, probes)
+        }
+
+        fn new_with_transactions(default_supports: bool, alt_supports: bool) -> Self {
+            let (identity, roots, temp, token) = Self::base_parts();
+            let key = TestDriverKey::new();
+            let mut servers = Vec::new();
+            let mut probes = BTreeMap::new();
+            install_probe(
+                &key,
+                &identity,
+                &token,
+                ProbeSpec {
+                    name: "flex-odbc",
+                    base_id: 100,
+                    supports_transactions: default_supports,
+                },
+                &mut servers,
+                &mut probes,
+            );
+            let alt = key.create_subkey("flex-odbc-alt");
+            install_probe(
+                &alt,
+                &identity,
+                &token,
+                ProbeSpec {
+                    name: "flex-odbc-alt",
+                    base_id: 200,
+                    supports_transactions: alt_supports,
+                },
                 &mut servers,
                 &mut probes,
             );
@@ -2280,8 +2404,11 @@ mod tests {
                 &key,
                 &identity,
                 &token,
-                "flex-odbc",
-                100,
+                ProbeSpec {
+                    name: "flex-odbc",
+                    base_id: 100,
+                    supports_transactions: false,
+                },
                 &mut servers,
                 &mut probes,
             );
@@ -2355,8 +2482,11 @@ mod tests {
                 &subkey,
                 &self.identity,
                 &self.token,
-                name,
-                base_id,
+                ProbeSpec {
+                    name,
+                    base_id,
+                    supports_transactions: false,
+                },
                 &mut self.servers,
                 &mut self.probes,
             );
@@ -2694,7 +2824,7 @@ mod tests {
 
     #[test]
     fn connect_replays_pre_connect_forwarded_attributes_in_order() {
-        let fixture = KeyFixture::new();
+        let fixture = KeyFixture::new_with_transactions(true, true);
         assert_eq!(
             fixture.set_attribute(SQL_ATTR_ACCESS_MODE, 1),
             SQL_SUCCESS,
@@ -2954,7 +3084,7 @@ mod tests {
 
     #[test]
     fn connect_records_only_pre_connect_forwarded_sets_and_clears_on_dbc_free() {
-        let mut fixture = KeyFixture::new();
+        let mut fixture = KeyFixture::new_with_transactions(true, false);
         fixture
             .default_probe()
             .flags
@@ -3532,5 +3662,124 @@ mod tests {
         assert!(fixture.bound_to_default());
         assert_eq!(fixture.dbc.connection_id().get(), 100);
         assert_eq!(fixture.default_probe().connect_count(), 0);
+    }
+
+    #[test]
+    fn connect_replay_rejects_recorded_autocommit_off_without_the_transaction_capability() {
+        let fixture = KeyFixture::new_with_transactions(true, false);
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF as usize),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.dbc.attributes().autocommit(), AutocommitMirror::Off);
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("HYC00"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_key("flex-odbc-alt"));
+        assert!(!fixture.dbc.is_connected());
+        assert_eq!(fixture.alt_probe().connect_count(), 0);
+        assert!(fixture.alt_probe().set_attributes().is_empty());
+        assert_eq!(
+            fixture.dbc.attributes().autocommit(),
+            AutocommitMirror::On,
+            "a failed connect resets the mirror to On"
+        );
+    }
+
+    #[test]
+    fn connect_replay_updates_the_autocommit_mirror_and_disconnect_resets_it() {
+        let fixture = KeyFixture::new_with_transactions(true, true);
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF as usize),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.dbc.attributes().autocommit(), AutocommitMirror::Off);
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.dbc.attributes().autocommit(), AutocommitMirror::Off);
+        assert_eq!(
+            fixture.alt_probe().set_attributes(),
+            vec![(
+                200,
+                SQL_ATTR_AUTOCOMMIT,
+                Some(set_attribute_request::Value::Integer(0))
+            )]
+        );
+        assert_eq!(fixture.disconnect(), SQL_SUCCESS);
+        assert_eq!(
+            fixture.dbc.attributes().autocommit(),
+            AutocommitMirror::On,
+            "a successful disconnect resets the mirror to On"
+        );
+    }
+
+    #[test]
+    fn connect_replay_transport_failure_leaves_the_mirror_unknown() {
+        let fixture = KeyFixture::new_with_transactions(true, true);
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF as usize),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        fixture
+            .alt_probe()
+            .flags
+            .fail_set_attribute_transport
+            .store(true, Ordering::SeqCst);
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("08S01"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.dbc.attributes().autocommit(),
+            AutocommitMirror::Unknown,
+            "an outcome-unknown replay leaves the mirror Unknown"
+        );
+        assert!(!fixture.dbc.is_connected());
+    }
+
+    #[test]
+    fn connect_replay_unexpected_reply_leaves_the_mirror_unknown() {
+        let fixture = KeyFixture::new_with_transactions(true, true);
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF as usize),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        fixture
+            .alt_probe()
+            .flags
+            .unexpected_set_attribute
+            .store(true, Ordering::SeqCst);
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("HY000"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.dbc.attributes().autocommit(),
+            AutocommitMirror::Unknown,
+            "an unexpected replay reply leaves the mirror Unknown"
+        );
+        assert!(!fixture.dbc.is_connected());
     }
 }

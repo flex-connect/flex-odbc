@@ -128,6 +128,7 @@ pub struct SidecarCapabilities {
     pub supports_txn_capable: bool,
     pub supports_get_info_advertisement: bool,
     pub supports_parameter_arrays: bool,
+    pub supports_transactions: bool,
     pub unimplemented: FunctionBitmap,
 }
 
@@ -174,6 +175,7 @@ impl From<&HelloResponse> for SidecarCapabilities {
             supports_txn_capable: hello.supports_txn_capable,
             supports_get_info_advertisement: hello.supports_get_info_advertisement,
             supports_parameter_arrays: hello.supports_parameter_arrays,
+            supports_transactions: hello.supports_transactions,
             unimplemented: FunctionBitmap::from_names(&hello.unimplemented_functions),
         }
     }
@@ -1017,6 +1019,7 @@ pub(crate) fn run_handshake(
             supports_certificate_auth: true,
             supports_get_info_advertisement: true,
             supports_parameter_arrays: true,
+            supports_transactions: true,
         }),
         deadline,
     );
@@ -1541,6 +1544,44 @@ mod tests {
         };
         assert!(SidecarCapabilities::from(&hello).supports_txn_capable);
         assert!(!SidecarCapabilities::from(&HelloResponse::default()).supports_txn_capable);
+    }
+
+    #[test]
+    fn sidecar_capabilities_copies_supports_transactions_independently() {
+        // Bit 23 is the execution capability alone; bit 19 stays the
+        // SQL_TXN_CAPABLE reporting gate (ADR 0036).
+        let execution_only = HelloResponse {
+            supports_transactions: true,
+            ..Default::default()
+        };
+        let capabilities = SidecarCapabilities::from(&execution_only);
+        assert!(capabilities.supports_transactions);
+        assert!(!capabilities.supports_txn_capable);
+
+        let reporting_only = HelloResponse {
+            supports_txn_capable: true,
+            ..Default::default()
+        };
+        let capabilities = SidecarCapabilities::from(&reporting_only);
+        assert!(!capabilities.supports_transactions);
+        assert!(capabilities.supports_txn_capable);
+
+        assert!(!SidecarCapabilities::from(&HelloResponse::default()).supports_transactions);
+    }
+
+    #[test]
+    fn handshake_advertises_supports_transactions() {
+        let reply = HelloResponse {
+            version: PROTOCOL_VERSION,
+            supports_transactions: true,
+            ..Default::default()
+        };
+        let (sidecar, host_hello) = handshake_with_hello(reply);
+        assert!(
+            host_hello.supports_transactions,
+            "the host advertises the request bit on every hello"
+        );
+        assert!(sidecar.capabilities().supports_transactions);
     }
 
     /// Run the handshake against a scripted reply, returning the sidecar and the

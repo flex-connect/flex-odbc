@@ -168,6 +168,10 @@ impl RequestRouter {
             request::Body::Enumerate(_) => {
                 ResponseFactory::failure("HYC00", "enumeration is not supported")
             }
+            // The CSV backend does not implement transaction control (ADR 0036).
+            request::Body::EndTran(_) => {
+                ResponseFactory::failure("HYC00", "transactions are not supported")
+            }
             request::Body::Prepare(prepare) => StatementHandler::prepare(
                 backend,
                 prepare.connection_id,
@@ -536,6 +540,30 @@ mod tests {
                     connection_id: 1,
                     scope: EnumerateScope::Schemas as i32,
                     max_items: 0,
+                }),
+            ),
+            &mut backend,
+            CancelFlag::default(),
+        );
+
+        match routed.response.body {
+            Some(response::Body::Operation(reply)) => {
+                assert!(!reply.success);
+                assert_eq!(reply.sql_state, "HYC00");
+            }
+            other => panic!("expected an operation reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn end_tran_request_is_refused_as_unsupported() {
+        let mut backend = backend();
+        let routed = RequestRouter::route(
+            request(
+                32,
+                request::Body::EndTran(flex_odbc_proto::EndTranRequest {
+                    connection_id: 1,
+                    operation: flex_odbc_proto::EndTranOperation::Commit as i32,
                 }),
             ),
             &mut backend,

@@ -214,10 +214,13 @@ pub(crate) enum ConnectionAttributeOutcome {
 }
 
 /// Apply the forwarded set policy to one stored connection attribute.
+/// `transactions` is whether transaction mode is active for the session
+/// (ADR 0036).
 pub(crate) fn set_connection_attribute_value(
     store: &mut ConnectionAttributeStore,
     attribute: i32,
     value: set_attribute_request::Value,
+    transactions: bool,
 ) -> ConnectionAttributeOutcome {
     if attribute == SQL_ATTR_CURRENT_CATALOG {
         return match value {
@@ -248,6 +251,14 @@ pub(crate) fn set_connection_attribute_value(
         },
         SQL_ATTR_AUTOCOMMIT => match integer {
             SQL_AUTOCOMMIT_ON => {
+                // Switching ON while OFF commits the open transaction.
+                if transactions {
+                    store.in_transaction = false;
+                }
+                store.integers.insert(attribute, integer);
+                ConnectionAttributeOutcome::Ok(None)
+            }
+            SQL_AUTOCOMMIT_OFF if transactions => {
                 store.integers.insert(attribute, integer);
                 ConnectionAttributeOutcome::Ok(None)
             }
@@ -269,21 +280,31 @@ pub(crate) fn set_connection_attribute_value(
             store.integers.insert(attribute, integer);
             ConnectionAttributeOutcome::Ok(None)
         }
-        SQL_ATTR_TXN_ISOLATION => match integer {
-            SQL_TXN_READ_COMMITTED => {
-                store.integers.insert(attribute, integer);
-                ConnectionAttributeOutcome::Ok(None)
-            }
-            SQL_TXN_READ_UNCOMMITTED | SQL_TXN_REPEATABLE_READ | SQL_TXN_SERIALIZABLE => {
+        SQL_ATTR_TXN_ISOLATION => {
+            if transactions && store.in_transaction {
                 ConnectionAttributeOutcome::Failed(
-                    "HYC00",
-                    "transaction isolation levels are not implemented",
+                    "HY011",
+                    "Attribute cannot be set now: a transaction is open",
                 )
+            } else {
+                match integer {
+                    SQL_TXN_READ_COMMITTED => {
+                        store.integers.insert(attribute, integer);
+                        ConnectionAttributeOutcome::Ok(None)
+                    }
+                    SQL_TXN_READ_UNCOMMITTED | SQL_TXN_REPEATABLE_READ | SQL_TXN_SERIALIZABLE => {
+                        ConnectionAttributeOutcome::Failed(
+                            "HYC00",
+                            "transaction isolation levels are not implemented",
+                        )
+                    }
+                    _ => ConnectionAttributeOutcome::Failed(
+                        "HY024",
+                        "invalid SQL_ATTR_TXN_ISOLATION value",
+                    ),
+                }
             }
-            _ => {
-                ConnectionAttributeOutcome::Failed("HY024", "invalid SQL_ATTR_TXN_ISOLATION value")
-            }
-        },
+        }
         SQL_ATTR_ASYNC_ENABLE => match integer {
             SQL_ASYNC_ENABLE_OFF => {
                 store.integers.insert(attribute, integer);
@@ -358,8 +379,14 @@ pub(crate) fn get_connection_attribute_value(
             }
             None => ConnectionAttributeOutcome::NoData,
         },
-        SQL_ATTR_AUTOCOMMIT => integer(SQL_AUTOCOMMIT_ON),
-        SQL_ATTR_TXN_ISOLATION => integer(SQL_TXN_READ_COMMITTED),
+        SQL_ATTR_AUTOCOMMIT => integer(store.autocommit()),
+        SQL_ATTR_TXN_ISOLATION => integer(
+            store
+                .integers
+                .get(&attribute)
+                .copied()
+                .unwrap_or(SQL_TXN_READ_COMMITTED),
+        ),
         SQL_ATTR_ASYNC_ENABLE => integer(SQL_ASYNC_ENABLE_OFF),
         SQL_ATTR_DISCONNECT_BEHAVIOR => integer(SQL_DRIVER_NOPROMPT),
         SQL_ATTR_AUTO_IPD => integer(0),
@@ -388,6 +415,7 @@ pub(crate) fn set_attribute_reply(
     set: SetAttributeRequest,
 ) -> Response {
     if set.scope == AttributeScope::Connection as i32 {
+        let transactions = session.transactions_active();
         let Some(store) = session.connection_attributes.get_mut(&set.connection_id) else {
             return attribute_failure(request_id, "HY000", "unknown connection id");
         };
@@ -400,7 +428,7 @@ pub(crate) fn set_attribute_reply(
         let value = set
             .value
             .unwrap_or(set_attribute_request::Value::Null(true));
-        return match set_connection_attribute_value(store, set.attribute, value) {
+        return match set_connection_attribute_value(store, set.attribute, value, transactions) {
             ConnectionAttributeOutcome::Ok(_) => attribute_success(request_id, None),
             ConnectionAttributeOutcome::NoData => attribute_no_data(request_id),
             ConnectionAttributeOutcome::Failed(state, message) => {
@@ -488,4 +516,93 @@ pub(crate) fn get_attribute_reply(
         AttributeOutcome::Substituted(value) => attribute_warning(request_id, value),
         AttributeOutcome::Failed(state, message) => attribute_failure(request_id, state, message),
     }
+}
+
+/// Answer one `end_tran` request (ADR 0036).
+pub(crate) fn end_tran_reply(
+    request_id: u64,
+    mode: &str,
+    session: &mut Session,
+    end_tran: EndTranRequest,
+) -> Response {
+    match session.connections.get(&end_tran.connection_id) {
+        None => {
+            return operation(
+                request_id,
+                false,
+                "HY000",
+                "unknown connection id",
+                end_tran.connection_id,
+                None,
+            );
+        }
+        Some(false) => {
+            return operation(
+                request_id,
+                false,
+                "08003",
+                "connection not open",
+                end_tran.connection_id,
+                None,
+            );
+        }
+        Some(true) => {}
+    }
+    match EndTranOperation::try_from(end_tran.operation) {
+        Ok(EndTranOperation::Commit) | Ok(EndTranOperation::Rollback) => {}
+        _ => {
+            return operation(
+                request_id,
+                false,
+                "HY012",
+                "Invalid transaction operation code",
+                end_tran.connection_id,
+                None,
+            );
+        }
+    }
+    if !session.transactions_active() {
+        return operation(
+            request_id,
+            false,
+            "HYC00",
+            "transaction support is not implemented",
+            end_tran.connection_id,
+            None,
+        );
+    }
+    if mode == "end-tran-fail" {
+        let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+        let message =
+            env_var("MOCK_SIDECAR_MESSAGE").unwrap_or_else(|| "mock end_tran failure".to_owned());
+        return operation(
+            request_id,
+            false,
+            &state,
+            &message,
+            end_tran.connection_id,
+            None,
+        );
+    }
+    if env_flag("MOCK_SIDECAR_END_TRAN_NO_DATA") {
+        return operation_with_status(
+            request_id,
+            OperationStatus::NoData,
+            "",
+            "",
+            end_tran.connection_id,
+            None,
+            None,
+        );
+    }
+    if env_flag("MOCK_SIDECAR_END_TRAN_UNEXPECTED") {
+        return unexpected_body(request_id);
+    }
+    if let Some(store) = session
+        .connection_attributes
+        .get_mut(&end_tran.connection_id)
+    {
+        store.in_transaction = false;
+    }
+    operation(request_id, true, "", "", end_tran.connection_id, None)
 }

@@ -124,6 +124,12 @@ public final class RequestRouter {
                         request.getEnumerate().getScope(),
                         request.getEnumerate().getMaxItems()));
                 break;
+            // Transaction forwarding is not implemented in this starter.
+            case END_TRAN:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    ResponseFactory.failure("HYC00", "transactions are not supported"));
+                break;
             case GET_TABLES: {
                 GetTablesRequest tables = request.getGetTables();
                 response = ResponseFactory.response(

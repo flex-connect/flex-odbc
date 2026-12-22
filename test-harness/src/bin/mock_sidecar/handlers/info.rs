@@ -90,6 +90,13 @@ pub(crate) fn txn_capable_advertised() -> bool {
     !env_flag("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE")
 }
 
+/// Whether the transaction fixture mode is enabled (`MOCK_SIDECAR_TRANSACTIONS=1`,
+/// ADR 0036). The mode only takes effect when the host also advertised
+/// `HelloRequest.supports_transactions`.
+pub(crate) fn transactions_mode() -> bool {
+    env_flag("MOCK_SIDECAR_TRANSACTIONS")
+}
+
 /// Whether the mock advertises `HelloResponse.supports_parameter_arrays`
 /// (ADR 0029). On by default; `MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS=1`
 /// withholds it so the host's `HYC00` gate stays testable.
@@ -105,8 +112,10 @@ pub(crate) fn txn_capable_configured() -> bool {
 }
 
 /// Answer a connected `get_info` request for `SQL_TXN_CAPABLE` (InfoType 46)
-/// from the per-InfoType fixture switches (ADR 0027).
-pub(crate) fn txn_capable_reply(request_id: u64) -> Response {
+/// from the per-InfoType fixture switches (ADR 0027). `default_value` is
+/// `SQL_TC_DML` (1) in transaction mode and `SQL_TC_NONE` (0) otherwise
+/// (ADR 0036).
+pub(crate) fn txn_capable_reply(request_id: u64, default_value: i64) -> Response {
     if let Some(state) = env_var("MOCK_SIDECAR_TXN_CAPABLE_FAIL_SQLSTATE") {
         let message = env_var("MOCK_SIDECAR_TXN_CAPABLE_FAIL_MESSAGE")
             .unwrap_or_else(|| "mock SQL_TXN_CAPABLE failure".to_owned());
@@ -127,7 +136,7 @@ pub(crate) fn txn_capable_reply(request_id: u64) -> Response {
     let value = env_var("MOCK_SIDECAR_TXN_CAPABLE")
         .and_then(|raw| raw.trim().parse::<i64>().ok())
         .filter(|value| (0..=4).contains(value))
-        .unwrap_or(0);
+        .unwrap_or(default_value);
     info_number(request_id, value)
 }
 

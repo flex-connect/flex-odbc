@@ -103,6 +103,11 @@ internal static class RequestRouter
                 return Operation(
                     request.RequestId,
                     ResponseFactory.Failure("HYC00", "enumeration is not supported"));
+            // Transaction forwarding is not implemented in this starter.
+            case Request.BodyOneofCase.EndTran:
+                return Operation(
+                    request.RequestId,
+                    ResponseFactory.Failure("HYC00", "transactions are not supported"));
             case Request.BodyOneofCase.GetTables:
                 return Operation(
                     request.RequestId,
