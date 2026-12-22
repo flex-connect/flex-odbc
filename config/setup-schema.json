@@ -20,12 +20,6 @@
           "max": 65535
         },
         {
-          "key": "Encrypt",
-          "label": "Encrypt",
-          "type": "bool",
-          "default": false
-        },
-        {
           "key": "UID",
           "label": "User",
           "type": "string"
