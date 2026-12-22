@@ -333,8 +333,11 @@ a non-`NONE` InfoType 46 requires bit 23. Contract-violating combinations: bit
 whose sidecar session lacks bit 23 is `SQL_ERROR`/`HYC00` with no request (and
 no mirror or pre-connect record change), connected or pre-connect. The gate
 uses the same effective-session resolution as the forwarded set (default
-session before connect, bound session after), after the configuration-failure
-checks, so a config-failed environment still reports `IM002`/`IM001`. If the
+session before connect, bound session after) and runs before the request; on a
+host-only (config-failed) environment there is no session, so the gate is
+skipped and the existing no-transport mapping applies (`SQL_ERROR`/`08S01`),
+as for every forwarded attribute (`sql-attributes.md`, host-only environment).
+If the
 default session advertises bit 23 but the bound session at connect does not,
 the connect replay rejects the recorded OFF with `HYC00` and fails the connect.
 `SQL_AUTOCOMMIT_ON` still forwards raw.
@@ -506,8 +509,8 @@ pinned flex/portable set do not change.
 These rows are the contract for the follow-up implementation and are not yet
 exercised by the shipped ABI test. They use the mock in transaction mode
 (`MOCK_SIDECAR_TRANSACTIONS=1`, host bit 17 advertised) unless the row names a
-fixture. `replay` is `none`; `portability` is `portable` except the two
-Driver-Manager-gated rows.
+fixture. `replay` is `none`; `portability` is `portable` except the one
+Driver-Manager-gated row.
 
 | Scenario | What it proves | Replay / portability | Owner |
 |---|---|---|---|
@@ -645,8 +648,9 @@ transaction (a successful execute). "Diagnostic" is the first
   (`test-harness/tests/function_baselines.rs`, flex/portable set). The
   `replayable_scenarios_are_the_expected_set` list is unchanged.
 - `PENDING_REPLAY` entries this spec adds or removes: **none**.
-- Per-scenario outcome: all 22 shipped rows are green in the ABI test and
-  none is pending (the `HY010` `SQL_NEED_DATA` step is added by Slice 1). The
+- Per-scenario outcome: 21 of the 22 shipped rows are green in the ABI test now
+  and none is pending; the `HY010` `SQL_NEED_DATA` step in
+  `end_tran_need_data_hy010` is added by Slice 1. The
   three `dm` rows are exercised by the direct-FFI test but do not enter the
   captured replay set. The 27 forwarding rows are the follow-up task's
   contract and are added to the ABI test or unit tests there.
@@ -666,7 +670,7 @@ transaction (a successful execute). "Diagnostic" is the first
 - `sdk/src/odbc/mod.rs`: define `SQL_COMMIT: SQLSMALLINT = 0` and
   `SQL_ROLLBACK: SQLSMALLINT = 1` (absent today).
 - `sdk/src/odbc/functions.rs`: flip `SQL_API_SQLENDTRAN = 1005` to `true`
-  (line 145) and add it to `exported_entrypoints_are_supported`. Leave
+  (line 152) and add it to `exported_entrypoints_are_supported`. Leave
   `SQL_API_SQLTRANSACT = 23` `false`.
 - `test-harness/tests/connection_get_functions.rs`: `set_bits` 55 -> 56; the
   comment "82 exported symbols over 53 supported ids" -> "83 exported symbols

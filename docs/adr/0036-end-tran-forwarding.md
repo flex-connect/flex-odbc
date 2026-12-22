@@ -264,9 +264,12 @@ Reconciliation with ADR 0027:
   session lacks bit 23 is `SQL_ERROR`/`HYC00` with no request (and no mirror or
   pre-connect record change), in both the connected and pre-connect state. The
   gate uses the same effective-session resolution as the forwarded set (the
-  default session before connect, the bound session after), after the
-  configuration-failure checks, so a config-failed environment still reports
-  `IM002`/`IM001`. This prevents an application from entering manual-commit
+  default session before connect, the bound session after) and runs before the
+  request. On a host-only (config-failed) environment there is no session, so
+  the gate is skipped and the existing no-transport mapping applies
+  (`SQL_ERROR`/`08S01`), as for every forwarded attribute
+  (`sql-attributes.md`, host-only environment). This prevents an application
+  from entering manual-commit
   mode on a connection whose `SQLEndTran` cannot forward, including against a
   sidecar that would accept `OFF` raw. If the default session advertises bit 23
   but the session bound at connect does not, the connect replay rejects the
@@ -575,7 +578,8 @@ capability present and the autocommit mirror `Off` or `Unknown`).
   sidecar's message). The connection stays connected with its statements,
   descriptors, and transaction unchanged; the autocommit mirror stays `Off` or
   `Unknown`, so the application can call `SQLEndTran` and retry the disconnect.
-  A new `SqlState` variant for `25000` is added in Slice 1.
+  New `SqlState` variants for `25000` and `08007` (the `SQLEndTran` transport
+  failure in section 4) are added in Slice 1.
 - Any other failure reply keeps the existing rule: tear the connection down
   locally and return `SQL_SUCCESS_WITH_INFO`/`01002` (the sidecar SQLSTATE is
   superseded). A transport failure tears down locally with `01002` and shuts
@@ -706,9 +710,10 @@ capability present and the autocommit mirror `Off` or `Unknown`).
   `odbc/ffi/connection.rs` updates `SQLEndTran`, `set_connect_attr` (the
   local `HYC00` gate), and `SQLDisconnect`; `odbc/ffi/cancel.rs` and
   `odbc/ffi/env.rs` update their exhaustive hello literals; `odbc/connect.rs`
-  updates the mirror and the capability gate during replay; `odbc/response.rs`
-  gains the dedicated `end_tran` reply mapping; `odbc/diag.rs` adds the
-  `25000` state. `odbc/info.rs` is unchanged.
+  updates the mirror and the capability gate during replay and its exhaustive
+  `HelloResponse` literal (`connect.rs:1180`); `odbc/response.rs` gains the
+  dedicated `end_tran` reply mapping; `odbc/diag.rs` adds the `25000` and
+  `08007` states. `odbc/info.rs` is unchanged.
 - **Samples:** all three samples compile against the regenerated bindings
   (C#/Java generate at build time). The Rust sample's `HelloResponse` literal
   (`samples/rust-sample/src/view/response_factory.rs:221`) adds
