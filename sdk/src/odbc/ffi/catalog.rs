@@ -22,7 +22,7 @@ use crate::odbc::handles::{self, WireStmtId};
 use crate::odbc::response::{operation_succeeded, request_failure};
 use crate::odbc::*;
 
-use super::common::{StmtCtx, finish, resolve_env};
+use super::common::{StmtCtx, finish_dbc, resolve_env};
 use super::statement::{handle_statement_operation, install_catalog_reply};
 use super::strings::{
     read_string, read_wide_string, write_desc_rec_name, write_desc_rec_name_wide,
@@ -421,9 +421,10 @@ pub(super) fn run_catalog<C: CatalogCall>(cx: StmtCtx, filters: C::Filters) -> S
                 .unexpected_reply(SqlState::GeneralError, C::NAME);
             SQL_ERROR
         }
-        Err(error) => finish(
+        Err(error) => finish_dbc(
             stmt.diags(),
             &env,
+            &dbc,
             Err(request_failure(
                 error,
                 SqlState::TimeoutExpired,

@@ -392,15 +392,16 @@ pub(super) unsafe fn set_pos(
         query_deadline,
     );
 
-    set_pos_reply(
-        &stmt,
-        &env,
+    set_pos_reply(SetPosReply {
+        stmt: &stmt,
+        env: &env,
+        dbc: &dbc,
         reply,
         operation_code,
         row_number,
         index,
         absolute,
-    )
+    })
 }
 
 /// Snapshot the cursor type and positioned rowset for `SQLSetPos`.
@@ -648,16 +649,30 @@ fn set_pos_position(stmt: &handles::Statement, absolute: usize) -> SQLRETURN {
     }
 }
 
-/// Map the `SQLSetPos` reply and write the target row's status.
-fn set_pos_reply(
-    stmt: &handles::Statement,
-    env: &handles::Environment,
+/// The inputs to [`set_pos_reply`].
+struct SetPosReply<'a> {
+    stmt: &'a handles::Statement,
+    env: &'a handles::Environment,
+    dbc: &'a handles::Connection,
     reply: Result<response::Body, crate::error::IpcError>,
     operation_code: SetPosOperation,
     row_number: SQLSETPOSIROW,
     index: usize,
     absolute: usize,
-) -> SQLRETURN {
+}
+
+/// Map the `SQLSetPos` reply and write the target row's status.
+fn set_pos_reply(reply: SetPosReply<'_>) -> SQLRETURN {
+    let SetPosReply {
+        stmt,
+        env,
+        dbc,
+        reply,
+        operation_code,
+        row_number,
+        index,
+        absolute,
+    } = reply;
     match reply {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             let return_code = handle_operation(stmt.diags(), &operation);
@@ -712,9 +727,10 @@ fn set_pos_reply(
         Err(error) => {
             // SAFETY: the status array is the application's contract.
             unsafe { write_row_status(stmt, row_number, SQL_ROW_ERROR) };
-            finish(
+            finish_dbc(
                 stmt.diags(),
                 env,
+                dbc,
                 Err(request_failure(
                     error,
                     SqlState::TimeoutExpired,
@@ -1196,9 +1212,10 @@ fn request_forward_page(
                 .unexpected_reply(SqlState::GeneralError, "fetch");
             Err(SQL_ERROR)
         }
-        Err(error) => Err(finish(
+        Err(error) => Err(finish_dbc(
             stmt.diags(),
             env,
+            dbc,
             Err(request_failure(
                 error,
                 SqlState::TimeoutExpired,
@@ -1254,9 +1271,10 @@ fn request_static_page(
                 .unexpected_reply(SqlState::GeneralError, "fetch");
             Err(SQL_ERROR)
         }
-        Err(error) => Err(finish(
+        Err(error) => Err(finish_dbc(
             stmt.diags(),
             env,
+            dbc,
             Err(request_failure(
                 error,
                 SqlState::TimeoutExpired,

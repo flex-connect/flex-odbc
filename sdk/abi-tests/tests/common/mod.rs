@@ -22,7 +22,9 @@ pub use std::ffi::c_void;
 pub use std::path::{Path, PathBuf};
 pub use std::time::{Duration, Instant};
 
-pub use flex_odbc_test_support::{DriverConfigFixture, EnvGuard};
+pub use flex_odbc_test_support::{
+    DllTrustRootsGuard, DriverConfigFixture, DriverKey, EnvGuard, GrpcForwarder,
+};
 pub use libloading::{Library, Symbol};
 
 pub type SqlReturn = i16;
@@ -1015,9 +1017,14 @@ pub fn diag_message(library: &Library, handle_type: i16, handle: SqlHandle) -> S
 
 /// Write a user-scope ODBC.INI data source into the fixture's test root.
 pub fn seed_user_dsn(name: &str, values: &BTreeMap<String, String>) {
+    seed_user_dsn_for(name, "flex-odbc", values);
+}
+
+/// Write a user-scope ODBC.INI data source with an explicit `Driver=` value.
+pub fn seed_user_dsn_for(name: &str, driver: &str, values: &BTreeMap<String, String>) {
     use flex_odbc::setup_engine::registry::{OdbcIni, Scope};
     OdbcIni::from_env()
-        .write_dsn(Scope::User, name, "flex-odbc", values)
+        .write_dsn(Scope::User, name, driver, values)
         .unwrap_or_else(|error| panic!("seed DSN {name}: {error:?}"));
 }
 

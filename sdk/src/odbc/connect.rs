@@ -13,23 +13,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flex_odbc_proto::{
-    AllocConnectRequest, AuthMaterial, ConnectRequest, OAuth2Provider, OperationResponse, request,
-    response,
+    AllocConnectRequest, AttributeScope, AuthMaterial, ConnectRequest, FreeConnectRequest,
+    OAuth2Provider, OperationResponse, SetAttributeRequest, request, response,
 };
 
+use crate::config::{RegistryLocation, select_driver_identifier};
 use crate::connstr::ConnectionString;
 use crate::error::{ConfigError, IpcError};
 use crate::oauth::ConnectCancel;
 use crate::oauth::cache::CacheKey;
 use crate::odbc::auth;
 use crate::odbc::diag::{SqlState, unexpected_reply_message};
-use crate::odbc::error::{Fate, OdbcError, SqlOk, finish};
-use crate::odbc::handles::{self, Connection, DbcId, EnvId, WireConnId};
+use crate::odbc::error::{Fate, OdbcError, SqlOk, finish, finish_dbc, finish_session};
+use crate::odbc::handles::{
+    self, Connection, DbcId, EnvId, Session, SessionEstablishError, WireConnId,
+};
 use crate::odbc::sql_normalize::{Normalizer, SqlDialect};
 use crate::odbc::*;
-use crate::sidecar::env_handshake_deadline;
+use crate::sidecar::{EstablishFailure, env_handshake_deadline};
 
-use super::response::{handle_operation, operation_succeeded, request_failure};
+use super::response::{handle_operation, map_reply, operation_succeeded, request_failure};
 
 pub(in crate::odbc) use super::setup_glue::plan_connect;
 #[cfg(windows)]
@@ -57,7 +60,8 @@ pub(in crate::odbc) fn connect(
     allow_interactive: bool,
 ) -> (SQLRETURN, Option<String>) {
     record_connection_identity(dbc, connection_string);
-    if let Some(return_code) = connect_precheck(dbc) {
+    let location = resolve_connection_location(connection_string);
+    if let Some(return_code) = connect_precheck_for_location(dbc, &location) {
         return (return_code, None);
     }
 
@@ -77,6 +81,27 @@ pub(in crate::odbc) fn connect(
     }
     let return_code = connect_forwarded(dbc, forwarded, allow_interactive);
     (return_code, completed)
+}
+
+/// Resolve a connection string's driver key to a registry location.
+///
+/// An explicit `DRIVER=` is presence-based: a blank value suppresses the DSN
+/// lookup and falls back to the default key. Otherwise a named DSN's `Driver=`
+/// value selects the key. An unparseable string, missing DSN, or registry read
+/// error yields no identifier (the default key).
+pub(crate) fn resolve_connection_location(connection_string: &str) -> RegistryLocation {
+    RegistryLocation::for_connection(connection_driver_identifier(connection_string).as_deref())
+}
+
+/// The driver identifier a connection string names, if any.
+fn connection_driver_identifier(connection_string: &str) -> Option<String> {
+    let parsed = ConnectionString::parse(connection_string).ok()?;
+    if let Some(explicit) = parsed.get("DRIVER") {
+        return select_driver_identifier(Some(explicit), None).map(str::to_owned);
+    }
+    let name = parsed.dsn_name().filter(|name| !name.trim().is_empty())?;
+    let driver = super::setup_glue::dsn_driver_identifier(name)?;
+    select_driver_identifier(None, Some(driver.as_str())).map(str::to_owned)
 }
 
 /// Record the connection identity (`SQL_DIAG_CONNECTION_NAME` and
@@ -118,19 +143,24 @@ pub(in crate::odbc) fn update_server_name(dbc: &Connection, connection_string: &
     dbc.set_server_name(server_name);
 }
 
-/// The checks that must precede a prompt or a forwarded request: a stored
-/// configuration failure, an already-open connection, and a missing
-/// environment.
-pub(super) fn connect_precheck(dbc: &Connection) -> Option<SQLRETURN> {
-    let error = connect_precheck_error(dbc)?;
+/// [`connect_precheck_error_for_location`] posting its diagnostic.
+pub(super) fn connect_precheck_for_location(
+    dbc: &Connection,
+    location: &RegistryLocation,
+) -> Option<SQLRETURN> {
+    let error = connect_precheck_error_for_location(dbc, location)?;
     dbc.diags()
         .set(error.state, error.native, error.message.as_ref());
     Some(SQL_ERROR)
 }
 
-/// [`connect_precheck`] as a typed error without posting diagnostics.
-pub(super) fn connect_precheck_error(dbc: &Connection) -> Option<OdbcError> {
-    if let Some(env) = handles::get_env(dbc.env())
+/// Precheck for a resolved driver-key location.
+pub(super) fn connect_precheck_error_for_location(
+    dbc: &Connection,
+    location: &RegistryLocation,
+) -> Option<OdbcError> {
+    if location.is_default()
+        && let Some(env) = handles::get_env(dbc.env())
         && let Some(failure) = env.config_failure()
     {
         return Some(OdbcError::new(
@@ -372,13 +402,26 @@ fn connect_forwarded_with_deadline(
         );
         return SQL_ERROR;
     };
+    let location = resolve_connection_location(forwarded);
+    let target_session = match session_for_connect(dbc, &env, &location) {
+        Ok(session) => session,
+        Err(return_code) => return return_code,
+    };
     // An idle-closed channel is reopened before its capability bits are read
     // and before the connect frames are sent. A failed reopen is the
     // establish-time classification on this entrypoint.
-    if let Err(return_code) = ensure_connect_sidecar(dbc, &env, login_deadline) {
+    if let Err(return_code) = ensure_connect_sidecar(dbc, &env, &target_session, login_deadline) {
         return return_code;
     }
-    let capabilities = env.auth_capabilities();
+    let current_session = env.session_for_dbc(dbc);
+    let reusing_binding =
+        Arc::ptr_eq(&current_session, &target_session) && dbc.connection_id().get() != 0;
+    if !reusing_binding
+        && let Err(return_code) = bind_connection(dbc, &env, &target_session, login_deadline)
+    {
+        return return_code;
+    }
+    let capabilities = target_session.auth_capabilities();
     dbc.clear_oauth2_cache_key();
     dbc.clear_refresh_context();
     // A DBC cancel signals this window; the host-side consent and token waits
@@ -471,26 +514,216 @@ fn sql_dialect_override(
         })
 }
 
+/// Get or establish the session a resolved driver-key location names.
+fn session_for_connect(
+    dbc: &Connection,
+    env: &handles::Environment,
+    location: &RegistryLocation,
+) -> Result<Arc<Session>, SQLRETURN> {
+    if location.is_default() {
+        let session = env.default_session();
+        if let Some(failure) = session.config_failure() {
+            dbc.diags().set(failure.sql_state, 0, failure.message);
+            return Err(SQL_ERROR);
+        }
+        return Ok(session);
+    }
+    match env.session_for_location(location) {
+        Ok(session) => Ok(session),
+        Err(SessionEstablishError::Config(failure)) => {
+            dbc.diags().set(failure.sql_state, 0, failure.message);
+            Err(SQL_ERROR)
+        }
+        Err(SessionEstablishError::Establish(error)) => {
+            let (state, message) = match error {
+                EstablishFailure::Transport(error) => {
+                    ("08001", format!("Cannot connect to the sidecar: {error}"))
+                }
+                EstablishFailure::Timeout(message) => ("08001", message),
+                EstablishFailure::Server(message) => ("HY000", message),
+                EstablishFailure::Rejected(message) => ("08001", message),
+                EstablishFailure::Launch(error) => {
+                    ("08001", format!("Cannot launch the sidecar: {error}"))
+                }
+            };
+            dbc.diags().set(state, 0, message);
+            Err(SQL_ERROR)
+        }
+    }
+}
+
+/// Bind `dbc` to `session`'s sidecar connection: `alloc_connect` on the
+/// resolved session, release the previous connection object best-effort, clear
+/// the DBMS cache, and replay recorded pre-connect forwarded attributes in
+/// order. A failed `alloc_connect` leaves the previous binding untouched.
+fn bind_connection(
+    dbc: &Connection,
+    env: &handles::Environment,
+    session: &Arc<Session>,
+    login_deadline: Option<Duration>,
+) -> Result<(), SQLRETURN> {
+    match env.request_on(
+        session,
+        request::Body::AllocConnect(AllocConnectRequest {}),
+        login_deadline,
+    ) {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            if operation.connection_id == 0 {
+                dbc.diags().set(
+                    SqlState::UnableToConnect,
+                    0,
+                    "The sidecar returned an invalid connection id (0)",
+                );
+                return Err(SQL_ERROR);
+            }
+            let old_session = env.session_for_dbc(dbc);
+            let old_id = dbc.connection_id().get();
+            dbc.bind_session(Some(Arc::clone(session)));
+            dbc.set_connection_id(WireConnId::from(operation.connection_id));
+            dbc.clear_dbms_cache();
+            if old_id != 0 && old_session.has_sidecar() {
+                let _ = env.notify_on(
+                    &old_session,
+                    "free_connect",
+                    old_id,
+                    |connection_id| {
+                        request::Body::FreeConnect(FreeConnectRequest { connection_id })
+                    },
+                    Some(handles::TEARDOWN_TIMEOUT),
+                );
+            }
+            replay_pre_connect_attributes(dbc, env, session, login_deadline)?;
+            Ok(())
+        }
+        Ok(response::Body::Operation(operation)) => {
+            let return_code = handle_operation(dbc.diags(), &operation);
+            Err(if return_code == SQL_SUCCESS {
+                SQL_ERROR
+            } else {
+                return_code
+            })
+        }
+        Ok(_) => {
+            dbc.diags()
+                .unexpected_reply(SqlState::UnableToConnect, "alloc_connect");
+            Err(SQL_ERROR)
+        }
+        Err(error) => {
+            let sql_state = if error.is_server_failure() {
+                SqlState::GeneralError
+            } else if error.is_auth_failure() {
+                SqlState::CommunicationLinkFailure
+            } else {
+                SqlState::UnableToConnect
+            };
+            let fate = if error.transport_applied_fate() {
+                Fate::None
+            } else {
+                Fate::ShutdownTransport
+            };
+            let message = format!("Sidecar communication failed: {error}");
+            Err(finish_session(
+                dbc.diags(),
+                session,
+                Err(OdbcError {
+                    state: sql_state,
+                    native: 0,
+                    message: Cow::Owned(message),
+                    source: Some(Box::new(error)),
+                    fate,
+                }),
+            ))
+        }
+    }
+}
+
+/// Replay the recorded pre-connect forwarded sets in order on the bound
+/// connection object. A rejection fails the connect with the reply's SQLSTATE.
+fn replay_pre_connect_attributes(
+    dbc: &Connection,
+    env: &handles::Environment,
+    session: &Arc<Session>,
+    login_deadline: Option<Duration>,
+) -> Result<(), SQLRETURN> {
+    for (attribute, value) in dbc.pre_connect_attributes() {
+        let reply = env.request_with_connection_then_on(
+            session,
+            dbc,
+            |connection_id| {
+                request::Body::SetAttribute(SetAttributeRequest {
+                    scope: AttributeScope::Connection as i32,
+                    connection_id,
+                    statement_id: 0,
+                    attribute,
+                    value: Some(value),
+                })
+            },
+            login_deadline,
+            |_| {},
+        );
+        match reply {
+            Ok(response::Body::Attribute(attribute_reply)) => {
+                let return_code = map_reply(dbc.diags(), &attribute_reply);
+                if !matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
+                    if return_code != SQL_ERROR {
+                        dbc.diags().set(
+                            SqlState::GeneralError,
+                            0,
+                            "The sidecar rejected a replayed attribute",
+                        );
+                    }
+                    return Err(SQL_ERROR);
+                }
+            }
+            Ok(response::Body::Operation(operation)) => {
+                let return_code = handle_operation(dbc.diags(), &operation);
+                if !matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
+                    return Err(SQL_ERROR);
+                }
+            }
+            Ok(_) => {
+                dbc.diags()
+                    .unexpected_reply(SqlState::GeneralError, "set_attribute");
+                return Err(SQL_ERROR);
+            }
+            Err(error) => {
+                return Err(finish_session(
+                    dbc.diags(),
+                    session,
+                    Err(request_failure(
+                        error,
+                        SqlState::ConnectionTimeoutExpired,
+                        SqlState::CommunicationLinkFailure,
+                        "",
+                    )),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Reopen an idle-closed sidecar channel before the connect frames.
 fn ensure_connect_sidecar(
     dbc: &Connection,
     env: &handles::Environment,
+    session: &Arc<Session>,
     login_deadline: Option<Duration>,
 ) -> Result<(), SQLRETURN> {
-    if let Err(error) = env.ensure_sidecar(login_deadline) {
+    if let Err(error) = env.ensure_sidecar_on(session, login_deadline) {
         // A relaunch that failed because its launch configuration is unusable
         // (the executable vanished or is no longer startable) is the stored
         // decision-4 `IM001`, never the transport `08001`. A genuine transport
         // re-establish failure has no stored config failure and keeps `08001`.
         if matches!(error, IpcError::Reestablish(_))
-            && let Some(failure) = env.config_failure()
+            && let Some(failure) = session.config_failure()
         {
             dbc.diags().set(failure.sql_state, 0, failure.message);
             return Err(SQL_ERROR);
         }
-        return Err(finish(
+        return Err(finish_session(
             dbc.diags(),
-            env,
+            session,
             Err(request_failure(
                 error,
                 SqlState::UnableToConnect,
@@ -577,9 +810,10 @@ fn resolve_auth_selection(
             } else {
                 SqlState::UnableToConnect
             };
-            return Err(finish(
+            return Err(finish_dbc(
                 dbc.diags(),
                 env,
+                dbc,
                 Err(request_failure(
                     error,
                     SqlState::TimeoutExpired,
@@ -671,7 +905,7 @@ fn build_connect_auth(
             let (material, key, context) =
                 match acquire_oauth2(dbc, parsed, &provider, allow_interactive, cancel) {
                     Ok(acquisition) => acquisition,
-                    Err(error) => return Err(finish(dbc.diags(), env, Err(error))),
+                    Err(error) => return Err(finish_dbc(dbc.diags(), env, dbc, Err(error))),
                 };
             cache_key = key;
             refresh_context = Some(context);
@@ -692,6 +926,7 @@ fn send_connect(
 ) -> SQLRETURN {
     let (auth, cache_key, refresh_context) = connect_auth;
     let wire_string = auth::wire_connection_string(wire_connection, auth.is_some());
+    let session = env.session_for_dbc(dbc);
     match env.request_with_connection_then(
         dbc,
         |connection_id| {
@@ -710,7 +945,7 @@ fn send_connect(
                 && operation_succeeded(operation)
             {
                 dbc.mark_connected();
-                env.connection_connected();
+                env.connection_connected_on(&session);
             }
         },
     ) {
@@ -731,7 +966,7 @@ fn send_connect(
             } else {
                 SqlOk::Success
             };
-            finish(dbc.diags(), env, Ok(outcome))
+            finish_dbc(dbc.diags(), env, dbc, Ok(outcome))
         }
         Ok(response::Body::Operation(operation)) => {
             // A token the sidecar rejected must not be served from the cache
@@ -754,9 +989,10 @@ fn send_connect(
             } else {
                 SqlState::UnableToConnect
             };
-            finish(
+            finish_dbc(
                 dbc.diags(),
                 env,
+                dbc,
                 Err(request_failure(
                     error,
                     SqlState::TimeoutExpired,
@@ -798,10 +1034,15 @@ fn empty_connection_string() -> ConnectionString {
     ConnectionString::parse("").unwrap_or_default()
 }
 
-/// Post the environment's stored configuration failure on `dbc`, returning
-/// whether there was one. A config-failed environment never spawned a sidecar,
-/// so this check precedes every request and DSN resolution.
-pub(in crate::odbc) fn report_config_failure(dbc: &Connection) -> bool {
+/// Post the stored default configuration failure on `dbc` when the resolved
+/// driver-key location is the default key.
+pub(in crate::odbc) fn report_config_failure_for_location(
+    dbc: &Connection,
+    location: &RegistryLocation,
+) -> bool {
+    if !location.is_default() {
+        return false;
+    }
     let Some(env) = handles::get_env(dbc.env()) else {
         return false;
     };
@@ -855,21 +1096,34 @@ mod tests {
     use flex_odbc_proto::tonic::codegen::async_trait;
     use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse};
     use flex_odbc_proto::{
-        AuthConfigResponse, AuthMaterial, AuthMethod, HelloResponse, OAuth2TokenResponseFields,
-        OperationResponse, Request, Response, auth_material, request, response,
+        AttributeResponse, AuthConfigResponse, AuthMaterial, AuthMethod, HelloResponse,
+        OAuth2TokenResponseFields, OperationResponse, OperationStatus, Request, Response,
+        auth_material, request, response, set_attribute_request,
     };
 
     use std::collections::BTreeMap;
     use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+    use crate::config::test_support::TestDriverKey;
+    use crate::config::{
+        REGISTRY_PROTOCOL_TYPE, REGISTRY_SIDECAR_LAUNCH_ARGS, REGISTRY_SIDECAR_LAUNCH_EXECUTABLE,
+        REGISTRY_SIDECAR_LAUNCH_TIMEOUT, REGISTRY_SQL_DIALECT, REGISTRY_TRANSPORT_ENDPOINT,
+        REGISTRY_TRANSPORT_TLS_SERVER_NAME, REGISTRY_TRANSPORT_TOKEN_FILE,
+    };
     use crate::ipc::PROTOCOL_VERSION;
     use crate::ipc::grpc::test_support::{TestServer, WAIT};
+    use crate::ipc::trust_roots::TrustRootsGuard;
     use crate::oauth::interactive::interactive_allowed;
+    use crate::odbc::ffi::{SQLConnect, SQLDisconnect, SQLFreeHandle, SQLSetConnectAttr};
     use crate::odbc::handles;
+    use crate::platform::registry;
     use crate::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
     use crate::sidecar::Sidecar;
     use crate::sync::MutexExt;
+    use crate::test_certs::TlsIdentity;
     use crate::transport::GrpcClientPlan;
 
     #[derive(Clone, Copy)]
@@ -1666,5 +1920,1628 @@ mod tests {
             );
             assert_eq!(fixture.dbc.normalizer().name(), "tsql", "{raw}");
         }
+    }
+
+    // --- Multi-driver-key connection binding and replay ---
+
+    #[derive(Default)]
+    struct KeyFlags {
+        fail_alloc_env: AtomicBool,
+        fail_alloc_connect: AtomicBool,
+        fail_connect: AtomicBool,
+        reject_set_attribute: AtomicBool,
+        hello_failure: AtomicBool,
+    }
+
+    struct KeyState {
+        frames: Vec<Frame>,
+        next_connection_id: u64,
+    }
+
+    #[derive(Clone, PartialEq)]
+    enum Frame {
+        Hello,
+        AllocEnv,
+        SetEnvAttr {
+            attribute: i32,
+            value: i64,
+        },
+        AllocConnect {
+            connection_id: u64,
+        },
+        Connect {
+            connection_id: u64,
+            connection_string: String,
+        },
+        SetAttribute {
+            connection_id: u64,
+            attribute: i32,
+            value: Option<set_attribute_request::Value>,
+        },
+        Disconnect {
+            connection_id: u64,
+        },
+        FreeConnect {
+            connection_id: u64,
+        },
+        FreeEnv,
+    }
+
+    struct KeyProbe {
+        flags: Arc<KeyFlags>,
+        state: Arc<Mutex<KeyState>>,
+    }
+
+    impl KeyProbe {
+        fn frames(&self) -> Vec<Frame> {
+            self.state.lock_recover().frames.clone()
+        }
+
+        fn count(&self, predicate: impl Fn(&Frame) -> bool) -> usize {
+            self.frames()
+                .iter()
+                .filter(|frame| predicate(frame))
+                .count()
+        }
+
+        fn alloc_connect_ids(&self) -> Vec<u64> {
+            self.frames()
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    Frame::AllocConnect { connection_id } => Some(connection_id),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn connect_requests(&self) -> Vec<(u64, String)> {
+            self.frames()
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    Frame::Connect {
+                        connection_id,
+                        connection_string,
+                    } => Some((connection_id, connection_string)),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn connect_count(&self) -> usize {
+            self.count(|frame| matches!(frame, Frame::Connect { .. }))
+        }
+
+        fn free_connect_ids(&self) -> Vec<u64> {
+            self.frames()
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    Frame::FreeConnect { connection_id } => Some(connection_id),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn disconnect_ids(&self) -> Vec<u64> {
+            self.frames()
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    Frame::Disconnect { connection_id } => Some(connection_id),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn set_attributes(&self) -> Vec<(u64, i32, Option<set_attribute_request::Value>)> {
+            self.frames()
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    Frame::SetAttribute {
+                        connection_id,
+                        attribute,
+                        value,
+                    } => Some((connection_id, attribute, value)),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    fn operation_success(connection_id: u64) -> response::Body {
+        response::Body::Operation(OperationResponse {
+            success: true,
+            connection_id,
+            ..Default::default()
+        })
+    }
+
+    fn operation_error(sql_state: &str, message: &str) -> response::Body {
+        response::Body::Operation(OperationResponse {
+            success: false,
+            status: OperationStatus::Error as i32,
+            sql_state: sql_state.to_owned(),
+            error_message: message.to_owned(),
+            ..Default::default()
+        })
+    }
+
+    struct KeyServer {
+        flags: Arc<KeyFlags>,
+        state: Arc<Mutex<KeyState>>,
+    }
+
+    #[async_trait]
+    impl SidecarService for KeyServer {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            let request_id = request.request_id;
+            let body = {
+                let mut state = self.state.lock_recover();
+                match request.body {
+                    Some(request::Body::Hello(_)) => {
+                        state.frames.push(Frame::Hello);
+                        if self.flags.hello_failure.load(Ordering::SeqCst) {
+                            return Err(Status::failed_precondition("handshake refused"));
+                        }
+                        response::Body::Hello(HelloResponse {
+                            version: PROTOCOL_VERSION,
+                            implementation: "key-test".to_owned(),
+                            ..Default::default()
+                        })
+                    }
+                    Some(request::Body::AllocEnv(_)) => {
+                        state.frames.push(Frame::AllocEnv);
+                        if self.flags.fail_alloc_env.load(Ordering::SeqCst) {
+                            operation_error("08001", "alloc_env refused")
+                        } else {
+                            operation_success(1)
+                        }
+                    }
+                    Some(request::Body::SetEnvAttr(set)) => {
+                        state.frames.push(Frame::SetEnvAttr {
+                            attribute: set.attribute,
+                            value: set.value,
+                        });
+                        operation_success(1)
+                    }
+                    Some(request::Body::AllocConnect(_)) => {
+                        if self.flags.fail_alloc_connect.load(Ordering::SeqCst) {
+                            state.frames.push(Frame::AllocConnect { connection_id: 0 });
+                            operation_error("08001", "alloc_connect refused")
+                        } else {
+                            let connection_id = state.next_connection_id;
+                            state.next_connection_id += 1;
+                            state.frames.push(Frame::AllocConnect { connection_id });
+                            operation_success(connection_id)
+                        }
+                    }
+                    Some(request::Body::Connect(connect)) => {
+                        let connection_id = connect.connection_id;
+                        let connection_string = connect.connection_string;
+                        state.frames.push(Frame::Connect {
+                            connection_id,
+                            connection_string,
+                        });
+                        if self.flags.fail_connect.load(Ordering::SeqCst) {
+                            operation_error("08001", "login failed")
+                        } else {
+                            operation_success(connection_id)
+                        }
+                    }
+                    Some(request::Body::SetAttribute(set)) => {
+                        let connection_id = set.connection_id;
+                        let attribute = set.attribute;
+                        state.frames.push(Frame::SetAttribute {
+                            connection_id,
+                            attribute,
+                            value: set.value,
+                        });
+                        if self.flags.reject_set_attribute.load(Ordering::SeqCst) {
+                            response::Body::Attribute(AttributeResponse {
+                                success: false,
+                                status: OperationStatus::Error as i32,
+                                sql_state: "HY024".to_owned(),
+                                error_message: "attribute rejected".to_owned(),
+                                ..Default::default()
+                            })
+                        } else {
+                            response::Body::Attribute(AttributeResponse {
+                                success: true,
+                                ..Default::default()
+                            })
+                        }
+                    }
+                    Some(request::Body::Disconnect(disconnect)) => {
+                        state.frames.push(Frame::Disconnect {
+                            connection_id: disconnect.connection_id,
+                        });
+                        operation_success(disconnect.connection_id)
+                    }
+                    Some(request::Body::FreeConnect(free)) => {
+                        state.frames.push(Frame::FreeConnect {
+                            connection_id: free.connection_id,
+                        });
+                        operation_success(free.connection_id)
+                    }
+                    Some(request::Body::FreeEnv(_)) => {
+                        state.frames.push(Frame::FreeEnv);
+                        operation_success(1)
+                    }
+                    _ => operation_success(1),
+                }
+            };
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id,
+                body: Some(body),
+            }))
+        }
+    }
+
+    trait ValueWriter {
+        fn write_value(&self, name: &str, value: &str);
+    }
+
+    impl ValueWriter for TestDriverKey {
+        fn write_value(&self, name: &str, value: &str) {
+            self.set(name, value);
+        }
+    }
+
+    impl ValueWriter for registry::Key {
+        fn write_value(&self, name: &str, value: &str) {
+            registry::write_string(self, name, value).expect("write registry value");
+        }
+    }
+
+    fn write_connection_values(key: &impl ValueWriter, endpoint: &str, token: &Path) {
+        key.write_value(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key.write_value(REGISTRY_TRANSPORT_ENDPOINT, endpoint);
+        key.write_value(REGISTRY_TRANSPORT_TOKEN_FILE, &token.display().to_string());
+        key.write_value(REGISTRY_TRANSPORT_TLS_SERVER_NAME, "localhost");
+    }
+
+    fn install_probe(
+        target: &impl ValueWriter,
+        identity: &TlsIdentity,
+        token: &Path,
+        name: &str,
+        base_id: u64,
+        servers: &mut Vec<TestServer>,
+        probes: &mut BTreeMap<String, KeyProbe>,
+    ) {
+        let flags = Arc::new(KeyFlags::default());
+        let state = Arc::new(Mutex::new(KeyState {
+            frames: Vec::new(),
+            next_connection_id: base_id,
+        }));
+        let server = TestServer::start_tls(
+            KeyServer {
+                flags: Arc::clone(&flags),
+                state: Arc::clone(&state),
+            },
+            identity,
+            false,
+        );
+        write_connection_values(target, server.endpoint(), token);
+        servers.push(server);
+        probes.insert(name.to_owned(), KeyProbe { flags, state });
+    }
+
+    struct KeyFixture {
+        key: TestDriverKey,
+        token: PathBuf,
+        identity: TlsIdentity,
+        _roots: TrustRootsGuard,
+        _temp: tempfile::TempDir,
+        servers: Vec<TestServer>,
+        probes: BTreeMap<String, KeyProbe>,
+        env_id: EnvId,
+        dbc_id: DbcId,
+        dbc: Arc<Connection>,
+        dbc_freed: bool,
+    }
+
+    impl KeyFixture {
+        fn base_parts() -> (TlsIdentity, TrustRootsGuard, tempfile::TempDir, PathBuf) {
+            let identity = TlsIdentity::generate();
+            let roots = TrustRootsGuard::install(identity.ca_cert.as_bytes())
+                .expect("install the test trust roots");
+            let temp = tempfile::tempdir().expect("tempdir");
+            let token = temp.path().join("token");
+            std::fs::write(&token, b"session-token\n").expect("write token");
+            (identity, roots, temp, token)
+        }
+
+        fn new() -> Self {
+            let (identity, roots, temp, token) = Self::base_parts();
+            let key = TestDriverKey::new();
+            let mut servers = Vec::new();
+            let mut probes = BTreeMap::new();
+            install_probe(
+                &key,
+                &identity,
+                &token,
+                "flex-odbc",
+                100,
+                &mut servers,
+                &mut probes,
+            );
+            let alt = key.create_subkey("flex-odbc-alt");
+            install_probe(
+                &alt,
+                &identity,
+                &token,
+                "flex-odbc-alt",
+                200,
+                &mut servers,
+                &mut probes,
+            );
+            Self::with_parts(key, token, identity, roots, temp, servers, probes)
+        }
+
+        fn default_only() -> Self {
+            let (identity, roots, temp, token) = Self::base_parts();
+            let key = TestDriverKey::new();
+            let mut servers = Vec::new();
+            let mut probes = BTreeMap::new();
+            install_probe(
+                &key,
+                &identity,
+                &token,
+                "flex-odbc",
+                100,
+                &mut servers,
+                &mut probes,
+            );
+            Self::with_parts(key, token, identity, roots, temp, servers, probes)
+        }
+
+        fn without_default() -> Self {
+            let (identity, roots, temp, token) = Self::base_parts();
+            let key = TestDriverKey::empty();
+            Self::with_parts(
+                key,
+                token,
+                identity,
+                roots,
+                temp,
+                Vec::new(),
+                BTreeMap::new(),
+            )
+        }
+
+        fn unusable_default() -> Self {
+            let (identity, roots, temp, token) = Self::base_parts();
+            let key = TestDriverKey::unusable();
+            Self::with_parts(
+                key,
+                token,
+                identity,
+                roots,
+                temp,
+                Vec::new(),
+                BTreeMap::new(),
+            )
+        }
+
+        fn with_parts(
+            key: TestDriverKey,
+            token: PathBuf,
+            identity: TlsIdentity,
+            roots: TrustRootsGuard,
+            temp: tempfile::TempDir,
+            servers: Vec<TestServer>,
+            probes: BTreeMap<String, KeyProbe>,
+        ) -> Self {
+            let env_id = handles::alloc_env();
+            let env = handles::get_env(env_id).expect("environment");
+            env.establish_sidecar().expect("establish environment");
+            let allocated = match alloc_connect(env_id, &env) {
+                Ok(allocated) => allocated,
+                Err(_) => panic!("allocate connection"),
+            };
+            let dbc_id = allocated.id;
+            let dbc = handles::get_dbc(dbc_id).expect("connection object");
+            Self {
+                key,
+                token,
+                identity,
+                _roots: roots,
+                _temp: temp,
+                servers,
+                probes,
+                env_id,
+                dbc_id,
+                dbc,
+                dbc_freed: false,
+            }
+        }
+
+        fn add_key(&mut self, name: &str, base_id: u64) -> registry::Key {
+            let subkey = self.key.create_subkey(name);
+            install_probe(
+                &subkey,
+                &self.identity,
+                &self.token,
+                name,
+                base_id,
+                &mut self.servers,
+                &mut self.probes,
+            );
+            subkey
+        }
+
+        fn add_endpoint_key(&mut self, name: &str, endpoint: &str) {
+            let subkey = self.key.create_subkey(name);
+            write_connection_values(&subkey, endpoint, &self.token);
+        }
+
+        fn add_unusable_key(&mut self, name: &str) {
+            let subkey = self.key.create_subkey(name);
+            registry::write_string(&subkey, REGISTRY_PROTOCOL_TYPE, "protobuf")
+                .expect("write protocol type");
+            registry::write_string(&subkey, REGISTRY_TRANSPORT_ENDPOINT, "http://127.0.0.1:1")
+                .expect("write endpoint");
+        }
+
+        fn add_setup_only_key(&mut self, name: &str) {
+            let subkey = self.key.create_subkey(name);
+            registry::write_string(
+                &subkey,
+                crate::config::REGISTRY_SETUP_SCHEMA,
+                r"C:\setup\schema.json",
+            )
+            .expect("write setup schema");
+            registry::write_string(
+                &subkey,
+                crate::config::REGISTRY_SETUP_PROVIDER,
+                r"C:\setup\provider.exe",
+            )
+            .expect("write setup provider");
+        }
+
+        fn add_launch_key(&mut self, name: &str, executable: &Path, args: &str) {
+            let subkey = self.key.create_subkey(name);
+            registry::write_string(&subkey, REGISTRY_PROTOCOL_TYPE, "protobuf")
+                .expect("write protocol type");
+            registry::write_string(
+                &subkey,
+                REGISTRY_SIDECAR_LAUNCH_EXECUTABLE,
+                &executable.display().to_string(),
+            )
+            .expect("write launch executable");
+            registry::write_string(&subkey, REGISTRY_SIDECAR_LAUNCH_ARGS, args)
+                .expect("write launch args");
+            registry::write_string(&subkey, REGISTRY_SIDECAR_LAUNCH_TIMEOUT, "5000")
+                .expect("write launch timeout");
+        }
+
+        fn set_key_value(&mut self, name: &str, value_name: &str, value: &str) {
+            let subkey = self.key.create_subkey(name);
+            registry::write_string(&subkey, value_name, value).expect("write driver key value");
+        }
+
+        fn env(&self) -> Arc<handles::Environment> {
+            handles::get_env(self.env_id).expect("environment")
+        }
+
+        fn probe(&self, name: &str) -> &KeyProbe {
+            self.probes
+                .get(name)
+                .unwrap_or_else(|| panic!("probe {name}"))
+        }
+
+        fn default_probe(&self) -> &KeyProbe {
+            self.probe("flex-odbc")
+        }
+
+        fn alt_probe(&self) -> &KeyProbe {
+            self.probe("flex-odbc-alt")
+        }
+
+        fn handle(&self) -> SQLHANDLE {
+            handles::to_handle(self.dbc_id.get())
+        }
+
+        fn diagnostic(&self) -> String {
+            self.dbc
+                .diags()
+                .records()
+                .first()
+                .map(|record| format!("{}: {}", record.state_str(), record.message))
+                .unwrap_or_default()
+        }
+
+        fn connect(&self, connection_string: &str) -> SQLRETURN {
+            connect(&self.dbc, connection_string, false).0
+        }
+
+        fn disconnect(&self) -> SQLRETURN {
+            // SAFETY: the handle is live and owned by this fixture.
+            unsafe { SQLDisconnect(self.handle()) }
+        }
+
+        fn set_attribute(&self, attribute: SQLINTEGER, value: usize) -> SQLRETURN {
+            // SAFETY: integer attributes ignore the pointer's pointee; the
+            // handle is live and owned by this fixture.
+            unsafe { SQLSetConnectAttr(self.handle(), attribute, value as SQLPOINTER, 0) }
+        }
+
+        fn sql_connect(&self, server: &str) -> SQLRETURN {
+            let mut server = server.as_bytes().to_vec();
+            server.push(0);
+            let mut empty = [0u8; 1];
+            // SAFETY: the buffers are NUL-terminated and the handle is live.
+            unsafe {
+                SQLConnect(
+                    self.handle(),
+                    server.as_mut_ptr(),
+                    SQL_NTS,
+                    empty.as_mut_ptr(),
+                    0,
+                    empty.as_mut_ptr(),
+                    0,
+                )
+            }
+        }
+
+        fn free_dbc(&mut self) -> SQLRETURN {
+            // SAFETY: the handle is live and owned by this fixture.
+            let rc = unsafe { SQLFreeHandle(SQL_HANDLE_DBC, self.handle()) };
+            if rc == SQL_SUCCESS {
+                self.dbc_freed = true;
+            }
+            rc
+        }
+
+        fn bound_to_default(&self) -> bool {
+            let env = self.env();
+            Arc::ptr_eq(&env.session_for_dbc(&self.dbc), &env.default_session())
+        }
+
+        fn bound_to_key(&self, identifier: &str) -> bool {
+            let env = self.env();
+            let location = RegistryLocation::for_connection(Some(identifier));
+            let Some(session) = env.session_by_location(location.key()) else {
+                return false;
+            };
+            Arc::ptr_eq(&env.session_for_dbc(&self.dbc), &session)
+        }
+    }
+
+    impl Drop for KeyFixture {
+        fn drop(&mut self) {
+            if !self.dbc_freed {
+                // SAFETY: the handle is live and owned by this fixture.
+                let rc = unsafe { SQLFreeHandle(SQL_HANDLE_DBC, self.handle()) };
+                assert_eq!(rc, SQL_SUCCESS, "free the fixture DBC");
+            }
+            // SAFETY: the handle is live and owned by this fixture.
+            let rc =
+                unsafe { SQLFreeHandle(SQL_HANDLE_ENV, handles::to_handle(self.env_id.get())) };
+            assert_eq!(rc, SQL_SUCCESS, "free the fixture ENV");
+        }
+    }
+
+    struct IniRoot {
+        root: String,
+        _guard: EnvGuard,
+    }
+
+    impl IniRoot {
+        fn new(tag: &str) -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let root = format!(
+                r"SOFTWARE\FlexOdbcTests\{tag}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            let guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root);
+            Self {
+                root,
+                _guard: guard,
+            }
+        }
+
+        fn seed(&self, name: &str, driver: &str, values: &[(&str, &str)]) {
+            let map: BTreeMap<String, String> = values
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect();
+            OdbcIni::from_env()
+                .write_dsn(Scope::User, name, driver, &map)
+                .expect("seed the DSN");
+        }
+
+        fn remove(&self, name: &str) {
+            OdbcIni::from_env()
+                .remove_dsn(Scope::User, name)
+                .expect("remove the DSN");
+        }
+
+        fn create_bad_dsn(&self, name: &str, driver: &str) {
+            let path = format!(r"{}\user\{name}", self.root);
+            let key =
+                registry::create(registry::Root::CurrentUser, &path).expect("create the DSN key");
+            registry::write_string(&key, "Driver", driver).expect("write the Driver value");
+            registry::write_u32(&key, "Broken", 1).expect("write a non-string value");
+        }
+    }
+
+    impl Drop for IniRoot {
+        fn drop(&mut self) {
+            registry::delete(registry::Root::CurrentUser, &self.root).unwrap_or(());
+        }
+    }
+
+    #[test]
+    fn connect_non_default_key_establishes_a_session_and_binds_the_dbc() {
+        let fixture = KeyFixture::new();
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert!(fixture.bound_to_key("flex-odbc-alt"));
+        assert_eq!(fixture.dbc.connection_id().get(), 200);
+        assert!(fixture.dbc.is_connected());
+        assert_eq!(fixture.env().session_count(), 2);
+        let alt = fixture.alt_probe();
+        assert_eq!(alt.count(|frame| matches!(frame, Frame::Hello)), 1);
+        assert_eq!(alt.count(|frame| matches!(frame, Frame::AllocEnv)), 1);
+        assert_eq!(alt.alloc_connect_ids(), vec![200]);
+        assert_eq!(alt.connect_count(), 1);
+        assert_eq!(alt.connect_requests()[0].0, 200);
+    }
+
+    #[test]
+    fn connect_reuses_an_existing_non_default_session() {
+        let fixture = KeyFixture::new();
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.disconnect(), SQL_SUCCESS);
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.env().session_count(), 2);
+        let alt = fixture.alt_probe();
+        assert_eq!(alt.count(|frame| matches!(frame, Frame::Hello)), 1);
+        assert_eq!(alt.alloc_connect_ids(), vec![200]);
+        assert_eq!(alt.connect_count(), 2);
+        assert!(fixture.bound_to_key("flex-odbc-alt"));
+    }
+
+    #[test]
+    fn connect_failed_non_default_session_establishment_is_not_cached() {
+        let fixture = KeyFixture::new();
+        fixture
+            .alt_probe()
+            .flags
+            .fail_alloc_env
+            .store(true, Ordering::SeqCst);
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("08001"),
+            "{}",
+            fixture.diagnostic()
+        );
+        let location = RegistryLocation::for_connection(Some("flex-odbc-alt"));
+        assert!(
+            fixture.env().session_by_location(location.key()).is_none(),
+            "a failed establishment is not cached"
+        );
+        assert_eq!(fixture.env().session_count(), 1);
+        assert!(fixture.bound_to_default());
+        fixture
+            .alt_probe()
+            .flags
+            .fail_alloc_env
+            .store(false, Ordering::SeqCst);
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert!(fixture.bound_to_key("flex-odbc-alt"));
+        let alt = fixture.alt_probe();
+        assert_eq!(alt.count(|frame| matches!(frame, Frame::Hello)), 2);
+        assert_eq!(alt.count(|frame| matches!(frame, Frame::AllocEnv)), 2);
+        assert_eq!(alt.alloc_connect_ids(), vec![200]);
+    }
+
+    #[test]
+    fn connect_non_default_key_releases_the_default_connection_with_free_connect() {
+        let fixture = KeyFixture::new();
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.default_probe().free_connect_ids(), vec![100]);
+        assert_eq!(fixture.alt_probe().alloc_connect_ids(), vec![200]);
+        assert_eq!(fixture.dbc.connection_id().get(), 200);
+    }
+
+    #[test]
+    fn connect_non_default_alloc_connect_failure_rolls_back_to_the_previous_binding() {
+        let fixture = KeyFixture::new();
+        fixture
+            .alt_probe()
+            .flags
+            .fail_alloc_connect
+            .store(true, Ordering::SeqCst);
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("08001"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(
+            fixture.bound_to_default(),
+            "rollback keeps the previous binding"
+        );
+        assert_eq!(fixture.dbc.connection_id().get(), 100);
+        assert!(!fixture.dbc.is_connected());
+        assert!(fixture.default_probe().free_connect_ids().is_empty());
+        assert_eq!(fixture.alt_probe().alloc_connect_ids(), vec![0]);
+        fixture
+            .alt_probe()
+            .flags
+            .fail_alloc_connect
+            .store(false, Ordering::SeqCst);
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert!(fixture.bound_to_key("flex-odbc-alt"));
+        assert_eq!(fixture.alt_probe().alloc_connect_ids(), vec![0, 200]);
+        assert_eq!(fixture.default_probe().free_connect_ids(), vec![100]);
+    }
+
+    #[test]
+    fn connect_replays_pre_connect_forwarded_attributes_in_order() {
+        let fixture = KeyFixture::new();
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_ACCESS_MODE, 1),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.set_attribute(102, 0),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        let alt = fixture.alt_probe();
+        let frames = alt.frames();
+        let alloc = frames
+            .iter()
+            .position(|frame| matches!(frame, Frame::AllocConnect { connection_id: 200 }))
+            .expect("alloc_connect on the alt session");
+        let connect = frames
+            .iter()
+            .position(|frame| {
+                matches!(
+                    frame,
+                    Frame::Connect {
+                        connection_id: 200,
+                        ..
+                    }
+                )
+            })
+            .expect("connect on the alt session");
+        assert!(alloc < connect);
+        let replayed: Vec<(u64, i32, Option<set_attribute_request::Value>)> = frames
+            [alloc + 1..connect]
+            .iter()
+            .filter_map(|frame| match frame {
+                Frame::SetAttribute {
+                    connection_id,
+                    attribute,
+                    value,
+                } => Some((*connection_id, *attribute, value.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            replayed,
+            vec![
+                (
+                    200,
+                    SQL_ATTR_ACCESS_MODE,
+                    Some(set_attribute_request::Value::Integer(1))
+                ),
+                (200, 102, Some(set_attribute_request::Value::Integer(0))),
+            ]
+        );
+    }
+
+    #[test]
+    fn connect_replay_rejection_fails_with_the_reply_sqlstate_and_leaves_the_dbc_bound_to_the_resolved_session()
+     {
+        let fixture = KeyFixture::new();
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_ACCESS_MODE, 1),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        fixture
+            .alt_probe()
+            .flags
+            .reject_set_attribute
+            .store(true, Ordering::SeqCst);
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("HY024"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_key("flex-odbc-alt"));
+        assert_eq!(fixture.dbc.connection_id().get(), 200);
+        assert!(!fixture.dbc.is_connected());
+        assert_eq!(fixture.alt_probe().connect_count(), 0);
+        assert_eq!(fixture.default_probe().free_connect_ids(), vec![100]);
+    }
+
+    #[test]
+    fn connect_failure_after_binding_leaves_the_dbc_bound_to_the_resolved_session() {
+        let fixture = KeyFixture::new();
+        fixture
+            .alt_probe()
+            .flags
+            .fail_connect
+            .store(true, Ordering::SeqCst);
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("08001"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_key("flex-odbc-alt"));
+        assert_eq!(fixture.dbc.connection_id().get(), 200);
+        assert!(!fixture.dbc.is_connected());
+        assert_eq!(fixture.alt_probe().connect_count(), 1);
+        assert_eq!(fixture.default_probe().free_connect_ids(), vec![100]);
+    }
+
+    #[test]
+    fn connect_reconnect_to_the_default_key_rebinds_and_replays() {
+        let fixture = KeyFixture::new();
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_ACCESS_MODE, 1),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.disconnect(), SQL_SUCCESS);
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_default());
+        assert_eq!(fixture.dbc.connection_id().get(), 101);
+        assert!(fixture.dbc.is_connected());
+        let default = fixture.default_probe();
+        assert_eq!(default.alloc_connect_ids(), vec![100, 101]);
+        assert_eq!(default.free_connect_ids(), vec![100]);
+        let attrs = default.set_attributes();
+        assert!(
+            attrs.contains(&(
+                101,
+                SQL_ATTR_ACCESS_MODE,
+                Some(set_attribute_request::Value::Integer(1))
+            )),
+            "replayed on the default session: {attrs:?}"
+        );
+        let frames = default.frames();
+        let alloc = frames
+            .iter()
+            .position(|frame| matches!(frame, Frame::AllocConnect { connection_id: 101 }))
+            .expect("default alloc_connect");
+        let connect = frames
+            .iter()
+            .position(|frame| {
+                matches!(
+                    frame,
+                    Frame::Connect {
+                        connection_id: 101,
+                        ..
+                    }
+                )
+            })
+            .expect("default connect");
+        assert!(alloc < connect);
+        assert!(frames[alloc + 1..connect].iter().any(|frame| matches!(
+            frame,
+            Frame::SetAttribute {
+                connection_id: 101,
+                attribute: SQL_ATTR_ACCESS_MODE,
+                ..
+            }
+        )));
+        assert_eq!(fixture.alt_probe().free_connect_ids(), vec![200]);
+    }
+
+    #[test]
+    fn connect_disconnect_retains_the_binding_and_reconnect_to_the_same_key_reuses_it() {
+        let fixture = KeyFixture::new();
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.disconnect(), SQL_SUCCESS);
+        assert!(!fixture.dbc.is_connected());
+        assert!(fixture.bound_to_key("flex-odbc-alt"));
+        assert_eq!(fixture.dbc.connection_id().get(), 200);
+        assert_eq!(fixture.alt_probe().disconnect_ids(), vec![200]);
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_key("flex-odbc-alt"));
+        assert_eq!(fixture.dbc.connection_id().get(), 200);
+        assert_eq!(fixture.alt_probe().alloc_connect_ids(), vec![200]);
+        assert_eq!(fixture.alt_probe().connect_count(), 2);
+    }
+
+    #[test]
+    fn connect_reconnect_to_another_key_rebinds() {
+        let mut fixture = KeyFixture::new();
+        fixture.add_key("flex-odbc-alt2", 300);
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.disconnect(), SQL_SUCCESS);
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt2;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_key("flex-odbc-alt2"));
+        assert_eq!(fixture.dbc.connection_id().get(), 300);
+        assert_eq!(
+            fixture.probe("flex-odbc-alt2").alloc_connect_ids(),
+            vec![300]
+        );
+        assert_eq!(fixture.probe("flex-odbc-alt2").connect_count(), 1);
+        assert_eq!(fixture.alt_probe().free_connect_ids(), vec![200]);
+        assert_eq!(fixture.default_probe().free_connect_ids(), vec![100]);
+    }
+
+    #[test]
+    fn connect_default_key_uses_the_default_session_without_a_new_frame() {
+        let fixture = KeyFixture::new();
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_default());
+        assert_eq!(fixture.env().session_count(), 1);
+        assert_eq!(fixture.dbc.connection_id().get(), 100);
+        let default = fixture.default_probe();
+        assert_eq!(default.count(|frame| matches!(frame, Frame::Hello)), 1);
+        assert_eq!(default.count(|frame| matches!(frame, Frame::AllocEnv)), 1);
+        assert_eq!(
+            default.count(|frame| matches!(frame, Frame::SetEnvAttr { .. })),
+            0
+        );
+        assert_eq!(default.alloc_connect_ids(), vec![100]);
+        assert_eq!(default.connect_count(), 1);
+        assert_eq!(fixture.alt_probe().frames().len(), 0);
+    }
+
+    #[test]
+    fn connect_records_only_pre_connect_forwarded_sets_and_clears_on_dbc_free() {
+        let mut fixture = KeyFixture::new();
+        fixture
+            .default_probe()
+            .flags
+            .reject_set_attribute
+            .store(true, Ordering::SeqCst);
+        assert_eq!(
+            fixture.set_attribute(103, 1),
+            SQL_ERROR,
+            "a rejected pre-connect set fails"
+        );
+        assert!(fixture.dbc.pre_connect_attributes().is_empty());
+        fixture
+            .default_probe()
+            .flags
+            .reject_set_attribute
+            .store(false, Ordering::SeqCst);
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_ACCESS_MODE, 1),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.set_attribute(102, 0),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.dbc.pre_connect_attributes().len(), 2);
+        assert_eq!(fixture.free_dbc(), SQL_SUCCESS);
+        assert!(
+            fixture.dbc.pre_connect_attributes().is_empty(),
+            "SQLFreeHandle(DBC) clears the pre-connect record"
+        );
+    }
+
+    #[test]
+    fn connect_post_connect_sets_are_not_recorded() {
+        let fixture = KeyFixture::new();
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_ACCESS_MODE, 1),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.dbc.pre_connect_attributes().is_empty());
+        assert_eq!(
+            fixture.alt_probe().set_attributes(),
+            vec![(
+                200,
+                SQL_ATTR_ACCESS_MODE,
+                Some(set_attribute_request::Value::Integer(1))
+            )]
+        );
+    }
+
+    #[test]
+    fn connect_pre_connect_forwarded_set_on_host_only_default_session_fails_and_is_not_replayed() {
+        let mut fixture = KeyFixture::without_default();
+        fixture.add_key("flex-odbc-alt", 200);
+        assert_eq!(
+            fixture.set_attribute(SQL_ATTR_ACCESS_MODE, 1),
+            SQL_ERROR,
+            "host-only default session cannot forward"
+        );
+        assert!(
+            fixture.diagnostic().starts_with("08S01"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.dbc.pre_connect_attributes().is_empty());
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_key("flex-odbc-alt"));
+        assert!(fixture.alt_probe().set_attributes().is_empty());
+    }
+
+    #[test]
+    fn connect_already_open_08002_applies_to_every_connect() {
+        let fixture = KeyFixture::new();
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        for string in ["DRIVER=flex-odbc-alt;", "DRIVER=flex-odbc;", ""] {
+            let rc = fixture.connect(string);
+            assert_eq!(rc, SQL_ERROR, "{string:?}");
+            assert!(
+                fixture.diagnostic().starts_with("08002"),
+                "{string:?}: {}",
+                fixture.diagnostic()
+            );
+        }
+        let rc = fixture.sql_connect("whatever");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("08002"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.alt_probe().connect_count(), 1);
+        assert_eq!(fixture.default_probe().connect_count(), 0);
+    }
+
+    #[test]
+    fn connect_sql_dialect_override_wins_over_the_driver_key_default() {
+        let ini = IniRoot::new("connect-dialect-multi");
+        ini.seed("alt-dialect", "flex-odbc-alt", &[("SqlDialect", "tsql")]);
+        let mut fixture = KeyFixture::new();
+        fixture.set_key_value("flex-odbc-alt", REGISTRY_SQL_DIALECT, "ansi");
+
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.dbc.normalizer().name(), "ansi");
+        assert_eq!(fixture.disconnect(), SQL_SUCCESS);
+
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;SqlDialect=tsql"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.dbc.normalizer().name(), "tsql");
+        assert_eq!(fixture.disconnect(), SQL_SUCCESS);
+
+        assert_eq!(
+            fixture.connect("DSN=alt-dialect;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.dbc.normalizer().name(), "tsql");
+        assert_eq!(fixture.disconnect(), SQL_SUCCESS);
+
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.dbc.normalizer().name(), "tsql");
+    }
+
+    #[test]
+    fn connect_resolves_the_driver_key_from_explicit_driver() {
+        let fixture = KeyFixture::new();
+        assert!(
+            !resolve_connection_location("DRIVER=flex-odbc-alt;").is_default(),
+            "explicit DRIVER selects the second key"
+        );
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_key("flex-odbc-alt"));
+        assert_eq!(fixture.alt_probe().connect_count(), 1);
+        assert_eq!(fixture.default_probe().connect_count(), 0);
+    }
+
+    #[test]
+    fn connect_resolves_the_driver_key_from_the_dsn_driver_value() {
+        let ini = IniRoot::new("connect-dsn-driver");
+        ini.seed("alt-dsn", "flex-odbc-alt", &[]);
+        let fixture = KeyFixture::new();
+        assert_eq!(
+            fixture.connect("DSN=alt-dsn;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_key("flex-odbc-alt"));
+        assert_eq!(fixture.alt_probe().connect_count(), 1);
+        assert_eq!(fixture.default_probe().connect_count(), 0);
+    }
+
+    #[test]
+    fn connect_blank_driver_suppresses_dsn_lookup_and_uses_flex_odbc() {
+        let ini = IniRoot::new("connect-blank-driver");
+        ini.seed("alt-dsn", "flex-odbc-alt", &[]);
+        let fixture = KeyFixture::new();
+        assert_eq!(
+            fixture.connect("DSN=alt-dsn;DRIVER=;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_default());
+        assert_eq!(fixture.default_probe().connect_count(), 1);
+        assert_eq!(fixture.alt_probe().frames().len(), 0);
+    }
+
+    #[test]
+    fn connect_explicit_driver_wins_over_the_dsn_driver_value() {
+        let ini = IniRoot::new("connect-explicit-wins");
+        ini.seed("alt-dsn", "flex-odbc-alt", &[]);
+        ini.seed("default-dsn", "flex-odbc", &[]);
+        {
+            let fixture = KeyFixture::new();
+            assert_eq!(
+                fixture.connect("DSN=alt-dsn;DRIVER=flex-odbc;"),
+                SQL_SUCCESS,
+                "{}",
+                fixture.diagnostic()
+            );
+            assert!(fixture.bound_to_default());
+            assert_eq!(fixture.default_probe().connect_count(), 1);
+            assert_eq!(fixture.alt_probe().frames().len(), 0);
+        }
+        {
+            let fixture = KeyFixture::new();
+            assert_eq!(
+                fixture.connect("DSN=default-dsn;DRIVER=flex-odbc-alt;"),
+                SQL_SUCCESS,
+                "{}",
+                fixture.diagnostic()
+            );
+            assert!(fixture.bound_to_key("flex-odbc-alt"));
+            assert_eq!(fixture.alt_probe().connect_count(), 1);
+            assert_eq!(fixture.default_probe().connect_count(), 0);
+        }
+    }
+
+    #[test]
+    fn connect_explicit_driver_suppresses_dsn_lookup_regardless_of_keyword_order() {
+        let ini = IniRoot::new("connect-suppress-order");
+        ini.seed("alt-dsn", "flex-odbc-alt", &[]);
+        let fixture = KeyFixture::new();
+        for string in [
+            "DSN=alt-dsn;DRIVER=flex-odbc;",
+            "DRIVER=flex-odbc;DSN=alt-dsn;",
+        ] {
+            assert_eq!(
+                fixture.connect(string),
+                SQL_SUCCESS,
+                "{string}: {}",
+                fixture.diagnostic()
+            );
+            assert_eq!(fixture.disconnect(), SQL_SUCCESS);
+        }
+        assert!(fixture.bound_to_default());
+        assert_eq!(fixture.default_probe().connect_count(), 2);
+        assert_eq!(fixture.alt_probe().frames().len(), 0);
+    }
+
+    #[test]
+    fn connect_repeated_keywords_use_the_first_occurrence() {
+        let ini = IniRoot::new("connect-repeated-keywords");
+        ini.seed("alt-dsn", "flex-odbc-alt", &[]);
+        ini.seed("default-dsn", "flex-odbc", &[]);
+        let fixture = KeyFixture::new();
+        assert_eq!(
+            fixture.connect("DSN=alt-dsn;DSN=default-dsn;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_key("flex-odbc-alt"));
+        assert_eq!(fixture.disconnect(), SQL_SUCCESS);
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc;DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_default());
+        assert_eq!(fixture.alt_probe().connect_count(), 1);
+        assert_eq!(fixture.default_probe().connect_count(), 1);
+    }
+
+    #[test]
+    fn connect_unparseable_string_or_missing_dsn_uses_flex_odbc() {
+        let fixture = KeyFixture::new();
+        for string in ["DSN={unterminated", "DSN", "DSN=missing-dsn;"] {
+            assert_eq!(
+                fixture.connect(string),
+                SQL_SUCCESS,
+                "{string}: {}",
+                fixture.diagnostic()
+            );
+            assert!(fixture.bound_to_default(), "{string}");
+            assert_eq!(fixture.disconnect(), SQL_SUCCESS);
+        }
+        assert_eq!(fixture.default_probe().connect_count(), 3);
+        assert_eq!(fixture.alt_probe().frames().len(), 0);
+    }
+
+    #[test]
+    fn connect_dsn_registry_read_error_yields_no_identifier() {
+        let ini = IniRoot::new("connect-bad-dsn");
+        ini.create_bad_dsn("BadDsn", "flex-odbc-alt");
+        assert!(resolve_connection_location("DSN=BadDsn;").is_default());
+        let fixture = KeyFixture::new();
+        assert_eq!(
+            fixture.connect("DSN=BadDsn;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_default());
+        assert_eq!(fixture.default_probe().connect_count(), 1);
+        assert_eq!(fixture.alt_probe().frames().len(), 0);
+    }
+
+    #[test]
+    fn connect_filedns_only_string_yields_no_identifier() {
+        let fixture = KeyFixture::new();
+        assert!(resolve_connection_location("FILEDSN=whatever.dsn;").is_default());
+        assert_eq!(
+            fixture.connect("FILEDSN=whatever.dsn;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_default());
+        assert_eq!(fixture.default_probe().connect_count(), 1);
+        assert_eq!(fixture.alt_probe().frames().len(), 0);
+    }
+
+    #[test]
+    fn connect_server_name_default_is_an_ordinary_dsn_name() {
+        let ini = IniRoot::new("connect-server-default");
+        ini.seed("Default", "flex-odbc-alt", &[]);
+        let fixture = KeyFixture::new();
+        assert_eq!(
+            fixture.sql_connect("DEFAULT"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_key("flex-odbc-alt"));
+        assert_eq!(fixture.disconnect(), SQL_SUCCESS);
+        ini.remove("Default");
+        assert_eq!(
+            fixture.sql_connect("DEFAULT"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_default());
+        assert_eq!(fixture.alt_probe().connect_count(), 1);
+        assert_eq!(fixture.default_probe().connect_count(), 1);
+    }
+
+    #[test]
+    fn connect_unregistered_second_identifier_falls_back_to_flex_odbc() {
+        let ini = IniRoot::new("connect-unregistered");
+        ini.seed("unreg-dsn", "unregistered-alt", &[]);
+        let fixture = KeyFixture::new();
+        for string in [
+            "DRIVER=unregistered-alt;",
+            r"DRIVER=C:\drivers\unregistered.dll;",
+            "DSN=unreg-dsn;",
+        ] {
+            assert!(resolve_connection_location(string).is_default(), "{string}");
+            assert_eq!(
+                fixture.connect(string),
+                SQL_SUCCESS,
+                "{string}: {}",
+                fixture.diagnostic()
+            );
+            assert!(fixture.bound_to_default(), "{string}");
+            assert_eq!(fixture.disconnect(), SQL_SUCCESS);
+        }
+        assert_eq!(fixture.default_probe().connect_count(), 3);
+        assert_eq!(fixture.alt_probe().frames().len(), 0);
+    }
+
+    #[test]
+    fn connect_setup_only_second_key_reports_im002() {
+        let mut fixture = KeyFixture::default_only();
+        fixture.add_setup_only_key("flex-odbc-alt");
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("IM002"),
+            "{}",
+            fixture.diagnostic()
+        );
+        let location = RegistryLocation::for_connection(Some("flex-odbc-alt"));
+        assert!(fixture.env().session_by_location(location.key()).is_none());
+        assert!(fixture.bound_to_default());
+        assert_eq!(fixture.dbc.connection_id().get(), 100);
+        assert_eq!(fixture.default_probe().connect_count(), 0);
+    }
+
+    #[test]
+    fn connect_unusable_second_key_reports_im001() {
+        let mut fixture = KeyFixture::default_only();
+        fixture.add_unusable_key("flex-odbc-alt");
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("IM001"),
+            "{}",
+            fixture.diagnostic()
+        );
+        let location = RegistryLocation::for_connection(Some("flex-odbc-alt"));
+        assert!(fixture.env().session_by_location(location.key()).is_none());
+        assert!(fixture.bound_to_default());
+        assert_eq!(fixture.dbc.connection_id().get(), 100);
+        assert_eq!(fixture.default_probe().connect_count(), 0);
+    }
+
+    #[test]
+    fn connect_missing_default_key_does_not_block_a_registered_second_key() {
+        let mut fixture = KeyFixture::without_default();
+        fixture.add_key("flex-odbc-alt", 200);
+        assert_eq!(
+            fixture
+                .env()
+                .config_failure()
+                .map(|failure| failure.sql_state),
+            Some("IM002")
+        );
+        assert_eq!(
+            fixture.connect("DRIVER=flex-odbc-alt;"),
+            SQL_SUCCESS,
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_key("flex-odbc-alt"));
+        assert_eq!(fixture.dbc.connection_id().get(), 200);
+        assert_eq!(fixture.alt_probe().connect_count(), 1);
+    }
+
+    #[test]
+    fn connect_missing_default_key_reports_im002_for_the_default_key() {
+        let mut fixture = KeyFixture::without_default();
+        fixture.add_key("flex-odbc-alt", 200);
+        let rc = fixture.connect("DRIVER=flex-odbc;");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("IM002"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_default());
+        assert_eq!(fixture.dbc.connection_id().get(), 0);
+        assert_eq!(fixture.alt_probe().frames().len(), 0);
+    }
+
+    #[test]
+    fn connect_config_failed_default_env_with_empty_input_reports_the_stored_failure() {
+        {
+            let fixture = KeyFixture::without_default();
+            assert_eq!(fixture.connect(""), SQL_ERROR);
+            assert!(
+                fixture.diagnostic().starts_with("IM002"),
+                "{}",
+                fixture.diagnostic()
+            );
+            assert_eq!(fixture.sql_connect(""), SQL_ERROR);
+            assert!(
+                fixture.diagnostic().starts_with("IM002"),
+                "{}",
+                fixture.diagnostic()
+            );
+        }
+        {
+            let fixture = KeyFixture::unusable_default();
+            assert_eq!(fixture.connect(""), SQL_ERROR);
+            assert!(
+                fixture.diagnostic().starts_with("IM001"),
+                "{}",
+                fixture.diagnostic()
+            );
+            assert_eq!(fixture.sql_connect(""), SQL_ERROR);
+            assert!(
+                fixture.diagnostic().starts_with("IM001"),
+                "{}",
+                fixture.diagnostic()
+            );
+        }
+    }
+
+    #[test]
+    fn connect_config_failed_default_env_with_a_valid_second_key_connects() {
+        {
+            let mut fixture = KeyFixture::without_default();
+            fixture.add_key("flex-odbc-alt", 200);
+            assert_eq!(
+                fixture.connect("DRIVER=flex-odbc-alt;"),
+                SQL_SUCCESS,
+                "{}",
+                fixture.diagnostic()
+            );
+            assert!(fixture.bound_to_key("flex-odbc-alt"));
+            assert_eq!(fixture.dbc.connection_id().get(), 200);
+        }
+        {
+            let mut fixture = KeyFixture::unusable_default();
+            fixture.add_key("flex-odbc-alt", 200);
+            assert_eq!(
+                fixture.connect("DRIVER=flex-odbc-alt;"),
+                SQL_SUCCESS,
+                "{}",
+                fixture.diagnostic()
+            );
+            assert!(fixture.bound_to_key("flex-odbc-alt"));
+            assert_eq!(fixture.dbc.connection_id().get(), 200);
+        }
+    }
+
+    #[test]
+    fn connect_non_default_transport_failure_reports_08001_on_the_dbc() {
+        let mut fixture = KeyFixture::default_only();
+        fixture.add_endpoint_key("flex-odbc-alt", "https://127.0.0.1:1");
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("08001"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_default());
+        assert_eq!(fixture.dbc.connection_id().get(), 100);
+        assert_eq!(fixture.default_probe().connect_count(), 0);
+    }
+
+    #[test]
+    fn connect_non_default_handshake_failure_reports_hy000_on_the_dbc() {
+        let fixture = KeyFixture::new();
+        fixture
+            .alt_probe()
+            .flags
+            .hello_failure
+            .store(true, Ordering::SeqCst);
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("HY000"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_default());
+        assert_eq!(fixture.dbc.connection_id().get(), 100);
+        assert_eq!(fixture.default_probe().connect_count(), 0);
+    }
+
+    #[test]
+    fn connect_non_default_launch_failure_reports_08001_on_the_dbc() {
+        let mut fixture = KeyFixture::default_only();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cmd = std::env::var_os("ComSpec")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\cmd.exe"));
+        let failing = temp.path().join("failing-sidecar.exe");
+        std::fs::copy(&cmd, &failing).expect("copy the shell");
+        fixture.add_launch_key("flex-odbc-alt", &failing, "/c exit 1");
+        let rc = fixture.connect("DRIVER=flex-odbc-alt;");
+        assert_eq!(rc, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("08001"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert!(fixture.bound_to_default());
+        assert_eq!(fixture.dbc.connection_id().get(), 100);
+        assert_eq!(fixture.default_probe().connect_count(), 0);
     }
 }

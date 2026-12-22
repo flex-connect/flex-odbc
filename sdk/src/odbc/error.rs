@@ -104,6 +104,46 @@ pub enum SqlOk {
 
 /// Post the outcome's diagnostics, apply its fate, and return the SQL code.
 pub fn finish(diags: &DiagSink, env: &Environment, result: Result<SqlOk, OdbcError>) -> SQLRETURN {
+    finish_with_fate(diags, result, |error| {
+        if matches!(error.fate, Fate::ShutdownTransport) {
+            env.shutdown();
+        }
+    })
+}
+
+/// [`finish`] with the shutdown routed to one session's channel.
+pub(crate) fn finish_session(
+    diags: &DiagSink,
+    session: &crate::odbc::handles::Session,
+    result: Result<SqlOk, OdbcError>,
+) -> SQLRETURN {
+    finish_with_fate(diags, result, |error| {
+        if matches!(error.fate, Fate::ShutdownTransport) {
+            session.shutdown();
+        }
+    })
+}
+
+/// [`finish`] with the shutdown routed to the DBC's bound session.
+pub fn finish_dbc(
+    diags: &DiagSink,
+    env: &Environment,
+    dbc: &crate::odbc::handles::Connection,
+    result: Result<SqlOk, OdbcError>,
+) -> SQLRETURN {
+    let session = env.session_for_dbc(dbc);
+    finish_with_fate(diags, result, |error| {
+        if matches!(error.fate, Fate::ShutdownTransport) {
+            session.shutdown();
+        }
+    })
+}
+
+fn finish_with_fate(
+    diags: &DiagSink,
+    result: Result<SqlOk, OdbcError>,
+    on_error: impl FnOnce(&OdbcError),
+) -> SQLRETURN {
     match result {
         Ok(SqlOk::Success) => {
             diags.clear();
@@ -126,9 +166,7 @@ pub fn finish(diags: &DiagSink, env: &Environment, result: Result<SqlOk, OdbcErr
         }
         Err(error) => {
             diags.set(error.state, error.native, error.message.as_ref());
-            if matches!(error.fate, Fate::ShutdownTransport) {
-                env.shutdown();
-            }
+            on_error(&error);
             SQL_ERROR
         }
     }

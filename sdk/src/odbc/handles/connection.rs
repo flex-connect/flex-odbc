@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use flex_odbc_proto::{DisconnectRequest, FreeConnectRequest, request};
+use flex_odbc_proto::{DisconnectRequest, FreeConnectRequest, request, set_attribute_request};
 
 use crate::oauth::ConnectCancel;
 use crate::oauth::cache::{CacheKey, TokenCache};
@@ -52,8 +52,14 @@ pub struct Connection {
     /// cannot change for a connection. Each slot fills on its own first
     /// successful reply and is cleared on disconnect and teardown.
     dbms_cache: Mutex<DbmsCache>,
+    /// The driver-key session this connection is bound to; `None` uses the
+    /// environment's default session.
+    session: Mutex<Option<Arc<super::env::Session>>>,
+    /// Forwarded connect attributes successfully set while not connected, in
+    /// order, replayed when the DBC binds to a non-default session.
+    pre_connect_attributes: Mutex<Vec<(crate::odbc::SQLINTEGER, set_attribute_request::Value)>>,
     /// The connection's own normalizer when a connection-string/DSN
-    /// `SqlDialect` override applied; `None` uses the environment default.
+    /// `SqlDialect` override applied; `None` uses the bound session default.
     normalizer: Mutex<Option<Arc<Normalizer>>>,
     /// The connection name and server name recorded at the last connect
     /// attempt (`SQL_DIAG_CONNECTION_NAME`, `SQL_DIAG_SERVER_NAME`, and
@@ -80,7 +86,16 @@ struct DbmsCache {
 }
 
 impl Connection {
+    #[cfg(test)]
     pub(super) fn new(env: EnvId, connection_id: WireConnId) -> Self {
+        Self::new_with_session(env, connection_id, None)
+    }
+
+    pub(super) fn new_with_session(
+        env: EnvId,
+        connection_id: WireConnId,
+        session: Option<Arc<super::env::Session>>,
+    ) -> Self {
         Self {
             env,
             connection_id: AtomicU64::new(connection_id.get()),
@@ -94,10 +109,102 @@ impl Connection {
             refresh: Mutex::new(None),
             connect: ConnectCancel::new(),
             dbms_cache: Mutex::new(DbmsCache::default()),
+            session: Mutex::new(session),
+            pre_connect_attributes: Mutex::new(Vec::new()),
             normalizer: Mutex::new(None),
             identity: Mutex::new(ConnectionIdentity::default()),
             diags: DiagSink::new(),
         }
+    }
+
+    /// The session this connection is bound to, if explicitly bound.
+    pub(crate) fn bound_session(&self) -> Option<Arc<super::env::Session>> {
+        self.session.lock_recover().clone()
+    }
+
+    /// Bind (or rebind) this connection to a session.
+    pub(crate) fn bind_session(&self, session: Option<Arc<super::env::Session>>) {
+        *self.session.lock_recover() = session;
+    }
+
+    /// The session this connection's configuration and capabilities come from:
+    /// its bound session, else the environment's default.
+    pub(crate) fn effective_session(&self) -> Option<Arc<super::env::Session>> {
+        if let Some(session) = self.bound_session() {
+            return Some(session);
+        }
+        super::registry::get_env(self.env).map(|env| env.default_session())
+    }
+
+    /// Record a successfully forwarded pre-connect attribute for replay.
+    pub(crate) fn record_pre_connect_attribute(
+        &self,
+        attribute: crate::odbc::SQLINTEGER,
+        value: set_attribute_request::Value,
+    ) {
+        self.pre_connect_attributes
+            .lock_recover()
+            .push((attribute, value));
+    }
+
+    /// The recorded pre-connect forwarded attributes, in set order.
+    pub(crate) fn pre_connect_attributes(
+        &self,
+    ) -> Vec<(crate::odbc::SQLINTEGER, set_attribute_request::Value)> {
+        self.pre_connect_attributes.lock_recover().clone()
+    }
+
+    /// Clear the recorded pre-connect attributes.
+    pub(crate) fn clear_pre_connect_attributes(&self) {
+        self.pre_connect_attributes.lock_recover().clear();
+    }
+
+    /// The bound session's advertised capabilities.
+    pub(crate) fn capabilities(&self) -> crate::sidecar::SidecarCapabilities {
+        self.effective_session()
+            .map(|session| session.capabilities())
+            .unwrap_or_default()
+    }
+
+    /// The bound session's auth capabilities.
+    #[cfg(test)]
+    pub(crate) fn auth_capabilities(&self) -> crate::odbc::auth::AuthCapabilities {
+        self.capabilities().auth()
+    }
+
+    /// Whether the bound session's sidecar opted out of host normalization.
+    pub(crate) fn supports_raw_sql(&self) -> bool {
+        self.capabilities().supports_raw_sql
+    }
+
+    /// The bound session's unimplemented functions.
+    #[cfg(test)]
+    pub(crate) fn unimplemented_functions(&self) -> Vec<String> {
+        self.capabilities().unimplemented_names()
+    }
+
+    /// The bound session's installed `SQLGetInfo` override.
+    pub(crate) fn info_override(
+        &self,
+        info_type: crate::odbc::SQLUSMALLINT,
+    ) -> Option<crate::odbc::info::InfoValue> {
+        self.effective_session()
+            .and_then(|session| session.info_override(info_type))
+    }
+
+    /// The bound session's hello advertisement for `info_type`.
+    pub(crate) fn advertised_info(
+        &self,
+        info_type: crate::odbc::SQLUSMALLINT,
+    ) -> Option<crate::odbc::info::InfoValue> {
+        self.effective_session()
+            .and_then(|session| session.advertised_info(info_type))
+    }
+
+    /// The bound session's trace configuration.
+    pub(crate) fn trace_config(&self) -> Option<Arc<crate::trace::TraceConfig>> {
+        self.effective_session()
+            .and_then(|session| session.trace_config())
     }
 
     /// The environment this connection belongs to.
@@ -191,14 +298,14 @@ impl Connection {
         self.identity.lock_recover().server_name = server_name;
     }
 
-    /// The normalizer this connection uses: its own override, else the
-    /// environment's default, else the `tsql` default.
+    /// The normalizer this connection uses: its own override, else the bound
+    /// session's default, else the `tsql` default.
     pub(crate) fn normalizer(&self) -> Arc<Normalizer> {
         if let Some(normalizer) = self.normalizer.lock_recover().clone() {
             return normalizer;
         }
-        if let Some(env) = super::registry::get_env(self.env) {
-            return env.normalizer();
+        if let Some(session) = self.effective_session() {
+            return session.normalizer();
         }
         Arc::new(Normalizer::for_dialect(SqlDialect::Tsql))
     }
@@ -216,15 +323,17 @@ impl Connection {
     /// DBC connection timeout.
     pub(crate) fn release(&self) {
         self.clear_dbms_cache();
+        self.clear_pre_connect_attributes();
         if self.connection_id().get() == 0 {
             return;
         }
         let Some(env) = super::registry::get_env(self.env) else {
             return;
         };
+        let session = env.session_for_dbc(self);
         let teardown_deadline = Some(super::TEARDOWN_TIMEOUT);
         if self.take_connected() {
-            env.connection_disconnected();
+            env.connection_disconnected_on(&session);
             let outcome = env.notify(
                 "disconnect",
                 self,

@@ -124,11 +124,9 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
             // unchanged. It is consulted before the hello advertisement, the
             // host-owned value, and the default, so it reaches every defined
             // InfoType the driver answers (ADR 0028).
-            Some(format) => Ok(handles::get_env(dbc.env())
-                .and_then(|env| {
-                    env.info_override(info_type)
-                        .or_else(|| env.advertised_info(info_type))
-                })
+            Some(format) => Ok(dbc
+                .info_override(info_type)
+                .or_else(|| dbc.advertised_info(info_type))
                 .or_else(|| host_value(info_type))
                 .unwrap_or_else(|| format.default_value())),
             None => Err(range_error(info_type)),
@@ -162,12 +160,10 @@ fn static_cursor_attributes2(set_pos_supported: bool) -> SQLUINTEGER {
 /// `supports_static_cursor` hello bit, so they are not in [`host_value`] and
 /// require an open connection like any other connection-scoped value.
 fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> {
-    let static_supported =
-        handles::get_env(dbc.env()).is_some_and(|env| env.capabilities().supports_static_cursor);
-    let bookmarks_supported = static_supported
-        && handles::get_env(dbc.env()).is_some_and(|env| env.capabilities().bookmarks());
-    let set_pos_supported = static_supported
-        && handles::get_env(dbc.env()).is_some_and(|env| env.capabilities().supports_set_pos);
+    let capabilities = dbc.capabilities();
+    let static_supported = capabilities.supports_static_cursor;
+    let bookmarks_supported = static_supported && capabilities.bookmarks();
+    let set_pos_supported = static_supported && capabilities.supports_set_pos;
     let static_bits = if static_supported { SQL_SO_STATIC } else { 0 };
     let fetch_direction = SQL_FD_FETCH_NEXT
         | if static_supported {
@@ -826,23 +822,16 @@ fn forward(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoE
 /// successful reply is cached on the connection and reused; a failure or
 /// malformed reply caches nothing.
 fn txn_capable(dbc: &Connection) -> Result<InfoValue, InfoError> {
-    let env = handles::get_env(dbc.env());
-    if let Some(value) = env
-        .as_ref()
-        .and_then(|env| env.info_override(SQL_TXN_CAPABLE))
-    {
+    if let Some(value) = dbc.info_override(SQL_TXN_CAPABLE) {
         return Ok(value);
     }
-    let advertised = env
-        .as_ref()
-        .is_some_and(|env| env.capabilities().supports_txn_capable);
-    if !advertised {
+    if !dbc.capabilities().supports_txn_capable {
         return Ok(InfoValue::SmallInt(SQL_TC_NONE));
     }
     if let Some(value) = dbc.cached_txn_capable() {
         return Ok(InfoValue::SmallInt(value));
     }
-    let env = env.ok_or(InfoError::NoEnvironment)?;
+    let env = handles::get_env(dbc.env()).ok_or(InfoError::NoEnvironment)?;
     match env.request_with_refresh(
         dbc,
         |connection_id| {
@@ -877,7 +866,35 @@ fn txn_capable(dbc: &Connection) -> Result<InfoValue, InfoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    use flex_odbc_proto::grpc::sidecar_server::Sidecar as SidecarService;
+    use flex_odbc_proto::tonic::codegen::async_trait;
+    use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
+    use flex_odbc_proto::{
+        AttributeResponse, AuthConfigResponse, GetInfoResponse, HelloResponse, OperationResponse,
+        OperationStatus, Request, Response, request, response,
+    };
+
+    use crate::config::test_support::TestDriverKey;
+    use crate::config::{
+        REGISTRY_PROTOCOL_TYPE, REGISTRY_SQL_DIALECT, REGISTRY_TRANSPORT_ENDPOINT,
+        REGISTRY_TRANSPORT_TLS_SERVER_NAME, REGISTRY_TRANSPORT_TOKEN_FILE,
+    };
+    use crate::ipc::PROTOCOL_VERSION;
+    use crate::ipc::grpc::test_support::TestServer;
+    use crate::ipc::trust_roots::TrustRootsGuard;
+    use crate::odbc::ffi::{
+        SQLAllocHandle, SQLDisconnect, SQLFreeHandle, SQLGetFunctions, SQLGetInfo, SQLGetTypeInfo,
+        SQLNativeSql, SQLSetStmtAttr,
+    };
+    use crate::odbc::type_info::SQL_ALL_TYPES;
+    use crate::platform::registry;
     use crate::sidecar::{Sidecar, SidecarCapabilities};
+    use crate::sync::MutexExt;
+    use crate::test_certs::TlsIdentity;
 
     #[test]
     fn cursor_attribute_masks_gate_the_crc_bits_on_static_support() {
@@ -2130,6 +2147,853 @@ mod tests {
                     "SQL_DRIVER_NAME keeps the host identity"
                 );
             },
+        );
+    }
+
+    // --- Multi-driver-key configuration scope ---
+
+    #[derive(Default)]
+    struct InfoState {
+        next_connection_id: u64,
+        get_info_requests: Vec<(u64, u32)>,
+        type_info_requests: usize,
+        connect_requests: Vec<(u64, String)>,
+    }
+
+    struct KeySpec {
+        name: String,
+        base_id: u64,
+        hello: HelloResponse,
+        dbms_name: String,
+        dbms_ver: String,
+        txn_number: i64,
+        overrides: Vec<(String, String)>,
+        sql_dialect: Option<String>,
+    }
+
+    fn info_hello() -> HelloResponse {
+        HelloResponse {
+            version: PROTOCOL_VERSION,
+            implementation: "info-test".to_owned(),
+            ..Default::default()
+        }
+    }
+
+    fn default_spec() -> KeySpec {
+        KeySpec {
+            name: "flex-odbc".to_owned(),
+            base_id: 100,
+            hello: info_hello(),
+            dbms_name: "default-dbms".to_owned(),
+            dbms_ver: "1.0".to_owned(),
+            txn_number: 0,
+            overrides: Vec::new(),
+            sql_dialect: None,
+        }
+    }
+
+    fn alt_spec() -> KeySpec {
+        KeySpec {
+            name: "flex-odbc-alt".to_owned(),
+            base_id: 200,
+            hello: info_hello(),
+            dbms_name: "alt-dbms".to_owned(),
+            dbms_ver: "2.0".to_owned(),
+            txn_number: 0,
+            overrides: Vec::new(),
+            sql_dialect: None,
+        }
+    }
+
+    fn info_operation_success(connection_id: u64) -> response::Body {
+        response::Body::Operation(OperationResponse {
+            success: true,
+            connection_id,
+            ..Default::default()
+        })
+    }
+
+    fn info_operation_error(sql_state: &str, message: &str) -> response::Body {
+        response::Body::Operation(OperationResponse {
+            success: false,
+            status: OperationStatus::Error as i32,
+            sql_state: sql_state.to_owned(),
+            error_message: message.to_owned(),
+            ..Default::default()
+        })
+    }
+
+    fn info_text_reply(text: &str) -> GetInfoResponse {
+        GetInfoResponse {
+            success: true,
+            value: Some(get_info_response::Value::Text(text.to_owned())),
+            ..Default::default()
+        }
+    }
+
+    struct InfoServer {
+        hello: HelloResponse,
+        dbms_name: String,
+        dbms_ver: String,
+        txn_number: i64,
+        state: Arc<Mutex<InfoState>>,
+    }
+
+    #[async_trait]
+    impl SidecarService for InfoServer {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            let request_id = request.request_id;
+            let body = {
+                let mut state = self.state.lock_recover();
+                match request.body {
+                    Some(request::Body::Hello(_)) => response::Body::Hello(self.hello.clone()),
+                    Some(request::Body::AllocEnv(_)) => info_operation_success(1),
+                    Some(request::Body::SetEnvAttr(_)) => info_operation_success(1),
+                    Some(request::Body::AllocConnect(_)) => {
+                        let connection_id = state.next_connection_id;
+                        state.next_connection_id += 1;
+                        info_operation_success(connection_id)
+                    }
+                    Some(request::Body::Connect(connect)) => {
+                        state
+                            .connect_requests
+                            .push((connect.connection_id, connect.connection_string));
+                        info_operation_success(connect.connection_id)
+                    }
+                    Some(request::Body::AuthConfig(_)) => {
+                        response::Body::AuthConfig(AuthConfigResponse {
+                            success: true,
+                            ..Default::default()
+                        })
+                    }
+                    Some(request::Body::SetAttribute(_)) => {
+                        response::Body::Attribute(AttributeResponse {
+                            success: true,
+                            ..Default::default()
+                        })
+                    }
+                    Some(request::Body::GetInfo(get)) => {
+                        state
+                            .get_info_requests
+                            .push((get.connection_id, get.info_type));
+                        let reply = match get.info_type as SQLUSMALLINT {
+                            SQL_DBMS_NAME => info_text_reply(&self.dbms_name),
+                            SQL_DBMS_VER => info_text_reply(&self.dbms_ver),
+                            SQL_TXN_CAPABLE => GetInfoResponse {
+                                success: true,
+                                value: Some(get_info_response::Value::Number(self.txn_number)),
+                                ..Default::default()
+                            },
+                            _ => GetInfoResponse {
+                                success: false,
+                                sql_state: "HY096".to_owned(),
+                                error_message: "unsupported information type".to_owned(),
+                                ..Default::default()
+                            },
+                        };
+                        response::Body::GetInfo(reply)
+                    }
+                    Some(request::Body::GetTypeInfo(_)) => {
+                        state.type_info_requests += 1;
+                        info_operation_error("HY000", "type info stub")
+                    }
+                    Some(request::Body::Disconnect(disconnect)) => {
+                        info_operation_success(disconnect.connection_id)
+                    }
+                    Some(request::Body::FreeConnect(free)) => {
+                        info_operation_success(free.connection_id)
+                    }
+                    Some(request::Body::FreeEnv(_)) => info_operation_success(1),
+                    _ => info_operation_success(1),
+                }
+            };
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id,
+                body: Some(body),
+            }))
+        }
+    }
+
+    trait InfoValueWriter {
+        fn write_info_value(&self, name: &str, value: &str);
+    }
+
+    impl InfoValueWriter for TestDriverKey {
+        fn write_info_value(&self, name: &str, value: &str) {
+            self.set(name, value);
+        }
+    }
+
+    impl InfoValueWriter for registry::Key {
+        fn write_info_value(&self, name: &str, value: &str) {
+            registry::write_string(self, name, value).expect("write registry value");
+        }
+    }
+
+    fn write_info_connection_values(key: &impl InfoValueWriter, endpoint: &str, token: &Path) {
+        key.write_info_value(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key.write_info_value(REGISTRY_TRANSPORT_ENDPOINT, endpoint);
+        key.write_info_value(REGISTRY_TRANSPORT_TOKEN_FILE, &token.display().to_string());
+        key.write_info_value(REGISTRY_TRANSPORT_TLS_SERVER_NAME, "localhost");
+    }
+
+    fn install_info_server(
+        target: &impl InfoValueWriter,
+        identity: &TlsIdentity,
+        token: &Path,
+        spec: &KeySpec,
+        servers: &mut Vec<TestServer>,
+        states: &mut BTreeMap<String, Arc<Mutex<InfoState>>>,
+    ) {
+        let state = Arc::new(Mutex::new(InfoState {
+            next_connection_id: spec.base_id,
+            ..Default::default()
+        }));
+        let server = TestServer::start_tls(
+            InfoServer {
+                hello: spec.hello.clone(),
+                dbms_name: spec.dbms_name.clone(),
+                dbms_ver: spec.dbms_ver.clone(),
+                txn_number: spec.txn_number,
+                state: Arc::clone(&state),
+            },
+            identity,
+            false,
+        );
+        write_info_connection_values(target, server.endpoint(), token);
+        for (name, value) in &spec.overrides {
+            target.write_info_value(name, value);
+        }
+        if let Some(dialect) = &spec.sql_dialect {
+            target.write_info_value(REGISTRY_SQL_DIALECT, dialect);
+        }
+        servers.push(server);
+        states.insert(spec.name.clone(), state);
+    }
+
+    struct InfoFixture {
+        _key: TestDriverKey,
+        _token: PathBuf,
+        _identity: TlsIdentity,
+        _roots: TrustRootsGuard,
+        _temp: tempfile::TempDir,
+        _servers: Vec<TestServer>,
+        states: BTreeMap<String, Arc<Mutex<InfoState>>>,
+        env_id: handles::EnvId,
+        dbc_ids: RefCell<Vec<handles::DbcId>>,
+    }
+
+    impl InfoFixture {
+        fn base_parts() -> (TlsIdentity, TrustRootsGuard, tempfile::TempDir, PathBuf) {
+            let identity = TlsIdentity::generate();
+            let roots = TrustRootsGuard::install(identity.ca_cert.as_bytes())
+                .expect("install the test trust roots");
+            let temp = tempfile::tempdir().expect("tempdir");
+            let token = temp.path().join("token");
+            std::fs::write(&token, b"session-token\n").expect("write token");
+            (identity, roots, temp, token)
+        }
+
+        fn new(default: &KeySpec, alt: Option<KeySpec>) -> Self {
+            let (identity, roots, temp, token) = Self::base_parts();
+            let key = TestDriverKey::new();
+            let mut servers = Vec::new();
+            let mut states = BTreeMap::new();
+            install_info_server(&key, &identity, &token, default, &mut servers, &mut states);
+            if let Some(alt_spec) = alt {
+                let alt_key = key.create_subkey(&alt_spec.name);
+                install_info_server(
+                    &alt_key,
+                    &identity,
+                    &token,
+                    &alt_spec,
+                    &mut servers,
+                    &mut states,
+                );
+            }
+            let env_id = handles::alloc_env();
+            let env = handles::get_env(env_id).expect("environment");
+            env.establish_sidecar().expect("establish environment");
+            Self {
+                _key: key,
+                _token: token,
+                _identity: identity,
+                _roots: roots,
+                _temp: temp,
+                _servers: servers,
+                states,
+                env_id,
+                dbc_ids: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn with_alt() -> Self {
+            Self::new(&default_spec(), Some(alt_spec()))
+        }
+
+        fn default_only() -> Self {
+            Self::new(&default_spec(), None)
+        }
+
+        fn env(&self) -> Arc<handles::Environment> {
+            handles::get_env(self.env_id).expect("environment")
+        }
+
+        fn state(&self, name: &str) -> Arc<Mutex<InfoState>> {
+            Arc::clone(
+                self.states
+                    .get(name)
+                    .unwrap_or_else(|| panic!("state {name}")),
+            )
+        }
+
+        fn get_info_requests(&self, name: &str) -> Vec<(u64, u32)> {
+            self.state(name).lock_recover().get_info_requests.clone()
+        }
+
+        fn type_info_requests(&self, name: &str) -> usize {
+            self.state(name).lock_recover().type_info_requests
+        }
+
+        fn connect_requests(&self, name: &str) -> Vec<(u64, String)> {
+            self.state(name).lock_recover().connect_requests.clone()
+        }
+
+        fn alloc_dbc(&self) -> (handles::DbcId, Arc<Connection>) {
+            let allocated = match crate::odbc::connect::alloc_connect(self.env_id, &self.env()) {
+                Ok(allocated) => allocated,
+                Err(_) => panic!("allocate connection"),
+            };
+            let id = allocated.id;
+            let dbc = handles::get_dbc(id).expect("connection object");
+            self.dbc_ids.borrow_mut().push(id);
+            (id, dbc)
+        }
+
+        fn connect_dbc(&self, connection_string: &str) -> (handles::DbcId, Arc<Connection>) {
+            let (id, dbc) = self.alloc_dbc();
+            let (return_code, _) = crate::odbc::connect::connect(&dbc, connection_string, false);
+            assert_eq!(
+                return_code,
+                SQL_SUCCESS,
+                "{connection_string}: {}",
+                diagnostic_text(&dbc)
+            );
+            (id, dbc)
+        }
+
+        fn handle(&self, id: handles::DbcId) -> SQLHANDLE {
+            handles::to_handle(id.get())
+        }
+
+        fn sql_get_info_text(
+            &self,
+            handle: SQLHANDLE,
+            info_type: SQLUSMALLINT,
+        ) -> (SQLRETURN, String) {
+            let mut buffer = [0u8; 512];
+            let mut length: SQLSMALLINT = 0;
+            // SAFETY: the handle is live and the output buffers are writable.
+            let return_code = unsafe {
+                SQLGetInfo(
+                    handle,
+                    info_type,
+                    buffer.as_mut_ptr().cast::<std::ffi::c_void>(),
+                    buffer.len() as SQLSMALLINT,
+                    &mut length,
+                )
+            };
+            let text = if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
+                let end = buffer
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .unwrap_or(buffer.len());
+                String::from_utf8_lossy(&buffer[..end]).into_owned()
+            } else {
+                String::new()
+            };
+            (return_code, text)
+        }
+
+        fn sql_disconnect(&self, handle: SQLHANDLE) -> SQLRETURN {
+            // SAFETY: the handle is live and owned by this fixture.
+            unsafe { SQLDisconnect(handle) }
+        }
+
+        fn sql_get_functions(
+            &self,
+            handle: SQLHANDLE,
+            function_id: SQLUSMALLINT,
+        ) -> (SQLRETURN, SQLUSMALLINT) {
+            let mut supported: SQLUSMALLINT = 0;
+            // SAFETY: the handle is live and `supported` is writable.
+            let return_code = unsafe { SQLGetFunctions(handle, function_id, &mut supported) };
+            (return_code, supported)
+        }
+
+        fn sql_native_sql(&self, handle: SQLHANDLE, input: &str) -> (SQLRETURN, String) {
+            let mut input = input.as_bytes().to_vec();
+            input.push(0);
+            let mut output = [0u8; 512];
+            let mut output_length: SQLINTEGER = 0;
+            // SAFETY: the handle is live; the input is NUL-terminated and the
+            // output buffer is writable.
+            let return_code = unsafe {
+                SQLNativeSql(
+                    handle,
+                    input.as_mut_ptr(),
+                    SQL_NTS as SQLINTEGER,
+                    output.as_mut_ptr(),
+                    output.len() as SQLINTEGER,
+                    &mut output_length,
+                )
+            };
+            let text = if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
+                let end = output
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .unwrap_or(output.len());
+                String::from_utf8_lossy(&output[..end]).into_owned()
+            } else {
+                String::new()
+            };
+            (return_code, text)
+        }
+
+        fn alloc_stmt(&self, dbc_handle: SQLHANDLE) -> SQLHANDLE {
+            let mut stmt: SQLHANDLE = std::ptr::null_mut();
+            // SAFETY: the DBC handle is live and `stmt` is writable.
+            let return_code = unsafe { SQLAllocHandle(SQL_HANDLE_STMT, dbc_handle, &mut stmt) };
+            assert_eq!(return_code, SQL_SUCCESS, "allocate statement");
+            stmt
+        }
+
+        fn free_stmt(&self, stmt: SQLHANDLE) {
+            // SAFETY: the statement handle is live and owned by this fixture.
+            let return_code = unsafe { SQLFreeHandle(SQL_HANDLE_STMT, stmt) };
+            assert_eq!(return_code, SQL_SUCCESS, "free statement");
+        }
+
+        fn sql_set_stmt_attr(
+            &self,
+            stmt: SQLHANDLE,
+            attribute: SQLINTEGER,
+            value: usize,
+        ) -> SQLRETURN {
+            // SAFETY: the statement handle is live; integer attributes ignore
+            // the pointer's pointee.
+            unsafe { SQLSetStmtAttr(stmt, attribute, value as SQLPOINTER, 0) }
+        }
+
+        fn sql_get_type_info(&self, stmt: SQLHANDLE, data_type: SQLSMALLINT) -> SQLRETURN {
+            // SAFETY: the statement handle is live.
+            unsafe { SQLGetTypeInfo(stmt, data_type) }
+        }
+    }
+
+    impl Drop for InfoFixture {
+        fn drop(&mut self) {
+            for id in self.dbc_ids.borrow().iter().rev() {
+                // SAFETY: every tracked handle is live until this drop.
+                let _ = unsafe { SQLFreeHandle(SQL_HANDLE_DBC, handles::to_handle(id.get())) };
+            }
+            // SAFETY: the environment handle is live and owned by this fixture.
+            let _ = unsafe { SQLFreeHandle(SQL_HANDLE_ENV, handles::to_handle(self.env_id.get())) };
+        }
+    }
+
+    fn diagnostic_text(dbc: &Connection) -> String {
+        dbc.diags()
+            .records()
+            .first()
+            .map(|record| format!("{}: {}", record.state_str(), record.message))
+            .unwrap_or_default()
+    }
+
+    fn diagnostic_state(dbc: &Connection) -> String {
+        dbc.diags()
+            .records()
+            .first()
+            .map(|record| record.state_str().to_owned())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn get_info_uses_the_bound_sessions_overrides_and_advertisement() {
+        let mut default = default_spec();
+        default
+            .overrides
+            .push(("SqlGetInfo.SQL_GROUP_BY".to_owned(), "1".to_owned()));
+        default.hello.supports_get_info_advertisement = true;
+        default.hello.get_info_values = vec![
+            advertised_number(SQL_GROUP_BY, 2),
+            advertised_text(SQL_CATALOG_TERM, "adv-catalog"),
+        ];
+        let mut alt = alt_spec();
+        alt.overrides
+            .push(("SqlGetInfo.SQL_COLUMN_ALIAS".to_owned(), "N".to_owned()));
+        alt.hello.supports_get_info_advertisement = true;
+        alt.hello.get_info_values = vec![
+            advertised_number(SQL_GROUP_BY, 4),
+            advertised_text(SQL_CATALOG_TERM, "alt-catalog"),
+        ];
+        let fixture = InfoFixture::new(&default, Some(alt));
+        let (_, default_dbc) = fixture.connect_dbc("DRIVER=flex-odbc;");
+        let (_, alt_dbc) = fixture.connect_dbc("DRIVER=flex-odbc-alt;");
+
+        assert_eq!(
+            get_info(&default_dbc, SQL_GROUP_BY).unwrap(),
+            InfoValue::SmallInt(1),
+            "the default key's override wins over its advertisement"
+        );
+        assert_eq!(
+            get_info(&default_dbc, SQL_CATALOG_TERM).unwrap(),
+            InfoValue::Text("adv-catalog".to_owned())
+        );
+        assert_eq!(
+            get_info(&alt_dbc, SQL_GROUP_BY).unwrap(),
+            InfoValue::SmallInt(4),
+            "the alt key's advertisement wins over the host default"
+        );
+        assert_eq!(
+            get_info(&alt_dbc, SQL_CATALOG_TERM).unwrap(),
+            InfoValue::Text("alt-catalog".to_owned())
+        );
+        assert_eq!(
+            get_info(&alt_dbc, SQL_COLUMN_ALIAS).unwrap(),
+            InfoValue::Text("N".to_owned())
+        );
+    }
+
+    #[test]
+    fn get_info_sql_driver_name_stays_flex_odbc_dll_for_every_driver_key() {
+        let fixture = InfoFixture::with_alt();
+        let (default_id, _) = fixture.connect_dbc("DRIVER=flex-odbc;");
+        let (alt_id, _) = fixture.connect_dbc("DRIVER=flex-odbc-alt;");
+
+        for id in [default_id, alt_id] {
+            let (return_code, text) =
+                fixture.sql_get_info_text(fixture.handle(id), SQL_DRIVER_NAME);
+            assert_eq!(return_code, SQL_SUCCESS);
+            assert_eq!(text, "flex_odbc.dll");
+        }
+    }
+
+    #[test]
+    fn get_info_sql_driver_name_override_wins_for_a_driver_key() {
+        let mut alt = alt_spec();
+        alt.overrides.push((
+            "SqlGetInfo.SQL_DRIVER_NAME".to_owned(),
+            "alt-driver.dll".to_owned(),
+        ));
+        let fixture = InfoFixture::new(&default_spec(), Some(alt));
+        let (_, default_dbc) = fixture.connect_dbc("DRIVER=flex-odbc;");
+        let (_, alt_dbc) = fixture.connect_dbc("DRIVER=flex-odbc-alt;");
+
+        assert_eq!(
+            get_info(&default_dbc, SQL_DRIVER_NAME).unwrap(),
+            InfoValue::Text("flex_odbc.dll".to_owned())
+        );
+        assert_eq!(
+            get_info(&alt_dbc, SQL_DRIVER_NAME).unwrap(),
+            InfoValue::Text("alt-driver.dll".to_owned())
+        );
+    }
+
+    #[test]
+    fn get_info_before_connect_uses_the_default_session() {
+        let mut default = default_spec();
+        default
+            .overrides
+            .push(("SqlGetInfo.SQL_GROUP_BY".to_owned(), "1".to_owned()));
+        default.hello.supports_get_info_advertisement = true;
+        default.hello.get_info_values = vec![advertised_text(SQL_CATALOG_TERM, "adv-catalog")];
+        let fixture = InfoFixture::new(&default, Some(alt_spec()));
+        let (_, dbc) = fixture.alloc_dbc();
+        assert!(!dbc.is_connected());
+
+        assert_eq!(
+            get_info(&dbc, SQL_GROUP_BY).unwrap(),
+            InfoValue::SmallInt(1)
+        );
+        assert_eq!(
+            get_info(&dbc, SQL_CATALOG_TERM).unwrap(),
+            InfoValue::Text("adv-catalog".to_owned())
+        );
+        assert_eq!(
+            get_info(&dbc, SQL_DRIVER_NAME).unwrap(),
+            InfoValue::Text("flex_odbc.dll".to_owned())
+        );
+        assert_eq!(
+            get_info(&dbc, SQL_SCROLL_OPTIONS).unwrap(),
+            InfoValue::Integer(SQL_SO_FORWARD_ONLY)
+        );
+    }
+
+    #[test]
+    fn get_info_after_disconnect_is_08003_except_sql_odbc_ver() {
+        let fixture = InfoFixture::default_only();
+        let (id, dbc) = fixture.connect_dbc("DRIVER=flex-odbc;");
+        let handle = fixture.handle(id);
+
+        assert_eq!(
+            fixture.sql_get_info_text(handle, SQL_DRIVER_NAME).0,
+            SQL_SUCCESS
+        );
+        assert_eq!(fixture.sql_disconnect(handle), SQL_SUCCESS);
+
+        for info_type in [SQL_DRIVER_NAME, SQL_DRIVER_ODBC_VER, SQL_DBMS_NAME] {
+            let (return_code, _) = fixture.sql_get_info_text(handle, info_type);
+            assert_eq!(return_code, SQL_ERROR, "{info_type}");
+            assert_eq!(diagnostic_state(&dbc), "08003", "{info_type}");
+        }
+        let (return_code, text) = fixture.sql_get_info_text(handle, SQL_ODBC_VER);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(text, "");
+    }
+
+    #[test]
+    fn get_info_dbms_cache_is_cleared_on_disconnect_and_rebind() {
+        let fixture = InfoFixture::with_alt();
+        let (id, dbc) = fixture.connect_dbc("DRIVER=flex-odbc;");
+
+        assert_eq!(
+            get_info(&dbc, SQL_DBMS_NAME).unwrap(),
+            InfoValue::Text("default-dbms".to_owned())
+        );
+        assert_eq!(fixture.get_info_requests("flex-odbc").len(), 1);
+        assert_eq!(
+            get_info(&dbc, SQL_DBMS_NAME).unwrap(),
+            InfoValue::Text("default-dbms".to_owned())
+        );
+        assert_eq!(
+            fixture.get_info_requests("flex-odbc").len(),
+            1,
+            "the DBMS cache avoids a second request"
+        );
+
+        assert_eq!(fixture.sql_disconnect(fixture.handle(id)), SQL_SUCCESS);
+        assert_eq!(
+            get_info(&dbc, SQL_DBMS_NAME).unwrap(),
+            InfoValue::Text("default-dbms".to_owned())
+        );
+        assert_eq!(
+            fixture.get_info_requests("flex-odbc").len(),
+            2,
+            "disconnect clears the DBMS cache"
+        );
+
+        let (return_code, _) = crate::odbc::connect::connect(&dbc, "DRIVER=flex-odbc-alt;", false);
+        assert_eq!(return_code, SQL_SUCCESS, "{}", diagnostic_text(&dbc));
+        assert_eq!(
+            get_info(&dbc, SQL_DBMS_NAME).unwrap(),
+            InfoValue::Text("alt-dbms".to_owned()),
+            "the rebind clears the cached default DBMS name"
+        );
+        let alt_requests = fixture.get_info_requests("flex-odbc-alt");
+        assert_eq!(alt_requests.len(), 1);
+        assert_eq!(alt_requests[0].0, dbc.connection_id().get());
+        assert_eq!(alt_requests[0].1, u32::from(SQL_DBMS_NAME));
+        assert_eq!(
+            fixture.get_info_requests("flex-odbc").len(),
+            2,
+            "the default session receives no request after the rebind"
+        );
+    }
+
+    #[test]
+    fn get_info_cursor_values_and_txn_capable_use_the_bound_session() {
+        let mut default = default_spec();
+        default.hello.supports_static_cursor = true;
+        default.hello.supports_txn_capable = true;
+        default.txn_number = i64::from(SQL_TC_DDL_COMMIT);
+        let mut alt = alt_spec();
+        alt.hello.supports_static_cursor = false;
+        alt.hello.supports_txn_capable = true;
+        alt.txn_number = i64::from(SQL_TC_ALL);
+        let fixture = InfoFixture::new(&default, Some(alt));
+        let (_, default_dbc) = fixture.connect_dbc("DRIVER=flex-odbc;");
+        let (_, alt_dbc) = fixture.connect_dbc("DRIVER=flex-odbc-alt;");
+
+        assert_eq!(
+            get_info(&default_dbc, SQL_SCROLL_OPTIONS).unwrap(),
+            InfoValue::Integer(SQL_SO_FORWARD_ONLY | SQL_SO_STATIC)
+        );
+        assert_eq!(
+            get_info(&alt_dbc, SQL_SCROLL_OPTIONS).unwrap(),
+            InfoValue::Integer(SQL_SO_FORWARD_ONLY)
+        );
+        assert_eq!(
+            get_info(&default_dbc, SQL_TXN_CAPABLE).unwrap(),
+            InfoValue::SmallInt(SQL_TC_DDL_COMMIT)
+        );
+        assert_eq!(
+            get_info(&alt_dbc, SQL_TXN_CAPABLE).unwrap(),
+            InfoValue::SmallInt(SQL_TC_ALL)
+        );
+        let default_requests = fixture.get_info_requests("flex-odbc");
+        assert!(default_requests.contains(&(
+            default_dbc.connection_id().get(),
+            u32::from(SQL_TXN_CAPABLE)
+        )));
+        let alt_requests = fixture.get_info_requests("flex-odbc-alt");
+        assert!(
+            alt_requests.contains(&(alt_dbc.connection_id().get(), u32::from(SQL_TXN_CAPABLE)))
+        );
+    }
+
+    #[test]
+    fn get_functions_uses_the_bound_sessions_unimplemented_functions() {
+        let mut alt = alt_spec();
+        alt.hello.unimplemented_functions = vec!["SQL_API_SQLTABLES".to_owned()];
+        let fixture = InfoFixture::new(&default_spec(), Some(alt));
+        let (default_id, _) = fixture.connect_dbc("DRIVER=flex-odbc;");
+        let (alt_id, _) = fixture.connect_dbc("DRIVER=flex-odbc-alt;");
+
+        let (return_code, supported) = fixture.sql_get_functions(
+            fixture.handle(default_id),
+            crate::odbc::functions::SQL_API_SQLTABLES,
+        );
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(supported, crate::odbc::functions::SQL_TRUE);
+        let (return_code, supported) = fixture.sql_get_functions(
+            fixture.handle(alt_id),
+            crate::odbc::functions::SQL_API_SQLTABLES,
+        );
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(supported, crate::odbc::functions::SQL_FALSE);
+    }
+
+    #[test]
+    fn native_sql_raw_mode_uses_the_bound_session() {
+        let mut alt = alt_spec();
+        alt.hello.supports_raw_sql = true;
+        let fixture = InfoFixture::new(&default_spec(), Some(alt));
+        let (default_id, _) = fixture.connect_dbc("DRIVER=flex-odbc;");
+        let (alt_id, _) = fixture.connect_dbc("DRIVER=flex-odbc-alt;");
+        let input = "SELECT [col] FROM [t]";
+
+        let (return_code, default_text) = fixture.sql_native_sql(fixture.handle(default_id), input);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_ne!(default_text, input, "the default key normalizes");
+        assert!(default_text.contains("\"col\""), "{default_text}");
+        let (return_code, alt_text) = fixture.sql_native_sql(fixture.handle(alt_id), input);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(alt_text, input, "the raw key returns the input unchanged");
+    }
+
+    #[test]
+    fn capability_reads_route_through_the_bound_session() {
+        let mut alt = alt_spec();
+        alt.hello.supports_cancel = true;
+        alt.hello.supports_auth_material = true;
+        alt.hello.supports_auth_config = true;
+        alt.hello.supports_integrated_auth = true;
+        alt.hello.supports_certificate_auth = true;
+        alt.hello.supports_static_cursor = true;
+        alt.hello.supports_raw_sql = true;
+        alt.hello.supports_type_info = true;
+        alt.hello.unimplemented_functions = vec!["SQL_API_SQLTABLES".to_owned()];
+        let fixture = InfoFixture::new(&default_spec(), Some(alt));
+        let (default_id, default_dbc) = fixture.connect_dbc("DRIVER=flex-odbc;");
+        let (alt_id, alt_dbc) = fixture.connect_dbc("DRIVER=flex-odbc-alt;");
+        let env = fixture.env();
+        let alt_location = crate::config::RegistryLocation::for_connection(Some("flex-odbc-alt"));
+        let alt_session = env
+            .session_by_location(alt_location.key())
+            .expect("alt session");
+
+        assert!(Arc::ptr_eq(&env.session_for_dbc(&alt_dbc), &alt_session));
+        assert!(Arc::ptr_eq(
+            &env.session_for_dbc(&default_dbc),
+            &env.default_session()
+        ));
+        let alt_sidecar = alt_session.sidecar_handle().expect("alt sidecar");
+        assert!(Arc::ptr_eq(
+            &alt_dbc
+                .effective_session()
+                .unwrap()
+                .sidecar_handle()
+                .unwrap(),
+            &alt_sidecar
+        ));
+        assert!(!Arc::ptr_eq(
+            &default_dbc
+                .effective_session()
+                .unwrap()
+                .sidecar_handle()
+                .unwrap(),
+            &alt_sidecar
+        ));
+
+        assert!(!default_dbc.capabilities().supports_static_cursor);
+        assert!(alt_dbc.capabilities().supports_static_cursor);
+        assert!(!default_dbc.capabilities().supports_raw_sql);
+        assert!(alt_dbc.capabilities().supports_raw_sql);
+        assert!(!default_dbc.capabilities().supports_type_info);
+        assert!(alt_dbc.capabilities().supports_type_info);
+        assert!(!default_dbc.capabilities().supports_cancel);
+        assert!(alt_dbc.capabilities().supports_cancel);
+        assert_ne!(default_dbc.auth_capabilities(), alt_dbc.auth_capabilities());
+        assert!(alt_dbc.auth_capabilities().sends_auth_config());
+        assert!(alt_dbc.auth_capabilities().sends_integrated_auth());
+        assert!(alt_dbc.auth_capabilities().sends_certificate_auth());
+        assert!(!default_dbc.supports_raw_sql());
+        assert!(alt_dbc.supports_raw_sql());
+        assert!(default_dbc.unimplemented_functions().is_empty());
+        assert_eq!(
+            alt_dbc.unimplemented_functions(),
+            vec!["SQL_API_SQLTABLES".to_owned()]
+        );
+
+        // Statement and catalog gates read the bound session's capabilities.
+        let default_stmt = fixture.alloc_stmt(fixture.handle(default_id));
+        let alt_stmt = fixture.alloc_stmt(fixture.handle(alt_id));
+        assert_eq!(
+            fixture.sql_set_stmt_attr(
+                default_stmt,
+                SQL_ATTR_CURSOR_TYPE,
+                SQL_CURSOR_STATIC as usize
+            ),
+            SQL_SUCCESS_WITH_INFO,
+            "the default key substitutes forward-only"
+        );
+        assert_eq!(
+            fixture.sql_set_stmt_attr(alt_stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC as usize),
+            SQL_SUCCESS,
+            "the alt key accepts the static cursor"
+        );
+        assert_eq!(
+            fixture.sql_get_type_info(default_stmt, SQL_ALL_TYPES),
+            SQL_SUCCESS,
+            "the default key serves the host-local catalog"
+        );
+        assert_eq!(fixture.type_info_requests("flex-odbc"), 0);
+        assert_eq!(
+            fixture.sql_get_type_info(alt_stmt, SQL_ALL_TYPES),
+            SQL_ERROR,
+            "the alt key forwards the sidecar-backed catalog"
+        );
+        assert_eq!(fixture.type_info_requests("flex-odbc-alt"), 1);
+        fixture.free_stmt(default_stmt);
+        fixture.free_stmt(alt_stmt);
+
+        assert!(
+            fixture
+                .connect_requests("flex-odbc")
+                .iter()
+                .any(|(_, text)| text == "DRIVER=flex-odbc;")
+        );
+        assert!(
+            fixture
+                .connect_requests("flex-odbc-alt")
+                .iter()
+                .any(|(_, text)| text == "DRIVER=flex-odbc-alt;")
         );
     }
 }

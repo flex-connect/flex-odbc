@@ -75,7 +75,7 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
         Ok(env) => env,
         Err(return_code) => return return_code,
     };
-    let cursor_type = if env.capabilities().supports_static_cursor
+    let cursor_type = if dbc.capabilities().supports_static_cursor
         && stmt.attributes().cursor_type() == CursorType::Static
     {
         CursorType::Static
@@ -105,22 +105,21 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
             stmt.mark_executed(row_count);
             SQL_SUCCESS
         }
-        Err(error) => finish(
-            stmt.diags(),
-            &env,
-            Err(OdbcError::new(
+        Err(error) => {
+            let finish = |result| finish_dbc(stmt.diags(), &env, &dbc, result);
+            finish(Err(OdbcError::new(
                 SqlState::GeneralError,
                 0,
                 format!("Malformed static cursor page: {}", error.message),
-            )),
-        ),
+            )))
+        }
     }
 }
 
 /// Whether the connection's environment advertised
 /// `HelloResponse.supports_type_info` (ADR 0026 decision 6).
 fn type_info_sidecar_backed(dbc: &handles::Connection) -> bool {
-    handles::get_env(dbc.env()).is_some_and(|env| env.capabilities().supports_type_info)
+    dbc.capabilities().supports_type_info
 }
 
 /// Run the capability-gated sidecar-backed `SQLGetTypeInfo` path (ADR 0026
@@ -158,7 +157,7 @@ fn get_type_info_sidecar(
         stmt.attributes().query_timeout(),
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            install_type_info_reply(stmt, &env, operation)
+            install_type_info_reply(stmt, dbc, &env, operation)
         }
         Ok(response::Body::Operation(operation)) => {
             // A cancellation answered `HY008` may still commit in the backend,
@@ -176,9 +175,10 @@ fn get_type_info_sidecar(
         }
         Err(error) => {
             stmt.begin_catalog_call();
-            finish(
+            finish_dbc(
                 stmt.diags(),
                 &env,
+                dbc,
                 Err(request_failure(
                     error,
                     SqlState::TimeoutExpired,
@@ -199,10 +199,12 @@ fn get_type_info_sidecar(
 /// reply's code, so `SUCCESS_WITH_INFO` keeps its warning diagnostic.
 fn install_type_info_reply(
     stmt: &handles::Statement,
+    dbc: &handles::Connection,
     env: &handles::Environment,
     operation: flex_odbc_proto::OperationResponse,
 ) -> SQLRETURN {
-    let static_supported = env.capabilities().supports_static_cursor;
+    let _ = env;
+    let static_supported = dbc.capabilities().supports_static_cursor;
     let cursor_type = if static_supported && stmt.attributes().cursor_type() == CursorType::Static {
         CursorType::Static
     } else {

@@ -1,9 +1,10 @@
 # gRPC transport deployment and operator guide
 
 gRPC over TLS is the only transport. A sidecar runs as a gRPC server, and the
-host is always the client: it opens the TLS channel to `TransportEndpoint` (or,
-in launch mode, to the loopback port it chooses) at
-`SQLAllocHandle(SQL_HANDLE_ENV)` and drives the version-1 `Request`/`Response`
+host is always the client: it opens a driver key's TLS channel to
+`TransportEndpoint` (or, in launch mode, to the loopback port it chooses) at
+`SQLAllocHandle(SQL_HANDLE_ENV)` for the default `flex-odbc` key, or at connect
+for any other resolved driver key, and drives the version-1 `Request`/`Response`
 envelope over the unary `Sidecar.Call` RPC. There is no feature gate. This guide
 is the operator reference for building,
 configuring, provisioning, and troubleshooting that deployment. The design
@@ -36,10 +37,39 @@ cargo test -p flex-odbc-test-harness --test grpc_conformance -- --test-threads=1
 ## Configuration
 
 Configuration comes only from the resolved `ODBCINST.INI` driver key
-(`HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>`, 64-bit view). There is no
-`driver.properties` and no `FLEX_ODBC_CONFIG`; the process CWD is never
-searched. The test tiers use `FLEX_ODBC_ODBCINST_ROOT` (a path relative to
-`HKCU`) instead of `HKLM`; production never sets it.
+(`HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>`, 64-bit view), resolved per
+connection. There is no `driver.properties` and no `FLEX_ODBC_CONFIG`; the
+process CWD is never searched. The test tiers use `FLEX_ODBC_ODBCINST_ROOT` (a
+path relative to `HKCU`) instead of `HKLM`; production never sets it.
+
+### Per-connection driver key
+
+A connection resolves its driver key in this order:
+
+1. An explicit `DRIVER=` in the connection string. Presence is what counts: a
+   blank `DRIVER=` suppresses the DSN lookup and falls back to `flex-odbc`.
+2. Otherwise the resolved DSN's `Driver=` value.
+3. Otherwise `flex-odbc`.
+
+The driver key is the canonical registry subkey name: matching is
+case-insensitive and the host uses the subkey's actual casing. If the
+identifier is a DLL path, it matches the ODBCINST.INI entry whose `Driver` value
+is that path. An unregistered identifier falls back to `flex-odbc`.
+
+Each driver key has its own transport configuration: endpoint or launch mode,
+TLS and authentication material, `SqlGetInfo.*` overrides, sidecar hello
+advertisement, and `SqlDialect`. The default `flex-odbc` session is established
+at `SQLAllocHandle(SQL_HANDLE_ENV)`; a non-default key's session is established
+at connect, on the first connection that resolves to that key. Each key's
+configuration and material are snapshotted when its session is established: the
+default key at environment allocation, a non-default key at first session
+establishment. A default key configuration failure leaves a host-only
+environment with the stored `IM002`/`IM001`/`08001`/`HY000` failure; a valid
+non-default key can still connect, while a connect that resolves to the default
+key reports the stored failure. A missing or setup-only non-default key reports
+`IM002`; an unusable one reports `IM001`. `SQL_DRIVER_NAME` stays
+`"flex_odbc.dll"` on every key unless overridden by
+`SqlGetInfo.SQL_DRIVER_NAME` in that key.
 
 A configuration requires:
 
@@ -133,9 +163,10 @@ to it.
   `--tls-cert` PEM (leaf first), so only the root must be in the store; a
   public CA works with no local configuration.
 - A private or enterprise CA must be distributed to the machine store by OS
-  policy (for example AD CS or Group Policy) before the environment is
-  allocated. The driver reads whatever the store contains at
-  `SQLAllocHandle(ENV)`; a store change needs a new environment.
+  policy (for example AD CS or Group Policy) before the session is established:
+  at `SQLAllocHandle(ENV)` for the default key, or at the first connect for a
+  non-default key. The driver reads whatever the store contains at that
+  snapshot; a store change needs a new environment.
 - A deployment that still sets `TransportTlsCa` is not repaired by the key.
   Remove it and either distribute the root through policy or reissue the
   sidecar certificate from a CA the store already trusts. If the certificate
@@ -378,10 +409,12 @@ This section applies to a configured endpoint, that is, outside launch mode.
 
 ## Provisioning authentication material
 
-All material is read once at `SQLAllocHandle(SQL_HANDLE_ENV)`. There is no
-in-process reload, rotation, renegotiation, or reconnect: a changed client
-certificate, a system store changed after allocation, or a changed token
-requires a new environment. Producing,
+All material is read once per session, when its driver key's session is
+established: at `SQLAllocHandle(SQL_HANDLE_ENV)` for the default `flex-odbc`
+key, or at the first connect for a non-default key. There is no in-process
+reload, rotation, renegotiation, or reconnect: a changed client certificate, a
+system store changed after a session's snapshot, or a changed token requires a
+new environment. Producing,
 delivering, and rotating that material is deployment tooling; the runbook is
 [Credential lifecycle and rotation](#credential-lifecycle-and-rotation) below,
 and the contract is ADR 0008 decision 10.
@@ -399,9 +432,11 @@ flow below applies to operator-started sidecars (ADR 0021 decision 9).
   roots come from the Windows system store only; there is no PEM root-bundle
   value.
 - The client certificate file is the chain, leaf first. The key must match the
-  leaf. The pair is validated locally at `SQLAllocHandle(ENV)`: a mismatched
-  pair is `IM001` and never reaches the TLS handshake. Paths may appear in the
-  diagnostic; PEM contents and key bytes never do.
+  leaf. The pair is validated locally when the session is established (at
+  `SQLAllocHandle(ENV)` for the default key, at the first connect for a
+  non-default key): a mismatched pair is `IM001` and never reaches the TLS
+  handshake. Paths may appear in the diagnostic; PEM contents and key bytes
+  never do.
 - The server certificate must chain to a root CA in the Windows system store
   and be valid for the endpoint host or `TransportTlsServerName`. The server
   supplies the intermediates from its PEM, so they are not installed on the
@@ -449,9 +484,10 @@ openssl x509 -req -in client.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial \
 
 ## Credential lifecycle and rotation
 
-The host reads every credential once at `SQLAllocHandle(SQL_HANDLE_ENV)`; the
-sidecar reads its copy once at start. Neither reloads, refreshes, renegotiates,
-or reconnects. Minting, distribution, ACLs, and rotation ordering are
+The host reads every credential once per session (at
+`SQLAllocHandle(SQL_HANDLE_ENV)` for the default key, at the first connect for
+a non-default key); the sidecar reads its copy once at start. Neither reloads,
+refreshes, renegotiates, or reconnects. Minting, distribution, ACLs, and rotation ordering are
 deployment-tooling steps; the driver only reads what the tooling places. ADR
 0008 decision 10 is the contract and the ownership table.
 

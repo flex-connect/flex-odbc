@@ -123,6 +123,14 @@ SQL\_DRIVER\_PROMPT, SQL\_DRIVER\_COMPLETE, SQL\_DRIVER\_COMPLETE\_REQUIRED, or 
    config error message on the DBC diagnostics, checked before DSN resolution
    and any sidecar request; the config-failure check precedes the
    empty-connection-string `08001` check.
+   *Amended by ADR 0034 (multi-driver key) for non-default driver keys:* the
+   connect path resolves the connection's driver key first (which may read
+   ODBC.INI for a `DSN=`); the stored default config failure is reported only
+   when the resolved key is the default key, before the already-open `08002`
+   and empty-input checks; a non-default key skips the stored default failure
+   and proceeds. The observable behavior for a DBC resolving to the default key
+   is unchanged. See "Amendment — per-connection driver-key resolution (ADR
+   0034)" below.
 6. The successful discovery path is byte-identical. No new exports, no
    proto/wire change, no sample change.
 7. No SQL Server capture is possible: the DM/SQL Server cannot produce the flex
@@ -276,6 +284,11 @@ There is no capture. These are the reference-derived outcomes the tests pin.
 
 ## Error precedence (frozen ordering)
 
+*Amended by ADR 0034:* driver-key resolution precedes step 3, and step 3
+applies only when the resolved key is the default key; see "Amendment —
+per-connection driver-key resolution (ADR 0034)" below. The default-key order
+and outcomes below are unchanged.
+
 In each connect entrypoint, in order:
 
 1. Handle validation: a stale, bogus, or wrong-type handle is
@@ -294,6 +307,67 @@ In each connect entrypoint, in order:
 6. DSN resolution and the sidecar `connect` request (unchanged).
 
 The successful-discovery path keeps steps 1-6 exactly as they are today.
+
+## Amendment — per-connection driver-key resolution (ADR 0034)
+
+Task: `multi-driver-key-config`. This section is additive and amends the
+config-failure order in "Frozen design (architect)" item 5 and "Error
+precedence (frozen ordering)" for connections that resolve to a non-default
+ODBCINST.INI driver key. It does not change the stored `IM002`/`IM001` states,
+the mapping table, the diagnostics, or the observable behavior for a DBC whose
+connection resolves to the default `flex-odbc` key. No `ScenarioDefinition`,
+`test-data` baseline, `REQUIRED_SCENARIOS`, or `PENDING_REPLAY` entry is added.
+
+ADR 0034 decision 5 and `docs/test-specs/phase-10/multi-driver-key.md`
+(Part 5, "Conflicts / pending") amend the frozen rule "the four connect
+entrypoints report the stored SQLSTATE before DSN resolution or any request":
+
+1. The connect path resolves the connection's driver key first, from the
+   explicit `DRIVER=` value or the resolved DSN's `Driver=` value (which may
+   read ODBC.INI for a `DSN=`), per ADR 0034 decision 1 and phase-10 Part 1.
+2. If the resolved key is the default `flex-odbc` key, the stored default
+   config failure is reported exactly as frozen above: `SQL_ERROR` with the
+   stored SQLSTATE and message, before the already-open `08002` and
+   empty-input checks, and before any sidecar request. An empty connection
+   string and an empty `SQLConnect` `ServerName` resolve to the default key,
+   so a config-failed default environment still reports the stored failure for
+   them (unchanged).
+3. If the resolved key is non-default, the stored default config failure is
+   skipped and the connect proceeds to the resolved key's session (which may
+   itself fail with its own `IM002`/`IM001`/`08001`/`HY000` on the connecting
+   DBC, per phase-10 Part 5). The already-open `08002` check applies to every
+   connect.
+4. `SQLConnect`/`SQLConnectW`'s `report_config_failure` and `plan_connect`'s
+   `connect_precheck_error` move after driver-key resolution (or take the
+   resolved key), so a host-only default environment with a valid second key
+   can connect via `SQLDriverConnect` and the Test button.
+
+The amended order in each connect entrypoint is:
+
+1. Handle validation: `SQL_INVALID_HANDLE` (unchanged).
+2. Argument decoding: `HY090` (unchanged).
+3. Driver-key resolution from the connection string or its DSN (may read
+   ODBC.INI for a `DSN=`).
+4. Stored default config failure, only when the resolved key is the default
+   key: `SQL_ERROR` with the stored SQLSTATE and message, before `08002`,
+   before the empty-input checks, and before any sidecar request.
+5. Reconnect-while-open `08002` (every connect; unchanged for a normal DBC).
+6. Empty-input check: `SQLDriverConnect` empty string -> `08001` (unchanged;
+   only reached when there is no stored default config failure for the
+   resolved default key).
+7. Resolved-key session establishment and the sidecar `connect` request
+   (phase-10 Parts 2-5).
+
+The existing phase-6 tests and expectations stay valid: every test in this
+spec uses a DBC whose connection resolves to the default key (or an empty
+input), so the stored failure is still reported first. The phase-6 test
+`config_failure_precedes_dsn_resolution` keeps its observable expectation (the
+stored state is returned and no sidecar request is made) for a DSN that
+resolves to the default key; the driver-key resolution now reads ODBC.INI
+before the stored failure is consulted, and a DSN whose `Driver=` is a
+non-default key skips the stored failure (phase-10). A new phase-10 test
+covers the non-default case
+(`connect_config_failed_default_env_with_a_valid_second_key_connects`).
 
 ## Reference mapping, not a capture
 

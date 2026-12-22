@@ -107,7 +107,10 @@ fn cancel_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN 
                 }
                 return SQL_ERROR;
             };
-            let outcome = env.cancel(|| CancelTarget::Connection(dbc.connection_id().get()));
+            let session = env.session_for_dbc(&dbc);
+            let outcome = env.cancel_on(&session, || {
+                CancelTarget::Connection(dbc.connection_id().get())
+            });
             if in_connect {
                 // A connect with a matching sidecar round trip in flight goes
                 // through the ADR 0002 out-of-band path. With nothing in
@@ -156,7 +159,8 @@ fn cancel_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN 
                 );
                 return SQL_ERROR;
             };
-            let outcome = env.cancel(|| CancelTarget::Statement {
+            let session = env.session_for_dbc(&dbc);
+            let outcome = env.cancel_on(&session, || CancelTarget::Statement {
                 connection_id: dbc.connection_id().get(),
                 statement_id: handles::WireStmtId::from(id).get(),
             });

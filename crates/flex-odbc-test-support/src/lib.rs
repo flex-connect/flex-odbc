@@ -12,9 +12,9 @@ use std::ffi::{OsStr, OsString};
 mod driver_config;
 #[cfg(windows)]
 pub use driver_config::{
-    DRIVER_NAME, DriverConfigFixture, LAUNCH_ARGS_TEMPLATE, ODBCINI_ROOT_ENV, ODBCINST_ROOT_ENV,
-    bound_ports, free_loopback_port, launch_args_for, port_is_open, registry_value_name,
-    wait_for_bound_ports, wait_for_port,
+    DRIVER_NAME, DriverConfigFixture, DriverKey, LAUNCH_ARGS_TEMPLATE, ODBCINI_ROOT_ENV,
+    ODBCINST_ROOT_ENV, bound_ports, free_loopback_port, launch_args_for, port_is_open,
+    registry_value_name, wait_for_bound_ports, wait_for_port,
 };
 
 #[cfg(windows)]

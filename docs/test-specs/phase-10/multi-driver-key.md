@@ -418,83 +418,106 @@ SQLSTATE (verbatim rows):
 
 ## Frozen design (architect)
 
-Current code facts (verified; cite these in the implementation):
+Current code facts (verified against the current tree; cite these in the
+implementation):
 
 - `sdk/src/config.rs:40` `DRIVER_NAME = "flex-odbc"`;
-  `sdk/src/config.rs:319` `select_driver_identifier(explicit, dsn_driver)`
+  `sdk/src/config.rs:335` `select_driver_identifier(explicit, dsn_driver)`
   (explicit wins, blank counts as absent);
-  `sdk/src/config.rs:331` `looks_like_driver_path` (contains `\` or `/`, or
-  ends `.dll`); `sdk/src/config.rs:337` `resolve_driver_key(base, identifier)`
+  `sdk/src/config.rs:347` `looks_like_driver_path` (contains `\` or `/`, or
+  ends `.dll`); `sdk/src/config.rs:353` (Windows; `:433` non-Windows)
+  `resolve_driver_key(base, identifier)`
   (None/blank -> `flex-odbc`; direct subkey; path-like identifier matches a
   subkey's `Driver` value case-insensitively; fallback `flex-odbc`);
-  `sdk/src/config.rs:476` `DriverConfig::load()` = `load_for_driver(None)`;
-  `sdk/src/config.rs:482` `DriverConfig::load_for_driver(Some(identifier))`
+  `sdk/src/config.rs:494` `DriverConfig::load()` = `load_for_driver(None)`;
+  `sdk/src/config.rs:500` `DriverConfig::load_for_driver(Some(identifier))`
   used by the setup engine (`sdk/src/odbc/setup_glue.rs:263`). The direct-subkey
   branch returns the caller's casing (`base.subkey(name)`), and
-  `DriverConfig.driver_key` is the full display path (`HKLM\...\<subkey>`).
+  `DriverConfig.driver_key` is the full display path (`HKLM\...\<subkey>`,
+  `config.rs:653`).
 - `sdk/src/odbc/handles/env.rs:74` `Environment` owns one `Arc<Channel>`,
-  `config_failure`, `info_overrides`, `advertised_info`, `normalizer`,
-  `launcher_released`, `next_request_id`, `seams`, `diags`, `connections`.
-  `establish_sidecar()` (`env.rs:220`) calls `DriverConfig::load()` (always
+  `odbc_version`, `config_failure`, `info_overrides`, `advertised_info`,
+  `normalizer`, `trace_config`, `launcher_released`, `next_request_id`,
+  `seams`, `diags`, `connections`.
+  `establish_sidecar()` (`env.rs:242`) calls `DriverConfig::load()` (always
   `flex-odbc`) at `SQLAllocHandle(ENV)`; config discovery failure -> host-only
-  env with stored `IM002`/`IM001` (`env.rs:268`); launch failure -> allocation
-  error; transport/handshake failure -> host-only with `08001`/`HY000`
-  (`env.rs:278`, `env.rs:291`). `install_sidecar` (`env.rs:329`) registers the
-  launcher channel by `launch.key`; `dissolve` (`env.rs:779`) / `Drop`
-  (`env.rs:824`) release the launcher and close the channel;
-  `restore_connections` (`env.rs:545`) re-allocates a server-side connection
-  for every DBC in `env.connections` on reopen. The request-id counter is one
-  shared `AtomicU64` (`env.rs:91`, `:407-408`); `reopen` loads `start` from it
-  and stores `next` back (`env.rs:460-519`). `connection_connected`/
-  `connection_disconnected` delegate to `self.channel` (`env.rs:753-760`);
-  `dissolve` uses one `env_handshake_deadline()` (`env.rs:779-792`);
-  `release_launcher` uses one `launcher_released: AtomicBool` (`env.rs:93`,
-  `:794-802`).
+  env with stored `IM002`/`IM001` (`host_only_config`, `env.rs:295`, called at
+  `:245`, `:264`, `:274`); launch failure -> allocation error (`:279`,
+  `:348-351`); transport/timeout failure -> host-only with `08001` (`:284-287`,
+  `:330-337`); handshake server failure -> host-only with `HY000` (`:338-343`);
+  `alloc_env` rejection (`EstablishFailure::Rejected`) -> allocation error
+  (`:344-347`). `install_info_overrides` (`:251`) and `install_trace_config`
+  (`:256`) run from the loaded config before transport establishment and are
+  kept on a host-only environment. `install_sidecar` (`env.rs:356`) registers
+  the launcher channel by `launch.key`; `dissolve` (`env.rs:806`) / `Drop`
+  (`env.rs:851`) release
+  the launcher and close the channel; `restore_connections` (`env.rs:572`)
+  re-allocates a server-side connection for every DBC in `env.connections` on
+  reopen. The request-id counter is one shared `AtomicU64` (`env.rs:91`,
+  `:434-436`); `reopen` (`env.rs:487-529`) loads `start` from it (`:492`) and
+  `install_reopened_sidecar` stores `next` back (`:546`).
+  `connection_connected`/`connection_disconnected` delegate to `self.channel`
+  (`env.rs:780-787`); `dissolve` uses one `env_handshake_deadline()`
+  (`env.rs:806-818`; `sdk/src/sidecar.rs:775`); `release_launcher` uses one
+  `launcher_released: AtomicBool` (`env.rs:93`, `:821-828`).
 - `sdk/src/odbc/handles/channel.rs:95` `Channel` is one gRPC channel + idle
   close/reopen lifecycle; `launch_key`, `idle_timeout`, `connected`,
   `in_flight` (`channel.rs:72`).
 - `sdk/src/odbc/handles/connection.rs:21` `Connection` has `env`,
   `connection_id: AtomicU64`, `connected`, `ever_connected`, `attributes`,
-  `normalizer: Mutex<Option<Arc<Normalizer>>>`, `dbms_cache`, `diags`;
-  `release()` (`connection.rs:180`) sends best-effort `disconnect`/
+  `normalizer: Mutex<Option<Arc<Normalizer>>>`, `dbms_cache`, `identity`
+  (`connection_name`/`server_name`, `connection.rs:62`), `diags`;
+  `release()` (`connection.rs:217`) sends best-effort `disconnect`/
   `free_connect` notices.
-- `sdk/src/odbc/connect.rs:54` `connect` -> `connect_precheck` (stored config
-  failure, already open `08002`, missing env `08001`; `connect.rs:81`,
-  `connect.rs:89`) -> empty string `08001` -> `resolved_connection_string`
-  (DSN completion via `OdbcIni::resolve`) -> `connect_forwarded`;
-  `alloc_connect` (`connect.rs:196`) sends `AllocConnectRequest` on the env
-  channel (or host-only DBC with id 0 when `env.config_failure().is_some()`);
-  `connect_forwarded_with_deadline` (`connect.rs:318`) reads
+- `sdk/src/odbc/connect.rs:54` `connect` records the connection identity
+  (`record_connection_identity`, `connect.rs:89`, called at `:59`) ->
+  `connect_precheck` (stored config failure, already open `08002`, missing env
+  `08001`; `connect.rs:124`, `connect.rs:132`) -> empty string `08001` ->
+  `resolved_connection_string` (DSN completion via `OdbcIni::resolve`) and
+  `update_server_name` (`connect.rs:111`, called at `:75-77`) ->
+  `connect_forwarded`; `alloc_connect` (`connect.rs:239`) sends
+  `AllocConnectRequest` on the env channel (or host-only DBC with id 0 when
+  `env.config_failure().is_some()`, `:257-273`);
+  `connect_forwarded_with_deadline` (`connect.rs:361`) reads
   `env.auth_capabilities()`, parses the string, `sql_dialect_override`
-  (`connect.rs:414`), auth selection, `send_connect` (`connect.rs:642`).
-- `sdk/src/odbc/ffi/connection.rs:46` `SQLConnect`/`SQLConnectW` (`:131`) build
+  (`connect.rs:457`), auth selection, `send_connect` (`connect.rs:685`);
+  `report_config_failure` (`connect.rs:804`).
+- `sdk/src/odbc/ffi/connection.rs:47` `SQLConnect`/`SQLConnectW` (`:157`) build
   `DSN=<server>;UID=...;PWD=...` and call `connect`; empty server -> `IM002`;
-  `SQLConnect`/`SQLConnectW` call `report_config_failure` before building the
-  string; `SQLDriverConnect` (`:210`)/`SQLDriverConnectW` (`:325`) call
-  `plan_connect` then `connect`/`connect_forwarded`; `SQLSetConnectAttr`
-  (`:940`)/`SQLGetConnectAttr` (`:1117`) forward to the sidecar via
-  `request_attribute` (`sdk/src/odbc/ffi/common.rs:243`) using
-  `dbc.connection_id()` and work before connect; `SQLGetInfo` (`:433`)
-  host-owned values are available on an allocated-but-never-connected DBC
-  (`ffi/connection.rs:518-531`); `SQLGetFunctions` uses
-  `env.capabilities()` (`ffi/connection.rs:710-712`); `SQLNativeSql`
-  raw mode (`ffi/connection.rs:1265`).
+  `SQLConnect`/`SQLConnectW` set the connection identity from `ServerName`
+  (`:95`, `:206`) and call `report_config_failure` before building the
+  string (`:111`, `:222`); `SQLDriverConnect` (`:262`)/`SQLDriverConnectW`
+  (`:408`) call `record_connection_identity` (`:324`, `:470`), `plan_connect`
+  (`:326`, `:472`), then `connect`/`connect_forwarded` (and
+  `update_server_name` at `:342`, `:488` for a completed string);
+  `SQLSetConnectAttr`
+  (`:1147`)/`SQLGetConnectAttr` (`:1353`) forward to the sidecar via
+  `request_attribute` (`sdk/src/odbc/ffi/common.rs:243`; called at
+  `ffi/connection.rs:1324`, `:1474`) using `dbc.connection_id()` and work
+  before connect; `request_attribute` maps `IpcError::Closed` to `08S01`
+  (`sdk/src/odbc/response.rs:42-73`); `SQLGetInfo` (`:547`) host-owned values
+  are available on an allocated-but-never-connected DBC
+  (`ffi/connection.rs:660-673`);
+  `SQLGetFunctions` uses `env.capabilities()` (`ffi/connection.rs:857-859`);
+  `SQLNativeSql` raw mode (`ffi/connection.rs:1527-1529`).
 - `sdk/src/odbc/setup_glue.rs:47` `plan_connect` computes
   `identity = select_driver_identifier(explicit DRIVER, stored DSN Driver).unwrap_or("flex-odbc")`
   (`setup_glue.rs:99-103`), calls `connect_precheck_error` before parsing/
   resolving identity, loads the setup engine for that identity
-  (`setup_glue.rs:263`), and returns `ConnectPlan::Completed(completed_string)`;
-  `complete_connection_string`/`complete_prompted_connection_string` emit
-  `DRIVER=<value>` when the DSN has a `Driver` value or the app supplied
-  `DRIVER=`; `HostConnectionTester::test` (`setup_glue.rs:321`) allocates a
-  fresh env (default `flex-odbc`), `establish_sidecar()`, `alloc_connect`,
-  `connect_test_connection` (`setup_glue.rs:443`) with a string including
-  `DRIVER=<request.driver>` (`test_connection_string`, `setup_glue.rs:407`);
-  `HostEnumerator::enumerate` (`setup_glue.rs:388-389`) loads
-  `DriverConfig::load_for_driver(Some(&request.driver))` and
-  `sdk/src/odbc/enumerate.rs:65` establishes a
-  transient env with that plan, `alloc_connect`, and `connect_with_string` with
-  the rendered values (which may not include `DRIVER=`).
+  (`setup_glue.rs:263`), and returns `ConnectPlan::Raw` (`:150`),
+  `ConnectPlan::Completed(completed_string)` (`:177`), or `ConnectPlan::Cancel`
+  (`:179`); `complete_connection_string`/`complete_prompted_connection_string`
+  emit `DRIVER=<value>` when the DSN has a `Driver` value or the app supplied
+  `DRIVER=`; `HostConnectionTester::test` (`setup_glue.rs:339`; struct at
+  `:321`) allocates a fresh env (default `flex-odbc`), `establish_sidecar()`,
+  `alloc_connect`, `connect_test_connection` (`setup_glue.rs:443`) with a
+  string including `DRIVER=<request.driver>` (`test_connection_string`,
+  `setup_glue.rs:407`); `HostEnumerator::enumerate` (`setup_glue.rs:388-389`)
+  loads `DriverConfig::load_for_driver(Some(&request.driver))` and
+  `sdk/src/odbc/enumerate.rs:76-108` (`enumerate_resolved`/`establish`)
+  establishes a transient env with that plan, `alloc_connect`, and
+  `connect_with_string` (`enumerate.rs:218-234`, `probe_connection`) with the
+  rendered values (which may not include `DRIVER=`).
 - `sdk/src/setup_engine/registry.rs:189-194` `OdbcIni::read_dsn` (user then
   system, not merged; `read_dsn_in` at `:161`); `OdbcIni::resolve` (`:210`)
   returns None if an explicit `DRIVER`
@@ -502,9 +525,11 @@ Current code facts (verified; cite these in the implementation):
   DSN, or registry error; else `dsn::complete_connection_string`.
 - `sdk/src/odbc/info.rs:109` `get_info` precedence
   `env.info_override(info_type).or_else(|| env.advertised_info(info_type)).or_else(|| host_value(info_type)).unwrap_or_else(default)`
-  (`info.rs:124-130`); `host_value(SQL_DRIVER_NAME) = "flex_odbc.dll"`
-  (`info.rs:457`); cursor values (`info.rs:161-167`) and `SQL_TXN_CAPABLE`
-  (`info.rs:835`) read the environment's channel capabilities.
+  (`info.rs:127-133`); `SQL_DATA_SOURCE_NAME` is host-owned from
+  `dbc.server_name()` (`info.rs:120`, `is_host_owned` at `:450-452`);
+  `host_value(SQL_DRIVER_NAME) = "flex_odbc.dll"` (`info.rs:460`); cursor
+  values (`info.rs:164-170`) and `SQL_TXN_CAPABLE` (`info.rs:828-838`) read the
+  environment's channel capabilities.
 - `sdk/src/launcher.rs:38` launcher registry keyed by the driver key
   (`LaunchKey` = driver key only); `register_channel(key, Weak<Channel>)`
   (`launcher.rs:1318-1340`) keeps a list of channels per key; `release(key)`
@@ -532,10 +557,12 @@ Current code facts (verified; cite these in the implementation):
   `docs/adr/0031-hello-capability-widening.md` (hello widening per session);
   `docs/test-specs/phase-6/config-bad-driver-diagnostic.md` (frozen rule: the
   four connect entrypoints report the stored config failure before DSN
-  resolution or any request); `docs/test-specs/phase-6/connect-dsn-resolution.md`
+  resolution or any request; amended by ADR 0034 decision 5 for non-default
+  driver keys — see the amendment section in that spec);
+  `docs/test-specs/phase-6/connect-dsn-resolution.md`
   (Driver Guidelines, explicit DRIVER suppresses DSN lookup);
   `docs/test-specs/phase-4/sql-get-info.md`; `docs/developer/grpc-deployment.md`;
-  `BUILD.md` lines 426-433.
+  `BUILD.md` lines 427-434.
 
 Decisions to freeze:
 
@@ -610,8 +637,9 @@ Decisions to freeze:
    non-default key connection. A **session** owns everything per-driver-key
    today: the `Channel` (sidecar, plan, launch key, idle close, reopen), the
    `SqlGetInfo` overrides, the hello advertisement, the default `SqlDialect`
-   normalizer, the stored config failure, the `alloc_env` session, the
-   request-id counter, and the launcher release flag. The environment keeps the
+   normalizer, the driver-owned call trace configuration (`trace_config`), the
+   stored config failure, the `alloc_env` session, the request-id counter, and
+   the launcher release flag. The environment keeps the
    shared state: ODBC version, connections set, diagnostics, and the OAuth2
    seams. At connect, resolve the connection's driver key: the default key uses
    the default session (no change); another key gets or establishes that key's
@@ -956,8 +984,16 @@ Decisions to freeze:
 1. The environment keeps one sidecar session per driver key. A **session** owns
    the `Channel` (sidecar, plan, launch key, idle close, reopen), the
    `SqlGetInfo` overrides, the hello advertisement, the default `SqlDialect`
-   normalizer, the stored config failure, the `alloc_env` session, the
-   request-id counter, and the launcher release flag.
+   normalizer, the driver-owned call trace configuration (`trace_config`), the
+   stored config failure, the `alloc_env` session, the request-id counter, and
+   the launcher release flag. `trace_config` is read from the session's driver
+   key's loaded config at session establishment and installed before transport
+   establishment, so a host-only default session keeps it (existing behavior);
+   the default session's trace config is installed at `SQLAllocHandle(ENV)`, a
+   non-default session's at its first connect. An `alloc_env` rejection
+   (`EstablishFailure::Rejected`) remains an allocation error with no handle
+   (phase-6 mapping table); only transport/timeout/server handshake failures
+   leave the environment host-only with stored `08001`/`HY000`.
 2. The environment keeps the shared state: ODBC version, the connections set,
    diagnostics, and the OAuth2 seams.
 3. The default `flex-odbc` session is established at `SQLAllocHandle(ENV)`
@@ -1046,6 +1082,7 @@ Decisions to freeze:
 | unit | `environment_connection_connected_routes_to_the_bound_sessions_launcher_key` | `connection_connected`/`connection_disconnected` route to the bound session's channel and launcher key |
 | unit | `environment_info_override_and_advertisement_are_per_session` | each session's maps are independent |
 | unit | `environment_normalizer_is_per_session` | each session's default `SqlDialect` is independent |
+| unit | `trace_config_is_per_session_and_follows_the_bound_session` | each session's `trace_config` comes from its driver key's loaded config; `config_for_object` resolves env -> default session, dbc -> bound session, stmt/desc -> its connection's bound session; before connect a DBC uses the default session's trace config; `traced_alloc_env` uses the default session's trace config |
 | unit | `environment_non_default_session_sends_set_env_attr_with_the_stored_odbc_version` | after `alloc_env` and before `alloc_connect`/`connect`, the non-default session sends `set_env_attr` with the environment's stored ODBC version (when one was set) |
 | unit | `environment_process_idle_stop_and_channel_idle_close_are_distinct` | process idle stop (`SidecarIdleTimeoutMs`, ADR 0021 decision 3) vs per-channel idle close (`TransportIdleTimeoutMs`, ADR 0007 decision 5) |
 
@@ -1146,6 +1183,13 @@ Decisions to freeze:
    - the default `SqlDialect` normalizer (the bound session's `SqlDialect`),
      with the connection-string/DSN `SqlDialect` override still winning over
      the driver-key default and `tsql` as the final fallback;
+   - the driver-owned call trace configuration (`trace_config`): a connection
+     bound to a non-default key traces with that key's `TraceFile`,
+     `TraceMaxBytes`, and setup schema; `config_for_object` resolves the
+     object's bound session (env -> default session; dbc -> bound session;
+     stmt/desc -> its connection's bound session); before connect a DBC is
+     bound to the default session and uses the default session's trace config;
+     `traced_alloc_env` uses the default session's trace config;
    - the setup schema/provider (already per identifier).
 2. Every capability read resolves through the connection's bound session, not
    the environment's default channel: `capabilities()`, `auth_capabilities()`,
@@ -1405,7 +1449,7 @@ not run.
   established at connect; snapshot timing (default at ENV allocation,
   non-default at first session establishment); `SQL_DRIVER_NAME` stays
   `"flex_odbc.dll"` unless overridden.
-- `BUILD.md` lines 426-433: the ODBCINST.INI key name follows the driver
+- `BUILD.md` lines 427-434: the ODBCINST.INI key name follows the driver
   (`ConfigDSN` `lpszDriver`, connection `DRIVER` keyword or resolved DSN
   `Driver=`, `flex-odbc` fallback; DLL path matches the entry whose `Driver`
   value is that path); the same key carries the transport, `SqlGetInfo.*`,
@@ -1567,7 +1611,7 @@ an ADR decision, or the frozen contract above. `Match` is exact unless stated.
   function" (the ODBCINST.INI subkey name). The host's `resolve_driver_key`
   also accepts a path-like identifier (contains `\` or `/`, or ends `.dll`) and
   matches a subkey's `Driver` value case-insensitively. This is the existing
-  `BUILD.md` rule (lines 426-433) and is kept; a description that is a direct
+  `BUILD.md` rule (lines 427-434) and is kept; a description that is a direct
   subkey name resolves directly. The reference's Driver Manager loads the
   driver by the `DRIVER` keyword's registry entry, and the host's path matching
   is a compatibility extension for callers that pass the DLL path.

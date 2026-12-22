@@ -129,7 +129,7 @@ impl DbcCtx {
 /// Post a connection-local error through [`finish`] when the environment is live.
 pub(super) fn finish_connection_error(dbc: &handles::Connection, error: OdbcError) -> SQLRETURN {
     if let Some(env) = handles::get_env(dbc.env()) {
-        return finish(dbc.diags(), &env, Err(error));
+        return finish_dbc(dbc.diags(), &env, dbc, Err(error));
     }
     dbc.diags()
         .set(error.state, error.native, error.message.as_ref());
@@ -271,7 +271,7 @@ pub(super) fn set_attribute_error(
     SQL_ERROR
 }
 
-pub(super) use crate::odbc::error::finish;
+pub(super) use crate::odbc::error::{finish, finish_dbc};
 pub(super) use crate::odbc::response::{
     handle_operation, map_reply, operation_status, operation_succeeded, request_failure,
 };

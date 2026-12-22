@@ -428,10 +428,13 @@ The ODBCINST.INI key name follows the driver: `ConfigDSN` uses its
 `lpszDriver` argument, and a connection uses the `DRIVER` keyword or the
 resolved DSN's `Driver=` value, with `flex-odbc` as the fallback. If that value
 is a DLL path, match the ODBCINST.INI entry whose `Driver` value is that path.
-The same key carries the setup-only values `SetupSchema` (an absolute path to
-the property JSON) and `SetupProvider` (an absolute command line). Setup reads
-them from the resolved driver key; they are never read from a DSN or `HKCU`
-(except through the test override).
+Matching is case-insensitive against the canonical registry subkey name. The
+same key carries the transport configuration, the `SqlGetInfo.*` overrides
+(above), `SqlDialect`, and the setup-only values `SetupSchema` (an absolute path
+to the property JSON) and `SetupProvider` (an absolute command line). Setup
+reads them from the resolved driver key; they are never read from a DSN or
+`HKCU` (except through the test override). `SQL_DRIVER_NAME` stays
+`"flex_odbc.dll"` unless overridden in that key.
 
 An installer registers the driver entry like this (administrator prompt needed
 for `HKLM`):
