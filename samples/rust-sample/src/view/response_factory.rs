@@ -259,6 +259,8 @@ impl ResponseFactory {
             supports_parameter_arrays: false,
             // The CSV backend does not implement transaction control (ADR 0036).
             supports_transactions: false,
+            // The CSV backend has no database user to report (ADR 0037).
+            supports_user_name: false,
             get_info_values: Vec::new(),
             unimplemented_functions: UNIMPLEMENTED_FUNCTIONS
                 .iter()

@@ -614,6 +614,14 @@ defines no wide form (`SQLSetDescRec`).
   and `SQL_GETDATA_EXTENSIONS` (`SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER |
   SQL_GD_BLOCK`, `SQLUINTEGER` 7) are host-local; `SQL_DBMS_NAME` and
   `SQL_DBMS_VER` are forwarded to the sidecar through the `get_info` request.
+  `SQL_USER_NAME` (47) is forwarded through `get_info` only when the sidecar
+  advertised `HelloResponse.supports_user_name` (ADR 0037): the per-driver
+  `SqlGetInfo.SQL_USER_NAME` override is consulted first, then the first
+  successful text reply is cached per connection (cleared on disconnect,
+  reconnect, and transparent reopen; failures cache nothing), a sidecar
+  failure reply (including `HYC00`) is mapped through the reply, a malformed
+  success reply is `HY000`, and without the bit the value is the empty-string
+  default with no request.
   The ADR 0010 §8 cursor values are host-local but connection-scoped because
   they depend on the sidecar's `supports_static_cursor`, `supports_bookmarks`,
   and `supports_set_pos` bits: `SQL_SCROLL_OPTIONS`, `SQL_SCROLL_CONCURRENCY`

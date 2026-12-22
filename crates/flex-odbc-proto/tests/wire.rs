@@ -981,6 +981,30 @@ fn hello_response_supports_txn_capable_bytes_are_pinned() {
 }
 
 #[test]
+fn hello_response_supports_user_name_bytes_are_pinned() {
+    // Field 24, varint: tag = (24 << 3) | 0 = 192 -> varint 0xC0 0x01. This
+    // ADR does not claim field 23 (the pending ADR 0036 draft claims it);
+    // field 24 is the next free field.
+    let response = HelloResponse {
+        supports_user_name: true,
+        ..Default::default()
+    };
+    let encoded = response.encode_to_vec();
+    assert_eq!(encoded, [0xC0, 0x01, 0x01]);
+    assert!(
+        HelloResponse::decode(encoded.as_slice())
+            .expect("decode")
+            .supports_user_name
+    );
+
+    // An absent field 24 decodes false, and a default reply adds no bytes.
+    let decoded = HelloResponse::decode(&[0x08u8, 0x01][..]).expect("decode");
+    assert_eq!(decoded.version, 1);
+    assert!(!decoded.supports_user_name);
+    assert_eq!(HelloResponse::default().encode_to_vec(), Vec::<u8>::new());
+}
+
+#[test]
 fn get_type_info_request_bytes_are_pinned() {
     // Request.get_type_info = 44: tag = (44 << 3) | 2 = 354 -> 0xE2 0x02. An
     // empty payload still carries the tag so the oneof number is pinned.

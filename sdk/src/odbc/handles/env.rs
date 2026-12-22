@@ -923,6 +923,10 @@ impl Environment {
                     // A transparent reopen re-allocates the connection
                     // autocommit-ON with no transaction (ADR 0036).
                     dbc.attributes().reset_autocommit();
+                    // A reopened session is a new server-side connection; the
+                    // per-connection cached values (DBMS name/version,
+                    // SQL_TXN_CAPABLE, SQL_USER_NAME) must be re-read.
+                    dbc.clear_dbms_cache();
                 }
                 Ok(_) => {
                     return Err(EstablishFailure::Transport(TransportError::new(

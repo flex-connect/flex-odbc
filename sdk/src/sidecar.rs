@@ -129,6 +129,7 @@ pub struct SidecarCapabilities {
     pub supports_get_info_advertisement: bool,
     pub supports_parameter_arrays: bool,
     pub supports_transactions: bool,
+    pub supports_user_name: bool,
     pub unimplemented: FunctionBitmap,
 }
 
@@ -176,6 +177,7 @@ impl From<&HelloResponse> for SidecarCapabilities {
             supports_get_info_advertisement: hello.supports_get_info_advertisement,
             supports_parameter_arrays: hello.supports_parameter_arrays,
             supports_transactions: hello.supports_transactions,
+            supports_user_name: hello.supports_user_name,
             unimplemented: FunctionBitmap::from_names(&hello.unimplemented_functions),
         }
     }
@@ -1582,6 +1584,33 @@ mod tests {
             "the host advertises the request bit on every hello"
         );
         assert!(sidecar.capabilities().supports_transactions);
+    }
+
+    #[test]
+    fn sidecar_capabilities_copies_supports_user_name() {
+        let hello = HelloResponse {
+            supports_user_name: true,
+            ..Default::default()
+        };
+        assert!(SidecarCapabilities::from(&hello).supports_user_name);
+        assert!(!SidecarCapabilities::from(&HelloResponse::default()).supports_user_name);
+    }
+
+    #[test]
+    fn handshake_records_supports_user_name() {
+        let reply = HelloResponse {
+            version: PROTOCOL_VERSION,
+            supports_user_name: true,
+            ..Default::default()
+        };
+        let (sidecar, _) = handshake_with_hello(reply);
+        assert!(sidecar.capabilities().supports_user_name);
+
+        let (sidecar, _) = handshake_with_hello(HelloResponse {
+            version: PROTOCOL_VERSION,
+            ..Default::default()
+        });
+        assert!(!sidecar.capabilities().supports_user_name);
     }
 
     /// Run the handshake against a scripted reply, returning the sidecar and the

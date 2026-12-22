@@ -261,6 +261,7 @@ transport failure and leaves a host-only environment whose connect reports
 | `supports_type_info` | The sidecar answers `GetTypeInfoRequest` (field 44) with its own type catalog; absent or false keeps the host-local 18-row fallback |
 | `supports_txn_capable` | The sidecar answers `get_info` InfoType 46 (`SQL_TXN_CAPABLE`) with the connection's true value; this is the reporting gate only (ADR 0027). Execution capability is `supports_transactions` (ADR 0036) |
 | `supports_transactions` | The sidecar executes transactions (ADR 0036): the host sets `HelloRequest.supports_transactions` (field 17) unconditionally and the sidecar sets `HelloResponse.supports_transactions` (field 23) when it honors `end_tran`, `SQL_AUTOCOMMIT_OFF`, and the `25000` disconnect contract. The host forwards `end_tran`, accepts `SQL_AUTOCOMMIT_OFF`, and observes `25000` on `SQLDisconnect` only when the response bit is true; absent or false keeps the autocommit-only no-op fallback |
+| `supports_user_name` | The sidecar answers `get_info` InfoType 47 (`SQL_USER_NAME`) with the connection's database user as a text value (ADR 0037); advertise only when it does, and answer every connected InfoType 47 with `success = true` and `text` (never `HYC00`); absent or false keeps the host's empty-string fallback with no request |
 | `supports_parameter_arrays` | The sidecar executes `Parameter.values` and returns `OperationResponse.parameter_rows` (field 22); the host sets `HelloRequest.supports_parameter_arrays` (field 16) unconditionally and sends `values` only when the response bit is true |
 
 Advertise a capability only when the behavior is implemented. A false bit is
@@ -903,7 +904,7 @@ error. Every operation below is sent by the current host.
 | `disconnect` | `DisconnectRequest` | `OperationResponse` | Connection; the session stays open |
 | `free_connect` | `FreeConnectRequest` | `OperationResponse` | Connection; release the connection object |
 | `end_tran` | `EndTranRequest` | `OperationResponse` | Connection; `connection_id` and `operation` (`END_TRAN_OPERATION_COMMIT`/`ROLLBACK`); sent only when the sidecar advertised `supports_transactions` and the host autocommit mirror is not `On` (ADR 0036) |
-| `get_info` | `GetInfoRequest` | `GetInfoResponse` | Connection; text or numeric `oneof` value; InfoType 46 (`SQL_TXN_CAPABLE`) is sent only when the sidecar advertised `supports_txn_capable` (§5) |
+| `get_info` | `GetInfoRequest` | `GetInfoResponse` | Connection; text or numeric `oneof` value; InfoType 46 (`SQL_TXN_CAPABLE`) is sent only when the sidecar advertised `supports_txn_capable` (§5), and InfoType 47 (`SQL_USER_NAME`) only when it advertised `supports_user_name` (§5) |
 | `prepare` | `PrepareRequest` | `OperationResponse` | Statement; result metadata, no rows |
 | `execute` | `ExecuteRequest` | `OperationResponse` | Statement; result and first bounded page |
 | `exec_direct` | `ExecDirectRequest` | `OperationResponse` | Statement; result and first bounded page |

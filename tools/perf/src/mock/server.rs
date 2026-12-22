@@ -361,6 +361,7 @@ impl SessionHandler for PerfSession {
                         supports_get_info_advertisement: false,
                         supports_parameter_arrays: false,
                         supports_transactions: false,
+                        supports_user_name: false,
                         get_info_values: Vec::new(),
                         unimplemented_functions: Vec::new(),
                     }),

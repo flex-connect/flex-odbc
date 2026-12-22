@@ -104,6 +104,45 @@ pub(crate) fn parameter_arrays_advertised() -> bool {
     !env_flag("MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS")
 }
 
+/// Whether the mock advertises `HelloResponse.supports_user_name` (ADR 0037).
+/// On by default; `MOCK_SIDECAR_WITHHOLD_USER_NAME=1` withholds it so the host
+/// fallback stays testable.
+pub(crate) fn user_name_advertised() -> bool {
+    !env_flag("MOCK_SIDECAR_WITHHOLD_USER_NAME")
+}
+
+/// Whether any per-InfoType `SQL_USER_NAME` fixture switch is configured.
+pub(crate) fn user_name_configured() -> bool {
+    std::env::var("MOCK_SIDECAR_USER_NAME").is_ok()
+        || env_var("MOCK_SIDECAR_USER_NAME_FAIL_SQLSTATE").is_some()
+        || env_var("MOCK_SIDECAR_USER_NAME_MALFORMED").is_some()
+}
+
+/// Answer a connected `get_info` request for `SQL_USER_NAME` (InfoType 47)
+/// from the per-InfoType fixture switches (ADR 0037).
+pub(crate) fn user_name_reply(request_id: u64) -> Response {
+    if let Some(state) = env_var("MOCK_SIDECAR_USER_NAME_FAIL_SQLSTATE") {
+        let message = env_var("MOCK_SIDECAR_USER_NAME_FAIL_MESSAGE")
+            .unwrap_or_else(|| "mock SQL_USER_NAME failure".to_owned());
+        return info_failure(request_id, &state, &message);
+    }
+    if let Some(case) = env_var("MOCK_SIDECAR_USER_NAME_MALFORMED") {
+        return match case.as_str() {
+            "number" => info_number(request_id, 47),
+            "missing" => info_malformed(request_id),
+            _ => info_failure(
+                request_id,
+                "HY000",
+                &format!("unknown MOCK_SIDECAR_USER_NAME_MALFORMED case {case:?}"),
+            ),
+        };
+    }
+    // Read directly (not the empty-filtering `env_var` helper) so
+    // `MOCK_SIDECAR_USER_NAME=` expresses an empty-string reply.
+    let value = std::env::var("MOCK_SIDECAR_USER_NAME").unwrap_or_else(|_| "mock_user".to_owned());
+    info_text(request_id, &value)
+}
+
 /// Whether any per-InfoType `SQL_TXN_CAPABLE` fixture switch is configured.
 pub(crate) fn txn_capable_configured() -> bool {
     env_var("MOCK_SIDECAR_TXN_CAPABLE").is_some()
