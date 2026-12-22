@@ -279,9 +279,12 @@ uninstall, major upgrade, and a Driver Manager smoke through `odbc32.dll`.
 ### Developer bundle
 
 `.\scripts\build-dev-bundle.ps1` builds the developer bundle for sidecar
-implementers and contributors: the release test harness and mock sidecar, the
-`test-trust-roots` driver DLL, the sanitized fixtures, the sample sources, the
-protocol definitions, and the sidecar guide.
+implementers and ODBC client developers: a prebuilt, no-MSI environment with
+the release driver and setup DLLs, the `test-trust-roots` driver DLL, the
+release test harness and mock sidecar, the Driver Manager call tracer, the
+setup schema, registration scripts, the sanitized fixtures, the protocol
+definitions, the sidecar guide, and sample sidecar sources as seed code.
+Project/build files are not shipped.
 
 ```powershell
 .\scripts\build-dev-bundle.ps1
@@ -289,28 +292,34 @@ protocol definitions, and the sidecar guide.
 # -> target\dev-bundle\flex-odbc-<version>-dev-x64.zip.sha256
 ```
 
-The script builds `cargo build --release -p flex-odbc-test-harness` and
-`cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll`
-unless `-SkipBuild` is passed; `-Version` overrides the workspace `Cargo.toml`
+The script builds `cargo build --release -p flex-odbc-test-harness`,
+`cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll`,
+`cargo build --release -p flex-odbc -p flex-odbc-setup`, and
+`cargo build --release --manifest-path tools\dm-proxy\Cargo.toml` unless
+`-SkipBuild` is passed; `-Version` overrides the workspace `Cargo.toml`
 version. It stages the payload under `target\dev-bundle\staging\` and writes
 the zip with every entry at the zip root (no wrapper directory) plus a
 `.sha256` file in `<lowercase sha256>  <filename>` form.
 
 The zip contains `flex-odbc-test-harness.exe`, `flex-odbc-mock-sidecar.exe`,
+`flex_odbc.dll` (release driver), `flex_odbc_setup.dll` (release setup DLL),
 `flex_odbc_test.dll` (the debug `test-trust-roots` build renamed),
-`README.md`, a generated workspace `Cargo.toml`, the whole `test-data/`
-directory, `samples/` source (excluding `target/`, `bin/`, and `obj/`),
-`proto/`, `docs/developer/sidecar-guide.md`, and the two crates the Rust
-sample path-depends on: `crates/flex-odbc-proto/` and
-`crates/flex-odbc-server/` (whole source, excluding `target/`). The root
-`Cargo.toml` is derived from the repository manifest with only the three
-shipped workspace members (`crates/flex-odbc-proto`,
-`crates/flex-odbc-server`, `samples/rust-sample`) and no `exclude`. From the
-extracted root, `cargo build -p flex-odbc-rust-sample` builds
-`target\debug\rust-sidecar.exe` (it needs a Rust toolchain and fetches crates
-from crates.io). No other crate ships. The zip does not contain the release
-`flex_odbc.dll`, `flex_odbc_setup.dll`, or `setup-schema.json`; the MSI
-installs those.
+`flex_odbc_dm_proxy.dll` (the Driver Manager call tracer),
+`config/setup-schema.json`, `register.ps1`, `unregister.ps1`, `README.md`, the
+whole `test-data/` directory, `proto/`, `samples/` source files and READMEs
+(seed code), `docs/developer/sidecar-guide.md`, and
+`docs/developer/dm-proxy.md`. It does not contain `Cargo.toml`, `crates/`,
+`pom.xml`, `*.csproj`, `checkstyle.xml`, `.editorconfig`, or build outputs.
+
+`register.ps1` (run from an elevated PowerShell) writes the `flex-odbc` driver
+key under `HKLM\SOFTWARE\ODBC\ODBCINST.INI` and creates the sample user DSN
+`flex-odbc-dev` under `HKCU\SOFTWARE\ODBC\ODBC.INI`. The default transport is
+launch mode pointing at the bundled `flex-odbc-mock-sidecar.exe`; the host
+mints a per-child certificate and token, so no system-store certificate is
+needed. Endpoint mode (`-TransportEndpoint` and `-TokenFile`) uses the release
+`flex_odbc.dll`, which trusts only the Windows system store. `unregister.ps1`
+removes the driver key and sample DSN. Both scripts use the same `flex-odbc`
+driver name as the MSI.
 
 The README example is:
 
@@ -321,16 +330,14 @@ flex-odbc-test-harness.exe --dll flex_odbc_test.dll --sidecar "<command>"
 The release `flex_odbc.dll` fails on the `--dll` + `--sidecar` path with
 `test trust seam absent`: the harness injects the minted CA through the
 `test-trust-roots` seam, which the release DLL does not export. The bundle
-therefore ships `flex_odbc_test.dll` and points `--dll` at it. The
-MSI-installed release driver is for `--dm` runs (Driver Manager against a
-registered driver and DSN). The Java and C# samples ship source and still need
-JDK 21 + Maven and .NET 10; the Rust sample needs a Rust toolchain.
+therefore ships `flex_odbc_test.dll` and points `--dll` at it. The release
+`flex_odbc.dll` is for Driver Manager (`--dm`) runs and real ODBC
+applications.
 
 `.\scripts\test-dev-bundle.ps1` unpacks the newest
 `target\dev-bundle\flex-odbc-*-dev-x64.zip` (or `-Zip <path>`) into a scratch
-directory, asserts the extracted layout (including a cargo-free check of the
-Rust sample's workspace manifest and crate path dependencies), and runs the
-extracted harness with
+directory, asserts the extracted layout, checks `register.ps1 -WhatIf` and
+`unregister.ps1 -WhatIf`, and runs the extracted harness with
 `--dll flex_odbc_test.dll --sidecar "<extracted>\flex-odbc-mock-sidecar.exe"`
 from the extracted root with `FLEX_ODBC_TEST_DATA` and
 `FLEX_ODBC_CONFORMANCE_SIDECARS` cleared; it requires exit 0 and the four

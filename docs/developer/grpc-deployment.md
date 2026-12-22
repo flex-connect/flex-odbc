@@ -673,7 +673,12 @@ retry and no reconnect after any of these failures.
   from the extracted directory. Fixtures resolve beside the executable
   (`test-data/`), and the harness sets `FLEX_ODBC_SAMPLE_DATA` for every
   sidecar it starts. The bundled `flex_odbc_test.dll` carries the
-  `test-trust-roots` seam; the MSI-installed release driver is for `--dm` runs.
+  `test-trust-roots` seam; the release `flex_odbc.dll` is for Driver Manager
+  (`--dm`) runs and real ODBC applications. The bundle also ships the release
+  driver and setup DLLs, `config/setup-schema.json`, `register.ps1` and
+  `unregister.ps1` for a no-MSI running environment (launch mode by default),
+  `flex_odbc_dm_proxy.dll` for Driver Manager call tracing, and `samples/`
+  source files and READMEs as seed code (project/build files are not shipped).
 - The sample data comes from `FLEX_ODBC_SAMPLE_DATA`; the harness sets it for
   every sidecar it starts.
 - Troubleshoot from the sidecar's stderr. In launch mode the host drains and
@@ -706,9 +711,10 @@ line `<lowercase sha256>  <filename>`; check with
 `Get-FileHash -Algorithm SHA256` or `certutil -hashfile`.
 
 The MSI installs the release driver (`flex_odbc.dll`, `flex_odbc_setup.dll`);
-the developer bundle ships `flex_odbc_test.dll` for `--dll` + `--sidecar`
-runs; the MSI-installed release driver is for `--dm` runs (see
-[Operations and verification](#operations-and-verification)).
+the developer bundle ships the release driver and setup DLLs plus
+`flex_odbc_test.dll` for `--dll` + `--sidecar` runs and `register.ps1` /
+`unregister.ps1` for a no-MSI environment; the release driver is for `--dm`
+runs (see [Operations and verification](#operations-and-verification)).
 
 Signing is optional and operator-owned: the workflow signs the MSI when
 `SIGNING_PFX_BASE64` (and optionally `SIGNING_PFX_PASSWORD`) is configured;

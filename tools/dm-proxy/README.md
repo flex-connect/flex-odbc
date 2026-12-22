@@ -1,11 +1,12 @@
-# dmproxy
+# flex-odbc-dm-proxy
 
 Dev-only forwarding proxy for the Windows ODBC Driver Manager (`odbc32.dll`).
 Use it to see exactly which ODBC calls the DM makes on the driver and what
 the driver returns — `SQL.log` only shows DM-level entries.
 
 This crate is a standalone workspace (like `fuzz/`): it is not built by
-`scripts/gate.ps1` or CI, and it is not part of the driver or the MSI.
+`scripts/gate.ps1` or the MSI. The developer bundle ships the release build as
+`flex_odbc_dm_proxy.dll`.
 
 It forwards every exported call to the real driver DLL and appends one line
 per call to a log:
@@ -22,17 +23,22 @@ so connection strings and passwords never reach the log.
 ## Build
 
 ```powershell
-cargo build --release
-# target\release\dmproxy.dll
+cargo build --release --manifest-path tools/dm-proxy/Cargo.toml
+# tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll
 ```
 
 ## Use
+
+In the developer bundle, `flex_odbc_dm_proxy.dll` is at the extracted root and
+the sample DSN is `flex-odbc-dev`; set
+`FLEX_ODBC_DM_PROXY_TARGET_DLL` to the bundle's `flex_odbc.dll` (the default
+target is the MSI-installed driver).
 
 1. Register a scratch driver key and DSN in HKCU (never modify the installed
    HKLM driver or the real DSN):
 
    ```powershell
-   $proxy = (Resolve-Path .\target\release\dmproxy.dll).Path
+   $proxy = (Resolve-Path .\tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll).Path
    New-Item 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc-proxy' -Force | Out-Null
    Copy-ItemProperty 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc' 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc-proxy'
    Set-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc-proxy' Driver $proxy
@@ -51,7 +57,7 @@ cargo build --release
    the DM resolves the name to the HKLM `Driver` path.)
 
 2. Run the app (ODBC Test, ODBC Data Sources, your own harness) against
-   `testproxy` and read `%TEMP%\dmproxy.log`.
+   `testproxy` and read `%TEMP%\flex_odbc_dm_proxy.log`.
 
 3. Clean up when done:
 
@@ -64,11 +70,12 @@ cargo build --release
 
 ## Environment variables
 
-- `DMPROXY_TARGET_DLL` — real driver DLL (default:
+- `FLEX_ODBC_DM_PROXY_TARGET_DLL` — real driver DLL (default:
   `C:\Program Files\flex-odbc\flex_odbc.dll`). Point it at a locally built
   `flex_odbc.dll` to test a fix without installing.
-- `DMPROXY_LOG` — log path (default: `%TEMP%\dmproxy.log`).
-- `DMPROXY_SHIM_DIAG_FIELDS=1` — experiment only: answer
+- `FLEX_ODBC_DM_PROXY_LOG` — log path (default:
+  `%TEMP%\flex_odbc_dm_proxy.log`).
+- `FLEX_ODBC_DM_PROXY_SHIM_DIAG_FIELDS=1` — experiment only: answer
   `SQL_DIAG_SUBCLASS_ORIGIN` (9) with the class origin and
   `SQL_DIAG_CONNECTION_NAME`/`SQL_DIAG_SERVER_NAME` (10/11) with an empty
   string. Off by default; otherwise the proxy is a pure forwarder.

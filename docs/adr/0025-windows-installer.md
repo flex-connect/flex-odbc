@@ -262,6 +262,21 @@ builds standalone from the extracted root with
 `cargo build -p flex-odbc-rust-sample`. No other crate ships. The decision is
 unchanged.
 
+**Amendment (2026-12-22).** The bundle is a prebuilt, no-MSI runtime
+environment for sidecar implementers and ODBC client developers in any
+language. It now ships the release `flex_odbc.dll` and `flex_odbc_setup.dll`,
+`config/setup-schema.json`, `flex_odbc_dm_proxy.dll` (the renamed
+`flex-odbc-dm-proxy` Driver Manager call tracer), and `register.ps1` /
+`unregister.ps1`. The scripts register the same `flex-odbc` driver name as the
+MSI under `HKLM\SOFTWARE\ODBC\ODBCINST.INI` and create a sample user DSN
+`flex-odbc-dev` under `HKCU\SOFTWARE\ODBC\ODBC.INI`; the default transport is
+launch mode pointing at the bundled `flex-odbc-mock-sidecar.exe`, so no
+system-store certificate is needed. Endpoint mode uses the release driver,
+which trusts only the Windows system store. The bundle ships `samples/` source
+files and READMEs as seed code, but no `Cargo.toml`, `crates/`, `pom.xml`,
+`*.csproj`, `checkstyle.xml`, `.editorconfig`, or build outputs. The decision
+to keep the developer bundle separate from the MSI is unchanged.
+
 **Amendment (2026-12-20).** The release workflow
 `.github/workflows/release.yml` builds the MSI and the developer bundle from
 the same `v<version>` tag and attaches both artifacts and their `.sha256`

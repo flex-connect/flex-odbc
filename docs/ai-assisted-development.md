@@ -959,7 +959,8 @@ See `DEVELOPMENT.md` for the tree. `tools/client-simulator/` builds a
 credential-free fixture from a Driver Manager `SQL.LOG` and replays it (direct
 library/DLL, or opt-in `--dm`). `tools/dm-proxy/` is a dev-only forwarding
 proxy that traces the Windows Driver Manager's calls to the driver (see
-`tools/dm-proxy/README.md`); it is not built by the gate, CI, or the MSI.
+`tools/dm-proxy/README.md`); it is not built by the gate or the MSI, and the
+developer bundle ships its release build as `flex_odbc_dm_proxy.dll`.
 Power BI scenarios live in
 `tools/client-simulator/power-bi/scenarios.json`: Import
 (`tools/client-simulator/power-bi/import/power-bi-import.json`) and DirectQuery

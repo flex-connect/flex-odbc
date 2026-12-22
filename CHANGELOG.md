@@ -31,11 +31,14 @@ bulk operations, `SQLBrowseConnect`, and asynchronous execution are outside
   runs the installer and bundle tests, and publishes four assets with
   `.sha256` files. `workflow_dispatch` is a dry run that uploads the
   `flex-odbc-release` artifact without creating a release.
-- Developer bundle (`flex-odbc-<version>-dev-x64.zip`): the prebuilt
-  conformance harness and mock sidecar, the `test-trust-roots` driver DLL,
-  the sanitized fixtures, the sample sources, the protocol definitions, the
-  sidecar guide, and the workspace manifest plus `crates/flex-odbc-proto` and
-  `crates/flex-odbc-server` so the Rust sample builds standalone.
+- Developer bundle (`flex-odbc-<version>-dev-x64.zip`): a prebuilt, no-MSI
+  environment with the release driver and setup DLLs, the `test-trust-roots`
+  driver DLL, the conformance harness and mock sidecar, the Driver Manager
+  call tracer, the setup schema, `register.ps1` / `unregister.ps1` (same
+  `flex-odbc` driver name as the MSI, sample user DSN `flex-odbc-dev`, launch
+  mode by default), the sanitized fixtures, the protocol definitions, the
+  sidecar guide, and `samples/` source files as seed code. Project/build files
+  are not shipped.
 - Host-spawned sidecar launch mode (ADR 0021): the driver starts the sidecar
   executable, passes launch material over an inherited stdin channel, mints a
   per-launch token and ephemeral pinned certificate, chooses a random loopback
@@ -67,8 +70,8 @@ bulk operations, `SQLBrowseConnect`, and asynchronous execution are outside
 - `SQLGetData` reads the positioned row of a scrollable block rowset and
   advertises `SQL_GD_BLOCK`; `SQLSetPos(SQL_POSITION)` positions the cursor
   within the rowset without moving the rowset start.
-- `dmproxy`, a Driver Manager call tracer for diagnosing DM-only failures
-  (`tools/dm-proxy/`).
+- `flex-odbc-dm-proxy` (`flex_odbc_dm_proxy.dll`), a Driver Manager call
+  tracer for diagnosing DM-only failures (`tools/dm-proxy/`).
 
 ### Changed
 
