@@ -70,6 +70,41 @@ fn get_uinteger(stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLUINTEGE
     (return_code, value)
 }
 
+fn get_ulen(stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLULEN) {
+    let mut value: SQLULEN = 0;
+    let mut length: SQLINTEGER = 0;
+    // SAFETY: the statement handle is live and the output buffer is SQLULEN
+    // wide, which SQL_ATTR_ROW_NUMBER writes.
+    let return_code = unsafe {
+        SQLGetStmtAttr(
+            stmt,
+            attribute,
+            std::ptr::addr_of_mut!(value).cast(),
+            std::mem::size_of::<SQLULEN>() as SQLINTEGER,
+            &mut length,
+        )
+    };
+    (return_code, value)
+}
+
+fn get_data_slong(stmt: SQLHSTMT, column: SQLUSMALLINT) -> (SQLRETURN, i32, SQLLEN) {
+    let mut value: i32 = 0;
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: the statement handle is live and the buffers are sized for the
+    // SQL_C_SLONG target.
+    let return_code = unsafe {
+        SQLGetData(
+            stmt,
+            column,
+            SQL_C_SLONG,
+            std::ptr::addr_of_mut!(value).cast(),
+            0,
+            &mut indicator,
+        )
+    };
+    (return_code, value, indicator)
+}
+
 /// `SQLSetPos`. `RowNumber` is 1-based; the operation and lock arguments are the
 /// raw `SQL_*` values.
 fn set_pos(
@@ -1060,6 +1095,478 @@ fn authorization_deny_on_set_pos_returns_42000() {
         "the session stays usable: {}",
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
+
+    teardown(env, dbc, stmt);
+}
+
+/// `SQL_UPDATE` positions the cursor on `RowNumber` and refreshes the buffered
+/// row: a following `SQLGetData` reads the new value without `SQL_REFRESH`
+/// (ADR 0010 decision 13, `DEF-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row`).
+#[test]
+fn set_pos_update_positions_on_row_and_refreshes_buffered_row() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    set_rowset_size(stmt, 2);
+    // Column-wise binding over a rowset of two: element 1 is row 2's cell.
+    let mut data = [0i32; 2];
+    let mut indicators = [0isize; 2];
+    assert_eq!(
+        bind_slong(stmt, data.as_mut_ptr(), indicators.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut status = [SQL_ROW_NOROW; 2];
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_STATUS_PTR,
+            status.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        exec_query(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_NEXT, 0),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(data, [1, 2]);
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    assert_eq!(
+        get_ulen(stmt, SQL_ATTR_ROW_NUMBER),
+        (SQL_SUCCESS, 1),
+        "the fetched rowset positions on its first row"
+    );
+
+    data[1] = 42;
+    indicators[1] = 0;
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "update: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_UPDATED]);
+    assert_eq!(
+        get_ulen(stmt, SQL_ATTR_ROW_NUMBER),
+        (SQL_SUCCESS, 2),
+        "SQL_UPDATE positions the cursor on RowNumber"
+    );
+
+    // The buffered row is refreshed and positioned: no intervening SQL_REFRESH.
+    let (return_code, value, _) = get_data_slong(stmt, 1);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(value, 42);
+
+    // Row 1 is unchanged and still readable after SQL_POSITION 1.
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS
+    );
+    let (return_code, value, _) = get_data_slong(stmt, 1);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(value, 1);
+    assert_eq!(data, [1, 42]);
+
+    teardown(env, dbc, stmt);
+}
+
+/// `SQL_DELETE` positions the cursor on the deleted row: `SQL_ATTR_ROW_NUMBER`
+/// and `SQLGetData` are `HY109`, not the previously current row
+/// (ADR 0010 decisions 13 and 15).
+#[test]
+fn set_pos_delete_positions_on_deleted_row() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    set_rowset_size(stmt, 2);
+    let mut status = [SQL_ROW_NOROW; 2];
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_STATUS_PTR,
+            status.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_NEXT, 0),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 1));
+
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_DELETE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "delete: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_DELETED]);
+
+    // The positioned row is the deleted row 2, not the previous row 1.
+    let (return_code, _) = get_ulen(stmt, SQL_ATTR_ROW_NUMBER);
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY109",
+        "row number on a deleted positioned row",
+    );
+    let (return_code, _, _) = get_data_slong(stmt, 1);
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY109",
+        "get data on a deleted positioned row",
+    );
+
+    teardown(env, dbc, stmt);
+}
+
+/// A rowset-size-1 `SQL_UPDATE` refreshes the buffered row, so a following
+/// `SQLGetData` reads the new value without `SQL_REFRESH`.
+#[test]
+fn set_pos_update_rowset_one_refreshes_buffered_row() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    let mut data: i32 = 0;
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(bind_slong(stmt, &mut data, &mut indicator), SQL_SUCCESS);
+    let mut status = [SQL_ROW_NOROW; 1];
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_STATUS_PTR,
+            status.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(data, 1);
+    assert_eq!(status, [SQL_ROW_SUCCESS]);
+
+    data = 42;
+    indicator = 0;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "update: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_UPDATED]);
+
+    let (return_code, value, _) = get_data_slong(stmt, 1);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(value, 42);
+
+    teardown(env, dbc, stmt);
+}
+
+/// `SQL_UPDATE` reads the bound column at the row-wise, bind-offset-shifted
+/// element for `RowNumber` (rowset buffer element `RowNumber - 1`), not
+/// element 0 (sqlsetpos-positioning.md consequence 2).
+#[test]
+fn set_pos_update_row_wise_with_bind_offset_reads_target_element() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    set_rowset_size(stmt, 2);
+    // Row-wise binding with stride 16 and a bind offset cell of 8: the bound
+    // base addresses sit 8 bytes into padded arrays, so element 0 is at
+    // base + 8 and element 1 at base + 8 + 16.
+    const STRIDE: isize = 16;
+    const OFFSET: isize = 8;
+    let mut data = [0i32; 12];
+    let mut indicators = [0isize; 8];
+    let mut offset: SQLLEN = OFFSET;
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ROW_BIND_TYPE, STRIDE),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_BIND_OFFSET_PTR,
+            std::ptr::addr_of_mut!(offset).cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    // Base addresses 8 bytes into the padded arrays: data index 2 (8 bytes)
+    // and indicator index 1 (8 bytes).
+    // SAFETY: both arrays outlive the binding and hold the offset-shifted
+    // elements.
+    let base_data = unsafe { data.as_mut_ptr().add(2) };
+    // SAFETY: as above, for the indicator array.
+    let base_indicators = unsafe { indicators.as_mut_ptr().add(1) };
+    assert_eq!(bind_slong(stmt, base_data, base_indicators), SQL_SUCCESS);
+    let mut status = [SQL_ROW_NOROW; 2];
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_STATUS_PTR,
+            status.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        exec_query(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_NEXT, 0),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    // Element 0 is data index 4 (base 2 + offset 2) and indicator index 2;
+    // element 1 is data index 8 (base 2 + offset 2 + stride 4) and indicator
+    // index 4.
+    assert_eq!(data[4], 1);
+    assert_eq!(data[8], 2);
+    assert_eq!(
+        [data[2], data[6]],
+        [0, 0],
+        "the unshifted element addresses stay untouched"
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+
+    data[8] = 42;
+    indicators[4] = 0;
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "update: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_UPDATED]);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 2));
+
+    // The host read element 1, not element 0.
+    let (return_code, value, _) = get_data_slong(stmt, 1);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(value, 42);
+
+    // Row 1's element was untouched and remains readable.
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS
+    );
+    let (return_code, value, _) = get_data_slong(stmt, 1);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(value, 1);
+    assert_eq!(data[4], 1);
+
+    teardown(env, dbc, stmt);
+}
+
+/// A block rowset spanning sidecar pages keeps the host O(one page)
+/// (ADR 0010 decision 9): `SQL_UPDATE` on a target row outside the buffered
+/// page still positions on it and makes the mutated row the current row
+/// through the existing `set_pos` REFRESH reply (one-row page, no wire
+/// change). `SQL_POSITION` still reaches a row in the buffered page.
+#[test]
+fn set_pos_update_across_page_boundary_positions_target_row() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    set_rowset_size(stmt, 600);
+    // Column-wise binding over a 600-row rowset. The mock's static page cap is
+    // 500 rows, so rows 1-600 arrive across pages 1-500 and 501-1000 and the
+    // host's buffered page is 501-1000.
+    let mut data = vec![0i32; 600];
+    let mut indicators = vec![0isize; 600];
+    assert_eq!(
+        bind_slong(stmt, data.as_mut_ptr(), indicators.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut status = vec![SQL_ROW_NOROW; 600];
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_STATUS_PTR,
+            status.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    let mut query = b"select n from many_rows\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_NEXT, 0),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(data[0], 1);
+    assert_eq!(data[1], 2);
+    assert_eq!(data[599], 600);
+    assert_eq!(status[0], SQL_ROW_SUCCESS);
+    assert_eq!(status[1], SQL_ROW_SUCCESS);
+
+    // Row 2 is outside the buffered page (501-1000) but inside the rowset.
+    data[1] = 42;
+    indicators[1] = 0;
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "update: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status[0], SQL_ROW_SUCCESS);
+    assert_eq!(status[1], SQL_ROW_UPDATED);
+    assert_eq!(
+        get_ulen(stmt, SQL_ATTR_ROW_NUMBER),
+        (SQL_SUCCESS, 2),
+        "SQL_UPDATE positions the cursor on RowNumber across pages"
+    );
+    let (return_code, value, _) = get_data_slong(stmt, 1);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(value, 42);
+
+    // Row 501 is in the buffered page and remains positionable.
+    assert_eq!(
+        set_pos(
+            stmt,
+            501,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let (return_code, value, _) = get_data_slong(stmt, 1);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(value, 501);
 
     teardown(env, dbc, stmt);
 }

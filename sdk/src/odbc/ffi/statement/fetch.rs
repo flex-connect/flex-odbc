@@ -191,16 +191,30 @@ unsafe fn write_row_status(stmt: &handles::Statement, row_number: usize, status:
     }
 }
 
-/// Build the `SQL_UPDATE` values from the row's bound ARD columns.
+/// Build the `SQL_UPDATE` values from the bound ARD columns at rowset element
+/// `row_index` (0-based, `RowNumber - 1`).
 ///
+/// Column-wise, row-wise, and `SQL_ATTR_ROW_BIND_OFFSET_PTR` placement follows
+/// the fetch path's `binding_element_size`/`bound_address` rules.
 /// `SQL_COLUMN_IGNORE` omits a column, `SQL_NULL_DATA` sends a NULL cell, and a
 /// non-negative length is converted through the parameter path. A
 /// data-at-execution marker is `HYC00`; any other negative length is `HY090`.
 /// No updatable column is `21S02`.
-fn collect_update_values(stmt: &handles::Statement) -> Result<Vec<SetPosValue>, SQLRETURN> {
+fn collect_update_values(
+    stmt: &handles::Statement,
+    row_index: usize,
+) -> Result<Vec<SetPosValue>, SQLRETURN> {
     let ard = stmt.effective_ard();
     let bindings = ard.bound_columns();
     let columns = stmt.result_columns();
+    let bind_type = ard.bind_type();
+    let bind_offset = if bindings.is_empty() {
+        0
+    } else {
+        // SAFETY: in row-wise mode the application owns the offset cell and
+        // the reference makes the resulting addresses its responsibility.
+        unsafe { result_set::bind_offset(bind_type, ard.bind_offset_ptr()) }
+    };
     let mut values = Vec::new();
     for (number, binding) in bindings {
         if number == 0 || number > columns.len() {
@@ -211,13 +225,48 @@ fn collect_update_values(stmt: &handles::Statement) -> Result<Vec<SetPosValue>, 
             );
             return Err(SQL_ERROR);
         }
-        let indicator = if binding.indicator == 0 {
+        // Read the indicator and data from this row's rowset element, matching
+        // `write_bound_column`'s address formula.
+        let data_element = result_set::binding_element_size(
+            bind_type,
+            binding.target_type,
+            binding.buffer_length,
+            false,
+        );
+        let indicator_element = result_set::binding_element_size(
+            bind_type,
+            binding.target_type,
+            binding.buffer_length,
+            true,
+        );
+        let element = ColumnBinding {
+            target_value: result_set::bound_address(
+                binding.target_value,
+                bind_offset,
+                data_element,
+                row_index,
+            ),
+            indicator: result_set::bound_address(
+                binding.indicator,
+                bind_offset,
+                indicator_element,
+                row_index,
+            ),
+            octet_length: result_set::bound_address(
+                binding.octet_length,
+                bind_offset,
+                indicator_element,
+                row_index,
+            ),
+            ..binding
+        };
+        let indicator = if element.indicator == 0 {
             None
         } else {
             // SAFETY: SQLBindCol validated a non-zero indicator as a writable
             // SQLLEN, and the application keeps it valid while the binding is
             // live.
-            Some(unsafe { *(binding.indicator as *const SQLLEN) })
+            Some(unsafe { *(element.indicator as *const SQLLEN) })
         };
         match indicator {
             Some(SQL_NULL_DATA) => {
@@ -245,7 +294,7 @@ fn collect_update_values(stmt: &handles::Statement) -> Result<Vec<SetPosValue>, 
             }
             _ => {}
         }
-        if binding.target_value == 0 {
+        if element.target_value == 0 {
             stmt.diags().set(
                 SqlState::InvalidUseOfNullPointer,
                 0,
@@ -258,7 +307,7 @@ fn collect_update_values(stmt: &handles::Statement) -> Result<Vec<SetPosValue>, 
         // SAFETY: the binding's target buffer and indicator are the
         // application's live SQLBindCol contract.
         match unsafe {
-            parameter::bound_column_value(&binding, column.type_code as SQLSMALLINT, column_size)
+            parameter::bound_column_value(&element, column.type_code as SQLSMALLINT, column_size)
         } {
             Ok(cell) => values.push(SetPosValue {
                 column: number as u32,
@@ -357,10 +406,10 @@ pub(super) unsafe fn set_pos(
         return set_pos_position(&stmt, absolute);
     }
 
-    // 10. `SQL_UPDATE` sends the bound row values.
+    // 10. `SQL_UPDATE` sends the bound row values at the target rowset element.
     let operation_code = wire_operation.unwrap_or(SetPosOperation::Position);
     let values = if operation_code == SetPosOperation::Update {
-        match collect_update_values(&stmt) {
+        match collect_update_values(&stmt, index) {
             Ok(values) => values,
             Err(return_code) => return return_code,
         }
@@ -377,6 +426,7 @@ pub(super) unsafe fn set_pos(
         return SQL_ERROR;
     };
     let query_deadline = stmt.attributes().query_timeout();
+    let request_values = values.clone();
     let reply = env.request_with_refresh(
         &dbc,
         |connection_id| {
@@ -386,7 +436,7 @@ pub(super) unsafe fn set_pos(
                 row_number: absolute as u64,
                 operation: operation_code as i32,
                 lock_type: u32::from(lock_type),
-                values,
+                values: request_values,
             })
         },
         query_deadline,
@@ -394,6 +444,7 @@ pub(super) unsafe fn set_pos(
 
     set_pos_reply(SetPosReply {
         stmt: &stmt,
+        stmt_id,
         env: &env,
         dbc: &dbc,
         reply,
@@ -401,6 +452,7 @@ pub(super) unsafe fn set_pos(
         row_number,
         index,
         absolute,
+        values: &values,
     })
 }
 
@@ -652,6 +704,7 @@ fn set_pos_position(stmt: &handles::Statement, absolute: usize) -> SQLRETURN {
 /// The inputs to [`set_pos_reply`].
 struct SetPosReply<'a> {
     stmt: &'a handles::Statement,
+    stmt_id: usize,
     env: &'a handles::Environment,
     dbc: &'a handles::Connection,
     reply: Result<response::Body, crate::error::IpcError>,
@@ -659,12 +712,14 @@ struct SetPosReply<'a> {
     row_number: SQLSETPOSIROW,
     index: usize,
     absolute: usize,
+    values: &'a [SetPosValue],
 }
 
 /// Map the `SQLSetPos` reply and write the target row's status.
 fn set_pos_reply(reply: SetPosReply<'_>) -> SQLRETURN {
     let SetPosReply {
         stmt,
+        stmt_id,
         env,
         dbc,
         reply,
@@ -672,6 +727,7 @@ fn set_pos_reply(reply: SetPosReply<'_>) -> SQLRETURN {
         row_number,
         index,
         absolute,
+        values,
     } = reply;
     match reply {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
@@ -697,6 +753,20 @@ fn set_pos_reply(reply: SetPosReply<'_>) -> SQLRETURN {
                     return SQL_ERROR;
                 }
                 if refresh_code == SQL_SUCCESS_WITH_INFO {
+                    result_code = SQL_SUCCESS_WITH_INFO;
+                }
+            }
+            if operation_code == SetPosOperation::Update {
+                // SAFETY: the statement's cursor is open and the bound ARD
+                // buffers are the application's SQLBindCol contract.
+                let update_code =
+                    unsafe { set_pos_update_row(stmt, env, dbc, stmt_id, absolute, values) };
+                if !matches!(update_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
+                    // SAFETY: the status array is the application's contract.
+                    unsafe { write_row_status(stmt, row_number, SQL_ROW_ERROR) };
+                    return SQL_ERROR;
+                }
+                if update_code == SQL_SUCCESS_WITH_INFO {
                     result_code = SQL_SUCCESS_WITH_INFO;
                 }
             }
@@ -813,9 +883,143 @@ unsafe fn set_pos_refresh_row(
             BoundRow::Row(RowOutcome::Success) => {}
         }
     }
-    // The refreshed row becomes the cursor's current row.
-    stmt.install_cursor_rowset_current(row, absolute);
+    // The refreshed row becomes the cursor's current row and replaces the
+    // buffered page slot when the page covers it, so a following
+    // `SQL_POSITION` does not revert to the pre-refresh row.
+    stmt.replace_cursor_rowset_row(row, absolute);
     result_code
+}
+
+/// Apply a successful `SQL_UPDATE` to the cursor: merge the updated cells into
+/// the buffered row at `absolute` and make that row the cursor's current row,
+/// so a following `SQLGetData` reads the new value without `SQL_REFRESH`
+/// (ADR 0010 decision 13).
+///
+/// The host keeps only one page (ADR 0010 decision 9), so a target row of a
+/// block rowset that spans sidecar pages may be outside the buffered page and
+/// not the current row. In that case the mutated row is fetched with the
+/// existing `set_pos` REFRESH operation for the target absolute row; the
+/// cursor is not held across the round trip, and the application's bound
+/// buffers are left alone (they already hold the values it supplied for the
+/// UPDATE). A follow-up failure maps like any other `set_pos` reply: a
+/// `NoData` reply (the target row left the snapshot) is `HY109`, an operation
+/// error goes through `handle_statement_operation`/`handle_operation`, and a
+/// transport or timeout failure goes through `request_failure`/`finish_dbc`;
+/// the caller marks the row status `SQL_ROW_ERROR` and returns `SQL_ERROR`.
+///
+/// # Safety
+///
+/// The statement's cursor is open and the bound buffers were validated by
+/// [`collect_update_values`].
+unsafe fn set_pos_update_row(
+    stmt: &handles::Statement,
+    env: &handles::Environment,
+    dbc: &handles::Connection,
+    stmt_id: usize,
+    absolute: usize,
+    values: &[SetPosValue],
+) -> SQLRETURN {
+    {
+        let mut cursor = CursorGuard::take(stmt);
+        let Some(result_set) = cursor.as_mut() else {
+            // Defensive: `set_pos` validated the open cursor before the round trip.
+            stmt.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: the statement has no open cursor",
+            );
+            return SQL_ERROR;
+        };
+        if let Some(mut row) = result_set.cursor.row_at(absolute) {
+            for value in values {
+                // `collect_update_values` validated the column range and always
+                // supplies a cell; the lookups keep this defensive.
+                if let Some(cell) = value.value.clone()
+                    && let Some(slot) = (value.column as usize)
+                        .checked_sub(1)
+                        .and_then(|index| row.cells.get_mut(index))
+                {
+                    *slot = cell;
+                }
+            }
+            result_set.cursor.replace_rowset_row(row, absolute);
+            return SQL_SUCCESS;
+        }
+    }
+
+    // The target row is outside the buffered page and is not the current row.
+    // Obtain the mutated row through the existing `set_pos` REFRESH operation
+    // for the target absolute row, with the cursor released across the trip.
+    let query_deadline = stmt.attributes().query_timeout();
+    let reply = env.request_with_refresh(
+        dbc,
+        |connection_id| {
+            request::Body::SetPos(SetPosRequest {
+                connection_id,
+                statement_id: WireStmtId::from(stmt_id).get(),
+                row_number: absolute as u64,
+                operation: SetPosOperation::Refresh as i32,
+                lock_type: u32::from(SQL_LOCK_NO_CHANGE),
+                values: Vec::new(),
+            })
+        },
+        query_deadline,
+    );
+    match reply {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            let return_code = handle_operation(stmt.diags(), &operation);
+            let page = operation.page.unwrap_or_default();
+            let Some(row) = page.rows.first().cloned() else {
+                stmt.diags().set(
+                    SqlState::GeneralError,
+                    0,
+                    "The sidecar returned no row for SQLSetPos update refresh",
+                );
+                return SQL_ERROR;
+            };
+            let mut cursor = CursorGuard::take(stmt);
+            let Some(result_set) = cursor.as_mut() else {
+                stmt.diags().set(
+                    SqlState::FunctionSequenceError,
+                    0,
+                    "Function sequence error: the statement has no open cursor",
+                );
+                return SQL_ERROR;
+            };
+            // Do not rewrite the bound buffers: they already hold the updated
+            // values. Only the cursor's current row is replaced.
+            result_set.cursor.replace_rowset_row(row, absolute);
+            return_code
+        }
+        Ok(response::Body::Operation(operation)) => {
+            if operation_status(&operation) == OperationStatus::NoData {
+                stmt.diags().set(
+                    SqlState::InvalidCursorPosition,
+                    0,
+                    "Invalid cursor position: the target row is no longer in the snapshot",
+                );
+                SQL_ERROR
+            } else {
+                handle_statement_operation(stmt, &operation)
+            }
+        }
+        Ok(_) => {
+            stmt.diags()
+                .unexpected_reply(SqlState::GeneralError, "SQLSetPos");
+            SQL_ERROR
+        }
+        Err(error) => finish_dbc(
+            stmt.diags(),
+            env,
+            dbc,
+            Err(request_failure(
+                error,
+                SqlState::TimeoutExpired,
+                SqlState::CommunicationLinkFailure,
+                "",
+            )),
+        ),
+    }
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]

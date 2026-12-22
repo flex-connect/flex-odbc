@@ -212,6 +212,17 @@ pointer is not an error. The reference's "successful refresh ... will not
 change a row status of SQL_ROW_DELETED" is why REFRESH on a deleted row is a
 failure (`HY109`) rather than a preserved status.
 
+Positioning: every operation positions the cursor on `RowNumber` (ADR 0010
+decision 13). `SQL_UPDATE` positions the cursor on the target row and refreshes
+that row's buffered values from the updated row (reading the bound buffers at
+`RowNumber`'s rowset element), so a following `SQLGetData` reads the new value
+without an intervening `SQL_REFRESH` and `SQL_ATTR_ROW_NUMBER` reports the
+target row. `SQL_DELETE` positions the cursor on the deleted row, so
+`SQL_ATTR_ROW_NUMBER` and a following `SQLGetData` are `SQL_ERROR`/`HY109`
+(ADR 0010 decision 15; the deleted row is not readable, not even the previously
+current row). The fix scenarios below are frozen in
+`docs/test-specs/phase-9/sqlsetpos-positioning.md`.
+
 Wire: `Request.set_pos = 42` carries `SetPosRequest { connection_id,
 statement_id, row_number (1-based absolute row), operation, lock_type,
 repeated SetPosValue }`; `SetPosValue { column, value: Cell }`. `SQL_POSITION`
@@ -343,6 +354,33 @@ scenario; all are host-only SDK conformance tests in
   read back LOCK (ADR substitute).
 - `set_pos_concurrency_without_capability` - default mode: set LOCK and set
   VALUES each `SQL_SUCCESS_WITH_INFO`/`01S02`, read back READ_ONLY.
+- `set_pos_update_positions_on_row_and_refreshes_buffered_row` - fix scenario
+  (`sqlsetpos-positioning.md`): rowset 2, fetch rows 1-2, bind column 1 as a
+  two-element `SQL_C_SLONG` array, set element 1 to 42; UPDATE 2 -> status
+  `[SUCCESS, UPDATED]`, `ROW_NUMBER` 2, `SQLGetData(1)` = 42 without REFRESH;
+  POSITION 1 then `SQLGetData(1)` = 1.
+- `set_pos_delete_positions_on_deleted_row` - fix scenario: rowset 2, fetch rows
+  1-2; DELETE 2 -> status `[SUCCESS, DELETED]`, `ROW_NUMBER` `SQL_ERROR`/`HY109`,
+  `SQLGetData(1)` `SQL_ERROR`/`HY109`.
+- `set_pos_update_rowset_one_refreshes_buffered_row` - fix scenario: rowset 1,
+  fetch row 1, bind 42, UPDATE 1 -> `SQL_SUCCESS`, `SQLGetData(1)` = 42 without
+  REFRESH.
+- `set_pos_update_row_wise_with_bind_offset_reads_target_element` - fix
+  scenario: rowset 2, row-wise binding (stride 16) with a bind offset cell of 8
+  and base addresses 8 bytes into padded arrays, fetch rows 1-2, set element 1
+  to 42; UPDATE 2 -> status `[SUCCESS, UPDATED]`, `ROW_NUMBER` 2,
+  `SQLGetData(1)` = 42 (element 1, not element 0); POSITION 1 then
+  `SQLGetData(1)` = 1. Covers the row-wise and bind-offset addressing of
+  `sqlsetpos-positioning.md` consequence 2.
+- `set_pos_update_across_page_boundary_positions_target_row` - fix scenario:
+  static, `SQL_CONCUR_LOCK`, query `select n from many_rows` (1250 rows; static
+  page cap 500), rowset 600; `SQLFetchScroll(SQL_FETCH_NEXT)` brings rows 1-600
+  across pages 1-500 and 501-1000 (buffered page 501-1000, current row 1),
+  asserting `data[0] == 1`, `data[1] == 2`, `data[599] == 600` and statuses
+  `SUCCESS`; set element 1 to 42, UPDATE 2 -> status `[SUCCESS, UPDATED]`,
+  `ROW_NUMBER` 2, `SQLGetData(1)` = 42 without REFRESH; POSITION 501 then
+  `SQLGetData(1)` = 501. Covers the O(one page) consequence 4 (ADR 0010
+  decision 9).
 
 ## Expected outcomes
 
@@ -375,6 +413,11 @@ no SQL Server capture.
 | `set_pos_get_functions_reports_supported` | `SQL_SUCCESS`, `SQL_TRUE` |
 | `set_pos_concurrency_with_capability` | LOCK `SQL_SUCCESS`/LOCK; VALUES `01S02`/LOCK |
 | `set_pos_concurrency_without_capability` | LOCK and VALUES `01S02`/READ_ONLY |
+| `set_pos_update_positions_on_row_and_refreshes_buffered_row` | UPDATE `SQL_SUCCESS`, status `[SUCCESS, UPDATED]`, `ROW_NUMBER` 2, `SQLGetData` 42; POSITION 1 then `SQLGetData` 1 |
+| `set_pos_delete_positions_on_deleted_row` | DELETE `SQL_SUCCESS`, status `[SUCCESS, DELETED]`, `ROW_NUMBER` `SQL_ERROR`/`HY109`, `SQLGetData` `SQL_ERROR`/`HY109` |
+| `set_pos_update_rowset_one_refreshes_buffered_row` | UPDATE `SQL_SUCCESS`, `SQLGetData` 42 |
+| `set_pos_update_row_wise_with_bind_offset_reads_target_element` | UPDATE `SQL_SUCCESS`, status `[SUCCESS, UPDATED]`, `ROW_NUMBER` 2, `SQLGetData` 42; POSITION 1 then `SQLGetData` 1 |
+| `set_pos_update_across_page_boundary_positions_target_row` | UPDATE `SQL_SUCCESS`, status `[SUCCESS, UPDATED]`, `ROW_NUMBER` 2, `SQLGetData` 42; POSITION 501 then `SQLGetData` 501 |
 
 ## Replay plan
 
@@ -390,11 +433,14 @@ no SQL Server capture.
 - **`PENDING_REPLAY` entries added or removed**: none. There is no baseline
   scenario and no capture, so no `function_baseline_replay.rs` change.
 - **Assertions**: direct conformance assertions; `step_matches` does not apply.
-- **Per-scenario outcome**: all 23 are red now — the file does not compile
-  because `SQLSetPos`, `SQL_POSITION`/`SQL_LOCK_*`/`SQL_ROW_UPDATED`/
-  `SQL_ROW_DELETED`/`SQL_COLUMN_IGNORE`, and the `set-pos` mock mode do not
-  exist yet. They are expected green once the coder lands the entrypoint, the
-  constants, the capability, and the mock mode; none is pending after that.
+- **Per-scenario outcome**: the original 23 scenarios landed with the Phase 9
+  `SQLSetPos` slice and are green. The five positioning/refresh fix scenarios
+  are frozen in `docs/test-specs/phase-9/sqlsetpos-positioning.md`: they are
+  green once the fix task `sqlsetpos-positioning` lands; none is pending after
+  that. The cross-page scenario
+  `set_pos_update_across_page_boundary_positions_target_row` is green against
+  `26cb67de` and is expected to stay green when the host switches to the
+  REFRESH follow-up.
 
 ## Conflicts / pending
 

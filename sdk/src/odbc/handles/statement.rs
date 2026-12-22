@@ -1594,15 +1594,17 @@ impl Statement {
         }
     }
 
-    /// Make `row` the open cursor's current row at `absolute`.
-    pub fn install_cursor_rowset_current(&self, row: Row, absolute: usize) {
+    /// Replace the open cursor's buffered row at `absolute` with `row`
+    /// (updating the page slot when it covers the row) and make it the current
+    /// row.
+    pub fn replace_cursor_rowset_row(&self, row: Row, absolute: usize) {
         let mut state = lock(&self.state);
         if let StmtState::Executed {
             cursor: Some(result_set),
             ..
         } = state.effective_mut()
         {
-            result_set.cursor.install_rowset_current(row, absolute);
+            result_set.cursor.replace_rowset_row(row, absolute);
         }
     }
 
@@ -1800,7 +1802,7 @@ mod tests {
 
         // A refresh of rowset row 1 makes absolute row 1 current without
         // moving the rowset start.
-        statement.install_cursor_rowset_current(flex_odbc_proto::Row::default(), 1);
+        statement.replace_cursor_rowset_row(flex_odbc_proto::Row::default(), 1);
         assert_eq!(statement.row_number_state(), RowNumberState::Positioned(1));
         assert_eq!(
             statement.cursor_shape(),
