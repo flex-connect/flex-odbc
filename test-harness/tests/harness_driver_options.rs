@@ -68,16 +68,14 @@ fn clean_cli(arguments: &[&str]) -> Command {
         "FLEX_ODBC_HARNESS_QUERIES_CONNECTION_STRING",
         "FLEX_ODBC_HARNESS_PARAMETERS_CONNECTION_STRING",
         BASELINE_DIR_VAR,
-        "MOCK_SIDECAR_MODE",
-        "MOCK_SIDECAR_SQLSTATE",
-        "MOCK_SIDECAR_MESSAGE",
-        "MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS",
-        "MOCK_SIDECAR_REPORT",
-        "MOCK_SIDECAR_PIDFILE",
-        "MOCK_SIDECAR_RECORD_CONNECTION_STRING",
         "FLEX_ODBC_ODBCINI_ROOT",
     ] {
         command.env_remove(name);
+    }
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("MOCK_SIDECAR_") {
+            command.env_remove(name);
+        }
     }
     command
 }

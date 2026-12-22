@@ -354,9 +354,11 @@ fn run() -> Result<bool, String> {
                 usage()
             ));
         }
-        query_baselines::load_query_cases(&baseline_paths.query).map_err(|error| {
-            format!("--baseline-dir {}: {error}", baseline_paths.query.display())
-        })?;
+        if dm_config_failure.is_none() {
+            query_baselines::load_query_cases(&baseline_paths.query).map_err(|error| {
+                format!("--baseline-dir {}: {error}", baseline_paths.query.display())
+            })?;
+        }
         let Some(dsn) = dsn else {
             return Err(format!("--dm needs --dsn <name>\n\n{}", usage()));
         };
