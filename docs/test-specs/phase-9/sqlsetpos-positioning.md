@@ -103,7 +103,11 @@ Consequences the host must implement:
    `SQL_ERROR`/`HY109` and `SQLGetData` is `SQL_ERROR`/`HY109` (it must not
    read the previously current row).
 4. The wire protocol is unchanged; the sidecar's `set_pos` reply already
-   carries the mutated row/snapshot.
+   carries the mutated row/snapshot. A block rowset spanning sidecar pages
+   keeps the host O(one page) (ADR 0010 decision 9): when the `SQL_UPDATE`
+   target row is outside the buffered page, the host obtains the mutated row
+   through the existing `set_pos` REFRESH operation (one-row page, no wire
+   change) and makes it the current row.
 
 ## Scenarios
 
@@ -138,6 +142,17 @@ static cursor, `SQL_CONCUR_LOCK`, mock sidecar `set-pos` mode.
   `SQLGetData(1)` -> `SQL_SUCCESS` with 42 (element 1, not element 0); then
   `SQLSetPos(SQL_POSITION, 1)` and `SQLGetData(1)` -> `SQL_SUCCESS` with 1.
   Covers consequence 2's row-wise and bind-offset addressing.
+- `set_pos_update_across_page_boundary_positions_target_row` - static,
+  `SQL_CONCUR_LOCK`, query `select n from many_rows` (1250 rows; static page
+  cap 500), rowset 600: `SQLFetchScroll(SQL_FETCH_NEXT)` brings rows 1-600
+  across two sidecar pages (1-500 then 501-1000), so the buffered page is
+  501-1000 and the current row is 1; `data[0] == 1`, `data[1] == 2`,
+  `data[599] == 600`, status `[0]`/`[1]` `SQL_ROW_SUCCESS`; set element 1 to
+  42 and `SQLSetPos(SQL_UPDATE, 2)` -> `SQL_SUCCESS`, status
+  `[SQL_ROW_SUCCESS, SQL_ROW_UPDATED]`, `SQL_ATTR_ROW_NUMBER` -> `SQL_SUCCESS`
+  with 2, `SQLGetData(1)` (no `SQL_REFRESH`) -> `SQL_SUCCESS` with 42; then
+  `SQLSetPos(SQL_POSITION, 501)` -> `SQL_SUCCESS` and `SQLGetData(1)` reads
+  501 (a row in the buffered page). Covers the O(one page) consequence 4.
 - `get_data_block_rowset_deleted_other_row_is_hy109` - revised existing test in
   `test-harness/tests/statement_get_data.rs`: static, rowset 2, `NEXT`,
   `SQLSetPos(SQL_DELETE, 2)` -> `SQL_SUCCESS`; `SQLGetData(1)` ->
@@ -151,6 +166,7 @@ static cursor, `SQL_CONCUR_LOCK`, mock sidecar `set-pos` mode.
 | `set_pos_delete_positions_on_deleted_row` | DELETE `SQL_SUCCESS`, status `[SUCCESS, DELETED]`, `ROW_NUMBER` `SQL_ERROR`/`HY109`, `SQLGetData` `SQL_ERROR`/`HY109` |
 | `set_pos_update_rowset_one_refreshes_buffered_row` | UPDATE `SQL_SUCCESS`, status `[UPDATED]`, `SQLGetData` 42 |
 | `set_pos_update_row_wise_with_bind_offset_reads_target_element` | UPDATE `SQL_SUCCESS`, status `[SUCCESS, UPDATED]`, `ROW_NUMBER` 2, `SQLGetData` 42; `SQL_POSITION 1` then `SQLGetData` 1 |
+| `set_pos_update_across_page_boundary_positions_target_row` | UPDATE `SQL_SUCCESS`, status `[SUCCESS, UPDATED]`, `ROW_NUMBER` 2, `SQLGetData` 42; `SQL_POSITION 501` then `SQLGetData` 501 |
 | `get_data_block_rowset_deleted_other_row_is_hy109` | DELETE `SQL_SUCCESS`, `SQLGetData` `SQL_ERROR`/`HY109` |
 
 ## Replay plan
@@ -163,17 +179,20 @@ static cursor, `SQL_CONCUR_LOCK`, mock sidecar `set-pos` mode.
   (`flex_odbc_test_harness::*`) calling `SQLSetPos`, `SQLGetStmtAttr`,
   `SQLGetData`, `SQLBindCol`, and `SQLFetchScroll` directly.
 - **Replay test location and filter**: `test-harness/tests/statement_set_pos.rs`
-  (four `set_pos_*` tests) and `test-harness/tests/statement_get_data.rs` (the
+  (five `set_pos_*` tests) and `test-harness/tests/statement_get_data.rs` (the
   revised `get_data_block_rowset_deleted_other_row_is_hy109`), run with
   `--test-threads=1`.
 - **`PENDING_REPLAY` entries added or removed**: none. No baseline scenario and
   no capture, so no `function_baseline_replay.rs` change.
 - **Assertions**: direct conformance assertions; `step_matches` does not apply.
-- **Per-scenario outcome**: all five are red against the pre-fix host and are
+- **Per-scenario outcome**: all six are red against the pre-fix host and are
   green once the positioning and update-refresh fix lands; none is pending
   after that. The row-wise bind-offset scenario
   `set_pos_update_row_wise_with_bind_offset_reads_target_element` is green
-  against the `f3d047a4` implementation.
+  against the `f3d047a4` implementation. The cross-page scenario
+  `set_pos_update_across_page_boundary_positions_target_row` is green against
+  `26cb67de` and is expected to stay green when the host switches to the
+  REFRESH follow-up.
 
 ## Conflicts / pending
 

@@ -1461,6 +1461,116 @@ fn set_pos_update_row_wise_with_bind_offset_reads_target_element() {
     teardown(env, dbc, stmt);
 }
 
+/// A block rowset spanning sidecar pages keeps the host O(one page)
+/// (ADR 0010 decision 9): `SQL_UPDATE` on a target row outside the buffered
+/// page still positions on it and makes the mutated row the current row
+/// through the existing `set_pos` REFRESH reply (one-row page, no wire
+/// change). `SQL_POSITION` still reaches a row in the buffered page.
+#[test]
+fn set_pos_update_across_page_boundary_positions_target_row() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    set_rowset_size(stmt, 600);
+    // Column-wise binding over a 600-row rowset. The mock's static page cap is
+    // 500 rows, so rows 1-600 arrive across pages 1-500 and 501-1000 and the
+    // host's buffered page is 501-1000.
+    let mut data = vec![0i32; 600];
+    let mut indicators = vec![0isize; 600];
+    assert_eq!(
+        bind_slong(stmt, data.as_mut_ptr(), indicators.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut status = vec![SQL_ROW_NOROW; 600];
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_STATUS_PTR,
+            status.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    let mut query = b"select n from many_rows\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_NEXT, 0),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(data[0], 1);
+    assert_eq!(data[1], 2);
+    assert_eq!(data[599], 600);
+    assert_eq!(status[0], SQL_ROW_SUCCESS);
+    assert_eq!(status[1], SQL_ROW_SUCCESS);
+
+    // Row 2 is outside the buffered page (501-1000) but inside the rowset.
+    data[1] = 42;
+    indicators[1] = 0;
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "update: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status[0], SQL_ROW_SUCCESS);
+    assert_eq!(status[1], SQL_ROW_UPDATED);
+    assert_eq!(
+        get_ulen(stmt, SQL_ATTR_ROW_NUMBER),
+        (SQL_SUCCESS, 2),
+        "SQL_UPDATE positions the cursor on RowNumber across pages"
+    );
+    let (return_code, value, _) = get_data_slong(stmt, 1);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(value, 42);
+
+    // Row 501 is in the buffered page and remains positionable.
+    assert_eq!(
+        set_pos(
+            stmt,
+            501,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let (return_code, value, _) = get_data_slong(stmt, 1);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(value, 501);
+
+    teardown(env, dbc, stmt);
+}
+
 #[test]
 fn set_pos_concurrency_without_capability() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
