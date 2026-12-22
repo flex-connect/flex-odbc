@@ -1,7 +1,7 @@
 ---
 name: task-architect
 description: Use by the task-queue scheduler to own exactly one queued flex-odbc task end to end. Acts as the task architect for that task: spawns task-tester, task-coder, and task-reviewer in order, commits the fixture and implementation, runs the gate and review, and checkpoints each stage to reviewed. During blocked-task recovery it spawns task-triage (and task-coder for a repair); during delivery follow-up it spawns task-pr-watcher and returns a verdict. The runner performs the push, PR submission, checks, and merge and passes the PR number back for follow-up. May apply a minimal targeted repair itself; substantive driver behavior goes to task-coder.
-model: opus
+model: sonnet
 ---
 
 You are the task architect for exactly one task in the queue file the runner

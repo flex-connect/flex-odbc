@@ -120,9 +120,9 @@ the harness model aliases in the user-scope `settings.json`:
 
 | Alias | User setting | Preset | Roles |
 |---|---|---|---|
-| `haiku` | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `deepseek-quick` | the six `*-cartographer` agents, `task-pr-watcher`, `queue-planner` |
-| `sonnet` | `ANTHROPIC_DEFAULT_SONNET_MODEL` | `deepseek-standard` | `task-tester`, `task-coder`, `task-triage` |
-| `opus` | `ANTHROPIC_DEFAULT_OPUS_MODEL` | `deepseek-max` | `task-architect`, `task-reviewer`, `adr-griller`, the six `*-evaluator` agents, reconciliation |
+| `haiku` | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `deepseek-quick` | the six `*-cartographer` agents, `task-pr-watcher`, `queue-planner`, `task-coder`, `task-triage`, `task-tester` |
+| `sonnet` | `ANTHROPIC_DEFAULT_SONNET_MODEL` | `deepseek-standard` | `task-architect`, `task-reviewer` |
+| `opus` | `ANTHROPIC_DEFAULT_OPUS_MODEL` | `deepseek-max` | `adr-griller`, the six `*-evaluator` agents, reconciliation |
 | `fable` | `ANTHROPIC_DEFAULT_FABLE_MODEL` | `minimax-m4-review` | `second-family-reviewer` (risky diffs only) |
 
 Each agent's `model:` frontmatter names the alias, not the preset id, so the
@@ -157,6 +157,16 @@ the agents to them. The six-ledger benchmark passed on 2026-12-19 under the
 entry is resolved. The `second-family-reviewer` is wired through the
 operator-applied draft `docs/agent-changes/second-family-reviewer.md` and is
 spawned only on risky diffs.
+
+On 2026-12-21 the task roles were re-tiered for time: `task-coder`,
+`task-triage`, and `task-tester` moved to `haiku` (no reasoning), and
+`task-architect` and `task-reviewer` moved to `sonnet` (medium reasoning).
+Reasoning was the dominant cost: after PR #755 the median coder stage rose from
+8.5 to 22.5 minutes and thinking was about 60% of output tokens. `task-reviewer`
+keeps medium reasoning rather than max as the quality gate; the six-review
+ledger rule above still applies if review quality regresses. Revert a role by
+changing its `model:` line in `.claude/agents/<role>.md`; compare review-finding
+counts and gate failures across tasks before keeping a downgrade.
 
 ### Risky-diff trigger
 
