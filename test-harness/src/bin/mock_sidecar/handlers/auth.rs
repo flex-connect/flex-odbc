@@ -592,11 +592,19 @@ pub(crate) fn redact_connection_string(text: &str) -> String {
     let mut out = String::new();
     let mut segment = String::new();
     let mut depth = 0_u32;
-    for character in text.chars() {
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
         match character {
             '{' => {
                 depth += 1;
                 segment.push(character);
+            }
+            '}' if depth > 0 && characters.peek() == Some(&'}') => {
+                // `}}` inside braces is an escaped literal `}` and does not
+                // close the braced value.
+                segment.push('}');
+                segment.push('}');
+                characters.next();
             }
             '}' => {
                 depth = depth.saturating_sub(1);

@@ -33,10 +33,11 @@ Connection strings are configurable per tier for real-driver runs:
   empty value counts as unset.
 
 Precedence per tier: tier CLI flag, tier environment variable, base CLI
-`--connection-string`, base environment variable, tier default (`DSN=mock;` for
-lifecycle, `DSN=replay;` for replay, `DSN=queries;` for queries,
-`DSN=parameters;` for parameters). Connection-string flags and env values are
-invalid with `--dm`. Connection values and credentials are never printed.
+`--connection-string`, base environment variable, tier default
+(`DSN=mock;UID=user;PWD=secret;` for lifecycle, `DSN=replay;` for replay,
+`DSN=queries;` for queries, `DSN=parameters;` for parameters). Connection-string
+flags are rejected with `--dm`; environment values are ignored. Connection
+values and credentials are never printed.
 
 The lifecycle body runs mock-shaped assertions (exact connection-string echo,
 redacted report line, non-ASCII DSN, truncated echo, `SQLDescribeParam` shape,

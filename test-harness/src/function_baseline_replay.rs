@@ -93,7 +93,7 @@ mod dsn_fixture {
     impl Fixture {
         // Test fixture setup: a failure to seed the throwaway DSN means the
         // test environment is broken, so panicking is the intended report.
-        #[allow(clippy::expect_used)]
+        #[allow(clippy::expect_used, clippy::panic)]
         pub(crate) fn install(configured: &str) -> Option<Self> {
             let parsed = ConnectionString::parse_lenient(configured);
             let name = parsed
@@ -128,9 +128,20 @@ mod dsn_fixture {
             // process, and the fixture restores the variable when it drops.
             unsafe { std::env::set_var(ODBCINI_ROOT_ENV, &root) };
 
-            OdbcIni::from_env()
+            if OdbcIni::from_env()
                 .write_dsn(Scope::User, &name, &driver, &values)
-                .expect("seed the replay DSN");
+                .is_err()
+            {
+                registry::delete(Root::CurrentUser, &root).unwrap_or(());
+                // SAFETY: as in the set above.
+                unsafe {
+                    match previous.as_ref() {
+                        Some(value) => std::env::set_var(ODBCINI_ROOT_ENV, value),
+                        None => std::env::remove_var(ODBCINI_ROOT_ENV),
+                    }
+                }
+                panic!("could not seed the replay DSN");
+            }
 
             Some(Self { previous, root })
         }

@@ -7178,11 +7178,19 @@ pub(crate) fn redact_connection_string(text: &str) -> String {
     let mut out = String::new();
     let mut segment = String::new();
     let mut depth = 0_u32;
-    for character in text.chars() {
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
         match character {
             '{' => {
                 depth += 1;
                 segment.push(character);
+            }
+            '}' if depth > 0 && characters.peek() == Some(&'}') => {
+                // `}}` inside braces is an escaped literal `}` and does not
+                // close the braced value.
+                segment.push('}');
+                segment.push('}');
+                characters.next();
             }
             '}' => {
                 depth = depth.saturating_sub(1);
@@ -7249,7 +7257,7 @@ pub fn run_ok_path<C: LifecycleConfig>(
     let parsed = flex_odbc::setup_engine::dsn::ConnectionString::parse_lenient(configured);
     let echoed = configured;
     let reported_line = redact_connection_string(configured);
-    let mut out = [0u8; 128];
+    let mut out = vec![0u8; configured.len() + 1];
 
     let mut input = connection_string_bytes(configured);
     let (first, length) = driver.driver_connect(dbc1, &mut input, &mut out);
@@ -7261,7 +7269,10 @@ pub fn run_ok_path<C: LifecycleConfig>(
             driver.diagnostics(SQL_HANDLE_DBC, dbc1)
         );
         assert_eq!(length as usize, echoed.len());
-        assert_eq!(&out[..echoed.len()], echoed.as_bytes());
+        assert!(
+            out[..echoed.len()] == *echoed.as_bytes(),
+            "SQLDriverConnect echo mismatch"
+        );
     } else {
         assert!(
             first == SQL_SUCCESS || first == SQL_SUCCESS_WITH_INFO,
@@ -7275,6 +7286,7 @@ pub fn run_ok_path<C: LifecycleConfig>(
     }
 
     let mut input = connection_string_bytes(configured);
+    out.fill(0);
     let (second, second_length) = driver.driver_connect(dbc2, &mut input, &mut out);
     if expectations.mock {
         assert_eq!(
@@ -7282,6 +7294,11 @@ pub fn run_ok_path<C: LifecycleConfig>(
             SQL_SUCCESS,
             "second connection failed: {}",
             driver.diagnostics(SQL_HANDLE_DBC, dbc2)
+        );
+        assert_eq!(second_length as usize, echoed.len());
+        assert!(
+            out[..echoed.len()] == *echoed.as_bytes(),
+            "second SQLDriverConnect echo mismatch"
         );
     } else {
         assert!(
@@ -7349,12 +7366,29 @@ pub fn run_ok_path<C: LifecycleConfig>(
         let mut small = [0u8; 8];
         let mut input = connection_string_bytes(configured);
         let (truncated, small_len) = driver.driver_connect(dbc2, &mut input, &mut small);
-        assert_eq!(truncated, SQL_SUCCESS_WITH_INFO);
-        assert_eq!(small_len as usize, echoed.len());
-        assert_eq!(&small[..7], &echoed.as_bytes()[..7]);
-        assert_eq!(small[7], 0);
-        expect_sqlstate_with(driver, SQL_HANDLE_DBC, dbc2, "01004", "truncated output");
-        expect_success(driver.disconnect(dbc2), "SQLDisconnect after truncation");
+        if echoed.len() < small.len() {
+            assert_eq!(truncated, SQL_SUCCESS);
+            assert_eq!(small_len as usize, echoed.len());
+            assert!(
+                small[..echoed.len()] == *echoed.as_bytes(),
+                "SQLDriverConnect small-buffer echo mismatch"
+            );
+            assert_eq!(small[echoed.len()], 0);
+            expect_success(
+                driver.disconnect(dbc2),
+                "SQLDisconnect after small-buffer connect",
+            );
+        } else {
+            assert_eq!(truncated, SQL_SUCCESS_WITH_INFO);
+            assert_eq!(small_len as usize, echoed.len());
+            assert!(
+                small[..7] == echoed.as_bytes()[..7],
+                "SQLDriverConnect truncated echo mismatch"
+            );
+            assert_eq!(small[7], 0);
+            expect_sqlstate_with(driver, SQL_HANDLE_DBC, dbc2, "01004", "truncated output");
+            expect_success(driver.disconnect(dbc2), "SQLDisconnect after truncation");
+        }
 
         // Non-ASCII values survive the ANSI/UTF-8 boundary.
         let unicode = "DSN=café;";
