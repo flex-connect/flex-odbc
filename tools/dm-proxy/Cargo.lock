@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "dmproxy"
+name = "flex-odbc-dm-proxy"
 version = "0.1.0"

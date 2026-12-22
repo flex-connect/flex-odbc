@@ -1,17 +1,15 @@
 # Build the flex-odbc developer bundle: the release test harness and mock
-# sidecar, the test-trust-roots driver DLL, the sanitized fixtures, the sample
-# sources, the protocol definitions, the sidecar guide, the workspace manifest
-# and crates the Rust sample builds from, and a README. Builds
-# the binaries unless -SkipBuild is passed, stages the payload under
-# target\dev-bundle\staging\, and writes
+# sidecar, the release driver and setup DLLs, the test-trust-roots driver DLL,
+# the Driver Manager call tracer, the setup schema, the registration scripts,
+# the sanitized fixtures, the protocol definitions, the sidecar guide, and a
+# README. Builds the binaries unless -SkipBuild is passed, stages the payload
+# under target\dev-bundle\staging\, and writes
 # target\dev-bundle\flex-odbc-<version>-dev-x64.zip plus a .sha256 file.
 # -Version overrides the workspace Cargo.toml version. -SelfTest runs the pure
 # helper self-test and exits before any build or staging.
 [CmdletBinding(PositionalBinding = $false)]
 param(
-    # Reuse existing target\release\flex-odbc-test-harness.exe,
-    # target\release\flex-odbc-mock-sidecar.exe, and
-    # target\test-dll\debug\flex_odbc.dll; do not run cargo.
+    # Reuse existing build outputs; do not run cargo.
     [switch]$SkipBuild,
     # Override the workspace Cargo.toml version (numeric x.y.z or x.y.z.w).
     [string]$Version = '',
@@ -47,74 +45,24 @@ function Assert-BundleVersion {
     }
 }
 
-function Get-BundleWorkspaceManifest {
-    param([string]$RootManifestText)
-    if ($null -eq $RootManifestText) {
-        throw 'the root Cargo.toml text is required.'
-    }
-    $sections = New-Object System.Collections.Generic.List[object]
-    $current = $null
-    foreach ($line in @($RootManifestText -split "`r?`n")) {
-        if ($line -match '^\s*\[(.+?)\]\s*$') {
-            $name = $Matches[1].Trim()
-            $current = [pscustomobject]@{
-                Name = $name
-                Lines = [System.Collections.Generic.List[string]]::new()
-            }
-            $sections.Add($current)
-            continue
-        }
-        if ($null -ne $current) {
-            $current.Lines.Add($line.TrimEnd())
-        }
-    }
-    $output = New-Object System.Collections.Generic.List[string]
-    $output.Add('[workspace]')
-    $output.Add('resolver = "3"')
-    $output.Add('members = ["crates/flex-odbc-proto", "crates/flex-odbc-server", "samples/rust-sample"]')
-    foreach ($section in $sections) {
-        $keep = ($section.Name -eq 'workspace.package') -or
-            ($section.Name -eq 'workspace.dependencies') -or
-            ($section.Name -like 'workspace.lints.*') -or
-            ($section.Name -like 'profile.*')
-        if (-not $keep) {
-            continue
-        }
-        $body = @($section.Lines)
-        $last = $body.Count - 1
-        while ($last -ge 0 -and $body[$last] -eq '') {
-            $last--
-        }
-        $output.Add('')
-        $output.Add("[$($section.Name)]")
-        for ($index = 0; $index -le $last; $index++) {
-            $output.Add($body[$index])
-        }
-    }
-    return ($output -join "`n")
-}
-
 function Get-BundleRequiredEntries {
     return @(
         'flex-odbc-test-harness.exe',
         'flex-odbc-mock-sidecar.exe',
+        'flex_odbc.dll',
+        'flex_odbc_setup.dll',
         'flex_odbc_test.dll',
+        'flex_odbc_dm_proxy.dll',
+        'config/setup-schema.json',
+        'register.ps1',
+        'unregister.ps1',
         'README.md',
-        'Cargo.toml',
-        'crates/flex-odbc-proto/Cargo.toml',
-        'crates/flex-odbc-proto/build.rs',
-        'crates/flex-odbc-server/Cargo.toml',
         'test-data/customers.csv',
         'test-data/orders.csv',
         'test-data/expected/function-baselines.json',
         'test-data/expected/query-baselines.json',
         'test-data/expected/parameter-baselines.json',
         'test-data/expected/sql-normalization.json',
-        'samples/rust-sample/Cargo.toml',
-        'samples/rust-sample/src/main.rs',
-        'samples/rust-sample/src/lib.rs',
-        'samples/csharp-sample/src/Sidecar.csproj',
-        'samples/java-sample/pom.xml',
         'proto/auth.proto',
         'proto/connection.proto',
         'proto/diagnostic.proto',
@@ -125,12 +73,19 @@ function Get-BundleRequiredEntries {
         'proto/row.proto',
         'proto/service.proto',
         'proto/statement.proto',
-        'docs/developer/sidecar-guide.md'
+        'docs/developer/sidecar-guide.md',
+        'docs/developer/dm-proxy.md',
+        'samples/rust-sample/README.md',
+        'samples/rust-sample/src/main.rs',
+        'samples/java-sample/README.md',
+        'samples/java-sample/src/main/java/dev/flexconnect/odbc/Main.java',
+        'samples/csharp-sample/README.md',
+        'samples/csharp-sample/src/Program.cs'
     )
 }
 
 function Get-BundleForbiddenEntries {
-    return @('flex_odbc.dll', 'flex_odbc_setup.dll', 'setup-schema.json')
+    return @('Cargo.toml', 'build.rs', 'pom.xml', 'Sidecar.csproj', 'checkstyle.xml', '.editorconfig')
 }
 
 function Test-BundleForbiddenPath {
@@ -140,19 +95,17 @@ function Test-BundleForbiddenPath {
     if ((Get-BundleForbiddenEntries) -contains $leaf) {
         return $true
     }
-    if ($normalized -match '^samples/(.*/)?(target|bin|obj)(/|$)') {
+    if ($leaf -match '\.(toml|csproj|sln|props|targets)$') {
         return $true
     }
-    if ($normalized -match '^crates/(.*/)?target(/|$)') {
+    if ($normalized -match '^crates(/|$)') {
         return $true
     }
-    if ($normalized -match '^crates/[^/]+$') {
+    if ($normalized -match '^target(/|$)') {
         return $true
     }
-    if ($normalized -match '^crates/([^/]+)(/|$)') {
-        if (@('flex-odbc-proto', 'flex-odbc-server') -notcontains $Matches[1]) {
-            return $true
-        }
+    if ($normalized -match '(^|/)(target|bin|obj)(/|$)') {
+        return $true
     }
     return $false
 }
@@ -180,8 +133,9 @@ function Test-BundleManifest {
         $rootFull = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
         $allowedTop = @(
             'flex-odbc-test-harness.exe', 'flex-odbc-mock-sidecar.exe',
-            'flex_odbc_test.dll', 'README.md', 'Cargo.toml', 'crates',
-            'test-data', 'samples', 'proto', 'docs'
+            'flex_odbc.dll', 'flex_odbc_setup.dll', 'flex_odbc_test.dll',
+            'flex_odbc_dm_proxy.dll', 'config', 'register.ps1', 'unregister.ps1',
+            'README.md', 'test-data', 'proto', 'docs', 'samples'
         )
         foreach ($item in Get-ChildItem -LiteralPath $rootFull -Force) {
             if ($allowedTop -notcontains $item.Name) {
@@ -190,16 +144,8 @@ function Test-BundleManifest {
         }
         foreach ($directory in Get-ChildItem -LiteralPath $rootFull -Recurse -Directory -Force) {
             $relative = $directory.FullName.Substring($rootFull.Length + 1) -replace '\\', '/'
-            if ($relative -match '^samples/(.*/)?(target|bin|obj)(/|$)') {
-                $problems.Add("forbidden sample build output present: $relative")
-            }
-            elseif ($relative -match '^crates/(.*/)?target(/|$)') {
-                $problems.Add("forbidden crate build output present: $relative")
-            }
-            elseif ($relative -match '^crates/([^/]+)(/|$)') {
-                if (@('flex-odbc-proto', 'flex-odbc-server') -notcontains $Matches[1]) {
-                    $problems.Add("forbidden crate directory present: $relative")
-                }
+            if (Test-BundleForbiddenPath -RelativePath $relative) {
+                $problems.Add("forbidden directory present: $relative")
             }
         }
         foreach ($file in Get-ChildItem -LiteralPath $rootFull -Recurse -File -Force) {
@@ -207,16 +153,8 @@ function Test-BundleManifest {
             if ($ForbiddenEntries -contains $file.Name) {
                 $problems.Add("forbidden entry present: $relative")
             }
-            elseif ($relative -match '^crates/[^/]+$') {
-                $problems.Add("forbidden file directly under crates/: $relative")
-            }
-            elseif ($relative -match '^crates/(.*/)?target(/|$)') {
-                $problems.Add("forbidden crate build output present: $relative")
-            }
-            elseif ($relative -match '^crates/([^/]+)(/|$)') {
-                if (@('flex-odbc-proto', 'flex-odbc-server') -notcontains $Matches[1]) {
-                    $problems.Add("forbidden crate entry present: $relative")
-                }
+            elseif (Test-BundleForbiddenPath -RelativePath $relative) {
+                $problems.Add("forbidden entry present: $relative")
             }
         }
     }
@@ -266,10 +204,49 @@ function Get-BundleReadme {
     $lines = @(
         "# flex-odbc developer bundle $Version",
         '',
-        'This bundle contains the prebuilt conformance harness, the mock sidecar,',
-        'the test-trust-roots driver DLL, the sanitized fixtures, the sample',
-        'sidecar sources, the protocol definitions, the sidecar guide, and the',
-        'workspace manifest and crates the Rust sample builds from.',
+        'This bundle is a prebuilt, no-MSI environment for sidecar implementers',
+        'and ODBC client developers. It contains the release driver and setup',
+        'DLLs, the test-trust-roots driver DLL, the conformance harness, the mock',
+        'sidecar, the Driver Manager call tracer, the setup schema, registration',
+        'scripts, the sanitized fixtures, the protocol definitions, the sidecar',
+        'guide, and sample sidecar sources as seed code. No compiler or Rust toolchain',
+        'is needed; project/build files are not shipped.',
+        '',
+        '## Quick start (no MSI)',
+        '',
+        'From an elevated PowerShell in the extracted directory:',
+        '',
+        '    .\register.ps1',
+        '',
+        'This writes the `flex-odbc` driver key under',
+        '`HKLM\SOFTWARE\ODBC\ODBCINST.INI` and creates the sample user DSN',
+        '`flex-odbc-dev` under `HKCU\SOFTWARE\ODBC\ODBC.INI`. The default',
+        'transport is launch mode: the driver starts the bundled',
+        '`flex-odbc-mock-sidecar.exe` on demand and mints a per-child certificate',
+        'and token, so no certificate needs to be installed in the Windows system',
+        'store.',
+        '',
+        'Connect through the Driver Manager with DSN `flex-odbc-dev`, or create',
+        'your own DSN. To use your own sidecar in launch mode:',
+        '',
+        '    .\register.ps1 -SidecarLaunchExecutable C:\path\to\your-sidecar.exe',
+        '',
+        'To use an already-running sidecar in endpoint mode:',
+        '',
+        '    .\register.ps1 -TransportEndpoint https://127.0.0.1:8443 -TokenFile C:\path\to\sidecar.token',
+        '',
+        'Endpoint mode uses the release `flex_odbc.dll`, which trusts only the',
+        'Windows system store: the sidecar certificate must chain to a CA trusted',
+        'by the machine. Launch mode avoids that requirement.',
+        '',
+        'Remove the registration and sample DSN with:',
+        '',
+        '    .\unregister.ps1',
+        '',
+        '`register.ps1` and `unregister.ps1` write the same `flex-odbc` driver',
+        'name as the MSI. If you have an MSI-installed driver, `register.ps1`',
+        'points the key at this bundle and `unregister.ps1` removes it; reinstall',
+        'or repair the MSI to restore the installed driver.',
         '',
         '## Run the harness',
         '',
@@ -281,125 +258,55 @@ function Get-BundleReadme {
         '',
         '    flex-odbc-test-harness.exe --dll flex_odbc_test.dll --sidecar "flex-odbc-mock-sidecar.exe"',
         '',
-        'Why `flex_odbc_test.dll`: the release `flex_odbc.dll` installed by the MSI',
-        'fails on the `--dll` + `--sidecar` path with `test trust seam absent`. The',
-        'harness injects the minted CA through the `test-trust-roots` seam, which',
-        'the release DLL does not export. The MSI-installed release driver is for',
-        '`--dm` runs (Driver Manager against a registered driver and DSN).',
+        'Why `flex_odbc_test.dll`: the release `flex_odbc.dll` fails on the',
+        '`--dll` + `--sidecar` path with `test trust seam absent`. The harness',
+        'injects the minted CA through the `test-trust-roots` seam, which the',
+        'release DLL does not export. The release `flex_odbc.dll` is for Driver',
+        'Manager (`--dm`) runs and real ODBC applications.',
+        '',
+        '## Driver Manager call tracer',
+        '',
+        '`flex_odbc_dm_proxy.dll` is a dev-only forwarding proxy for `odbc32.dll`.',
+        'It logs every Driver Manager call to the driver as raw hex arguments',
+        '(pointers are never dereferenced, so connection strings and secrets',
+        'never reach the log). See `docs/developer/dm-proxy.md` for registration',
+        'and cleanup steps.',
+        '',
+        'Environment variables:',
+        '',
+        '- `FLEX_ODBC_DM_PROXY_TARGET_DLL` — real driver DLL (default:',
+        '  `C:\Program Files\flex-odbc\flex_odbc.dll`).',
+        '- `FLEX_ODBC_DM_PROXY_LOG` — log path (default:',
+        '  `%TEMP%\flex_odbc_dm_proxy.log`).',
+        '- `FLEX_ODBC_DM_PROXY_SHIM_DIAG_FIELDS=1` — diagnostic-field experiment.',
         '',
         '## Fixtures',
         '',
         '`test-data/` resolves beside the executable (or via `FLEX_ODBC_TEST_DATA`).',
         'The harness sets `FLEX_ODBC_SAMPLE_DATA` for every sidecar it starts.',
         '',
-        '## Toolchains',
+        '## Contents',
         '',
-        'The harness and mock sidecar are prebuilt; no Rust toolchain is needed to',
-        'run them. The Java and C# samples ship source and still need JDK 21 +',
-        'Maven and .NET 10 respectively; the Rust sample needs a Rust toolchain.',
+        '- `flex_odbc.dll` — release driver (Driver Manager and real applications).',
+        '- `flex_odbc_setup.dll` and `config/setup-schema.json` — DSN setup DLL and',
+        '  schema for the ODBC Data Source Administrator.',
+        '- `flex_odbc_test.dll` — debug `test-trust-roots` driver for the harness',
+        '  and `client-simulator --direct --dll`.',
+        '- `flex-odbc-test-harness.exe` — conformance harness.',
+        '- `flex-odbc-mock-sidecar.exe` — reference sidecar implementation.',
+        '- `flex_odbc_dm_proxy.dll` — Driver Manager call tracer.',
+        '- `register.ps1`, `unregister.ps1` — driver and sample DSN registration.',
+        '- `test-data/`, `proto/`, `docs/developer/sidecar-guide.md`,',
+        '  `docs/developer/dm-proxy.md`.',
+        '- `samples/` — sample sidecar sources as seed code (project/build files',
+        '  are not shipped).',
         '',
-        '## Rust sample',
-        '',
-        'The bundle root carries a workspace `Cargo.toml` and the crates',
-        '`crates/flex-odbc-proto/` and `crates/flex-odbc-server/`, so the Rust',
-        'sample builds standalone from the extracted root:',
-        '',
-        '    cargo build -p flex-odbc-rust-sample',
-        '    # -> target\debug\rust-sidecar.exe',
-        '',
-        'This needs a Rust toolchain and fetches crates from crates.io.',
+        'The binaries are unsigned; Windows SmartScreen or Defender may warn on',
+        'first use. Sample sidecar sources are in `samples/` as seed code;',
+        'project/build files are not shipped.',
         ''
     )
     return ($lines -join "`n")
-}
-
-function Test-RustSampleLayout {
-    param([string]$Root)
-    $problems = New-Object System.Collections.Generic.List[string]
-    $rootFull = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
-    $manifestPath = Join-Path $rootFull 'Cargo.toml'
-    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-        $problems.Add('missing root Cargo.toml')
-    }
-    else {
-        $manifestText = Get-Content -LiteralPath $manifestPath -Raw
-        $workspaceSection = ''
-        if ($manifestText -match '(?s)\[workspace\][ \t]*\r?\n(.*?)(?=\r?\n\[|\z)') {
-            $workspaceSection = $Matches[1]
-        }
-        if (-not $workspaceSection) {
-            $problems.Add('root Cargo.toml has no [workspace] section')
-        }
-        else {
-            if ($workspaceSection -notmatch '(?m)^[ \t]*resolver[ \t]*=[ \t]*"3"[ \t]*$') {
-                $problems.Add('root Cargo.toml workspace does not set resolver = "3"')
-            }
-            $members = @()
-            if ($workspaceSection -match '(?s)\bmembers\s*=\s*\[(.*?)\]') {
-                foreach ($match in [regex]::Matches($Matches[1], '"([^"]+)"')) {
-                    $members += $match.Groups[1].Value
-                }
-            }
-            if ($members.Count -eq 0) {
-                $problems.Add('root Cargo.toml workspace has no members')
-            }
-            foreach ($member in @('crates/flex-odbc-proto', 'crates/flex-odbc-server', 'samples/rust-sample')) {
-                if ($members -notcontains $member) {
-                    $problems.Add("root Cargo.toml workspace members lack $member")
-                }
-            }
-        }
-    }
-    foreach ($manifestRelative in @('samples/rust-sample/Cargo.toml', 'crates/flex-odbc-server/Cargo.toml')) {
-        $manifestFull = Join-Path $rootFull ($manifestRelative -replace '/', '\')
-        if (-not (Test-Path -LiteralPath $manifestFull -PathType Leaf)) {
-            $problems.Add("missing $manifestRelative")
-            continue
-        }
-        $manifestDir = Split-Path -Parent $manifestFull
-        $inDependencySection = $false
-        foreach ($line in Get-Content -LiteralPath $manifestFull) {
-            $trimmed = $line.Trim()
-            if ($trimmed -match '^\[\[?([^\]]+?)\]\]?$') {
-                $sectionName = $Matches[1].Trim()
-                $inDependencySection = $sectionName -match '^(dev-|build-)?dependencies(\.|$)'
-                continue
-            }
-            if (-not $inDependencySection) {
-                continue
-            }
-            if ($trimmed -notmatch 'path\s*=\s*"([^"]+)"') {
-                continue
-            }
-            $relative = $Matches[1]
-            $resolved = [IO.Path]::GetFullPath((Join-Path $manifestDir ($relative -replace '/', '\'))).TrimEnd('\', '/')
-            $inside = ($resolved -eq $rootFull) -or
-                $resolved.StartsWith($rootFull + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
-            if (-not $inside) {
-                $problems.Add("$manifestRelative path dependency '$relative' resolves outside the root")
-                continue
-            }
-            $dependencyManifest = Join-Path $resolved 'Cargo.toml'
-            if (-not (Test-Path -LiteralPath $dependencyManifest -PathType Leaf)) {
-                $problems.Add("$manifestRelative path dependency '$relative' has no Cargo.toml at $resolved")
-            }
-        }
-    }
-    $buildScript = Join-Path $rootFull 'crates\flex-odbc-proto\build.rs'
-    if (-not (Test-Path -LiteralPath $buildScript -PathType Leaf)) {
-        $problems.Add('missing crates/flex-odbc-proto/build.rs')
-    }
-    $protoDir = Join-Path $rootFull 'proto'
-    if (-not (Test-Path -LiteralPath $protoDir -PathType Container)) {
-        $problems.Add('missing proto/ for crates/flex-odbc-proto/build.rs ../../proto')
-    }
-    elseif (-not (Test-Path -LiteralPath (Join-Path $protoDir 'driver.proto') -PathType Leaf)) {
-        $problems.Add('missing proto/driver.proto for crates/flex-odbc-proto/build.rs ../../proto')
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $rootFull 'test-data') -PathType Container)) {
-        $problems.Add('missing test-data/ for the Rust sample ../../test-data test paths')
-    }
-    return @($problems)
 }
 
 function Get-MissingBuildOutputs {
@@ -407,7 +314,10 @@ function Get-MissingBuildOutputs {
     $outputs = @(
         (Join-Path $RepoRoot 'target\release\flex-odbc-test-harness.exe'),
         (Join-Path $RepoRoot 'target\release\flex-odbc-mock-sidecar.exe'),
-        (Join-Path $RepoRoot 'target\test-dll\debug\flex_odbc.dll')
+        (Join-Path $RepoRoot 'target\test-dll\debug\flex_odbc.dll'),
+        (Join-Path $RepoRoot 'target\release\flex_odbc.dll'),
+        (Join-Path $RepoRoot 'target\release\flex_odbc_setup.dll'),
+        (Join-Path $RepoRoot 'tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll')
     )
     $missing = New-Object System.Collections.Generic.List[string]
     foreach ($path in $outputs) {
@@ -422,18 +332,39 @@ function Assert-BundleInputs {
     param([string]$RepoRoot)
     $inputs = @(
         (Join-Path $RepoRoot 'Cargo.toml'),
+        (Join-Path $RepoRoot 'config\setup-schema.json'),
         (Join-Path $RepoRoot 'test-data'),
-        (Join-Path $RepoRoot 'samples'),
         (Join-Path $RepoRoot 'proto'),
+        (Join-Path $RepoRoot 'samples'),
         (Join-Path $RepoRoot 'docs\developer\sidecar-guide.md'),
-        (Join-Path $RepoRoot 'crates'),
-        (Join-Path $RepoRoot 'crates\flex-odbc-proto\Cargo.toml'),
-        (Join-Path $RepoRoot 'crates\flex-odbc-server\Cargo.toml')
+        (Join-Path $RepoRoot 'tools\dm-proxy\README.md'),
+        (Join-Path $RepoRoot 'scripts\dev-bundle\register.ps1'),
+        (Join-Path $RepoRoot 'scripts\dev-bundle\unregister.ps1')
     )
     foreach ($path in $inputs) {
         if (-not (Test-Path -LiteralPath $path)) {
             throw "required bundle input was not found: $path"
         }
+    }
+}
+
+function Copy-BundleSamples {
+    param(
+        [string]$SourceDir,
+        [string]$DestinationDir
+    )
+    $sourceFull = [IO.Path]::GetFullPath($SourceDir).TrimEnd('\', '/')
+    foreach ($file in Get-ChildItem -LiteralPath $sourceFull -Recurse -File -Force) {
+        $relative = $file.FullName.Substring($sourceFull.Length + 1) -replace '\\', '/'
+        if (Test-BundleForbiddenPath -RelativePath "samples/$relative") {
+            continue
+        }
+        $destination = Join-Path $DestinationDir ($relative -replace '/', '\')
+        $parent = Split-Path -Parent $destination
+        if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+            New-Item -ItemType Directory -Force -Path $parent | Out-Null
+        }
+        Copy-Item -LiteralPath $file.FullName -Destination $destination -Force
     }
 }
 
@@ -451,7 +382,10 @@ function Copy-BundleInputs {
     $binaries = @(
         @{ Source = (Join-Path $RepoRoot 'target\release\flex-odbc-test-harness.exe'); Destination = 'flex-odbc-test-harness.exe' },
         @{ Source = (Join-Path $RepoRoot 'target\release\flex-odbc-mock-sidecar.exe'); Destination = 'flex-odbc-mock-sidecar.exe' },
-        @{ Source = (Join-Path $RepoRoot 'target\test-dll\debug\flex_odbc.dll'); Destination = 'flex_odbc_test.dll' }
+        @{ Source = (Join-Path $RepoRoot 'target\test-dll\debug\flex_odbc.dll'); Destination = 'flex_odbc_test.dll' },
+        @{ Source = (Join-Path $RepoRoot 'target\release\flex_odbc.dll'); Destination = 'flex_odbc.dll' },
+        @{ Source = (Join-Path $RepoRoot 'target\release\flex_odbc_setup.dll'); Destination = 'flex_odbc_setup.dll' },
+        @{ Source = (Join-Path $RepoRoot 'tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll'); Destination = 'flex_odbc_dm_proxy.dll' }
     )
     foreach ($binary in $binaries) {
         Copy-Item -LiteralPath $binary.Source -Destination (Join-Path $StagingDir $binary.Destination) -Force
@@ -460,63 +394,28 @@ function Copy-BundleInputs {
     $readmePath = Join-Path $StagingDir 'README.md'
     Set-Content -LiteralPath $readmePath -Value (Get-BundleReadme -Version $Version) -Encoding utf8 -NoNewline
 
-    $rootManifestText = Get-Content -LiteralPath (Join-Path $RepoRoot 'Cargo.toml') -Raw
-    $bundleManifest = Get-BundleWorkspaceManifest -RootManifestText $rootManifestText
-    Set-Content -LiteralPath (Join-Path $StagingDir 'Cargo.toml') -Value $bundleManifest -Encoding utf8
+    $configDir = Join-Path $StagingDir 'config'
+    New-Item -ItemType Directory -Force -Path $configDir | Out-Null
+    Copy-Item -LiteralPath (Join-Path $RepoRoot 'config\setup-schema.json') `
+        -Destination (Join-Path $configDir 'setup-schema.json') -Force
+
+    Copy-Item -LiteralPath (Join-Path $RepoRoot 'scripts\dev-bundle\register.ps1') `
+        -Destination (Join-Path $StagingDir 'register.ps1') -Force
+    Copy-Item -LiteralPath (Join-Path $RepoRoot 'scripts\dev-bundle\unregister.ps1') `
+        -Destination (Join-Path $StagingDir 'unregister.ps1') -Force
 
     Copy-Item -LiteralPath (Join-Path $RepoRoot 'test-data') -Destination (Join-Path $StagingDir 'test-data') -Recurse -Force
-
-    $samplesSource = Join-Path $RepoRoot 'samples'
-    $samplesDestination = Join-Path $StagingDir 'samples'
-    New-Item -ItemType Directory -Force -Path $samplesDestination | Out-Null
-    $samplesFull = [IO.Path]::GetFullPath($samplesSource).TrimEnd('\', '/')
-    foreach ($file in Get-ChildItem -LiteralPath $samplesFull -Recurse -File -Force) {
-        $relative = $file.FullName.Substring($samplesFull.Length + 1)
-        $normalized = $relative -replace '\\', '/'
-        if ($normalized -match '(^|/)(target|bin|obj)(/|$)') {
-            continue
-        }
-        if (Test-BundleForbiddenPath -RelativePath ('samples/' + $normalized)) {
-            continue
-        }
-        $destination = Join-Path $samplesDestination $relative
-        $parent = Split-Path -Parent $destination
-        if ($parent -and -not (Test-Path -LiteralPath $parent)) {
-            New-Item -ItemType Directory -Force -Path $parent | Out-Null
-        }
-        Copy-Item -LiteralPath $file.FullName -Destination $destination -Force
-    }
-
     Copy-Item -LiteralPath (Join-Path $RepoRoot 'proto') -Destination (Join-Path $StagingDir 'proto') -Recurse -Force
-
-    foreach ($crate in @('flex-odbc-proto', 'flex-odbc-server')) {
-        $crateSource = Join-Path $RepoRoot "crates\$crate"
-        $crateDestination = Join-Path $StagingDir "crates\$crate"
-        New-Item -ItemType Directory -Force -Path $crateDestination | Out-Null
-        $crateFull = [IO.Path]::GetFullPath($crateSource).TrimEnd('\', '/')
-        foreach ($file in Get-ChildItem -LiteralPath $crateFull -Recurse -File -Force) {
-            $relative = $file.FullName.Substring($crateFull.Length + 1)
-            $normalized = $relative -replace '\\', '/'
-            if ($normalized -match '(^|/)target(/|$)') {
-                continue
-            }
-            if (Test-BundleForbiddenPath -RelativePath "crates/$crate/$normalized") {
-                continue
-            }
-            $destination = Join-Path $crateDestination $relative
-            $parent = Split-Path -Parent $destination
-            if ($parent -and -not (Test-Path -LiteralPath $parent)) {
-                New-Item -ItemType Directory -Force -Path $parent | Out-Null
-            }
-            Copy-Item -LiteralPath $file.FullName -Destination $destination -Force
-        }
-    }
+    Copy-BundleSamples -SourceDir (Join-Path $RepoRoot 'samples') -DestinationDir (Join-Path $StagingDir 'samples')
 
     $guideSource = Join-Path $RepoRoot 'docs\developer\sidecar-guide.md'
     $guideDestination = Join-Path $StagingDir 'docs\developer\sidecar-guide.md'
     $guideParent = Split-Path -Parent $guideDestination
     New-Item -ItemType Directory -Force -Path $guideParent | Out-Null
     Copy-Item -LiteralPath $guideSource -Destination $guideDestination -Force
+
+    Copy-Item -LiteralPath (Join-Path $RepoRoot 'tools\dm-proxy\README.md') `
+        -Destination (Join-Path $StagingDir 'docs\developer\dm-proxy.md') -Force
 }
 
 function Get-BundleDirectorySignature {
@@ -623,20 +522,23 @@ function Invoke-BundleSelfTest {
             $required = @(Get-BundleRequiredEntries)
             $forbidden = @(Get-BundleForbiddenEntries)
             foreach ($entry in @(
-                    'flex-odbc-test-harness.exe', 'flex-odbc-mock-sidecar.exe', 'flex_odbc_test.dll', 'README.md',
-                    'Cargo.toml',
-                    'crates/flex-odbc-proto/Cargo.toml', 'crates/flex-odbc-proto/build.rs',
-                    'crates/flex-odbc-server/Cargo.toml',
+                    'flex-odbc-test-harness.exe', 'flex-odbc-mock-sidecar.exe',
+                    'flex_odbc.dll', 'flex_odbc_setup.dll', 'flex_odbc_test.dll',
+                    'flex_odbc_dm_proxy.dll', 'config/setup-schema.json',
+                    'register.ps1', 'unregister.ps1', 'README.md',
                     'test-data/customers.csv', 'test-data/orders.csv',
                     'test-data/expected/function-baselines.json', 'test-data/expected/query-baselines.json',
                     'test-data/expected/parameter-baselines.json', 'test-data/expected/sql-normalization.json',
-                    'samples/rust-sample/Cargo.toml', 'samples/rust-sample/src/main.rs',
-                    'samples/rust-sample/src/lib.rs', 'samples/csharp-sample/src/Sidecar.csproj',
-                    'samples/java-sample/pom.xml', 'proto/driver.proto', 'docs/developer/sidecar-guide.md')) {
+                    'proto/driver.proto', 'docs/developer/sidecar-guide.md',
+                    'docs/developer/dm-proxy.md',
+                    'samples/rust-sample/README.md', 'samples/rust-sample/src/main.rs',
+                    'samples/java-sample/README.md',
+                    'samples/java-sample/src/main/java/dev/flexconnect/odbc/Main.java',
+                    'samples/csharp-sample/README.md', 'samples/csharp-sample/src/Program.cs')) {
                 if ($detail) { break }
                 if ($required -notcontains $entry) { $detail = "required list lacks $entry" }
             }
-            foreach ($entry in @('flex_odbc.dll', 'flex_odbc_setup.dll', 'setup-schema.json')) {
+            foreach ($entry in @('Cargo.toml', 'build.rs', 'pom.xml', 'Sidecar.csproj', 'checkstyle.xml', '.editorconfig')) {
                 if ($detail) { break }
                 if ($forbidden -notcontains $entry) { $detail = "forbidden list lacks $entry" }
             }
@@ -658,11 +560,39 @@ function Invoke-BundleSelfTest {
                 Set-Content -LiteralPath (Join-Path $manifestDir 'README.md') -Value 'fake' -Encoding utf8
             }
             if (-not $detail) {
-                $manifestDir = Join-Path $tempRoot 'manifest'
-                Set-Content -LiteralPath (Join-Path $manifestDir 'flex_odbc.dll') -Value 'fake' -Encoding utf8
-                $problems = @(Test-BundleManifest -Root $manifestDir)
+                $cargoDir = Join-Path $tempRoot 'manifest-cargo'
+                New-FakeBundleTree -Root $cargoDir -Entries $required
+                Set-Content -LiteralPath (Join-Path $cargoDir 'Cargo.toml') -Value 'fake' -Encoding utf8
+                $problems = @(Test-BundleManifest -Root $cargoDir)
                 if ($problems.Count -eq 0) {
-                    $detail = 'a tree containing flex_odbc.dll was accepted'
+                    $detail = 'a tree containing Cargo.toml was accepted'
+                }
+            }
+            if (-not $detail) {
+                $cratesDir = Join-Path $tempRoot 'manifest-crates'
+                New-FakeBundleTree -Root $cratesDir -Entries $required
+                New-FakeBundleTree -Root $cratesDir -Entries @('crates/flex-odbc-proto/Cargo.toml')
+                $problems = @(Test-BundleManifest -Root $cratesDir)
+                if ($problems.Count -eq 0) {
+                    $detail = 'a tree containing crates/ was accepted'
+                }
+            }
+            if (-not $detail) {
+                $samplesDir = Join-Path $tempRoot 'manifest-samples'
+                New-FakeBundleTree -Root $samplesDir -Entries $required
+                New-FakeBundleTree -Root $samplesDir -Entries @('samples/rust-sample/Cargo.toml')
+                $problems = @(Test-BundleManifest -Root $samplesDir)
+                if ($problems.Count -eq 0) {
+                    $detail = 'a tree containing samples/rust-sample/Cargo.toml was accepted'
+                }
+            }
+            if (-not $detail) {
+                $samplesSourceDir = Join-Path $tempRoot 'manifest-samples-source'
+                New-FakeBundleTree -Root $samplesSourceDir -Entries $required
+                New-FakeBundleTree -Root $samplesSourceDir -Entries @('samples/rust-sample/src/backend/csv_backend.rs')
+                $problems = @(Test-BundleManifest -Root $samplesSourceDir)
+                if ($problems.Count -gt 0) {
+                    $detail = "a tree with sample source was rejected: $($problems -join '; ')"
                 }
             }
             if (-not $detail) {
@@ -675,56 +605,21 @@ function Invoke-BundleSelfTest {
                 }
             }
             if (-not $detail) {
-                $targetDir = Join-Path $tempRoot 'manifest-target'
-                New-FakeBundleTree -Root $targetDir -Entries $required
-                New-Item -ItemType Directory -Force -Path (Join-Path $targetDir 'samples\rust-sample\target') | Out-Null
-                $problems = @(Test-BundleManifest -Root $targetDir)
-                if ($problems.Count -eq 0) {
-                    $detail = 'a tree with samples/rust-sample/target was accepted'
-                }
-            }
-            if (-not $detail) {
-                $extraCrateDir = Join-Path $tempRoot 'manifest-extra-crate'
-                New-FakeBundleTree -Root $extraCrateDir -Entries $required
-                New-FakeBundleTree -Root $extraCrateDir -Entries @('crates/flex-odbc-test-support/Cargo.toml')
-                $problems = @(Test-BundleManifest -Root $extraCrateDir)
-                if ($problems.Count -eq 0) {
-                    $detail = 'a tree with crates/flex-odbc-test-support was accepted'
-                }
-            }
-            if (-not $detail) {
-                $crateFileDir = Join-Path $tempRoot 'manifest-crates-file'
-                New-FakeBundleTree -Root $crateFileDir -Entries $required
-                New-FakeBundleTree -Root $crateFileDir -Entries @('crates/stray.txt')
-                $problems = @(Test-BundleManifest -Root $crateFileDir)
-                if ($problems.Count -eq 0) {
-                    $detail = 'a tree with a file directly under crates/ was accepted'
-                }
-            }
-            if (-not $detail) {
-                $crateTargetDir = Join-Path $tempRoot 'manifest-crate-target'
-                New-FakeBundleTree -Root $crateTargetDir -Entries $required
-                New-FakeBundleTree -Root $crateTargetDir -Entries @('crates/flex-odbc-proto/target/out.txt')
-                $problems = @(Test-BundleManifest -Root $crateTargetDir)
-                if ($problems.Count -eq 0) {
-                    $detail = 'a tree with crates/flex-odbc-proto/target was accepted'
-                }
-            }
-            if (-not $detail) {
                 $inputsMake = {
                     param([string]$Root, [string[]]$Skip = @())
                     New-Item -ItemType Directory -Force -Path $Root | Out-Null
-                    foreach ($dir in @('test-data', 'samples', 'proto', 'crates')) {
+                    foreach ($dir in @('test-data', 'proto', 'samples', 'docs/developer', 'tools/dm-proxy', 'scripts/dev-bundle')) {
                         if ($Skip -contains $dir) { continue }
                         New-Item -ItemType Directory -Force -Path (Join-Path $Root $dir) | Out-Null
                     }
                     foreach ($file in @(
                             'Cargo.toml',
+                            'config/setup-schema.json',
                             'docs/developer/sidecar-guide.md',
-                            'crates/flex-odbc-proto/Cargo.toml',
-                            'crates/flex-odbc-server/Cargo.toml')) {
+                            'tools/dm-proxy/README.md',
+                            'scripts/dev-bundle/register.ps1',
+                            'scripts/dev-bundle/unregister.ps1')) {
                         if ($Skip -contains $file) { continue }
-                        if ($file -like 'crates/*' -and $Skip -contains 'crates') { continue }
                         New-FakeBundleTree -Root $Root -Entries @($file)
                     }
                 }
@@ -738,9 +633,11 @@ function Invoke-BundleSelfTest {
                 }
                 foreach ($skipCase in @(
                         @{ Name = 'proto'; Skip = @('proto'); Label = 'proto/' },
-                        @{ Name = 'crates'; Skip = @('crates'); Label = 'crates/' },
-                        @{ Name = 'proto-manifest'; Skip = @('crates/flex-odbc-proto/Cargo.toml'); Label = 'crates/flex-odbc-proto/Cargo.toml' },
-                        @{ Name = 'server-manifest'; Skip = @('crates/flex-odbc-server/Cargo.toml'); Label = 'crates/flex-odbc-server/Cargo.toml' })) {
+                        @{ Name = 'samples'; Skip = @('samples'); Label = 'samples/' },
+                        @{ Name = 'schema'; Skip = @('config/setup-schema.json'); Label = 'config/setup-schema.json' },
+                        @{ Name = 'register'; Skip = @('scripts/dev-bundle/register.ps1'); Label = 'scripts/dev-bundle/register.ps1' },
+                        @{ Name = 'unregister'; Skip = @('scripts/dev-bundle/unregister.ps1'); Label = 'scripts/dev-bundle/unregister.ps1' },
+                        @{ Name = 'dm-proxy-readme'; Skip = @('tools/dm-proxy/README.md'); Label = 'tools/dm-proxy/README.md' })) {
                     if ($detail -or -not $accepted) { break }
                     $caseRoot = Join-Path $tempRoot ("inputs-missing-" + $skipCase.Name)
                     & $inputsMake -Root $caseRoot -Skip $skipCase.Skip
@@ -769,11 +666,14 @@ function Invoke-BundleSelfTest {
             $forbidden = @(Get-BundleForbiddenEntries)
             New-FakeBundleTree -Root $stagingDir -Entries $required
             foreach ($extra in @(
-                    'flex_odbc.dll', 'flex_odbc_setup.dll', 'config/setup-schema.json',
-                    'samples/rust-sample/target/out.txt', 'samples/csharp-sample/bin/out.txt',
-                    'samples/java-sample/obj/out.txt',
-                    'crates/flex-odbc-test-support/Cargo.toml', 'crates/other-crate/Cargo.toml',
-                    'crates/stray.txt', 'crates/flex-odbc-proto/target/out.txt')) {
+                    'Cargo.toml', 'build.rs', 'pom.xml', 'Sidecar.csproj',
+                    'crates/flex-odbc-proto/Cargo.toml',
+                    'samples/rust-sample/Cargo.toml',
+                    'samples/java-sample/pom.xml',
+                    'samples/java-sample/checkstyle.xml',
+                    'samples/csharp-sample/src/Sidecar.csproj',
+                    'samples/csharp-sample/.editorconfig',
+                    'target/out.txt')) {
                 $full = Join-Path $stagingDir ($extra -replace '/', '\')
                 $parent = Split-Path -Parent $full
                 if ($parent -and -not (Test-Path -LiteralPath $parent)) {
@@ -804,24 +704,19 @@ function Invoke-BundleSelfTest {
                 if ($detail) { break }
                 $leaf = ($name -split '/')[-1]
                 if ($forbidden -contains $leaf) { $detail = "zip contains forbidden entry $name" }
-                elseif ($name -match '^samples/(.*/)?(target|bin|obj)(/|$)') {
-                    $detail = "zip contains sample build output $name"
-                }
-                elseif ($name -match '^crates/(.*/)?target(/|$)') {
-                    $detail = "zip contains crate build output $name"
-                }
-                elseif ($name -match '^crates/[^/]+$') {
-                    $detail = "zip contains a file directly under crates/: $name"
-                }
-                elseif ($name -match '^crates/([^/]+)(/|$)') {
-                    if (@('flex-odbc-proto', 'flex-odbc-server') -notcontains $Matches[1]) {
-                        $detail = "zip contains forbidden crate entry $name"
-                    }
+                elseif (Test-BundleForbiddenPath -RelativePath $name) {
+                    $detail = "zip contains forbidden entry $name"
                 }
             }
             foreach ($excluded in @(
-                    'crates/flex-odbc-test-support/Cargo.toml', 'crates/other-crate/Cargo.toml',
-                    'crates/stray.txt', 'crates/flex-odbc-proto/target/out.txt')) {
+                    'Cargo.toml', 'build.rs', 'pom.xml', 'Sidecar.csproj',
+                    'crates/flex-odbc-proto/Cargo.toml',
+                    'samples/rust-sample/Cargo.toml',
+                    'samples/java-sample/pom.xml',
+                    'samples/java-sample/checkstyle.xml',
+                    'samples/csharp-sample/src/Sidecar.csproj',
+                    'samples/csharp-sample/.editorconfig',
+                    'target/out.txt')) {
                 if ($detail) { break }
                 if ($names -contains $excluded) { $detail = "zip contains forbidden entry $excluded" }
             }
@@ -841,9 +736,12 @@ function Invoke-BundleSelfTest {
             $readme = Get-BundleReadme -Version '0.1.0'
             foreach ($needle in @(
                     '--dll flex_odbc_test.dll', '--sidecar', '--dm', 'test trust seam absent',
-                    'FLEX_ODBC_TEST_DATA', 'beside the executable', 'JDK 21', 'Maven', '.NET 10',
-                    'Cargo.toml', 'crates/flex-odbc-proto', 'crates/flex-odbc-server',
-                    'cargo build -p flex-odbc-rust-sample', 'target\debug\rust-sidecar.exe')) {
+                    'FLEX_ODBC_TEST_DATA', 'beside the executable',
+                    'register.ps1', 'unregister.ps1', 'flex-odbc-dev',
+                    'flex_odbc.dll', 'flex_odbc_setup.dll', 'flex_odbc_dm_proxy.dll',
+                    'FLEX_ODBC_DM_PROXY_TARGET_DLL', 'FLEX_ODBC_DM_PROXY_LOG',
+                    'SidecarLaunchExecutable', 'system store', 'No compiler or Rust toolchain',
+                    'samples/', 'seed code', 'project/build files are not shipped')) {
                 if ($detail) { break }
                 if (-not $readme.Contains($needle)) { $detail = "README lacks '$needle'" }
             }
@@ -904,7 +802,10 @@ function Invoke-BundleSelfTest {
             $expected = @(
                 (Join-Path $skipDir 'target\release\flex-odbc-test-harness.exe'),
                 (Join-Path $skipDir 'target\release\flex-odbc-mock-sidecar.exe'),
-                (Join-Path $skipDir 'target\test-dll\debug\flex_odbc.dll')
+                (Join-Path $skipDir 'target\test-dll\debug\flex_odbc.dll'),
+                (Join-Path $skipDir 'target\release\flex_odbc.dll'),
+                (Join-Path $skipDir 'target\release\flex_odbc_setup.dll'),
+                (Join-Path $skipDir 'tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll')
             )
             $missing = @(Get-MissingBuildOutputs -RepoRoot $skipDir)
             if ($missing.Count -ne $expected.Count) {
@@ -938,176 +839,46 @@ function Invoke-BundleSelfTest {
 
         try {
             $detail = $null
-            $rootLines = @(
-                '[workspace]',
-                'resolver = "3"',
-                'members = [',
-                '    "sdk",',
-                '    "crates/flex-odbc-proto",',
-                '    "crates/flex-odbc-test-support",',
-                '    "crates/flex-odbc-server",',
-                '    "samples/rust-sample",',
-                '    "sdk/abi-tests",',
-                '    "setup",',
-                '    "test-harness",',
-                '    "tools/client-simulator",',
-                '    "tools/perf",',
-                ']',
-                'exclude = ["fuzz"]',
-                '',
-                '[workspace.package]',
-                'version = "0.1.0"',
-                'edition = "2024"',
-                'rust-version = "1.100.1"',
-                'license = "Apache-2.0"',
-                '',
-                '[workspace.lints.rust]',
-                'unsafe_op_in_unsafe_fn = "deny"',
-                '',
-                '[workspace.lints.clippy]',
-                'unwrap_used = "warn"',
-                '',
-                '[workspace.dependencies]',
-                'prost = "0.14"',
-                'zeroize = "1"',
-                'serde_json = "1"',
-                'tokio = "1.54"',
-                '',
-                '[profile.release]',
-                'panic = "unwind"',
-                'lto = "thin"'
-            )
-            $manifest = Get-BundleWorkspaceManifest -RootManifestText ($rootLines -join "`n")
-            if ($manifest -notmatch '(?m)^\[workspace\]$') {
-                $detail = 'the bundle manifest has no [workspace] section'
-            }
-            $workspaceSection = ''
-            if (-not $detail -and $manifest -match '(?s)\[workspace\]\r?\n(.*?)(?=\r?\n\[|\z)') {
-                $workspaceSection = $Matches[1]
-            }
-            if (-not $detail -and -not $workspaceSection) {
-                $detail = 'the bundle manifest workspace section is empty'
-            }
-            if (-not $detail -and $workspaceSection -notmatch '(?m)^[ \t]*resolver[ \t]*=[ \t]*"3"[ \t]*$') {
-                $detail = 'the bundle manifest does not set resolver = "3"'
-            }
-            $expectedMembers = 'members = ["crates/flex-odbc-proto", "crates/flex-odbc-server", "samples/rust-sample"]'
-            if (-not $detail -and -not $workspaceSection.Contains($expectedMembers)) {
-                $detail = 'the bundle manifest members line is not the shipped member list'
-            }
-            if (-not $detail -and $workspaceSection -match '(?m)^[ \t]*exclude[ \t]*=') {
-                $detail = 'the bundle manifest keeps an exclude key'
-            }
-            foreach ($repoOnly in @(
-                    '"sdk"', '"setup"', '"test-harness"', '"tools/client-simulator"',
-                    '"tools/perf"', '"sdk/abi-tests"', '"crates/flex-odbc-test-support"')) {
+            $registerPath = Join-Path $RepoRoot 'scripts\dev-bundle\register.ps1'
+            $unregisterPath = Join-Path $RepoRoot 'scripts\dev-bundle\unregister.ps1'
+            foreach ($path in @($registerPath, $unregisterPath)) {
                 if ($detail) { break }
-                if ($workspaceSection.Contains($repoOnly)) {
-                    $detail = "the bundle manifest keeps repo-only member $repoOnly"
+                if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+                    $detail = "missing $path"
                 }
             }
-            foreach ($needle in @(
-                    '[workspace.package]', 'version = "0.1.0"', 'edition = "2024"',
-                    'rust-version = "1.100.1"', 'license = "Apache-2.0"',
-                    '[workspace.lints.rust]', 'unsafe_op_in_unsafe_fn = "deny"',
-                    '[workspace.lints.clippy]', 'unwrap_used = "warn"',
-                    '[workspace.dependencies]', 'prost = "0.14"', 'zeroize = "1"',
-                    'serde_json = "1"', 'tokio = "1.54"',
-                    '[profile.release]', 'panic = "unwind"', 'lto = "thin"')) {
-                if ($detail) { break }
-                if (-not $manifest.Contains($needle)) {
-                    $detail = "the bundle manifest lacks '$needle'"
+            if (-not $detail) {
+                $registerText = Get-Content -LiteralPath $registerPath -Raw
+                foreach ($needle in @(
+                        'HKLM:\SOFTWARE\ODBC\ODBCINST.INI',
+                        'HKCU:\SOFTWARE\ODBC\ODBC.INI',
+                        'SidecarLaunchExecutable',
+                        'flex-odbc-dev',
+                        'WhatIf',
+                        'Test-Administrator')) {
+                    if ($detail) { break }
+                    if (-not $registerText.Contains($needle)) { $detail = "register.ps1 lacks '$needle'" }
+                }
+                $unregisterText = Get-Content -LiteralPath $unregisterPath -Raw
+                foreach ($needle in @(
+                        'HKLM:\SOFTWARE\ODBC\ODBCINST.INI',
+                        'HKCU:\SOFTWARE\ODBC\ODBC.INI',
+                        'flex-odbc-dev',
+                        'WhatIf',
+                        'Remove-Item')) {
+                    if ($detail) { break }
+                    if (-not $unregisterText.Contains($needle)) { $detail = "unregister.ps1 lacks '$needle'" }
                 }
             }
             if ($detail) {
-                Add-BundleSelfTestResult -Results $results -Name 'workspace-manifest' -Pass $false -Detail $detail
+                Add-BundleSelfTestResult -Results $results -Name 'register-scripts' -Pass $false -Detail $detail
             }
             else {
-                Add-BundleSelfTestResult -Results $results -Name 'workspace-manifest' -Pass $true
+                Add-BundleSelfTestResult -Results $results -Name 'register-scripts' -Pass $true
             }
         }
         catch {
-            Add-BundleSelfTestResult -Results $results -Name 'workspace-manifest' -Pass $false -Detail $_.Exception.Message
-        }
-
-        try {
-            $detail = $null
-            $makeLayout = {
-                param([string]$Root, [string[]]$Members = @('crates/flex-odbc-proto', 'crates/flex-odbc-server', 'samples/rust-sample'))
-                New-Item -ItemType Directory -Force -Path $Root | Out-Null
-                $memberLines = ($Members | ForEach-Object { "    `"$_`"," }) -join "`n"
-                $rootManifest = "[workspace]`nresolver = `"3`"`nmembers = [`n$memberLines`n]`n"
-                Set-Content -LiteralPath (Join-Path $Root 'Cargo.toml') -Value $rootManifest -Encoding utf8
-                New-FakeBundleTree -Root $Root -Entries @(
-                    'crates/flex-odbc-proto/Cargo.toml',
-                    'crates/flex-odbc-proto/build.rs',
-                    'crates/flex-odbc-server/Cargo.toml',
-                    'proto/driver.proto',
-                    'samples/rust-sample/Cargo.toml',
-                    'test-data/customers.csv'
-                )
-                Set-Content -LiteralPath (Join-Path $Root 'crates\flex-odbc-server\Cargo.toml') `
-                    -Value "[dependencies]`nflex-odbc-proto = { path = `"../flex-odbc-proto`" }`n" -Encoding utf8
-                Set-Content -LiteralPath (Join-Path $Root 'samples\rust-sample\Cargo.toml') `
-                    -Value "[dependencies]`nflex-odbc-proto = { path = `"../../crates/flex-odbc-proto`" }`nflex-odbc-server = { path = `"../../crates/flex-odbc-server`" }`n" -Encoding utf8
-            }
-            $layout = Join-Path $tempRoot 'layout-ok'
-            & $makeLayout -Root $layout
-            $problems = @(Test-RustSampleLayout -Root $layout)
-            if ($problems.Count -gt 0) {
-                $detail = "a complete layout was rejected: $($problems -join '; ')"
-            }
-            if (-not $detail) {
-                $bad = Join-Path $tempRoot 'layout-missing-crate'
-                & $makeLayout -Root $bad
-                Remove-Item -LiteralPath (Join-Path $bad 'crates\flex-odbc-server') -Recurse -Force
-                if (@(Test-RustSampleLayout -Root $bad).Count -eq 0) {
-                    $detail = 'a missing crate path dependency target was accepted'
-                }
-            }
-            if (-not $detail) {
-                $bad = Join-Path $tempRoot 'layout-missing-root-manifest'
-                & $makeLayout -Root $bad
-                Remove-Item -LiteralPath (Join-Path $bad 'Cargo.toml') -Force
-                if (@(Test-RustSampleLayout -Root $bad).Count -eq 0) {
-                    $detail = 'a missing root Cargo.toml was accepted'
-                }
-            }
-            foreach ($omitted in @('crates/flex-odbc-proto', 'crates/flex-odbc-server', 'samples/rust-sample')) {
-                if ($detail) { break }
-                $bad = Join-Path $tempRoot ('layout-omit-' + ($omitted -replace '[^a-zA-Z0-9]', '-'))
-                $members = @('crates/flex-odbc-proto', 'crates/flex-odbc-server', 'samples/rust-sample') |
-                    Where-Object { $_ -ne $omitted }
-                & $makeLayout -Root $bad -Members @($members)
-                if (@(Test-RustSampleLayout -Root $bad).Count -eq 0) {
-                    $detail = "an omitted workspace member $omitted was accepted"
-                }
-            }
-            if (-not $detail) {
-                $bad = Join-Path $tempRoot 'layout-missing-proto'
-                & $makeLayout -Root $bad
-                Remove-Item -LiteralPath (Join-Path $bad 'proto') -Recurse -Force
-                if (@(Test-RustSampleLayout -Root $bad).Count -eq 0) {
-                    $detail = 'a missing build.rs ../../proto target was accepted'
-                }
-            }
-            if (-not $detail) {
-                $bad = Join-Path $tempRoot 'layout-missing-test-data'
-                & $makeLayout -Root $bad
-                Remove-Item -LiteralPath (Join-Path $bad 'test-data') -Recurse -Force
-                if (@(Test-RustSampleLayout -Root $bad).Count -eq 0) {
-                    $detail = 'a missing test-data directory was accepted'
-                }
-            }
-            if ($detail) {
-                Add-BundleSelfTestResult -Results $results -Name 'rust-sample-layout' -Pass $false -Detail $detail
-            }
-            else {
-                Add-BundleSelfTestResult -Results $results -Name 'rust-sample-layout' -Pass $true
-            }
-        }
-        catch {
-            Add-BundleSelfTestResult -Results $results -Name 'rust-sample-layout' -Pass $false -Detail $_.Exception.Message
+            Add-BundleSelfTestResult -Results $results -Name 'register-scripts' -Pass $false -Detail $_.Exception.Message
         }
     }
     finally {
@@ -1180,6 +951,16 @@ try {
         & cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
         if ($LASTEXITCODE -ne 0) {
             throw "cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll failed with exit code $LASTEXITCODE."
+        }
+        Write-Host 'Building the release driver and setup DLLs...' -ForegroundColor Cyan
+        & cargo build --release -p flex-odbc -p flex-odbc-setup
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build --release -p flex-odbc -p flex-odbc-setup failed with exit code $LASTEXITCODE."
+        }
+        Write-Host 'Building the Driver Manager call tracer...' -ForegroundColor Cyan
+        & cargo build --release --manifest-path tools\dm-proxy\Cargo.toml
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build --release --manifest-path tools\dm-proxy\Cargo.toml failed with exit code $LASTEXITCODE."
         }
     }
 

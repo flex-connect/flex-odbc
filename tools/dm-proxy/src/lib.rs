@@ -8,9 +8,9 @@
 //! never reach the log.
 //!
 //! Environment variables:
-//!   DMPROXY_TARGET_DLL  real driver DLL (default: installed flex_odbc.dll)
-//!   DMPROXY_LOG         log file (default: %TEMP%\dmproxy.log)
-//!   DMPROXY_SHIM_DIAG_FIELDS=1  diagnostic experiment: answer
+//!   FLEX_ODBC_DM_PROXY_TARGET_DLL  real driver DLL (default: installed flex_odbc.dll)
+//!   FLEX_ODBC_DM_PROXY_LOG         log file (default: %TEMP%\flex_odbc_dm_proxy.log)
+//!   FLEX_ODBC_DM_PROXY_SHIM_DIAG_FIELDS=1  diagnostic experiment: answer
 //!                       SQL_DIAG_SUBCLASS_ORIGIN with the class origin and
 //!                       CONNECTION_NAME/SERVER_NAME with an empty string.
 //!                       Off by default; the proxy is a pure forwarder.
@@ -37,16 +37,16 @@ fn env_or(name: &str, default: &str) -> String {
 }
 
 fn target_dll() -> String {
-    env_or("DMPROXY_TARGET_DLL", DEFAULT_DLL)
+    env_or("FLEX_ODBC_DM_PROXY_TARGET_DLL", DEFAULT_DLL)
 }
 
 fn log_path() -> String {
-    let default = std::env::temp_dir().join("dmproxy.log");
-    env_or("DMPROXY_LOG", &default.to_string_lossy())
+    let default = std::env::temp_dir().join("flex_odbc_dm_proxy.log");
+    env_or("FLEX_ODBC_DM_PROXY_LOG", &default.to_string_lossy())
 }
 
 fn shim_diag_fields() -> bool {
-    env_or("DMPROXY_SHIM_DIAG_FIELDS", "") == "1"
+    env_or("FLEX_ODBC_DM_PROXY_SHIM_DIAG_FIELDS", "") == "1"
 }
 
 fn module() -> *mut c_void {

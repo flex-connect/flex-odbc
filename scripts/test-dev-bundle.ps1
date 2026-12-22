@@ -91,9 +91,27 @@ try {
     if ($problems.Count -gt 0) {
         throw "the extracted bundle layout is invalid: $($problems -join '; ')"
     }
-    $layoutProblems = @(Test-RustSampleLayout -Root $scratch)
-    if ($layoutProblems.Count -gt 0) {
-        throw "the extracted Rust sample layout is invalid: $($layoutProblems -join '; ')"
+    $registerScript = Join-Path $scratch 'register.ps1'
+    $unregisterScript = Join-Path $scratch 'unregister.ps1'
+    if (-not (Test-Path -LiteralPath $registerScript -PathType Leaf)) {
+        throw "the extracted register script was not found at $registerScript."
+    }
+    if (-not (Test-Path -LiteralPath $unregisterScript -PathType Leaf)) {
+        throw "the extracted unregister script was not found at $unregisterScript."
+    }
+    $registerOutput = (& $registerScript -WhatIf *>&1 | Out-String)
+    if ($registerOutput -notmatch 'HKLM:\\SOFTWARE\\ODBC\\ODBCINST\.INI\\flex-odbc') {
+        throw 'register.ps1 -WhatIf did not name the flex-odbc driver key.'
+    }
+    if ($registerOutput -notmatch 'HKCU:\\SOFTWARE\\ODBC\\ODBC\.INI\\flex-odbc-dev') {
+        throw 'register.ps1 -WhatIf did not name the flex-odbc-dev sample DSN.'
+    }
+    if ($registerOutput -notmatch 'SidecarLaunchExecutable') {
+        throw 'register.ps1 -WhatIf did not select launch mode by default.'
+    }
+    $unregisterOutput = (& $unregisterScript -WhatIf *>&1 | Out-String)
+    if ($unregisterOutput -notmatch 'Would remove HKLM:\\SOFTWARE\\ODBC\\ODBCINST\.INI\\flex-odbc') {
+        throw 'unregister.ps1 -WhatIf did not name the flex-odbc driver key.'
     }
     $harness = Join-Path $scratch 'flex-odbc-test-harness.exe'
     $dll = Join-Path $scratch 'flex_odbc_test.dll'

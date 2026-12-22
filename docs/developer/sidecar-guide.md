@@ -1450,8 +1450,11 @@ sidecar command once as a gRPC server.
 
 For an implementer without a Rust toolchain, the developer bundle
 (`flex-odbc-<version>-dev-x64.zip`) ships the prebuilt harness, the mock
-sidecar, `flex_odbc_test.dll`, `test-data/`, the sample sources, `proto/`, and
-this guide. Extract it and run from the extracted directory:
+sidecar, the release driver and setup DLLs, `flex_odbc_test.dll`, the Driver
+Manager call tracer, the setup schema, registration scripts, `test-data/`,
+`proto/`, `samples/` source files and READMEs as seed code, and this guide.
+Project/build files are not shipped. Extract it and run from the extracted
+directory:
 
 ```text
 flex-odbc-test-harness.exe --dll flex_odbc_test.dll --sidecar "<command>"
@@ -1460,8 +1463,19 @@ flex-odbc-test-harness.exe --dll flex_odbc_test.dll --sidecar "<command>"
 `test-data/` resolves beside the executable, so no `FLEX_ODBC_TEST_DATA` is
 needed. Use the bundled `flex_odbc_test.dll` for `--dll` + `--sidecar` runs:
 the release `flex_odbc.dll` fails with `test trust seam absent` because the
-harness injects the minted CA through the `test-trust-roots` seam. The
-MSI-installed release driver is for `--dm` runs.
+harness injects the minted CA through the `test-trust-roots` seam. The release
+`flex_odbc.dll` is for Driver Manager (`--dm`) runs and real ODBC
+applications.
+
+For a no-MSI running environment, run `.\register.ps1` from an elevated
+PowerShell in the extracted directory. It writes the `flex-odbc` driver key
+under `HKLM\SOFTWARE\ODBC\ODBCINST.INI` and creates the sample user DSN
+`flex-odbc-dev` under `HKCU\SOFTWARE\ODBC\ODBC.INI`. The default transport is
+launch mode pointing at the bundled `flex-odbc-mock-sidecar.exe`; the host
+mints a per-child certificate and token, so no system-store certificate is
+needed. Endpoint mode (`-TransportEndpoint` and `-TokenFile`) uses the release
+`flex_odbc.dll`, which trusts only the Windows system store. `.\unregister.ps1`
+removes the driver key and sample DSN.
 
 ```text
 flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries]
