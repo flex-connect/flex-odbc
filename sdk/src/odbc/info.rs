@@ -20,7 +20,7 @@ use flex_odbc_proto::{
 };
 
 use crate::error::IpcError;
-use crate::odbc::handles::{self, Connection};
+use crate::odbc::handles::Connection;
 use crate::odbc::statement_text::MAX_STATEMENT_UNITS;
 use crate::odbc::*;
 
@@ -800,7 +800,7 @@ fn forward(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoE
     if let Some(text) = cached {
         return Ok(InfoValue::Text(text));
     }
-    let env = handles::get_env(dbc.env()).ok_or(InfoError::NoEnvironment)?;
+    let env = dbc.env();
     match env.request_with_refresh(
         dbc,
         |connection_id| {
@@ -851,7 +851,7 @@ fn txn_capable(dbc: &Connection) -> Result<InfoValue, InfoError> {
     if let Some(value) = dbc.cached_txn_capable() {
         return Ok(InfoValue::SmallInt(value));
     }
-    let env = handles::get_env(dbc.env()).ok_or(InfoError::NoEnvironment)?;
+    let env = dbc.env();
     match env.request_with_refresh(
         dbc,
         |connection_id| {
@@ -886,6 +886,7 @@ fn txn_capable(dbc: &Connection) -> Result<InfoValue, InfoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::odbc::handles;
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
@@ -942,7 +943,6 @@ mod tests {
             SQL_SUCCESS
         );
     }
-
     #[test]
     fn only_the_static_cursor_advertises_lock_concurrency_with_set_pos() {
         let forward_only = forward_only_cursor_attributes2();
@@ -1865,7 +1865,7 @@ mod tests {
             supports_txn_capable: advertised,
             ..Default::default()
         });
-        env.install_sidecar(Arc::clone(&sidecar), txn_plan(), 0);
+        env.install_sidecar(sidecar.clone(), txn_plan(), 0);
         let handled = Arc::new(AtomicUsize::new(0));
         let responder = {
             let sidecar = Arc::clone(&sidecar);

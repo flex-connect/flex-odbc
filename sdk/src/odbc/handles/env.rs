@@ -1,8 +1,8 @@
 //! Environment handle.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{
@@ -18,6 +18,7 @@ use crate::launcher;
 use crate::odbc::auth::{AuthCapabilities, Seams};
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::info::InfoValue;
+use crate::odbc::response::operation_succeeded;
 use crate::odbc::sql_normalize::{Normalizer, SqlDialect};
 use crate::odbc::{
     SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLINTEGER, SQLRETURN, SQLSMALLINT,
@@ -25,12 +26,12 @@ use crate::odbc::{
 };
 use crate::session::{CallDeadline, bounded_instant};
 use crate::sidecar::{
-    self, CancelOutcome, CancelTarget, EstablishFailure, NotifyOutcome, Sidecar,
-    SidecarCapabilities, TeardownFailureReporter,
+    self, CancelOutcome, CancelTarget, EstablishFailure, GrpcSidecarConnector, NotifyOutcome,
+    SidecarCapabilities, SidecarClient, SidecarConnector, TeardownFailureReporter,
 };
 use crate::transport::GrpcClientPlan;
 
-use super::channel::{Active, Channel, Reopen, Reservation};
+use super::channel::{Active, Channel, Reopen, ReopenClaim, Reservation};
 use super::connection::Connection;
 use super::ids::WireConnId;
 use super::lock;
@@ -164,7 +165,7 @@ impl Session {
         *lock(&self.advertised_info) = map;
     }
 
-    fn install_advertised_info_from(&self, sidecar: &Sidecar) {
+    fn install_advertised_info_from(&self, sidecar: &dyn SidecarClient) {
         self.install_advertised_info_values(
             sidecar.capabilities().supports_get_info_advertisement,
             &sidecar.get_info_values(),
@@ -175,7 +176,7 @@ impl Session {
         self.channel.sidecar().is_some()
     }
 
-    pub(crate) fn sidecar_handle(&self) -> Option<Arc<Sidecar>> {
+    pub(crate) fn sidecar_handle(&self) -> Option<Arc<dyn SidecarClient>> {
         self.channel.sidecar()
     }
 
@@ -202,7 +203,10 @@ impl Session {
     }
 
     pub(crate) fn auth_capabilities(&self) -> AuthCapabilities {
-        self.capabilities().auth()
+        self.channel
+            .sidecar()
+            .map(|sidecar| sidecar.auth_capabilities())
+            .unwrap_or_default()
     }
 
     pub(crate) fn supports_raw_sql(&self) -> bool {
@@ -236,11 +240,16 @@ impl Session {
         }
     }
 
-    fn install_sidecar(&self, sidecar: Arc<Sidecar>, plan: GrpcClientPlan, next_request_id: u64) {
+    fn install_sidecar(
+        &self,
+        sidecar: Arc<dyn SidecarClient>,
+        plan: GrpcClientPlan,
+        next_request_id: u64,
+    ) {
         if let Some(launch) = plan.launch.as_ref() {
             launcher::register_channel(&launch.key, Arc::downgrade(&self.channel));
         }
-        self.install_advertised_info_from(&sidecar);
+        self.install_advertised_info_from(sidecar.as_ref());
         self.channel.install(sidecar, plan);
         self.next_request_id
             .store(next_request_id, Ordering::Relaxed);
@@ -261,12 +270,14 @@ pub struct Environment {
     odbc_version: Mutex<SQLINTEGER>,
     odbc_version_set: AtomicBool,
     /// Connections allocated under this environment.
-    connections: Mutex<HashSet<usize>>,
+    connections: Mutex<HashMap<usize, Weak<Connection>>>,
     /// The default `flex-odbc` session, created at environment allocation.
     default_session: Arc<Session>,
     /// One session per resolved driver key, including the default once its
     /// location is resolved.
     sessions: Mutex<BTreeMap<String, Arc<Session>>>,
+    /// Establishes a sidecar client from a connection plan.
+    connector: Arc<dyn SidecarConnector>,
     diags: DiagSink,
     /// The OAuth2 seams captured when the environment was allocated.
     seams: Seams,
@@ -274,14 +285,24 @@ pub struct Environment {
 
 impl Environment {
     pub(crate) fn new() -> Self {
+        Self::build(Arc::new(GrpcSidecarConnector), Seams::capture())
+    }
+
+    /// Build an environment that establishes its sidecars through `connector`.
+    pub(crate) fn with_connector(connector: Arc<dyn SidecarConnector>) -> Self {
+        Self::build(connector, Seams::capture())
+    }
+
+    fn build(connector: Arc<dyn SidecarConnector>, seams: Seams) -> Self {
         Self {
             odbc_version: Mutex::new(crate::odbc::SQL_OV_ODBC3),
             odbc_version_set: AtomicBool::new(false),
-            connections: Mutex::new(HashSet::new()),
+            connections: Mutex::new(HashMap::new()),
             default_session: Arc::new(Session::create(true)),
             sessions: Mutex::new(BTreeMap::new()),
+            connector,
             diags: DiagSink::new(),
-            seams: Seams::capture(),
+            seams,
         }
     }
 
@@ -359,7 +380,7 @@ impl Environment {
     }
 
     /// Connections allocated under this environment.
-    pub fn connections(&self) -> &Mutex<HashSet<usize>> {
+    pub(crate) fn connections(&self) -> &Mutex<HashMap<usize, Weak<Connection>>> {
         &self.connections
     }
 
@@ -460,24 +481,11 @@ impl Environment {
                             Ok(plan) => {
                                 let _establishing =
                                     plan.launch.as_ref().map(launcher::establishing);
-                                match connect_plan(&plan) {
+                                match self.connect_sidecar(&plan) {
                                     Ok(sidecar) => {
                                         self.finish_establish(&session, sidecar, plan, sql_dialect)
                                     }
-                                    Err(error) => match classify(error) {
-                                        EstablishOutcome::ConfigDefect(error) => {
-                                            Ok(self.host_only_config(&session, &error))
-                                        }
-                                        EstablishOutcome::LaunchFailed(error) => {
-                                            Err(EstablishFailure::Launch(error))
-                                        }
-                                        EstablishOutcome::Transport(error) => Ok(self
-                                            .host_only_state(
-                                                &session,
-                                                "08001",
-                                                format!("Cannot connect to the sidecar: {error}"),
-                                            )),
-                                    },
+                                    Err(error) => self.establish_failure(&session, classify(error)),
                                 }
                             }
                             Err(error) => Ok(self.host_only_config(&session, &error)),
@@ -519,25 +527,51 @@ impl Environment {
             }
         };
         let _establishing = plan.launch.as_ref().map(launcher::establishing);
-        let sidecar = match connect_plan(&plan) {
+        let sidecar = match self.connect_sidecar(&plan) {
             Ok(sidecar) => sidecar,
-            Err(error) => match classify(error) {
-                EstablishOutcome::ConfigDefect(error) => {
-                    return Ok(self.host_only_config(session, &error));
-                }
-                EstablishOutcome::LaunchFailed(error) => {
-                    return Err(EstablishFailure::Launch(error));
-                }
-                EstablishOutcome::Transport(error) => {
-                    return Ok(self.host_only_state(
-                        session,
-                        "08001",
-                        format!("Cannot connect to the sidecar: {error}"),
-                    ));
-                }
-            },
+            Err(error) => return self.establish_failure(session, classify(error)),
         };
         self.finish_establish(session, sidecar, plan, sql_dialect)
+    }
+
+    /// Establish a sidecar client through the injected connector from a
+    /// resolved plan, skipping the driver-config load and the launcher
+    /// `establishing` guard.
+    #[allow(dead_code)] // test seam.
+    pub(crate) fn establish_with_plan(
+        &self,
+        plan: GrpcClientPlan,
+    ) -> Result<EnvReady, EstablishFailure> {
+        let session = self.default_session();
+        match self.connect_sidecar(&plan) {
+            Ok(sidecar) => self.finish_establish(&session, sidecar, plan, SqlDialect::Tsql),
+            Err(error) => self.establish_failure(&session, classify(error)),
+        }
+    }
+
+    /// Map a classified connector failure into a host-only outcome or an error.
+    fn establish_failure(
+        &self,
+        session: &Session,
+        outcome: EstablishOutcome,
+    ) -> Result<EnvReady, EstablishFailure> {
+        match outcome {
+            EstablishOutcome::ConfigDefect(error) => Ok(self.host_only_config(session, &error)),
+            EstablishOutcome::LaunchFailed(error) => Err(EstablishFailure::Launch(error)),
+            EstablishOutcome::Transport(error) => Ok(self.host_only_state(
+                session,
+                "08001",
+                format!("Cannot connect to the sidecar: {error}"),
+            )),
+        }
+    }
+
+    /// Connect a sidecar client for `plan` through the injected connector.
+    pub(crate) fn connect_sidecar(
+        &self,
+        plan: &GrpcClientPlan,
+    ) -> Result<Arc<dyn SidecarClient>, SidecarError> {
+        self.connector.connect(plan)
     }
 
     /// Store a configuration failure on a session and return the host-only outcome.
@@ -569,11 +603,11 @@ impl Environment {
     fn finish_establish(
         &self,
         session: &Arc<Session>,
-        sidecar: Arc<Sidecar>,
+        sidecar: Arc<dyn SidecarClient>,
         plan: GrpcClientPlan,
         sql_dialect: SqlDialect,
     ) -> Result<EnvReady, EstablishFailure> {
-        match sidecar::run_handshake(&sidecar, 0, sidecar::env_handshake_deadline()) {
+        match sidecar::run_handshake(sidecar.as_ref(), 0, sidecar::env_handshake_deadline()) {
             Ok(mut next_request_id) => {
                 if !session.is_default() && self.odbc_version_set() {
                     let request_id = next_request_id;
@@ -640,9 +674,10 @@ impl Environment {
     }
 
     /// Install a freshly established channel on the default session.
-    pub fn install_sidecar(
+    #[allow(dead_code)] // test seam.
+    pub(crate) fn install_sidecar(
         &self,
-        sidecar: Arc<Sidecar>,
+        sidecar: Arc<dyn SidecarClient>,
         plan: GrpcClientPlan,
         next_request_id: u64,
     ) {
@@ -658,7 +693,7 @@ impl Environment {
         &self,
         location: &RegistryLocation,
         config: &DriverConfig,
-        sidecar: Arc<Sidecar>,
+        sidecar: Arc<dyn SidecarClient>,
         plan: GrpcClientPlan,
         next_request_id: u64,
     ) {
@@ -679,7 +714,7 @@ impl Environment {
     }
 
     /// The default session's installed sidecar, if any.
-    pub fn sidecar_handle(&self) -> Option<Arc<Sidecar>> {
+    pub(crate) fn sidecar_handle(&self) -> Option<Arc<dyn SidecarClient>> {
         self.default_session.sidecar_handle()
     }
 
@@ -770,7 +805,7 @@ impl Environment {
         let deadline = sidecar::env_handshake_deadline();
         let start = session.next_request_id.load(Ordering::Relaxed);
         let claim = ReopenClaim::claimed(&session.channel);
-        let sidecar = match connect_plan(plan) {
+        let sidecar = match self.connect_sidecar(plan) {
             Ok(sidecar) => sidecar,
             Err(error) => match classify(error) {
                 EstablishOutcome::ConfigDefect(error) => {
@@ -805,12 +840,12 @@ impl Environment {
     fn install_reopened_sidecar_on(
         &self,
         session: &Arc<Session>,
-        sidecar: Arc<Sidecar>,
+        sidecar: Arc<dyn SidecarClient>,
         start: u64,
         deadline: Duration,
     ) -> Result<Active, IpcError> {
-        let result = sidecar::run_handshake(&sidecar, start, deadline).and_then(|next| {
-            let next = self.restore_connections_on(session, &sidecar, next, deadline)?;
+        let result = sidecar::run_handshake(sidecar.as_ref(), start, deadline).and_then(|next| {
+            let next = self.restore_connections_on(session, sidecar.as_ref(), next, deadline)?;
             Ok(next)
         });
         match result {
@@ -835,18 +870,26 @@ impl Environment {
 
     /// Re-create the server-side connection for every allocated DBC bound to a
     /// reopened session and update its assigned id.
-    fn restore_connections_on(
+    pub(crate) fn restore_connections_on(
         &self,
         session: &Arc<Session>,
-        sidecar: &Sidecar,
+        sidecar: &dyn SidecarClient,
         mut next_request_id: u64,
         deadline: Duration,
     ) -> Result<u64, EstablishFailure> {
-        let ids: Vec<usize> = lock(&self.connections).iter().copied().collect();
-        for id in ids {
-            let Some(dbc) = super::get_dbc(super::DbcId::from(id)) else {
+        let children: Vec<(usize, Weak<Connection>)> = lock(&self.connections)
+            .iter()
+            .map(|(id, weak)| (*id, weak.clone()))
+            .collect();
+        for (id, weak) in children {
+            let Some(dbc) = weak.upgrade() else {
                 continue;
             };
+            // Close the upgrade/free race: a concurrent free removed the
+            // token from the registry before dropping its strong reference.
+            if !super::registry::is_live(id) {
+                continue;
+            }
             let bound_here = match dbc.bound_session() {
                 Some(bound) => Arc::ptr_eq(&bound, session),
                 None => session.is_default(),
@@ -1154,61 +1197,6 @@ impl Drop for Environment {
     }
 }
 
-/// Connect (and in launch mode spawn or relaunch) the sidecar a plan names.
-pub(crate) fn connect_plan(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarError> {
-    if plan.launch.is_some() {
-        launcher::acquire(plan)
-    } else {
-        Sidecar::connect_grpc(plan).map(Arc::new)
-    }
-}
-
-/// Releases an idle-reopen claim on every exit that does not install a channel.
-///
-/// `Channel::reopen_failed` is idempotent: it clears the claim and wakes the
-/// callers waiting on it, so it is safe after an explicit failure path too.
-struct ReopenClaim<'a> {
-    channel: &'a Channel,
-    installed: bool,
-}
-
-impl<'a> ReopenClaim<'a> {
-    fn claimed(channel: &'a Channel) -> Self {
-        Self {
-            channel,
-            installed: false,
-        }
-    }
-
-    /// Mark the channel installed so the claim is left in place.
-    fn disarm(mut self) {
-        self.installed = true;
-    }
-}
-
-impl Drop for ReopenClaim<'_> {
-    fn drop(&mut self) {
-        if !self.installed {
-            self.channel.reopen_failed();
-        }
-    }
-}
-
-/// Whether the reply is a successful outcome, an `UNSPECIFIED` status falling
-/// back to its `success` bit.
-fn operation_succeeded(operation: &flex_odbc_proto::OperationResponse) -> bool {
-    match flex_odbc_proto::OperationStatus::try_from(operation.status) {
-        Ok(
-            flex_odbc_proto::OperationStatus::Success
-            | flex_odbc_proto::OperationStatus::SuccessWithInfo,
-        ) => true,
-        Ok(flex_odbc_proto::OperationStatus::NoData | flex_odbc_proto::OperationStatus::Error) => {
-            false
-        }
-        Ok(flex_odbc_proto::OperationStatus::Unspecified) | Err(_) => operation.success,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::Receiver;
@@ -1227,6 +1215,7 @@ mod tests {
         SQL_INVALID_HANDLE, SQL_NTS, SQL_NULL_HANDLE, SQLHANDLE, SQLPOINTER,
     };
     use crate::platform;
+    use crate::sidecar::Sidecar;
 
     fn plan() -> GrpcClientPlan {
         GrpcClientPlan {
@@ -1378,7 +1367,11 @@ mod tests {
         // freeing a connection or statement is a clean no-op, not a leak that
         // posts 08S01 on the surviving environment handle.
         let env = Environment::new();
-        let dbc = Connection::new(crate::odbc::handles::EnvId::from(1), WireConnId::new(0));
+        let dbc = Connection::new(
+            Arc::new(Environment::new()),
+            crate::odbc::handles::DbcId::from(1),
+            WireConnId::new(0),
+        );
         let outcome = env.notify(
             "free_connect",
             &dbc,
@@ -1404,7 +1397,11 @@ mod tests {
             env.default_session.channel.stop_and_take().is_none(),
             "a host-only channel has no sidecar to take"
         );
-        let dbc = Connection::new(crate::odbc::handles::EnvId::from(1), WireConnId::new(0));
+        let dbc = Connection::new(
+            Arc::new(Environment::new()),
+            crate::odbc::handles::DbcId::from(1),
+            WireConnId::new(0),
+        );
         let outcome = env.notify(
             "free_connect",
             &dbc,
@@ -2516,7 +2513,7 @@ mod tests {
     }
 
     fn spawn_free_env_responder(
-        sidecar: Arc<Sidecar>,
+        sidecar: Arc<dyn SidecarClient>,
         requests: Receiver<Request>,
         fail: bool,
     ) -> std::thread::JoinHandle<Vec<Request>> {
@@ -2659,7 +2656,7 @@ mod tests {
             }
             seen
         });
-        env.restore_connections_on(&alt, &restore_sidecar, 0, Duration::from_secs(2))
+        env.restore_connections_on(&alt, restore_sidecar.as_ref(), 0, Duration::from_secs(2))
             .expect("restore");
         let seen = responder.join().expect("responder");
         assert_eq!(seen.len(), 1, "only the bound DBC is re-allocated");
@@ -3141,4 +3138,7 @@ mod tests {
         );
         session.shutdown();
     }
+
+    #[path = "../../weak_restore_tests.rs"]
+    mod weak_restore;
 }

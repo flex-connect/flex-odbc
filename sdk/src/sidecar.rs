@@ -7,6 +7,12 @@
 //!
 //! The environment clones this handle so the registry lock is never held across
 //! a round trip (ADR 0002 decision 3).
+//!
+//! The ODBC domain talks to the sidecar through the object-safe
+//! [`SidecarClient`] trait (implemented by [`Sidecar`]) and establishes a
+//! client from a connection plan through [`SidecarConnector`]
+//! ([`GrpcSidecarConnector`] in production), so domain tests can inject a fake
+//! client without a transport (ADR 0024).
 
 use std::collections::{BTreeSet, VecDeque};
 #[cfg(test)]
@@ -173,6 +179,7 @@ impl From<&HelloResponse> for SidecarCapabilities {
     }
 }
 
+#[allow(unreachable_pub)]
 pub struct Sidecar {
     /// Pending waiters, round-trip slots, and in-flight record, shared with the
     /// reader and writer threads.
@@ -230,6 +237,7 @@ impl PartialEq for NotifyOutcome {
     }
 }
 
+#[allow(unreachable_pub)]
 impl Sidecar {
     /// Connect to the gRPC sidecar the plan names for an environment.
     pub fn connect_grpc(plan: &crate::transport::GrpcClientPlan) -> Result<Self, SidecarError> {
@@ -707,12 +715,168 @@ impl Sidecar {
     }
 }
 
+/// The sidecar session surface the ODBC domain uses. Object-safe; stored as
+/// `Arc<dyn SidecarClient>`.
+pub(crate) trait SidecarClient: Send + Sync + 'static {
+    fn request(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: Option<Duration>,
+    ) -> Result<response::Body, IpcError>;
+    fn request_until(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: CallDeadline,
+    ) -> Result<response::Body, IpcError>;
+    fn request_internal(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: CallDeadline,
+        connection_id: u64,
+    ) -> Result<response::Body, IpcError>;
+    fn notify(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: Option<Instant>,
+        frame: &'static str,
+        report: TeardownFailureReporter,
+    ) -> NotifyOutcome;
+    fn cancel(&self, request_id: u64, target: CancelTarget) -> CancelOutcome;
+    fn shutdown(&self);
+    fn capabilities(&self) -> SidecarCapabilities;
+    fn install_capabilities(&self, capabilities: SidecarCapabilities);
+    fn get_info_values(&self) -> Vec<GetInfoValue>;
+    fn install_get_info_values(&self, values: Vec<GetInfoValue>);
+    fn auth_capabilities(&self) -> AuthCapabilities;
+    #[cfg(test)]
+    fn session_is_dead(&self) -> bool;
+
+    /// Deliver a scripted response to a waiting request in unit tests.
+    #[cfg(test)]
+    fn dispatch_for_test(&self, _response: flex_odbc_proto::Response) {}
+
+    /// Deliver a scripted per-request failure to a waiting request in unit
+    /// tests.
+    #[cfg(test)]
+    fn dispatch_failure_for_test(&self, _error: IpcError) {}
+}
+
+impl SidecarClient for Sidecar {
+    fn request(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: Option<Duration>,
+    ) -> Result<response::Body, IpcError> {
+        Self::request(self, request_id, body, deadline)
+    }
+
+    fn request_until(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: CallDeadline,
+    ) -> Result<response::Body, IpcError> {
+        Self::request_until(self, request_id, body, deadline)
+    }
+
+    fn request_internal(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: CallDeadline,
+        connection_id: u64,
+    ) -> Result<response::Body, IpcError> {
+        Self::request_internal(self, request_id, body, deadline, connection_id)
+    }
+
+    fn notify(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: Option<Instant>,
+        frame: &'static str,
+        report: TeardownFailureReporter,
+    ) -> NotifyOutcome {
+        Self::notify(self, request_id, body, deadline, frame, report)
+    }
+
+    fn cancel(&self, request_id: u64, target: CancelTarget) -> CancelOutcome {
+        Self::cancel(self, request_id, target)
+    }
+
+    fn shutdown(&self) {
+        Self::shutdown(self);
+    }
+
+    fn capabilities(&self) -> SidecarCapabilities {
+        Self::capabilities(self)
+    }
+
+    fn install_capabilities(&self, capabilities: SidecarCapabilities) {
+        Self::install_capabilities(self, capabilities);
+    }
+
+    fn get_info_values(&self) -> Vec<GetInfoValue> {
+        Self::get_info_values(self)
+    }
+
+    fn install_get_info_values(&self, values: Vec<GetInfoValue>) {
+        Self::install_get_info_values(self, values);
+    }
+
+    fn auth_capabilities(&self) -> AuthCapabilities {
+        Self::auth_capabilities(self)
+    }
+
+    #[cfg(test)]
+    fn session_is_dead(&self) -> bool {
+        Self::session_is_dead(self)
+    }
+
+    #[cfg(test)]
+    fn dispatch_for_test(&self, response: flex_odbc_proto::Response) {
+        Self::dispatch_for_test(self, response);
+    }
+
+    #[cfg(test)]
+    fn dispatch_failure_for_test(&self, error: IpcError) {
+        Self::dispatch_failure_for_test(self, error);
+    }
+}
+
+/// Establishes a sidecar client from a resolved connection plan.
+pub(crate) trait SidecarConnector: Send + Sync + 'static {
+    fn connect(
+        &self,
+        plan: &crate::transport::GrpcClientPlan,
+    ) -> Result<Arc<dyn SidecarClient>, SidecarError>;
+}
+
+/// The production connector: acquires (or launches) the gRPC sidecar.
+pub(crate) struct GrpcSidecarConnector;
+
+impl SidecarConnector for GrpcSidecarConnector {
+    fn connect(
+        &self,
+        plan: &crate::transport::GrpcClientPlan,
+    ) -> Result<Arc<dyn SidecarClient>, SidecarError> {
+        let sidecar = crate::launcher::acquire(plan)?;
+        Ok(sidecar as Arc<dyn SidecarClient>)
+    }
+}
+
 /// Test-only entries to the refresh/retry policy.
 ///
 /// The loop and its SQLSTATE mapping live in [`crate::odbc::auth::RetryPolicy`];
 /// these wrappers drive it against an in-process writer so the clone behavior
 /// is observable without a transport.
 #[cfg(test)]
+#[allow(unreachable_pub)]
 impl Sidecar {
     /// The duration-based test entry to the refresh path.
     pub(crate) fn request_with_refresh(
@@ -829,7 +993,7 @@ impl EstablishFailure {
 /// `first_request_id` and the id after it are consumed by the two handshake
 /// frames, so a reopen keeps request numbering monotonic.
 pub(crate) fn run_handshake(
-    sidecar: &Sidecar,
+    sidecar: &dyn SidecarClient,
     first_request_id: u64,
     deadline: Duration,
 ) -> Result<u64, EstablishFailure> {
@@ -1254,7 +1418,7 @@ mod tests {
         let env_id = handles::alloc_env();
         let env = handles::get_env(env_id).expect("environment");
         let sidecar = Arc::new(sidecar);
-        env.install_sidecar(Arc::clone(&sidecar), test_plan(), 0);
+        env.install_sidecar(sidecar.clone(), test_plan(), 0);
         let dbc_id = handles::alloc_dbc(env_id, handles::WireConnId::new(7)).expect("connection");
         let dbc = handles::get_dbc(dbc_id).expect("connection object");
         (env, dbc, sidecar)
@@ -2777,3 +2941,11 @@ mod grpc_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "sidecar_test_support.rs"]
+pub(crate) mod test_support;
+
+#[cfg(test)]
+#[path = "sidecar_seam_tests.rs"]
+mod seam_tests;

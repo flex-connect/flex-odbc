@@ -25,7 +25,7 @@ use super::*;
 /// `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/`SQLDescribeCol`/`SQLColAttribute`
 /// like any other result set.
 fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETURN {
-    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve_connected(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
     clear_statement_diags(&stmt);
@@ -71,7 +71,7 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
     } else {
         handles::UNKNOWN_ROW_COUNT
     };
-    let env = match resolve_env(&stmt, &dbc) {
+    let env = match resolve_env(&dbc) {
         Ok(env) => env,
         Err(return_code) => return return_code,
     };
@@ -137,7 +137,7 @@ fn get_type_info_sidecar(
     stmt_id: usize,
     data_type: SQLSMALLINT,
 ) -> SQLRETURN {
-    let env = match resolve_env(stmt, dbc) {
+    let env = match resolve_env(dbc) {
         Ok(env) => env,
         Err(return_code) => return return_code,
     };

@@ -6,7 +6,7 @@ use crate::odbc::handles;
 use crate::odbc::*;
 use crate::sidecar::env_handshake_deadline;
 
-use super::common::{finish, guard_with_handle};
+use super::common::{DbcCtx, EnvCtx, StmtCtx, finish, guard_with_handle};
 use super::statement::notify_free_stmt;
 
 #[cfg(test)]
@@ -83,11 +83,8 @@ pub(super) unsafe fn alloc_handle_impl(
 
     match handle_type {
         SQL_HANDLE_ENV => {
-            let env_id = handles::alloc_env();
+            let (env_id, env) = handles::alloc_env_object();
             let mut rollback = EnvRollback::new(env_id);
-            let Some(env) = handles::get_env(env_id) else {
-                return SQL_INVALID_HANDLE;
-            };
             #[cfg(test)]
             if panic_after_establish() {
                 panic!("test panic before establish_sidecar");
@@ -106,10 +103,7 @@ pub(super) unsafe fn alloc_handle_impl(
             SQL_SUCCESS
         }
         SQL_HANDLE_DBC => {
-            let Some(env_id) = handles::from_handle(input_handle).map(handles::EnvId::from) else {
-                return SQL_INVALID_HANDLE;
-            };
-            let Some(env) = handles::get_env(env_id) else {
+            let Ok(EnvCtx { env_id, env }) = EnvCtx::resolve(input_handle) else {
                 return SQL_INVALID_HANDLE;
             };
             match alloc_connect(env_id, &env) {
@@ -122,10 +116,7 @@ pub(super) unsafe fn alloc_handle_impl(
             }
         }
         SQL_HANDLE_STMT | SQL_HANDLE_DESC => {
-            let Some(dbc_id) = handles::from_handle(input_handle).map(handles::DbcId::from) else {
-                return SQL_INVALID_HANDLE;
-            };
-            let Some(dbc) = handles::get_dbc(dbc_id) else {
+            let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(input_handle) else {
                 return SQL_INVALID_HANDLE;
             };
             // Diagnostics belong on the parent handle this call operates on.
@@ -137,6 +128,7 @@ pub(super) unsafe fn alloc_handle_impl(
             }
             // Statements and descriptors share the connection's
             // allocation gate and diagnostic behavior.
+            let dbc_id = dbc.handle();
             let allocated = if handle_type == SQL_HANDLE_STMT {
                 handles::alloc_stmt(dbc_id).map(handles::StmtId::get)
             } else {
@@ -199,13 +191,13 @@ pub(super) fn free_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> S
     if panic_on_free() {
         panic!("test panic in free_handle_impl");
     }
-    let Some(id) = handles::from_handle(handle) else {
+    if handles::from_handle(handle).is_none() {
         return SQL_INVALID_HANDLE;
-    };
+    }
 
     match handle_type {
         SQL_HANDLE_DBC => {
-            if let Some(dbc) = handles::get_dbc(handles::DbcId::from(id)) {
+            if let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(handle) {
                 if !handles::lock(dbc.statements()).is_empty() {
                     dbc.diags().set(
                         SqlState::FunctionSequenceError,
@@ -226,7 +218,7 @@ pub(super) fn free_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> S
             }
         }
         SQL_HANDLE_ENV => {
-            if let Some(env) = handles::get_env(handles::EnvId::from(id)) {
+            if let Ok(EnvCtx { env, .. }) = EnvCtx::resolve(handle) {
                 if !handles::lock(env.connections()).is_empty() {
                     env.diags().set(
                         SqlState::FunctionSequenceError,
@@ -244,17 +236,17 @@ pub(super) fn free_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> S
         SQL_HANDLE_STMT => {
             // A statement in `SQL_NEED_DATA` cannot be freed; the handle
             // stays valid so the sequence can continue or be cancelled.
-            if let Some(stmt) = handles::get_stmt(handles::StmtId::from(id))
-                && stmt.has_data_at_execution()
-            {
-                stmt.diags().set(
-                    SqlState::FunctionSequenceError,
-                    0,
-                    "Function sequence error: the statement is in SQL_NEED_DATA",
-                );
-                return SQL_ERROR;
+            if let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(handle) {
+                if stmt.has_data_at_execution() {
+                    stmt.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error: the statement is in SQL_NEED_DATA",
+                    );
+                    return SQL_ERROR;
+                }
+                notify_free_stmt(&stmt);
             }
-            notify_free_stmt(id);
         }
         _ => {}
     }
@@ -323,7 +315,7 @@ mod tests {
         assert_eq!(dbc.connection_id(), handles::WireConnId::new(0));
         assert!(!dbc.is_connected());
         let env = handles::get_env(handles::EnvId::from(env_id(env_handle))).expect("env");
-        assert!(handles::lock(env.connections()).contains(&dbc_id));
+        assert!(handles::lock(env.connections()).contains_key(&dbc_id));
 
         assert_eq!(
             unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc_handle) },

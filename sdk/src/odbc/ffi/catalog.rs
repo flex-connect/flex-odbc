@@ -389,7 +389,7 @@ pub(super) unsafe fn read_filters<C: CatalogCall, E: OdbcText>(
 /// `install_catalog_reply`/`handle_statement_operation`.
 pub(super) fn run_catalog<C: CatalogCall>(cx: StmtCtx, filters: C::Filters) -> SQLRETURN {
     let StmtCtx { stmt_id, stmt, dbc } = cx;
-    let env = match resolve_env(&stmt, &dbc) {
+    let env = match resolve_env(&dbc) {
         Ok(env) => env,
         Err(return_code) => return return_code,
     };

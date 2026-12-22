@@ -12,8 +12,9 @@ use crate::odbc::connect::{
 };
 use crate::odbc::diag::SqlState;
 use crate::odbc::error::OdbcError;
-use crate::odbc::handles::{self, Connection, DbcId, EnvId};
+use crate::odbc::handles::{self, Connection, EnvId};
 use crate::odbc::*;
+use std::sync::Arc;
 
 #[cfg(windows)]
 use std::collections::BTreeMap;
@@ -353,23 +354,20 @@ impl Default for HostConnectionTester {
 impl ConnectionTester for HostConnectionTester {
     fn test(&mut self, request: &TestRequest) -> TestOutcome {
         let connection_string = test_connection_string(request);
-        let env_id = handles::alloc_env();
-        let Some(env) = handles::get_env(env_id) else {
-            return test_failed(None, "could not allocate the test environment");
-        };
+        let (env_id, env) = handles::alloc_env_object();
         if let Err(error) = env.establish_sidecar() {
-            free_test_environment(env_id);
+            free_test_environment(&env);
             return test_failed(None, error.to_string());
         }
 
         match allocate_test_connection(env_id, &env) {
-            Ok(dbc_id) => {
-                let outcome = connect_test_connection(dbc_id, &connection_string);
-                free_test_connection(dbc_id, env_id);
+            Ok(dbc) => {
+                let outcome = connect_test_connection(&dbc, &connection_string);
+                free_test_connection(&dbc, &env);
                 outcome
             }
             Err(outcome) => {
-                free_test_environment(env_id);
+                free_test_environment(&env);
                 outcome
             }
         }
@@ -446,9 +444,9 @@ fn test_connection_string(request: &TestRequest) -> String {
 fn allocate_test_connection(
     env_id: EnvId,
     env: &handles::Environment,
-) -> Result<DbcId, TestOutcome> {
+) -> Result<Arc<Connection>, TestOutcome> {
     alloc_connect(env_id, env)
-        .map(|allocated| allocated.id)
+        .map(|allocated| allocated.dbc)
         .map_err(|error| {
             let _ = finish_alloc_connect_error(env, error);
             test_outcome_from_diagnostics(env.diags())
@@ -456,15 +454,12 @@ fn allocate_test_connection(
 }
 
 #[cfg(windows)]
-fn connect_test_connection(dbc_id: DbcId, connection_string: &str) -> TestOutcome {
-    let Some(dbc) = handles::get_dbc(dbc_id) else {
-        return test_failed(None, "the test connection handle is not available");
-    };
+fn connect_test_connection(dbc: &Connection, connection_string: &str) -> TestOutcome {
     // Never prompt: the dialog already validated the current values, so a
     // NOPROMPT completion check distinguishes a schema failure from the live
     // connection result.
     let forwarded = match plan_connect(
-        &dbc,
+        dbc,
         connection_string,
         SQL_DRIVER_NOPROMPT,
         std::ptr::null_mut(),
@@ -480,7 +475,7 @@ fn connect_test_connection(dbc_id: DbcId, connection_string: &str) -> TestOutcom
             return test_outcome_from_diagnostics(dbc.diags());
         }
     };
-    let (return_code, _) = connect(&dbc, &forwarded, false);
+    let (return_code, _) = connect(dbc, &forwarded, false);
     if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
         return TestOutcome::Success;
     }
@@ -509,6 +504,7 @@ fn test_failed(sql_state: Option<&str>, message: impl Into<String>) -> TestOutco
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::odbc::handles::DbcId;
 
     #[cfg(windows)]
     use std::ffi::OsString;

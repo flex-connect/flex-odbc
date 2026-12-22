@@ -226,6 +226,35 @@ Per-scenario outcome:
 | `registry_uses_typed_ids` | host-only tooling | red: the registry signatures use `usize`/`u64` | **green** |
 | `ffi_and_perf_use_intent_methods` | host-only tooling | red: `ffi/statement.rs` has `statement_id as u64`/`stmt_id as u64` casts and direct `stmt.result`/`dbc.connected` accesses, `tools/perf/src/local.rs` has direct `dbc.connected`/`dbc.ever_connected`/`statement.result` accesses, and other `sdk/src/odbc/` files access `dbc.connected`/`dbc.ever_connected`/`stmt.result` directly | **green** |
 
+## Amendment (ADR 0024, sidecar-client-seam)
+
+ADR 0024 (`docs/adr/0024-sidecar-client-seam.md`) amends the assertions above
+and supersedes them where they conflict; the rest of this spec stands. The
+executable fixture `test-harness/tests/handle_encapsulation.rs` is updated in
+the `sidecar-client-seam` fixture commit:
+
+- `DescriptorParent` becomes a `pub(crate)` enum (not publicly re-exported from
+  `handles`) with `Statement(StmtId)` and `Connection(Arc<Connection>)`
+  variants; the `Connection(DbcId)` assertion above is superseded.
+- `Statement.connection` becomes `Arc<Connection>` (plus its own
+  `handle: StmtId`); `Connection.env` becomes `Arc<Environment>` (plus its own
+  `handle: DbcId`); the `DbcId`/`EnvId` field assertions above are superseded.
+- `Descriptor::explicit` takes `Arc<Connection>`; the `DbcId` assertion above
+  is superseded.
+- `registry::get_stmt_and_dbc` is removed (the FFI context extractor resolves
+  the statement and traverses its explicit parent); the
+  `get_stmt_and_dbc(StmtId)` signature assertion above is superseded.
+- The public re-export list from `ids` is the six newtypes (`StmtId`, `DbcId`,
+  `EnvId`, `DescId`, `WireConnId`, `WireStmtId`); `DescriptorParent` is
+  `pub(crate)` and must not be a plain `pub use`.
+
+The newtype shapes, private-field encapsulation, intent methods, typed registry
+signatures other than `get_stmt_and_dbc`, and the direct-field-access assertions
+above remain unchanged. The new spec
+`docs/test-specs/phase-11/sidecar-client-seam.md` covers the seam traits,
+explicit parent traversal, `Weak` child maps, the removal guard, and the fake
+client/connector.
+
 ## Conflicts / pending
 
 - **Combined findings.** The agreed-findings list G8-22 (A2) as

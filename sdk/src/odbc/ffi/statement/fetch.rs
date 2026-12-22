@@ -347,7 +347,7 @@ pub(super) unsafe fn set_pos(
     operation: SQLUSMALLINT,
     lock_type: SQLUSMALLINT,
 ) -> SQLRETURN {
-    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve_connected(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
     clear_statement_diags(&stmt);
@@ -417,14 +417,7 @@ pub(super) unsafe fn set_pos(
         Vec::new()
     };
 
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags().set(
-            SqlState::UnableToConnect,
-            0,
-            "The environment is not available",
-        );
-        return SQL_ERROR;
-    };
+    let env = dbc.env().clone();
     let query_deadline = stmt.attributes().query_timeout();
     let request_values = values.clone();
     let reply = env.request_with_refresh(
@@ -1197,14 +1190,7 @@ unsafe fn fetch_forward_only(
             break;
         };
 
-        let Some(env) = handles::get_env(dbc.env()) else {
-            stmt.diags().set(
-                SqlState::UnableToConnect,
-                0,
-                "The environment is not available",
-            );
-            return SQL_ERROR;
-        };
+        let env = dbc.env().clone();
         let forward_page = match request_forward_page(stmt, &env, dbc, stmt_id, next_start_row) {
             Ok(result) => result,
             Err(return_code) => return return_code,
@@ -1634,7 +1620,7 @@ unsafe fn fetch_rowset(
     offset: SQLLEN,
     contract: FetchContract,
 ) -> SQLRETURN {
-    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve_connected(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
     clear_statement_diags(&stmt);
@@ -2029,14 +2015,7 @@ unsafe fn fetch_static_remote(
     stmt_id: usize,
     state: &mut StaticFetch<'_>,
 ) -> Result<(), SQLRETURN> {
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags().set(
-            SqlState::UnableToConnect,
-            0,
-            "The environment is not available",
-        );
-        return Err(SQL_ERROR);
-    };
+    let env = dbc.env().clone();
     // A bookmark fetch names its bookmark on the first page request; later
     // pages of the rowset use the absolute start row.
     let mut first_request = true;
@@ -2154,7 +2133,7 @@ pub unsafe extern "system" fn SQLGetData(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve_connected(statement_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -2291,7 +2270,7 @@ pub unsafe extern "system" fn SQLNumResultCols(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve_connected(statement_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
@@ -2473,7 +2452,7 @@ unsafe fn describe_col(
     nullable_ptr: *mut SQLSMALLINT,
     write_name: impl FnOnce(&Column) -> SQLRETURN,
 ) -> SQLRETURN {
-    let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
+    let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve_connected(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
     clear_statement_diags(&stmt);
@@ -2555,10 +2534,9 @@ unsafe fn describe_col(
 
     if !data_type_ptr.is_null() {
         // The ODBC 2.x environment reports the 2.x datetime concise codes.
-        let data_type = handles::get_env(dbc.env()).map_or_else(
-            || saturate_to_smallint(column.type_code),
-            |env| env.sql_type_for_app(saturate_to_smallint(column.type_code)),
-        );
+        let data_type = dbc
+            .env()
+            .sql_type_for_app(saturate_to_smallint(column.type_code));
         // SAFETY: checked non-null above.
         unsafe { *data_type_ptr = data_type };
     }
@@ -2720,7 +2698,7 @@ unsafe fn col_attribute<E: OdbcText>(
     string_length_ptr: *mut SQLSMALLINT,
     numeric_attribute_ptr: *mut SQLLEN,
 ) -> SQLRETURN {
-    let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
+    let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve_connected(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
     clear_statement_diags(&stmt);
@@ -2798,8 +2776,7 @@ unsafe fn col_attribute<E: OdbcText>(
         if field_identifier == SQL_DESC_CONCISE_TYPE
             && let Ok(sql_type) = SQLSMALLINT::try_from(value)
         {
-            let mapped =
-                handles::get_env(dbc.env()).map_or(sql_type, |env| env.sql_type_for_app(sql_type));
+            let mapped = dbc.env().sql_type_for_app(sql_type);
             return SQLLEN::from(mapped);
         }
         value
@@ -2872,7 +2849,7 @@ pub unsafe extern "system" fn SQLRowCount(
         statement_handle,
         || {
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+                let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve_connected(statement_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);

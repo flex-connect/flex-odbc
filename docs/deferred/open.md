@@ -60,12 +60,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: decide whether to add `csharp`/`java-kotlin`/`actions` to the CodeQL matrix, enable GitHub Code Quality, or accept the gap; revisit when the samples ship in a release, a C#/Java sidecar becomes a supported implementation, a C#/Java security issue appears, or CI has budget for a compiled-language CodeQL build.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-static-analysis-coverage-codeql-rust-only`
 
-### DEF-2026-12-18-sidecar-client-seam-adr — Sidecar client seam and explicit handle parents (S6) — open
-- Function: cross-cutting
-- Task: sidecar-client-seam
-- Needed: S6 is ADR-pending: ADR 0024 decides the `SidecarClient`/`SidecarConnector` seam, explicit parent handles, the registry narrowing, and the migration path; implementation follows the ADR.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-sidecar-client-seam-adr`
-
 ### DEF-2026-12-18-server-sdk-router-adr — Server SDK typed router and capability… — open
 - Function: cross-cutting
 - Task: server-sdk-router

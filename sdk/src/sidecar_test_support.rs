@@ -1,0 +1,195 @@
+/// Test doubles for the sidecar client/connector seam (ADR 0024).
+pub(crate) use inner::*;
+
+#[cfg(test)]
+mod inner {
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use flex_odbc_proto::{GetInfoValue, Response, request, response};
+
+    use super::super::{
+        AuthCapabilities, CallDeadline, CancelOutcome, CancelTarget, IpcError, NotifyOutcome,
+        SidecarCapabilities, SidecarClient, SidecarConnector, SidecarError,
+        TeardownFailureReporter,
+    };
+    use crate::session::lock;
+    use crate::transport::GrpcClientPlan;
+
+    /// A scripted, transport-free [`SidecarClient`] for domain tests.
+    pub(crate) struct FakeSidecarClient {
+        replies: std::sync::Mutex<VecDeque<Result<response::Body, IpcError>>>,
+        requests: std::sync::Mutex<Vec<(u64, request::Body)>>,
+        capabilities: std::sync::Mutex<SidecarCapabilities>,
+        info_values: std::sync::Mutex<Vec<GetInfoValue>>,
+        auth_capabilities: std::sync::Mutex<AuthCapabilities>,
+        cancel_outcome: std::sync::Mutex<CancelOutcome>,
+        shutdowns: AtomicUsize,
+        dead: AtomicBool,
+    }
+
+    impl FakeSidecarClient {
+        pub(crate) fn new() -> Self {
+            Self {
+                replies: std::sync::Mutex::new(VecDeque::new()),
+                requests: std::sync::Mutex::new(Vec::new()),
+                capabilities: std::sync::Mutex::new(SidecarCapabilities::default()),
+                info_values: std::sync::Mutex::new(Vec::new()),
+                auth_capabilities: std::sync::Mutex::new(AuthCapabilities::default()),
+                cancel_outcome: std::sync::Mutex::new(CancelOutcome::NoOperation),
+                shutdowns: AtomicUsize::new(0),
+                dead: AtomicBool::new(false),
+            }
+        }
+
+        pub(crate) fn push_reply(&self, body: response::Body) {
+            lock(&self.replies).push_back(Ok(body));
+        }
+
+        pub(crate) fn push_failure(&self, error: IpcError) {
+            lock(&self.replies).push_back(Err(error));
+        }
+
+        pub(crate) fn set_cancel_outcome(&self, outcome: CancelOutcome) {
+            *lock(&self.cancel_outcome) = outcome;
+        }
+
+        pub(crate) fn set_auth_capabilities(&self, auth: AuthCapabilities) {
+            *lock(&self.auth_capabilities) = auth;
+        }
+
+        pub(crate) fn shutdown_count(&self) -> usize {
+            self.shutdowns.load(Ordering::SeqCst)
+        }
+
+        pub(crate) fn requests(&self) -> Vec<(u64, request::Body)> {
+            lock(&self.requests).clone()
+        }
+
+        fn record(&self, request_id: u64, body: request::Body) {
+            lock(&self.requests).push((request_id, body));
+        }
+
+        fn reply(&self) -> Result<response::Body, IpcError> {
+            lock(&self.replies)
+                .pop_front()
+                .unwrap_or(Err(IpcError::Closed))
+        }
+    }
+
+    impl SidecarClient for FakeSidecarClient {
+        fn request(
+            &self,
+            request_id: u64,
+            body: request::Body,
+            _deadline: Option<Duration>,
+        ) -> Result<response::Body, IpcError> {
+            self.record(request_id, body);
+            self.reply()
+        }
+
+        fn request_until(
+            &self,
+            request_id: u64,
+            body: request::Body,
+            _deadline: CallDeadline,
+        ) -> Result<response::Body, IpcError> {
+            self.record(request_id, body);
+            self.reply()
+        }
+
+        fn request_internal(
+            &self,
+            request_id: u64,
+            body: request::Body,
+            _deadline: CallDeadline,
+            _connection_id: u64,
+        ) -> Result<response::Body, IpcError> {
+            self.record(request_id, body);
+            self.reply()
+        }
+
+        fn notify(
+            &self,
+            request_id: u64,
+            body: request::Body,
+            _deadline: Option<Instant>,
+            _frame: &'static str,
+            _report: TeardownFailureReporter,
+        ) -> NotifyOutcome {
+            self.record(request_id, body);
+            NotifyOutcome::Sent
+        }
+
+        fn cancel(&self, _request_id: u64, _target: CancelTarget) -> CancelOutcome {
+            lock(&self.cancel_outcome).clone()
+        }
+
+        fn shutdown(&self) {
+            self.shutdowns.fetch_add(1, Ordering::SeqCst);
+            self.dead.store(true, Ordering::SeqCst);
+        }
+
+        fn capabilities(&self) -> SidecarCapabilities {
+            lock(&self.capabilities).clone()
+        }
+
+        fn install_capabilities(&self, capabilities: SidecarCapabilities) {
+            *lock(&self.capabilities) = capabilities;
+        }
+
+        fn get_info_values(&self) -> Vec<GetInfoValue> {
+            lock(&self.info_values).clone()
+        }
+
+        fn install_get_info_values(&self, values: Vec<GetInfoValue>) {
+            *lock(&self.info_values) = values;
+        }
+
+        fn auth_capabilities(&self) -> AuthCapabilities {
+            *lock(&self.auth_capabilities)
+        }
+
+        fn session_is_dead(&self) -> bool {
+            self.dead.load(Ordering::SeqCst)
+        }
+
+        fn dispatch_for_test(&self, response: Response) {
+            if let Some(body) = response.body {
+                self.push_reply(body);
+            }
+        }
+
+        fn dispatch_failure_for_test(&self, error: IpcError) {
+            self.push_failure(error);
+        }
+    }
+
+    /// A connector that returns one shared fake client and records each plan.
+    pub(crate) struct FakeSidecarConnector {
+        client: Arc<dyn SidecarClient>,
+        plans: std::sync::Mutex<Vec<GrpcClientPlan>>,
+    }
+
+    impl FakeSidecarConnector {
+        pub(crate) fn new(client: Arc<dyn SidecarClient>) -> Self {
+            Self {
+                client,
+                plans: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        pub(crate) fn plans(&self) -> Vec<GrpcClientPlan> {
+            lock(&self.plans).clone()
+        }
+    }
+
+    impl SidecarConnector for FakeSidecarConnector {
+        fn connect(&self, plan: &GrpcClientPlan) -> Result<Arc<dyn SidecarClient>, SidecarError> {
+            lock(&self.plans).push(plan.clone());
+            Ok(Arc::clone(&self.client))
+        }
+    }
+}

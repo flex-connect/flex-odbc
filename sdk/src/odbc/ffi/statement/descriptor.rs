@@ -6,18 +6,25 @@ use super::*;
 fn associated_statement(
     desc: &crate::odbc::descriptor::Descriptor,
 ) -> Option<std::sync::Arc<handles::Statement>> {
-    if let Some(stmt) = desc.parent().statement().and_then(handles::get_stmt) {
+    if let Some(stmt_id) = desc.parent().statement() {
+        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(handles::to_handle(stmt_id.get())) else {
+            return None;
+        };
         return Some(stmt);
     }
-    let dbc = desc.parent().connection().and_then(handles::get_dbc)?;
-    let ids: Vec<usize> = {
-        let statements = handles::lock(dbc.statements());
-        statements.iter().copied().collect()
+    let dbc_id = desc.parent().connection()?;
+    let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(handles::to_handle(dbc_id.get())) else {
+        return None;
     };
-    for id in ids {
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(id)) else {
+    let siblings: Vec<std::sync::Weak<handles::Statement>> =
+        handles::lock(dbc.statements()).values().cloned().collect();
+    for weak in siblings {
+        let Some(stmt) = weak.upgrade() else {
             continue;
         };
+        if !handles::is_live(stmt.handle().get()) {
+            continue;
+        }
         if std::ptr::eq(std::sync::Arc::as_ptr(&stmt.effective_ard()), desc)
             || std::ptr::eq(std::sync::Arc::as_ptr(&stmt.effective_apd()), desc)
         {
@@ -25,6 +32,17 @@ fn associated_statement(
         }
     }
     None
+}
+
+/// The implicit descriptor's parent statement, resolved from its explicit
+/// parent token through the FFI statement context.
+fn parent_statement(
+    desc: &crate::odbc::descriptor::Descriptor,
+) -> Option<std::sync::Arc<handles::Statement>> {
+    let stmt_id = desc.parent().statement()?;
+    StmtCtx::resolve(handles::to_handle(stmt_id.get()))
+        .ok()
+        .map(|ctx| ctx.stmt)
 }
 
 /// Return `SQL_ERROR`/`HY010` when the descriptor's associated statement is in
@@ -54,7 +72,8 @@ fn descriptor_need_data_gate(desc: &crate::odbc::descriptor::Descriptor) -> Opti
 /// statement handle of its own.
 fn reset_implicit_statement_row_count(desc: &crate::odbc::descriptor::Descriptor) {
     if desc.kind().is_some()
-        && let Some(stmt) = desc.parent().statement().and_then(handles::get_stmt)
+        && let Some(stmt_id) = desc.parent().statement()
+        && let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(handles::to_handle(stmt_id.get()))
     {
         stmt.reset_diag_row_count();
     }
@@ -192,10 +211,7 @@ struct DescFieldRequest {
 /// width (or `request.buffer_length` bytes for a character field), and
 /// `request.string_length_pointer` must be null or writable.
 unsafe fn get_desc_field(request: DescFieldRequest) -> SQLRETURN {
-    let Some(desc_id) = handles::from_handle(request.descriptor_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
+    let Ok(DescCtx { desc, .. }) = DescCtx::resolve(request.descriptor_handle) else {
         return SQL_INVALID_HANDLE;
     };
     reset_implicit_statement_row_count(&desc);
@@ -203,9 +219,7 @@ unsafe fn get_desc_field(request: DescFieldRequest) -> SQLRETURN {
     // posts its diagnostics on the parent statement, where the reference says
     // SQLGetDiagRec reads them. A standalone explicit descriptor has no
     // statement handle, so it keeps its own sink.
-    let statement = desc
-        .kind()
-        .and_then(|_| desc.parent().statement().and_then(handles::get_stmt));
+    let statement = desc.kind().and_then(|_| parent_statement(&desc));
     let diags = match &statement {
         Some(stmt) => stmt.diags(),
         None => &desc.diags,
@@ -248,10 +262,7 @@ unsafe fn get_desc_field(request: DescFieldRequest) -> SQLRETURN {
     // The state check precedes the record-count check: an empty IRD before
     // prepare reports HY007 rather than a bare SQL_NO_DATA.
     if !bookmark && desc.kind() == Some(DescriptorKind::Ird) {
-        let prepared_or_executed = desc
-            .parent()
-            .statement()
-            .and_then(handles::get_stmt)
+        let prepared_or_executed = parent_statement(&desc)
             .is_some_and(|stmt| stmt.is_prepared() || stmt.row_count().is_some());
         if !prepared_or_executed {
             diags.set(
@@ -336,7 +347,7 @@ fn get_desc_bookmark_mode(
 ) -> Result<BookmarkMode, SQLRETURN> {
     match desc.kind() {
         Some(DescriptorKind::Ird) => {
-            let Some(stmt) = desc.parent().statement().and_then(handles::get_stmt) else {
+            let Some(stmt) = parent_statement(desc) else {
                 diags.set(
                     SqlState::AssociatedStatementNotPrepared,
                     0,
@@ -624,10 +635,7 @@ unsafe fn get_desc_rec<E: OdbcText>(
     scale_pointer: *mut SQLSMALLINT,
     nullable_pointer: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    let Some(desc_id) = handles::from_handle(descriptor_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
+    let Ok(DescCtx { desc, .. }) = DescCtx::resolve(descriptor_handle) else {
         return SQL_INVALID_HANDLE;
     };
     reset_implicit_statement_row_count(&desc);
@@ -654,7 +662,7 @@ unsafe fn get_desc_rec<E: OdbcText>(
     if bookmark {
         match desc.kind() {
             Some(DescriptorKind::Ird) => {
-                let Some(stmt) = desc.parent().statement().and_then(handles::get_stmt) else {
+                let Some(stmt) = parent_statement(&desc) else {
                     desc.diags.set(
                         SqlState::AssociatedStatementNotPrepared,
                         0,
@@ -698,10 +706,7 @@ unsafe fn get_desc_rec<E: OdbcText>(
     // statement returns to idle on SQLCloseCursor, so it also reports HY007.
     // The state check precedes the record-count check.
     if !bookmark && desc.kind() == Some(DescriptorKind::Ird) {
-        let prepared_or_executed = desc
-            .parent()
-            .statement()
-            .and_then(handles::get_stmt)
+        let prepared_or_executed = parent_statement(&desc)
             .is_some_and(|stmt| stmt.is_prepared() || stmt.row_count().is_some());
         if !prepared_or_executed {
             desc.diags.set(
@@ -850,10 +855,7 @@ fn set_desc_rec(
     string_length_pointer: *mut SQLLEN,
     indicator_pointer: *mut SQLLEN,
 ) -> SQLRETURN {
-    let Some(desc_id) = handles::from_handle(descriptor_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
+    let Ok(DescCtx { desc, .. }) = DescCtx::resolve(descriptor_handle) else {
         return SQL_INVALID_HANDLE;
     };
     reset_implicit_statement_row_count(&desc);
@@ -1012,16 +1014,18 @@ pub unsafe extern "system" fn SQLCopyDesc(
 /// Both handles resolve through the registry, so the four statement-owned
 /// implicit descriptor tokens are accepted alongside explicit descriptors.
 fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLRETURN {
-    let Some(source_id) = handles::from_handle(source_desc_handle) else {
+    let Ok(DescCtx {
+        desc: source,
+        desc_id: source_id,
+    }) = DescCtx::resolve(source_desc_handle)
+    else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(target_id) = handles::from_handle(target_desc_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(source) = handles::get_desc(handles::DescId::from(source_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(target) = handles::get_desc(handles::DescId::from(target_id)) else {
+    let Ok(DescCtx {
+        desc: target,
+        desc_id: target_id,
+    }) = DescCtx::resolve(target_desc_handle)
+    else {
         return SQL_INVALID_HANDLE;
     };
     reset_implicit_statement_row_count(&target);
@@ -1045,10 +1049,7 @@ fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLR
     // An IRD source needs a prepared or executed statement. An IPD source has
     // no such gate.
     if source.kind() == Some(DescriptorKind::Ird) {
-        let prepared_or_executed = source
-            .parent()
-            .statement()
-            .and_then(handles::get_stmt)
+        let prepared_or_executed = parent_statement(&source)
             .is_some_and(|stmt| stmt.is_prepared() || stmt.row_count().is_some());
         if !prepared_or_executed {
             target.diags.set(
@@ -1085,10 +1086,7 @@ unsafe fn set_desc_field(
     buffer_length: SQLINTEGER,
     text_width: DescriptorTextWidth,
 ) -> SQLRETURN {
-    let Some(desc_id) = handles::from_handle(descriptor_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
+    let Ok(DescCtx { desc, .. }) = DescCtx::resolve(descriptor_handle) else {
         return SQL_INVALID_HANDLE;
     };
     reset_implicit_statement_row_count(&desc);

@@ -48,14 +48,11 @@ pub(crate) fn config_for_object(object: &HandleObject) -> Option<Arc<TraceConfig
     match object {
         HandleObject::Env(env) => env.trace_config(),
         HandleObject::Dbc(dbc) => dbc.trace_config(),
-        HandleObject::Stmt(stmt) => handles::get_dbc(stmt.connection())?.trace_config(),
+        HandleObject::Stmt(stmt) => stmt.connection().trace_config(),
         HandleObject::Desc(desc) => match desc.parent() {
-            handles::DescriptorParent::Connection(dbc_id) => {
-                handles::get_dbc(dbc_id)?.trace_config()
-            }
+            handles::DescriptorParent::Connection(dbc) => dbc.trace_config(),
             handles::DescriptorParent::Statement(stmt_id) => {
-                let stmt = handles::get_stmt(stmt_id)?;
-                handles::get_dbc(stmt.connection())?.trace_config()
+                handles::get_stmt(stmt_id)?.connection().trace_config()
             }
         },
     }

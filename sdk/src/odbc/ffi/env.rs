@@ -9,7 +9,7 @@ use crate::sidecar::env_handshake_deadline;
 #[cfg(test)]
 use crate::sidecar::{ENV_HANDSHAKE_TIMEOUT, ENV_HANDSHAKE_TIMEOUT_OVERRIDE};
 
-use super::common::{guard, guard_with_handle, handle_operation, operation_succeeded};
+use super::common::{EnvCtx, guard, guard_with_handle, handle_operation, operation_succeeded};
 
 /// Set an environment attribute.
 ///
@@ -42,10 +42,7 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
         environment_handle,
         || {
             guard_with_handle(SQL_HANDLE_ENV, environment_handle, || {
-                let Some(env_id) = handles::from_handle(environment_handle) else {
-                    return SQL_INVALID_HANDLE;
-                };
-                let Some(env) = handles::get_env(handles::EnvId::from(env_id)) else {
+                let Ok(EnvCtx { env, .. }) = EnvCtx::resolve(environment_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
                 env.diags().clear();
@@ -190,10 +187,7 @@ pub unsafe extern "system" fn SQLGetEnvAttr(
         environment_handle,
         || {
             guard_with_handle(SQL_HANDLE_ENV, environment_handle, || {
-                let Some(env_id) = handles::from_handle(environment_handle) else {
-                    return SQL_INVALID_HANDLE;
-                };
-                let Some(env) = handles::get_env(handles::EnvId::from(env_id)) else {
+                let Ok(EnvCtx { env, .. }) = EnvCtx::resolve(environment_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
                 env.diags().clear();

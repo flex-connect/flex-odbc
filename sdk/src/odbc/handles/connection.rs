@@ -1,8 +1,8 @@
 //! Connection handle.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use flex_odbc_proto::{DisconnectRequest, FreeConnectRequest, request, set_attribute_request};
 
@@ -16,16 +16,20 @@ use crate::odbc::{
 };
 use crate::sync::MutexExt;
 
-use super::ids::{EnvId, WireConnId};
+use super::env::Environment;
+use super::ids::{DbcId, WireConnId};
+use super::statement::Statement;
 
 pub struct Connection {
-    env: EnvId,
+    env: Arc<Environment>,
+    /// This connection's registry token.
+    handle: DbcId,
     /// Identifier assigned by the sidecar for this connection object.
     ///
     /// Re-allocated when an idle-closed channel is re-established.
     connection_id: AtomicU64,
     /// Statements allocated under this connection.
-    statements: Mutex<HashSet<usize>>,
+    statements: Mutex<HashMap<usize, Weak<Statement>>>,
     /// Explicit descriptors allocated under this connection.
     descriptors: Mutex<HashSet<usize>>,
     connected: AtomicBool,
@@ -87,19 +91,30 @@ struct DbmsCache {
 
 impl Connection {
     #[cfg(test)]
-    pub(super) fn new(env: EnvId, connection_id: WireConnId) -> Self {
-        Self::new_with_session(env, connection_id, None)
+    pub(crate) fn new(env: Arc<Environment>, handle: DbcId, connection_id: WireConnId) -> Self {
+        Self::new_with_session(env, handle, connection_id, None)
     }
 
-    pub(super) fn new_with_session(
-        env: EnvId,
+    #[cfg(test)]
+    pub(crate) fn for_test(token: usize) -> Arc<Self> {
+        Arc::new(Self::new(
+            Arc::new(Environment::new()),
+            DbcId::from(token),
+            WireConnId::new(1),
+        ))
+    }
+
+    pub(crate) fn new_with_session(
+        env: Arc<Environment>,
+        handle: DbcId,
         connection_id: WireConnId,
         session: Option<Arc<super::env::Session>>,
     ) -> Self {
         Self {
             env,
+            handle,
             connection_id: AtomicU64::new(connection_id.get()),
-            statements: Mutex::new(HashSet::new()),
+            statements: Mutex::new(HashMap::new()),
             descriptors: Mutex::new(HashSet::new()),
             connected: AtomicBool::new(false),
             ever_connected: AtomicBool::new(false),
@@ -133,7 +148,7 @@ impl Connection {
         if let Some(session) = self.bound_session() {
             return Some(session);
         }
-        super::registry::get_env(self.env).map(|env| env.default_session())
+        Some(self.env.default_session())
     }
 
     /// Record a successfully forwarded pre-connect attribute for replay.
@@ -208,8 +223,13 @@ impl Connection {
     }
 
     /// The environment this connection belongs to.
-    pub fn env(&self) -> EnvId {
-        self.env
+    pub(crate) fn env(&self) -> &Arc<Environment> {
+        &self.env
+    }
+
+    /// This connection's registry token.
+    pub(crate) fn handle(&self) -> DbcId {
+        self.handle
     }
 
     /// The sidecar-assigned connection identifier, or 0 when the environment
@@ -250,7 +270,7 @@ impl Connection {
     }
 
     /// Statements allocated under this connection.
-    pub fn statements(&self) -> &Mutex<HashSet<usize>> {
+    pub(crate) fn statements(&self) -> &Mutex<HashMap<usize, Weak<Statement>>> {
         &self.statements
     }
 
@@ -327,9 +347,7 @@ impl Connection {
         if self.connection_id().get() == 0 {
             return;
         }
-        let Some(env) = super::registry::get_env(self.env) else {
-            return;
-        };
+        let env = &self.env;
         let session = env.session_for_dbc(self);
         let teardown_deadline = Some(super::TEARDOWN_TIMEOUT);
         if self.take_connected() {
@@ -493,11 +511,17 @@ impl Drop for ConnectWindowGuard<'_> {
 #[cfg(test)]
 mod tests {
     use super::Connection;
-    use crate::odbc::handles::ids::{EnvId, WireConnId};
+    use crate::odbc::handles::env::Environment;
+    use crate::odbc::handles::ids::{DbcId, WireConnId};
+    use std::sync::Arc;
 
     #[test]
     fn dbms_cache_set_reuse_and_clear() {
-        let connection = Connection::new(EnvId::from(1), WireConnId::new(1));
+        let connection = Connection::new(
+            Arc::new(Environment::new()),
+            DbcId::from(1),
+            WireConnId::new(1),
+        );
         assert_eq!(connection.cached_dbms(), None);
 
         connection.cache_dbms("Microsoft SQL Server", "16.00.4245");

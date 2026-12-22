@@ -5,7 +5,7 @@ use crate::odbc::handles::{self, HandleObject};
 use crate::odbc::*;
 use crate::platform::encode_ansi;
 
-use super::common::guard_with_handle;
+use super::common::{DbcCtx, DescCtx, EnvCtx, StmtCtx, guard_with_handle};
 use super::strings::{write_bytes, write_wide_output_string, write_wide_output_string_bytes};
 
 const SQL_DIAG_RETURNCODE: SQLSMALLINT = 1;
@@ -75,22 +75,21 @@ fn is_defined_diag_identifier(identifier: SQLSMALLINT) -> bool {
 /// to. An environment handle has no connection; a statement or descriptor
 /// inherits its connection's identity.
 fn connection_identity(object: &HandleObject) -> (String, String) {
-    let dbc_id = match object {
+    let dbc = match object {
         HandleObject::Env(_) => return (String::new(), String::new()),
         HandleObject::Dbc(dbc) => return (dbc.connection_name(), dbc.server_name()),
-        HandleObject::Stmt(stmt) => stmt.connection(),
+        HandleObject::Stmt(stmt) => std::sync::Arc::clone(stmt.connection()),
         HandleObject::Desc(desc) => match desc.parent() {
-            handles::DescriptorParent::Connection(id) => id,
-            handles::DescriptorParent::Statement(stmt_id) => match handles::get_stmt(stmt_id) {
-                Some(stmt) => stmt.connection(),
-                None => return (String::new(), String::new()),
-            },
+            handles::DescriptorParent::Connection(dbc) => std::sync::Arc::clone(&dbc),
+            handles::DescriptorParent::Statement(stmt_id) => {
+                match StmtCtx::resolve(handles::to_handle(stmt_id.get())) {
+                    Ok(ctx) => ctx.dbc,
+                    Err(_) => return (String::new(), String::new()),
+                }
+            }
         },
     };
-    match handles::get_dbc(dbc_id) {
-        Some(dbc) => (dbc.connection_name(), dbc.server_name()),
-        None => (String::new(), String::new()),
-    }
+    (dbc.connection_name(), dbc.server_name())
 }
 
 /// The document ODBC 3.0 names as the class origin when the sidecar does not
@@ -715,15 +714,14 @@ fn with_diags<T>(
     handle: SQLHANDLE,
     use_object: impl FnOnce(&HandleObject) -> T,
 ) -> Option<T> {
-    let id = handles::from_handle(handle)?;
-    let object: HandleObject = handles::get(id)?;
-    match (handle_type, &object) {
-        (SQL_HANDLE_ENV, HandleObject::Env(_))
-        | (SQL_HANDLE_DBC, HandleObject::Dbc(_))
-        | (SQL_HANDLE_STMT, HandleObject::Stmt(_))
-        | (SQL_HANDLE_DESC, HandleObject::Desc(_)) => Some(use_object(&object)),
-        _ => None,
-    }
+    let object = match handle_type {
+        SQL_HANDLE_ENV => HandleObject::Env(EnvCtx::resolve(handle).ok()?.env),
+        SQL_HANDLE_DBC => HandleObject::Dbc(DbcCtx::resolve(handle).ok()?.dbc),
+        SQL_HANDLE_STMT => HandleObject::Stmt(StmtCtx::resolve(handle).ok()?.stmt),
+        SQL_HANDLE_DESC => HandleObject::Desc(DescCtx::resolve(handle).ok()?.desc),
+        _ => return None,
+    };
+    Some(use_object(&object))
 }
 
 #[cfg(test)]
