@@ -3122,8 +3122,13 @@ From the SQLGetInfo page, `SQL_GETDATA_EXTENSIONS`:
 - A forward-only cursor with rowset size greater than 1 stays
   `SQL_ERROR`/`HY109`. Rowset size 1 is unchanged.
 - A positioned row that was deleted through `SQLSetPos` or could not be
-  fetched is `SQL_ERROR`/`HY109` (reference HY109 row). Deleting another row of
-  the rowset leaves the positioned row readable.
+  fetched is `SQL_ERROR`/`HY109` (reference HY109 row). Every `SQLSetPos`
+  operation positions the cursor on `RowNumber` ("All operations position the
+  cursor on the row specified by *RowNumber*"), so deleting or updating another
+  row of the rowset makes that row the positioned row: after
+  `SQLSetPos(SQL_DELETE, RowNumber)` the deleted row is positioned and
+  `SQLGetData` is `SQL_ERROR`/`HY109`; after `SQLSetPos(SQL_UPDATE, RowNumber)`
+  the updated row is positioned and `SQLGetData` reads its refreshed value.
 - The consumed-column (`SQL_NO_DATA`), `24000` (before the first fetch or past
   the end), and `07009` rules are unchanged.
 
@@ -3143,7 +3148,7 @@ static snapshot returns six rows, ids 1-6, with 1-based bookmarks):
 | `get_data_block_rowset_consumed_column_is_no_data` | static, rowset 2, `NEXT`, read column 1 twice | first `SQL_SUCCESS`; second `SQL_NO_DATA` |
 | `get_data_block_rowset_forward_only_is_hy109` | forward-only, rowset 2, `SQLFetch` | `SQL_ERROR`/`HY109` |
 | `get_data_block_rowset_deleted_row_is_hy109` | static, rowset 2, `NEXT`, `SQLSetPos(SQL_DELETE, 1)` | `SQLGetData(1)` = `SQL_ERROR`/`HY109` |
-| `get_data_block_rowset_deleted_other_row_reads_positioned_row` | static, rowset 2, `NEXT`, `SQLSetPos(SQL_DELETE, 2)` | `SQLGetData(1)` = `SQL_SUCCESS`, "1" |
+| `get_data_block_rowset_deleted_other_row_is_hy109` | static, rowset 2, `NEXT`, `SQLSetPos(SQL_DELETE, 2)` | `SQLGetData(1)` = `SQL_ERROR`/`HY109` (deleting row 2 positions the cursor on the deleted row 2) |
 | `get_data_block_rowset_before_fetch_and_past_end_is_24000` | static, rowset 2, before first fetch; then fetch past the end | `SQL_ERROR`/`24000` both |
 
 ### Replay plan

@@ -1273,9 +1273,11 @@ fn get_data_block_rowset_deleted_row_is_hy109() {
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
 }
 
-/// Deleting another row of the rowset leaves the positioned row readable.
+/// Deleting another row of the rowset positions the cursor on that deleted
+/// row, so `SQLGetData` is `HY109` (every `SQLSetPos` operation positions the
+/// cursor on `RowNumber`; ADR 0010 decisions 13 and 15).
 #[test]
-fn get_data_block_rowset_deleted_other_row_reads_positioned_row() {
+fn get_data_block_rowset_deleted_other_row_is_hy109() {
     let sidecar = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
@@ -1301,10 +1303,9 @@ fn get_data_block_rowset_deleted_other_row_reads_positioned_row() {
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
 
-    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 32);
-    assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(text.as_deref(), Some("1"));
-    assert_eq!(indicator, Some(1));
+    let (return_code, _, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY109", "deleted positioned row");
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
