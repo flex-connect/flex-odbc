@@ -21,14 +21,15 @@ const NEWTYPES: [&str; 6] = [
     "WireStmtId",
 ];
 
-const IDS_REEXPORTS: [&str; 7] = [
+// ADR 0024 narrows `DescriptorParent` to `pub(crate)` and stops publicly
+// re-exporting it; the six newtypes stay publicly re-exported.
+const IDS_REEXPORTS: [&str; 6] = [
     "StmtId",
     "DbcId",
     "EnvId",
     "DescId",
     "WireConnId",
     "WireStmtId",
-    "DescriptorParent",
 ];
 
 fn repo_root() -> PathBuf {
@@ -531,29 +532,9 @@ struct UseImport {
 }
 
 fn is_pub_before(tokens: &[String], use_index: usize) -> bool {
-    if use_index == 0 {
-        return false;
-    }
-    let previous = &tokens[use_index - 1];
-    if previous == "pub" {
-        return true;
-    }
-    if previous == ")" {
-        let mut depth = 1usize;
-        let mut index = use_index - 1;
-        while index > 0 {
-            index -= 1;
-            if tokens[index] == ")" {
-                depth += 1;
-            } else if tokens[index] == "(" {
-                depth -= 1;
-                if depth == 0 {
-                    return index > 0 && tokens[index - 1] == "pub";
-                }
-            }
-        }
-    }
-    false
+    // Only a plain `pub use` is a public re-export; `pub(crate) use` and
+    // `pub(super) use` are crate-internal (ADR 0024 narrows `DescriptorParent`).
+    use_index > 0 && tokens[use_index - 1] == "pub"
 }
 
 fn parse_use_tree(
@@ -1475,9 +1456,11 @@ fn ids_module_defines_handle_and_wire_newtypes() {
                     let statement_ok = variants
                         .get("Statement")
                         .is_some_and(|payload| payload.len() == 1 && payload[0] == "StmtId");
+                    // ADR 0024: the explicit-descriptor parent holds the
+                    // resolved connection, not its token.
                     let connection_ok = variants
                         .get("Connection")
-                        .is_some_and(|payload| payload.len() == 1 && payload[0] == "DbcId");
+                        .is_some_and(|payload| payload.join("") == "Arc<Connection>");
                     if !statement_ok {
                         failures.push(
                             "sdk/src/odbc/handles/ids.rs: DescriptorParent must have a `Statement(StmtId)` variant"
@@ -1486,7 +1469,7 @@ fn ids_module_defines_handle_and_wire_newtypes() {
                     }
                     if !connection_ok {
                         failures.push(
-                            "sdk/src/odbc/handles/ids.rs: DescriptorParent must have a `Connection(DbcId)` variant"
+                            "sdk/src/odbc/handles/ids.rs: DescriptorParent must have a `Connection(Arc<Connection>)` variant"
                                 .to_string(),
                         );
                     }
@@ -1532,6 +1515,15 @@ fn ids_module_defines_handle_and_wire_newtypes() {
                         "sdk/src/odbc/handles/mod.rs must re-export {item} from ids"
                     ));
                 }
+            }
+            // ADR 0024: DescriptorParent is `pub(crate)` and not publicly
+            // re-exported from `handles`.
+            if names.contains("DescriptorParent") || (glob && ids_defs.contains("DescriptorParent"))
+            {
+                failures.push(
+                    "sdk/src/odbc/handles/mod.rs must not publicly re-export DescriptorParent"
+                        .to_string(),
+                );
             }
         }
         Err(error) => failures.push(error),
@@ -1622,13 +1614,23 @@ fn handle_structs_encapsulate_their_fields() {
 
     match find_struct_file(&handles_dir, "Statement") {
         Some(path) => match struct_fields(&path, "Statement") {
-            Ok(fields) => match fields.get("connection") {
-                Some(ty) if simple_type_is(ty, "DbcId") => {}
-                Some(ty) => {
-                    failures.push(format!("Statement.connection must be DbcId, found {ty}"))
+            Ok(fields) => {
+                // ADR 0024: explicit parent reference plus own handle token.
+                match fields.get("connection") {
+                    Some(ty) if ty == "Arc<Connection>" => {}
+                    Some(ty) => failures.push(format!(
+                        "Statement.connection must be Arc<Connection>, found {ty}"
+                    )),
+                    None => failures.push("Statement must have a `connection` field".to_string()),
                 }
-                None => failures.push("Statement must have a `connection` field".to_string()),
-            },
+                match fields.get("handle") {
+                    Some(ty) if simple_type_is(ty, "StmtId") => {}
+                    Some(ty) => {
+                        failures.push(format!("Statement.handle must be StmtId, found {ty}"))
+                    }
+                    None => failures.push("Statement must have a `handle` field".to_string()),
+                }
+            }
             Err(error) => failures.push(error),
         },
         None => failures.push("sdk/src/odbc/handles: struct Statement not found".to_string()),
@@ -1636,11 +1638,23 @@ fn handle_structs_encapsulate_their_fields() {
 
     match find_struct_file(&handles_dir, "Connection") {
         Some(path) => match struct_fields(&path, "Connection") {
-            Ok(fields) => match fields.get("env") {
-                Some(ty) if simple_type_is(ty, "EnvId") => {}
-                Some(ty) => failures.push(format!("Connection.env must be EnvId, found {ty}")),
-                None => failures.push("Connection must have an `env` field".to_string()),
-            },
+            Ok(fields) => {
+                // ADR 0024: explicit parent reference plus own handle token.
+                match fields.get("env") {
+                    Some(ty) if ty == "Arc<Environment>" => {}
+                    Some(ty) => failures.push(format!(
+                        "Connection.env must be Arc<Environment>, found {ty}"
+                    )),
+                    None => failures.push("Connection must have an `env` field".to_string()),
+                }
+                match fields.get("handle") {
+                    Some(ty) if simple_type_is(ty, "DbcId") => {}
+                    Some(ty) => {
+                        failures.push(format!("Connection.handle must be DbcId, found {ty}"))
+                    }
+                    None => failures.push("Connection must have a `handle` field".to_string()),
+                }
+            }
             Err(error) => failures.push(error),
         },
         None => failures.push("sdk/src/odbc/handles: struct Connection not found".to_string()),
@@ -1714,9 +1728,10 @@ fn handle_structs_encapsulate_their_fields() {
     }
     match descriptor_sigs.get("explicit") {
         Some(sig) => {
-            if sig.params.len() != 1 || !simple_type_is(&sig.params[0], "DbcId") {
+            // ADR 0024: the explicit descriptor holds its parent connection.
+            if sig.params.len() != 1 || sig.params[0] != "Arc<Connection>" {
                 failures.push(format!(
-                    "Descriptor::explicit must take DbcId, found params {:?}",
+                    "Descriptor::explicit must take Arc<Connection>, found params {:?}",
                     sig.params
                 ));
             }
@@ -1837,11 +1852,15 @@ fn registry_uses_typed_ids() {
         ("get_dbc", "DbcId"),
         ("get_stmt", "StmtId"),
         ("get_desc", "DescId"),
-        ("get_stmt_and_dbc", "StmtId"),
         ("free_statements", "DbcId"),
         ("free_descriptors", "DbcId"),
     ] {
         check_params(name, &[expected], &mut failures);
+    }
+    // ADR 0024 removes get_stmt_and_dbc: the FFI context extractor resolves
+    // the statement once and traverses its explicit parent connection.
+    if sigs.contains_key("get_stmt_and_dbc") {
+        failures.push("registry.rs: get_stmt_and_dbc must be removed".to_string());
     }
 
     assert!(
