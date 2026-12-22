@@ -961,9 +961,11 @@ field that is unset is the application's null pointer (unconstrained); a set
 field is the application's text, including a valid zero-length string for a
 name with no characters. The backend owns the literal-versus-pattern
 semantics, and each message in `statement.proto` states which is which. For
-example, `CatalogName` is always a literal value; `SQLTables` and
-`SQLColumns` treat schema and table (and column) filters as search patterns;
-`SQLPrimaryKeys`, `SQLForeignKeys`, `SQLStatistics`, and
+example, `CatalogName` is a search pattern only for `SQLTables` (under
+`SQL_OV_ODBC3`; literal under `SQL_OV_ODBC2`, which the host forwards through
+`set_env_attr`) and a literal value for every other catalog function;
+`SQLTables` and `SQLColumns` treat schema and table (and column) filters as
+search patterns; `SQLPrimaryKeys`, `SQLForeignKeys`, `SQLStatistics`, and
 `SQLSpecialColumns` treat every name as a literal; and the procedure and
 privilege requests mix literal and pattern fields as their comments describe.
 
