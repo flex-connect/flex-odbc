@@ -554,9 +554,10 @@ fn prepare(
                 .unexpected_reply(SqlState::GeneralError, "prepare");
             SQL_ERROR
         }
-        Err(error) => finish(
+        Err(error) => finish_dbc(
             stmt.diags(),
             &env,
+            dbc,
             Err(request_failure(
                 error,
                 SqlState::TimeoutExpired,

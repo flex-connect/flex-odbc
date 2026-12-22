@@ -43,7 +43,7 @@ use super::catalog::{
     TablePrivilegesCall, TablesCall, Wide, read_filters, run_catalog,
 };
 use super::common::{
-    ResolveFailure, StmtCtx, finish, finish_dbc, guard_with_handle, handle_operation, map_reply,
+    ResolveFailure, StmtCtx, finish_dbc, guard_with_handle, handle_operation, map_reply,
     operation_status, operation_succeeded, request_attribute, request_failure, resolve_env,
     set_attribute_error, write_attribute_output,
 };
@@ -400,7 +400,7 @@ fn conversion_warning_message(state: &str) -> &'static str {
     }
 }
 
-/// Post a statement-local error through [`finish`] when the environment is live.
+/// Post a statement-local error through [`finish_dbc`] when the environment is live.
 ///
 /// A missing environment is not this error; the original diagnostic is still
 /// the one the application sees, matching the pre-refactor order.

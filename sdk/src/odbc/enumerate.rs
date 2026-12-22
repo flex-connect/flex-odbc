@@ -280,7 +280,7 @@ fn probe_connection(
     match reply {
         Ok(response::Body::Enumerate(reply)) => reply_outcome(reply, limits.max_items),
         Ok(_) => unexpected_reply(),
-        Err(error) => transport_outcome(env, &error),
+        Err(error) => transport_outcome(env, &dbc, &error),
     }
 }
 
@@ -297,16 +297,15 @@ fn render_values(values: &BTreeMap<String, String>) -> String {
     connection_string
 }
 
-/// Render the probe string, prefixing the loaded driver identity as `DRIVER=`
-/// unless the dialog values already carry one.
+/// Render the probe string, prefixing the loaded driver identity as `DRIVER=`.
+///
+/// The host's connection-string parser uses the first occurrence of a repeated
+/// keyword, so a `DRIVER=` value carried in the dialog values cannot route the
+/// probe to a different driver key's session.
 fn render_probe_string(driver: &str, values: &BTreeMap<String, String>) -> String {
     let rendered = render_values(values);
     let trimmed = driver.trim();
-    if trimmed.is_empty()
-        || values
-            .keys()
-            .any(|key| key.trim().eq_ignore_ascii_case("DRIVER"))
-    {
+    if trimmed.is_empty() {
         return rendered;
     }
     format!("DRIVER={};{rendered}", crate::connstr::quote_value(trimmed))
@@ -363,7 +362,11 @@ fn effective_max_items(max_items: u32) -> usize {
 }
 
 /// A transport, protocol, or malformed-frame failure before an envelope reply.
-fn transport_outcome(env: &Environment, error: &IpcError) -> EnumerateOutcome {
+fn transport_outcome(
+    env: &Environment,
+    dbc: &handles::Connection,
+    error: &IpcError,
+) -> EnumerateOutcome {
     if matches!(error, IpcError::Timeout { .. }) {
         return state_failure(
             "HYT00",
@@ -371,7 +374,8 @@ fn transport_outcome(env: &Environment, error: &IpcError) -> EnumerateOutcome {
         );
     }
     if !error.transport_applied_fate() {
-        env.shutdown();
+        let session = env.session_for_dbc(dbc);
+        env.shutdown_on(&session);
     }
     state_failure("08S01", format!("Sidecar communication failed: {error}"))
 }
@@ -414,4 +418,33 @@ fn state_failure(
 /// A probe stage exhausted the caller's shared budget.
 fn probe_timeout(message: impl Into<String>) -> EnumerateOutcome {
     state_failure("HYT00", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_string_prefixes_the_loaded_driver_over_dialog_values() {
+        let values = BTreeMap::from([
+            ("DRIVER".to_owned(), "other-key".to_owned()),
+            ("Server".to_owned(), "db".to_owned()),
+        ]);
+        let rendered = render_probe_string("flex-odbc-alt", &values);
+        assert_eq!(rendered, "DRIVER=flex-odbc-alt;DRIVER=other-key;Server=db;");
+        // First occurrence wins in the host's connection-string parser.
+        let parsed =
+            crate::connstr::ConnectionString::parse(&rendered).expect("parse probe string");
+        assert_eq!(parsed.get("DRIVER"), Some("flex-odbc-alt"));
+    }
+
+    #[test]
+    fn probe_string_without_a_loaded_driver_keeps_dialog_values() {
+        let values = BTreeMap::from([("DRIVER".to_owned(), "other-key".to_owned())]);
+        assert_eq!(render_probe_string("", &values), "DRIVER=other-key;");
+        assert_eq!(
+            render_probe_string("flex-odbc-alt", &BTreeMap::new()),
+            "DRIVER=flex-odbc-alt;"
+        );
+    }
 }
