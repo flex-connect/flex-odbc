@@ -361,10 +361,12 @@ impl DialogModel {
         };
         DialogField {
             key: property.key.clone(),
-            label: if property.required {
-                format!("{} *", property.label)
-            } else {
+            label: if property.kind == schema::PropertyType::Bool {
                 property.label.clone()
+            } else if property.required {
+                format!("{} *:", property.label)
+            } else {
+                format!("{}:", property.label)
             },
             kind: property.kind,
             required: property.required,
@@ -796,18 +798,17 @@ mod win32 {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-        GetClientRect, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
-        GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW, IsWindow, MSG, MessageBoxW,
-        MoveWindow, NONCLIENTMETRICSW, PostQuitMessage, RegisterClassW, SPI_GETNONCLIENTMETRICS,
-        SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-        SystemParametersInfoW, TranslateMessage, UnregisterClassW, WM_SETFONT, WNDCLASSW,
+        GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+        GetWindowTextW, IsDialogMessageW, IsWindow, MSG, MessageBoxW, MoveWindow,
+        NONCLIENTMETRICSW, PostQuitMessage, RegisterClassW, SPI_GETNONCLIENTMETRICS, SendMessageW,
+        SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
+        TranslateMessage, UnregisterClassW, WM_SETFONT, WNDCLASSW,
     };
 
     use super::{
         ConnectionTester, ControlKind, DialogField, DialogModel, DialogOutcome, DialogPlan,
-        ES_AUTOHSCROLL, EnumerateScope, EnumerationStatus, Enumerator, LABEL_GAP, MIN_LABEL_WIDTH,
-        ROW_HEIGHT, WS_BORDER, control_kind, control_style, label_column_width, scope_label,
-        test_status_display_text,
+        ES_AUTOHSCROLL, Enumerator, LABEL_GAP, MIN_LABEL_WIDTH, ROW_HEIGHT, WS_BORDER,
+        control_kind, control_style, label_column_width, test_status_display_text,
     };
 
     // Window styles and messages; pinned so the adapter does not depend on the
@@ -888,9 +889,6 @@ mod win32 {
     const SBM_SETRANGE: u32 = 0x00E2;
     const SBM_SETPOS: u32 = 0x00E0;
     const WS_VSCROLL: u32 = 0x0020_0000;
-    const LB_RESETCONTENT: u32 = 0x0184;
-    const LB_ADDSTRING: u32 = 0x0180;
-    const LB_GETITEMHEIGHT: u32 = 0x01A1;
 
     const VK_ESCAPE: usize = 0x1B;
     const VK_RETURN: usize = 0x0D;
@@ -920,8 +918,6 @@ mod win32 {
     const SWP_NOACTIVATE: u32 = 0x0010;
     const SWP_FRAMECHANGED: u32 = 0x0020;
 
-    const SM_CYBORDER: i32 = 6;
-
     const MB_OK: u32 = 0;
     const MB_ICONWARNING: u32 = 0x0030;
 
@@ -930,26 +926,18 @@ mod win32 {
     const NAME_ID: i32 = 3;
     const TEST_ID: i32 = 4;
     const STATUS_ID: i32 = 5;
-    const ENUM_LIST_ID_BASE: i32 = 20;
-    const ENUM_BUTTON_ID_BASE: i32 = 22;
-    const ENUM_STATUS_ID: i32 = 24;
     const FIELD_ID_BASE: i32 = 100;
 
-    const WINDOW_WIDTH: i32 = 700;
+    const WINDOW_WIDTH: i32 = 400;
     const MARGIN: i32 = 8;
     const SECTION_GAP: i32 = MARGIN;
     const TAB_HEIGHT: i32 = 38;
     const NAME_HEIGHT: i32 = 34;
     const CONTROL_HEIGHT: i32 = 24;
     const MAX_FIELD_PAGE_HEIGHT: i32 = 240;
-    const LIST_VISIBLE_ROWS: i32 = 5;
     const COMBO_VISIBLE_ITEMS: i32 = 6;
     const MAX_STATUS_LINES: i32 = 6;
     const SCROLL_WIDTH: i32 = 16;
-    const ENUM_LABEL_WIDTH: i32 = 90;
-    const ENUM_BUTTON_WIDTH: i32 = 90;
-    const ENUMERATE_SCOPES: [EnumerateScope; 2] =
-        [EnumerateScope::Databases, EnumerateScope::Schemas];
     // Off-page field controls stay WS_VISIBLE (dialog tab navigation skips
     // hidden windows) but are parked outside the client area.
     const OFFSCREEN_Y: i32 = -10_000;
@@ -963,16 +951,6 @@ mod win32 {
         disabled: bool,
         label: HWND,
         input: HWND,
-    }
-
-    /// One scope's display list, its label, and its `List…` button.
-    #[derive(Clone, Copy)]
-    struct EnumerationControl {
-        scope: EnumerateScope,
-        id: i32,
-        label: HWND,
-        list: HWND,
-        button: HWND,
     }
 
     #[cfg(test)]
@@ -1122,7 +1100,6 @@ mod win32 {
     struct DialogState<'a> {
         model: RefCell<DialogModel>,
         tester: RefCell<&'a mut dyn ConnectionTester>,
-        enumerator: RefCell<&'a mut dyn Enumerator>,
         outcome: RefCell<Option<DialogOutcome>>,
         done: Cell<bool>,
         panicked: Cell<bool>,
@@ -1134,8 +1111,6 @@ mod win32 {
         cancel: Cell<HWND>,
         test: Cell<HWND>,
         status: Cell<HWND>,
-        enum_status: Cell<HWND>,
-        enum_controls: RefCell<Vec<EnumerationControl>>,
         controls: RefCell<Vec<Control>>,
         field_top: Cell<i32>,
         field_page: Cell<i32>,
@@ -1146,13 +1121,9 @@ mod win32 {
         tab_height: Cell<i32>,
         status_top: Cell<i32>,
         status_height: Cell<i32>,
-        enum_top: Cell<i32>,
-        enum_band_height: Cell<i32>,
-        enum_status_height: Cell<i32>,
         button_y: Cell<i32>,
         line_height: Cell<i32>,
         max_status_height: Cell<i32>,
-        list_height: Cell<i32>,
         combo_item_height: Cell<i32>,
         font: Cell<HFONT>,
         font_is_stock: Cell<bool>,
@@ -1162,12 +1133,11 @@ mod win32 {
         fn new(
             plan: &DialogPlan,
             tester: &'a mut dyn ConnectionTester,
-            enumerator: &'a mut dyn Enumerator,
+            _enumerator: &'a mut dyn Enumerator,
         ) -> Self {
             Self {
                 model: RefCell::new(DialogModel::new(plan)),
                 tester: RefCell::new(tester),
-                enumerator: RefCell::new(enumerator),
                 outcome: RefCell::new(None),
                 done: Cell::new(false),
                 panicked: Cell::new(false),
@@ -1179,8 +1149,6 @@ mod win32 {
                 cancel: Cell::new(ptr::null_mut()),
                 test: Cell::new(ptr::null_mut()),
                 status: Cell::new(ptr::null_mut()),
-                enum_status: Cell::new(ptr::null_mut()),
-                enum_controls: RefCell::new(Vec::new()),
                 controls: RefCell::new(Vec::new()),
                 field_top: Cell::new(MARGIN),
                 field_page: Cell::new(0),
@@ -1191,13 +1159,9 @@ mod win32 {
                 tab_height: Cell::new(0),
                 status_top: Cell::new(MARGIN),
                 status_height: Cell::new(0),
-                enum_top: Cell::new(MARGIN),
-                enum_band_height: Cell::new(0),
-                enum_status_height: Cell::new(0),
                 button_y: Cell::new(MARGIN),
                 line_height: Cell::new(16),
                 max_status_height: Cell::new(16 * MAX_STATUS_LINES),
-                list_height: Cell::new(CONTROL_HEIGHT),
                 combo_item_height: Cell::new(16),
                 font: Cell::new(ptr::null_mut()),
                 font_is_stock: Cell::new(false),
@@ -1210,13 +1174,6 @@ mod win32 {
             let mut model = self.model.borrow_mut();
             let mut tester = self.tester.borrow_mut();
             let _ = model.test_connection(&mut **tester);
-        }
-
-        /// Run the model's List for `scope` against the injected enumerator.
-        fn enumerate(&self, scope: EnumerateScope) {
-            let mut model = self.model.borrow_mut();
-            let mut enumerator = self.enumerator.borrow_mut();
-            let _ = model.enumerate(scope, &mut **enumerator);
         }
     }
 
@@ -1507,12 +1464,12 @@ mod win32 {
         owner: isize,
         plan: &DialogPlan,
         tester: &mut dyn ConnectionTester,
-        enumerator: &mut dyn Enumerator,
+        _enumerator: &mut dyn Enumerator,
     ) -> DialogOutcome {
         init_common_controls();
         #[cfg(test)]
         reset_run_probe();
-        let state = Box::new(DialogState::new(plan, tester, enumerator));
+        let state = Box::new(DialogState::new(plan, tester, _enumerator));
         let title = format!("flex-odbc setup: {}", state.model.borrow().terminal_label());
         let hinstance = dialog_module_handle();
         let class_name = run_class_name(hinstance);
@@ -1954,19 +1911,13 @@ mod win32 {
         label_column_width: i32,
         input_x: i32,
         input_width: i32,
-        enum_top: i32,
-        enum_status_height: i32,
-        enum_status_visible: bool,
-        enum_band_height: i32,
         status_top: i32,
         status_height: i32,
         status_needed_height: i32,
-        enum_status_needed_height: i32,
         button_y: i32,
         client_height: i32,
         line_height: i32,
         max_status_height: i32,
-        list_height: i32,
         combo_item_height: i32,
     }
 
@@ -1980,15 +1931,11 @@ mod win32 {
         state: &DialogState<'_>,
         width: i32,
         measure: &TextMeasure,
-        list_item_height: i32,
         combo_item_height: i32,
     ) -> Layout {
         let line_height = measure.line_height;
         let max_status_height = MAX_STATUS_LINES * line_height;
-        // SAFETY: GetSystemMetrics has no preconditions.
-        let border = unsafe { GetSystemMetrics(SM_CYBORDER) }.max(1);
-        let list_height = LIST_VISIBLE_ROWS * list_item_height + 2 * border;
-        let (tabs_len, name_present, test_visible, content_height, test_text, enum_text, labels) = {
+        let (tabs_len, name_present, content_height, test_text, labels) = {
             let model = state.model.borrow();
             let tabs = model.tabs();
             let active_fields = tabs
@@ -1997,7 +1944,7 @@ mod win32 {
                 .unwrap_or_default();
             let mut labels = Vec::new();
             if model.name_present() {
-                labels.push("Data source name".to_owned());
+                labels.push("Data source name:".to_owned());
             }
             for field in &active_fields {
                 if control_kind(field) != ControlKind::Checkbox {
@@ -2007,10 +1954,8 @@ mod win32 {
             (
                 tabs.len(),
                 model.name_present(),
-                model.test_visible(),
                 model.layout().1,
                 test_status_display_text(&model),
-                model.enumeration_status_text(),
                 labels,
             )
         };
@@ -2029,34 +1974,7 @@ mod win32 {
         let field_page = content_height.clamp(0, MAX_FIELD_PAGE_HEIGHT);
         let status_width = (width - 2 * MARGIN).max(0);
         let text_width = (status_width - 4).max(1);
-        let enum_status_visible = test_visible && !enum_text.is_empty();
-        let enum_status_needed_height = if enum_status_visible {
-            measure.wrapped_height(&enum_text, text_width)
-        } else {
-            0
-        };
-        let enum_status_height = if enum_status_visible {
-            clamp_status_height(enum_status_needed_height, line_height, max_status_height)
-        } else {
-            0
-        };
-        let enum_top = field_top + field_page + SECTION_GAP;
-        let enum_band_height = if test_visible {
-            let scopes = ENUMERATE_SCOPES.len() as i32;
-            let status_part = if enum_status_height > 0 {
-                enum_status_height + SECTION_GAP
-            } else {
-                0
-            };
-            status_part + scopes * list_height + (scopes - 1) * SECTION_GAP
-        } else {
-            0
-        };
-        let status_top = if test_visible {
-            enum_top + enum_band_height + SECTION_GAP
-        } else {
-            field_top + field_page + SECTION_GAP
-        };
+        let status_top = field_top + field_page + SECTION_GAP;
         let status_needed_height = measure.wrapped_height(&test_text, text_width);
         let status_height =
             clamp_status_height(status_needed_height, line_height, max_status_height);
@@ -2072,19 +1990,13 @@ mod win32 {
             label_column_width: label_width,
             input_x,
             input_width,
-            enum_top,
-            enum_status_height,
-            enum_status_visible,
-            enum_band_height,
             status_top,
             status_height,
             status_needed_height,
-            enum_status_needed_height,
             button_y,
             client_height,
             line_height,
             max_status_height,
-            list_height,
             combo_item_height,
         }
     }
@@ -2150,7 +2062,7 @@ mod win32 {
         // SAFETY: the font is live or null.
         let measure = unsafe { TextMeasure::new(state.font.get()) };
         let item_height = measure.line_height + 2;
-        compute_layout(state, width, &measure, item_height, item_height).client_height
+        compute_layout(state, width, &measure, item_height).client_height
     }
 
     // SAFETY: the caller passes a live window and a `state` that owns the
@@ -2196,7 +2108,7 @@ mod win32 {
                 child(
                     hwnd,
                     "STATIC",
-                    "Data source name",
+                    "Data source name:",
                     SS_RIGHT | SS_CENTERIMAGE | SS_NOPREFIX,
                     NAME_ID - 1,
                 )
@@ -2252,11 +2164,6 @@ mod win32 {
             state
                 .test
                 .set(unsafe { child(hwnd, "BUTTON", "Test", BS_PUSHBUTTON | WS_TABSTOP, TEST_ID) });
-            // SAFETY: `hwnd` is a live parent; each scope gets a display list
-            // and a List button.
-            unsafe {
-                init_enumeration(hwnd, state);
-            }
         }
         let status_text = {
             let model = state.model.borrow();
@@ -2301,78 +2208,6 @@ mod win32 {
         }
         #[cfg(test)]
         maybe_panic(TestPanic::InitUi);
-    }
-
-    /// Create one display list, label, and `List…` button per offered scope,
-    /// plus the inline enumeration status line.
-    ///
-    /// SAFETY: `hwnd` is a live parent window and `state` owns the new controls.
-    unsafe fn init_enumeration(hwnd: HWND, state: &DialogState<'_>) {
-        for (index, scope) in ENUMERATE_SCOPES.iter().enumerate() {
-            let id = ENUM_LIST_ID_BASE + index as i32;
-            // SAFETY: `hwnd` is a live parent and the class/text are terminated.
-            let label = unsafe {
-                child(
-                    hwnd,
-                    "STATIC",
-                    scope_label(*scope),
-                    SS_CENTERIMAGE | SS_NOPREFIX,
-                    id + 100,
-                )
-            };
-            // SAFETY: as above; the list is a read-only display control.
-            let list = unsafe { child(hwnd, "LISTBOX", "", WS_BORDER | WS_VSCROLL, id) };
-            // SAFETY: `list` is a live child window; the list box class drops
-            // `WS_VSCROLL` at creation, so restore it explicitly.
-            unsafe {
-                ensure_style(list, WS_VSCROLL);
-            }
-            // SAFETY: as above.
-            let button = unsafe {
-                child(
-                    hwnd,
-                    "BUTTON",
-                    "List\u{2026}",
-                    BS_PUSHBUTTON | WS_TABSTOP,
-                    ENUM_BUTTON_ID_BASE + index as i32,
-                )
-            };
-            // SAFETY: the three handles are live children of `hwnd`, and the
-            // font outlives them.
-            unsafe {
-                set_control_font(label, state.font.get());
-                set_control_font(list, state.font.get());
-                set_control_font(button, state.font.get());
-            }
-            state.enum_controls.borrow_mut().push(EnumerationControl {
-                scope: *scope,
-                id: ENUM_BUTTON_ID_BASE + index as i32,
-                label,
-                list,
-                button,
-            });
-        }
-        let status_text = state.model.borrow().enumeration_status_text();
-        // SAFETY: `hwnd` is a live parent and the class/text are terminated.
-        let enum_status = unsafe {
-            child(
-                hwnd,
-                "EDIT",
-                &status_text,
-                WS_BORDER | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
-                ENUM_STATUS_ID,
-            )
-        };
-        // SAFETY: the enum status edit is a live child window; the edit class
-        // drops `WS_BORDER` at creation, so restore it explicitly.
-        unsafe {
-            ensure_style(enum_status, WS_BORDER);
-        }
-        state.enum_status.set(enum_status);
-        // SAFETY: the status control is a live child of `hwnd`.
-        unsafe {
-            set_control_font(enum_status, state.font.get());
-        }
     }
 
     /// Create the input control for one field.
@@ -2545,23 +2380,11 @@ mod win32 {
         }
     }
 
-    /// Measure the list and combo item heights with the dialog font.
+    /// Measure the combo item height with the dialog font.
     ///
     /// SAFETY: the controls are live children of the dialog window.
-    unsafe fn measure_item_heights(
-        enum_controls: &[EnumerationControl],
-        controls: &[Control],
-        fallback: i32,
-    ) -> (i32, i32) {
-        let list_item_height = enum_controls
-            .first()
-            .map(|control| {
-                // SAFETY: the list is a live child of the dialog window.
-                let height = unsafe { SendMessageW(control.list, LB_GETITEMHEIGHT, 0, 0) } as i32;
-                if height > 0 { height } else { fallback }
-            })
-            .unwrap_or(fallback);
-        let combo_item_height = controls
+    unsafe fn measure_item_heights(controls: &[Control], fallback: i32) -> i32 {
+        controls
             .iter()
             .find(|control| control.kind == ControlKind::Dropdown)
             .map(|control| {
@@ -2569,8 +2392,7 @@ mod win32 {
                 let height = unsafe { SendMessageW(control.input, CB_GETITEMHEIGHT, 0, 0) } as i32;
                 if height > 0 { height } else { fallback }
             })
-            .unwrap_or(fallback);
-        (list_item_height, combo_item_height)
+            .unwrap_or(fallback)
     }
 
     fn store_layout(state: &DialogState<'_>, layout: &Layout) {
@@ -2583,13 +2405,9 @@ mod win32 {
         state.tab_height.set(layout.tab_height);
         state.status_top.set(layout.status_top);
         state.status_height.set(layout.status_height);
-        state.enum_top.set(layout.enum_top);
-        state.enum_band_height.set(layout.enum_band_height);
-        state.enum_status_height.set(layout.enum_status_height);
         state.button_y.set(layout.button_y);
         state.line_height.set(layout.line_height);
         state.max_status_height.set(layout.max_status_height);
-        state.list_height.set(layout.list_height);
         state.combo_item_height.set(layout.combo_item_height);
     }
 
@@ -2704,7 +2522,6 @@ mod win32 {
         let test = state.test.get();
         let terminal = state.terminal.get();
         let cancel = state.cancel.get();
-        let enum_controls = state.enum_controls.borrow().clone();
         let controls = state.controls.borrow().clone();
 
         ensure_font(state);
@@ -2712,9 +2529,8 @@ mod win32 {
         let measure = unsafe { TextMeasure::new(state.font.get()) };
         let fallback_item_height = measure.line_height + 2;
         // SAFETY: the controls are live children of the dialog window.
-        let (list_item_height, combo_item_height) =
-            unsafe { measure_item_heights(&enum_controls, &controls, fallback_item_height) };
-        let layout = compute_layout(state, width, &measure, list_item_height, combo_item_height);
+        let combo_item_height = unsafe { measure_item_heights(&controls, fallback_item_height) };
+        let layout = compute_layout(state, width, &measure, combo_item_height);
         store_layout(state, &layout);
 
         // SAFETY: `hwnd` is live.
@@ -2761,11 +2577,6 @@ mod win32 {
             }
         }
 
-        // SAFETY: `enum_controls` are the enumeration controls parented to `hwnd`.
-        unsafe {
-            layout_enumeration(state, &enum_controls, width, &layout);
-        }
-
         if !status.is_null() {
             // SAFETY: the status control is a live child of `hwnd`.
             unsafe {
@@ -2792,86 +2603,6 @@ mod win32 {
         // SAFETY: `controls` are the field controls parented to `hwnd`.
         unsafe {
             layout_controls(state, &controls);
-        }
-    }
-
-    /// Place the inline enumeration status area and the per-scope label, list,
-    /// and `List…` button in the band directly below the field page.
-    ///
-    /// SAFETY: `enum_controls` are live enumeration controls parented to the dialog.
-    unsafe fn layout_enumeration(
-        state: &DialogState<'_>,
-        enum_controls: &[EnumerationControl],
-        width: i32,
-        layout: &Layout,
-    ) {
-        if enum_controls.is_empty() {
-            return;
-        }
-        let enum_status = state.enum_status.get();
-        if !enum_status.is_null() {
-            if layout.enum_status_visible {
-                show_window(enum_status, SW_SHOW);
-                // SAFETY: the status control is a live child of the dialog window.
-                unsafe {
-                    MoveWindow(
-                        enum_status,
-                        MARGIN,
-                        layout.enum_top,
-                        (width - 2 * MARGIN).max(0),
-                        layout.enum_status_height,
-                        1,
-                    );
-                    set_status_scrollable(
-                        enum_status,
-                        layout.enum_status_needed_height > layout.max_status_height,
-                    );
-                }
-            } else {
-                show_window(enum_status, SW_HIDE);
-            }
-        }
-        let list_width = (width - 3 * MARGIN - ENUM_LABEL_WIDTH - ENUM_BUTTON_WIDTH).max(0);
-        let status_part = if layout.enum_status_visible {
-            layout.enum_status_height + SECTION_GAP
-        } else {
-            0
-        };
-        let list_height = layout.list_height;
-        let control_offset = ((list_height - CONTROL_HEIGHT) / 2).max(0);
-        for (index, control) in enum_controls.iter().enumerate() {
-            let row_top =
-                layout.enum_top + status_part + index as i32 * (list_height + SECTION_GAP);
-            // SAFETY: each handle is a live control owned by `state`.
-            unsafe {
-                MoveWindow(
-                    control.label,
-                    MARGIN,
-                    row_top + control_offset,
-                    ENUM_LABEL_WIDTH,
-                    CONTROL_HEIGHT,
-                    1,
-                );
-                MoveWindow(
-                    control.list,
-                    MARGIN + ENUM_LABEL_WIDTH,
-                    row_top,
-                    list_width,
-                    list_height,
-                    1,
-                );
-                // The list box class drops `WS_VSCROLL` on resize when the
-                // list is empty, so restore it after every move.
-                ensure_style(control.list, WS_VSCROLL);
-                MoveWindow(
-                    control.button,
-                    MARGIN + ENUM_LABEL_WIDTH + list_width + MARGIN,
-                    row_top + control_offset,
-                    ENUM_BUTTON_WIDTH,
-                    CONTROL_HEIGHT,
-                    1,
-                );
-            }
         }
     }
 
@@ -3176,7 +2907,7 @@ mod win32 {
                 COLOR_GRAYTEXT
             });
             SetTextColor(hdc, color);
-            let status_edit = control == state.status.get() || control == state.enum_status.get();
+            let status_edit = control == state.status.get();
             let background = if status_edit {
                 COLOR_WINDOW
             } else {
@@ -3232,34 +2963,15 @@ mod win32 {
                 }
             }
             _ => {
-                let scope = state
-                    .enum_controls
+                let index = state
+                    .controls
                     .borrow()
                     .iter()
-                    .find(|control| control.id == id)
-                    .map(|control| control.scope);
-                if let Some(scope) = scope {
-                    if notification == BN_CLICKED {
-                        // One probe per click, except after Unsupported (the
-                        // model returns without calling the enumerator).
-                        state.enumerate(scope);
-                        // SAFETY: `hwnd` is live and `state` owns the live
-                        // enumeration controls.
-                        unsafe {
-                            show_enumeration(hwnd, state);
-                        }
-                    }
-                } else {
-                    let index = state
-                        .controls
-                        .borrow()
-                        .iter()
-                        .position(|control| control.id == id);
-                    if let Some(index) = index {
-                        // SAFETY: the indexed control is live and owned by `state`.
-                        unsafe {
-                            sync_control(state, index);
-                        }
+                    .position(|control| control.id == id);
+                if let Some(index) = index {
+                    // SAFETY: the indexed control is live and owned by `state`.
+                    unsafe {
+                        sync_control(state, index);
                     }
                 }
             }
@@ -3350,48 +3062,6 @@ mod win32 {
         // status control is live.
         unsafe {
             SetWindowTextW(status, text.as_ptr());
-            relayout(hwnd, state);
-        }
-    }
-
-    /// Refresh the inline enumeration status, the per-scope enabled state, and
-    /// the display list of the scope that last listed successfully.
-    ///
-    /// SAFETY: `hwnd` is live and `state` owns its live enumeration controls.
-    unsafe fn show_enumeration(hwnd: HWND, state: &DialogState<'_>) {
-        let enum_status = state.enum_status.get();
-        if enum_status.is_null() {
-            return;
-        }
-        let status = state.model.borrow().enumeration_status().clone();
-        let controls = state.enum_controls.borrow().clone();
-        for control in &controls {
-            let available = state.model.borrow().enumeration_available(control.scope);
-            // SAFETY: each handle is a live control owned by `state`.
-            unsafe {
-                EnableWindow(control.button, available as i32);
-                EnableWindow(control.list, available as i32);
-            }
-            if let EnumerationStatus::Listed { scope, names, .. } = &status
-                && *scope == control.scope
-            {
-                // SAFETY: the list is a live control and every text buffer
-                // outlives its call.
-                unsafe {
-                    SendMessageW(control.list, LB_RESETCONTENT, 0, 0);
-                    for name in names {
-                        let mut text: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-                        SendMessageW(control.list, LB_ADDSTRING, 0, text.as_mut_ptr() as LPARAM);
-                    }
-                }
-            }
-        }
-        let text = state.model.borrow().enumeration_status_text();
-        let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-        // SAFETY: the buffer is NUL-terminated and outlives the call; the
-        // status control is live.
-        unsafe {
-            SetWindowTextW(enum_status, text.as_ptr());
             relayout(hwnd, state);
         }
     }
@@ -3650,10 +3320,9 @@ mod win32 {
         String::from_utf16_lossy(&buffer[..copied.max(0) as usize])
     }
 
-    /// Render the dialog headlessly and report `(enumerator calls, enumeration
-    /// status control visible)`.
+    /// Render the dialog headlessly and report the enumerator call count.
     #[cfg(test)]
-    pub(super) fn render_probe(plan: &DialogPlan) -> (usize, bool) {
+    pub(super) fn render_probe(plan: &DialogPlan) -> usize {
         let mut tester = super::ScriptedConnectionTester::new(Vec::<super::TestOutcome>::new());
         let mut enumerator =
             super::ScriptedEnumerator::new([super::EnumerateOutcome::Enumerated {
@@ -3705,10 +3374,6 @@ mod win32 {
             );
             init_ui(hwnd, &state);
         }
-        let enum_status = state.enum_status.get();
-        let visible = !enum_status.is_null()
-            // SAFETY: enum_status is a live child of hwnd.
-            && (unsafe { GetWindowLongPtrW(enum_status, GWL_STYLE) } as u32 & WS_VISIBLE) != 0;
         // SAFETY: hwnd is live; clear user data before destroying.
         unsafe {
             clear_user_data_and_destroy(hwnd);
@@ -3716,7 +3381,7 @@ mod win32 {
             UnregisterClassW(name.as_ptr(), hinstance);
         }
         drop(state);
-        (enumerator.observed().len(), visible)
+        enumerator.observed().len()
     }
 
     #[cfg(test)]
@@ -3743,7 +3408,6 @@ mod win32 {
         use crate::sync::MutexExt;
 
         const TCM_SETCURSEL: u32 = TCM_FIRST + 12;
-        const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
         const GCLP_HBRBACKGROUND: i32 = -10;
 
         thread_local! {
@@ -4545,25 +4209,6 @@ mod win32 {
                         GetSysColor(COLOR_WINDOWTEXT)
                     });
 
-                    let enum_status = state.enum_status.get();
-                    assert!(!enum_status.is_null());
-                    // SAFETY: hwnd, hdc, and enum_status are live.
-                    let result = unsafe {
-                        SendMessageW(
-                            hwnd,
-                            WM_CTLCOLORSTATIC,
-                            hdc as WPARAM,
-                            enum_status as LPARAM,
-                        )
-                    };
-                    assert_eq!(result, window_brush as LRESULT);
-                    // SAFETY: hdc is live.
-                    assert_eq!(unsafe { GetBkMode(hdc) }, TRANSPARENT as i32);
-                    // SAFETY: hdc is live.
-                    assert_eq!(unsafe { GetTextColor(hdc) }, unsafe {
-                        GetSysColor(COLOR_WINDOWTEXT)
-                    });
-
                     // SAFETY: `LOGBRUSH` is plain-old data and zero is valid.
                     let mut logbrush: LOGBRUSH = unsafe { std::mem::zeroed() };
                     // SAFETY: background is a live brush and logbrush is a valid
@@ -4752,19 +4397,6 @@ mod win32 {
                     };
                     assert_eq!(result, window_brush as LRESULT);
 
-                    let enum_status = state.enum_status.get();
-                    assert!(!enum_status.is_null());
-                    // SAFETY: hwnd, hdc, and enum_status are live.
-                    let result = unsafe {
-                        SendMessageW(
-                            hwnd,
-                            WM_CTLCOLORSTATIC,
-                            hdc as WPARAM,
-                            enum_status as LPARAM,
-                        )
-                    };
-                    assert_eq!(result, window_brush as LRESULT);
-
                     // SAFETY: hdc is the memory DC created above.
                     unsafe {
                         DeleteDC(hdc);
@@ -4788,7 +4420,7 @@ mod win32 {
             shipped_plan.schema = shipped;
             let model = DialogModel::new(&shipped_plan);
             let tabs = model.tabs();
-            let mut labels = vec!["Data source name".to_owned()];
+            let mut labels = vec!["Data source name:".to_owned()];
             for field in &tabs[0].fields {
                 if control_kind(field) != ControlKind::Checkbox {
                     labels.push(field.label.clone());
@@ -4897,7 +4529,7 @@ mod win32 {
         }
 
         #[test]
-        fn layout_has_no_gap_between_fields_and_enumeration_band() {
+        fn layout_has_no_gap_between_fields_and_status_area() {
             let _reset = SeamReset::new();
             let shipped = schema::Schema::parse(include_str!("../../../config/setup-schema.json"))
                 .expect("shipped schema");
@@ -4912,7 +4544,7 @@ mod win32 {
                 700,
                 |hwnd, state| {
                     assert_eq!(
-                        state.enum_top.get(),
+                        state.status_top.get(),
                         state.field_top.get() + state.field_page.get() + SECTION_GAP
                     );
                     let (_, client_height) = client_size(hwnd);
@@ -4989,13 +4621,8 @@ mod win32 {
                         "scrollbar visible for tall content"
                     );
                     assert_eq!(
-                        state.enum_top.get(),
+                        state.status_top.get(),
                         state.field_top.get() + state.field_page.get() + SECTION_GAP
-                    );
-                    assert!(state.enum_top.get() >= state.field_top.get() + state.field_page.get());
-                    assert!(
-                        state.status_top.get()
-                            >= state.enum_top.get() + state.enum_band_height.get()
                     );
                     assert!(
                         state.button_y.get() >= state.status_top.get() + state.status_height.get()
@@ -5012,58 +4639,6 @@ mod win32 {
                         scroll_by(hwnd, state, -100_000);
                     }
                     assert_eq!(state.model.borrow().scroll_offset(), 0);
-                },
-            );
-        }
-
-        #[test]
-        fn list_boxes_show_multiple_rows_and_scroll() {
-            let _reset = SeamReset::new();
-            let dialog_plan = plan(Mode::Add, Some("Sales"));
-            let (mut tester, mut enumerator) = scripted();
-            with_dialog(
-                &dialog_plan,
-                &mut tester,
-                &mut enumerator,
-                "list_rows",
-                700,
-                |hwnd, state| {
-                    let enum_controls = state.enum_controls.borrow().clone();
-                    assert_eq!(enum_controls.len(), 2);
-                    let status_rect = relative_rect(hwnd, state.status.get());
-                    let button_rect = relative_rect(hwnd, state.terminal.get());
-                    let mut previous_bottom = i32::MIN;
-                    for control in &enum_controls {
-                        // SAFETY: the list is a live child of hwnd.
-                        let item_height =
-                            unsafe { SendMessageW(control.list, LB_GETITEMHEIGHT, 0, 0) } as i32;
-                        assert!(item_height > 0);
-                        let rect = relative_rect(hwnd, control.list);
-                        let height = rect.bottom - rect.top;
-                        // SAFETY: GetSystemMetrics has no preconditions.
-                        let border = unsafe { GetSystemMetrics(SM_CYBORDER) }.max(1);
-                        let visible_rows = (height - 2 * border) / item_height;
-                        assert!(
-                            (4..=6).contains(&visible_rows),
-                            "list shows {visible_rows} rows (height {height}, item {item_height})"
-                        );
-                        let style = style_of(control.list);
-                        assert_eq!(style & LBS_NOINTEGRALHEIGHT, 0, "integral height enabled");
-                        assert_ne!(
-                            style & WS_VSCROLL,
-                            0,
-                            "list is scrollable (style {style:#x})"
-                        );
-                        assert_ne!(style & WS_BORDER, 0, "list has a border");
-                        assert!(rect.top >= previous_bottom, "lists do not overlap");
-                        previous_bottom = rect.bottom;
-                        assert!(rect.bottom <= status_rect.top, "list above status area");
-                        assert!(rect.bottom <= button_rect.top, "list above buttons");
-                    }
-                    assert!(
-                        state.enum_band_height.get() >= 2 * state.list_height.get(),
-                        "band reserves the list height"
-                    );
                 },
             );
         }
@@ -5123,83 +4698,6 @@ mod win32 {
                     assert_eq!(style & CBS_DROPDOWNLIST, CBS_DROPDOWNLIST);
                     assert_ne!(style & CBS_HASSTRINGS, 0);
                     assert_ne!(style & WS_TABSTOP, 0);
-                },
-            );
-        }
-
-        #[test]
-        fn enumeration_status_control_hides_when_text_is_empty() {
-            let _reset = SeamReset::new();
-            let dialog_plan = plan(Mode::Add, Some("Sales"));
-            let mut tester = ScriptedConnectionTester::new(Vec::<TestOutcome>::new());
-            let mut enumerator = ScriptedEnumerator::new([
-                EnumerateOutcome::Enumerated {
-                    names: vec!["Sales".to_owned()],
-                    truncated: false,
-                },
-                EnumerateOutcome::Enumerated {
-                    names: vec!["Sales".to_owned()],
-                    truncated: true,
-                },
-                EnumerateOutcome::Failed {
-                    sql_state: Some("IM002".to_owned()),
-                    message: "missing configuration".to_owned(),
-                },
-                EnumerateOutcome::Unsupported,
-            ]);
-            with_dialog(
-                &dialog_plan,
-                &mut tester,
-                &mut enumerator,
-                "enum_status_hide",
-                700,
-                |hwnd, state| {
-                    let enum_status = state.enum_status.get();
-                    assert!(!enum_status.is_null());
-                    assert!(!is_visible(enum_status), "idle enum status hidden");
-                    assert_eq!(state.enum_status_height.get(), 0);
-                    assert_eq!(
-                        state.enum_band_height.get(),
-                        2 * state.list_height.get() + SECTION_GAP
-                    );
-                    let list_button = state.enum_controls.borrow()[0].id;
-
-                    click(hwnd, list_button);
-                    assert!(!is_visible(enum_status), "complete list enum status hidden");
-                    assert_eq!(state.enum_status_height.get(), 0);
-                    assert_eq!(normalized_text(enum_status), "");
-
-                    click(hwnd, list_button);
-                    assert!(
-                        is_visible(enum_status),
-                        "truncated list enum status visible"
-                    );
-                    assert!(state.enum_status_height.get() > 0);
-                    assert_eq!(normalized_text(enum_status), "Databases: more exist.");
-                    assert_eq!(
-                        state.enum_band_height.get(),
-                        state.enum_status_height.get()
-                            + SECTION_GAP
-                            + 2 * state.list_height.get()
-                            + SECTION_GAP
-                    );
-
-                    click(hwnd, list_button);
-                    assert!(is_visible(enum_status), "failed list enum status visible");
-                    assert_eq!(
-                        normalized_text(enum_status),
-                        "Databases list failed (IM002): missing configuration"
-                    );
-
-                    click(hwnd, list_button);
-                    assert!(is_visible(enum_status), "unsupported enum status visible");
-                    assert_eq!(
-                        normalized_text(enum_status),
-                        "Databases list is not available."
-                    );
-                    let style = style_of(enum_status);
-                    assert_ne!(style & ES_MULTILINE, 0);
-                    assert_ne!(style & ES_READONLY, 0);
                 },
             );
         }
@@ -5378,10 +4876,6 @@ mod win32 {
                     let status_rect = relative_rect(hwnd, status);
                     assert_eq!(status_rect.top, state.status_top.get());
                     assert_eq!(status_rect.bottom, state.status_top.get() + short_height);
-                    assert!(
-                        state.status_top.get()
-                            >= state.enum_top.get() + state.enum_band_height.get()
-                    );
                     assert!(state.status_top.get() + short_height <= state.button_y.get());
                     let button_rect = relative_rect(hwnd, state.terminal.get());
                     assert!(status_rect.bottom <= button_rect.top);
@@ -5399,10 +4893,6 @@ mod win32 {
                     let status_rect = relative_rect(hwnd, status);
                     assert_eq!(status_rect.top, state.status_top.get());
                     assert_eq!(status_rect.bottom, state.status_top.get() + long_height);
-                    assert!(
-                        state.status_top.get()
-                            >= state.enum_top.get() + state.enum_band_height.get()
-                    );
                     assert!(state.status_top.get() + long_height <= state.button_y.get());
                     let button_rect = relative_rect(hwnd, state.terminal.get());
                     assert!(status_rect.bottom <= button_rect.top);
@@ -5526,15 +5016,6 @@ mod win32 {
                     for button in [state.terminal.get(), state.cancel.get(), state.test.get()] {
                         let rect = relative_rect(hwnd, button);
                         assert_eq!(rect.bottom - rect.top, CONTROL_HEIGHT);
-                    }
-                    for control in state.enum_controls.borrow().iter() {
-                        let rect = relative_rect(hwnd, control.button);
-                        assert_eq!(rect.bottom - rect.top, CONTROL_HEIGHT);
-                        let list_rect = relative_rect(hwnd, control.list);
-                        let list_style = style_of(control.list);
-                        assert_ne!(list_style & WS_BORDER, 0);
-                        assert_eq!(ex_style_of(control.list) & WS_EX_CLIENTEDGE, 0);
-                        assert!(list_rect.bottom - list_rect.top > CONTROL_HEIGHT);
                     }
                 },
             );
@@ -5704,30 +5185,6 @@ mod win32 {
                         second_client,
                         state.button_y.get() + CONTROL_HEIGHT + MARGIN
                     );
-                },
-            );
-        }
-
-        #[test]
-        fn list_button_uses_the_ellipsis_character() {
-            let _reset = SeamReset::new();
-            let dialog_plan = plan(Mode::Add, Some("Sales"));
-            let (mut tester, mut enumerator) = scripted();
-            with_dialog(
-                &dialog_plan,
-                &mut tester,
-                &mut enumerator,
-                "list_ellipsis",
-                700,
-                |_hwnd, state| {
-                    let enum_controls = state.enum_controls.borrow().clone();
-                    assert_eq!(enum_controls.len(), 2);
-                    for control in &enum_controls {
-                        // SAFETY: the button is a live child of the dialog.
-                        let text = unsafe { window_text(control.button) };
-                        assert_eq!(text, "List\u{2026}");
-                        assert_ne!(text, "List...");
-                    }
                 },
             );
         }
@@ -5911,8 +5368,8 @@ mod tests {
         let model = DialogModel::new(&plan);
         let tabs = model.tabs();
 
-        assert_eq!(tabs[0].fields[0].label, "Server *");
-        assert_eq!(tabs[0].fields[1].label, "Port");
+        assert_eq!(tabs[0].fields[0].label, "Server *:");
+        assert_eq!(tabs[0].fields[1].label, "Port:");
         assert_eq!(tabs[1].fields[1].help.as_deref(), Some("Any note"));
         assert!(tabs[0].fields[5].secret);
     }
@@ -6749,12 +6206,6 @@ mod tests {
             "an int property"
         );
         assert!(
-            properties
-                .iter()
-                .any(|property| property.kind == schema::PropertyType::Bool),
-            "a bool property"
-        );
-        assert!(
             properties.iter().all(|property| !property.required),
             "every shipped property is optional"
         );
@@ -6763,6 +6214,12 @@ mod tests {
                 .iter()
                 .all(|property| !property.key.eq_ignore_ascii_case("Description")),
             "the shipped schema declares no Description property"
+        );
+        assert!(
+            properties
+                .iter()
+                .all(|property| !property.key.eq_ignore_ascii_case("Encrypt")),
+            "the shipped schema declares no Encrypt property"
         );
         assert!(
             properties
@@ -6783,7 +6240,6 @@ mod tests {
             ControlKind::Text,
             ControlKind::Password,
             ControlKind::Number,
-            ControlKind::Checkbox,
         ] {
             assert!(
                 kinds.contains(&expected),
@@ -6808,9 +6264,8 @@ mod tests {
 
         let mut plan = plan(Mode::Add, Some("Sales"));
         plan.values = values(&[("Server", "db")]);
-        let (calls, enum_status_visible) = super::win32::render_probe(&plan);
+        let calls = super::win32::render_probe(&plan);
         assert_eq!(calls, 0, "render sends no enumerate probe");
-        assert!(!enum_status_visible, "idle enumeration status is hidden");
     }
 
     #[test]
