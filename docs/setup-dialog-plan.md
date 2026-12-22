@@ -143,7 +143,7 @@ Request (stdin, UTF-8 JSON):
   "schema": { "version": 1, "groups": [ { "name": "Connection", "properties": [ ] } ] },
   "values": { "Server": "localhost" },
   "secret_keys": ["PWD"],
-  "flags": { "test": true, "required_only": false },
+  "flags": { "test": true, "required_only": false, "editable_keys": ["PWD"] },
   "retry": { "reason": "missing_required", "keys": ["Server"] }
 }
 ```
@@ -168,8 +168,17 @@ Rules:
   failure (`IM008` for prompt, installer error for `ConfigDSN`).
 - `action` is `ok` or `cancel`; remove is host-owned and never sent.
 - `flags.required_only` is true for `SQL_DRIVER_COMPLETE_REQUIRED`: the
-  provider's UI keeps required controls enabled and disables the rest. It is
-  false in every other mode.
+  provider's UI keeps required controls enabled and disables the rest, except
+  properties named in `flags.editable_keys`. It is false in every other mode.
+- `flags.editable_keys` is an additive, defaulted JSON array of schema property
+  keys that stay editable even when `required_only` is true. It is empty in
+  every non-`COMPLETE_REQUIRED` prompt; for `COMPLETE_REQUIRED` it is `["PWD"]`
+  on the missing-password prompt and `["PWD", "UID"]` (the schema user property
+  key when declared) on the sidecar `28000` retry prompt (ADR 0039). The
+  contract id `flex-odbc-setup/1` and the schema version 1 are unchanged.
+  **Compatibility rule:** a provider ignores unknown flag fields, and an absent
+  `editable_keys` defaults to an empty array, so older providers keep working
+  without the field.
 - The provider validates first; the host re-validates and may re-invoke once
   with `retry`, then fails.
 - Properties and secrets never appear in argv or the command line.

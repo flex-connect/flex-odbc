@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt — `SQLDriverConnect` COMPLETE/COMPLETE_REQUIRED does not prompt to collect a missing `UID` when `PWD` is supplied — open
+- Function: SQLDriverConnect
+- Needed: optional follow-up; prompting to collect a missing `UID` is out of scope for `driver-connect-complete-credential-prompt`. The existing ADR 0009 family inference rejects `PWD` without `UID` with `IM001` (and removed credential keys or contradictory selectors keep their inference errors); ADR 0039 decision 1 keeps that error as a non-prompt trigger, so a `COMPLETE`/`COMPLETE_REQUIRED` connection string with `PWD` and no `UID` returns `IM001` rather than opening the setup dialog. A follow-up could define how the dialog collects a missing user ID (or a schema user property) without changing the inference-error contract.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt`
+
 ### DEF-2026-12-22-sql-user-name-empty-fallback — `SQL_USER_NAME` returns the empty string when the sidecar does not advertise `supports_user_name` — open
 - Function: SQLGetInfo
 - Needed: a sidecar that knows the connection's database user advertises `HelloResponse.supports_user_name = 24` and answers `get_info` InfoType 47 with `success = true` and `Text` (the database user, or the empty string when the connection has none); the host fallback is the reference's inapplicable-default empty string, not a truthful value for a connected data source. The originating flex-odbc-trino sidecar must advertise the bit and answer InfoType 47 before the host forwards the value.
