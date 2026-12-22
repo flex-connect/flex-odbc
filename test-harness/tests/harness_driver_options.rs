@@ -13,9 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use flex_odbc_test_harness::parameter_baselines::{
-    parameter_baselines_path, parameter_cases_from,
-};
+use flex_odbc_test_harness::parameter_baselines::{parameter_baselines_path, parameter_cases_from};
 use flex_odbc_test_harness::query_baselines::data_dir;
 use flex_odbc_test_harness::setup_sql::{load_setup_sql, split_setup_sql};
 use flex_odbc_test_harness::*;
@@ -49,7 +47,8 @@ fn write_file(path: &Path, contents: &str) {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).expect("create parent directory");
     }
-    std::fs::write(path, contents).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
+    std::fs::write(path, contents)
+        .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
 }
 
 fn read_report(path: &Path) -> String {
@@ -204,8 +203,7 @@ fn parse_sidecar_env_requires_key_value_form_without_echoing_values() {
         "the error must not echo the malformed argument: {missing}"
     );
 
-    let empty_key =
-        parse_sidecar_env("=SECRETVAL9x").expect_err("an empty key must be rejected");
+    let empty_key = parse_sidecar_env("=SECRETVAL9x").expect_err("an empty key must be rejected");
     assert!(
         empty_key.contains("--sidecar-env"),
         "the error must name --sidecar-env: {empty_key}"
@@ -265,10 +263,7 @@ fn split_setup_sql_splits_on_top_level_semicolons() {
     // Unterminated constructs swallow the rest of the text into one statement.
     assert_eq!(
         split_setup_sql("select 1; select 'open; still here"),
-        vec![
-            "select 1".to_owned(),
-            "select 'open; still here".to_owned(),
-        ]
+        vec!["select 1".to_owned(), "select 'open; still here".to_owned(),]
     );
     assert_eq!(
         split_setup_sql("select \"open; still"),
@@ -310,8 +305,7 @@ fn split_setup_sql_splits_on_top_level_semicolons() {
 
     let comments = temp.path().join("comments.sql");
     write_file(&comments, "-- only a comment\n/* block ; comment */\n");
-    let error =
-        load_setup_sql(&comments).expect_err("a comment-only setup file must be rejected");
+    let error = load_setup_sql(&comments).expect_err("a comment-only setup file must be rejected");
     assert!(
         error.contains("--setup-sql"),
         "a comment-only setup error must name --setup-sql: {error}"
@@ -332,17 +326,11 @@ fn baseline_paths_resolve_override_or_checked_in_defaults() {
         defaults.parameter,
         expected.join("parameter-baselines.json")
     );
-    assert_eq!(
-        defaults.function,
-        expected.join("function-baselines.json")
-    );
+    assert_eq!(defaults.function, expected.join("function-baselines.json"));
 
     let override_dir = Path::new("custom-baseline-dir");
     let overridden = BaselinePaths::resolve(Some(override_dir));
-    assert_eq!(
-        overridden.query,
-        override_dir.join("query-baselines.json")
-    );
+    assert_eq!(overridden.query, override_dir.join("query-baselines.json"));
     assert_eq!(
         overridden.parameter,
         override_dir.join("parameter-baselines.json")
@@ -375,8 +363,7 @@ fn baseline_paths_resolve_override_or_checked_in_defaults() {
 
     let missing = temp.path().join("missing-baseline-dir");
     let missing_str = missing.display().to_string();
-    let error =
-        validate_baseline_dir(&missing).expect_err("a missing directory must be rejected");
+    let error = validate_baseline_dir(&missing).expect_err("a missing directory must be rejected");
     assert!(
         error.contains("--baseline-dir"),
         "the error must name --baseline-dir: {error}"
@@ -583,10 +570,10 @@ fn cli_baseline_dir_overrides_query_parameter_and_function_baselines() {
     let expected = expected_dir();
     let query_checked_in =
         std::fs::read(expected.join("query-baselines.json")).expect("read query baselines");
-    let parameter_checked_in = std::fs::read(expected.join("parameter-baselines.json"))
-        .expect("read parameter baselines");
-    let function_checked_in = std::fs::read(expected.join("function-baselines.json"))
-        .expect("read function baselines");
+    let parameter_checked_in =
+        std::fs::read(expected.join("parameter-baselines.json")).expect("read parameter baselines");
+    let function_checked_in =
+        std::fs::read(expected.join("function-baselines.json")).expect("read function baselines");
 
     // Query tier: a custom case unknown to the checked-in fixture passes.
     let query_dir = temp.path().join("query-override");
@@ -724,7 +711,11 @@ fn cli_baseline_dir_overrides_query_parameter_and_function_baselines() {
         .as_array_mut()
         .expect("scenarios array");
     scenarios.retain(|scenario| scenario["name"].as_str() == Some("connect_reconnect"));
-    assert_eq!(scenarios.len(), 1, "the filtered override holds one scenario");
+    assert_eq!(
+        scenarios.len(),
+        1,
+        "the filtered override holds one scenario"
+    );
     let filtered_text = serde_json::to_string(&document).expect("serialize function baselines");
     write_file(&function_file, &filtered_text);
     let output = run_clean_cli(&[
@@ -811,10 +802,7 @@ fn cli_baseline_dir_overrides_query_parameter_and_function_baselines() {
         &custom_query_document("Alice"),
     );
     copy_checked_in(&strict_dir, "parameter-baselines.json");
-    write_file(
-        &strict_dir.join("function-baselines.json"),
-        &filtered_text,
-    );
+    write_file(&strict_dir.join("function-baselines.json"), &filtered_text);
     let output = run_clean_cli(&[
         "--library",
         "--sidecar",
@@ -852,14 +840,12 @@ fn cli_baseline_dir_overrides_query_parameter_and_function_baselines() {
         "the checked-in query baselines must not change"
     );
     assert_eq!(
-        std::fs::read(expected.join("parameter-baselines.json"))
-            .expect("read parameter baselines"),
+        std::fs::read(expected.join("parameter-baselines.json")).expect("read parameter baselines"),
         parameter_checked_in,
         "the checked-in parameter baselines must not change"
     );
     assert_eq!(
-        std::fs::read(expected.join("function-baselines.json"))
-            .expect("read function baselines"),
+        std::fs::read(expected.join("function-baselines.json")).expect("read function baselines"),
         function_checked_in,
         "the checked-in function baselines must not change"
     );
@@ -1020,7 +1006,10 @@ fn cli_setup_sql_executes_statements_before_query_tier() {
     let lines: Vec<&str> = report_text.lines().collect();
     let query_line = lines
         .iter()
-        .position(|line| line.to_ascii_lowercase().contains("from customers"))
+        .position(|line| {
+            let lowered = line.to_ascii_lowercase();
+            lowered.starts_with("exec_direct ") && lowered.contains("from customers")
+        })
         .unwrap_or_else(|| panic!("the report has no query-tier execute line: {report_text:?}"));
     let setup_exec_lines = lines[..query_line]
         .iter()
@@ -1312,10 +1301,7 @@ fn cli_sidecar_env_validation_precedes_server_start() {
         !combined.contains(SECRET),
         "the error must not echo the value: {combined}"
     );
-    assert!(
-        !combined.contains("SUMMARY"),
-        "no tier may run: {combined}"
-    );
+    assert!(!combined.contains("SUMMARY"), "no tier may run: {combined}");
 }
 
 #[test]
@@ -1454,7 +1440,11 @@ fn cli_sidecar_env_reaches_every_sidecar_process() {
     let pid = std::fs::read_to_string(&overridden)
         .expect("the override environment must reach the child");
     assert!(
-        !pid.trim().is_empty() && pid.trim().chars().all(|character| character.is_ascii_digit()),
+        !pid.trim().is_empty()
+            && pid
+                .trim()
+                .chars()
+                .all(|character| character.is_ascii_digit()),
         "the pidfile holds the child pid: {pid:?}"
     );
     assert_eq!(
