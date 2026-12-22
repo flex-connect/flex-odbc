@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-22-sql-user-name-empty-fallback — `SQL_USER_NAME` returns the empty string when the sidecar does not advertise `supports_user_name` — open
+- Function: SQLGetInfo
+- Needed: a sidecar that knows the connection's database user advertises `HelloResponse.supports_user_name = 24` and answers `get_info` InfoType 47 with `success = true` and `Text` (the database user, or the empty string when the connection has none); the host fallback is the reference's inapplicable-default empty string, not a truthful value for a connected data source. The originating flex-odbc-trino sidecar must advertise the bit and answer InfoType 47 before the host forwards the value.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-sql-user-name-empty-fallback`
+
 ### DEF-2026-12-22-describe-param-timeout-wire-rule — `.claude/rules/wire-protocol.md` still assigns `SQLDescribeParam` to `SQL_ATTR_QUERY_TIMEOUT` — open
 - Function: docs
 - Needed: an operator edit to `.claude/rules/wire-protocol.md` moving `SQLDescribeParam` from the `SQL_ATTR_QUERY_TIMEOUT` group to the `SQL_ATTR_CONNECTION_TIMEOUT` group in the data-dispatch deadline bullet; the lane cannot write `.claude/`. Draft: `docs/agent-changes/describe-param-timeout-wire-rule.md`.
