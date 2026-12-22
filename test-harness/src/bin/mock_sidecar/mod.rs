@@ -8570,7 +8570,8 @@ mod tests {
         ));
         match dispatch.reply.body {
             Some(response::Body::Hello(hello)) => hello,
-            other => panic!("expected a hello reply, got {other:?}"),
+            None => panic!("expected a hello reply, got no reply"),
+            Some(_) => panic!("expected a hello reply, got a different reply"),
         }
     }
 
@@ -8751,7 +8752,8 @@ mod tests {
             Some(response::Body::GetInfo(reply)) => {
                 assert_eq!(reply.value, Some(get_info_response::Value::Number(0)));
             }
-            other => panic!("expected a get_info reply, got {other:?}"),
+            None => panic!("expected a get_info reply, got no reply"),
+            Some(_) => panic!("expected a get_info reply, got a different reply"),
         }
         let off = transaction_set_attribute(&mut state, 5, connection_id, SQL_ATTR_AUTOCOMMIT, 0);
         assert_eq!(attribute_of(&off).sql_state, "HYC00");
