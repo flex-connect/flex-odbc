@@ -5,7 +5,7 @@
 //! are the transport shape, so the result set owns them directly and adds the
 //! cursor behavior on top.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
 
@@ -369,6 +369,12 @@ pub struct Cursor {
     current_valid: bool,
     /// Absolute row numbers deleted through `SQLSetPos`.
     deleted_rows: HashSet<usize>,
+    /// The static block rowset's rows keyed by absolute row number. A block
+    /// rowset may span several sidecar pages while `page` keeps only the last
+    /// one, so positioning and `SQL_UPDATE` need the earlier rows. Populated
+    /// as `next_rowset` consumes rows, cleared when a new fetch starts, and
+    /// bounded by the rowset size.
+    rowset_rows: HashMap<usize, Row>,
 }
 
 /// Outcome of advancing the cursor without a sidecar round-trip.
@@ -418,7 +424,14 @@ impl Cursor {
             previous_rowset_size: 0,
             current_valid: false,
             deleted_rows: HashSet::new(),
+            rowset_rows: HashMap::new(),
         }
+    }
+
+    /// Forget the retained rows of the previous block rowset; a new fetch
+    /// begins.
+    pub fn clear_rowset_rows(&mut self) {
+        self.rowset_rows.clear();
     }
 
     /// Apply a `SQL_ATTR_MAX_ROWS` limit; 0 means unlimited.
@@ -479,11 +492,15 @@ impl Cursor {
     }
 
     /// The buffered row at `absolute`: the current page's row when the page
-    /// covers it, otherwise the current row when it is that row.
+    /// covers it, otherwise a retained rowset row, otherwise the current row
+    /// when it is that row.
     pub fn row_at(&self, absolute: usize) -> Option<Row> {
         if let Some(index) = absolute.checked_sub(self.first_row)
             && let Some(row) = self.page.rows.get(index)
         {
+            return Some(row.clone());
+        }
+        if let Some(row) = self.rowset_rows.get(&absolute) {
             return Some(row.clone());
         }
         (self.current_number == absolute)
@@ -497,6 +514,9 @@ impl Cursor {
         if let Some(index) = absolute.checked_sub(self.first_row)
             && let Some(slot) = self.page.rows.get_mut(index)
         {
+            *slot = row.clone();
+        }
+        if let Some(slot) = self.rowset_rows.get_mut(&absolute) {
             *slot = row.clone();
         }
         self.install_rowset_current(row, absolute);
@@ -541,9 +561,14 @@ impl Cursor {
         if self.exhausted {
             return None;
         }
-        let index = absolute_number.checked_sub(self.first_row)?;
-        let row = self.page.rows.get(index)?.clone();
-        self.next_row = index + 1;
+        let row = if let Some(index) = absolute_number.checked_sub(self.first_row)
+            && let Some(row) = self.page.rows.get(index)
+        {
+            self.next_row = index + 1;
+            row.clone()
+        } else {
+            self.rowset_rows.get(&absolute_number)?.clone()
+        };
         self.current = Some(row.clone());
         self.current_number = absolute_number;
         self.current_valid = !self.deleted_rows.contains(&absolute_number);
@@ -731,16 +756,24 @@ impl Cursor {
                 CursorStep::NoData => RowsetStep::Done,
             },
             CursorType::Static => {
+                if filled == 0 {
+                    // A new block rowset starts; forget the previous rowset's
+                    // retained rows so the map stays bounded by one rowset.
+                    self.rowset_rows.clear();
+                }
                 let absolute = start.saturating_add(filled);
                 if !self.contains_row(absolute) {
                     return RowsetStep::Done;
                 }
                 match self.take_positioned_row(absolute) {
-                    Some(row) => RowsetStep::Row {
-                        row,
-                        number: absolute,
-                        index: filled,
-                    },
+                    Some(row) => {
+                        self.rowset_rows.insert(absolute, row.clone());
+                        RowsetStep::Row {
+                            row,
+                            number: absolute,
+                            index: filled,
+                        }
+                    }
                     None => RowsetStep::Done,
                 }
             }
@@ -2353,8 +2386,9 @@ mod tests {
 
     use super::{
         BoundRow, BoundRowLayout, CursorStep, CursorType, FetchOrientation, OrientationOutcome,
-        ReadState, ResultSet, RowOutcome, RowsetPosition, bind_offset, binding_element_size,
-        bound_address, resolve_orientation, rowset_return_code, rowset_statuses,
+        ReadState, ResultSet, RowOutcome, RowsetPosition, RowsetStep, bind_offset,
+        binding_element_size, bound_address, resolve_orientation, rowset_return_code,
+        rowset_statuses,
     };
     use crate::odbc::convert::types::{
         SQL_BIT, SQL_C_BINARY, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP,
@@ -3754,6 +3788,20 @@ mod tests {
         }
     }
 
+    fn numbered_page(rows: usize, first_row: u64, row_count: u64, has_more: bool) -> Page {
+        Page {
+            rows: (0..rows)
+                .map(|index| Row {
+                    cells: Vec::new(),
+                    bookmark: first_row + index as u64,
+                })
+                .collect(),
+            has_more,
+            first_row,
+            row_count,
+        }
+    }
+
     #[test]
     fn a_static_cursor_records_the_snapshot_and_pages_by_absolute_row() {
         let mut result_set =
@@ -4018,6 +4066,82 @@ mod tests {
         result_set.cursor.set_position(RowsetPosition::At(1));
         assert!(result_set.cursor.take_positioned_row(1).is_some());
         assert_eq!(result_set.cursor.row_number(), 1);
+    }
+
+    #[test]
+    fn a_static_rowset_retains_rows_from_earlier_pages() {
+        let mut result_set = ResultSet::from_page(
+            result(),
+            numbered_page(2, 1, 4, true),
+            0,
+            CursorType::Static,
+        )
+        .expect("a valid initial page");
+
+        // Consume a four-row rowset across two pages; the page holds only the
+        // second one by the time the rowset is complete.
+        assert!(matches!(
+            result_set.cursor.next_rowset(CursorType::Static, 1, 0),
+            RowsetStep::Row { number: 1, .. }
+        ));
+        assert!(matches!(
+            result_set.cursor.next_rowset(CursorType::Static, 1, 1),
+            RowsetStep::Row { number: 2, .. }
+        ));
+        result_set
+            .cursor
+            .load_page_at(numbered_page(2, 3, 4, false), 3)
+            .expect("a valid second page");
+        assert!(matches!(
+            result_set.cursor.next_rowset(CursorType::Static, 1, 2),
+            RowsetStep::Row { number: 3, .. }
+        ));
+        assert!(matches!(
+            result_set.cursor.next_rowset(CursorType::Static, 1, 3),
+            RowsetStep::Row { number: 4, .. }
+        ));
+        result_set.cursor.set_position(RowsetPosition::At(1));
+
+        // Rows 1-2 are outside the current page but remain addressable.
+        assert_eq!(result_set.cursor.first_row, 3);
+        assert_eq!(result_set.cursor.row_at(1).map(|row| row.bookmark), Some(1));
+        assert_eq!(result_set.cursor.row_at(2).map(|row| row.bookmark), Some(2));
+        assert!(result_set.cursor.take_positioned_row(2).is_some());
+        assert_eq!(result_set.cursor.row_number(), 2);
+
+        // An update replaces the retained copy as well as the current row.
+        let updated = Row {
+            cells: vec![Cell {
+                null: false,
+                value: Some(Value {
+                    kind: Some(value::Kind::Text("updated".to_owned())),
+                }),
+            }],
+            bookmark: 2,
+        };
+        result_set.cursor.replace_rowset_row(updated.clone(), 2);
+        assert_eq!(result_set.cursor.row_at(2), Some(updated));
+        assert_eq!(
+            result_set.cursor.current_row().map(|row| row.bookmark),
+            Some(2)
+        );
+
+        // Deleting a retained row positions the cursor on the real row and
+        // invalidates it.
+        result_set.cursor.mark_row_deleted(1);
+        assert_eq!(
+            result_set.cursor.current_row().map(|row| row.bookmark),
+            Some(1)
+        );
+        assert!(!result_set.cursor.current_is_valid());
+
+        // A new block rowset drops the previous rowset's retained rows.
+        result_set.cursor.set_position(RowsetPosition::At(3));
+        assert!(matches!(
+            result_set.cursor.next_rowset(CursorType::Static, 3, 0),
+            RowsetStep::Row { number: 3, .. }
+        ));
+        assert!(result_set.cursor.row_at(1).is_none());
     }
 
     #[test]

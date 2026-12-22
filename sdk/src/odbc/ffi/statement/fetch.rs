@@ -897,6 +897,7 @@ unsafe fn set_pos_update_row(
 ) -> SQLRETURN {
     let mut cursor = CursorGuard::take(stmt);
     let Some(result_set) = cursor.as_mut() else {
+        // Defensive: `set_pos` validated the open cursor before the round trip.
         stmt.diags().set(
             SqlState::FunctionSequenceError,
             0,
@@ -904,26 +905,26 @@ unsafe fn set_pos_update_row(
         );
         return SQL_ERROR;
     };
-    let column_count = result_set.result.columns.len();
-    let mut row = result_set.cursor.row_at(absolute).unwrap_or_else(|| Row {
-        cells: vec![
-            Cell {
-                null: true,
-                value: None,
-            };
-            column_count
-        ],
-        bookmark: absolute as u64,
-    });
+    // The target is a row of the positioned rowset, which the cursor retains
+    // across page requests, so it is always found here.
+    let Some(mut row) = result_set.cursor.row_at(absolute) else {
+        stmt.diags().set(
+            SqlState::InvalidCursorPosition,
+            0,
+            "Invalid cursor position: the target row is not buffered",
+        );
+        return SQL_ERROR;
+    };
     for value in values {
-        let column = usize::try_from(value.column).unwrap_or(0);
-        if column == 0 || column > row.cells.len() {
-            continue;
+        // `collect_update_values` validated the column range and always
+        // supplies a cell; the lookups keep this defensive.
+        if let Some(cell) = value.value.clone()
+            && let Some(slot) = (value.column as usize)
+                .checked_sub(1)
+                .and_then(|index| row.cells.get_mut(index))
+        {
+            *slot = cell;
         }
-        row.cells[column - 1] = value.value.clone().unwrap_or(Cell {
-            null: true,
-            value: None,
-        });
     }
     result_set.cursor.replace_rowset_row(row, absolute);
     SQL_SUCCESS
@@ -1742,6 +1743,9 @@ unsafe fn fetch_static(
         )
     };
 
+    if let Some(result_set) = cursor.as_mut() {
+        result_set.cursor.clear_rowset_rows();
+    }
     let (start, overlap_start) = match outcome {
         result_set::OrientationOutcome::Start {
             start,

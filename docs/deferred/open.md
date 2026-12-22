@@ -8,6 +8,11 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: an operator edit to `.claude/rules/odbc-behavior.md` replacing the `SQLSetPos` bullet's open-positioning fragment with the implemented behavior (every operation positions on `RowNumber`; UPDATE refreshes the buffered row from the updated rowset element); the lane cannot write `.claude/`. Draft: `docs/agent-changes/sqlsetpos-positioning-rule.md`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-claude-rules-odbc-behavior-sqlsetpos-positioning`
 
+### DEF-2026-12-22-sql-diag-class-origin-implementation — ADR 0035 owner approval and `default_class_origin` implementation follow-up — open
+- Function: SQLGetDiagField
+- Needed: owner approval of ADR 0035 (`docs/adr/0035-sql-diag-class-origin.md`, currently Proposed), then a follow-up task to change `default_class_origin` in `sdk/src/odbc/ffi/diagnostics.rs`, its unit test, and the specs so class `HY` (including `HYT00`/`HYT01`) derives `"ISO 9075"` and only class `IM` derives `"ODBC 3.0"`.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-sql-diag-class-origin-implementation`
+
 ### DEF-2026-12-21-queue-runner-hardening-spec-freeze-prefix — `docs/test-specs/phase-11/queue-runner-hardening.md` still describes the doubled `fixture freeze:` prefix — open
 - Function: tooling
 - Needed: a tester fixture revision to the frozen spec so `Reason` is defined as the unprefixed reason (or the spec states the single `fixture freeze: ` prefix) and `last_error`/`Message`/event detail match `Test-DeliveryGuard`; this task's scope forbids `docs/test-specs/` changes.
