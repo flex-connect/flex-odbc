@@ -18,6 +18,7 @@ pub(crate) use channel::Channel;
 pub use connection::Connection;
 pub(crate) use env::connect_plan;
 pub use env::{ConfigFailure, EnvReady, Environment};
+pub(crate) use env::{Session, SessionEstablishError};
 pub use ids::{DbcId, DescId, DescriptorParent, EnvId, StmtId, WireConnId, WireStmtId};
 pub use registry::{
     HandleObject, alloc_dbc, alloc_desc, alloc_env, alloc_stmt, free, free_descriptors,

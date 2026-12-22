@@ -68,7 +68,7 @@ pub(super) fn exec_direct(
         }
         // An output-capable binding needs a sidecar that returns output values;
         // reject before entering the need-data state.
-        if has_output && !env.capabilities().supports_output_parameters {
+        if has_output && !dbc.capabilities().supports_output_parameters {
             stmt.diags().set(
                 SqlState::OptionalFeatureNotImplemented,
                 0,
@@ -81,7 +81,7 @@ pub(super) fn exec_direct(
             bindings,
             data_at_execution,
         ));
-        return finish(stmt.diags(), &env, Ok(SqlOk::NeedData));
+        return finish_dbc(stmt.diags(), &env, dbc, Ok(SqlOk::NeedData));
     }
 
     // Reserve the envelope and query text in the parameter budget so the
@@ -102,7 +102,7 @@ pub(super) fn exec_direct(
     let values = match unsafe {
         parameter::parameter_values_with_capabilities(
             &bindings,
-            env.capabilities().supports_wide_decimal,
+            dbc.capabilities().supports_wide_decimal,
             reserve,
         )
     } {
@@ -148,7 +148,7 @@ fn run_exec_direct(
     let has_output = bindings
         .iter()
         .any(|(_, binding)| parameter::is_output_capable(binding));
-    if has_output && !env.capabilities().supports_output_parameters {
+    if has_output && !dbc.capabilities().supports_output_parameters {
         stmt.diags().set(
             SqlState::OptionalFeatureNotImplemented,
             0,
@@ -162,7 +162,7 @@ fn run_exec_direct(
     // requested attribute values are reinstated so the new cursor installs
     // from the application's request. A request failure leaves the statement
     // idle; a validation failure leaves the previous state unchanged.
-    stmt.begin_exec_direct(env.capabilities().supports_static_cursor);
+    stmt.begin_exec_direct(dbc.capabilities().supports_static_cursor);
 
     let static_cursor = static_cursor_requested(&env, stmt);
     let row_limit = stmt.attributes().max_rows();
@@ -259,7 +259,7 @@ fn run_exec_direct(
                 };
                 stmt.mark_executed(row_count);
                 stmt.mark_direct_executed(direct_query);
-                return finish(stmt.diags(), &env, Ok(SqlOk::NoData));
+                return finish_dbc(stmt.diags(), &env, dbc, Ok(SqlOk::NoData));
             }
             handle_statement_operation(stmt, &operation)
         }
@@ -268,9 +268,10 @@ fn run_exec_direct(
                 .unexpected_reply(SqlState::GeneralError, "exec_direct");
             SQL_ERROR
         }
-        Err(error) => finish(
+        Err(error) => finish_dbc(
             stmt.diags(),
             &env,
+            dbc,
             Err(request_failure(
                 error,
                 SqlState::TimeoutExpired,
@@ -297,9 +298,10 @@ pub(super) fn invalid_statement_encoding() -> OdbcError {
 /// the translator; a missing or host-only environment keeps the normalized
 /// default.
 fn statement_mode(dbc: &handles::Connection) -> Mode {
-    match handles::get_env(dbc.env()) {
-        Some(env) if env.supports_raw_sql() => Mode::Raw,
-        _ => Mode::Normalized,
+    if dbc.supports_raw_sql() {
+        Mode::Raw
+    } else {
+        Mode::Normalized
     }
 }
 
@@ -863,7 +865,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                     }
                     // An output-capable binding needs a sidecar that returns output
                     // values; reject before entering the need-data state.
-                    if has_output && !env.capabilities().supports_output_parameters {
+                    if has_output && !dbc.capabilities().supports_output_parameters {
                         stmt.diags().set(
                     SqlState::OptionalFeatureNotImplemented,
                     0,
@@ -876,7 +878,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                         bindings,
                         data_at_execution,
                     ));
-                    return finish(stmt.diags(), &env, Ok(SqlOk::NeedData));
+                    return finish_dbc(stmt.diags(), &env, &dbc, Ok(SqlOk::NeedData));
                 }
 
                 // The execute request carries no query text; reserve the envelope and
@@ -896,7 +898,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 let values = match unsafe {
                     parameter::parameter_values_with_capabilities(
                         &bindings,
-                        env.capabilities().supports_wide_decimal,
+                        dbc.capabilities().supports_wide_decimal,
                         reserve,
                     )
                 } {
@@ -944,7 +946,7 @@ fn run_execute(
     let has_output = bindings
         .iter()
         .any(|(_, binding)| parameter::is_output_capable(binding));
-    if has_output && !env.capabilities().supports_output_parameters {
+    if has_output && !dbc.capabilities().supports_output_parameters {
         stmt.diags().set(
             SqlState::OptionalFeatureNotImplemented,
             0,
@@ -1046,7 +1048,7 @@ fn run_execute(
                 return SQL_ERROR;
             };
             stmt.mark_executed(row_count);
-            finish(stmt.diags(), &env, Ok(SqlOk::NoData))
+            finish_dbc(stmt.diags(), &env, dbc, Ok(SqlOk::NoData))
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
         Ok(_) => {
@@ -1054,9 +1056,10 @@ fn run_execute(
                 .unexpected_reply(SqlState::GeneralError, "execute");
             SQL_ERROR
         }
-        Err(error) => finish(
+        Err(error) => finish_dbc(
             stmt.diags(),
             &env,
+            dbc,
             Err(request_failure(
                 error,
                 SqlState::TimeoutExpired,
@@ -1129,10 +1132,7 @@ pub unsafe extern "system" fn SQLParamData(
                     if reported && supplied && is_last {
                         let validation = stmt.with_data_at_execution(|dae| {
                             let assembled = dae.pending_assembled_values();
-                            let env = handles::get_env(dbc.env());
-                            let wide_decimal = env
-                                .as_ref()
-                                .is_some_and(|env| env.capabilities().supports_wide_decimal);
+                            let wide_decimal = dbc.capabilities().supports_wide_decimal;
                             let reserve =
                                 data_at_execution_reserve(&dbc, &stmt, stmt_id, &dae.target);
                             // SAFETY: the state machine validated each chunk and the
@@ -1194,10 +1194,7 @@ fn finish_data_at_execution(
     state: &handles::DataAtExecutionState,
 ) -> SQLRETURN {
     let assembled = state.assembled_values();
-    let env = handles::get_env(dbc.env());
-    let wide_decimal = env
-        .as_ref()
-        .is_some_and(|env| env.capabilities().supports_wide_decimal);
+    let wide_decimal = dbc.capabilities().supports_wide_decimal;
     let reserve = data_at_execution_reserve(dbc, stmt, statement_id, &state.target);
     // SAFETY: the state machine validated each chunk and the binding contract
     // keeps the remaining application buffers valid until execution completes.
@@ -1535,7 +1532,7 @@ fn more_results(
 ) -> SQLRETURN {
     if !stmt.is_executed() {
         return match handles::get_env(dbc.env()) {
-            Some(env) => finish(stmt.diags(), &env, Ok(SqlOk::NoData)),
+            Some(env) => finish_dbc(stmt.diags(), &env, dbc, Ok(SqlOk::NoData)),
             None => {
                 stmt.diags().record_return(SQL_NO_DATA);
                 SQL_NO_DATA
@@ -1622,7 +1619,7 @@ fn more_results(
             // statement to S2 and a directly executed one to S1; a repeated
             // call stays SQL_NO_DATA.
             stmt.close_cursor();
-            finish(stmt.diags(), &env, Ok(SqlOk::NoData))
+            finish_dbc(stmt.diags(), &env, dbc, Ok(SqlOk::NoData))
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
         Ok(_) => {
@@ -1630,9 +1627,10 @@ fn more_results(
                 .unexpected_reply(SqlState::GeneralError, "more_results");
             SQL_ERROR
         }
-        Err(error) => finish(
+        Err(error) => finish_dbc(
             stmt.diags(),
             &env,
+            dbc,
             Err(request_failure(
                 error,
                 SqlState::TimeoutExpired,
@@ -2264,9 +2262,10 @@ fn describe_param(
             return SQL_ERROR;
         }
         Err(error) => {
-            return finish(
+            return finish_dbc(
                 stmt.diags(),
                 &env,
+                &dbc,
                 Err(request_failure(
                     error,
                     SqlState::TimeoutExpired,

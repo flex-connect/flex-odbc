@@ -5,9 +5,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use flex_odbc_proto::{AllocConnectRequest, FreeEnvRequest, GetInfoValue, request, response};
+use flex_odbc_proto::{
+    AllocConnectRequest, FreeEnvRequest, GetInfoValue, SetEnvAttrRequest, request, response,
+};
 
-use crate::config::DriverConfig;
+use crate::config::{DriverConfig, RegistryLocation};
 use crate::error::{
     ConfigError, EstablishOutcome, IpcError, ReestablishError, SidecarError, TransportError,
     classify,
@@ -71,51 +73,273 @@ fn record_teardown_error(diags: &DiagSink, frame: &str, error: &IpcError) {
     ));
 }
 
-pub struct Environment {
-    odbc_version: Mutex<SQLINTEGER>,
-    /// Connections allocated under this environment.
-    connections: Mutex<HashSet<usize>>,
-    /// The single channel and its idle-close lifecycle.
+/// One driver-key session: its channel, configuration snapshot, and
+/// per-session protocol state.
+pub(crate) struct Session {
+    location_key: Mutex<String>,
+    /// The channel and its idle-close lifecycle.
     channel: Arc<Channel>,
-    /// The configuration failure that prevented spawning a sidecar, if any.
-    /// A failed environment is host-only and every connect reports this.
+    /// The configuration failure that prevented spawning this session's
+    /// sidecar, if any.
     config_failure: Mutex<Option<ConfigFailure>>,
-    /// The per-driver `SQLGetInfo` overrides read with the driver configuration
-    /// at allocation. Read once per environment; a later registry edit affects
-    /// only a later environment.
+    /// The `SQLGetInfo` overrides read with this driver key's configuration.
     info_overrides: Mutex<Vec<(SQLUSMALLINT, InfoValue)>>,
-    /// The validated hello advertisement, environment-scoped like the
-    /// overrides and kept across an idle close/reopen (ADR 0028).
+    /// The validated hello advertisement, kept across an idle close/reopen.
     advertised_info: Mutex<BTreeMap<SQLUSMALLINT, InfoValue>>,
-    diags: DiagSink,
+    /// The default normalizer from this driver key's `SqlDialect`.
+    normalizer: Mutex<Arc<Normalizer>>,
+    /// The driver-owned call trace configuration read with this driver key's
+    /// configuration.
+    trace_config: Mutex<Option<Arc<crate::trace::TraceConfig>>>,
     next_request_id: AtomicU64,
     /// The launcher was released once, on free or drop.
     launcher_released: AtomicBool,
-    /// The OAuth2 seams captured when the environment was allocated.
-    seams: Seams,
-    /// The default normalizer from the resolved driver key's `SqlDialect`.
-    normalizer: Mutex<Arc<Normalizer>>,
-    /// The driver-owned call trace configuration read with the driver
-    /// configuration at allocation. `None` when configuration discovery failed.
-    trace_config: Mutex<Option<Arc<crate::trace::TraceConfig>>>,
+    is_default: bool,
 }
 
-impl Environment {
-    pub(super) fn new() -> Self {
+impl Session {
+    fn create(is_default: bool) -> Self {
         Self {
-            odbc_version: Mutex::new(crate::odbc::SQL_OV_ODBC3),
-            connections: Mutex::new(HashSet::new()),
+            location_key: Mutex::new(String::new()),
             channel: Arc::new(Channel::new()),
             config_failure: Mutex::new(None),
             info_overrides: Mutex::new(Vec::new()),
             advertised_info: Mutex::new(BTreeMap::new()),
-            diags: DiagSink::new(),
-            next_request_id: AtomicU64::new(0),
-            launcher_released: AtomicBool::new(false),
-            seams: Seams::capture(),
             normalizer: Mutex::new(Arc::new(Normalizer::for_dialect(SqlDialect::Tsql))),
             trace_config: Mutex::new(None),
+            next_request_id: AtomicU64::new(0),
+            launcher_released: AtomicBool::new(false),
+            is_default,
         }
+    }
+
+    pub(crate) fn is_default(&self) -> bool {
+        self.is_default
+    }
+
+    pub(crate) fn location_key(&self) -> String {
+        lock(&self.location_key).clone()
+    }
+
+    fn set_location(&self, location_key: &str) {
+        *lock(&self.location_key) = location_key.to_owned();
+    }
+
+    pub(crate) fn install_info_overrides(&self, overrides: Vec<(SQLUSMALLINT, InfoValue)>) {
+        *lock(&self.info_overrides) = overrides;
+    }
+
+    pub(crate) fn install_trace_config(&self, config: &DriverConfig) {
+        let schema = crate::config::setup_schema_from_config(config.setup_schema.as_deref());
+        let trace = crate::trace::TraceConfig::new(
+            config.trace_file.clone(),
+            config.trace_max_bytes,
+            schema,
+        );
+        *lock(&self.trace_config) = Some(Arc::new(trace));
+    }
+
+    pub(crate) fn trace_config(&self) -> Option<Arc<crate::trace::TraceConfig>> {
+        lock(&self.trace_config).clone()
+    }
+
+    pub(crate) fn info_override(&self, info_type: SQLUSMALLINT) -> Option<InfoValue> {
+        lock(&self.info_overrides)
+            .iter()
+            .find(|(id, _)| *id == info_type)
+            .map(|(_, value)| value.clone())
+    }
+
+    pub(crate) fn advertised_info(&self, info_type: SQLUSMALLINT) -> Option<InfoValue> {
+        lock(&self.advertised_info).get(&info_type).cloned()
+    }
+
+    pub(crate) fn install_advertised_info_values(
+        &self,
+        supports_get_info_advertisement: bool,
+        values: &[GetInfoValue],
+    ) {
+        let map =
+            crate::odbc::info::advertised_info_values(supports_get_info_advertisement, values);
+        *lock(&self.advertised_info) = map;
+    }
+
+    fn install_advertised_info_from(&self, sidecar: &Sidecar) {
+        self.install_advertised_info_values(
+            sidecar.capabilities().supports_get_info_advertisement,
+            &sidecar.get_info_values(),
+        );
+    }
+
+    pub(crate) fn has_sidecar(&self) -> bool {
+        self.channel.sidecar().is_some()
+    }
+
+    pub(crate) fn sidecar_handle(&self) -> Option<Arc<Sidecar>> {
+        self.channel.sidecar()
+    }
+
+    pub(crate) fn record_config_failure(&self, error: &ConfigError) {
+        *lock(&self.config_failure) = Some(ConfigFailure {
+            sql_state: error.sql_state(),
+            message: error.to_string(),
+        });
+    }
+
+    pub(crate) fn record_config_state(&self, sql_state: &'static str, message: String) {
+        *lock(&self.config_failure) = Some(ConfigFailure { sql_state, message });
+    }
+
+    pub(crate) fn config_failure(&self) -> Option<ConfigFailure> {
+        lock(&self.config_failure).clone()
+    }
+
+    pub(crate) fn capabilities(&self) -> SidecarCapabilities {
+        self.channel
+            .sidecar()
+            .map(|sidecar| sidecar.capabilities())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn auth_capabilities(&self) -> AuthCapabilities {
+        self.capabilities().auth()
+    }
+
+    pub(crate) fn supports_raw_sql(&self) -> bool {
+        self.capabilities().supports_raw_sql
+    }
+
+    pub(crate) fn normalizer(&self) -> Arc<Normalizer> {
+        Arc::clone(&lock(&self.normalizer))
+    }
+
+    pub(crate) fn unimplemented_functions(&self) -> Vec<String> {
+        self.capabilities().unimplemented_names()
+    }
+
+    fn next_request_id(&self) -> u64 {
+        self.next_request_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn release_launcher(&self) {
+        if self.launcher_released.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(key) = self.channel.launch_key() {
+            launcher::release(&key);
+        }
+    }
+
+    pub(crate) fn shutdown(&self) {
+        if let Some(sidecar) = self.channel.stop_and_take() {
+            sidecar.shutdown();
+        }
+    }
+
+    fn install_sidecar(&self, sidecar: Arc<Sidecar>, plan: GrpcClientPlan, next_request_id: u64) {
+        if let Some(launch) = plan.launch.as_ref() {
+            launcher::register_channel(&launch.key, Arc::downgrade(&self.channel));
+        }
+        self.install_advertised_info_from(&sidecar);
+        self.channel.install(sidecar, plan);
+        self.next_request_id
+            .store(next_request_id, Ordering::Relaxed);
+    }
+}
+
+/// A non-default session could not be established for a connect.
+#[derive(Debug)]
+pub(crate) enum SessionEstablishError {
+    /// The session's configuration was missing (`IM002`) or unusable (`IM001`),
+    /// or transport establishment produced a stored state (`08001`/`HY000`).
+    Config(ConfigFailure),
+    /// A launched process never became ready, or `alloc_env` was rejected.
+    Establish(EstablishFailure),
+}
+
+pub struct Environment {
+    odbc_version: Mutex<SQLINTEGER>,
+    odbc_version_set: AtomicBool,
+    /// Connections allocated under this environment.
+    connections: Mutex<HashSet<usize>>,
+    /// The default `flex-odbc` session, created at environment allocation.
+    default_session: Arc<Session>,
+    /// One session per resolved driver key, including the default once its
+    /// location is resolved.
+    sessions: Mutex<BTreeMap<String, Arc<Session>>>,
+    diags: DiagSink,
+    /// The OAuth2 seams captured when the environment was allocated.
+    seams: Seams,
+}
+
+impl Environment {
+    pub(crate) fn new() -> Self {
+        Self {
+            odbc_version: Mutex::new(crate::odbc::SQL_OV_ODBC3),
+            odbc_version_set: AtomicBool::new(false),
+            connections: Mutex::new(HashSet::new()),
+            default_session: Arc::new(Session::create(true)),
+            sessions: Mutex::new(BTreeMap::new()),
+            diags: DiagSink::new(),
+            seams: Seams::capture(),
+        }
+    }
+
+    pub(crate) fn default_session(&self) -> Arc<Session> {
+        Arc::clone(&self.default_session)
+    }
+
+    /// The number of established sessions, including the default.
+    #[cfg(test)]
+    pub(crate) fn session_count(&self) -> usize {
+        lock(&self.sessions).len()
+    }
+
+    /// Look up an established non-default session by its resolved location key.
+    pub(crate) fn session_by_location(&self, location_key: &str) -> Option<Arc<Session>> {
+        lock(&self.sessions).get(location_key).cloned()
+    }
+
+    /// Return the session for a resolved driver key, establishing it on first
+    /// use. The default key always returns the default session.
+    pub(crate) fn session_for_location(
+        &self,
+        location: &RegistryLocation,
+    ) -> Result<Arc<Session>, SessionEstablishError> {
+        if location.is_default() {
+            return Ok(self.default_session());
+        }
+        if let Some(session) = self.session_by_location(location.key()) {
+            return Ok(session);
+        }
+        let session = Arc::new(Session::create(false));
+        session.set_location(location.key());
+        match self.establish_session(&session, location) {
+            Ok(EnvReady::Connected) => {
+                let mut sessions = lock(&self.sessions);
+                if let Some(existing) = sessions.get(location.key()).cloned() {
+                    drop(sessions);
+                    session.shutdown();
+                    Ok(existing)
+                } else {
+                    sessions.insert(location.key().to_owned(), Arc::clone(&session));
+                    Ok(session)
+                }
+            }
+            Ok(EnvReady::HostOnly(failure)) => {
+                session.shutdown();
+                Err(SessionEstablishError::Config(failure))
+            }
+            Err(error) => {
+                session.shutdown();
+                Err(SessionEstablishError::Establish(error))
+            }
+        }
+    }
+
+    /// Whether `SQL_ATTR_ODBC_VERSION` was set on this environment.
+    pub(crate) fn odbc_version_set(&self) -> bool {
+        self.odbc_version_set.load(Ordering::Relaxed)
     }
 
     /// The environment's OAuth2 seams.
@@ -131,6 +355,7 @@ impl Environment {
     /// Set the environment's ODBC version attribute.
     pub fn set_odbc_version(&self, version: SQLINTEGER) {
         *lock(&self.odbc_version) = version;
+        self.odbc_version_set.store(true, Ordering::Relaxed);
     }
 
     /// Connections allocated under this environment.
@@ -166,70 +391,52 @@ impl Environment {
         }
     }
 
-    /// Install the per-driver `SQLGetInfo` overrides read with the driver
-    /// configuration.
+    /// The session a connection is bound to, or the default session.
+    pub(crate) fn session_for_dbc(&self, dbc: &Connection) -> Arc<Session> {
+        dbc.bound_session()
+            .unwrap_or_else(|| self.default_session())
+    }
+
+    /// Install the per-driver `SQLGetInfo` overrides on the default session.
+    #[cfg(test)]
     pub(crate) fn install_info_overrides(&self, overrides: Vec<(SQLUSMALLINT, InfoValue)>) {
-        *lock(&self.info_overrides) = overrides;
+        self.default_session.install_info_overrides(overrides);
     }
 
-    /// Install the driver-owned call trace configuration read with the driver
-    /// configuration at allocation, including the parsed setup schema.
+    /// Install the driver-owned call trace configuration on the default session.
+    #[cfg(test)]
     pub(crate) fn install_trace_config(&self, config: &DriverConfig) {
-        let schema = crate::config::setup_schema_from_config(config.setup_schema.as_deref());
-        let trace = crate::trace::TraceConfig::new(
-            config.trace_file.clone(),
-            config.trace_max_bytes,
-            schema,
-        );
-        *lock(&self.trace_config) = Some(Arc::new(trace));
+        self.default_session.install_trace_config(config);
     }
 
-    /// The driver-owned call trace configuration installed at environment
-    /// allocation, if the driver configuration loaded.
+    /// The default session's trace configuration, if installed.
     pub(crate) fn trace_config(&self) -> Option<Arc<crate::trace::TraceConfig>> {
-        lock(&self.trace_config).clone()
+        self.default_session.trace_config()
     }
 
-    /// The installed override for `info_type`, if any.
-    ///
-    /// This is host-local configuration state, not a capability read: it is
-    /// available on a host-only environment whose configuration loaded but
-    /// whose sidecar failed to establish.
+    /// The installed override for `info_type` on the default session.
     pub fn info_override(&self, info_type: SQLUSMALLINT) -> Option<InfoValue> {
-        lock(&self.info_overrides)
-            .iter()
-            .find(|(id, _)| *id == info_type)
-            .map(|(_, value)| value.clone())
+        self.default_session.info_override(info_type)
     }
 
-    /// The validated hello advertisement for `info_type`, if any.
-    ///
-    /// Environment configuration state like the override map: it survives an
-    /// idle close and is replaced when a reopened channel is installed.
+    /// The validated hello advertisement for `info_type` on the default session.
     pub fn advertised_info(&self, info_type: SQLUSMALLINT) -> Option<InfoValue> {
-        lock(&self.advertised_info).get(&info_type).cloned()
+        self.default_session.advertised_info(info_type)
     }
 
-    /// Validate the sidecar's hello advertisement and install the map.
+    /// Validate the sidecar's hello advertisement and install it on the default
+    /// session.
+    #[cfg(test)]
     pub(crate) fn install_advertised_info_values(
         &self,
         supports_get_info_advertisement: bool,
         values: &[GetInfoValue],
     ) {
-        let map =
-            crate::odbc::info::advertised_info_values(supports_get_info_advertisement, values);
-        *lock(&self.advertised_info) = map;
+        self.default_session
+            .install_advertised_info_values(supports_get_info_advertisement, values);
     }
 
-    /// Install the advertisement a newly installed sidecar advertised.
-    fn install_advertised_info_from(&self, sidecar: &Sidecar) {
-        self.install_advertised_info_values(
-            sidecar.capabilities().supports_get_info_advertisement,
-            &sidecar.get_info_values(),
-        );
-    }
-
-    /// Connect the sidecar for an environment and run the handshake and
+    /// Connect the default session's sidecar and run the handshake and
     /// `alloc_env`.
     ///
     /// A configuration discovery failure does not fail the allocation: the
@@ -240,106 +447,186 @@ impl Environment {
     /// establish-time transport failure and stores `08001`. `alloc_env`
     /// rejections are errors with no handle.
     pub(crate) fn establish_sidecar(&self) -> Result<EnvReady, EstablishFailure> {
-        let loaded = match DriverConfig::load() {
-            Ok(loaded) => loaded,
-            Err(error) => return Ok(self.host_only_config(&error)),
+        let session = self.default_session();
+        let result = match RegistryLocation::resolve_production(None) {
+            Ok(location) => {
+                session.set_location(location.key());
+                match DriverConfig::load_by_resolved_location(&location) {
+                    Ok(loaded) => {
+                        session.install_info_overrides(loaded.config.info_overrides.clone());
+                        session.install_trace_config(&loaded.config);
+                        let sql_dialect = loaded.config.sql_dialect;
+                        match loaded.config.grpc_client_plan(&loaded.base) {
+                            Ok(plan) => {
+                                let _establishing =
+                                    plan.launch.as_ref().map(launcher::establishing);
+                                match connect_plan(&plan) {
+                                    Ok(sidecar) => {
+                                        self.finish_establish(&session, sidecar, plan, sql_dialect)
+                                    }
+                                    Err(error) => match classify(error) {
+                                        EstablishOutcome::ConfigDefect(error) => {
+                                            Ok(self.host_only_config(&session, &error))
+                                        }
+                                        EstablishOutcome::LaunchFailed(error) => {
+                                            Err(EstablishFailure::Launch(error))
+                                        }
+                                        EstablishOutcome::Transport(error) => Ok(self
+                                            .host_only_state(
+                                                &session,
+                                                "08001",
+                                                format!("Cannot connect to the sidecar: {error}"),
+                                            )),
+                                    },
+                                }
+                            }
+                            Err(error) => Ok(self.host_only_config(&session, &error)),
+                        }
+                    }
+                    Err(error) => Ok(self.host_only_config(&session, &error)),
+                }
+            }
+            Err(error) => Ok(self.host_only_config(&session, &error)),
         };
-        // The override map follows a loaded configuration. It is installed
-        // before transport establishment so an establish failure (`08001`)
-        // keeps it; a discovery failure above has no map and reports the
-        // built-in values.
-        self.install_info_overrides(loaded.config.info_overrides.clone());
-        // The call trace configuration follows a loaded configuration too: it
-        // is installed before `grpc_client_plan` and transport establishment so
-        // a material defect (`IM001`) or transport failure (`08001`/`HY000`)
-        // keeps it on the host-only environment.
-        self.install_trace_config(&loaded.config);
+        let key = session.location_key();
+        if !key.is_empty() {
+            lock(&self.sessions)
+                .entry(key)
+                .or_insert_with(|| Arc::clone(&session));
+        }
+        result
+    }
+
+    /// Load one session's driver-key configuration and establish its sidecar.
+    fn establish_session(
+        &self,
+        session: &Arc<Session>,
+        location: &RegistryLocation,
+    ) -> Result<EnvReady, EstablishFailure> {
+        let loaded = match DriverConfig::load_by_resolved_location(location) {
+            Ok(loaded) => loaded,
+            Err(error) => return Ok(self.host_only_config(session, &error)),
+        };
+        session.set_location(location.key());
+        session.install_info_overrides(loaded.config.info_overrides.clone());
+        session.install_trace_config(&loaded.config);
         let sql_dialect = loaded.config.sql_dialect;
 
         let plan = match loaded.config.grpc_client_plan(&loaded.base) {
             Ok(plan) => plan,
             Err(error) => {
-                // Local material and credential defects are IM001, not an
-                // authentication failure.
-                return Ok(self.host_only_config(&error));
+                return Ok(self.host_only_config(session, &error));
             }
         };
-        // The idle stop must not end a child that this environment is still
-        // spawning, dialing, or handshaking; the guard ends after install.
         let _establishing = plan.launch.as_ref().map(launcher::establishing);
         let sidecar = match connect_plan(&plan) {
             Ok(sidecar) => sidecar,
             Err(error) => match classify(error) {
                 EstablishOutcome::ConfigDefect(error) => {
-                    return Ok(self.host_only_config(&error));
+                    return Ok(self.host_only_config(session, &error));
                 }
                 EstablishOutcome::LaunchFailed(error) => {
-                    // A launched process that never became ready fails the
-                    // allocation: no environment handle exists to carry details.
                     return Err(EstablishFailure::Launch(error));
                 }
                 EstablishOutcome::Transport(error) => {
-                    // A TLS handshake, trust, or hostname failure is an establish-time
-                    // transport failure (ADR 0008 §5).
                     return Ok(self.host_only_state(
+                        session,
                         "08001",
                         format!("Cannot connect to the sidecar: {error}"),
                     ));
                 }
             },
         };
-        self.finish_establish(sidecar, plan, sql_dialect)
+        self.finish_establish(session, sidecar, plan, sql_dialect)
     }
 
-    /// Store a configuration failure and return the host-only outcome.
-    fn host_only_config(&self, error: &ConfigError) -> EnvReady {
+    /// Store a configuration failure on a session and return the host-only outcome.
+    fn host_only_config(&self, session: &Session, error: &ConfigError) -> EnvReady {
         let failure = ConfigFailure {
             sql_state: error.sql_state(),
             message: error.to_string(),
         };
-        *lock(&self.config_failure) = Some(failure.clone());
+        *lock(&session.config_failure) = Some(failure.clone());
         EnvReady::HostOnly(failure)
     }
 
-    /// Store a state failure and return the host-only outcome.
-    fn host_only_state(&self, sql_state: &'static str, message: String) -> EnvReady {
+    /// Store a state failure on a session and return the host-only outcome.
+    fn host_only_state(
+        &self,
+        session: &Session,
+        sql_state: &'static str,
+        message: String,
+    ) -> EnvReady {
         let failure = ConfigFailure { sql_state, message };
-        *lock(&self.config_failure) = Some(failure.clone());
+        *lock(&session.config_failure) = Some(failure.clone());
         EnvReady::HostOnly(failure)
     }
 
     /// Run the `hello` and `alloc_env` handshake and install the session.
     ///
-    /// Any transport-level failure before the session exists leaves a host-only
-    /// environment with `08001` stored for the connect entrypoints (ADR 0008 §5).
-    /// A server-reported per-request failure leaves a host-only environment with
-    /// `HY000`: the channel was intact, but no session was installed. An
-    /// `alloc_env` rejection is an allocation error with no handle.
+    /// A non-default session carries the environment's stored ODBC version in
+    /// a `set_env_attr` frame after `alloc_env` and before any connect frame.
     fn finish_establish(
         &self,
+        session: &Arc<Session>,
         sidecar: Arc<Sidecar>,
         plan: GrpcClientPlan,
         sql_dialect: SqlDialect,
     ) -> Result<EnvReady, EstablishFailure> {
         match sidecar::run_handshake(&sidecar, 0, sidecar::env_handshake_deadline()) {
-            Ok(next_request_id) => {
-                *lock(&self.normalizer) = Arc::new(Normalizer::for_dialect(sql_dialect));
-                self.install_sidecar(sidecar, plan, next_request_id);
+            Ok(mut next_request_id) => {
+                if !session.is_default() && self.odbc_version_set() {
+                    let request_id = next_request_id;
+                    next_request_id += 1;
+                    let version = self.odbc_version();
+                    match sidecar.request(
+                        request_id,
+                        request::Body::SetEnvAttr(SetEnvAttrRequest {
+                            attribute: crate::odbc::SQL_ATTR_ODBC_VERSION,
+                            value: i64::from(version),
+                        }),
+                        Some(sidecar::env_handshake_deadline()),
+                    ) {
+                        Ok(response::Body::Operation(operation))
+                            if operation_succeeded(&operation) => {}
+                        Ok(response::Body::Operation(operation)) => {
+                            sidecar.shutdown();
+                            let message = if operation.error_message.is_empty() {
+                                "the sidecar rejected set_env_attr".to_owned()
+                            } else {
+                                operation.error_message
+                            };
+                            return Ok(self.host_only_state(session, "HY000", message));
+                        }
+                        Ok(_) => {
+                            sidecar.shutdown();
+                            return Ok(self.host_only_state(
+                                session,
+                                "HY000",
+                                "unexpected reply to set_env_attr".to_owned(),
+                            ));
+                        }
+                        Err(error) => {
+                            sidecar.shutdown();
+                            return Ok(self.host_only_state(session, "08001", error.to_string()));
+                        }
+                    }
+                }
+                *lock(&session.normalizer) = Arc::new(Normalizer::for_dialect(sql_dialect));
+                session.install_sidecar(sidecar, plan, next_request_id);
                 Ok(EnvReady::Connected)
             }
             Err(EstablishFailure::Transport(error)) => {
                 sidecar.shutdown();
-                Ok(self.host_only_state("08001", error.to_string()))
+                Ok(self.host_only_state(session, "08001", error.to_string()))
             }
             Err(EstablishFailure::Timeout(message)) => {
                 sidecar.shutdown();
-                Ok(self.host_only_state("08001", message))
+                Ok(self.host_only_state(session, "08001", message))
             }
             Err(EstablishFailure::Server(message)) => {
-                // The uninstalled transport is cleaned up; there is no environment
-                // session to keep alive.
                 sidecar.shutdown();
-                Ok(self.host_only_state("HY000", message))
+                Ok(self.host_only_state(session, "HY000", message))
             }
             Err(EstablishFailure::Rejected(message)) => {
                 sidecar.shutdown();
@@ -352,104 +639,100 @@ impl Environment {
         }
     }
 
-    /// Install a freshly established channel with the plan retained for reuse.
+    /// Install a freshly established channel on the default session.
     pub fn install_sidecar(
         &self,
         sidecar: Arc<Sidecar>,
         plan: GrpcClientPlan,
         next_request_id: u64,
     ) {
-        if let Some(launch) = plan.launch.as_ref() {
-            launcher::register_channel(&launch.key, Arc::downgrade(&self.channel));
+        self.default_session
+            .install_sidecar(sidecar, plan, next_request_id);
+    }
+
+    /// Install the setup engine's transient probe channel and configuration
+    /// snapshot under the loaded driver-key location, so the probe's
+    /// connection resolves to this same session instead of establishing a
+    /// second one for the driver identity.
+    pub(crate) fn install_probe_session(
+        &self,
+        location: &RegistryLocation,
+        config: &DriverConfig,
+        sidecar: Arc<Sidecar>,
+        plan: GrpcClientPlan,
+        next_request_id: u64,
+    ) {
+        let session = self.default_session();
+        session.set_location(location.key());
+        session.install_info_overrides(config.info_overrides.clone());
+        session.install_trace_config(config);
+        *lock(&session.normalizer) = Arc::new(Normalizer::for_dialect(config.sql_dialect));
+        session.install_sidecar(sidecar, plan, next_request_id);
+        if !location.is_default() {
+            lock(&self.sessions).insert(location.key().to_owned(), Arc::clone(&session));
         }
-        self.install_advertised_info_from(&sidecar);
-        self.channel.install(sidecar, plan);
-        self.next_request_id
-            .store(next_request_id, Ordering::Relaxed);
     }
 
-    /// Whether a channel is currently installed.
+    /// Whether the default session has a channel installed.
     pub fn has_sidecar(&self) -> bool {
-        self.channel.sidecar().is_some()
+        self.default_session.has_sidecar()
     }
 
-    /// The installed sidecar, if any.
+    /// The default session's installed sidecar, if any.
     pub fn sidecar_handle(&self) -> Option<Arc<Sidecar>> {
-        self.channel.sidecar()
+        self.default_session.sidecar_handle()
     }
 
-    /// Record a configuration discovery failure and its classified SQLSTATE.
+    /// Record a configuration discovery failure on the default session.
     pub fn record_config_failure(&self, error: &ConfigError) {
-        *lock(&self.config_failure) = Some(ConfigFailure {
-            sql_state: error.sql_state(),
-            message: error.to_string(),
-        });
+        self.default_session.record_config_failure(error);
     }
 
-    /// Record a configuration that loaded but cannot be used (`IM001`).
+    /// Record a configuration state failure on the default session.
     pub fn record_config_state(&self, sql_state: &'static str, message: String) {
-        *lock(&self.config_failure) = Some(ConfigFailure { sql_state, message });
+        self.default_session.record_config_state(sql_state, message);
     }
 
-    /// The stored configuration failure, if discovery failed.
+    /// The default session's stored configuration failure, if any.
     pub fn config_failure(&self) -> Option<ConfigFailure> {
-        lock(&self.config_failure).clone()
+        self.default_session.config_failure()
     }
 
-    /// The connected sidecar's advertised capabilities, or the default (all
-    /// false) when the environment is host-only or idle-closed.
+    /// The default session's advertised capabilities.
     pub fn capabilities(&self) -> SidecarCapabilities {
-        self.channel
-            .sidecar()
-            .map(|sidecar| sidecar.capabilities())
-            .unwrap_or_default()
+        self.default_session.capabilities()
     }
 
-    /// The sidecar's advertised auth capabilities, or neither bit when the
-    /// environment is host-only or idle-closed.
+    /// The default session's auth capabilities.
     pub fn auth_capabilities(&self) -> AuthCapabilities {
-        self.capabilities().auth()
+        self.default_session.auth_capabilities()
     }
 
-    /// Whether the sidecar opted out of host normalization
-    /// (`HelloResponse.supports_raw_sql`). False when the environment is
-    /// host-only or idle-closed.
+    /// Whether the default session's sidecar opted out of host normalization.
     pub fn supports_raw_sql(&self) -> bool {
-        self.capabilities().supports_raw_sql
+        self.default_session.supports_raw_sql()
     }
 
-    /// The environment's default normalizer, built from the resolved driver
-    /// key's `SqlDialect`.
+    /// The default session's normalizer.
+    #[cfg(test)]
     pub(crate) fn normalizer(&self) -> Arc<Normalizer> {
-        Arc::clone(&lock(&self.normalizer))
+        self.default_session.normalizer()
     }
 
-    /// The ODBC functions the connected sidecar advertised as unimplemented. A
-    /// host-only or idle-closed environment has no channel and reports an
-    /// empty list.
+    /// The default session's unimplemented functions.
     pub fn unimplemented_functions(&self) -> Vec<String> {
-        self.capabilities().unimplemented_names()
-    }
-
-    fn next_request_id(&self) -> u64 {
-        self.next_request_id.fetch_add(1, Ordering::Relaxed)
+        self.default_session.unimplemented_functions()
     }
 
     /// The one absolute instant and report period an operation uses.
-    ///
-    /// Required behavior 6: an operation computes one instant at entry —
-    /// `deadline`, or `now + TransportMaxCallMs` when it has none — and every
-    /// later stage (slot wait, reopen wait, response wait, refresh/retry, and
-    /// cancel acknowledgement) consumes it instead of recomputing a fresh
-    /// backstop.
-    fn call_deadline(&self, deadline: Option<Duration>) -> CallDeadline {
+    fn call_deadline_on(&self, session: &Arc<Session>, deadline: Option<Duration>) -> CallDeadline {
         match deadline {
             Some(duration) => CallDeadline {
                 at: bounded_instant(duration),
                 report: duration,
             },
             None => {
-                let backstop = self.channel.backstop();
+                let backstop = session.channel.backstop();
                 CallDeadline {
                     at: bounded_instant(backstop),
                     report: backstop,
@@ -458,49 +741,40 @@ impl Environment {
         }
     }
 
-    /// Acquire the channel for one request under the operation's absolute
-    /// deadline.
-    ///
-    /// An open channel reserves the request slot immediately. An idle-closed
-    /// channel is reopened here with the retained plan, rerunning `hello` and
-    /// `alloc_env` and re-allocating the server-side connection for every live
-    /// (disconnected) DBC handle before the caller's request is sent. A
-    /// terminal or host-only channel fails fast with `IpcError::Closed`. The
-    /// wait for another caller's reopen is bounded by `deadline`.
-    fn acquire(&self, deadline: Instant) -> Result<Active, IpcError> {
-        match self.channel.begin_reopen_until(Some(deadline))? {
-            Reopen::Acquired(sidecar) => Ok(self.channel.finish_acquired(sidecar)),
+    fn acquire_on(&self, session: &Arc<Session>, deadline: Instant) -> Result<Active, IpcError> {
+        match session.channel.begin_reopen_until(Some(deadline))? {
+            Reopen::Acquired(sidecar) => Ok(session.channel.finish_acquired(sidecar)),
             Reopen::Closed => Err(IpcError::Closed),
-            Reopen::Plan(plan) => self.reopen(&plan),
+            Reopen::Plan(plan) => self.reopen(session, &plan),
         }
     }
 
-    /// Ensure the channel is open before a caller reads its capability bits or
-    /// sends the first frame of an entrypoint, bounded by the operation's
-    /// deadline.
-    pub fn ensure_sidecar(&self, deadline: Option<Duration>) -> Result<(), IpcError> {
-        let deadline = self.call_deadline(deadline);
-        let _active = self.acquire(deadline.at)?;
+    pub(crate) fn ensure_sidecar_on(
+        &self,
+        session: &Arc<Session>,
+        deadline: Option<Duration>,
+    ) -> Result<(), IpcError> {
+        let deadline = self.call_deadline_on(session, deadline);
+        let _active = self.acquire_on(session, deadline.at)?;
         Ok(())
     }
 
-    fn reopen(&self, plan: &GrpcClientPlan) -> Result<Active, IpcError> {
-        // A relaunch is an establishment too: the idle stop defers until the
-        // reopened channel is installed.
+    /// Ensure the default channel is open before a caller reads its capability
+    /// bits or sends the first frame of an entrypoint.
+    pub fn ensure_sidecar(&self, deadline: Option<Duration>) -> Result<(), IpcError> {
+        self.ensure_sidecar_on(&self.default_session, deadline)
+    }
+
+    fn reopen(&self, session: &Arc<Session>, plan: &GrpcClientPlan) -> Result<Active, IpcError> {
         let _establishing = plan.launch.as_ref().map(launcher::establishing);
         let deadline = sidecar::env_handshake_deadline();
-        let start = self.next_request_id.load(Ordering::Relaxed);
-        // Release the claim on every exit that does not install a channel,
-        // including a panic, so later acquire calls can retry.
-        let claim = ReopenClaim::claimed(&self.channel);
+        let start = session.next_request_id.load(Ordering::Relaxed);
+        let claim = ReopenClaim::claimed(&session.channel);
         let sidecar = match connect_plan(plan) {
             Ok(sidecar) => sidecar,
             Err(error) => match classify(error) {
                 EstablishOutcome::ConfigDefect(error) => {
-                    // A failed relaunch reports the decision-4 mapping: the spawn
-                    // defect is stored so the connect entrypoint reports IM001
-                    // from it, never the transport 08001.
-                    self.record_config_failure(&error);
+                    session.record_config_failure(&error);
                     return Err(IpcError::Reestablish(ReestablishError::new(format!(
                         "could not relaunch the sidecar: {error}"
                     ))));
@@ -519,7 +793,7 @@ impl Environment {
                 }
             },
         };
-        match self.install_reopened_sidecar(sidecar, start, deadline) {
+        match self.install_reopened_sidecar_on(session, sidecar, start, deadline) {
             Ok(active) => {
                 claim.disarm();
                 Ok(active)
@@ -528,31 +802,27 @@ impl Environment {
         }
     }
 
-    /// Handshake and restore connections on a candidate reopened sidecar, then
-    /// install it and its validated advertisement. A failure shuts the
-    /// candidate down and leaves the previous advertisement in place.
-    fn install_reopened_sidecar(
+    fn install_reopened_sidecar_on(
         &self,
+        session: &Arc<Session>,
         sidecar: Arc<Sidecar>,
         start: u64,
         deadline: Duration,
     ) -> Result<Active, IpcError> {
         let result = sidecar::run_handshake(&sidecar, start, deadline).and_then(|next| {
-            let next = self.restore_connections(&sidecar, next, deadline)?;
+            let next = self.restore_connections_on(session, &sidecar, next, deadline)?;
             Ok(next)
         });
         match result {
             Ok(next) => {
-                self.next_request_id.store(next, Ordering::Relaxed);
+                session.next_request_id.store(next, Ordering::Relaxed);
                 let supports = sidecar.capabilities().supports_get_info_advertisement;
                 let values = sidecar.get_info_values();
-                match self.channel.finish_reopen(sidecar) {
+                match session.channel.finish_reopen(sidecar) {
                     Some(active) => {
-                        self.install_advertised_info_values(supports, &values);
+                        session.install_advertised_info_values(supports, &values);
                         Ok(active)
                     }
-                    // A concurrent stop won the race; the new sidecar was shut
-                    // down and no open channel is installed.
                     None => Err(IpcError::Closed),
                 }
             }
@@ -563,14 +833,11 @@ impl Environment {
         }
     }
 
-    /// Re-create the server-side connection for every allocated DBC on a
+    /// Re-create the server-side connection for every allocated DBC bound to a
     /// reopened session and update its assigned id.
-    ///
-    /// At an idle close every connection is disconnected, so no statement or
-    /// cursor state needs restoring. A failure abandons the reopen and leaves
-    /// the environment reusable for a later retry.
-    fn restore_connections(
+    fn restore_connections_on(
         &self,
+        session: &Arc<Session>,
         sidecar: &Sidecar,
         mut next_request_id: u64,
         deadline: Duration,
@@ -580,6 +847,13 @@ impl Environment {
             let Some(dbc) = super::get_dbc(super::DbcId::from(id)) else {
                 continue;
             };
+            let bound_here = match dbc.bound_session() {
+                Some(bound) => Arc::ptr_eq(&bound, session),
+                None => session.is_default(),
+            };
+            if !bound_here {
+                continue;
+            }
             let request_id = next_request_id;
             next_request_id += 1;
             match sidecar.request(
@@ -608,33 +882,29 @@ impl Environment {
         Ok(next_request_id)
     }
 
-    /// Send one request to this environment's sidecar under `deadline`.
-    ///
-    /// Use this for a body that carries no connection id (`hello`,
-    /// `alloc_env`, `free_env`, `set_env_attr`, `alloc_connect`). A body that
-    /// embeds [`Connection::connection_id`](Connection::connection_id) must be
-    /// built with [`Environment::request_with_connection`] instead.
-    ///
-    /// The sidecar handle is cloned and the state lock released before the
-    /// round trip; the sidecar's own round-trip slot preserves one data
-    /// request at a time. `None` is bounded by the transport backstop.
+    /// Send one request to a session's sidecar under `deadline`.
+    pub(crate) fn request_on(
+        &self,
+        session: &Arc<Session>,
+        body: request::Body,
+        deadline: Option<Duration>,
+    ) -> Result<response::Body, IpcError> {
+        let deadline = self.call_deadline_on(session, deadline);
+        let active = self.acquire_on(session, deadline.at)?;
+        let request_id = session.next_request_id();
+        active.sidecar.request_until(request_id, body, deadline)
+    }
+
+    /// Send one request to the default session's sidecar under `deadline`.
     pub fn request(
         &self,
         body: request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
-        let deadline = self.call_deadline(deadline);
-        let active = self.acquire(deadline.at)?;
-        let request_id = self.next_request_id();
-        active.sidecar.request_until(request_id, body, deadline)
+        self.request_on(&self.default_session, body, deadline)
     }
 
     /// Send one request whose body embeds a connection id.
-    ///
-    /// The channel is acquired, and an idle-closed one reopened, before
-    /// `build` reads [`Connection::connection_id`](Connection::connection_id).
-    /// A reopen re-allocates every server-side connection, so a body carrying
-    /// a connection id is built after acquire and can never carry a stale id.
     pub fn request_with_connection(
         &self,
         dbc: &Connection,
@@ -646,12 +916,6 @@ impl Environment {
 
     /// Send one request whose body embeds a connection id, then run `then` on
     /// its reply while the request slot is still held.
-    ///
-    /// The channel is acquired, and an idle-closed one reopened, before
-    /// `build` reads [`Connection::connection_id`](Connection::connection_id).
-    /// `then` runs only for a reply and before the slot is released, so a
-    /// caller that records state keeping the channel busy cannot race the idle
-    /// thread.
     pub fn request_with_connection_then(
         &self,
         dbc: &Connection,
@@ -659,10 +923,22 @@ impl Environment {
         deadline: Option<Duration>,
         then: impl FnOnce(&response::Body),
     ) -> Result<response::Body, IpcError> {
-        let deadline = self.call_deadline(deadline);
-        let active = self.acquire(deadline.at)?;
+        let session = self.session_for_dbc(dbc);
+        self.request_with_connection_then_on(&session, dbc, build, deadline, then)
+    }
+
+    pub(crate) fn request_with_connection_then_on(
+        &self,
+        session: &Arc<Session>,
+        dbc: &Connection,
+        build: impl FnOnce(u64) -> request::Body,
+        deadline: Option<Duration>,
+        then: impl FnOnce(&response::Body),
+    ) -> Result<response::Body, IpcError> {
+        let deadline = self.call_deadline_on(session, deadline);
+        let active = self.acquire_on(session, deadline.at)?;
         let body = build(dbc.connection_id().get());
-        let request_id = self.next_request_id();
+        let request_id = session.next_request_id();
         let reply = active.sidecar.request_until(request_id, body, deadline);
         if let Ok(reply) = &reply {
             then(reply);
@@ -672,46 +948,30 @@ impl Environment {
 
     /// Record a failed notification-only teardown on the surviving environment
     /// handle.
-    ///
-    /// The local handle is freed regardless; the failure means the sidecar may
-    /// still hold the server-side cursor or connection, so the environment
-    /// reports `08S01` and the detail goes to stderr.
     pub fn record_teardown_failure(&self, frame: &str, outcome: &NotifyOutcome) {
         if let NotifyOutcome::Failed(error) = outcome {
             record_teardown_error(&self.diags, frame, error);
         }
     }
 
-    /// Send a teardown notification without reopening an idle-closed channel.
-    ///
-    /// The request slot is reserved before `build` reads
-    /// [`Connection::connection_id`](Connection::connection_id), so a body that
-    /// embeds a connection id observes the id of the open channel and never a
-    /// stale one. A host-only or idle-closed environment has no session to
-    /// notify (an idle-closed server session ended with its channel), so the
-    /// call reports [`NotifyOutcome::Sent`] without invoking `build`: there is
-    /// nothing to leak and no failure to record. A dead channel reports
-    /// [`NotifyOutcome::Failed`]`(`[`IpcError::Closed`]`)`, because a transport
-    /// failure or shutdown may have left a server-side object behind. A live
-    /// channel whose write or reply fails reports [`NotifyOutcome::Failed`]
-    /// too. A notice deferred while the slot is busy carries `frame` and a
-    /// reporter that records a failed deferred write on this environment.
-    pub fn notify(
+    /// Send a teardown notification on `session` for `connection_id`.
+    pub(crate) fn notify_on(
         &self,
+        session: &Arc<Session>,
         frame: &'static str,
-        dbc: &Connection,
+        connection_id: u64,
         build: impl FnOnce(u64) -> request::Body,
         deadline: Option<Duration>,
     ) -> NotifyOutcome {
-        let deadline = self.call_deadline(deadline);
-        let sidecar = match self.channel.reserve_notice() {
+        let deadline = self.call_deadline_on(session, deadline);
+        let sidecar = match session.channel.reserve_notice() {
             Reservation::Acquired(sidecar) => sidecar,
             Reservation::NoSession => return NotifyOutcome::Sent,
             Reservation::Dead => return NotifyOutcome::Failed(IpcError::Closed),
         };
-        let active = self.channel.finish_acquired(sidecar);
-        let body = build(dbc.connection_id().get());
-        let request_id = self.next_request_id();
+        let active = session.channel.finish_acquired(sidecar);
+        let body = build(connection_id);
+        let request_id = session.next_request_id();
         let diags = self.diags.clone();
         let report: TeardownFailureReporter = Box::new(move |frame: &str, error: &IpcError| {
             record_teardown_diagnostic(&diags, frame, error);
@@ -721,28 +981,44 @@ impl Environment {
             .notify(request_id, body, Some(deadline.at), frame, report)
     }
 
-    /// Send one data request, refreshing and retrying once on a `28000` when
-    /// the connection and the sidecar both support it (ADR 0009 decision 6).
-    ///
-    /// The channel is acquired, and an idle-closed one reopened, before `build`
-    /// reads [`Connection::connection_id`](Connection::connection_id) and
-    /// before the refresh context is captured. A reopen re-allocates every
-    /// server-side connection, so building the body after acquire means it can
-    /// never carry a stale id. A non-OAuth2 connection or a sidecar without the
-    /// capability sees the reply unchanged.
+    /// Send a teardown notification on the DBC's bound session.
+    pub fn notify(
+        &self,
+        frame: &'static str,
+        dbc: &Connection,
+        build: impl FnOnce(u64) -> request::Body,
+        deadline: Option<Duration>,
+    ) -> NotifyOutcome {
+        let session = self.session_for_dbc(dbc);
+        self.notify_on(&session, frame, dbc.connection_id().get(), build, deadline)
+    }
+
+    /// Send one data request on the DBC's bound session, refreshing once on a
+    /// `28000` when both sides support it.
     pub fn request_with_refresh(
         &self,
         dbc: &Connection,
         build: impl FnOnce(u64) -> request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
-        let deadline = self.call_deadline(deadline);
-        let active = self.acquire(deadline.at)?;
+        let session = self.session_for_dbc(dbc);
+        self.request_with_refresh_on(&session, dbc, build, deadline)
+    }
+
+    pub(crate) fn request_with_refresh_on(
+        &self,
+        session: &Arc<Session>,
+        dbc: &Connection,
+        build: impl FnOnce(u64) -> request::Body,
+        deadline: Option<Duration>,
+    ) -> Result<response::Body, IpcError> {
+        let deadline = self.call_deadline_on(session, deadline);
+        let active = self.acquire_on(session, deadline.at)?;
         let connection_id = dbc.connection_id().get();
         let refresh = dbc.refresh_context();
         let sidecar = &active.sidecar;
         let send = |body: request::Body, internal: bool| {
-            let request_id = self.next_request_id();
+            let request_id = session.next_request_id();
             if internal {
                 sidecar.request_internal(request_id, body, deadline, connection_id)
             } else {
@@ -760,70 +1036,87 @@ impl Environment {
         result
     }
 
-    /// Send a cancel frame for the in-flight request `build` names.
-    ///
-    /// This does not take the sidecar's round-trip slot: cancellation is
-    /// out-of-band control (ADR 0002 decision 4). The request slot is reserved
-    /// before `build` reads a connection id, so it observes the id of the open
-    /// channel. With no open channel nothing can be in flight and no reopen is
-    /// attempted, so the outcome is [`CancelOutcome::NoOperation`].
-    pub fn cancel(&self, build: impl FnOnce() -> CancelTarget) -> CancelOutcome {
-        let Some(sidecar) = self.channel.reserve() else {
+    /// Send a cancel frame on `session` for the in-flight request `build` names.
+    pub(crate) fn cancel_on(
+        &self,
+        session: &Arc<Session>,
+        build: impl FnOnce() -> CancelTarget,
+    ) -> CancelOutcome {
+        let Some(sidecar) = session.channel.reserve() else {
             return CancelOutcome::NoOperation;
         };
-        let active = self.channel.finish_acquired(sidecar);
-        let request_id = self.next_request_id();
+        let active = session.channel.finish_acquired(sidecar);
+        let request_id = session.next_request_id();
         active.sidecar.cancel(request_id, build())
     }
 
-    /// Record that a connection opened.
+    /// Send a cancel frame on the default session.
+    pub fn cancel(&self, build: impl FnOnce() -> CancelTarget) -> CancelOutcome {
+        self.cancel_on(&self.default_session, build)
+    }
+
+    pub(crate) fn connection_connected_on(&self, session: &Arc<Session>) {
+        session.channel.connection_connected();
+    }
+
+    /// Record that a connection opened on the default session.
     pub fn connection_connected(&self) {
-        self.channel.connection_connected();
+        self.connection_connected_on(&self.default_session);
     }
 
-    /// Record that a connection is no longer open.
+    pub(crate) fn connection_disconnected_on(&self, session: &Arc<Session>) {
+        session.channel.connection_disconnected();
+    }
+
+    /// Record that a connection is no longer open on the default session.
     pub fn connection_disconnected(&self) {
-        self.channel.connection_disconnected();
+        self.connection_disconnected_on(&self.default_session);
     }
 
-    /// Terminate the channel, if present. Idempotent.
-    ///
-    /// The idle thread is stopped and joined before the installed sidecar is
-    /// taken; an idle-closed channel simply has no sidecar to terminate.
-    pub fn shutdown(&self) {
-        if let Some(sidecar) = self.channel.stop_and_take() {
+    pub(crate) fn shutdown_on(&self, session: &Arc<Session>) {
+        if let Some(sidecar) = session.channel.stop_and_take() {
             sidecar.shutdown();
         }
     }
 
-    /// `SQLFreeHandle(ENV)`: stop the idle thread, then send `free_env` to an
-    /// open channel and close it.
-    ///
-    /// An idle-closed channel sends nothing; its server session ended with the
-    /// channel. The launched child is not stopped here: its lifetime is the
-    /// idle rule, so freeing and reallocating environments does not pay a
-    /// process start each cycle.
-    pub fn dissolve(&self, deadline: Duration) {
-        self.release_launcher();
-        let Some(sidecar) = self.channel.stop_and_take() else {
-            return;
-        };
-        let request_id = self.next_request_id();
-        drop(sidecar.request(
-            request_id,
-            request::Body::FreeEnv(FreeEnvRequest {}),
-            Some(deadline),
-        ));
-        sidecar.shutdown();
+    /// Terminate the default channel, if present. Idempotent.
+    pub fn shutdown(&self) {
+        self.shutdown_on(&self.default_session);
     }
 
-    /// Release the launcher entry once, on free or drop.
-    fn release_launcher(&self) {
-        if self.launcher_released.swap(true, Ordering::AcqRel) {
-            return;
+    fn all_sessions(&self) -> Vec<Arc<Session>> {
+        let mut sessions = vec![Arc::clone(&self.default_session)];
+        for session in lock(&self.sessions).values() {
+            if !Arc::ptr_eq(session, &self.default_session) {
+                sessions.push(Arc::clone(session));
+            }
         }
-        if let Some(key) = self.channel.launch_key() {
-            launcher::release(&key);
+        sessions
+    }
+
+    /// `SQLFreeHandle(ENV)`: release every session's launcher entry, stop its
+    /// idle thread, send `free_env` to each open channel under that session's
+    /// own handshake deadline, and close it.
+    pub fn dissolve(&self, _deadline: Duration) {
+        for session in self.all_sessions() {
+            session.release_launcher();
+            let Some(sidecar) = session.channel.stop_and_take() else {
+                continue;
+            };
+            let request_id = session.next_request_id();
+            drop(sidecar.request(
+                request_id,
+                request::Body::FreeEnv(FreeEnvRequest {}),
+                Some(sidecar::env_handshake_deadline()),
+            ));
+            sidecar.shutdown();
+        }
+    }
+
+    /// Release every session's launcher entry once, on free or drop.
+    fn release_launcher(&self) {
+        for session in self.all_sessions() {
+            session.release_launcher();
         }
     }
 
@@ -855,7 +1148,9 @@ impl Drop for Environment {
     /// released so the child's idle rule starts even without an explicit free.
     fn drop(&mut self) {
         self.release_launcher();
-        self.shutdown();
+        for session in self.all_sessions() {
+            self.shutdown_on(&session);
+        }
     }
 }
 
@@ -928,9 +1223,10 @@ mod tests {
     };
     use crate::odbc::handles;
     use crate::odbc::{
-        SQL_GROUP_BY, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_INVALID_HANDLE, SQL_NTS, SQL_NULL_HANDLE,
-        SQLHANDLE, SQLPOINTER,
+        SQL_GROUP_BY, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
+        SQL_INVALID_HANDLE, SQL_NTS, SQL_NULL_HANDLE, SQLHANDLE, SQLPOINTER,
     };
+    use crate::platform;
 
     fn plan() -> GrpcClientPlan {
         GrpcClientPlan {
@@ -1046,7 +1342,7 @@ mod tests {
             "a host-only environment reports the default false"
         );
 
-        env.channel.mark_idle_closed();
+        env.default_session.channel.mark_idle_closed();
         assert!(
             !env.supports_raw_sql(),
             "an idle-closed environment reports the default false"
@@ -1105,7 +1401,7 @@ mod tests {
         // instead of pretending the free was clean.
         let env = Environment::new();
         assert!(
-            env.channel.stop_and_take().is_none(),
+            env.default_session.channel.stop_and_take().is_none(),
             "a host-only channel has no sidecar to take"
         );
         let dbc = Connection::new(crate::odbc::handles::EnvId::from(1), WireConnId::new(0));
@@ -1147,7 +1443,7 @@ mod tests {
             "a never-connected DBC answers the advertised value"
         );
 
-        env.channel.mark_idle_closed();
+        env.default_session.channel.mark_idle_closed();
         assert_eq!(
             crate::odbc::info::get_info(&dbc, SQL_GROUP_BY).unwrap(),
             InfoValue::SmallInt(1),
@@ -1180,14 +1476,14 @@ mod tests {
         env.install_sidecar(sidecar, plan(), 0);
 
         assert_eq!(env.advertised_info(SQL_GROUP_BY), None);
-        env.channel.mark_idle_closed();
+        env.default_session.channel.mark_idle_closed();
     }
 
     #[test]
     fn reopen_replaces_the_advertised_map() {
         let env = Environment::new();
         env.install_advertised_info_values(true, &[advertised_number(SQL_GROUP_BY, 1)]);
-        env.channel.mark_idle_closed();
+        env.default_session.channel.mark_idle_closed();
 
         let (sidecar, requests) = test_sidecar();
         let responder = spawn_handshake_responder(
@@ -1196,7 +1492,12 @@ mod tests {
             vec![advertised_number(SQL_GROUP_BY, 2)],
             HandshakeOutcome::Success,
         );
-        let result = env.install_reopened_sidecar(sidecar, 0, Duration::from_millis(100));
+        let result = env.install_reopened_sidecar_on(
+            &env.default_session,
+            sidecar,
+            0,
+            Duration::from_millis(100),
+        );
         assert!(result.is_ok(), "the reopen installs the new channel");
         drop(result);
         responder.join().expect("responder");
@@ -1205,14 +1506,14 @@ mod tests {
             env.advertised_info(SQL_GROUP_BY),
             Some(InfoValue::SmallInt(2))
         );
-        env.channel.mark_idle_closed();
+        env.default_session.channel.mark_idle_closed();
     }
 
     #[test]
     fn failed_reopen_handshake_keeps_the_previous_advertised_map() {
         let env = Environment::new();
         env.install_advertised_info_values(true, &[advertised_number(SQL_GROUP_BY, 1)]);
-        env.channel.mark_idle_closed();
+        env.default_session.channel.mark_idle_closed();
 
         let (sidecar, requests) = test_sidecar();
         let responder = spawn_handshake_responder(
@@ -1221,7 +1522,12 @@ mod tests {
             vec![advertised_number(SQL_GROUP_BY, 2)],
             HandshakeOutcome::HelloTransportError,
         );
-        let result = env.install_reopened_sidecar(sidecar, 0, Duration::from_millis(100));
+        let result = env.install_reopened_sidecar_on(
+            &env.default_session,
+            sidecar,
+            0,
+            Duration::from_millis(100),
+        );
         assert!(result.is_err(), "the failed handshake abandons the reopen");
         drop(result);
         responder.join().expect("responder");
@@ -1238,7 +1544,7 @@ mod tests {
         let env = handles::get_env(env_id).expect("env");
         env.install_advertised_info_values(true, &[advertised_number(SQL_GROUP_BY, 1)]);
         let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(7)).expect("dbc");
-        env.channel.mark_idle_closed();
+        env.default_session.channel.mark_idle_closed();
 
         let (sidecar, requests) = test_sidecar();
         let responder = spawn_handshake_responder(
@@ -1247,7 +1553,12 @@ mod tests {
             vec![advertised_number(SQL_GROUP_BY, 2)],
             HandshakeOutcome::RestoreConnectFailure,
         );
-        let result = env.install_reopened_sidecar(sidecar, 0, Duration::from_millis(100));
+        let result = env.install_reopened_sidecar_on(
+            &env.default_session,
+            sidecar,
+            0,
+            Duration::from_millis(100),
+        );
         assert!(
             result.is_err(),
             "a failed restore abandons the reopen and installs no channel"
@@ -1280,7 +1591,7 @@ mod tests {
             vec![advertised_number(SQL_GROUP_BY, 1)],
             HandshakeOutcome::HelloTransportError,
         );
-        let outcome = env.finish_establish(sidecar, plan(), SqlDialect::Tsql);
+        let outcome = env.finish_establish(&env.default_session, sidecar, plan(), SqlDialect::Tsql);
         responder.join().expect("responder");
 
         match outcome {
@@ -1591,7 +1902,7 @@ mod tests {
                 message: "alloc_env server failure".to_owned(),
             });
         });
-        let outcome = env.finish_establish(sidecar, plan(), SqlDialect::Tsql);
+        let outcome = env.finish_establish(&env.default_session, sidecar, plan(), SqlDialect::Tsql);
         responder.join().expect("responder");
         match outcome {
             Ok(EnvReady::HostOnly(failure)) => assert_eq!(failure.sql_state, "HY000"),
@@ -1662,7 +1973,7 @@ mod tests {
             let alloc_env = requests.recv().expect("alloc_env reaches the writer");
             responder_sidecar.dispatch_for_test(response(alloc_env.request_id, operation(false)));
         });
-        let outcome = env.finish_establish(sidecar, plan(), SqlDialect::Tsql);
+        let outcome = env.finish_establish(&env.default_session, sidecar, plan(), SqlDialect::Tsql);
         responder.join().expect("responder");
         assert!(matches!(outcome, Err(EstablishFailure::Rejected(_))));
         assert!(!trace_path.exists());
@@ -1908,5 +2219,926 @@ mod tests {
             "SQLAllocHandle line has SQL_INVALID_HANDLE and no SQLSTATE"
         );
         assert_eq!(free_handle(SQL_HANDLE_ENV, env_handle), SQL_SUCCESS);
+    }
+
+    // --- Session model (Part 2) ---
+
+    fn stub_session(is_default: bool) -> (Arc<Session>, Receiver<Request>) {
+        let (sidecar, requests) = test_sidecar();
+        let session = Arc::new(Session::create(is_default));
+        session.install_sidecar(sidecar, plan(), 0);
+        (session, requests)
+    }
+
+    fn insert_session(env: &Environment, key: &str, session: &Arc<Session>) {
+        session.set_location(key);
+        lock(&env.sessions).insert(key.to_owned(), Arc::clone(session));
+    }
+
+    fn launch_plan(driver: &str, idle_timeout: Option<Duration>) -> GrpcClientPlan {
+        let mut plan = plan();
+        plan.idle_timeout = None;
+        plan.launch = Some(crate::transport::LaunchPlan {
+            key: crate::launcher::LaunchKey {
+                driver: driver.to_owned(),
+            },
+            executable: std::path::PathBuf::from(r"C:\sidecar\mock.exe"),
+            args: None,
+            launch_timeout: None,
+            idle_timeout,
+            sha256: None,
+        });
+        plan
+    }
+
+    fn unique_driver(prefix: &str) -> String {
+        use std::sync::atomic::AtomicUsize;
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        format!("{prefix}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    #[cfg(windows)]
+    mod tls_fixture {
+        use super::*;
+        use flex_odbc_proto::grpc::sidecar_server::Sidecar as SidecarService;
+        use flex_odbc_proto::tonic::codegen::async_trait;
+        use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
+
+        use crate::config::test_support::TestDriverKey;
+        use crate::ipc::grpc::test_support::TestServer;
+        use crate::ipc::trust_roots::TrustRootsGuard;
+        use crate::test_certs::TlsIdentity;
+
+        pub(super) struct OkServer;
+
+        #[async_trait]
+        impl SidecarService for OkServer {
+            async fn call(
+                &self,
+                request: TonicRequest<Request>,
+            ) -> Result<TonicResponse<Response>, Status> {
+                let request = request.into_inner();
+                let request_id = request.request_id;
+                let body = match request.body {
+                    Some(request::Body::Hello(_)) => response::Body::Hello(HelloResponse {
+                        version: PROTOCOL_VERSION,
+                        ..Default::default()
+                    }),
+                    _ => response::Body::Operation(OperationResponse {
+                        success: true,
+                        connection_id: 1,
+                        ..Default::default()
+                    }),
+                };
+                Ok(TonicResponse::new(Response {
+                    protocol_version: PROTOCOL_VERSION,
+                    request_id,
+                    body: Some(body),
+                }))
+            }
+        }
+
+        pub(super) struct TlsFixture {
+            pub(super) server: TestServer,
+            pub(super) key: TestDriverKey,
+            pub(super) token: std::path::PathBuf,
+            pub(super) _identity: TlsIdentity,
+            pub(super) _roots: TrustRootsGuard,
+            pub(super) _temp: tempfile::TempDir,
+        }
+
+        impl TlsFixture {
+            pub(super) fn new() -> Self {
+                Self::with_default(true)
+            }
+
+            pub(super) fn empty_default() -> Self {
+                Self::with_default(false)
+            }
+
+            fn with_default(create_default: bool) -> Self {
+                let identity = TlsIdentity::generate();
+                let server = TestServer::start_tls(OkServer, &identity, false);
+                let roots = TrustRootsGuard::install(identity.ca_cert.as_bytes())
+                    .expect("install the test trust roots");
+                let temp = tempfile::tempdir().expect("tempdir");
+                let token = temp.path().join("token");
+                std::fs::write(&token, b"session-token\n").expect("write token");
+                let key = if create_default {
+                    let key = TestDriverKey::new();
+                    write_connection_values(&key, server.endpoint(), &token);
+                    key
+                } else {
+                    TestDriverKey::empty()
+                };
+                Self {
+                    server,
+                    key,
+                    token,
+                    _identity: identity,
+                    _roots: roots,
+                    _temp: temp,
+                }
+            }
+
+            /// Create a second driver key pointing at the same TLS server.
+            pub(super) fn add_key(&self, name: &str) -> platform::registry::Key {
+                let subkey = self.key.create_subkey(name);
+                write_connection_values(&subkey, self.server.endpoint(), &self.token);
+                subkey
+            }
+        }
+
+        fn write_connection_values(
+            key: &impl ValueWriter,
+            endpoint: &str,
+            token: &std::path::Path,
+        ) {
+            key.write(crate::config::REGISTRY_PROTOCOL_TYPE, "protobuf");
+            key.write(crate::config::REGISTRY_TRANSPORT_ENDPOINT, endpoint);
+            key.write(
+                crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
+                &token.display().to_string(),
+            );
+            key.write(
+                crate::config::REGISTRY_TRANSPORT_TLS_SERVER_NAME,
+                "localhost",
+            );
+        }
+
+        trait ValueWriter {
+            fn write(&self, name: &str, value: &str);
+        }
+
+        impl ValueWriter for TestDriverKey {
+            fn write(&self, name: &str, value: &str) {
+                self.set(name, value);
+            }
+        }
+
+        impl ValueWriter for platform::registry::Key {
+            fn write(&self, name: &str, value: &str) {
+                platform::registry::write_string(self, name, value).expect("write registry value");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn environment_keeps_one_session_per_driver_key() {
+        use tls_fixture::TlsFixture;
+        let fixture = TlsFixture::new();
+        fixture.add_key("flex-odbc-alt");
+        fixture.add_key("flex-odbc-alt2");
+        let env = Environment::new();
+        let alt = RegistryLocation::resolve_production(Some("flex-odbc-alt")).expect("location");
+        let first = env.session_for_location(&alt).expect("alt session");
+        let same = env.session_for_location(&alt).expect("same alt session");
+        assert!(Arc::ptr_eq(&first, &same), "same key reuses one session");
+        assert_eq!(env.session_count(), 1);
+        assert!(!Arc::ptr_eq(&first, &env.default_session()));
+
+        let alt2 = RegistryLocation::resolve_production(Some("flex-odbc-alt2")).expect("location");
+        let second = env.session_for_location(&alt2).expect("alt2 session");
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert_eq!(env.session_count(), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn environment_default_session_is_established_at_alloc_env() {
+        use tls_fixture::TlsFixture;
+        let fixture = TlsFixture::new();
+        fixture.key.set("SqlGetInfo.SQL_GROUP_BY", "1");
+        let handle = alloc_env_handle();
+        assert!(!handle.is_null());
+        let env_id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
+        assert!(env.default_session().has_sidecar());
+        assert_eq!(
+            env.default_session().info_override(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(1))
+        );
+        assert_eq!(env.session_count(), 1);
+        assert_eq!(free_handle(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn environment_default_launch_failure_fails_alloc_env() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let key = crate::config::test_support::TestDriverKey::new();
+        key.set(crate::config::REGISTRY_PROTOCOL_TYPE, "protobuf");
+        let cmd = std::env::var_os("ComSpec")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\System32\cmd.exe"));
+        let failing = temp.path().join("failing-sidecar.exe");
+        std::fs::copy(&cmd, &failing).expect("copy the shell");
+        key.set(
+            crate::config::REGISTRY_SIDECAR_LAUNCH_EXECUTABLE,
+            &failing.display().to_string(),
+        );
+        key.set(crate::config::REGISTRY_SIDECAR_LAUNCH_ARGS, "/c exit 1");
+        key.set(crate::config::REGISTRY_SIDECAR_LAUNCH_TIMEOUT, "5000");
+        let mut handle: SQLHANDLE = SQL_NULL_HANDLE;
+        // SAFETY: `handle` is writable and the input handle is null.
+        let rc = unsafe {
+            crate::odbc::ffi::SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &mut handle)
+        };
+        assert_eq!(rc, SQL_ERROR);
+        assert!(handle.is_null());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn environment_default_discovery_failure_leaves_host_only_and_does_not_block_a_second_key() {
+        use tls_fixture::TlsFixture;
+        let fixture = TlsFixture::empty_default();
+        fixture.add_key("flex-odbc-alt");
+        let alt = RegistryLocation::resolve_production(Some("flex-odbc-alt")).expect("location");
+
+        // Missing default key -> host-only IM002.
+        let env = Environment::new();
+        match env.establish_sidecar().expect("establish") {
+            EnvReady::HostOnly(failure) => assert_eq!(failure.sql_state, "IM002"),
+            other => panic!("expected host-only IM002, got {other:?}"),
+        }
+        assert!(!env.has_sidecar());
+        let session = env.session_for_location(&alt).expect("alt session");
+        assert!(session.has_sidecar(), "the second key still connects");
+
+        // Present but unusable default key -> host-only IM001.
+        let default = fixture.key.create_subkey("flex-odbc");
+        platform::registry::write_string(
+            &default,
+            crate::config::REGISTRY_PROTOCOL_TYPE,
+            "protobuf",
+        )
+        .expect("protocol");
+        platform::registry::write_string(
+            &default,
+            crate::config::REGISTRY_TRANSPORT_ENDPOINT,
+            "http://127.0.0.1:1",
+        )
+        .expect("endpoint");
+        let env = Environment::new();
+        match env.establish_sidecar().expect("establish") {
+            EnvReady::HostOnly(failure) => assert_eq!(failure.sql_state, "IM001"),
+            other => panic!("expected host-only IM001, got {other:?}"),
+        }
+        assert!(env.session_for_location(&alt).expect("alt").has_sidecar());
+
+        // Transport failure on the default key -> host-only 08001.
+        platform::registry::write_string(
+            &default,
+            crate::config::REGISTRY_TRANSPORT_ENDPOINT,
+            "https://127.0.0.1:1",
+        )
+        .expect("endpoint");
+        platform::registry::write_string(
+            &default,
+            crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
+            &fixture.token.display().to_string(),
+        )
+        .expect("token");
+        platform::registry::write_string(
+            &default,
+            crate::config::REGISTRY_TRANSPORT_TLS_SERVER_NAME,
+            "localhost",
+        )
+        .expect("tls name");
+        let env = Environment::new();
+        match env.establish_sidecar().expect("establish") {
+            EnvReady::HostOnly(failure) => assert_eq!(failure.sql_state, "08001"),
+            other => panic!("expected host-only 08001, got {other:?}"),
+        }
+        assert!(env.session_for_location(&alt).expect("alt").has_sidecar());
+    }
+
+    fn spawn_free_env_responder(
+        sidecar: Arc<Sidecar>,
+        requests: Receiver<Request>,
+        fail: bool,
+    ) -> std::thread::JoinHandle<Vec<Request>> {
+        std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            while let Ok(request) = requests.recv_timeout(Duration::from_secs(5)) {
+                let is_free_env = matches!(request.body, Some(request::Body::FreeEnv(_)));
+                seen.push(request.clone());
+                if fail {
+                    sidecar.dispatch_failure_for_test(IpcError::Server {
+                        request_id: request.request_id,
+                        code: "HY000".to_owned(),
+                        message: "free_env failed".to_owned(),
+                    });
+                } else {
+                    sidecar.dispatch_for_test(response(request.request_id, operation(true)));
+                }
+                if is_free_env {
+                    break;
+                }
+            }
+            seen
+        })
+    }
+
+    #[test]
+    fn environment_dissolve_sends_free_env_on_every_open_session() {
+        let env = Environment::new();
+        let (alt, alt_requests) = stub_session(false);
+        insert_session(&env, "alt", &alt);
+        let (default_sidecar, default_requests) = test_sidecar();
+        env.default_session
+            .install_sidecar(default_sidecar, plan(), 0);
+        let alt_sidecar = alt.sidecar_handle().expect("alt sidecar");
+        let default_responder = spawn_free_env_responder(
+            env.default_session.sidecar_handle().unwrap(),
+            default_requests,
+            false,
+        );
+        let alt_responder = spawn_free_env_responder(alt_sidecar, alt_requests, false);
+        env.dissolve(Duration::from_secs(1));
+        let default_seen = default_responder.join().expect("default responder");
+        let alt_seen = alt_responder.join().expect("alt responder");
+        assert!(
+            default_seen
+                .iter()
+                .any(|request| matches!(request.body, Some(request::Body::FreeEnv(_))))
+        );
+        assert!(
+            alt_seen
+                .iter()
+                .any(|request| matches!(request.body, Some(request::Body::FreeEnv(_))))
+        );
+        assert!(!env.default_session.has_sidecar());
+        assert!(!alt.has_sidecar());
+    }
+
+    #[test]
+    fn environment_dissolve_skips_an_idle_closed_session() {
+        let env = Environment::new();
+        let (default_sidecar, default_requests) = test_sidecar();
+        env.default_session
+            .install_sidecar(default_sidecar, plan(), 0);
+        let (alt, alt_requests) = stub_session(false);
+        alt.channel.mark_idle_closed();
+        insert_session(&env, "alt", &alt);
+        let responder = spawn_free_env_responder(
+            env.default_session.sidecar_handle().unwrap(),
+            default_requests,
+            false,
+        );
+        env.dissolve(Duration::from_secs(1));
+        let seen = responder.join().expect("responder");
+        assert!(
+            seen.iter()
+                .any(|request| matches!(request.body, Some(request::Body::FreeEnv(_))))
+        );
+        assert!(
+            alt_requests.try_recv().is_err(),
+            "an idle-closed session sends no free_env"
+        );
+        assert!(!alt.has_sidecar());
+    }
+
+    #[test]
+    fn environment_dissolve_gives_each_session_its_own_handshake_deadline() {
+        let env = Environment::new();
+        let (default_sidecar, default_requests) = test_sidecar();
+        env.default_session
+            .install_sidecar(default_sidecar, plan(), 0);
+        let (alt, alt_requests) = stub_session(false);
+        insert_session(&env, "alt", &alt);
+        let default_responder = spawn_free_env_responder(
+            env.default_session.sidecar_handle().unwrap(),
+            default_requests,
+            true,
+        );
+        let alt_sidecar = alt.sidecar_handle().expect("alt sidecar");
+        let alt_responder = spawn_free_env_responder(alt_sidecar, alt_requests, false);
+        env.dissolve(Duration::from_secs(1));
+        let _ = default_responder.join().expect("default responder");
+        let alt_seen = alt_responder.join().expect("alt responder");
+        assert!(
+            alt_seen
+                .iter()
+                .any(|request| matches!(request.body, Some(request::Body::FreeEnv(_)))),
+            "a failed free_env on the first session does not block closing the others"
+        );
+        assert!(!env.default_session.has_sidecar());
+        assert!(!alt.has_sidecar());
+    }
+
+    #[test]
+    fn environment_restore_connections_reallocates_only_the_sessions_bound_dbcs() {
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        let dbc_default_id = handles::alloc_dbc(env_id, WireConnId::new(7)).expect("default dbc");
+        let dbc_alt_id = handles::alloc_dbc(env_id, WireConnId::new(8)).expect("alt dbc");
+        let dbc_default = handles::get_dbc(dbc_default_id).expect("default dbc");
+        let dbc_alt = handles::get_dbc(dbc_alt_id).expect("alt dbc");
+        let (alt, requests) = stub_session(false);
+        dbc_alt.bind_session(Some(Arc::clone(&alt)));
+        let sidecar = alt.sidecar_handle().expect("alt sidecar");
+        let restore_sidecar = Arc::clone(&sidecar);
+        let responder = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            while let Ok(request) = requests.recv_timeout(Duration::from_secs(5)) {
+                if matches!(request.body, Some(request::Body::AllocConnect(_))) {
+                    sidecar.dispatch_for_test(response(
+                        request.request_id,
+                        response::Body::Operation(OperationResponse {
+                            success: true,
+                            connection_id: 42,
+                            ..Default::default()
+                        }),
+                    ));
+                    seen.push(request);
+                    break;
+                }
+            }
+            seen
+        });
+        env.restore_connections_on(&alt, &restore_sidecar, 0, Duration::from_secs(2))
+            .expect("restore");
+        let seen = responder.join().expect("responder");
+        assert_eq!(seen.len(), 1, "only the bound DBC is re-allocated");
+        assert_eq!(dbc_alt.connection_id().get(), 42);
+        assert_eq!(dbc_default.connection_id().get(), 7);
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_default_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_alt_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn environment_free_with_live_connections_is_hy010() {
+        let env_id = handles::alloc_env();
+        let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(1)).expect("dbc");
+        let env = handles::get_env(env_id).expect("env");
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_ERROR
+        );
+        assert_eq!(env.diags().records()[0].state_str(), "HY010");
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn environment_releases_every_session_launch_key_on_drop() {
+        let driver_default = unique_driver("drop-default");
+        let driver_alt = unique_driver("drop-alt");
+        let default_plan = launch_plan(&driver_default, None);
+        let alt_plan = launch_plan(&driver_alt, None);
+        crate::launcher::test_create_entry(default_plan.launch.as_ref().unwrap());
+        crate::launcher::test_create_entry(alt_plan.launch.as_ref().unwrap());
+        let default_key = crate::launcher::LaunchKey {
+            driver: driver_default,
+        };
+        let alt_key = crate::launcher::LaunchKey { driver: driver_alt };
+        assert_eq!(crate::launcher::test_release_count(&default_key), 0);
+        assert_eq!(crate::launcher::test_release_count(&alt_key), 0);
+        {
+            let env = Environment::new();
+            let (default_sidecar, _) = test_sidecar();
+            env.default_session
+                .install_sidecar(default_sidecar, default_plan, 0);
+            let (alt, _) = stub_session(false);
+            alt.install_sidecar(alt.sidecar_handle().unwrap(), alt_plan, 0);
+            insert_session(&env, "alt", &alt);
+        }
+        assert_eq!(crate::launcher::test_release_count(&default_key), 1);
+        assert_eq!(crate::launcher::test_release_count(&alt_key), 1);
+    }
+
+    #[test]
+    fn environment_release_launcher_releases_each_session_key_once() {
+        let driver_default = unique_driver("once-default");
+        let driver_alt = unique_driver("once-alt");
+        let default_plan = launch_plan(&driver_default, None);
+        let alt_plan = launch_plan(&driver_alt, None);
+        crate::launcher::test_create_entry(default_plan.launch.as_ref().unwrap());
+        crate::launcher::test_create_entry(alt_plan.launch.as_ref().unwrap());
+        let default_key = crate::launcher::LaunchKey {
+            driver: driver_default,
+        };
+        let alt_key = crate::launcher::LaunchKey { driver: driver_alt };
+        let env = Environment::new();
+        let (default_sidecar, _) = test_sidecar();
+        env.default_session
+            .install_sidecar(default_sidecar, default_plan, 0);
+        let (alt, _) = stub_session(false);
+        let alt_sidecar = alt.sidecar_handle().expect("alt sidecar");
+        alt.install_sidecar(alt_sidecar, alt_plan, 0);
+        insert_session(&env, "alt", &alt);
+        env.release_launcher();
+        env.release_launcher();
+        assert_eq!(crate::launcher::test_release_count(&default_key), 1);
+        assert_eq!(crate::launcher::test_release_count(&alt_key), 1);
+        drop(env);
+        assert_eq!(crate::launcher::test_release_count(&default_key), 1);
+        assert_eq!(crate::launcher::test_release_count(&alt_key), 1);
+    }
+
+    #[test]
+    fn environment_sessions_serialize_independently() {
+        let env = Environment::new();
+        let (session_a, requests_a) = stub_session(false);
+        let (session_b, requests_b) = stub_session(false);
+        std::thread::scope(|scope| {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let env_ref = &env;
+            let session_a_ref = &session_a;
+            scope.spawn(move || {
+                let result = env_ref.request_on(
+                    session_a_ref,
+                    request::Body::AllocConnect(AllocConnectRequest {}),
+                    Some(Duration::from_secs(5)),
+                );
+                done_tx.send(result.is_ok()).unwrap_or(());
+            });
+            let request_a = requests_a
+                .recv_timeout(Duration::from_secs(5))
+                .expect("session A request reaches its writer");
+            let sidecar_b = session_b.sidecar_handle().expect("session B sidecar");
+            let responder_b = scope.spawn(move || {
+                let request_b = requests_b
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("session B request reaches its writer");
+                sidecar_b.dispatch_for_test(response(request_b.request_id, operation(true)));
+            });
+            let result_b = env.request_on(
+                &session_b,
+                request::Body::AllocConnect(AllocConnectRequest {}),
+                Some(Duration::from_secs(5)),
+            );
+            assert!(result_b.is_ok());
+            responder_b.join().expect("responder B");
+            assert!(
+                done_rx.try_recv().is_err(),
+                "session A stays blocked while session B completes"
+            );
+            let sidecar_a = session_a.sidecar_handle().expect("session A sidecar");
+            sidecar_a.dispatch_for_test(response(request_a.request_id, operation(true)));
+            assert!(
+                done_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("A done")
+            );
+        });
+    }
+
+    #[test]
+    fn environment_request_id_counter_is_per_session_and_never_moves_backwards() {
+        let env = Environment::new();
+        let (session_a, requests_a) = stub_session(false);
+        let (session_b, requests_b) = stub_session(false);
+        let sidecar_a = session_a.sidecar_handle().expect("A sidecar");
+        let sidecar_b = session_b.sidecar_handle().expect("B sidecar");
+        let responder_a = std::thread::spawn(move || {
+            let request = requests_a.recv().expect("A request");
+            sidecar_a.dispatch_for_test(response(request.request_id, operation(true)));
+            request.request_id
+        });
+        env.request_on(
+            &session_a,
+            request::Body::AllocConnect(AllocConnectRequest {}),
+            Some(Duration::from_secs(5)),
+        )
+        .expect("A request");
+        assert_eq!(responder_a.join().expect("A responder"), 0);
+        let responder_b = std::thread::spawn(move || {
+            let request = requests_b.recv().expect("B request");
+            sidecar_b.dispatch_for_test(response(request.request_id, operation(true)));
+            request.request_id
+        });
+        env.request_on(
+            &session_b,
+            request::Body::AllocConnect(AllocConnectRequest {}),
+            Some(Duration::from_secs(5)),
+        )
+        .expect("B request");
+        assert_eq!(
+            responder_b.join().expect("B responder"),
+            0,
+            "each session has its own request-id counter"
+        );
+
+        // A reopen of session C starts at its retained counter, never 0.
+        let session_c = Arc::new(Session::create(false));
+        session_c.next_request_id.store(5, Ordering::Relaxed);
+        let (sidecar_c, requests_c) = test_sidecar();
+        let responder_sidecar_c = Arc::clone(&sidecar_c);
+        let responder_c = std::thread::spawn(move || {
+            let hello = requests_c.recv().expect("hello");
+            assert_eq!(hello.request_id, 5);
+            responder_sidecar_c.dispatch_for_test(response(
+                hello.request_id,
+                response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    ..Default::default()
+                }),
+            ));
+            let alloc_env = requests_c.recv().expect("alloc_env");
+            assert_eq!(alloc_env.request_id, 6);
+            responder_sidecar_c.dispatch_for_test(response(alloc_env.request_id, operation(true)));
+        });
+        let result =
+            env.install_reopened_sidecar_on(&session_c, sidecar_c, 5, Duration::from_millis(200));
+        assert!(result.is_ok(), "reopen installs the sidecar");
+        drop(result);
+        responder_c.join().expect("C responder");
+        assert_eq!(session_c.next_request_id.load(Ordering::Relaxed), 7);
+        assert_eq!(
+            session_b.next_request_id.load(Ordering::Relaxed),
+            1,
+            "another session's counter is untouched"
+        );
+    }
+
+    #[test]
+    fn environment_connection_connected_routes_to_the_bound_sessions_launcher_key() {
+        let driver_default = unique_driver("connected-default");
+        let driver_alt = unique_driver("connected-alt");
+        let default_plan = launch_plan(&driver_default, None);
+        let alt_plan = launch_plan(&driver_alt, None);
+        crate::launcher::test_create_entry(default_plan.launch.as_ref().unwrap());
+        crate::launcher::test_create_entry(alt_plan.launch.as_ref().unwrap());
+        let default_key = crate::launcher::LaunchKey {
+            driver: driver_default,
+        };
+        let alt_key = crate::launcher::LaunchKey { driver: driver_alt };
+        let env = Environment::new();
+        let (default_sidecar, _) = test_sidecar();
+        env.default_session
+            .install_sidecar(default_sidecar, default_plan, 0);
+        let (alt, _) = stub_session(false);
+        let alt_sidecar = alt.sidecar_handle().expect("alt sidecar");
+        alt.install_sidecar(alt_sidecar, alt_plan, 0);
+        insert_session(&env, "alt", &alt);
+
+        env.connection_connected_on(&alt);
+        assert_eq!(crate::launcher::test_connected_count(&alt_key), Some(1));
+        assert_eq!(crate::launcher::test_connected_count(&default_key), Some(0));
+        assert!(!alt.channel.is_idle());
+        env.connection_connected();
+        assert_eq!(crate::launcher::test_connected_count(&default_key), Some(1));
+        env.connection_disconnected_on(&alt);
+        assert_eq!(crate::launcher::test_connected_count(&alt_key), Some(0));
+        assert!(alt.channel.is_idle());
+        env.connection_disconnected();
+        assert_eq!(crate::launcher::test_connected_count(&default_key), Some(0));
+    }
+
+    #[test]
+    fn environment_info_override_and_advertisement_are_per_session() {
+        let env = Environment::new();
+        let (session_a, _) = stub_session(false);
+        let (session_b, _) = stub_session(false);
+        session_a.install_info_overrides(vec![(SQL_GROUP_BY, InfoValue::SmallInt(1))]);
+        session_b.install_info_overrides(vec![(SQL_GROUP_BY, InfoValue::SmallInt(2))]);
+        assert_eq!(
+            session_a.info_override(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(1))
+        );
+        assert_eq!(
+            session_b.info_override(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(2))
+        );
+        assert_eq!(env.info_override(SQL_GROUP_BY), None);
+
+        session_a.install_advertised_info_values(true, &[advertised_number(SQL_GROUP_BY, 3)]);
+        session_b.install_advertised_info_values(true, &[advertised_number(SQL_GROUP_BY, 4)]);
+        assert_eq!(
+            session_a.advertised_info(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(3))
+        );
+        assert_eq!(
+            session_b.advertised_info(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(4))
+        );
+        assert_eq!(env.advertised_info(SQL_GROUP_BY), None);
+    }
+
+    #[test]
+    fn environment_normalizer_is_per_session() {
+        let session_a = Session::create(false);
+        let session_b = Session::create(false);
+        *lock(&session_a.normalizer) = Arc::new(Normalizer::for_dialect(SqlDialect::Ansi));
+        *lock(&session_b.normalizer) = Arc::new(Normalizer::for_dialect(SqlDialect::Postgres));
+        assert_eq!(session_a.normalizer().name(), "ansi");
+        assert_eq!(session_b.normalizer().name(), "postgres");
+        let env = Environment::new();
+        assert_eq!(env.normalizer().name(), "tsql");
+    }
+
+    #[test]
+    fn trace_config_is_per_session_and_follows_the_bound_session() {
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        let temp = tempfile::tempdir().expect("tempdir");
+        let default_path = temp.path().join("default.log");
+        let alt_path = temp.path().join("alt.log");
+        let mut default_config = DriverConfig::test_grpc(
+            "https://127.0.0.1:1",
+            crate::config::GrpcAuthKeys::default(),
+        );
+        default_config.trace_file = Some(default_path.clone());
+        env.install_trace_config(&default_config);
+        let mut alt_config = DriverConfig::test_grpc(
+            "https://127.0.0.1:1",
+            crate::config::GrpcAuthKeys::default(),
+        );
+        alt_config.trace_file = Some(alt_path.clone());
+        let (alt, _) = stub_session(false);
+        alt.install_trace_config(&alt_config);
+        insert_session(&env, "alt", &alt);
+
+        let env_object = handles::get(env_id.get()).expect("env object");
+        assert_eq!(
+            crate::odbc::ffi::trace::config_for_object(&env_object)
+                .expect("env trace")
+                .file,
+            Some(default_path.clone())
+        );
+        let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(1)).expect("dbc");
+        let dbc_object = handles::get(dbc_id.get()).expect("dbc object");
+        assert_eq!(
+            crate::odbc::ffi::trace::config_for_object(&dbc_object)
+                .expect("dbc trace before connect")
+                .file,
+            Some(default_path.clone())
+        );
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        dbc.bind_session(Some(Arc::clone(&alt)));
+        assert_eq!(
+            crate::odbc::ffi::trace::config_for_object(&dbc_object)
+                .expect("bound dbc trace")
+                .file,
+            Some(alt_path.clone())
+        );
+        let stmt_id = handles::alloc_stmt(dbc_id).expect("stmt");
+        let stmt_object = handles::get(stmt_id.get()).expect("stmt object");
+        assert_eq!(
+            crate::odbc::ffi::trace::config_for_object(&stmt_object)
+                .expect("stmt trace")
+                .file,
+            Some(alt_path.clone())
+        );
+        let stmt = handles::get_stmt(stmt_id).expect("stmt");
+        let implicit_desc = stmt.descriptor_handles()[0];
+        let desc_object = handles::get(implicit_desc).expect("stmt descriptor");
+        assert_eq!(
+            crate::odbc::ffi::trace::config_for_object(&desc_object)
+                .expect("statement descriptor trace")
+                .file,
+            Some(alt_path.clone())
+        );
+        let desc_id = handles::alloc_desc(dbc_id).expect("desc");
+        let explicit_desc = handles::get(desc_id.get()).expect("desc object");
+        assert_eq!(
+            crate::odbc::ffi::trace::config_for_object(&explicit_desc)
+                .expect("connection descriptor trace")
+                .file,
+            Some(alt_path.clone())
+        );
+
+        // `traced_alloc_env` uses the default session's trace configuration.
+        let mut handle = handles::to_handle(env_id.get());
+        let rc = crate::odbc::ffi::trace::traced_alloc_env(
+            "SQLAllocHandle",
+            &mut handle,
+            || SQL_SUCCESS,
+            || "trace-config-test".to_owned(),
+        );
+        assert_eq!(rc, SQL_SUCCESS);
+        assert!(!trace_lines(&default_path).is_empty());
+        assert!(
+            trace_lines(&alt_path).is_empty(),
+            "the env's trace goes to the default session's file"
+        );
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_DESC, handles::to_handle(desc_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn environment_non_default_session_sends_set_env_attr_with_the_stored_odbc_version() {
+        let env = Environment::new();
+        env.set_odbc_version(crate::odbc::SQL_OV_ODBC2);
+        let session = Arc::new(Session::create(false));
+        let (sidecar, requests) = test_sidecar();
+        let responder_sidecar = Arc::clone(&sidecar);
+        let responder = std::thread::spawn(move || {
+            let hello = requests.recv().expect("hello");
+            responder_sidecar.dispatch_for_test(response(
+                hello.request_id,
+                response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    ..Default::default()
+                }),
+            ));
+            let alloc_env = requests.recv().expect("alloc_env");
+            responder_sidecar.dispatch_for_test(response(alloc_env.request_id, operation(true)));
+            let set_env_attr = requests.recv().expect("set_env_attr");
+            match set_env_attr.body {
+                Some(request::Body::SetEnvAttr(request)) => {
+                    assert_eq!(request.attribute, crate::odbc::SQL_ATTR_ODBC_VERSION);
+                    assert_eq!(request.value, i64::from(crate::odbc::SQL_OV_ODBC2));
+                }
+                other => panic!("expected set_env_attr, got {other:?}"),
+            }
+            responder_sidecar.dispatch_for_test(response(set_env_attr.request_id, operation(true)));
+        });
+        let outcome = env.finish_establish(&session, sidecar, plan(), SqlDialect::Tsql);
+        responder.join().expect("responder");
+        assert!(matches!(outcome, Ok(EnvReady::Connected)));
+
+        // The default session does not send set_env_attr.
+        let default_session = Arc::new(Session::create(true));
+        let (default_sidecar, default_requests) = test_sidecar();
+        let responder_sidecar = Arc::clone(&default_sidecar);
+        let responder = std::thread::spawn(move || {
+            let hello = default_requests.recv().expect("hello");
+            responder_sidecar.dispatch_for_test(response(
+                hello.request_id,
+                response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    ..Default::default()
+                }),
+            ));
+            let alloc_env = default_requests.recv().expect("alloc_env");
+            responder_sidecar.dispatch_for_test(response(alloc_env.request_id, operation(true)));
+            assert!(
+                default_requests.try_recv().is_err(),
+                "the default session sends no set_env_attr"
+            );
+        });
+        let outcome =
+            env.finish_establish(&default_session, default_sidecar, plan(), SqlDialect::Tsql);
+        assert!(matches!(outcome, Ok(EnvReady::Connected)));
+        responder.join().expect("default responder");
+    }
+
+    #[test]
+    fn environment_process_idle_stop_and_channel_idle_close_are_distinct() {
+        // Transport idle close: the channel closes after TransportIdleTimeoutMs
+        // with no connected DBC and no request in flight.
+        let session = Arc::new(Session::create(false));
+        let (sidecar, _) = test_sidecar();
+        let mut transport_plan = plan();
+        transport_plan.idle_timeout = Some(Duration::from_millis(25));
+        session.install_sidecar(sidecar, transport_plan, 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session.has_sidecar() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !session.has_sidecar(),
+            "the channel idle-closes on TransportIdleTimeoutMs"
+        );
+
+        // Process idle stop: a short SidecarIdleTimeoutMs in the launch plan
+        // does not close the channel; that mechanism belongs to the launcher.
+        let driver = unique_driver("idle-stop");
+        let launch = launch_plan(&driver, Some(Duration::from_millis(25)));
+        crate::launcher::test_create_entry(launch.launch.as_ref().unwrap());
+        let (launch_sidecar, _) = test_sidecar();
+        session.install_sidecar(launch_sidecar, launch, 0);
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(
+            session.has_sidecar(),
+            "the channel stays open: process idle stop is a separate mechanism"
+        );
+        session.shutdown();
     }
 }

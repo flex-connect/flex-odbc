@@ -244,6 +244,37 @@ struct LaunchFixture {
     bind_port_file: PathBuf,
 }
 
+/// A writable second driver key under a [`DriverConfigFixture`]'s base.
+pub struct DriverKey {
+    key: Key,
+}
+
+impl DriverKey {
+    /// Write a `REG_SZ` value under this driver key.
+    pub fn set(&self, name: &str, value: &str) {
+        let data: Vec<u8> = OsStr::new(value)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        set_value(&self.key, name, REG_SZ, &data)
+            .unwrap_or_else(|code| panic!("write registry value {name}: Windows error {code}"));
+    }
+
+    /// Write a `REG_DWORD` value under this driver key.
+    pub fn set_u32(&self, name: &str, value: u32) {
+        set_value(&self.key, name, REG_DWORD, &value.to_le_bytes())
+            .unwrap_or_else(|code| panic!("write registry value {name}: Windows error {code}"));
+    }
+
+    /// Write a former dotted property key by its registry value name.
+    pub fn set_property(&self, property: &str, value: &str) {
+        let name = registry_value_name(property)
+            .unwrap_or_else(|| panic!("unknown former property key {property}"));
+        self.set(name, value);
+    }
+}
+
 /// A temporary driver key plus its environment and lock guard.
 pub struct DriverConfigFixture {
     // Declared first so the environment is restored before the lock releases.
@@ -398,6 +429,14 @@ impl DriverConfigFixture {
             trust_roots: None,
             dir,
         }
+    }
+
+    /// Create and return a second driver key `name` under the fixture base.
+    pub fn add_driver_key(&self, name: &str) -> DriverKey {
+        let key = create_key(&format!(r"{}\{}", self.base, name)).unwrap_or_else(|code| {
+            panic!("create the HKCU second driver key {name}: error {code}")
+        });
+        DriverKey { key }
     }
 
     /// Write a `REG_SZ` value under the driver key.

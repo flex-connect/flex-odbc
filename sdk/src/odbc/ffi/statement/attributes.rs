@@ -655,7 +655,7 @@ fn forward_set_attribute(
     });
     match reply {
         Ok(reply) => map_reply(stmt.diags(), &reply),
-        Err(error) => finish(stmt.diags(), env, Err(error)),
+        Err(error) => finish_dbc(stmt.diags(), env, dbc, Err(error)),
     }
 }
 
@@ -811,12 +811,10 @@ unsafe fn set_stmt_attr(
     // decision 2).
     let cursor_open =
         matches!(attribute, SQL_ATTR_MAX_ROWS | SQL_ATTR_KEYSET_SIZE) && stmt.has_open_cursor();
-    let static_supported =
-        handles::get_env(dbc.env()).is_some_and(|env| env.capabilities().supports_static_cursor);
-    let bookmarks_supported =
-        handles::get_env(dbc.env()).is_some_and(|env| env.capabilities().bookmarks());
-    let set_pos_supported = static_supported
-        && handles::get_env(dbc.env()).is_some_and(|env| env.capabilities().supports_set_pos);
+    let capabilities = dbc.capabilities();
+    let static_supported = capabilities.supports_static_cursor;
+    let bookmarks_supported = capabilities.bookmarks();
+    let set_pos_supported = static_supported && capabilities.supports_set_pos;
     match stmt.attributes().set(
         attribute,
         value_pointer as isize,
@@ -989,7 +987,7 @@ unsafe fn get_stmt_attr(
         let reply =
             match forward_get_attribute(&stmt, &dbc, &env, WireStmtId::from(stmt_id), attribute) {
                 Ok(reply) => reply,
-                Err(error) => return finish(stmt.diags(), &env, Err(error)),
+                Err(error) => return finish_dbc(stmt.diags(), &env, &dbc, Err(error)),
             };
         match map_reply(stmt.diags(), &reply) {
             SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match reply.value {
@@ -1006,7 +1004,7 @@ unsafe fn get_stmt_attr(
                     return SQL_ERROR;
                 }
             },
-            SQL_NO_DATA => return finish(stmt.diags(), &env, Ok(SqlOk::NoData)),
+            SQL_NO_DATA => return finish_dbc(stmt.diags(), &env, &dbc, Ok(SqlOk::NoData)),
             code => return code,
         }
     };

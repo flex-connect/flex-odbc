@@ -43,28 +43,22 @@ fn object_matches(handle_type: SQLSMALLINT, object: &HandleObject) -> bool {
     )
 }
 
-/// The trace configuration of the environment that owns `object`.
-fn config_for_object(object: &HandleObject) -> Option<Arc<TraceConfig>> {
-    let env = match object {
-        HandleObject::Env(env) => Arc::clone(env),
-        HandleObject::Dbc(dbc) => handles::get_env(dbc.env())?,
-        HandleObject::Stmt(stmt) => {
-            let dbc = handles::get_dbc(stmt.connection())?;
-            handles::get_env(dbc.env())?
-        }
+/// The trace configuration of the session that owns `object`.
+pub(crate) fn config_for_object(object: &HandleObject) -> Option<Arc<TraceConfig>> {
+    match object {
+        HandleObject::Env(env) => env.trace_config(),
+        HandleObject::Dbc(dbc) => dbc.trace_config(),
+        HandleObject::Stmt(stmt) => handles::get_dbc(stmt.connection())?.trace_config(),
         HandleObject::Desc(desc) => match desc.parent() {
             handles::DescriptorParent::Connection(dbc_id) => {
-                let dbc = handles::get_dbc(dbc_id)?;
-                handles::get_env(dbc.env())?
+                handles::get_dbc(dbc_id)?.trace_config()
             }
             handles::DescriptorParent::Statement(stmt_id) => {
                 let stmt = handles::get_stmt(stmt_id)?;
-                let dbc = handles::get_dbc(stmt.connection())?;
-                handles::get_env(dbc.env())?
+                handles::get_dbc(stmt.connection())?.trace_config()
             }
         },
-    };
-    env.trace_config()
+    }
 }
 
 /// The first diagnostic record's SQLSTATE on `diags`, if any.

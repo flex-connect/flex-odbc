@@ -43,7 +43,7 @@ use super::catalog::{
     TablePrivilegesCall, TablesCall, Wide, read_filters, run_catalog,
 };
 use super::common::{
-    ResolveFailure, StmtCtx, finish, guard_with_handle, handle_operation, map_reply,
+    ResolveFailure, StmtCtx, finish, finish_dbc, guard_with_handle, handle_operation, map_reply,
     operation_status, operation_succeeded, request_attribute, request_failure, resolve_env,
     set_attribute_error, write_attribute_output,
 };
@@ -174,8 +174,9 @@ pub(super) fn install_catalog_reply(
     // list is empty.
     let mut page = operation.page.unwrap_or_default();
     map_catalog_page(env, &result.columns, &mut page);
-    let installed =
-        stmt.install_catalog_result(result, page, env.capabilities().supports_static_cursor);
+    let static_supported = handles::get_dbc(stmt.connection())
+        .is_some_and(|dbc| dbc.capabilities().supports_static_cursor);
+    let installed = stmt.install_catalog_result(result, page, static_supported);
     if installed != SQL_SUCCESS {
         return installed;
     }
@@ -281,9 +282,10 @@ fn release_cursor(
         Err(error) => {
             // A failed release keeps the buffered cursor so a retry can still
             // release it and read the buffered rows.
-            finish(
+            finish_dbc(
                 stmt.diags(),
                 env,
+                dbc,
                 Err(request_failure(
                     error,
                     SqlState::TimeoutExpired,
@@ -300,9 +302,10 @@ fn release_cursor(
 ///
 /// A sidecar that did not advertise support never receives `static_cursor =
 /// true` or a position-addressed fetch.
-fn static_cursor_requested(env: &handles::Environment, stmt: &handles::Statement) -> bool {
+fn static_cursor_requested(_env: &handles::Environment, stmt: &handles::Statement) -> bool {
     stmt.attributes().cursor_type() == CursorType::Static
-        && env.capabilities().supports_static_cursor
+        && handles::get_dbc(stmt.connection())
+            .is_some_and(|dbc| dbc.capabilities().supports_static_cursor)
 }
 
 /// The encoded length of a page-carrying request with no parameters.
@@ -407,7 +410,7 @@ fn finish_statement_error(
     error: OdbcError,
 ) -> SQLRETURN {
     if let Some(env) = handles::get_env(dbc.env()) {
-        return finish(stmt.diags(), &env, Err(error));
+        return finish_dbc(stmt.diags(), &env, dbc, Err(error));
     }
     stmt.diags()
         .set(error.state, error.native, error.message.as_ref());

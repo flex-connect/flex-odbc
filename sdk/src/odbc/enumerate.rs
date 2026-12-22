@@ -18,7 +18,7 @@ use flex_odbc_proto::{
     EnumerateRequest as WireEnumerateRequest, EnumerateScope as WireScope, request, response,
 };
 
-use crate::config::DriverConfig;
+use crate::config::{DriverConfig, RegistryLocation};
 use crate::error::{ConfigError, IpcError, SidecarError};
 use crate::odbc::connect;
 use crate::odbc::diag::DiagSink;
@@ -71,10 +71,32 @@ pub fn enumerate(
     enumerate_resolved(Ok(driver_config), values, scope, limits)
 }
 
+/// Run one enumeration probe bound to the named driver key, so the transient
+/// connection resolves the same key whose configuration the probe loaded.
+pub(crate) fn enumerate_for_driver(
+    driver: &str,
+    driver_config: &DriverConfig,
+    values: &BTreeMap<String, String>,
+    scope: EnumerateScope,
+    limits: EnumerateLimits,
+) -> EnumerateOutcome {
+    enumerate_with_driver(Ok(driver_config), driver, values, scope, limits)
+}
+
 /// The service body behind [`enumerate`], parameterized over config resolution
 /// so the discovery-failure mapping is testable without a registry key.
 pub(crate) fn enumerate_resolved(
     driver_config: Result<&DriverConfig, ConfigError>,
+    values: &BTreeMap<String, String>,
+    scope: EnumerateScope,
+    limits: EnumerateLimits,
+) -> EnumerateOutcome {
+    enumerate_with_driver(driver_config, "", values, scope, limits)
+}
+
+fn enumerate_with_driver(
+    driver_config: Result<&DriverConfig, ConfigError>,
+    driver: &str,
     values: &BTreeMap<String, String>,
     scope: EnumerateScope,
     limits: EnumerateLimits,
@@ -101,17 +123,20 @@ pub(crate) fn enumerate_resolved(
             "could not allocate the enumeration environment",
         );
     };
-    if let Err(outcome) = establish(&env, plan, budget) {
+    let location = RegistryLocation::for_connection((!driver.trim().is_empty()).then_some(driver));
+    if let Err(outcome) = establish(&env, driver_config, &location, plan, budget) {
         connect::free_test_environment(env_id);
         return outcome;
     }
-    run_probe(env_id, &env, values, scope, limits, budget)
+    run_probe(env_id, &env, driver, values, scope, limits, budget)
 }
 
 /// Connect the sidecar from the resolved plan and run the handshake, bounded by
 /// the probe's shared budget.
 fn establish(
     env: &Environment,
+    driver_config: &DriverConfig,
+    location: &RegistryLocation,
     plan: crate::transport::GrpcClientPlan,
     budget: ProbeBudget,
 ) -> Result<(), EnumerateOutcome> {
@@ -145,7 +170,7 @@ fn establish(
     };
     match sidecar::run_handshake(&sidecar, 0, handshake_deadline) {
         Ok(next_request_id) => {
-            env.install_sidecar(sidecar, plan, next_request_id);
+            env.install_probe_session(location, driver_config, sidecar, plan, next_request_id);
             Ok(())
         }
         Err(EstablishFailure::Timeout(message)) => {
@@ -178,6 +203,7 @@ fn establish(
 fn run_probe(
     env_id: EnvId,
     env: &Environment,
+    driver: &str,
     values: &BTreeMap<String, String>,
     scope: EnumerateScope,
     limits: EnumerateLimits,
@@ -208,7 +234,7 @@ fn run_probe(
             return outcome;
         }
     };
-    let outcome = probe_connection(env, dbc_id, values, scope, limits, budget);
+    let outcome = probe_connection(env, dbc_id, driver, values, scope, limits, budget);
     connect::free_test_connection(dbc_id, env_id);
     outcome
 }
@@ -218,6 +244,7 @@ fn run_probe(
 fn probe_connection(
     env: &Environment,
     dbc_id: DbcId,
+    driver: &str,
     values: &BTreeMap<String, String>,
     scope: EnumerateScope,
     limits: EnumerateLimits,
@@ -226,7 +253,7 @@ fn probe_connection(
     let Some(dbc) = handles::get_dbc(dbc_id) else {
         return state_failure(Some("08001"), "the enumeration connection is not available");
     };
-    let connection_string = render_values(values);
+    let connection_string = render_probe_string(driver, values);
     let Some(connect_deadline) = budget.remaining() else {
         return probe_timeout("the probe timed out before connect");
     };
@@ -268,6 +295,21 @@ fn render_values(values: &BTreeMap<String, String>) -> String {
         connection_string.push(';');
     }
     connection_string
+}
+
+/// Render the probe string, prefixing the loaded driver identity as `DRIVER=`
+/// unless the dialog values already carry one.
+fn render_probe_string(driver: &str, values: &BTreeMap<String, String>) -> String {
+    let rendered = render_values(values);
+    let trimmed = driver.trim();
+    if trimmed.is_empty()
+        || values
+            .keys()
+            .any(|key| key.trim().eq_ignore_ascii_case("DRIVER"))
+    {
+        return rendered;
+    }
+    format!("DRIVER={};{rendered}", crate::connstr::quote_value(trimmed))
 }
 
 fn wire_scope(scope: EnumerateScope) -> i32 {

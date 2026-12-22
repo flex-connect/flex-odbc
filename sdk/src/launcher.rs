@@ -782,6 +782,32 @@ impl DialFailure {
 
 static REGISTRY: OnceLock<Mutex<HashMap<LaunchKey, Arc<Entry>>>> = OnceLock::new();
 
+#[cfg(test)]
+static TEST_RELEASES: OnceLock<Mutex<HashMap<LaunchKey, usize>>> = OnceLock::new();
+
+#[cfg(test)]
+fn test_releases() -> &'static Mutex<HashMap<LaunchKey, usize>> {
+    TEST_RELEASES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Test-only: how many times `release` ran for `key`.
+#[cfg(test)]
+pub(crate) fn test_release_count(key: &LaunchKey) -> usize {
+    lock(test_releases()).get(key).copied().unwrap_or(0)
+}
+
+/// Test-only: the launcher entry's connected-connection count for `key`.
+#[cfg(test)]
+pub(crate) fn test_connected_count(key: &LaunchKey) -> Option<usize> {
+    lookup(key).map(|entry| entry.lock().connected)
+}
+
+/// Test-only: create the entry for `plan` without spawning a child.
+#[cfg(test)]
+pub(crate) fn test_create_entry(plan: &LaunchPlan) {
+    let _ = entry_for(plan);
+}
+
 fn registry() -> &'static Mutex<HashMap<LaunchKey, Arc<Entry>>> {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -1385,6 +1411,10 @@ pub(crate) fn request_completed(key: &LaunchKey) {
 /// An environment is freed or dropped: re-arm the idle stop when nothing is
 /// connected. The child keeps running.
 pub(crate) fn release(key: &LaunchKey) {
+    #[cfg(test)]
+    {
+        *lock(test_releases()).entry(key.clone()).or_insert(0) += 1;
+    }
     let Some(entry) = lookup(key) else {
         return;
     };

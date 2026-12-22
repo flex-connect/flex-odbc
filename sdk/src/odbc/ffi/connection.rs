@@ -11,7 +11,7 @@ use crate::odbc::attributes::AttributeValue;
 use crate::odbc::auth;
 use crate::odbc::connect::{
     ConnectPlan, connect, connect_forwarded, plan_connect, record_connection_identity,
-    report_config_failure, update_server_name,
+    report_config_failure_for_location, resolve_connection_location, update_server_name,
 };
 use crate::odbc::diag::SqlState;
 use crate::odbc::error::SqlOk;
@@ -24,8 +24,8 @@ use crate::sidecar::NotifyOutcome;
 
 use super::catalog::{Ansi, OdbcText, Wide};
 use super::common::{
-    DbcCtx, ResolveFailure, finish, finish_connection_error, guard, guard_with_handle, map_reply,
-    request_attribute, request_failure, write_attribute_output,
+    DbcCtx, ResolveFailure, finish_connection_error, finish_dbc, guard, guard_with_handle,
+    map_reply, request_attribute, request_failure, write_attribute_output,
 };
 use super::strings::{
     quote_value, read_bytes, read_string, read_wide_string, read_wide_units, write_output_string,
@@ -108,7 +108,20 @@ pub unsafe extern "system" fn SQLConnect(
                     return SQL_ERROR;
                 };
 
-                if report_config_failure(&dbc) {
+                // SQLConnect has no output buffer; build the equivalent connection
+                // string and use the same path as SQLDriverConnect.
+                let mut connection_string = String::new();
+                for (key, value) in [("DSN", server.clone()), ("UID", user), ("PWD", auth)] {
+                    if !value.is_empty() {
+                        connection_string.push_str(key);
+                        connection_string.push('=');
+                        connection_string.push_str(&quote_value(&value));
+                        connection_string.push(';');
+                    }
+                }
+
+                let location = resolve_connection_location(&connection_string);
+                if report_config_failure_for_location(&dbc, &location) {
                     return SQL_ERROR;
                 }
 
@@ -119,18 +132,6 @@ pub unsafe extern "system" fn SQLConnect(
                         "The data source name is empty",
                     );
                     return SQL_ERROR;
-                }
-
-                // SQLConnect has no output buffer; build the equivalent connection
-                // string and use the same path as SQLDriverConnect.
-                let mut connection_string = String::new();
-                for (key, value) in [("DSN", server), ("UID", user), ("PWD", auth)] {
-                    if !value.is_empty() {
-                        connection_string.push_str(key);
-                        connection_string.push('=');
-                        connection_string.push_str(&quote_value(&value));
-                        connection_string.push(';');
-                    }
                 }
 
                 connect(&dbc, &connection_string, false).0
@@ -219,7 +220,20 @@ pub unsafe extern "system" fn SQLConnectW(
                     return SQL_ERROR;
                 };
 
-                if report_config_failure(&dbc) {
+                // SQLConnectW has no output buffer; build the equivalent connection
+                // string and use the same path as SQLConnect.
+                let mut connection_string = String::new();
+                for (key, value) in [("DSN", server.clone()), ("UID", user), ("PWD", auth)] {
+                    if !value.is_empty() {
+                        connection_string.push_str(key);
+                        connection_string.push('=');
+                        connection_string.push_str(&quote_value(&value));
+                        connection_string.push(';');
+                    }
+                }
+
+                let location = resolve_connection_location(&connection_string);
+                if report_config_failure_for_location(&dbc, &location) {
                     return SQL_ERROR;
                 }
 
@@ -230,18 +244,6 @@ pub unsafe extern "system" fn SQLConnectW(
                         "The data source name is empty",
                     );
                     return SQL_ERROR;
-                }
-
-                // SQLConnectW has no output buffer; build the equivalent connection
-                // string and use the same path as SQLConnect.
-                let mut connection_string = String::new();
-                for (key, value) in [("DSN", server), ("UID", user), ("PWD", auth)] {
-                    if !value.is_empty() {
-                        connection_string.push_str(key);
-                        connection_string.push('=');
-                        connection_string.push_str(&quote_value(&value));
-                        connection_string.push(';');
-                    }
                 }
 
                 connect(&dbc, &connection_string, false).0
@@ -771,7 +773,8 @@ unsafe fn get_info<E: OdbcText>(
             if let Some(env) = handles::get_env(dbc.env())
                 && !error.transport_applied_fate()
             {
-                env.shutdown();
+                let session = env.session_for_dbc(&dbc);
+                env.shutdown_on(&session);
             }
             SQL_ERROR
         }
@@ -854,9 +857,7 @@ pub unsafe extern "system" fn SQLGetFunctions(
                 // The sidecar's `unimplemented_functions` advertisement rides the
                 // handshake; a missing, host-only, or idle-closed environment yields
                 // the default (empty) capabilities, so no override applies.
-                let capabilities = handles::get_env(dbc.env())
-                    .map(|env| env.capabilities())
-                    .unwrap_or_default();
+                let capabilities = dbc.capabilities();
 
                 match function_id {
                     SQL_API_ALL_FUNCTIONS => {
@@ -945,11 +946,12 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                         return SQL_ERROR;
                     };
 
+                    let session = env.session_for_dbc(&dbc);
                     // Tear the connection down locally; the sidecar notice is
                     // notification-only and never decides the host state.
                     let teardown = || {
                         if dbc.take_connected() {
-                            env.connection_disconnected();
+                            env.connection_disconnected_on(&session);
                         }
                         dbc.clear_refresh_context();
                         dbc.clear_dbms_cache();
@@ -972,9 +974,10 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                         NotifyOutcome::Failed(error @ IpcError::Timeout { .. }) => {
                             // The reference's HYT01 row: the connection is still active.
                             // Keep the DBC connected and its children for a retry.
-                            finish(
+                            finish_dbc(
                                 dbc.diags(),
                                 &env,
+                                &dbc,
                                 Err(request_failure(
                                     error,
                                     SqlState::ConnectionTimeoutExpired,
@@ -988,7 +991,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                             // disconnect, but the disconnect succeeded locally. The
                             // sidecar's own SQLSTATE is superseded by the warning.
                             if !error.transport_applied_fate() {
-                                env.shutdown();
+                                env.shutdown_on(&session);
                             }
                             teardown();
                             dbc.diags().set(
@@ -1321,6 +1324,7 @@ unsafe fn set_connect_attr<E: OdbcText>(
         );
         return SQL_ERROR;
     };
+    let recorded_value = value.clone();
     match request_attribute(
         &env,
         &dbc,
@@ -1341,10 +1345,16 @@ unsafe fn set_connect_attr<E: OdbcText>(
                 // Only a successful forwarded set changes the deadline mirror.
                 dbc.attributes()
                     .record_timeout(attribute, value_pointer as isize);
+                if !dbc.is_connected() {
+                    dbc.record_pre_connect_attribute(attribute, recorded_value);
+                }
             }
             return_code
         }
-        Err(error) => finish(dbc.diags(), &env, Err(error)),
+        Err(error) => {
+            let finish = |result| finish_dbc(dbc.diags(), &env, &dbc, result);
+            finish(Err(error))
+        }
     }
 }
 
@@ -1485,7 +1495,7 @@ unsafe fn get_connect_attr<E: OdbcText>(
             dbc.attributes().connection_timeout(),
         ) {
             Ok(reply) => reply,
-            Err(error) => return finish(dbc.diags(), &env, Err(error)),
+            Err(error) => return finish_dbc(dbc.diags(), &env, &dbc, Err(error)),
         };
         match map_reply(dbc.diags(), &reply) {
             SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match reply.value {
@@ -1502,7 +1512,7 @@ unsafe fn get_connect_attr<E: OdbcText>(
                     return SQL_ERROR;
                 }
             },
-            SQL_NO_DATA => return finish(dbc.diags(), &env, Ok(SqlOk::NoData)),
+            SQL_NO_DATA => return finish_dbc(dbc.diags(), &env, &dbc, Ok(SqlOk::NoData)),
             code => return code,
         }
     };
@@ -1525,9 +1535,10 @@ unsafe fn get_connect_attr<E: OdbcText>(
 /// idle-closed channel: an idle-closed or host-only environment reports false
 /// and returns normalized text.
 fn native_sql_mode(dbc: &Connection) -> Mode {
-    match handles::get_env(dbc.env()) {
-        Some(env) if env.supports_raw_sql() => Mode::Raw,
-        _ => Mode::Normalized,
+    if dbc.supports_raw_sql() {
+        Mode::Raw
+    } else {
+        Mode::Normalized
     }
 }
 

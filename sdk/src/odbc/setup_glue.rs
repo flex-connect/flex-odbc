@@ -6,8 +6,9 @@
 //! existing paths.
 
 use crate::odbc::connect::{
-    ConnectPlan, alloc_connect, connect, connect_precheck_error, finish_alloc_connect_error,
-    free_test_connection, free_test_environment,
+    ConnectPlan, alloc_connect, connect, connect_precheck_error_for_location,
+    finish_alloc_connect_error, free_test_connection, free_test_environment,
+    resolve_connection_location,
 };
 use crate::odbc::diag::SqlState;
 use crate::odbc::error::OdbcError;
@@ -36,6 +37,19 @@ use crate::setup_engine::enumerate::{EnumerateLimits, EnumerateOutcome};
 #[cfg(windows)]
 use crate::setup_engine::registry::{OdbcIni, Scope};
 
+/// The `Driver=` value of the named DSN, if the DSN exists.
+#[cfg(windows)]
+pub(super) fn dsn_driver_identifier(name: &str) -> Option<String> {
+    let entry = OdbcIni::from_env().read_dsn(name).ok()??;
+    entry.driver().map(str::to_owned)
+}
+
+/// No DSN registry exists off Windows.
+#[cfg(not(windows))]
+pub(super) fn dsn_driver_identifier(_name: &str) -> Option<String> {
+    None
+}
+
 /// Resolve the completion mode against the setup schema.
 ///
 /// `NOPROMPT` fails `08001` when a schema-required value is missing. `COMPLETE`
@@ -50,7 +64,8 @@ pub(in crate::odbc) fn plan_connect(
     driver_completion: SQLUSMALLINT,
     window_handle: SQLHWND,
 ) -> Result<ConnectPlan, OdbcError> {
-    if let Some(error) = connect_precheck_error(dbc) {
+    let location = resolve_connection_location(input);
+    if let Some(error) = connect_precheck_error_for_location(dbc, &location) {
         return Err(error);
     }
 
@@ -387,7 +402,8 @@ impl Default for HostEnumerator {
 impl Enumerator for HostEnumerator {
     fn enumerate(&mut self, request: &EnumerateRequest) -> EnumerateOutcome {
         match DriverConfig::load_for_driver(Some(&request.driver)) {
-            Ok(loaded) => crate::odbc::enumerate::enumerate(
+            Ok(loaded) => crate::odbc::enumerate::enumerate_for_driver(
+                &request.driver,
                 &loaded.config,
                 &request.values,
                 request.scope,
@@ -495,6 +511,74 @@ mod tests {
     use super::*;
 
     #[cfg(windows)]
+    use std::ffi::OsString;
+    #[cfg(windows)]
+    use std::path::{Path, PathBuf};
+    #[cfg(windows)]
+    use std::sync::{Arc, Mutex};
+
+    #[cfg(windows)]
+    use flex_odbc_proto::grpc::sidecar_server::Sidecar as SidecarService;
+    #[cfg(windows)]
+    use flex_odbc_proto::tonic::codegen::async_trait;
+    #[cfg(windows)]
+    use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
+    #[cfg(windows)]
+    use flex_odbc_proto::{
+        EnumerateResponse, HelloResponse, OperationResponse, Request, Response, request, response,
+    };
+
+    #[cfg(windows)]
+    use crate::config::test_support::TestDriverKey;
+    #[cfg(windows)]
+    use crate::config::{
+        REGISTRY_PROTOCOL_TYPE, REGISTRY_SETUP_SCHEMA, REGISTRY_TRANSPORT_ENDPOINT,
+        REGISTRY_TRANSPORT_TLS_SERVER_NAME, REGISTRY_TRANSPORT_TOKEN_FILE,
+    };
+    #[cfg(windows)]
+    use crate::ipc::PROTOCOL_VERSION;
+    #[cfg(windows)]
+    use crate::ipc::grpc::test_support::TestServer;
+    #[cfg(windows)]
+    use crate::ipc::trust_roots::TrustRootsGuard;
+    #[cfg(windows)]
+    use crate::platform::registry as platform_registry;
+    #[cfg(windows)]
+    use crate::setup_engine::engine::{
+        DialogOutcome, ScriptedDialog, install_scripted_dialog, take_scripted_dialog,
+    };
+    #[cfg(windows)]
+    use crate::setup_engine::enumerate::EnumerateScope;
+    #[cfg(windows)]
+    use crate::setup_engine::registry::ODBCINI_ROOT_ENV;
+    #[cfg(windows)]
+    use crate::sync::MutexExt;
+    #[cfg(windows)]
+    use crate::test_certs::TlsIdentity;
+
+    #[cfg(windows)]
+    const DEFAULT_SCHEMA: &str = r#"{
+      "version": 1,
+      "groups": [{
+        "name": "Connection",
+        "properties": [
+          {"key": "Beta", "label": "Beta", "type": "string", "required": true}
+        ]
+      }]
+    }"#;
+
+    #[cfg(windows)]
+    const ALT_SCHEMA: &str = r#"{
+      "version": 1,
+      "groups": [{
+        "name": "Connection",
+        "properties": [
+          {"key": "Alpha", "label": "Alpha", "type": "string", "required": true}
+        ]
+      }]
+    }"#;
+
+    #[cfg(windows)]
     fn test_request(driver: &str, dsn: Option<&str>) -> TestRequest {
         let mut values = BTreeMap::new();
         values.insert("Server".to_owned(), "db".to_owned());
@@ -529,5 +613,440 @@ mod tests {
     fn test_connection_string_omits_an_empty_driver() {
         let text = test_connection_string(&test_request("", None));
         assert_eq!(text, "Server=db;", "{text}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_connection_string_includes_driver_request_driver() {
+        let text = test_connection_string(&test_request("flex-odbc-alt", None));
+        assert!(text.contains("DRIVER=flex-odbc-alt;"), "{text}");
+        assert!(!text.contains("DRIVER=flex-odbc;"), "{text}");
+    }
+
+    #[cfg(windows)]
+    struct IniRoot {
+        path: String,
+        previous: Option<OsString>,
+    }
+
+    #[cfg(windows)]
+    impl IniRoot {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = format!(
+                r"SOFTWARE\FlexOdbcTests\setup-glue-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            let previous = std::env::var_os(ODBCINI_ROOT_ENV);
+            // SAFETY: the SDK tests run with --test-threads=1.
+            unsafe { std::env::set_var(ODBCINI_ROOT_ENV, &path) };
+            Self { path, previous }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for IniRoot {
+        fn drop(&mut self) {
+            platform_registry::delete(platform_registry::Root::CurrentUser, &self.path)
+                .unwrap_or(());
+            // SAFETY: as in `new`.
+            unsafe {
+                match self.previous.take() {
+                    Some(value) => std::env::set_var(ODBCINI_ROOT_ENV, value),
+                    None => std::env::remove_var(ODBCINI_ROOT_ENV),
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[derive(Default)]
+    struct ProbeState {
+        hellos: usize,
+        alloc_envs: usize,
+        alloc_connects: usize,
+        connects: Vec<(u64, String)>,
+        enumerates: usize,
+        next_connection_id: u64,
+    }
+
+    #[cfg(windows)]
+    struct ProbeServer {
+        state: Arc<Mutex<ProbeState>>,
+    }
+
+    #[cfg(windows)]
+    fn operation_success(connection_id: u64) -> response::Body {
+        response::Body::Operation(OperationResponse {
+            success: true,
+            connection_id,
+            ..Default::default()
+        })
+    }
+
+    #[cfg(windows)]
+    #[async_trait]
+    impl SidecarService for ProbeServer {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            let request_id = request.request_id;
+            let body = {
+                let mut state = self.state.lock_recover();
+                match request.body {
+                    Some(request::Body::Hello(_)) => {
+                        state.hellos += 1;
+                        response::Body::Hello(HelloResponse {
+                            version: PROTOCOL_VERSION,
+                            implementation: "setup-glue-test".to_owned(),
+                            supports_enumeration: true,
+                            ..Default::default()
+                        })
+                    }
+                    Some(request::Body::AllocEnv(_)) => {
+                        state.alloc_envs += 1;
+                        operation_success(1)
+                    }
+                    Some(request::Body::AllocConnect(_)) => {
+                        let connection_id = state.next_connection_id;
+                        state.next_connection_id += 1;
+                        state.alloc_connects += 1;
+                        operation_success(connection_id)
+                    }
+                    Some(request::Body::Connect(connect)) => {
+                        state
+                            .connects
+                            .push((connect.connection_id, connect.connection_string.clone()));
+                        operation_success(connect.connection_id)
+                    }
+                    Some(request::Body::Enumerate(_)) => {
+                        state.enumerates += 1;
+                        response::Body::Enumerate(EnumerateResponse {
+                            supported: true,
+                            success: true,
+                            names: vec!["db1".to_owned()],
+                            ..Default::default()
+                        })
+                    }
+                    Some(request::Body::Disconnect(disconnect)) => {
+                        operation_success(disconnect.connection_id)
+                    }
+                    Some(request::Body::FreeConnect(free)) => operation_success(free.connection_id),
+                    Some(request::Body::FreeEnv(_)) => operation_success(1),
+                    Some(request::Body::SetAttribute(_)) => {
+                        response::Body::Attribute(flex_odbc_proto::AttributeResponse {
+                            success: true,
+                            ..Default::default()
+                        })
+                    }
+                    _ => operation_success(1),
+                }
+            };
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id,
+                body: Some(body),
+            }))
+        }
+    }
+
+    #[cfg(windows)]
+    trait WriteValue {
+        fn write_value(&self, name: &str, value: &str);
+    }
+
+    #[cfg(windows)]
+    impl WriteValue for TestDriverKey {
+        fn write_value(&self, name: &str, value: &str) {
+            self.set(name, value);
+        }
+    }
+
+    #[cfg(windows)]
+    impl WriteValue for platform_registry::Key {
+        fn write_value(&self, name: &str, value: &str) {
+            platform_registry::write_string(self, name, value).expect("write registry value");
+        }
+    }
+
+    #[cfg(windows)]
+    fn write_connection_values(key: &impl WriteValue, endpoint: &str, token: &Path) {
+        key.write_value(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key.write_value(REGISTRY_TRANSPORT_ENDPOINT, endpoint);
+        key.write_value(REGISTRY_TRANSPORT_TOKEN_FILE, &token.display().to_string());
+        key.write_value(REGISTRY_TRANSPORT_TLS_SERVER_NAME, "localhost");
+    }
+
+    #[cfg(windows)]
+    struct Fixture {
+        _key: TestDriverKey,
+        _ini: IniRoot,
+        _identity: TlsIdentity,
+        _roots: TrustRootsGuard,
+        _temp: tempfile::TempDir,
+        _server: TestServer,
+        state: Arc<Mutex<ProbeState>>,
+        _token: PathBuf,
+    }
+
+    #[cfg(windows)]
+    impl Fixture {
+        fn new(host_only_default: bool) -> Self {
+            let identity = TlsIdentity::generate();
+            let roots = TrustRootsGuard::install(identity.ca_cert.as_bytes())
+                .expect("install the test trust roots");
+            let temp = tempfile::tempdir().expect("tempdir");
+            let token = temp.path().join("token");
+            std::fs::write(&token, b"session-token\n").expect("write token");
+            let ini = IniRoot::new();
+            let key = TestDriverKey::new();
+            let state = Arc::new(Mutex::new(ProbeState {
+                next_connection_id: 100,
+                ..Default::default()
+            }));
+            let server = TestServer::start_tls(
+                ProbeServer {
+                    state: Arc::clone(&state),
+                },
+                &identity,
+                false,
+            );
+            let default_schema = temp.path().join("default-schema.json");
+            std::fs::write(&default_schema, DEFAULT_SCHEMA).expect("write default schema");
+            let alt_schema = temp.path().join("alt-schema.json");
+            std::fs::write(&alt_schema, ALT_SCHEMA).expect("write alt schema");
+            if !host_only_default {
+                write_connection_values(&key, server.endpoint(), &token);
+                key.write_value(REGISTRY_SETUP_SCHEMA, &default_schema.display().to_string());
+            }
+            let alt = key.create_subkey("flex-odbc-alt");
+            write_connection_values(&alt, server.endpoint(), &token);
+            alt.write_value(REGISTRY_SETUP_SCHEMA, &alt_schema.display().to_string());
+            Self {
+                _key: key,
+                _ini: ini,
+                _identity: identity,
+                _roots: roots,
+                _temp: temp,
+                _server: server,
+                state,
+                _token: token,
+            }
+        }
+
+        fn write_dsn(&self, name: &str, driver: &str, values: &BTreeMap<String, String>) {
+            OdbcIni::from_env()
+                .write_dsn(Scope::User, name, driver, values)
+                .expect("write DSN");
+        }
+
+        fn open(&self) -> (EnvId, DbcId, Arc<Connection>) {
+            let env_id = handles::alloc_env();
+            let env = handles::get_env(env_id).expect("environment");
+            env.establish_sidecar().expect("establish environment");
+            let allocated = match alloc_connect(env_id, &env) {
+                Ok(allocated) => allocated,
+                Err(_) => panic!("allocate connection"),
+            };
+            let dbc_id = allocated.id;
+            let dbc = handles::get_dbc(dbc_id).expect("connection object");
+            (env_id, dbc_id, dbc)
+        }
+
+        fn close(&self, env_id: EnvId, dbc_id: DbcId) {
+            assert_eq!(
+                handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+                SQL_SUCCESS
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    fn plan_error(result: Result<ConnectPlan, OdbcError>) -> OdbcError {
+        match result {
+            Ok(_) => panic!("expected a connect plan error"),
+            Err(error) => error,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn plan_connect_selects_the_driver_identity_from_explicit_driver_or_dsn() {
+        let fixture = Fixture::new(false);
+        let (env_id, dbc_id, dbc) = fixture.open();
+        fixture.write_dsn("Sales", "flex-odbc-alt", &BTreeMap::new());
+        fixture.write_dsn("DefaultDsn", "flex-odbc", &BTreeMap::new());
+
+        let error = plan_error(plan_connect(
+            &dbc,
+            "DRIVER=flex-odbc-alt;Server=db",
+            SQL_DRIVER_NOPROMPT,
+            std::ptr::null_mut(),
+        ));
+        assert!(error.message.contains("Alpha"), "{}", error.message);
+        assert!(!error.message.contains("Beta"), "{}", error.message);
+
+        let error = plan_error(plan_connect(
+            &dbc,
+            "DSN=DefaultDsn;DRIVER=flex-odbc-alt;Server=db",
+            SQL_DRIVER_NOPROMPT,
+            std::ptr::null_mut(),
+        ));
+        assert!(error.message.contains("Alpha"), "{}", error.message);
+
+        let error = plan_error(plan_connect(
+            &dbc,
+            "DSN=Sales",
+            SQL_DRIVER_NOPROMPT,
+            std::ptr::null_mut(),
+        ));
+        assert!(error.message.contains("Alpha"), "{}", error.message);
+
+        let error = plan_error(plan_connect(
+            &dbc,
+            "Server=db",
+            SQL_DRIVER_NOPROMPT,
+            std::ptr::null_mut(),
+        ));
+        assert!(error.message.contains("Beta"), "{}", error.message);
+        assert!(!error.message.contains("Alpha"), "{}", error.message);
+
+        fixture.close(env_id, dbc_id);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn plan_connect_completed_string_carries_driver_when_the_dsn_or_app_supplies_one() {
+        let fixture = Fixture::new(false);
+        let (env_id, dbc_id, dbc) = fixture.open();
+        let mut values = BTreeMap::new();
+        values.insert("Alpha".to_owned(), "x".to_owned());
+
+        install_scripted_dialog(ScriptedDialog::new([DialogOutcome::Submit {
+            dsn: None,
+            values: values.clone(),
+        }]));
+        let plan = plan_connect(
+            &dbc,
+            "DRIVER=flex-odbc-alt",
+            SQL_DRIVER_PROMPT,
+            std::ptr::null_mut(),
+        )
+        .expect("connect plan");
+        let ConnectPlan::Completed(text) = plan else {
+            panic!("expected a completed connection string");
+        };
+        assert!(text.contains("DRIVER=flex-odbc-alt"), "{text}");
+
+        fixture.write_dsn("Sales", "flex-odbc-alt", &BTreeMap::new());
+        install_scripted_dialog(ScriptedDialog::new([DialogOutcome::Submit {
+            dsn: None,
+            values,
+        }]));
+        let plan = plan_connect(&dbc, "DSN=Sales", SQL_DRIVER_PROMPT, std::ptr::null_mut())
+            .expect("connect plan");
+        let ConnectPlan::Completed(text) = plan else {
+            panic!("expected a completed connection string");
+        };
+        assert!(text.contains("DRIVER=flex-odbc-alt"), "{text}");
+
+        let _ = take_scripted_dialog();
+        fixture.close(env_id, dbc_id);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn plan_connect_completed_string_omits_driver_when_neither_supplies_one() {
+        let fixture = Fixture::new(false);
+        let (env_id, dbc_id, dbc) = fixture.open();
+        let mut values = BTreeMap::new();
+        values.insert("Beta".to_owned(), "y".to_owned());
+        install_scripted_dialog(ScriptedDialog::new([DialogOutcome::Submit {
+            dsn: None,
+            values,
+        }]));
+        let plan = plan_connect(&dbc, "Server=db", SQL_DRIVER_PROMPT, std::ptr::null_mut())
+            .expect("connect plan");
+        let ConnectPlan::Completed(text) = plan else {
+            panic!("expected a completed connection string");
+        };
+        assert!(!text.to_ascii_uppercase().contains("DRIVER="), "{text}");
+        assert!(resolve_connection_location(&text).is_default(), "{text}");
+
+        let _ = take_scripted_dialog();
+        fixture.close(env_id, dbc_id);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn enumerator_probe_binds_to_the_loaded_driver_key() {
+        let fixture = Fixture::new(false);
+        let mut enumerator = HostEnumerator::new();
+        let outcome = enumerator.enumerate(&EnumerateRequest {
+            driver: "flex-odbc-alt".to_owned(),
+            values: BTreeMap::from([("Server".to_owned(), "db".to_owned())]),
+            secret_keys: Vec::new(),
+            scope: EnumerateScope::Databases,
+        });
+        match outcome {
+            EnumerateOutcome::Enumerated { names, truncated } => {
+                assert_eq!(names, vec!["db1".to_owned()]);
+                assert!(!truncated);
+            }
+            _ => panic!("expected an enumerated outcome"),
+        }
+        let state = fixture.state.lock_recover();
+        assert_eq!(state.hellos, 1, "one session handshake");
+        assert_eq!(state.alloc_envs, 1, "one session alloc_env");
+        assert_eq!(state.alloc_connects, 1);
+        assert_eq!(state.connects.len(), 1);
+        assert!(
+            state.connects[0].1.contains("DRIVER=flex-odbc-alt"),
+            "{:?}",
+            state.connects
+        );
+        assert_eq!(state.enumerates, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn plan_connect_precheck_runs_after_driver_key_resolution() {
+        let fixture = Fixture::new(true);
+        let (env_id, dbc_id, dbc) = fixture.open();
+
+        let error = plan_error(plan_connect(
+            &dbc,
+            "Server=db",
+            SQL_DRIVER_NOPROMPT,
+            std::ptr::null_mut(),
+        ));
+        assert_eq!(error.state.as_str(), "IM002", "{}", error.message);
+
+        let plan = plan_connect(
+            &dbc,
+            "DRIVER=flex-odbc-alt;Alpha=x;Server=db",
+            SQL_DRIVER_NOPROMPT,
+            std::ptr::null_mut(),
+        );
+        match plan {
+            Ok(ConnectPlan::Raw) => {}
+            Ok(_) => panic!("expected a raw plan for the second key"),
+            Err(error) => panic!(
+                "second key precheck failed: {} {}",
+                error.state.as_str(),
+                error.message
+            ),
+        }
+
+        fixture.close(env_id, dbc_id);
     }
 }

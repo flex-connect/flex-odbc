@@ -159,9 +159,10 @@ pub fn alloc_env() -> EnvId {
 
 pub fn alloc_dbc(env_id: EnvId, connection_id: WireConnId) -> Option<DbcId> {
     let env = get_env(env_id)?;
-    let id = register(HandleObject::Dbc(Arc::new(Connection::new(
+    let id = register(HandleObject::Dbc(Arc::new(Connection::new_with_session(
         env_id,
         connection_id,
+        Some(env.default_session()),
     ))));
     lock(env.connections()).insert(id);
     Some(DbcId::from(id))

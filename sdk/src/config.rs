@@ -270,7 +270,41 @@ impl RegistryLocation {
         })
     }
 
-    fn display(&self) -> String {
+    /// Resolve a driver identifier against the production (or test-override)
+    /// base.
+    pub(crate) fn resolve_production(identifier: Option<&str>) -> Result<Self, ConfigError> {
+        Self::resolve(&RegistryBase::production(), identifier)
+    }
+
+    /// The connection-path resolution: a registry failure falls back to the
+    /// canonical default key location instead of failing the connect.
+    pub(crate) fn for_connection(identifier: Option<&str>) -> Self {
+        let base = RegistryBase::production();
+        match Self::resolve(&base, identifier) {
+            Ok(location) => location,
+            Err(_) => Self {
+                #[cfg(windows)]
+                root: base.root,
+                hive: base.hive,
+                path: base.subkey(DRIVER_NAME),
+            },
+        }
+    }
+
+    /// The canonical resolved location path, used as the session map key.
+    pub(crate) fn key(&self) -> &str {
+        &self.path
+    }
+
+    /// Whether this location is the built-in default `flex-odbc` key.
+    pub(crate) fn is_default(&self) -> bool {
+        self.path
+            .rsplit('\\')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case(DRIVER_NAME))
+    }
+
+    pub(crate) fn display(&self) -> String {
         format!(r"{}\{}", self.hive, self.path)
     }
 }
@@ -348,7 +382,42 @@ fn looks_like_driver_path(identifier: &str) -> bool {
     identifier.contains(['\\', '/']) || identifier.to_ascii_lowercase().ends_with(".dll")
 }
 
-/// Resolve the ODBCINST.INI subkey name for `identifier`.
+/// Enumerate the base subkeys in their existing match order (ASCII-lowercased
+/// name), returning the registry's actual casing for a case-insensitive match.
+#[cfg(windows)]
+fn canonical_subkey(base: &RegistryBase, candidate: &str) -> Result<Option<String>, ConfigError> {
+    let base_display = base.display();
+    let Some(key) = platform::registry::open(base.root, &base.path).map_err(|code| {
+        ConfigError::RegistryOpen {
+            key: base_display.clone(),
+            code,
+        }
+    })?
+    else {
+        return Ok(None);
+    };
+    let mut names =
+        platform::registry::enum_subkeys(&key).map_err(|code| ConfigError::RegistryEnum {
+            key: base_display,
+            code,
+        })?;
+    names.sort_by_key(|name| name.to_ascii_lowercase());
+    Ok(names
+        .into_iter()
+        .find(|name| name.eq_ignore_ascii_case(candidate)))
+}
+
+/// The canonical `flex-odbc` fallback subkey name.
+#[cfg(windows)]
+fn canonical_default_subkey(base: &RegistryBase) -> Result<String, ConfigError> {
+    match canonical_subkey(base, DRIVER_NAME)? {
+        Some(name) => Ok(base.subkey(&name)),
+        None => Ok(base.subkey(DRIVER_NAME)),
+    }
+}
+
+/// Resolve the ODBCINST.INI subkey name for `identifier`, returning the
+/// registry's canonical subkey casing.
 #[cfg(windows)]
 fn resolve_driver_key(
     base: &RegistryBase,
@@ -357,21 +426,14 @@ fn resolve_driver_key(
     use platform::registry::RegistryValueError;
 
     let Some(identifier) = identifier.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(base.subkey(DRIVER_NAME));
+        return canonical_default_subkey(base);
     };
 
     // Step 2: the identifier itself may be a registered subkey name, either a
-    // driver description or a DLL path.
-    let direct = base.subkey(identifier);
-    match platform::registry::open(base.root, &direct) {
-        Ok(Some(_)) => return Ok(direct),
-        Ok(None) => {}
-        Err(code) => {
-            return Err(ConfigError::RegistryOpen {
-                key: format!(r"{}\{}", base.hive, direct),
-                code,
-            });
-        }
+    // driver description or a DLL path. Match case-insensitively to obtain the
+    // registry's actual subkey casing.
+    if let Some(name) = canonical_subkey(base, identifier)? {
+        return Ok(base.subkey(&name));
     }
 
     // Step 3: a path-like identifier matches a subkey's `Driver` value.
@@ -425,8 +487,8 @@ fn resolve_driver_key(
         }
     }
 
-    // Step 4: the built-in fallback.
-    Ok(base.subkey(DRIVER_NAME))
+    // Step 4: the built-in fallback, with the registry's canonical casing.
+    canonical_default_subkey(base)
 }
 
 #[cfg(not(windows))]
@@ -506,7 +568,15 @@ impl DriverConfig {
         identifier: Option<&str>,
     ) -> Result<LoadedConfig, ConfigError> {
         let registry = RegistryLocation::resolve(base, identifier)?;
-        let values = read_registry(&registry)?;
+        Self::load_by_resolved_location(&registry)
+    }
+
+    /// Load the driver configuration from an already-resolved registry
+    /// location without re-running `resolve_driver_key`.
+    pub(crate) fn load_by_resolved_location(
+        registry: &RegistryLocation,
+    ) -> Result<LoadedConfig, ConfigError> {
+        let values = read_registry(registry)?;
         if !values.has_any_connection_value() {
             return Err(ConfigError::NotFound {
                 key: registry.display(),
@@ -2338,6 +2408,289 @@ mod tests {
         assert_eq!(
             loaded.config.trace_file, None,
             "FLEX_ODBC_TRACE_FILE does not populate TraceFile"
+        );
+    }
+
+    #[cfg(windows)]
+    fn second_key(base: &TestDriverKey, name: &str, endpoint: &str) -> platform::registry::Key {
+        let subkey = base.create_subkey(name);
+        for (value_name, value) in [
+            (REGISTRY_PROTOCOL_TYPE, "protobuf"),
+            (REGISTRY_TRANSPORT_ENDPOINT, endpoint),
+            (REGISTRY_TRANSPORT_TOKEN_FILE, "token"),
+        ] {
+            platform::registry::write_string(&subkey, value_name, value).expect("write value");
+        }
+        subkey
+    }
+
+    #[test]
+    fn select_driver_identifier_prefers_explicit_and_treats_blank_as_absent() {
+        assert_eq!(
+            select_driver_identifier(Some("Explicit"), Some("DSN")),
+            Some("Explicit")
+        );
+        assert_eq!(
+            select_driver_identifier(Some("  "), Some("DSN")),
+            Some("DSN")
+        );
+        assert_eq!(select_driver_identifier(Some(""), Some("  ")), None);
+        assert_eq!(select_driver_identifier(None, None), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_driver_key_defaults_to_flex_odbc_for_absent_or_blank() {
+        let key = TestDriverKey::new();
+        for identifier in [None, Some(""), Some("   ")] {
+            let location = RegistryLocation::resolve(key.base(), identifier).expect("resolve");
+            assert_eq!(
+                location.path,
+                key.base().subkey(DRIVER_NAME),
+                "{identifier:?}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_driver_key_matches_a_direct_subkey_name() {
+        let key = TestDriverKey::new();
+        let _alt = key.create_subkey("Alt Driver");
+        let location = RegistryLocation::resolve(key.base(), Some("Alt Driver")).expect("resolve");
+        assert_eq!(location.path, key.base().subkey("Alt Driver"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_driver_key_matches_a_path_like_identifier_to_the_driver_value() {
+        let key = TestDriverKey::new();
+        let alt = key.create_subkey("Alt Driver");
+        platform::registry::write_string(&alt, "Driver", r"C:\Drivers\alt.dll")
+            .expect("write Driver");
+        let location =
+            RegistryLocation::resolve(key.base(), Some(r"C:\Drivers\alt.dll")).expect("resolve");
+        assert_eq!(location.path, key.base().subkey("Alt Driver"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_driver_key_path_match_is_case_insensitive_and_normalizes_slashes() {
+        let key = TestDriverKey::new();
+        let alt = key.create_subkey("Alt Driver");
+        platform::registry::write_string(&alt, "Driver", r"C:\Drivers\alt.dll")
+            .expect("write Driver");
+        for identifier in [
+            r"c:\drivers\ALT.DLL",
+            "C:/Drivers/alt.dll",
+            "c:/DRIVERS/Alt.DLL",
+        ] {
+            let location =
+                RegistryLocation::resolve(key.base(), Some(identifier)).expect("resolve");
+            assert_eq!(
+                location.path,
+                key.base().subkey("Alt Driver"),
+                "{identifier}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_driver_key_falls_back_to_flex_odbc_for_an_unregistered_identifier() {
+        let key = TestDriverKey::new();
+        for identifier in ["Unknown Driver", r"C:\Drivers\missing.dll", "missing.dll"] {
+            let location =
+                RegistryLocation::resolve(key.base(), Some(identifier)).expect("resolve");
+            assert_eq!(
+                location.path,
+                key.base().subkey(DRIVER_NAME),
+                "{identifier}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_driver_key_canonicalizes_the_subkey_name_case_insensitively() {
+        let key = TestDriverKey::new();
+        let _alt = second_key(&key, "Flex-Odbc-Alt", "https://127.0.0.1:443");
+        let upper = RegistryLocation::resolve(key.base(), Some("FLEX-ODBC-ALT")).expect("upper");
+        let lower = RegistryLocation::resolve(key.base(), Some("flex-odbc-alt")).expect("lower");
+        assert_eq!(upper.path, key.base().subkey("Flex-Odbc-Alt"));
+        assert_eq!(lower.path, upper.path);
+        assert_eq!(upper.key(), lower.key());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn load_by_resolved_location_reads_the_subkey_without_re_resolving() {
+        let key = grpc_key();
+        let alt = second_key(&key, "Alt Driver", "https://127.0.0.1:8443");
+        let location = RegistryLocation::resolve(key.base(), Some("Alt Driver")).expect("resolve");
+        let loaded = DriverConfig::load_by_resolved_location(&location).expect("load");
+        assert_eq!(
+            loaded.config.transport_endpoint,
+            Some(TransportEndpoint::parse("https://127.0.0.1:8443").expect("parse"))
+        );
+        assert_eq!(loaded.config.driver_key, location.display());
+        assert_eq!(
+            loaded.config.transport_endpoint,
+            DriverConfig::load_for_driver_in(key.base(), Some("Alt Driver"))
+                .expect("named load")
+                .config
+                .transport_endpoint
+        );
+        drop(alt);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn load_for_driver_reads_the_named_key_and_falls_back_to_flex_odbc() {
+        let key = TestDriverKey::new();
+        for (name, value) in [
+            (REGISTRY_PROTOCOL_TYPE, "protobuf"),
+            (REGISTRY_TRANSPORT_ENDPOINT, "https://127.0.0.1:443"),
+            (REGISTRY_TRANSPORT_TOKEN_FILE, "token"),
+        ] {
+            key.set(name, value);
+        }
+        let _alt = second_key(&key, "flex-odbc-alt", "https://127.0.0.1:8443");
+
+        let alt = load_named(&key, "flex-odbc-alt").expect("alt");
+        assert_eq!(
+            alt.config.transport_endpoint,
+            Some(TransportEndpoint::parse("https://127.0.0.1:8443").expect("parse"))
+        );
+        for identifier in [None, Some(""), Some("   "), Some("unknown")] {
+            let loaded = DriverConfig::load_for_driver_in(key.base(), identifier).expect("default");
+            assert_eq!(
+                loaded.config.transport_endpoint,
+                Some(TransportEndpoint::parse("https://127.0.0.1:443").expect("parse")),
+                "{identifier:?}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn driver_key_configuration_is_snapshotted_at_env_alloc_for_default_and_first_session_for_non_default()
+     {
+        use flex_odbc_proto::grpc::sidecar_server::Sidecar as SidecarService;
+        use flex_odbc_proto::tonic::codegen::async_trait;
+        use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
+        use flex_odbc_proto::{
+            HelloResponse, OperationResponse, Request, Response, request, response,
+        };
+
+        use crate::ipc::PROTOCOL_VERSION;
+        use crate::ipc::grpc::test_support::TestServer;
+        use crate::ipc::trust_roots::TrustRootsGuard;
+        use crate::odbc::SQL_GROUP_BY;
+        use crate::odbc::handles::Environment;
+        use crate::test_certs::TlsIdentity;
+
+        struct OkServer;
+
+        #[async_trait]
+        impl SidecarService for OkServer {
+            async fn call(
+                &self,
+                request: TonicRequest<Request>,
+            ) -> Result<TonicResponse<Response>, Status> {
+                let request = request.into_inner();
+                let request_id = request.request_id;
+                let body = match request.body {
+                    Some(request::Body::Hello(_)) => response::Body::Hello(HelloResponse {
+                        version: PROTOCOL_VERSION,
+                        ..Default::default()
+                    }),
+                    _ => response::Body::Operation(OperationResponse {
+                        success: true,
+                        connection_id: 1,
+                        ..Default::default()
+                    }),
+                };
+                Ok(TonicResponse::new(Response {
+                    protocol_version: PROTOCOL_VERSION,
+                    request_id,
+                    body: Some(body),
+                }))
+            }
+        }
+
+        let identity = TlsIdentity::generate();
+        let server = TestServer::start_tls(OkServer, &identity, false);
+        let _roots = TrustRootsGuard::install(identity.ca_cert.as_bytes()).expect("trust roots");
+        let temp = tempfile::tempdir().expect("tempdir");
+        let token = temp.path().join("token");
+        std::fs::write(&token, b"snapshot-token\n").expect("write token");
+
+        let key = TestDriverKey::new();
+        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key.set(REGISTRY_TRANSPORT_ENDPOINT, server.endpoint());
+        key.set(REGISTRY_TRANSPORT_TOKEN_FILE, &token.display().to_string());
+        key.set(REGISTRY_TRANSPORT_TLS_SERVER_NAME, "localhost");
+        key.set("SqlGetInfo.SQL_GROUP_BY", "1");
+
+        let first = Environment::new();
+        assert!(matches!(
+            first.establish_sidecar().expect("establish"),
+            crate::odbc::handles::EnvReady::Connected
+        ));
+        assert_eq!(
+            first.default_session().info_override(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(1))
+        );
+        key.set("SqlGetInfo.SQL_GROUP_BY", "2");
+        assert_eq!(
+            first.default_session().info_override(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(1)),
+            "the default session keeps its snapshot after a registry edit"
+        );
+        let second = Environment::new();
+        assert!(matches!(
+            second.establish_sidecar().expect("establish"),
+            crate::odbc::handles::EnvReady::Connected
+        ));
+        assert_eq!(
+            second.default_session().info_override(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(2))
+        );
+
+        let alt = second_key(&key, "flex-odbc-alt", server.endpoint());
+        platform::registry::write_string(&alt, REGISTRY_TRANSPORT_TLS_SERVER_NAME, "localhost")
+            .expect("tls name");
+        platform::registry::write_string(
+            &alt,
+            REGISTRY_TRANSPORT_TOKEN_FILE,
+            &token.display().to_string(),
+        )
+        .expect("token");
+        platform::registry::write_string(&alt, "SqlGetInfo.SQL_GROUP_BY", "3").expect("override");
+        let location =
+            RegistryLocation::resolve_production(Some("flex-odbc-alt")).expect("location");
+        let env = Environment::new();
+        let session = env.session_for_location(&location).expect("alt session");
+        assert_eq!(
+            session.info_override(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(3))
+        );
+        platform::registry::write_string(&alt, "SqlGetInfo.SQL_GROUP_BY", "4").expect("override");
+        let same = env.session_for_location(&location).expect("cached session");
+        assert!(std::sync::Arc::ptr_eq(&session, &same));
+        assert_eq!(
+            same.info_override(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(3)),
+            "the established session keeps its snapshot"
+        );
+        let later = Environment::new();
+        let later_session = later
+            .session_for_location(&location)
+            .expect("later session");
+        assert_eq!(
+            later_session.info_override(SQL_GROUP_BY),
+            Some(InfoValue::SmallInt(4))
         );
     }
 
