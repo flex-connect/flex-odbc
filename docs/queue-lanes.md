@@ -985,7 +985,12 @@ two guards:
   unresolvable task branch fails with `cannot resolve task branch '<branch>'`.
   A tooling fix task (`tooling_fix_for` set) skips the tester and fixture
   stages, so it has no fixture commit; the guard returns skipped/ok. Its diff
-  is restricted to `scripts/` and `docs/` by the delivery guard.
+  is restricted to `scripts/` and `docs/` by the delivery guard. A task whose
+  declared `touches` overlap no frozen path (for example an ADR task touching
+  only `docs/adr/`) and that has no recorded fixture commit also skips the
+  freeze; the guard returns skipped/ok with reason `task touches no frozen
+  path`. Missing or empty `touches` fail closed, and a recorded fixture commit
+  always runs the freeze check.
 - `Test-ReviewerTreeUnchanged` compares the recorded `tip` with the task branch
   tip, and compares the recorded `status` with `git status --porcelain` when the
   worktree is at that tip. No `reviewer-start` event is skipped; missing fields
@@ -1193,8 +1198,9 @@ detected conflicting paths.
   event. The repair architect is the authority: it may fix the failure itself
   or spawn `task-tester`, `task-coder`, and `task-reviewer`; it fast-forwards
   the branch, merge-forwards `origin/main`, runs the full D3 gate, commits the
-  fix, and checkpoints `reviewed` with `-Notes`. It does not push, open a PR,
-  or merge. The budget is one repair per distinct failure signature, with a
+  fix, checkpoints `review-fix-done` (recording the fix commit so the
+  reviewer-tree guard accepts the repair tip), and checkpoints `reviewed` with
+  `-Notes`. It does not push, open a PR, or merge. The budget is one repair per distinct failure signature, with a
   hard cap of three, counted only from `architect-repair` events and
   independent of `conflict_repair_attempts` and `pr-repair`. The same
   fingerprint is refused (`this failure signature was already repaired`), so a

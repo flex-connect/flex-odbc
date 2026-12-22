@@ -2850,6 +2850,32 @@ function Invoke-ToolingSelfTests {
         Set-Content -LiteralPath $prefixQueue -Value ($noFixtureQueue | ConvertTo-Json -Depth 12) -Encoding utf8
         $guard = Test-DeliveryGuard 'freeze-no-commit'
         Assert-TlTrue ((-not $guard.Ok) -and ([string]$guard.Message) -eq 'fixture freeze: no recorded fixture commit (fixture-committed event has no commit)') 'delivery-guard-freeze-prefix' ("expected one prefix on a bare reason; got $($guard.Message)")
+
+        # A task whose declared touches overlap no frozen path (for example an
+        # ADR task touching only docs/adr/) has no fixture commit to freeze and
+        # must pass the delivery guard.
+        $adrTask = [pscustomobject]@{
+            id = 'freeze-adr'; title = 'freeze-adr'; status = 'claimed'; stage = 'reviewed'
+            attempts = 1; queue = 1; branch = 'feat/prefix'; claimed_at = '2026-12-12T00:00:00Z'
+            claimed_by_pid = 1234; last_error = $null; notes = ''; progress = @()
+            touches = @('docs/adr/')
+        }
+        $adrQueue = [pscustomobject]@{ version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @($adrTask) }
+        Set-Content -LiteralPath $prefixQueue -Value ($adrQueue | ConvertTo-Json -Depth 12) -Encoding utf8
+        $guard = Test-DeliveryGuard 'freeze-adr'
+        Assert-TlTrue $guard.Ok 'delivery-guard-no-frozen-touch' ("expected the guard to pass; got Ok=$($guard.Ok) Message=$($guard.Message)")
+
+        # A touch that overlaps a frozen path still requires a fixture commit.
+        $specTask = [pscustomobject]@{
+            id = 'freeze-spec'; title = 'freeze-spec'; status = 'claimed'; stage = 'reviewed'
+            attempts = 1; queue = 1; branch = 'feat/prefix'; claimed_at = '2026-12-12T00:00:00Z'
+            claimed_by_pid = 1234; last_error = $null; notes = ''; progress = @()
+            touches = @('docs/test-specs/phase-3/')
+        }
+        $specQueue = [pscustomobject]@{ version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @($specTask) }
+        Set-Content -LiteralPath $prefixQueue -Value ($specQueue | ConvertTo-Json -Depth 12) -Encoding utf8
+        $guard = Test-DeliveryGuard 'freeze-spec'
+        Assert-TlTrue ((-not $guard.Ok) -and ([string]$guard.Message) -eq 'fixture freeze: no recorded fixture commit (fixture-committed event has no commit)') 'delivery-guard-frozen-touch' ("expected a fixture-freeze block; got Ok=$($guard.Ok) Message=$($guard.Message)")
     } finally {
         $script:RepoRoot = $savedPrefixRepoRoot
         $script:QueuePath = $savedPrefixQueuePath
@@ -3959,6 +3985,7 @@ Done.
     Assert-TrTrue ($repairBrief -match '(?m)^.*samples/.*task-coder.*$') 'triage-repair-brief-agent' 'the repair brief names task-coder for samples/'
     Assert-TrTrue ($repairBrief -match 'scripts/') 'triage-repair-brief-agent' 'the repair brief names the scripts/ limit'
     Assert-TrTrue ($repairBrief -match 'docs/') 'triage-repair-brief-agent' 'the repair brief names the docs/ limit'
+    Assert-TrTrue ($repairBrief -match 'review-fix-done') 'triage-repair-brief-agent' 'the repair brief instructs checkpointing review-fix-done so the repair commit is recorded'
     Write-Host 'PASS triage-repair-brief-agent'
 }
 
@@ -4124,6 +4151,50 @@ function Invoke-FixtureFreezeSelfTests {
         $r = Test-FixtureFreezeForTask $toolingTask $repo
         Assert-FfTrue ($r.Ok -and $r.Skipped) 'fixture-freeze-tooling-skip' ("expected skipped/ok; got Ok=$($r.Ok) Skipped=$($r.Skipped) Reason=$($r.Reason)")
         Write-Host 'PASS fixture-freeze-tooling-skip'
+
+        # A task whose declared touches overlap no frozen path (for example an
+        # ADR task touching only docs/adr/) has no fixture commit to freeze.
+        $adrTask = New-FfTask 'ff-adr' 'reviewed' @()
+        $adrTask | Add-Member -NotePropertyName touches -NotePropertyValue @('docs/adr/')
+        $r = Test-FixtureFreezeForTask $adrTask $repo
+        Assert-FfTrue ($r.Ok -and $r.Skipped -and $r.Reason -eq 'task touches no frozen path') 'fixture-freeze-no-frozen-touch' ("expected skipped/ok; got Ok=$($r.Ok) Skipped=$($r.Skipped) Reason=$($r.Reason)")
+        Write-Host 'PASS fixture-freeze-no-frozen-touch'
+
+        # A touch that overlaps a frozen path still requires a fixture commit.
+        foreach ($frozenCase in @(
+                @{ Name = 'spec'; Touches = @('docs/test-specs/phase-3/') },
+                @{ Name = 'broad-docs'; Touches = @('docs/') },
+                @{ Name = 'baseline'; Touches = @('test-data/expected/function-baselines.json') },
+                @{ Name = 'scenario'; Touches = @('tools/sqlserver-baseline/Scenarios/Foo.cs') },
+                @{ Name = 'dot-slash'; Touches = @('./docs/test-specs/') },
+                @{ Name = 'double-slash'; Touches = @('docs//test-specs/') },
+                @{ Name = 'parent-segment'; Touches = @('docs/../test-data/expected/') },
+                @{ Name = 'empty'; Touches = @() }
+            )) {
+            $frozenTask = New-FfTask ("ff-frozen-" + $frozenCase.Name) 'reviewed' @()
+            $frozenTask | Add-Member -NotePropertyName touches -NotePropertyValue @($frozenCase.Touches)
+            $r = Test-FixtureFreezeForTask $frozenTask $repo
+            Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'no recorded fixture commit (fixture-committed event has no commit)') ("fixture-freeze-frozen-touch-" + $frozenCase.Name) ("expected fail closed; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        }
+        Write-Host 'PASS fixture-freeze-frozen-touch'
+
+        # A recorded fixture commit always runs the freeze check, even when the
+        # declared touches overlap no frozen path.
+        $adrViolation = New-FfTask 'ff-adr-violation' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $violationInfo.Fixture }
+        )
+        $adrViolation | Add-Member -NotePropertyName touches -NotePropertyValue @('docs/adr/')
+        $r = Test-FixtureFreezeForTask $adrViolation $violationRepo
+        Assert-FfTrue ((-not $r.Ok) -and $r.Reason -match '^fixture freeze: test-data/expected/function-baselines\.json changed after fixture commit') 'fixture-freeze-recorded-commit' ("expected violation reason; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS fixture-freeze-recorded-commit'
+
+        # The runner's frozen-prefix list must match check-fixture-freeze.ps1.
+        $freezeScriptText = Get-Content -LiteralPath (Join-Path $script:ScriptRoot 'check-fixture-freeze.ps1') -Raw
+        $prefixMatch = [regex]::Match($freezeScriptText, '(?s)\$script:FrozenPrefixes\s*=\s*@\((.*?)\)')
+        Assert-FfTrue $prefixMatch.Success 'fixture-freeze-prefix-list' 'check-fixture-freeze.ps1 defines $script:FrozenPrefixes'
+        $scriptPrefixes = @([regex]::Matches($prefixMatch.Groups[1].Value, "'([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+        Assert-FfEqual ((Get-FixtureFrozenPrefixes) -join ',') ($scriptPrefixes -join ',') 'fixture-freeze-prefix-list' 'the runner frozen prefixes match check-fixture-freeze.ps1'
+        Write-Host 'PASS fixture-freeze-prefix-list'
 
         $noEvent = New-FfTask 'ff-no-event' 'reviewed' @()
         $r = Test-FixtureFreezeForTask $noEvent $repo
@@ -4363,6 +4434,18 @@ function Invoke-FixtureFreezeSelfTests {
         $r = Test-ReviewerTreeUnchanged $reviewFixTask $reviewFixRepo
         Assert-FfTrue $r.Ok 'reviewer-tree-review-fix-done' ("expected the recorded review-fix commit to pass; got Ok=$($r.Ok) Reason=$($r.Reason)")
         Write-Host 'PASS reviewer-tree-review-fix-done'
+
+        # A delivery repair records architect-repair, then the repair architect
+        # commits the fix and checkpoints review-fix-done (recording the commit)
+        # before reviewed. The guard accepts the repair tip.
+        $repairFlowTask = New-FfTask 'architect-repair-flow' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewFixInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'architect-repair'; detail = 'architect repair 1/3: checks failed' },
+            [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'review-fix-done'; detail = 'architect: fixed; gate pass'; commit = $reviewFixTip }
+        )
+        $r = Test-ReviewerTreeUnchanged $repairFlowTask $reviewFixRepo
+        Assert-FfTrue $r.Ok 'reviewer-tree-architect-repair-flow' ("expected the repair fix commit to pass; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-architect-repair-flow'
 
         # A stale runner's reviewer-tree-violation event recorded after the
         # review-fix-done does not invalidate the recorded fix commit: the
@@ -4611,7 +4694,8 @@ function Invoke-SplitSelfTests {
             'Invoke-PlainDeliveryPush', 'Push-BranchWithLease', 'Invoke-AmendedTipReplay',
             'Sync-DeliveryBranch', 'Test-BranchBehindBase', 'Get-StaleBaseRefreshDecision',
             'Invoke-StaleBaseRefresh', 'Invoke-ArchitectPrFollowUp', 'Wait-ForChecks',
-            'Test-EarlyPrSubmit', 'Invoke-EarlyPrSubmit', 'Test-FixtureFreezeForTask',
+            'Test-EarlyPrSubmit', 'Invoke-EarlyPrSubmit', 'Get-FixtureFrozenPrefixes',
+            'Test-TaskTouchesFrozenPath', 'Test-FixtureFreezeForTask',
             'Test-ReviewerTreeUnchanged', 'Set-TaskGuardBlock', 'Test-DeliveryGuard',
             'Invoke-Delivery'
         )
@@ -4686,7 +4770,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 224'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 226'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })
