@@ -60,7 +60,7 @@ use crate::{
 /// The capture never records the SQL Server connection string (credentials),
 /// so replay connects with its own; setup steps are not asserted, and every
 /// assert step checks return code and SQLSTATE, not the string.
-const REPLAY_CONNECTION_STRING: &[u8] = b"DSN=replay;\0";
+const DEFAULT_REPLAY_CONNECTION_STRING: &str = crate::DEFAULT_REPLAY_CONNECTION_STRING;
 
 /// The scenario whose connect needs a registered `replay` user DSN so that
 /// `DSN=replay;` resolves to a completed string longer than its output buffer.
@@ -79,10 +79,11 @@ mod dsn_fixture {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use flex_odbc::platform::registry::{self, Root};
+    use flex_odbc::setup_engine::dsn::ConnectionString;
     use flex_odbc::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 
-    pub(crate) const NAME: &str = "replay";
-    const DRIVER: &str = "flex-odbc";
+    const DEFAULT_NAME: &str = "replay";
+    const DEFAULT_DRIVER: &str = "flex-odbc";
 
     pub(crate) struct Fixture {
         previous: Option<OsString>,
@@ -92,8 +93,30 @@ mod dsn_fixture {
     impl Fixture {
         // Test fixture setup: a failure to seed the throwaway DSN means the
         // test environment is broken, so panicking is the intended report.
-        #[allow(clippy::expect_used)]
-        pub(crate) fn install() -> Self {
+        #[allow(clippy::expect_used, clippy::panic)]
+        pub(crate) fn install(configured: &str) -> Option<Self> {
+            let parsed = ConnectionString::parse_lenient(configured);
+            let name = parsed
+                .get("DSN")
+                .filter(|value| !value.is_empty())
+                .unwrap_or(DEFAULT_NAME)
+                .to_owned();
+            let driver = parsed
+                .get("DRIVER")
+                .filter(|value| !value.is_empty())
+                .unwrap_or(DEFAULT_DRIVER)
+                .to_owned();
+            let values: BTreeMap<String, String> = parsed
+                .iter()
+                .filter(|(key, _)| {
+                    !key.eq_ignore_ascii_case("DSN") && !key.eq_ignore_ascii_case("DRIVER")
+                })
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect();
+            if OdbcIni::from_env().read_dsn(&name).ok().flatten().is_some() {
+                return None;
+            }
+
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let root = format!(
                 r"SOFTWARE\FlexOdbcTests\replay-{}-{}",
@@ -105,11 +128,22 @@ mod dsn_fixture {
             // process, and the fixture restores the variable when it drops.
             unsafe { std::env::set_var(ODBCINI_ROOT_ENV, &root) };
 
-            OdbcIni::from_env()
-                .write_dsn(Scope::User, NAME, DRIVER, &BTreeMap::new())
-                .expect("seed the replay DSN");
+            if OdbcIni::from_env()
+                .write_dsn(Scope::User, &name, &driver, &values)
+                .is_err()
+            {
+                registry::delete(Root::CurrentUser, &root).unwrap_or(());
+                // SAFETY: as in the set above.
+                unsafe {
+                    match previous.as_ref() {
+                        Some(value) => std::env::set_var(ODBCINI_ROOT_ENV, value),
+                        None => std::env::remove_var(ODBCINI_ROOT_ENV),
+                    }
+                }
+                panic!("could not seed the replay DSN");
+            }
 
-            Self { previous, root }
+            Some(Self { previous, root })
         }
     }
 
@@ -782,10 +816,11 @@ pub struct Skipped {
     pub sql_state: String,
 }
 
-/// Replay controls for `--allow-unsupported`.
+/// Replay controls for `--allow-unsupported` and connection configuration.
 pub struct ReplayOptions<'a> {
     pub allow_unsupported: bool,
     pub declared: &'a [String],
+    pub connection_string: &'a str,
 }
 
 /// Result of replaying the whole baseline.
@@ -806,6 +841,7 @@ pub fn replay_document(driver: &dyn DriverApi, document: &BaselineDocument) -> R
         &ReplayOptions {
             allow_unsupported: false,
             declared: &[],
+            connection_string: DEFAULT_REPLAY_CONNECTION_STRING,
         },
     )
 }
@@ -832,7 +868,7 @@ pub fn replay_document_with(
             }
             Ok(ReplayStatus::Replayable) => {
                 let ScenarioReplay { failure, exercised } =
-                    replay_scenario_detailed(driver, scenario);
+                    replay_scenario_detailed(driver, scenario, options.connection_string);
                 summary.exercised.extend(exercised);
                 match failure {
                     None => summary.passed.push(scenario.name.clone()),
@@ -987,7 +1023,7 @@ impl ReplayState {
 /// fields of each assert step. Handles are torn down afterwards, mirroring
 /// the capture tool's `Cleanup()`.
 pub fn replay_scenario(driver: &dyn DriverApi, scenario: &Scenario) -> Result<(), String> {
-    replay_scenario_detailed(driver, scenario)
+    replay_scenario_detailed(driver, scenario, DEFAULT_REPLAY_CONNECTION_STRING)
         .failure
         .map_or(Ok(()), |failure| Err(failure.error))
 }
@@ -1015,17 +1051,24 @@ struct FailingStep {
 
 /// Replay one scenario, reporting the first failing step and every call the
 /// scenario executed.
-fn replay_scenario_detailed(driver: &dyn DriverApi, scenario: &Scenario) -> ScenarioReplay {
+fn replay_scenario_detailed(
+    driver: &dyn DriverApi,
+    scenario: &Scenario,
+    connection_string: &str,
+) -> ScenarioReplay {
     // The DSN-resolution scenario needs a registered `replay` user DSN; the
     // fixture restores the environment and registry when the scenario ends.
     #[cfg(windows)]
-    let _dsn_fixture = (scenario.name == REPLAY_DSN_SCENARIO).then(dsn_fixture::Fixture::install);
+    let _dsn_fixture = (scenario.name == REPLAY_DSN_SCENARIO)
+        .then(|| dsn_fixture::Fixture::install(connection_string))
+        .flatten();
 
+    let connection = ReplayConnection::new(connection_string);
     let mut state = ReplayState::default();
     let mut exercised = Vec::new();
     let failure = (|| {
         for step in &scenario.steps {
-            let outcome = match execute_step(driver, &mut state, step) {
+            let outcome = match execute_step(driver, &mut state, step, &connection) {
                 Ok(outcome) => outcome,
                 Err(error) => {
                     return Some(ScenarioFailure { error, step: None });
@@ -1071,10 +1114,53 @@ fn teardown(driver: &dyn DriverApi, state: &ReplayState) {
     }
 }
 
+/// The configured replay connection string split into the driver-connect
+/// bytes and the SQLConnect `provided` DSN/UID/PWD values.
+struct ReplayConnection {
+    input: Vec<u8>,
+    dsn: String,
+    user: String,
+    pwd: String,
+}
+
+impl ReplayConnection {
+    fn new(connection_string: &str) -> Self {
+        let parsed =
+            flex_odbc::setup_engine::dsn::ConnectionString::parse_lenient(connection_string);
+        let mut input = connection_string.as_bytes().to_vec();
+        input.push(0);
+        Self {
+            input,
+            dsn: parsed
+                .get("DSN")
+                .filter(|value| !value.is_empty())
+                .unwrap_or("replay")
+                .to_owned(),
+            user: parsed
+                .get("UID")
+                .filter(|value| !value.is_empty())
+                .unwrap_or("user")
+                .to_owned(),
+            pwd: parsed
+                .get("PWD")
+                .filter(|value| !value.is_empty())
+                .unwrap_or("secret")
+                .to_owned(),
+        }
+    }
+
+    fn nts(text: &str) -> Vec<u8> {
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(0);
+        bytes
+    }
+}
+
 fn execute_step(
     driver: &dyn DriverApi,
     state: &mut ReplayState,
     step: &Step,
+    connection: &ReplayConnection,
 ) -> Result<ActualOutcome, String> {
     let pick = diagnostic_pick(step)?;
     match step.call.as_str() {
@@ -1096,8 +1182,8 @@ fn execute_step(
             let mut input = match arg_str(step, "input")? {
                 "empty" => b"\0".to_vec(),
                 // The capture never records the connection string itself;
-                // "default" and "given" both replay with the runner's string.
-                "default" | "given" => REPLAY_CONNECTION_STRING.to_vec(),
+                // "default" and "given" both replay with the configured string.
+                "default" | "given" => connection.input.clone(),
                 other => return Err(format!("unknown connect input kind '{other}'")),
             };
             let output_length = output_length(step)?;
@@ -1119,9 +1205,9 @@ fn execute_step(
                     driver.connect(state.dbc, &mut server, None, None)
                 }
                 "provided" => {
-                    let mut server = b"replay\0".to_vec();
-                    let mut user = b"user\0".to_vec();
-                    let mut auth = b"secret\0".to_vec();
+                    let mut server = ReplayConnection::nts(&connection.dsn);
+                    let mut user = ReplayConnection::nts(&connection.user);
+                    let mut auth = ReplayConnection::nts(&connection.pwd);
                     driver.connect(state.dbc, &mut server, Some(&mut user), Some(&mut auth))
                 }
                 other => return Err(format!("unknown dsn kind '{other}'")),

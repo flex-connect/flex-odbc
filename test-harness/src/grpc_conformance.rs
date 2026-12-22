@@ -41,8 +41,9 @@ use flex_odbc_test_support::{
 
 use crate::query_baselines::data_dir;
 use crate::{
-    DriverApi, DriverMode, Expectations, LifecycleConfig, function_baseline_replay,
-    function_baselines, parameter_baseline_replay, parameter_baselines, query_baseline_replay,
+    ConnectionStrings, DEFAULT_LIFECYCLE_CONNECTION_STRING, DriverApi, DriverMode, Expectations,
+    LifecycleConfig, UserDsnFixture, UserDsnSeed, function_baseline_replay, function_baselines,
+    is_bundled_mock_sidecar, parameter_baseline_replay, parameter_baselines, query_baseline_replay,
     query_baselines, run_ok_path,
 };
 
@@ -115,6 +116,7 @@ pub struct GrpcConfig {
     _roots: TrustRootsGuard,
     // A separate DLL needs its own exported seam; absent for the linked SDK.
     _dll_roots: Option<DllTrustRootsGuard>,
+    connection_string: String,
 }
 
 impl GrpcConfig {
@@ -155,6 +157,11 @@ impl GrpcConfig {
         self._config.set(name, value);
     }
 
+    /// Set the lifecycle connection string.
+    pub fn set_connection_string(&mut self, value: &str) {
+        self.connection_string = value.to_owned();
+    }
+
     // The options struct is a small Copy bundle; taking it by value keeps the
     // public constructors ergonomic.
     #[allow(clippy::needless_pass_by_value)]
@@ -190,11 +197,16 @@ impl GrpcConfig {
             _config: config,
             _roots: roots,
             _dll_roots: dll_roots,
+            connection_string: DEFAULT_LIFECYCLE_CONNECTION_STRING.to_owned(),
         }
     }
 }
 
 impl LifecycleConfig for GrpcConfig {
+    fn connection_string(&self) -> &str {
+        &self.connection_string
+    }
+
     fn read_pid(&self) -> u32 {
         0
     }
@@ -784,6 +796,7 @@ pub fn run_lifecycle(driver: &dyn DriverApi, config: &GrpcConfig) {
         Expectations {
             report: false,
             pidfile: false,
+            mock: true,
         },
     );
 }
@@ -942,7 +955,8 @@ fn report_coverage(
     stale
 }
 
-/// The tiers selected for one CLI run, plus their name filters.
+/// The tiers selected for one CLI run, plus their name filters and connection
+/// configuration.
 pub struct RunSelection<'a> {
     pub replay: bool,
     pub queries: bool,
@@ -951,6 +965,8 @@ pub struct RunSelection<'a> {
     pub strict_acceptance: bool,
     pub case_names: &'a [String],
     pub scenario_names: &'a [String],
+    pub connections: &'a ConnectionStrings,
+    pub user_dsn: Option<&'a UserDsnSeed>,
 }
 
 /// The counts the strict acceptance run derives once from the loaded fixtures.
@@ -987,7 +1003,7 @@ pub fn run_cli(mode: &DriverMode, selection: &RunSelection<'_>) -> Result<bool, 
     }
     let pki = Pki::generate();
     let server = start_csv_server(&pki, Some(LOOPBACK_TOKEN), None);
-    let config = GrpcConfig::for_mode(
+    let mut config = GrpcConfig::for_mode(
         mode,
         server.local_addr(),
         GrpcConfigOptions {
@@ -996,6 +1012,13 @@ pub fn run_cli(mode: &DriverMode, selection: &RunSelection<'_>) -> Result<bool, 
             client: None,
         },
     )?;
+    config.set_connection_string(&selection.connections.lifecycle);
+    // The config fixture owns the ODBC root, so install the user DSN after it
+    // exists; it drops before the config restores the environment.
+    let _user_dsn = match selection.user_dsn {
+        Some(seed) => Some(UserDsnFixture::install(seed)?),
+        None => None,
+    };
     let driver = mode.driver()?;
 
     // The lifecycle is step 0 of every run, unified or tier-selected.
@@ -1021,7 +1044,13 @@ pub fn run_cli(mode: &DriverMode, selection: &RunSelection<'_>) -> Result<bool, 
     let mut all_passed = lifecycle_passed;
 
     if let Some(document) = &document {
-        let summary = function_baseline_replay::replay_document(driver.as_ref(), document);
+        let options = function_baseline_replay::ReplayOptions {
+            allow_unsupported: false,
+            declared: &[],
+            connection_string: &selection.connections.replay,
+        };
+        let summary =
+            function_baseline_replay::replay_document_with(driver.as_ref(), document, &options);
         for (name, reason) in &summary.pending {
             println!("PEND  {name}\n      {reason}");
         }
@@ -1043,7 +1072,11 @@ pub fn run_cli(mode: &DriverMode, selection: &RunSelection<'_>) -> Result<bool, 
         all_passed &= summary.failed.is_empty();
     }
     if let Some(cases) = &cases {
-        let outcomes = query_baseline_replay::run_query_cases(driver.as_ref(), cases);
+        let outcomes = query_baseline_replay::run_query_cases_with(
+            driver.as_ref(),
+            cases,
+            &selection.connections.queries,
+        );
         let mut passed = 0;
         let mut failed = 0;
         for outcome in outcomes {
@@ -1064,7 +1097,11 @@ pub fn run_cli(mode: &DriverMode, selection: &RunSelection<'_>) -> Result<bool, 
     }
     if selection.parameters {
         let cases = parameter_baselines::parameter_cases()?;
-        let outcomes = parameter_baseline_replay::run_parameter_cases(driver.as_ref(), &cases);
+        let outcomes = parameter_baseline_replay::run_parameter_cases_with(
+            driver.as_ref(),
+            &cases,
+            &selection.connections.parameters,
+        );
         let (_, failed) = print_parameter_outcomes(outcomes);
         all_passed &= failed == 0;
     }
@@ -1096,9 +1133,15 @@ fn print_parameter_outcomes(
 }
 
 /// A lifecycle config for a sidecar that has no report or pid file.
-struct NoLifecycle;
+struct NoLifecycle<'a> {
+    connection_string: &'a str,
+}
 
-impl LifecycleConfig for NoLifecycle {
+impl LifecycleConfig for NoLifecycle<'_> {
+    fn connection_string(&self) -> &str {
+        self.connection_string
+    }
+
     fn read_pid(&self) -> u32 {
         unreachable!("the CLI sidecar wave has no pid file")
     }
@@ -1222,18 +1265,28 @@ pub fn run_cli_sidecars(
             continue;
         }
         let (_config, _roots) = grpc_registry(mode, &server)?;
+        // The config fixture owns the ODBC root, so install the user DSN after
+        // it exists; it drops before the config restores the environment.
+        let _user_dsn = match selection.user_dsn {
+            Some(seed) => Some(UserDsnFixture::install(seed)?),
+            None => None,
+        };
 
         let mut command_passed = true;
         let mut replay_counts: Option<(usize, usize, usize, usize)> = None;
         let mut query_counts: Option<(usize, usize)> = None;
         let mut parameter_counts: Option<(usize, usize)> = None;
+        let mock = is_bundled_mock_sidecar(command);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             run_ok_path(
                 driver.as_ref(),
-                &NoLifecycle,
+                &NoLifecycle {
+                    connection_string: &selection.connections.lifecycle,
+                },
                 Expectations {
                     report: false,
                     pidfile: false,
+                    mock,
                 },
             )
         }));
@@ -1258,6 +1311,7 @@ pub fn run_cli_sidecars(
             let options = function_baseline_replay::ReplayOptions {
                 allow_unsupported: selection.allow_unsupported && selection.replay,
                 declared: declarations.as_deref().unwrap_or(&[]),
+                connection_string: &selection.connections.replay,
             };
             let summary =
                 function_baseline_replay::replay_document_with(driver.as_ref(), document, &options);
@@ -1320,7 +1374,11 @@ pub fn run_cli_sidecars(
         }
         if let Some(cases) = &cases {
             println!("queries against: {command}");
-            let outcomes = query_baseline_replay::run_query_cases(driver.as_ref(), cases);
+            let outcomes = query_baseline_replay::run_query_cases_with(
+                driver.as_ref(),
+                cases,
+                &selection.connections.queries,
+            );
             let mut passed = 0;
             let mut failed = 0;
             for outcome in outcomes {
@@ -1342,9 +1400,12 @@ pub fn run_cli_sidecars(
         }
         if let Some(cases) = &parameter_cases {
             println!("parameters against: {command}");
-            let (passed, failed) = print_parameter_outcomes(
-                parameter_baseline_replay::run_parameter_cases(driver.as_ref(), cases),
-            );
+            let (passed, failed) =
+                print_parameter_outcomes(parameter_baseline_replay::run_parameter_cases_with(
+                    driver.as_ref(),
+                    cases,
+                    &selection.connections.parameters,
+                ));
             parameter_counts = Some((passed, failed));
             command_passed &= failed == 0;
         }

@@ -5,7 +5,8 @@ use std::process::ExitCode;
 
 use flex_odbc_test_harness::grpc_conformance;
 use flex_odbc_test_harness::{
-    DllTrustRootsGuard, DriverMode, configured_sidecar_commands, dm, target_dir,
+    ConnectionInputs, DllTrustRootsGuard, DriverMode, configured_sidecar_commands,
+    connection_inputs_from_env, dm, parse_dsn_key, resolve_connections, target_dir,
 };
 
 fn main() -> ExitCode {
@@ -35,6 +36,13 @@ fn run() -> Result<bool, String> {
     let mut strict_acceptance = false;
     let mut case_names: Vec<String> = Vec::new();
     let mut scenario_names: Vec<String> = Vec::new();
+    let mut connection_string: Option<String> = None;
+    let mut lifecycle_connection_string: Option<String> = None;
+    let mut replay_connection_string: Option<String> = None;
+    let mut queries_connection_string: Option<String> = None;
+    let mut parameters_connection_string: Option<String> = None;
+    let mut dsn_keys: Vec<(String, String)> = Vec::new();
+    let mut user_dsn: Option<String> = None;
     let mut args = std::env::args().skip(1);
 
     while let Some(argument) = args.next() {
@@ -85,6 +93,40 @@ fn run() -> Result<bool, String> {
             "--scenario" => {
                 let name = args.next().ok_or("--scenario needs a scenario name")?;
                 scenario_names.push(name);
+            }
+            "--connection-string" => {
+                connection_string = Some(args.next().ok_or("--connection-string needs a value")?);
+            }
+            "--lifecycle-connection-string" => {
+                lifecycle_connection_string = Some(
+                    args.next()
+                        .ok_or("--lifecycle-connection-string needs a value")?,
+                );
+            }
+            "--replay-connection-string" => {
+                replay_connection_string = Some(
+                    args.next()
+                        .ok_or("--replay-connection-string needs a value")?,
+                );
+            }
+            "--queries-connection-string" => {
+                queries_connection_string = Some(
+                    args.next()
+                        .ok_or("--queries-connection-string needs a value")?,
+                );
+            }
+            "--parameters-connection-string" => {
+                parameters_connection_string = Some(
+                    args.next()
+                        .ok_or("--parameters-connection-string needs a value")?,
+                );
+            }
+            "--dsn-key" => {
+                let value = args.next().ok_or("--dsn-key needs KEY=VALUE")?;
+                dsn_keys.push(parse_dsn_key(&value)?);
+            }
+            "--user-dsn" => {
+                user_dsn = Some(args.next().ok_or("--user-dsn needs a name")?);
             }
             "-h" | "--help" => {
                 print_usage();
@@ -162,6 +204,27 @@ fn run() -> Result<bool, String> {
         ));
     }
 
+    if queries_connection_string.is_some() && !queries {
+        return Err(format!(
+            "--queries-connection-string requires a query-bearing run (the unified form or the query tier)\n\n{}",
+            usage()
+        ));
+    }
+
+    if parameters_connection_string.is_some() && !parameters {
+        return Err(format!(
+            "--parameters-connection-string requires a parameter-bearing run (the unified form or the parameter tier)\n\n{}",
+            usage()
+        ));
+    }
+
+    if replay_connection_string.is_some() && !replay {
+        return Err(format!(
+            "--replay-connection-string requires a replay-bearing run (the unified form or the replay tier)\n\n{}",
+            usage()
+        ));
+    }
+
     if allow_unsupported && !replay {
         return Err(format!(
             "--allow-unsupported requires a replay-bearing run\n\n{}",
@@ -229,6 +292,31 @@ fn run() -> Result<bool, String> {
                 usage()
             ));
         }
+        for (set, flag) in [
+            (connection_string.is_some(), "--connection-string"),
+            (
+                lifecycle_connection_string.is_some(),
+                "--lifecycle-connection-string",
+            ),
+            (
+                replay_connection_string.is_some(),
+                "--replay-connection-string",
+            ),
+            (
+                queries_connection_string.is_some(),
+                "--queries-connection-string",
+            ),
+            (
+                parameters_connection_string.is_some(),
+                "--parameters-connection-string",
+            ),
+            (!dsn_keys.is_empty(), "--dsn-key"),
+            (user_dsn.is_some(), "--user-dsn"),
+        ] {
+            if set {
+                return Err(format!("{flag} is not valid with --dm\n\n{}", usage()));
+            }
+        }
         let Some(dsn) = dsn else {
             return Err(format!("--dm needs --dsn <name>\n\n{}", usage()));
         };
@@ -249,6 +337,18 @@ fn run() -> Result<bool, String> {
         return Err(format!("--dsn is only valid with --dm\n\n{}", usage()));
     }
 
+    let env_inputs = connection_inputs_from_env();
+    let inputs = ConnectionInputs {
+        base: connection_string.or(env_inputs.base),
+        lifecycle: lifecycle_connection_string.or(env_inputs.lifecycle),
+        replay: replay_connection_string.or(env_inputs.replay),
+        queries: queries_connection_string.or(env_inputs.queries),
+        parameters: parameters_connection_string.or(env_inputs.parameters),
+        dsn_keys,
+        user_dsn,
+    };
+    let resolved = resolve_connections(&inputs)?;
+
     let mode = mode.unwrap_or_else(default_mode);
     println!("mode: {mode:?}");
 
@@ -265,6 +365,8 @@ fn run() -> Result<bool, String> {
         strict_acceptance,
         case_names: &case_names,
         scenario_names: &scenario_names,
+        connections: &resolved.strings,
+        user_dsn: resolved.user_dsn.as_ref(),
     };
     if commands.is_empty() {
         return grpc_conformance::run_cli(&mode, &selection);

@@ -6267,6 +6267,18 @@ mod tests {
     }
 
     #[test]
+    fn redacted_connection_string_treats_inner_braces_and_escapes_as_literal() {
+        assert_eq!(
+            redact_connection_string("Server={a{b}}};PWD=secret;"),
+            "Server={a{b}}};PWD=***;"
+        );
+        assert_eq!(
+            redact_connection_string("PWD={a}}b{c};UID=u;"),
+            "PWD=***;UID=u;"
+        );
+    }
+
+    #[test]
     fn mock_raw_sql_advertised() {
         assert!(!raw_sql_advertised("ok"));
         assert!(raw_sql_advertised("raw-sql"));

@@ -22,7 +22,7 @@
 #![allow(clippy::too_many_lines)]
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -96,6 +96,266 @@ pub fn configured_sidecar_commands() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The default connection string for the lifecycle tier.
+pub const DEFAULT_LIFECYCLE_CONNECTION_STRING: &str = "DSN=mock;UID=user;PWD=secret;";
+/// The default connection string for the function-baseline replay tier.
+pub const DEFAULT_REPLAY_CONNECTION_STRING: &str = "DSN=replay;";
+/// The default connection string for the query tier.
+pub const DEFAULT_QUERIES_CONNECTION_STRING: &str = "DSN=queries;";
+/// The default connection string for the parameter tier.
+pub const DEFAULT_PARAMETERS_CONNECTION_STRING: &str = "DSN=parameters;";
+
+const ENV_CONNECTION_STRING: &str = "FLEX_ODBC_HARNESS_CONNECTION_STRING";
+const ENV_LIFECYCLE_CONNECTION_STRING: &str = "FLEX_ODBC_HARNESS_LIFECYCLE_CONNECTION_STRING";
+const ENV_REPLAY_CONNECTION_STRING: &str = "FLEX_ODBC_HARNESS_REPLAY_CONNECTION_STRING";
+const ENV_QUERIES_CONNECTION_STRING: &str = "FLEX_ODBC_HARNESS_QUERIES_CONNECTION_STRING";
+const ENV_PARAMETERS_CONNECTION_STRING: &str = "FLEX_ODBC_HARNESS_PARAMETERS_CONNECTION_STRING";
+
+/// The resolved connection string for each tier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionStrings {
+    pub lifecycle: String,
+    pub replay: String,
+    pub queries: String,
+    pub parameters: String,
+}
+
+impl Default for ConnectionStrings {
+    fn default() -> Self {
+        Self {
+            lifecycle: DEFAULT_LIFECYCLE_CONNECTION_STRING.to_owned(),
+            replay: DEFAULT_REPLAY_CONNECTION_STRING.to_owned(),
+            queries: DEFAULT_QUERIES_CONNECTION_STRING.to_owned(),
+            parameters: DEFAULT_PARAMETERS_CONNECTION_STRING.to_owned(),
+        }
+    }
+}
+
+/// Raw connection-string inputs, before precedence and key merging.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectionInputs {
+    pub base: Option<String>,
+    pub lifecycle: Option<String>,
+    pub replay: Option<String>,
+    pub queries: Option<String>,
+    pub parameters: Option<String>,
+    pub dsn_keys: Vec<(String, String)>,
+    pub user_dsn: Option<String>,
+}
+
+/// The per-user DSN a `--user-dsn` run installs before the tiers start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserDsnSeed {
+    pub name: String,
+    pub driver: String,
+    pub values: BTreeMap<String, String>,
+}
+
+/// The resolved tier connection strings and the optional user DSN seed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedConnections {
+    pub strings: ConnectionStrings,
+    pub user_dsn: Option<UserDsnSeed>,
+}
+
+/// Parse one `--dsn-key KEY=VALUE` pair without echoing the value.
+pub fn parse_dsn_key(text: &str) -> Result<(String, String), String> {
+    let Some((key, value)) = text.split_once('=') else {
+        return Err("--dsn-key expects KEY=VALUE".to_owned());
+    };
+    if key.trim().is_empty() {
+        return Err("--dsn-key expects a non-empty KEY in KEY=VALUE".to_owned());
+    }
+    Ok((key.to_owned(), value.to_owned()))
+}
+
+/// Read the five connection-string environment variables. An empty value
+/// counts as unset.
+pub fn connection_inputs_from_env() -> ConnectionInputs {
+    fn env_value(name: &str) -> Option<String> {
+        std::env::var(name).ok().filter(|value| !value.is_empty())
+    }
+    ConnectionInputs {
+        base: env_value(ENV_CONNECTION_STRING),
+        lifecycle: env_value(ENV_LIFECYCLE_CONNECTION_STRING),
+        replay: env_value(ENV_REPLAY_CONNECTION_STRING),
+        queries: env_value(ENV_QUERIES_CONNECTION_STRING),
+        parameters: env_value(ENV_PARAMETERS_CONNECTION_STRING),
+        ..ConnectionInputs::default()
+    }
+}
+
+fn apply_dsn_keys(base: Option<&str>, keys: &[(String, String)]) -> Result<Option<String>, String> {
+    if keys.is_empty() {
+        return Ok(base.map(str::to_owned));
+    }
+    use flex_odbc::setup_engine::dsn::{ConnectionString, quote_value};
+    let mut merged = match base {
+        Some(text) => ConnectionString::parse(text)
+            .map_err(|_| "the base connection string is not valid".to_owned())?,
+        None => ConnectionString::default(),
+    };
+    for (key, value) in keys {
+        let pair = format!("{key}={};", quote_value(value));
+        let explicit = ConnectionString::parse(&pair).map_err(|_| {
+            "--dsn-key could not be applied to the base connection string".to_owned()
+        })?;
+        merged = merged.merge(&explicit);
+    }
+    Ok(Some(merged.to_connection_string()))
+}
+
+/// Resolve tier connection strings and the optional user DSN seed.
+pub fn resolve_connections(inputs: &ConnectionInputs) -> Result<ResolvedConnections, String> {
+    use flex_odbc::setup_engine::dsn::{ConnectionString, validate_dsn_name};
+    let base_with_keys = apply_dsn_keys(inputs.base.as_deref(), &inputs.dsn_keys)?;
+
+    let user_dsn = match &inputs.user_dsn {
+        Some(name) => {
+            validate_dsn_name(name)
+                .map_err(|error| format!("--user-dsn is not a valid DSN name: {error}"))?;
+            let parsed = match base_with_keys.as_deref() {
+                Some(text) => ConnectionString::parse(text)
+                    .map_err(|_| "the base connection string is not valid".to_owned())?,
+                None => ConnectionString::default(),
+            };
+            let driver = parsed
+                .get("DRIVER")
+                .filter(|value| !value.is_empty())
+                .unwrap_or("flex-odbc")
+                .to_owned();
+            let values: BTreeMap<String, String> = parsed
+                .iter()
+                .filter(|(key, _)| {
+                    !key.eq_ignore_ascii_case("DSN") && !key.eq_ignore_ascii_case("DRIVER")
+                })
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect();
+            Some(UserDsnSeed {
+                name: name.clone(),
+                driver,
+                values,
+            })
+        }
+        None => None,
+    };
+
+    let base = match &user_dsn {
+        Some(seed) => Some(format!("DSN={};", seed.name)),
+        None => base_with_keys,
+    };
+    let pick = |tier: &Option<String>, default: &str| {
+        tier.clone()
+            .or_else(|| base.clone())
+            .unwrap_or_else(|| default.to_owned())
+    };
+    let strings = ConnectionStrings {
+        lifecycle: pick(&inputs.lifecycle, DEFAULT_LIFECYCLE_CONNECTION_STRING),
+        replay: pick(&inputs.replay, DEFAULT_REPLAY_CONNECTION_STRING),
+        queries: pick(&inputs.queries, DEFAULT_QUERIES_CONNECTION_STRING),
+        parameters: pick(&inputs.parameters, DEFAULT_PARAMETERS_CONNECTION_STRING),
+    };
+    Ok(ResolvedConnections { strings, user_dsn })
+}
+
+/// Whether a sidecar command line names the bundled mock executable.
+pub fn is_bundled_mock_sidecar(command: &str) -> bool {
+    let trimmed = command.trim_start();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let executable = if let Some(rest) = trimmed.strip_prefix('"') {
+        match rest.find('"') {
+            Some(end) => &rest[..end],
+            None => return false,
+        }
+    } else {
+        trimmed
+            .split_once(char::is_whitespace)
+            .map_or(trimmed, |(first, _)| first)
+    };
+    let file_name = executable.rsplit(['\\', '/']).next().unwrap_or(executable);
+    let stem = if file_name.len() >= 4
+        && file_name.as_bytes()[file_name.len() - 4..].eq_ignore_ascii_case(b".exe")
+    {
+        &file_name[..file_name.len() - 4]
+    } else {
+        file_name
+    };
+    stem.eq_ignore_ascii_case("flex-odbc-mock-sidecar")
+}
+
+/// A temporary per-user DSN under an isolated HKCU root.
+pub struct UserDsnFixture {
+    #[cfg(windows)]
+    previous: Option<std::ffi::OsString>,
+    #[cfg(windows)]
+    root: String,
+}
+
+impl UserDsnFixture {
+    #[cfg(windows)]
+    pub fn install(seed: &UserDsnSeed) -> Result<Self, String> {
+        use flex_odbc::platform::registry::{self, Root};
+        use flex_odbc::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = format!(
+            r"SOFTWARE\FlexOdbcTests\harness-dsn-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let previous = std::env::var_os(ODBCINI_ROOT_ENV);
+        // SAFETY: tests that install the fixture run one at a time, and Drop
+        // restores the previous value.
+        unsafe { std::env::set_var(ODBCINI_ROOT_ENV, &root) };
+        if OdbcIni::from_env()
+            .write_dsn(Scope::User, &seed.name, &seed.driver, &seed.values)
+            .is_err()
+        {
+            registry::delete(Root::CurrentUser, &root).unwrap_or(());
+            // SAFETY: as in the set above.
+            unsafe {
+                match previous.as_ref() {
+                    Some(value) => std::env::set_var(ODBCINI_ROOT_ENV, value),
+                    None => std::env::remove_var(ODBCINI_ROOT_ENV),
+                }
+            }
+            return Err("could not write the test user DSN".to_owned());
+        }
+        Ok(Self { previous, root })
+    }
+
+    #[cfg(not(windows))]
+    pub fn install(_seed: &UserDsnSeed) -> Result<Self, String> {
+        Err("the user DSN fixture is available on Windows only".to_owned())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for UserDsnFixture {
+    fn drop(&mut self) {
+        use flex_odbc::platform::registry::{self, Root};
+        use flex_odbc::setup_engine::registry::ODBCINI_ROOT_ENV;
+
+        registry::delete(Root::CurrentUser, &self.root).unwrap_or(());
+        // SAFETY: the fixture installed the isolated root and preserves the
+        // previous value in `previous`.
+        unsafe {
+            match self.previous.take() {
+                Some(value) => std::env::set_var(ODBCINI_ROOT_ENV, value),
+                None => std::env::remove_var(ODBCINI_ROOT_ENV),
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+impl Drop for UserDsnFixture {
+    fn drop(&mut self) {}
+}
+
 /// A temporary driver key plus the mock's report/pid files.
 pub struct SidecarConfig {
     env: EnvGuard,
@@ -104,6 +364,7 @@ pub struct SidecarConfig {
     // The linked SDK reads the in-process seam; the fixture only injects into a
     // separate DLL. Both guards are held for the fixture's lifetime.
     _roots: Option<flex_odbc::ipc::trust_roots::TrustRootsGuard>,
+    connection_string: String,
     pub report: PathBuf,
     pub pidfile: PathBuf,
 }
@@ -205,9 +466,15 @@ impl SidecarConfig {
             _temp: temp,
             _config: config,
             _roots: roots,
+            connection_string: DEFAULT_LIFECYCLE_CONNECTION_STRING.to_owned(),
             report,
             pidfile,
         }
+    }
+
+    /// Set the lifecycle connection string the shared lifecycle body uses.
+    pub fn set_connection_string(&mut self, value: &str) {
+        self.connection_string = value.to_owned();
     }
 
     /// The fixture's temporary directory, for setup schemas and material.
@@ -290,6 +557,9 @@ impl SidecarConfig {
 pub struct Expectations {
     pub report: bool,
     pub pidfile: bool,
+    /// Whether mock-shaped assertions (exact echo, report line, non-ASCII DSN,
+    /// truncation, SQLDescribeParam shape, SQLConnect success) apply.
+    pub mock: bool,
 }
 
 /// The configuration facts the shared lifecycle body may inspect.
@@ -297,6 +567,11 @@ pub struct Expectations {
 /// The fixture supplies its own environment guard, so the lifecycle body is
 /// transport-agnostic.
 pub trait LifecycleConfig {
+    /// The connection string the lifecycle body connects with.
+    fn connection_string(&self) -> &str {
+        DEFAULT_LIFECYCLE_CONNECTION_STRING
+    }
+
     /// The spawned sidecar's pid. Called only when
     /// [`Expectations::pidfile`] is set.
     fn read_pid(&self) -> u32;
@@ -307,6 +582,10 @@ pub trait LifecycleConfig {
 }
 
 impl LifecycleConfig for SidecarConfig {
+    fn connection_string(&self) -> &str {
+        &self.connection_string
+    }
+
     fn read_pid(&self) -> u32 {
         SidecarConfig::read_pid(self)
     }
@@ -4880,6 +5159,7 @@ pub fn run_commands(mode: &DriverMode, commands: &[String]) -> Vec<(String, Resu
                     Expectations {
                         report: false,
                         pidfile: false,
+                        mock: true,
                     },
                 );
             }));
@@ -6869,12 +7149,85 @@ pub fn process_exited(_pid: u32) -> bool {
 // Shared lifecycle scenario
 // -------------------------------------------------------------------------
 
+/// Redact a connection string the way the mock's report does: secret values
+/// become `***` while keys and separators stay unchanged.
+pub(crate) fn redact_connection_string(text: &str) -> String {
+    const SECRET_KEYS: [&str; 7] = [
+        "PWD",
+        "OAuth2ClientSecret",
+        "OAuth2AccessToken",
+        "OAuth2RefreshToken",
+        "AccessToken",
+        "ApiKey",
+        "CertificatePassword",
+    ];
+    fn redact_segment(segment: &str) -> String {
+        let Some((key, _)) = segment.split_once('=') else {
+            return segment.to_owned();
+        };
+        let key = key.trim();
+        if SECRET_KEYS
+            .iter()
+            .any(|secret| key.eq_ignore_ascii_case(secret))
+        {
+            format!("{key}=***")
+        } else {
+            segment.to_owned()
+        }
+    }
+    let mut out = String::new();
+    let mut segment = String::new();
+    let mut in_braces = false;
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '{' if !in_braces => {
+                // The host grammar starts a braced value at `{`; a `{` inside
+                // braces is a literal character.
+                in_braces = true;
+                segment.push(character);
+            }
+            '}' if in_braces && characters.peek() == Some(&'}') => {
+                // `}}` inside braces is an escaped literal `}` and does not
+                // close the braced value.
+                segment.push('}');
+                segment.push('}');
+                characters.next();
+            }
+            '}' if in_braces => {
+                in_braces = false;
+                segment.push(character);
+            }
+            ';' if !in_braces => {
+                out.push_str(&redact_segment(&segment));
+                out.push(';');
+                segment.clear();
+            }
+            _ => segment.push(character),
+        }
+    }
+    out.push_str(&redact_segment(&segment));
+    out
+}
+
+fn connection_string_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = text.as_bytes().to_vec();
+    bytes.push(0);
+    bytes
+}
+
+fn optional_connection_string(value: Option<&str>) -> Option<Vec<u8>> {
+    value.map(connection_string_bytes)
+}
+
 /// Exercise the operations every sidecar must implement.
 ///
 /// Allocates an environment (spawning the sidecar), sets the ODBC version,
 /// allocates two connections that share the process, connects/disconnects, and
 /// frees everything. Sidecar-specific expectations (report file, pid file) are
-/// opt-in because the demo samples do not implement them.
+/// opt-in because the demo samples do not implement them. Mock-shaped
+/// assertions apply only when [`Expectations::mock`] is set; a real driver
+/// accepts warnings and a completed connection string instead.
 pub fn run_ok_path<C: LifecycleConfig>(
     driver: &dyn DriverApi,
     config: &C,
@@ -6902,34 +7255,66 @@ pub fn run_ok_path<C: LifecycleConfig>(
     let (dbc2_return, dbc2) = driver.alloc_connect(env);
     assert_eq!(dbc2_return, SQL_SUCCESS, "SQLAllocHandle(DBC 2) failed");
 
-    let connection_string = b"DSN=mock;UID=user;PWD=secret;\0";
-    // The echo is the application string; the mock's report redacts the
-    // password value.
-    let echoed = "DSN=mock;UID=user;PWD=secret;";
-    let reported_line = "DSN=mock;UID=user;PWD=***;";
-    let mut out = [0u8; 128];
+    let configured = config.connection_string();
+    let parsed = flex_odbc::setup_engine::dsn::ConnectionString::parse_lenient(configured);
+    let echoed = configured;
+    let reported_line = redact_connection_string(configured);
+    let mut out = vec![0u8; configured.len() + 1];
 
-    let mut input = connection_string.to_vec();
+    let mut input = connection_string_bytes(configured);
     let (first, length) = driver.driver_connect(dbc1, &mut input, &mut out);
-    assert_eq!(
-        first,
-        SQL_SUCCESS,
-        "SQLDriverConnect failed: {}",
-        driver.diagnostics(SQL_HANDLE_DBC, dbc1)
-    );
-    assert_eq!(length as usize, echoed.len());
-    assert_eq!(&out[..echoed.len()], echoed.as_bytes());
+    if expectations.mock {
+        assert_eq!(
+            first,
+            SQL_SUCCESS,
+            "SQLDriverConnect failed: {}",
+            driver.diagnostics(SQL_HANDLE_DBC, dbc1)
+        );
+        assert_eq!(length as usize, echoed.len());
+        assert!(
+            out[..echoed.len()] == *echoed.as_bytes(),
+            "SQLDriverConnect echo mismatch"
+        );
+    } else {
+        assert!(
+            first == SQL_SUCCESS || first == SQL_SUCCESS_WITH_INFO,
+            "SQLDriverConnect failed: {}",
+            driver.diagnostics(SQL_HANDLE_DBC, dbc1)
+        );
+        assert!(
+            length > 0,
+            "SQLDriverConnect completed connection string is empty"
+        );
+    }
 
-    let mut input = connection_string.to_vec();
-    let (second, _) = driver.driver_connect(dbc2, &mut input, &mut out);
-    assert_eq!(
-        second,
-        SQL_SUCCESS,
-        "second connection failed: {}",
-        driver.diagnostics(SQL_HANDLE_DBC, dbc2)
-    );
+    let mut input = connection_string_bytes(configured);
+    out.fill(0);
+    let (second, second_length) = driver.driver_connect(dbc2, &mut input, &mut out);
+    if expectations.mock {
+        assert_eq!(
+            second,
+            SQL_SUCCESS,
+            "second connection failed: {}",
+            driver.diagnostics(SQL_HANDLE_DBC, dbc2)
+        );
+        assert_eq!(second_length as usize, echoed.len());
+        assert!(
+            out[..echoed.len()] == *echoed.as_bytes(),
+            "second SQLDriverConnect echo mismatch"
+        );
+    } else {
+        assert!(
+            second == SQL_SUCCESS || second == SQL_SUCCESS_WITH_INFO,
+            "second connection failed: {}",
+            driver.diagnostics(SQL_HANDLE_DBC, dbc2)
+        );
+        assert!(
+            second_length > 0,
+            "second SQLDriverConnect completed connection string is empty"
+        );
+    }
 
-    if expectations.report {
+    if expectations.mock && expectations.report {
         let reported = config.reported();
         assert!(
             reported
@@ -6952,7 +7337,7 @@ pub fn run_ok_path<C: LifecycleConfig>(
     }
 
     // Connecting an already-open connection is an error.
-    let mut input = connection_string.to_vec();
+    let mut input = connection_string_bytes(configured);
     let (reconnect, _) = driver.driver_connect(dbc1, &mut input, &mut out);
     assert_eq!(reconnect, SQL_ERROR);
     expect_sqlstate_with(driver, SQL_HANDLE_DBC, dbc1, "08002", "reconnect");
@@ -6978,52 +7363,99 @@ pub fn run_ok_path<C: LifecycleConfig>(
     assert_eq!(driver.disconnect(dbc2), SQL_ERROR);
     expect_sqlstate_with(driver, SQL_HANDLE_DBC, dbc2, "08003", "second disconnect");
 
-    // A too-small output buffer reports truncation.
-    let mut small = [0u8; 8];
-    let mut input = connection_string.to_vec();
-    let (truncated, small_len) = driver.driver_connect(dbc2, &mut input, &mut small);
-    assert_eq!(truncated, SQL_SUCCESS_WITH_INFO);
-    assert_eq!(small_len as usize, echoed.len());
-    assert_eq!(&small[..7], &echoed.as_bytes()[..7]);
-    assert_eq!(small[7], 0);
-    expect_sqlstate_with(driver, SQL_HANDLE_DBC, dbc2, "01004", "truncated output");
-    expect_success(driver.disconnect(dbc2), "SQLDisconnect after truncation");
+    if expectations.mock {
+        // A too-small output buffer reports truncation.
+        let mut small = [0u8; 8];
+        let mut input = connection_string_bytes(configured);
+        let (truncated, small_len) = driver.driver_connect(dbc2, &mut input, &mut small);
+        if echoed.len() < small.len() {
+            assert_eq!(truncated, SQL_SUCCESS);
+            assert_eq!(small_len as usize, echoed.len());
+            assert!(
+                small[..echoed.len()] == *echoed.as_bytes(),
+                "SQLDriverConnect small-buffer echo mismatch"
+            );
+            assert_eq!(small[echoed.len()], 0);
+            expect_success(
+                driver.disconnect(dbc2),
+                "SQLDisconnect after small-buffer connect",
+            );
+        } else {
+            assert_eq!(truncated, SQL_SUCCESS_WITH_INFO);
+            assert_eq!(small_len as usize, echoed.len());
+            assert!(
+                small[..7] == echoed.as_bytes()[..7],
+                "SQLDriverConnect truncated echo mismatch"
+            );
+            assert_eq!(small[7], 0);
+            expect_sqlstate_with(driver, SQL_HANDLE_DBC, dbc2, "01004", "truncated output");
+            expect_success(driver.disconnect(dbc2), "SQLDisconnect after truncation");
+        }
 
-    // Non-ASCII values survive the ANSI/UTF-8 boundary.
-    let unicode = "DSN=café;";
-    let unicode_bytes = encode_ansi(unicode);
-    let expected_unicode = decode_ansi(&unicode_bytes);
-    let mut unicode_input = unicode_bytes.clone();
-    unicode_input.push(0);
-    let mut unicode_out = [0u8; 128];
-    let (unicode_return, unicode_len) =
-        driver.driver_connect(dbc2, &mut unicode_input, &mut unicode_out);
-    assert_eq!(
-        unicode_return,
-        SQL_SUCCESS,
-        "non-ASCII connect failed: {}",
-        driver.diagnostics(SQL_HANDLE_DBC, dbc2)
-    );
-    assert_eq!(unicode_len as usize, unicode_bytes.len());
-    assert_eq!(&unicode_out[..unicode_len as usize], &unicode_bytes[..]);
-    if expectations.report {
-        let reported = config.reported();
-        assert!(
-            reported.lines().any(|line| line == expected_unicode),
-            "the sidecar did not receive the UTF-8 connection string: expected {expected_unicode:?}, got {reported:?}"
+        // Non-ASCII values survive the ANSI/UTF-8 boundary.
+        let unicode = "DSN=café;";
+        let unicode_bytes = encode_ansi(unicode);
+        let expected_unicode = decode_ansi(&unicode_bytes);
+        let mut unicode_input = unicode_bytes.clone();
+        unicode_input.push(0);
+        let mut unicode_out = [0u8; 128];
+        let (unicode_return, unicode_len) =
+            driver.driver_connect(dbc2, &mut unicode_input, &mut unicode_out);
+        assert_eq!(
+            unicode_return,
+            SQL_SUCCESS,
+            "non-ASCII connect failed: {}",
+            driver.diagnostics(SQL_HANDLE_DBC, dbc2)
         );
+        assert_eq!(unicode_len as usize, unicode_bytes.len());
+        assert_eq!(&unicode_out[..unicode_len as usize], &unicode_bytes[..]);
+        if expectations.report {
+            let reported = config.reported();
+            assert!(
+                reported.lines().any(|line| line == expected_unicode),
+                "the sidecar did not receive the UTF-8 connection string: expected {expected_unicode:?}, got {reported:?}"
+            );
+        }
+        expect_success(driver.disconnect(dbc2), "SQLDisconnect after non-ASCII");
     }
-    expect_success(driver.disconnect(dbc2), "SQLDisconnect after non-ASCII");
 
     // SQLConnect builds a connection string and opens through the same path.
-    let mut server = b"mock\0".to_vec();
-    let mut user = b"user\0".to_vec();
-    let mut auth = b"secret\0".to_vec();
-    expect_success(
-        driver.connect(dbc2, &mut server, Some(&mut user), Some(&mut auth)),
-        "SQLConnect",
-    );
-    expect_success(driver.disconnect(dbc2), "SQLDisconnect after SQLConnect");
+    // It uses the configured lifecycle string's DSN/UID/PWD; mock mode keeps
+    // the mock/user/secret fallback when no DSN is configured, while a real
+    // driver skips the step when there is no DSN.
+    let configured_dsn = parsed.get("DSN").filter(|value| !value.is_empty());
+    if expectations.mock {
+        let mut server = connection_string_bytes(configured_dsn.unwrap_or("mock"));
+        let mut user = if configured_dsn.is_some() {
+            optional_connection_string(parsed.get("UID"))
+        } else {
+            Some(b"user\0".to_vec())
+        };
+        let mut auth = if configured_dsn.is_some() {
+            optional_connection_string(parsed.get("PWD"))
+        } else {
+            Some(b"secret\0".to_vec())
+        };
+        assert_eq!(
+            driver.connect(dbc2, &mut server, user.as_deref_mut(), auth.as_deref_mut()),
+            SQL_SUCCESS,
+            "SQLConnect failed: {}",
+            driver.diagnostics(SQL_HANDLE_DBC, dbc2)
+        );
+        expect_success(driver.disconnect(dbc2), "SQLDisconnect after SQLConnect");
+    } else if let Some(dsn) = configured_dsn {
+        let mut server = connection_string_bytes(dsn);
+        let mut user = optional_connection_string(parsed.get("UID"));
+        let mut auth = optional_connection_string(parsed.get("PWD"));
+        let return_code =
+            driver.connect(dbc2, &mut server, user.as_deref_mut(), auth.as_deref_mut());
+        assert!(
+            return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO,
+            "SQLConnect failed: {}",
+            driver.diagnostics(SQL_HANDLE_DBC, dbc2)
+        );
+        expect_success(driver.disconnect(dbc2), "SQLDisconnect after SQLConnect");
+    }
 
     // Empty strings are rejected by the host before sending.
     let mut empty = b"\0".to_vec();
@@ -7043,44 +7475,46 @@ pub fn run_ok_path<C: LifecycleConfig>(
     );
     expect_sqlstate_with(driver, SQL_HANDLE_DBC, dbc2, "IM002", "empty DSN");
 
-    // SQLDescribeParam reads the prepared statement's markers from the
-    // sidecar; the mock and the CSV samples report the same shape.
-    let (stmt_return, stmt) = driver.alloc_stmt(dbc1);
-    assert_eq!(stmt_return, SQL_SUCCESS, "SQLAllocHandle(STMT) failed");
-    let mut text =
-        b"select customer_id from customers where customer_id = ? and name = ?\0".to_vec();
-    expect_success(
-        driver.prepare(stmt, Some(&mut text), SQL_NTS_LEN.into()),
-        "SQLPrepare with markers",
-    );
-    let (return_code, data_type, column_size, decimal_digits, nullable) =
-        driver.describe_param(stmt, 1);
-    assert_eq!(
-        return_code,
-        SQL_SUCCESS,
-        "SQLDescribeParam failed: {}",
-        driver.diagnostics(SQL_HANDLE_STMT, stmt)
-    );
-    assert_eq!(
-        (data_type, column_size, decimal_digits, nullable),
-        (SQL_VARCHAR, 10, 0, SQL_NULLABLE)
-    );
-    let (second_return, _, second_size, _, _) = driver.describe_param(stmt, 2);
-    assert_eq!(second_return, SQL_SUCCESS);
-    assert_eq!(second_size, 20);
-    let (past_return, ..) = driver.describe_param(stmt, 3);
-    assert_eq!(past_return, SQL_ERROR);
-    expect_sqlstate_with(
-        driver,
-        SQL_HANDLE_STMT,
-        stmt,
-        "07009",
-        "describe past the markers",
-    );
-    expect_success(
-        driver.free_handle(SQL_HANDLE_STMT, stmt),
-        "SQLFreeHandle(STMT)",
-    );
+    if expectations.mock {
+        // SQLDescribeParam reads the prepared statement's markers from the
+        // sidecar; the mock and the CSV samples report the same shape.
+        let (stmt_return, stmt) = driver.alloc_stmt(dbc1);
+        assert_eq!(stmt_return, SQL_SUCCESS, "SQLAllocHandle(STMT) failed");
+        let mut text =
+            b"select customer_id from customers where customer_id = ? and name = ?\0".to_vec();
+        expect_success(
+            driver.prepare(stmt, Some(&mut text), SQL_NTS_LEN.into()),
+            "SQLPrepare with markers",
+        );
+        let (return_code, data_type, column_size, decimal_digits, nullable) =
+            driver.describe_param(stmt, 1);
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "SQLDescribeParam failed: {}",
+            driver.diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_eq!(
+            (data_type, column_size, decimal_digits, nullable),
+            (SQL_VARCHAR, 10, 0, SQL_NULLABLE)
+        );
+        let (second_return, _, second_size, _, _) = driver.describe_param(stmt, 2);
+        assert_eq!(second_return, SQL_SUCCESS);
+        assert_eq!(second_size, 20);
+        let (past_return, ..) = driver.describe_param(stmt, 3);
+        assert_eq!(past_return, SQL_ERROR);
+        expect_sqlstate_with(
+            driver,
+            SQL_HANDLE_STMT,
+            stmt,
+            "07009",
+            "describe past the markers",
+        );
+        expect_success(
+            driver.free_handle(SQL_HANDLE_STMT, stmt),
+            "SQLFreeHandle(STMT)",
+        );
+    }
 
     // Freeing the last connection and then the environment reaps the child.
     expect_success(
@@ -7116,6 +7550,7 @@ mod tests {
     use super::BoundBuffers;
     use super::parameter_value_bytes;
     use super::parse_sidecar_commands;
+    use super::redact_connection_string;
     use crate::SQLHSTMT;
     use crate::convert::types::{SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP};
     use crate::parameter_baselines::{ParameterValue, Timestamp};
@@ -7141,6 +7576,50 @@ mod tests {
         assert_eq!(&data[..2], &2023i16.to_le_bytes());
         assert_eq!(&data[2..4], &1u16.to_le_bytes());
         assert_eq!(indicator, 16);
+    }
+
+    #[test]
+    fn redaction_treats_braced_escapes_and_inner_braces_as_literal() {
+        assert_eq!(
+            redact_connection_string("Server={a{b}}};PWD=secret;"),
+            "Server={a{b}}};PWD=***;"
+        );
+        assert_eq!(
+            redact_connection_string("PWD={a}}b{c};UID=u;"),
+            "PWD=***;UID=u;"
+        );
+    }
+
+    #[test]
+    fn mock_lifecycle_accepts_a_short_connection_string() {
+        use super::{Expectations, LibraryDriver, SidecarConfig, run_ok_path};
+
+        let name = if cfg!(windows) {
+            "flex-odbc-mock-sidecar.exe"
+        } else {
+            "flex-odbc-mock-sidecar"
+        };
+        let exe = std::env::current_exe().expect("current test executable");
+        let mock = exe
+            .ancestors()
+            .skip(1)
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_file())
+            .expect("the mock sidecar binary is built in the cargo target profile directory");
+
+        let mut config = SidecarConfig::new(&mock);
+        // Shorter than the 8-byte truncation buffer, so the small-buffer
+        // connect returns SQL_SUCCESS with a NUL terminator.
+        config.set_connection_string("DSN=a;");
+        run_ok_path(
+            &LibraryDriver::default(),
+            &config,
+            Expectations {
+                report: false,
+                pidfile: false,
+                mock: true,
+            },
+        );
     }
 
     #[test]
