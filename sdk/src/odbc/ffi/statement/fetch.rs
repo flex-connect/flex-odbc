@@ -444,6 +444,7 @@ pub(super) unsafe fn set_pos(
 
     set_pos_reply(SetPosReply {
         stmt: &stmt,
+        stmt_id,
         env: &env,
         dbc: &dbc,
         reply,
@@ -703,6 +704,7 @@ fn set_pos_position(stmt: &handles::Statement, absolute: usize) -> SQLRETURN {
 /// The inputs to [`set_pos_reply`].
 struct SetPosReply<'a> {
     stmt: &'a handles::Statement,
+    stmt_id: usize,
     env: &'a handles::Environment,
     dbc: &'a handles::Connection,
     reply: Result<response::Body, crate::error::IpcError>,
@@ -717,6 +719,7 @@ struct SetPosReply<'a> {
 fn set_pos_reply(reply: SetPosReply<'_>) -> SQLRETURN {
     let SetPosReply {
         stmt,
+        stmt_id,
         env,
         dbc,
         reply,
@@ -756,11 +759,15 @@ fn set_pos_reply(reply: SetPosReply<'_>) -> SQLRETURN {
             if operation_code == SetPosOperation::Update {
                 // SAFETY: the statement's cursor is open and the bound ARD
                 // buffers are the application's SQLBindCol contract.
-                let update_code = unsafe { set_pos_update_row(stmt, absolute, values) };
+                let update_code =
+                    unsafe { set_pos_update_row(stmt, env, dbc, stmt_id, absolute, values) };
                 if update_code == SQL_ERROR {
                     // SAFETY: the status array is the application's contract.
                     unsafe { write_row_status(stmt, row_number, SQL_ROW_ERROR) };
                     return SQL_ERROR;
+                }
+                if update_code == SQL_SUCCESS_WITH_INFO {
+                    result_code = SQL_SUCCESS_WITH_INFO;
                 }
             }
             let status = match operation_code {
@@ -876,8 +883,10 @@ unsafe fn set_pos_refresh_row(
             BoundRow::Row(RowOutcome::Success) => {}
         }
     }
-    // The refreshed row becomes the cursor's current row.
-    stmt.install_cursor_rowset_current(row, absolute);
+    // The refreshed row becomes the cursor's current row and replaces the
+    // buffered page slot when the page covers it, so a following
+    // `SQL_POSITION` does not revert to the pre-refresh row.
+    stmt.replace_cursor_rowset_row(row, absolute);
     result_code
 }
 
@@ -886,48 +895,119 @@ unsafe fn set_pos_refresh_row(
 /// so a following `SQLGetData` reads the new value without `SQL_REFRESH`
 /// (ADR 0010 decision 13).
 ///
+/// The host keeps only one page (ADR 0010 decision 9), so a target row of a
+/// block rowset that spans sidecar pages may be outside the buffered page and
+/// not the current row. In that case the mutated row is fetched with the
+/// existing `set_pos` REFRESH operation for the target absolute row; the
+/// cursor is not held across the round trip, and the application's bound
+/// buffers are left alone (they already hold the values it supplied for the
+/// UPDATE). A follow-up failure maps like any other `set_pos` reply: an
+/// operation error through `handle_statement_operation`/`handle_operation`, a
+/// transport or timeout failure through `request_failure`/`finish_dbc`; the
+/// caller marks the row status `SQL_ROW_ERROR` and returns `SQL_ERROR`.
+///
 /// # Safety
 ///
 /// The statement's cursor is open and the bound buffers were validated by
 /// [`collect_update_values`].
 unsafe fn set_pos_update_row(
     stmt: &handles::Statement,
+    env: &handles::Environment,
+    dbc: &handles::Connection,
+    stmt_id: usize,
     absolute: usize,
     values: &[SetPosValue],
 ) -> SQLRETURN {
-    let mut cursor = CursorGuard::take(stmt);
-    let Some(result_set) = cursor.as_mut() else {
-        // Defensive: `set_pos` validated the open cursor before the round trip.
-        stmt.diags().set(
-            SqlState::FunctionSequenceError,
-            0,
-            "Function sequence error: the statement has no open cursor",
-        );
-        return SQL_ERROR;
-    };
-    // The target is a row of the positioned rowset, which the cursor retains
-    // across page requests, so it is always found here.
-    let Some(mut row) = result_set.cursor.row_at(absolute) else {
-        stmt.diags().set(
-            SqlState::InvalidCursorPosition,
-            0,
-            "Invalid cursor position: the target row is not buffered",
-        );
-        return SQL_ERROR;
-    };
-    for value in values {
-        // `collect_update_values` validated the column range and always
-        // supplies a cell; the lookups keep this defensive.
-        if let Some(cell) = value.value.clone()
-            && let Some(slot) = (value.column as usize)
-                .checked_sub(1)
-                .and_then(|index| row.cells.get_mut(index))
-        {
-            *slot = cell;
+    {
+        let mut cursor = CursorGuard::take(stmt);
+        let Some(result_set) = cursor.as_mut() else {
+            // Defensive: `set_pos` validated the open cursor before the round trip.
+            stmt.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: the statement has no open cursor",
+            );
+            return SQL_ERROR;
+        };
+        if let Some(mut row) = result_set.cursor.row_at(absolute) {
+            for value in values {
+                // `collect_update_values` validated the column range and always
+                // supplies a cell; the lookups keep this defensive.
+                if let Some(cell) = value.value.clone()
+                    && let Some(slot) = (value.column as usize)
+                        .checked_sub(1)
+                        .and_then(|index| row.cells.get_mut(index))
+                {
+                    *slot = cell;
+                }
+            }
+            result_set.cursor.replace_rowset_row(row, absolute);
+            return SQL_SUCCESS;
         }
     }
-    result_set.cursor.replace_rowset_row(row, absolute);
-    SQL_SUCCESS
+
+    // The target row is outside the buffered page and is not the current row.
+    // Obtain the mutated row through the existing `set_pos` REFRESH operation
+    // for the target absolute row, with the cursor released across the trip.
+    let query_deadline = stmt.attributes().query_timeout();
+    let reply = env.request_with_refresh(
+        dbc,
+        |connection_id| {
+            request::Body::SetPos(SetPosRequest {
+                connection_id,
+                statement_id: WireStmtId::from(stmt_id).get(),
+                row_number: absolute as u64,
+                operation: SetPosOperation::Refresh as i32,
+                lock_type: u32::from(SQL_LOCK_NO_CHANGE),
+                values: Vec::new(),
+            })
+        },
+        query_deadline,
+    );
+    match reply {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            let return_code = handle_operation(stmt.diags(), &operation);
+            let page = operation.page.unwrap_or_default();
+            let Some(row) = page.rows.first().cloned() else {
+                stmt.diags().set(
+                    SqlState::GeneralError,
+                    0,
+                    "The sidecar returned no row for SQLSetPos update refresh",
+                );
+                return SQL_ERROR;
+            };
+            let mut cursor = CursorGuard::take(stmt);
+            let Some(result_set) = cursor.as_mut() else {
+                stmt.diags().set(
+                    SqlState::FunctionSequenceError,
+                    0,
+                    "Function sequence error: the statement has no open cursor",
+                );
+                return SQL_ERROR;
+            };
+            // Do not rewrite the bound buffers: they already hold the updated
+            // values. Only the cursor's current row is replaced.
+            result_set.cursor.replace_rowset_row(row, absolute);
+            return_code
+        }
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
+        Ok(_) => {
+            stmt.diags()
+                .unexpected_reply(SqlState::GeneralError, "SQLSetPos");
+            SQL_ERROR
+        }
+        Err(error) => finish_dbc(
+            stmt.diags(),
+            env,
+            dbc,
+            Err(request_failure(
+                error,
+                SqlState::TimeoutExpired,
+                SqlState::CommunicationLinkFailure,
+                "",
+            )),
+        ),
+    }
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -1743,9 +1823,6 @@ unsafe fn fetch_static(
         )
     };
 
-    if let Some(result_set) = cursor.as_mut() {
-        result_set.cursor.clear_rowset_rows();
-    }
     let (start, overlap_start) = match outcome {
         result_set::OrientationOutcome::Start {
             start,
