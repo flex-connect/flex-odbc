@@ -7177,26 +7177,28 @@ pub(crate) fn redact_connection_string(text: &str) -> String {
     }
     let mut out = String::new();
     let mut segment = String::new();
-    let mut depth = 0_u32;
+    let mut in_braces = false;
     let mut characters = text.chars().peekable();
     while let Some(character) = characters.next() {
         match character {
-            '{' => {
-                depth += 1;
+            '{' if !in_braces => {
+                // The host grammar starts a braced value at `{`; a `{` inside
+                // braces is a literal character.
+                in_braces = true;
                 segment.push(character);
             }
-            '}' if depth > 0 && characters.peek() == Some(&'}') => {
+            '}' if in_braces && characters.peek() == Some(&'}') => {
                 // `}}` inside braces is an escaped literal `}` and does not
                 // close the braced value.
                 segment.push('}');
                 segment.push('}');
                 characters.next();
             }
-            '}' => {
-                depth = depth.saturating_sub(1);
+            '}' if in_braces => {
+                in_braces = false;
                 segment.push(character);
             }
-            ';' if depth == 0 => {
+            ';' if !in_braces => {
                 out.push_str(&redact_segment(&segment));
                 out.push(';');
                 segment.clear();
@@ -7548,6 +7550,7 @@ mod tests {
     use super::BoundBuffers;
     use super::parameter_value_bytes;
     use super::parse_sidecar_commands;
+    use super::redact_connection_string;
     use crate::SQLHSTMT;
     use crate::convert::types::{SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP};
     use crate::parameter_baselines::{ParameterValue, Timestamp};
@@ -7573,6 +7576,50 @@ mod tests {
         assert_eq!(&data[..2], &2023i16.to_le_bytes());
         assert_eq!(&data[2..4], &1u16.to_le_bytes());
         assert_eq!(indicator, 16);
+    }
+
+    #[test]
+    fn redaction_treats_braced_escapes_and_inner_braces_as_literal() {
+        assert_eq!(
+            redact_connection_string("Server={a{b}}};PWD=secret;"),
+            "Server={a{b}}};PWD=***;"
+        );
+        assert_eq!(
+            redact_connection_string("PWD={a}}b{c};UID=u;"),
+            "PWD=***;UID=u;"
+        );
+    }
+
+    #[test]
+    fn mock_lifecycle_accepts_a_short_connection_string() {
+        use super::{Expectations, LibraryDriver, SidecarConfig, run_ok_path};
+
+        let name = if cfg!(windows) {
+            "flex-odbc-mock-sidecar.exe"
+        } else {
+            "flex-odbc-mock-sidecar"
+        };
+        let exe = std::env::current_exe().expect("current test executable");
+        let mock = exe
+            .ancestors()
+            .skip(1)
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_file())
+            .expect("the mock sidecar binary is built in the cargo target profile directory");
+
+        let mut config = SidecarConfig::new(&mock);
+        // Shorter than the 8-byte truncation buffer, so the small-buffer
+        // connect returns SQL_SUCCESS with a NUL terminator.
+        config.set_connection_string("DSN=a;");
+        run_ok_path(
+            &LibraryDriver::default(),
+            &config,
+            Expectations {
+                report: false,
+                pidfile: false,
+                mock: true,
+            },
+        );
     }
 
     #[test]
