@@ -18,6 +18,8 @@ mod inner {
     use crate::session::lock;
     use crate::transport::GrpcClientPlan;
 
+    type RequestCallback = Arc<dyn Fn(&request::Body) + Send + Sync>;
+
     /// A scripted, transport-free [`SidecarClient`] for domain tests.
     pub(crate) struct FakeSidecarClient {
         replies: std::sync::Mutex<VecDeque<Result<response::Body, IpcError>>>,
@@ -26,6 +28,8 @@ mod inner {
         info_values: std::sync::Mutex<Vec<GetInfoValue>>,
         auth_capabilities: std::sync::Mutex<AuthCapabilities>,
         cancel_outcome: std::sync::Mutex<CancelOutcome>,
+        notify_outcome: std::sync::Mutex<Option<NotifyOutcome>>,
+        on_request: std::sync::Mutex<Option<RequestCallback>>,
         shutdowns: AtomicUsize,
         dead: AtomicBool,
     }
@@ -39,9 +43,20 @@ mod inner {
                 info_values: std::sync::Mutex::new(Vec::new()),
                 auth_capabilities: std::sync::Mutex::new(AuthCapabilities::default()),
                 cancel_outcome: std::sync::Mutex::new(CancelOutcome::NoOperation),
+                notify_outcome: std::sync::Mutex::new(None),
+                on_request: std::sync::Mutex::new(None),
                 shutdowns: AtomicUsize::new(0),
                 dead: AtomicBool::new(false),
             }
+        }
+
+        /// Run `callback` when a request is recorded, before its reply is
+        /// popped. Lets a test mutate host state between fan-out turns.
+        pub(crate) fn set_on_request(
+            &self,
+            callback: impl Fn(&request::Body) + Send + Sync + 'static,
+        ) {
+            *lock(&self.on_request) = Some(Arc::new(callback));
         }
 
         pub(crate) fn push_reply(&self, body: response::Body) {
@@ -54,6 +69,10 @@ mod inner {
 
         pub(crate) fn set_cancel_outcome(&self, outcome: CancelOutcome) {
             *lock(&self.cancel_outcome) = outcome;
+        }
+
+        pub(crate) fn set_notify_outcome(&self, outcome: NotifyOutcome) {
+            *lock(&self.notify_outcome) = Some(outcome);
         }
 
         pub(crate) fn set_auth_capabilities(&self, auth: AuthCapabilities) {
@@ -69,6 +88,10 @@ mod inner {
         }
 
         fn record(&self, request_id: u64, body: request::Body) {
+            let callback = lock(&self.on_request).clone();
+            if let Some(callback) = callback {
+                callback(&body);
+            }
             lock(&self.requests).push((request_id, body));
         }
 
@@ -120,7 +143,9 @@ mod inner {
             _report: TeardownFailureReporter,
         ) -> NotifyOutcome {
             self.record(request_id, body);
-            NotifyOutcome::Sent
+            lock(&self.notify_outcome)
+                .take()
+                .unwrap_or(NotifyOutcome::Sent)
         }
 
         fn cancel(&self, _request_id: u64, _target: CancelTarget) -> CancelOutcome {

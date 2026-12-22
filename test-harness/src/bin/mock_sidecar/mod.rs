@@ -146,6 +146,18 @@
 //! optional `MOCK_SIDECAR_TXN_CAPABLE_FAIL_MESSAGE` returns a failure, and
 //! `MOCK_SIDECAR_TXN_CAPABLE_MALFORMED=<text|missing|out-of-range>` returns a
 //! malformed success reply.
+//!
+//! `MOCK_SIDECAR_TRANSACTIONS=1` enables transaction mode (ADR 0036) when the
+//! host also advertised `HelloRequest.supports_transactions`: the hello reply
+//! sets `supports_transactions`, `SQL_TXN_CAPABLE` defaults to 1
+//! (`SQL_TC_DML`), `SQL_AUTOCOMMIT_OFF` is accepted and stored, a successful
+//! execute/exec-direct in manual-commit mode opens a transaction, `end_tran`
+//! commit/rollback clears it, and `disconnect` with an incomplete transaction
+//! answers `25000` while keeping the connection and its attribute store.
+//! `MOCK_SIDECAR_MODE=end-tran-fail` with `MOCK_SIDECAR_SQLSTATE`/`MESSAGE`
+//! rejects `end_tran`; `MOCK_SIDECAR_END_TRAN_NO_DATA=1` answers `NO_DATA`;
+//! `MOCK_SIDECAR_END_TRAN_UNEXPECTED=1` answers a non-operation reply;
+//! `hang-end-tran` and `cancel-end-tran` use the generic hold modes.
 
 #![allow(clippy::too_many_lines)]
 
@@ -160,14 +172,15 @@ use serde::Deserialize;
 use flex_odbc_proto::{
     AttributeResponse, AttributeScope, AuthConfigResponse, AuthMaterial, AuthMethod,
     CancelResponse, Cell, CertificateStore, Column, ConnectRequest, DateValue, DecimalValue,
-    DescribeParamResponse, Diagnostic, EnumerateRequest, EnumerateResponse, EnumerateScope,
-    ExecDirectRequest, GetAttributeRequest, GetInfoResponse, GetInfoValue, HelloResponse,
-    OAuth2ClientAuth, OAuth2ExpiryMode, OAuth2Flow, OAuth2Provider, OAuth2TokenResponseFields,
-    OperationResponse, OperationStatus, OutputParameter, Page, Parameter, ParameterMetadata,
-    ParameterRowResult, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
-    Result as ResultMeta, Row, SetAttributeRequest, SetPosOperation, SetPosRequest, TimeValue,
-    TimestampValue, Value, attribute_response, auth_material, certificate_auth, get_info_response,
-    get_info_value, request, response, set_attribute_request, value,
+    DescribeParamResponse, Diagnostic, EndTranOperation, EndTranRequest, EnumerateRequest,
+    EnumerateResponse, EnumerateScope, ExecDirectRequest, GetAttributeRequest, GetInfoResponse,
+    GetInfoValue, HelloResponse, OAuth2ClientAuth, OAuth2ExpiryMode, OAuth2Flow, OAuth2Provider,
+    OAuth2TokenResponseFields, OperationResponse, OperationStatus, OutputParameter, Page,
+    Parameter, ParameterMetadata, ParameterRowResult, RefreshAuthRequest, RefreshAuthResponse,
+    Request, Response, Result as ResultMeta, Row, SetAttributeRequest, SetPosOperation,
+    SetPosRequest, TimeValue, TimestampValue, Value, attribute_response, auth_material,
+    certificate_auth, get_info_response, get_info_value, request, response, set_attribute_request,
+    value,
 };
 use flex_odbc_server::MAX_MESSAGE_SIZE;
 use prost::Message as _;
@@ -1920,6 +1933,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::MoreResults(_) => "more_results",
         request::Body::SetPos(_) => "set_pos",
         request::Body::Enumerate(_) => "enumerate",
+        request::Body::EndTran(_) => "end_tran",
         request::Body::Cancel(_) => "cancel",
     }
 }
@@ -1984,6 +1998,7 @@ fn unimplemented_reply(
         request::Body::Fetch(_) if declared("SQLFetch") => Some(operation_failure()),
         request::Body::MoreResults(_) if declared("SQLMoreResults") => Some(operation_failure()),
         request::Body::FreeCursor(_) if declared("SQLCloseCursor") => Some(operation_failure()),
+        request::Body::EndTran(_) if declared("SQLEndTran") => Some(operation_failure()),
         request::Body::GetInfo(_) if declared("SQLGetInfo") => Some(response(
             request_id,
             response::Body::GetInfo(GetInfoResponse {
@@ -2081,14 +2096,42 @@ struct Session {
     /// Whether the host advertised `HelloRequest.supports_parameter_arrays`.
     /// A request carrying `Parameter.values` without it is `HY000` (ADR 0029).
     host_supports_parameter_arrays: bool,
+    /// Whether the host advertised `HelloRequest.supports_transactions`
+    /// (ADR 0036). Transaction mode is active only when this and
+    /// `MOCK_SIDECAR_TRANSACTIONS` are both set.
+    host_supports_transactions: bool,
 }
 
 /// The per-connection forwarded attribute store: integer/pointer values plus
-/// the one character-valued attribute.
+/// the one character-valued attribute. In transaction mode it also carries the
+/// open-transaction flag (ADR 0036); the autocommit flag lives in `integers`.
 #[derive(Default)]
 struct ConnectionAttributeStore {
     integers: HashMap<i32, u64>,
     catalog: Option<String>,
+    in_transaction: bool,
+}
+
+impl ConnectionAttributeStore {
+    /// The stored autocommit flag; ON until a successful OFF set.
+    fn autocommit(&self) -> u64 {
+        self.integers
+            .get(&SQL_ATTR_AUTOCOMMIT)
+            .copied()
+            .unwrap_or(SQL_AUTOCOMMIT_ON)
+    }
+
+    /// Whether a transaction is open in manual-commit mode.
+    fn in_incomplete_transaction(&self) -> bool {
+        self.in_transaction && self.autocommit() == SQL_AUTOCOMMIT_OFF
+    }
+
+    /// A successful disconnect ends the connection's transaction and returns
+    /// autocommit to its ON default.
+    fn reset_transaction(&mut self) {
+        self.in_transaction = false;
+        self.integers.remove(&SQL_ATTR_AUTOCOMMIT);
+    }
 }
 
 /// One static cursor's full materialized rows. A positioned delete tombstones
@@ -2382,6 +2425,33 @@ impl Session {
             connection_attributes: HashMap::new(),
             odbc_version: 3,
             host_supports_parameter_arrays: false,
+            host_supports_transactions: false,
+        }
+    }
+
+    /// Whether transaction mode is active for this session: the fixture mode
+    /// is on and the host advertised the request bit (ADR 0036).
+    fn transactions_active(&self) -> bool {
+        transactions_mode() && self.host_supports_transactions
+    }
+
+    /// A successful execute or exec-direct in manual-commit mode opens a
+    /// transaction (ADR 0036).
+    fn note_execution(&mut self, connection_id: u64, reply: &Response) {
+        if !self.transactions_active() {
+            return;
+        }
+        let success = matches!(
+            reply.body.as_ref(),
+            Some(response::Body::Operation(operation)) if operation.success
+        );
+        if !success {
+            return;
+        }
+        if let Some(store) = self.connection_attributes.get_mut(&connection_id)
+            && store.autocommit() == SQL_AUTOCOMMIT_OFF
+        {
+            store.in_transaction = true;
         }
     }
 
@@ -3755,6 +3825,7 @@ impl MockState {
         let mut reply = match body {
             request::Body::Hello(hello_request) => {
                 session.host_supports_parameter_arrays = hello_request.supports_parameter_arrays;
+                session.host_supports_transactions = hello_request.supports_transactions;
                 let version = if mode == "bad-version" {
                     PROTOCOL_VERSION + 1
                 } else {
@@ -3817,6 +3888,11 @@ impl MockState {
                         // withholds it so the host fallback stays testable
                         // (ADR 0027).
                         supports_txn_capable: txn_capable_advertised(),
+                        // Transaction execution is advertised only when the
+                        // fixture mode is on and the host advertised the
+                        // request bit (ADR 0036).
+                        supports_transactions: transactions_mode()
+                            && hello_request.supports_transactions,
                         // Advertised by default with an empty list; the
                         // request bit and the withhold switch gate the list
                         // (ADR 0028).
@@ -4173,17 +4249,49 @@ impl MockState {
                         None,
                     )
                 } else {
-                    match session.connections.get_mut(&disconnect.connection_id) {
-                        Some(connected) => {
-                            *connected = false;
-                            session.clear_prepared_connection(disconnect.connection_id);
-                            session.clear_direct_executed_connection(disconnect.connection_id);
-                            session.clear_batch_results_connection(disconnect.connection_id);
-                            session.clear_catalog_cursors_connection(disconnect.connection_id);
-                            session.clear_static_snapshots_connection(disconnect.connection_id);
-                            session.clear_active_connection(disconnect.connection_id);
-                            session.clear_statement_attributes_connection(disconnect.connection_id);
-                            operation(request_id, true, "", "", disconnect.connection_id, None)
+                    match session.connections.get(&disconnect.connection_id).copied() {
+                        Some(_) => {
+                            // In transaction mode an incomplete transaction
+                            // with autocommit OFF keeps the connection and its
+                            // attribute store intact (ADR 0036). The
+                            // `hang-disconnect` fixture is a slow normal
+                            // disconnect: it holds the reply and then applies
+                            // this same contract.
+                            let incomplete = session.transactions_active()
+                                && session
+                                    .connection_attributes
+                                    .get(&disconnect.connection_id)
+                                    .is_some_and(
+                                        ConnectionAttributeStore::in_incomplete_transaction,
+                                    );
+                            if incomplete {
+                                operation(
+                                    request_id,
+                                    false,
+                                    "25000",
+                                    "An incomplete transaction is active",
+                                    disconnect.connection_id,
+                                    None,
+                                )
+                            } else {
+                                session.connections.insert(disconnect.connection_id, false);
+                                session.clear_prepared_connection(disconnect.connection_id);
+                                session.clear_direct_executed_connection(disconnect.connection_id);
+                                session.clear_batch_results_connection(disconnect.connection_id);
+                                session.clear_catalog_cursors_connection(disconnect.connection_id);
+                                session.clear_static_snapshots_connection(disconnect.connection_id);
+                                session.clear_active_connection(disconnect.connection_id);
+                                session.clear_statement_attributes_connection(
+                                    disconnect.connection_id,
+                                );
+                                if let Some(store) = session
+                                    .connection_attributes
+                                    .get_mut(&disconnect.connection_id)
+                                {
+                                    store.reset_transaction();
+                                }
+                                operation(request_id, true, "", "", disconnect.connection_id, None)
+                            }
                         }
                         None => operation(
                             request_id,
@@ -4225,9 +4333,10 @@ impl MockState {
                 }
             }
             request::Body::GetInfo(get_info) => {
+                let txn_default = if session.transactions_active() { 1 } else { 0 };
                 match session.connections.get(&get_info.connection_id) {
                     Some(true) if get_info.info_type == 46 && txn_capable_configured() => {
-                        txn_capable_reply(request_id)
+                        txn_capable_reply(request_id, txn_default)
                     }
                     Some(true) if mode == "get-info-fail" => {
                         info_failure(request_id, "HY000", "mock get_info failure")
@@ -4237,7 +4346,7 @@ impl MockState {
                         // Mirror the captured backend identity.
                         17 => info_text(request_id, "Microsoft SQL Server"),
                         18 => info_text(request_id, "16.00.4245"),
-                        46 => txn_capable_reply(request_id),
+                        46 => txn_capable_reply(request_id, txn_default),
                         _ => info_failure(request_id, "HYC00", "unsupported information type"),
                     },
                     _ => info_failure(request_id, "08003", "connection not open"),
@@ -5008,7 +5117,7 @@ impl MockState {
                 ),
                 Some(true) if mode == "exec-direct-wrong-body" => unexpected_body(request_id),
                 Some(true) => {
-                    if let Some(reply) = parameter_array_response(
+                    let reply = if let Some(reply) = parameter_array_response(
                         &mut session,
                         request_id,
                         exec.connection_id,
@@ -5084,7 +5193,9 @@ impl MockState {
                                 reply
                             }
                         }
-                    }
+                    };
+                    session.note_execution(exec.connection_id, &reply);
+                    reply
                 }
             },
             request::Body::Prepare(prepare) => {
@@ -5189,7 +5300,7 @@ impl MockState {
                             .prepared
                             .get(&(execute.connection_id, execute.statement_id))
                             .cloned();
-                        match query {
+                        let reply = match query {
                             // The prepared query is kept, so the statement can be
                             // executed again after its cursor is closed.
                             Some(query) => {
@@ -5252,7 +5363,9 @@ impl MockState {
                                 execute.connection_id,
                                 None,
                             ),
-                        }
+                        };
+                        session.note_execution(execute.connection_id, &reply);
+                        reply
                     }
                 }
             }
@@ -5418,6 +5531,9 @@ impl MockState {
                 } else {
                     describe_param_failure(request_id, "HY010", "statement is not prepared")
                 }
+            }
+            request::Body::EndTran(end_tran) => {
+                end_tran_reply(request_id, &mode, &mut session, end_tran)
             }
             request::Body::SetAttribute(set) => {
                 set_attribute_reply(request_id, &mode, &mut session, set)
@@ -5752,7 +5868,7 @@ mod grpc_mode {
     };
 
     /// Every governed operation name the authorization policy can deny.
-    const GOVERNED_OPERATIONS: [&str; 24] = [
+    const GOVERNED_OPERATIONS: [&str; 25] = [
         "connect",
         "prepare",
         "execute",
@@ -5777,6 +5893,7 @@ mod grpc_mode {
         "set_pos",
         "more_results",
         "enumerate",
+        "end_tran",
     ];
 
     /// A test policy denying exactly the named governed operations.
@@ -8425,5 +8542,611 @@ mod tests {
                 AttributeOutcome::Failed("HYC00", _)
             ));
         }
+    }
+
+    fn transaction_request(request_id: u64, body: request::Body) -> Request {
+        Request {
+            protocol_version: PROTOCOL_VERSION,
+            request_id,
+            body: Some(body),
+        }
+    }
+
+    fn transaction_hello(state: &mut MockState, supports_transactions: bool) -> HelloResponse {
+        let dispatch = state.dispatch(transaction_request(
+            1,
+            request::Body::Hello(flex_odbc_proto::HelloRequest {
+                supports_transactions,
+                ..Default::default()
+            }),
+        ));
+        match dispatch.reply.body {
+            Some(response::Body::Hello(hello)) => hello,
+            other => panic!("expected a hello reply, got {other:?}"),
+        }
+    }
+
+    fn transaction_alloc_connect(state: &mut MockState, request_id: u64) -> u64 {
+        let dispatch = state.dispatch(transaction_request(
+            request_id,
+            request::Body::AllocConnect(flex_odbc_proto::AllocConnectRequest {}),
+        ));
+        operation_of(&dispatch.reply).connection_id
+    }
+
+    fn transaction_connect(state: &mut MockState, request_id: u64, connection_id: u64) {
+        let dispatch = state.dispatch(transaction_request(
+            request_id,
+            request::Body::Connect(ConnectRequest {
+                connection_id,
+                connection_string: "DSN=mock;".to_owned(),
+                auth: None,
+            }),
+        ));
+        assert!(operation_of(&dispatch.reply).success);
+    }
+
+    fn attribute_of(reply: &Response) -> &AttributeResponse {
+        match reply.body.as_ref() {
+            Some(response::Body::Attribute(attribute)) => attribute,
+            _ => panic!("expected an attribute reply"),
+        }
+    }
+
+    fn transaction_set_attribute(
+        state: &mut MockState,
+        request_id: u64,
+        connection_id: u64,
+        attribute: i32,
+        value: u64,
+    ) -> Response {
+        state
+            .dispatch(transaction_request(
+                request_id,
+                request::Body::SetAttribute(SetAttributeRequest {
+                    scope: AttributeScope::Connection as i32,
+                    connection_id,
+                    statement_id: 0,
+                    attribute,
+                    value: Some(set_attribute_request::Value::Integer(value)),
+                }),
+            ))
+            .reply
+    }
+
+    fn transaction_get_attribute(
+        state: &mut MockState,
+        request_id: u64,
+        connection_id: u64,
+        attribute: i32,
+    ) -> Response {
+        state
+            .dispatch(transaction_request(
+                request_id,
+                request::Body::GetAttribute(GetAttributeRequest {
+                    scope: AttributeScope::Connection as i32,
+                    connection_id,
+                    statement_id: 0,
+                    attribute,
+                }),
+            ))
+            .reply
+    }
+
+    fn transaction_end_tran(
+        state: &mut MockState,
+        request_id: u64,
+        connection_id: u64,
+        operation: i32,
+    ) -> Response {
+        state
+            .dispatch(transaction_request(
+                request_id,
+                request::Body::EndTran(EndTranRequest {
+                    connection_id,
+                    operation,
+                }),
+            ))
+            .reply
+    }
+
+    fn transaction_exec_direct(
+        state: &mut MockState,
+        request_id: u64,
+        connection_id: u64,
+        statement_id: u64,
+        query: &str,
+    ) -> Response {
+        state
+            .dispatch(transaction_request(
+                request_id,
+                request::Body::ExecDirect(ExecDirectRequest {
+                    connection_id,
+                    statement_id,
+                    query: query.to_owned(),
+                    parameters: Vec::new(),
+                    static_cursor: false,
+                    row_limit: 0,
+                    max_rows: 0,
+                    max_bytes: 0,
+                }),
+            ))
+            .reply
+    }
+
+    fn transaction_disconnect(
+        state: &mut MockState,
+        request_id: u64,
+        connection_id: u64,
+    ) -> Response {
+        state
+            .dispatch(transaction_request(
+                request_id,
+                request::Body::Disconnect(flex_odbc_proto::DisconnectRequest { connection_id }),
+            ))
+            .reply
+    }
+
+    fn transaction_state(mode: &str) -> (MockState, u64) {
+        let mut state = MockState::new(mode.to_owned(), HangMode::Bounded, Vec::new());
+        let hello = transaction_hello(&mut state, true);
+        assert!(hello.supports_transactions);
+        let connection_id = transaction_alloc_connect(&mut state, 2);
+        transaction_connect(&mut state, 3, connection_id);
+        (state, connection_id)
+    }
+
+    #[test]
+    fn transaction_hello_advertises_bit_23_only_with_mode_and_host_bit() {
+        let guard = flex_odbc_test_support::EnvGuard::new();
+        guard.remove("MOCK_SIDECAR_TRANSACTIONS");
+        guard.remove("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE");
+        let mut state = MockState::new("ok".to_owned(), HangMode::Bounded, Vec::new());
+        let hello = transaction_hello(&mut state, true);
+        assert!(!hello.supports_transactions);
+        assert!(hello.supports_txn_capable);
+
+        guard.set("MOCK_SIDECAR_TRANSACTIONS", "1");
+        let hello = transaction_hello(&mut state, false);
+        assert!(!hello.supports_transactions);
+        assert!(hello.supports_txn_capable);
+        let hello = transaction_hello(&mut state, true);
+        assert!(hello.supports_transactions);
+        assert!(hello.supports_txn_capable);
+
+        guard.set("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE", "1");
+        let hello = transaction_hello(&mut state, true);
+        assert!(hello.supports_transactions);
+        assert!(!hello.supports_txn_capable);
+    }
+
+    #[test]
+    fn transaction_mode_without_host_bit_behaves_as_default() {
+        let guard = flex_odbc_test_support::EnvGuard::new();
+        guard.set("MOCK_SIDECAR_TRANSACTIONS", "1");
+        guard.remove("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE");
+        let mut state = MockState::new("ok".to_owned(), HangMode::Bounded, Vec::new());
+        let hello = transaction_hello(&mut state, false);
+        assert!(!hello.supports_transactions);
+        let connection_id = transaction_alloc_connect(&mut state, 2);
+        transaction_connect(&mut state, 3, connection_id);
+        let info = state
+            .dispatch(transaction_request(
+                4,
+                request::Body::GetInfo(flex_odbc_proto::GetInfoRequest {
+                    connection_id,
+                    info_type: 46,
+                }),
+            ))
+            .reply;
+        match info.body {
+            Some(response::Body::GetInfo(reply)) => {
+                assert_eq!(reply.value, Some(get_info_response::Value::Number(0)));
+            }
+            other => panic!("expected a get_info reply, got {other:?}"),
+        }
+        let off = transaction_set_attribute(&mut state, 5, connection_id, SQL_ATTR_AUTOCOMMIT, 0);
+        assert_eq!(attribute_of(&off).sql_state, "HYC00");
+        let get = transaction_get_attribute(&mut state, 6, connection_id, SQL_ATTR_AUTOCOMMIT);
+        assert_eq!(
+            attribute_of(&get).value,
+            Some(attribute_response::Value::Integer(SQL_AUTOCOMMIT_ON))
+        );
+        let end_tran = transaction_end_tran(&mut state, 7, connection_id, 1);
+        assert_eq!(operation_of(&end_tran).sql_state, "HYC00");
+    }
+
+    #[test]
+    fn transaction_request_name_and_unimplemented_mapping() {
+        let body = request::Body::EndTran(EndTranRequest {
+            connection_id: 1,
+            operation: 1,
+        });
+        assert_eq!(request_name(&body), "end_tran");
+        let reply = unimplemented_reply(7, &body, &["SQLEndTran".to_owned()])
+            .expect("SQLEndTran is mapped");
+        assert_eq!(operation_of(&reply).sql_state, "HYC00");
+        assert!(unimplemented_reply(7, &body, &[]).is_none());
+    }
+
+    #[test]
+    fn transaction_attribute_policy_in_and_out_of_mode() {
+        let mut store = ConnectionAttributeStore::default();
+        assert!(matches!(
+            set_connection_attribute_value(
+                &mut store,
+                SQL_ATTR_AUTOCOMMIT,
+                set_attribute_request::Value::Integer(SQL_AUTOCOMMIT_OFF),
+                false,
+            ),
+            ConnectionAttributeOutcome::Failed("HYC00", _)
+        ));
+        assert!(matches!(
+            set_connection_attribute_value(
+                &mut store,
+                SQL_ATTR_AUTOCOMMIT,
+                set_attribute_request::Value::Integer(SQL_AUTOCOMMIT_ON),
+                false,
+            ),
+            ConnectionAttributeOutcome::Ok(None)
+        ));
+        assert!(matches!(
+            get_connection_attribute_value(&store, SQL_ATTR_AUTOCOMMIT),
+            ConnectionAttributeOutcome::Ok(Some(attribute_response::Value::Integer(
+                SQL_AUTOCOMMIT_ON
+            )))
+        ));
+        assert!(matches!(
+            set_connection_attribute_value(
+                &mut store,
+                SQL_ATTR_TXN_ISOLATION,
+                set_attribute_request::Value::Integer(SQL_TXN_SERIALIZABLE),
+                false,
+            ),
+            ConnectionAttributeOutcome::Failed("HYC00", _)
+        ));
+        assert!(matches!(
+            set_connection_attribute_value(
+                &mut store,
+                SQL_ATTR_TXN_ISOLATION,
+                set_attribute_request::Value::Integer(99),
+                false,
+            ),
+            ConnectionAttributeOutcome::Failed("HY024", _)
+        ));
+
+        assert!(matches!(
+            set_connection_attribute_value(
+                &mut store,
+                SQL_ATTR_AUTOCOMMIT,
+                set_attribute_request::Value::Integer(SQL_AUTOCOMMIT_OFF),
+                true,
+            ),
+            ConnectionAttributeOutcome::Ok(None)
+        ));
+        assert!(matches!(
+            get_connection_attribute_value(&store, SQL_ATTR_AUTOCOMMIT),
+            ConnectionAttributeOutcome::Ok(Some(attribute_response::Value::Integer(
+                SQL_AUTOCOMMIT_OFF
+            )))
+        ));
+        store.in_transaction = true;
+        assert!(matches!(
+            set_connection_attribute_value(
+                &mut store,
+                SQL_ATTR_TXN_ISOLATION,
+                set_attribute_request::Value::Integer(SQL_TXN_READ_COMMITTED),
+                true,
+            ),
+            ConnectionAttributeOutcome::Failed("HY011", _)
+        ));
+        assert!(matches!(
+            set_connection_attribute_value(
+                &mut store,
+                SQL_ATTR_AUTOCOMMIT,
+                set_attribute_request::Value::Integer(SQL_AUTOCOMMIT_ON),
+                true,
+            ),
+            ConnectionAttributeOutcome::Ok(None)
+        ));
+        assert!(!store.in_transaction);
+        assert!(matches!(
+            get_connection_attribute_value(&store, SQL_ATTR_AUTOCOMMIT),
+            ConnectionAttributeOutcome::Ok(Some(attribute_response::Value::Integer(
+                SQL_AUTOCOMMIT_ON
+            )))
+        ));
+        assert!(matches!(
+            set_connection_attribute_value(
+                &mut store,
+                SQL_ATTR_TXN_ISOLATION,
+                set_attribute_request::Value::Integer(SQL_TXN_READ_COMMITTED),
+                true,
+            ),
+            ConnectionAttributeOutcome::Ok(None)
+        ));
+        assert!(matches!(
+            set_connection_attribute_value(
+                &mut store,
+                SQL_ATTR_TXN_ISOLATION,
+                set_attribute_request::Value::Integer(SQL_TXN_READ_UNCOMMITTED),
+                true,
+            ),
+            ConnectionAttributeOutcome::Failed("HYC00", _)
+        ));
+        assert!(matches!(
+            set_connection_attribute_value(
+                &mut store,
+                SQL_ATTR_TXN_ISOLATION,
+                set_attribute_request::Value::Integer(99),
+                true,
+            ),
+            ConnectionAttributeOutcome::Failed("HY024", _)
+        ));
+        assert!(matches!(
+            get_connection_attribute_value(&store, SQL_ATTR_TXN_ISOLATION),
+            ConnectionAttributeOutcome::Ok(Some(attribute_response::Value::Integer(
+                SQL_TXN_READ_COMMITTED
+            )))
+        ));
+    }
+
+    #[test]
+    fn transaction_in_transaction_transitions() {
+        let guard = flex_odbc_test_support::EnvGuard::new();
+        guard.set("MOCK_SIDECAR_TRANSACTIONS", "1");
+        guard.remove("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE");
+        guard.remove("MOCK_SIDECAR_MODE");
+        guard.remove("MOCK_SIDECAR_SQLSTATE");
+        guard.remove("MOCK_SIDECAR_MESSAGE");
+        guard.remove("MOCK_SIDECAR_END_TRAN_NO_DATA");
+        guard.remove("MOCK_SIDECAR_END_TRAN_UNEXPECTED");
+        let (mut state, connection_id) = transaction_state("ok");
+        let query = "select customer_id, name from customers order by customer_id";
+
+        // Autocommit ON: a successful execute does not open a transaction.
+        let reply = transaction_exec_direct(&mut state, 10, connection_id, 1, query);
+        assert!(operation_of(&reply).success);
+        assert!(
+            !state
+                .session
+                .connection_attributes
+                .get(&connection_id)
+                .expect("store")
+                .in_transaction
+        );
+
+        let reply = transaction_set_attribute(
+            &mut state,
+            11,
+            connection_id,
+            SQL_ATTR_AUTOCOMMIT,
+            SQL_AUTOCOMMIT_OFF,
+        );
+        assert!(attribute_of(&reply).success);
+        let reply = transaction_exec_direct(&mut state, 12, connection_id, 1, query);
+        assert!(operation_of(&reply).success);
+        assert!(
+            state
+                .session
+                .connection_attributes
+                .get(&connection_id)
+                .expect("store")
+                .in_transaction
+        );
+        let reply = transaction_end_tran(&mut state, 13, connection_id, 1);
+        assert!(operation_of(&reply).success);
+        assert!(
+            !state
+                .session
+                .connection_attributes
+                .get(&connection_id)
+                .expect("store")
+                .in_transaction
+        );
+
+        // A prepared execute opens a transaction; rollback clears it.
+        let prepare = state
+            .dispatch(transaction_request(
+                14,
+                request::Body::Prepare(flex_odbc_proto::PrepareRequest {
+                    connection_id,
+                    statement_id: 1,
+                    query: query.to_owned(),
+                }),
+            ))
+            .reply;
+        assert!(operation_of(&prepare).success);
+        let execute = state
+            .dispatch(transaction_request(
+                15,
+                request::Body::Execute(flex_odbc_proto::ExecuteRequest {
+                    connection_id,
+                    statement_id: 1,
+                    parameters: Vec::new(),
+                    static_cursor: false,
+                    row_limit: 0,
+                    max_rows: 0,
+                    max_bytes: 0,
+                }),
+            ))
+            .reply;
+        assert!(operation_of(&execute).success);
+        assert!(
+            state
+                .session
+                .connection_attributes
+                .get(&connection_id)
+                .expect("store")
+                .in_transaction
+        );
+        let reply = transaction_end_tran(&mut state, 16, connection_id, 2);
+        assert!(operation_of(&reply).success);
+        assert!(
+            !state
+                .session
+                .connection_attributes
+                .get(&connection_id)
+                .expect("store")
+                .in_transaction
+        );
+
+        // A failure fixture leaves the open transaction unchanged.
+        state.mode = "end-tran-fail".to_owned();
+        guard.set("MOCK_SIDECAR_SQLSTATE", "40001");
+        guard.set("MOCK_SIDECAR_MESSAGE", "serialization failure");
+        let reply = transaction_exec_direct(&mut state, 17, connection_id, 1, query);
+        assert!(operation_of(&reply).success);
+        let reply = transaction_end_tran(&mut state, 18, connection_id, 1);
+        let operation = operation_of(&reply);
+        assert!(!operation.success);
+        assert_eq!(operation.sql_state, "40001");
+        assert_eq!(operation.error_message, "serialization failure");
+        assert!(
+            state
+                .session
+                .connection_attributes
+                .get(&connection_id)
+                .expect("store")
+                .in_transaction
+        );
+    }
+
+    #[test]
+    fn transaction_end_tran_fixtures() {
+        let guard = flex_odbc_test_support::EnvGuard::new();
+        guard.set("MOCK_SIDECAR_TRANSACTIONS", "1");
+        guard.remove("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE");
+        guard.remove("MOCK_SIDECAR_MODE");
+        guard.remove("MOCK_SIDECAR_SQLSTATE");
+        guard.remove("MOCK_SIDECAR_MESSAGE");
+        guard.remove("MOCK_SIDECAR_END_TRAN_NO_DATA");
+        guard.remove("MOCK_SIDECAR_END_TRAN_UNEXPECTED");
+        let (mut state, connection_id) = transaction_state("ok");
+
+        let reply = transaction_end_tran(&mut state, 10, connection_id, 0);
+        assert_eq!(operation_of(&reply).sql_state, "HY012");
+        let reply = transaction_end_tran(&mut state, 11, connection_id, 99);
+        assert_eq!(operation_of(&reply).sql_state, "HY012");
+        let reply = transaction_end_tran(&mut state, 12, 999, 1);
+        assert_eq!(operation_of(&reply).sql_state, "HY000");
+
+        // A successful commit with no transaction open is a no-op success.
+        let reply = transaction_end_tran(&mut state, 13, connection_id, 1);
+        assert!(operation_of(&reply).success);
+
+        // The failure fixture uses the shared SQLSTATE/MESSAGE switches.
+        state.mode = "end-tran-fail".to_owned();
+        guard.set("MOCK_SIDECAR_SQLSTATE", "HYC00");
+        guard.set("MOCK_SIDECAR_MESSAGE", "rollback unsupported");
+        let reply = transaction_end_tran(&mut state, 14, connection_id, 2);
+        let operation = operation_of(&reply);
+        assert!(!operation.success);
+        assert_eq!(operation.sql_state, "HYC00");
+        assert_eq!(operation.error_message, "rollback unsupported");
+        state.mode = "ok".to_owned();
+
+        guard.set("MOCK_SIDECAR_END_TRAN_NO_DATA", "1");
+        let reply = transaction_end_tran(&mut state, 15, connection_id, 1);
+        let operation = operation_of(&reply);
+        assert!(!operation.success);
+        assert_eq!(operation.status, OperationStatus::NoData as i32);
+        guard.remove("MOCK_SIDECAR_END_TRAN_NO_DATA");
+
+        guard.set("MOCK_SIDECAR_END_TRAN_UNEXPECTED", "1");
+        let reply = transaction_end_tran(&mut state, 16, connection_id, 1);
+        assert!(matches!(reply.body, Some(response::Body::GetInfo(_))));
+        guard.remove("MOCK_SIDECAR_END_TRAN_UNEXPECTED");
+
+        // A closed connection is 08003.
+        let reply = transaction_disconnect(&mut state, 17, connection_id);
+        assert!(operation_of(&reply).success);
+        let reply = transaction_end_tran(&mut state, 18, connection_id, 1);
+        assert_eq!(operation_of(&reply).sql_state, "08003");
+
+        // Without transaction support active the request is HYC00.
+        guard.remove("MOCK_SIDECAR_TRANSACTIONS");
+        let mut default_state = MockState::new("ok".to_owned(), HangMode::Bounded, Vec::new());
+        let hello = transaction_hello(&mut default_state, true);
+        assert!(!hello.supports_transactions);
+        let default_connection = transaction_alloc_connect(&mut default_state, 2);
+        transaction_connect(&mut default_state, 3, default_connection);
+        let reply = transaction_end_tran(&mut default_state, 4, default_connection, 1);
+        assert_eq!(operation_of(&reply).sql_state, "HYC00");
+    }
+
+    #[test]
+    fn transaction_disconnect_25000_keeps_connection_and_store() {
+        let guard = flex_odbc_test_support::EnvGuard::new();
+        guard.set("MOCK_SIDECAR_TRANSACTIONS", "1");
+        guard.remove("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE");
+        guard.remove("MOCK_SIDECAR_MODE");
+        let (mut state, connection_id) = transaction_state("ok");
+        let query = "select customer_id, name from customers order by customer_id";
+
+        // Autocommit OFF with no transaction open disconnects normally.
+        let reply = transaction_set_attribute(
+            &mut state,
+            10,
+            connection_id,
+            SQL_ATTR_AUTOCOMMIT,
+            SQL_AUTOCOMMIT_OFF,
+        );
+        assert!(attribute_of(&reply).success);
+        let reply = transaction_disconnect(&mut state, 11, connection_id);
+        assert!(operation_of(&reply).success);
+        assert_eq!(state.session.connections.get(&connection_id), Some(&false));
+        let store = state
+            .session
+            .connection_attributes
+            .get(&connection_id)
+            .expect("store survives disconnect");
+        assert_eq!(store.autocommit(), SQL_AUTOCOMMIT_ON);
+        assert!(!store.in_transaction);
+
+        // Reconnect and open a transaction: disconnect answers 25000 and keeps
+        // the connection and its store intact.
+        transaction_connect(&mut state, 12, connection_id);
+        let reply = transaction_set_attribute(
+            &mut state,
+            13,
+            connection_id,
+            SQL_ATTR_AUTOCOMMIT,
+            SQL_AUTOCOMMIT_OFF,
+        );
+        assert!(attribute_of(&reply).success);
+        let reply = transaction_exec_direct(&mut state, 14, connection_id, 1, query);
+        assert!(operation_of(&reply).success);
+        let reply = transaction_disconnect(&mut state, 15, connection_id);
+        let operation = operation_of(&reply);
+        assert!(!operation.success);
+        assert_eq!(operation.sql_state, "25000");
+        assert_eq!(state.session.connections.get(&connection_id), Some(&true));
+        let store = state
+            .session
+            .connection_attributes
+            .get(&connection_id)
+            .expect("store");
+        assert_eq!(store.autocommit(), SQL_AUTOCOMMIT_OFF);
+        assert!(store.in_transaction);
+
+        // A repeated disconnect is still 25000.
+        let reply = transaction_disconnect(&mut state, 16, connection_id);
+        assert_eq!(operation_of(&reply).sql_state, "25000");
+
+        // Commit clears the transaction; disconnect then succeeds and resets
+        // the store.
+        let reply = transaction_end_tran(&mut state, 17, connection_id, 1);
+        assert!(operation_of(&reply).success);
+        let reply = transaction_disconnect(&mut state, 18, connection_id);
+        assert!(operation_of(&reply).success);
+        assert_eq!(state.session.connections.get(&connection_id), Some(&false));
+        let store = state
+            .session
+            .connection_attributes
+            .get(&connection_id)
+            .expect("store");
+        assert_eq!(store.autocommit(), SQL_AUTOCOMMIT_ON);
+        assert!(!store.in_transaction);
     }
 }

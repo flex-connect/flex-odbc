@@ -47,6 +47,18 @@ message GetInfoResponse {
     repeated Diagnostic diagnostics = 6;
 }
 
+// Commit or roll back a connection's transaction (ADR 0036).
+message EndTranRequest {
+    uint64 connection_id = 1;
+    EndTranOperation operation = 2;
+}
+
+enum EndTranOperation {
+    END_TRAN_OPERATION_UNSPECIFIED = 0;
+    END_TRAN_OPERATION_COMMIT = 1;
+    END_TRAN_OPERATION_ROLLBACK = 2;
+}
+
 // One environment-scoped SQLGetInfo capability value carried in
 // HelloResponse.get_info_values (ADR 0028).
 message GetInfoValue {

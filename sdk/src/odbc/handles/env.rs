@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{
-    AllocConnectRequest, FreeEnvRequest, GetInfoValue, SetEnvAttrRequest, request, response,
+    AllocConnectRequest, EndTranOperation, EndTranRequest, FreeEnvRequest, GetInfoValue,
+    SetEnvAttrRequest, request, response,
 };
 
 use crate::config::{DriverConfig, RegistryLocation};
@@ -15,14 +16,16 @@ use crate::error::{
     classify,
 };
 use crate::launcher;
+use crate::odbc::attributes::AutocommitMirror;
 use crate::odbc::auth::{AuthCapabilities, Seams};
-use crate::odbc::diag::{DiagSink, SqlState};
+use crate::odbc::diag::{DiagRecord, DiagSink, SqlState};
+use crate::odbc::error::finish_dbc;
 use crate::odbc::info::InfoValue;
-use crate::odbc::response::operation_succeeded;
+use crate::odbc::response::{map_end_tran_reply, operation_succeeded, request_failure};
 use crate::odbc::sql_normalize::{Normalizer, SqlDialect};
 use crate::odbc::{
-    SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLINTEGER, SQLRETURN, SQLSMALLINT,
-    SQLUSMALLINT,
+    SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLINTEGER, SQLRETURN,
+    SQLSMALLINT, SQLUSMALLINT,
 };
 use crate::session::{CallDeadline, bounded_instant};
 use crate::sidecar::{
@@ -281,6 +284,15 @@ pub struct Environment {
     diags: DiagSink,
     /// The OAuth2 seams captured when the environment was allocated.
     seams: Seams,
+}
+
+/// The result of one connection's turn in the `SQLEndTran` environment fan-out.
+enum EndTranOutcome {
+    Success,
+    Warning(DiagRecord),
+    Failure(DiagRecord),
+    Timeout(DiagRecord),
+    Transport(DiagRecord, Arc<Session>),
 }
 
 impl Environment {
@@ -908,6 +920,9 @@ impl Environment {
                     if operation.connection_id != 0 && operation_succeeded(&operation) =>
                 {
                     dbc.set_connection_id(WireConnId::from(operation.connection_id));
+                    // A transparent reopen re-allocates the connection
+                    // autocommit-ON with no transaction (ADR 0036).
+                    dbc.attributes().reset_autocommit();
                 }
                 Ok(_) => {
                     return Err(EstablishFailure::Transport(TransportError::new(
@@ -1165,11 +1180,12 @@ impl Environment {
 
     /// `SQLEndTran` for an environment scope.
     ///
-    /// The host keeps no active transaction on any connection, so a valid
-    /// `CompletionType` is a host-local no-op that succeeds, whether the
-    /// environment has no connections, unconnected ones, connected ones, or a
-    /// stored configuration failure. An invalid completion type is `HY012` on
-    /// this environment.
+    /// An invalid completion type is `HY012` on this environment. Otherwise
+    /// the live DBCs are snapshotted in ascending handle-id order and each
+    /// eligible connection (connected, transaction-capable, autocommit mirror
+    /// `Off` or `Unknown`) receives one `end_tran` request sequentially on its
+    /// own connection-scoped path (ADR 0036). With no eligible connection the
+    /// call is the shipped local no-op success.
     pub fn end_tran(&self, completion_type: SQLSMALLINT) -> SQLRETURN {
         if completion_type != SQL_COMMIT && completion_type != SQL_ROLLBACK {
             self.diags.set(
@@ -1179,8 +1195,165 @@ impl Environment {
             );
             return SQL_ERROR;
         }
-        self.diags.clear();
-        SQL_SUCCESS
+        let operation = if completion_type == SQL_COMMIT {
+            EndTranOperation::Commit
+        } else {
+            EndTranOperation::Rollback
+        };
+        let mut handles: Vec<(usize, Weak<Connection>)> = lock(&self.connections)
+            .iter()
+            .map(|(id, weak)| (*id, weak.clone()))
+            .collect();
+        handles.sort_by_key(|(id, _)| *id);
+
+        let mut first_failure: Option<DiagRecord> = None;
+        let mut first_warning: Option<DiagRecord> = None;
+        let mut failed_sessions: Vec<Arc<Session>> = Vec::new();
+
+        for (id, weak) in handles {
+            let Some(dbc) = weak.upgrade() else {
+                continue;
+            };
+            if !super::is_live(id) || !dbc.is_connected() {
+                continue;
+            }
+            if dbc.attributes().autocommit() == AutocommitMirror::On {
+                continue;
+            }
+            let session = self.session_for_dbc(&dbc);
+            // Check the failed-session set before the capability check: a
+            // transport failure shut the session's channel down, so its
+            // capability reads false afterwards, but later DBCs bound to it
+            // still receive the 08007 record without a request.
+            if failed_sessions
+                .iter()
+                .any(|failed| Arc::ptr_eq(failed, &session))
+            {
+                dbc.diags().set(
+                    SqlState::ConnectionFailureDuringTransaction,
+                    0,
+                    "Sidecar communication failed during end_tran: the session failed",
+                );
+                if first_failure.is_none() {
+                    first_failure = dbc.diags().records().into_iter().next();
+                }
+                continue;
+            }
+            if !dbc.transaction_capable() {
+                continue;
+            }
+            if dbc.has_pending_need_data() {
+                dbc.diags().set(
+                    SqlState::FunctionSequenceError,
+                    0,
+                    "Function sequence error: a statement is in SQL_NEED_DATA",
+                );
+                if first_failure.is_none() {
+                    first_failure = dbc.diags().records().into_iter().next();
+                }
+                continue;
+            }
+            match self.end_tran_one(&dbc, operation, &session) {
+                EndTranOutcome::Success => {}
+                EndTranOutcome::Warning(record) => {
+                    if first_warning.is_none() {
+                        first_warning = Some(record);
+                    }
+                }
+                EndTranOutcome::Failure(record) => {
+                    if first_failure.is_none() {
+                        first_failure = Some(record);
+                    }
+                }
+                EndTranOutcome::Timeout(record) => {
+                    if first_failure.is_none() {
+                        first_failure = Some(record);
+                    }
+                    break;
+                }
+                EndTranOutcome::Transport(record, failed) => {
+                    if first_failure.is_none() {
+                        first_failure = Some(record);
+                    }
+                    failed_sessions.push(failed);
+                }
+            }
+        }
+
+        if let Some(failure) = first_failure {
+            self.diags.set_records(vec![failure], SQL_ERROR);
+            SQL_ERROR
+        } else if let Some(warning) = first_warning {
+            self.diags.set_records(vec![warning], SQL_SUCCESS_WITH_INFO);
+            SQL_SUCCESS_WITH_INFO
+        } else {
+            self.diags.clear();
+            SQL_SUCCESS
+        }
+    }
+
+    /// Send one connection's `end_tran` request and classify the outcome for
+    /// the environment fan-out.
+    fn end_tran_one(
+        &self,
+        dbc: &Arc<Connection>,
+        operation: EndTranOperation,
+        session: &Arc<Session>,
+    ) -> EndTranOutcome {
+        let deadline = dbc.attributes().connection_timeout();
+        let reply = self.request_with_refresh_on(
+            session,
+            dbc,
+            |connection_id| {
+                request::Body::EndTran(EndTranRequest {
+                    connection_id,
+                    operation: operation as i32,
+                })
+            },
+            deadline,
+        );
+        let first_record =
+            || {
+                dbc.diags().records().into_iter().next().unwrap_or_else(|| {
+                    DiagRecord::new(SqlState::GeneralError, 0, "end_tran failed")
+                })
+            };
+        match reply {
+            Ok(response::Body::Operation(reply)) => match map_end_tran_reply(dbc.diags(), &reply) {
+                SQL_SUCCESS => EndTranOutcome::Success,
+                SQL_SUCCESS_WITH_INFO => EndTranOutcome::Warning(first_record()),
+                _ => EndTranOutcome::Failure(first_record()),
+            },
+            Ok(_) => {
+                dbc.diags()
+                    .unexpected_reply(SqlState::GeneralError, "end_tran");
+                EndTranOutcome::Failure(first_record())
+            }
+            Err(error) => {
+                let timeout = matches!(error, IpcError::Timeout { .. });
+                let cancelled = matches!(error, IpcError::Cancelled);
+                let transport = !timeout && !cancelled && !error.is_request_failure();
+                finish_dbc(
+                    dbc.diags(),
+                    self,
+                    dbc,
+                    Err(request_failure(
+                        error,
+                        SqlState::ConnectionTimeoutExpired,
+                        SqlState::ConnectionFailureDuringTransaction,
+                        " during end_tran",
+                    )),
+                );
+                let record = first_record();
+                if timeout {
+                    EndTranOutcome::Timeout(record)
+                } else if transport {
+                    EndTranOutcome::Transport(record, Arc::clone(session))
+                } else {
+                    EndTranOutcome::Failure(record)
+                }
+            }
+        }
     }
 }
 
@@ -1201,7 +1374,10 @@ impl Drop for Environment {
 mod tests {
     use std::sync::mpsc::Receiver;
 
-    use flex_odbc_proto::{HelloResponse, OperationResponse, Request, Response, get_info_value};
+    use flex_odbc_proto::{
+        EndTranOperation, HelloResponse, OperationResponse, OperationStatus, Request, Response,
+        get_info_value,
+    };
 
     use super::*;
     use crate::ipc::PROTOCOL_VERSION;
@@ -1216,6 +1392,7 @@ mod tests {
     };
     use crate::platform;
     use crate::sidecar::Sidecar;
+    use crate::sidecar::test_support::{FakeSidecarClient, FakeSidecarConnector};
 
     fn plan() -> GrpcClientPlan {
         GrpcClientPlan {
@@ -2636,6 +2813,9 @@ mod tests {
         let dbc_alt = handles::get_dbc(dbc_alt_id).expect("alt dbc");
         let (alt, requests) = stub_session(false);
         dbc_alt.bind_session(Some(Arc::clone(&alt)));
+        dbc_alt
+            .attributes()
+            .record_autocommit(crate::odbc::SQL_AUTOCOMMIT_OFF);
         let sidecar = alt.sidecar_handle().expect("alt sidecar");
         let restore_sidecar = Arc::clone(&sidecar);
         let responder = std::thread::spawn(move || {
@@ -2662,6 +2842,11 @@ mod tests {
         assert_eq!(seen.len(), 1, "only the bound DBC is re-allocated");
         assert_eq!(dbc_alt.connection_id().get(), 42);
         assert_eq!(dbc_default.connection_id().get(), 7);
+        assert_eq!(
+            dbc_alt.attributes().autocommit(),
+            AutocommitMirror::On,
+            "a transparent reopen reverts the mirror to On"
+        );
         assert_eq!(
             handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_default_id.get())),
             SQL_SUCCESS
@@ -3137,6 +3322,304 @@ mod tests {
             "the channel stays open: process idle stop is a separate mechanism"
         );
         session.shutdown();
+    }
+
+    // --- SQLEndTran environment fan-out (ADR 0036) ---
+
+    fn transaction_env(
+        supports_transactions: bool,
+    ) -> (Arc<Environment>, Arc<FakeSidecarClient>, handles::EnvId) {
+        let client = Arc::new(FakeSidecarClient::new());
+        client.push_reply(response::Body::Hello(HelloResponse {
+            version: PROTOCOL_VERSION,
+            supports_transactions,
+            ..Default::default()
+        }));
+        client.push_reply(operation(true));
+        let connector: Arc<dyn SidecarConnector> =
+            Arc::new(FakeSidecarConnector::new(client.clone()));
+        let env_id = handles::alloc_env_with_connector(connector);
+        let env = handles::env_object(env_id).expect("env");
+        assert_eq!(
+            env.establish_with_plan(plan()).expect("establish"),
+            EnvReady::Connected
+        );
+        (env, client, env_id)
+    }
+
+    fn connected_dbc(
+        env_id: handles::EnvId,
+        connection_id: u64,
+        manual_commit: bool,
+    ) -> (Arc<Connection>, handles::DbcId) {
+        let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(connection_id)).expect("dbc");
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        dbc.mark_connected();
+        if manual_commit {
+            dbc.attributes()
+                .record_autocommit(crate::odbc::SQL_AUTOCOMMIT_OFF);
+        }
+        (dbc, dbc_id)
+    }
+
+    fn bound_session(
+        env: &Environment,
+        key: &str,
+        supports_transactions: bool,
+    ) -> (Arc<Session>, Arc<FakeSidecarClient>) {
+        let client = Arc::new(FakeSidecarClient::new());
+        client.install_capabilities(SidecarCapabilities {
+            supports_transactions,
+            ..Default::default()
+        });
+        let session = Arc::new(Session::create(false));
+        let sidecar: Arc<dyn SidecarClient> = client.clone();
+        session.install_sidecar(sidecar, plan(), 0);
+        session.set_location(key);
+        lock(&env.sessions).insert(key.to_owned(), Arc::clone(&session));
+        (session, client)
+    }
+
+    fn end_tran_requests(client: &FakeSidecarClient) -> Vec<(u64, i32)> {
+        client
+            .requests()
+            .into_iter()
+            .filter_map(|(_, body)| match body {
+                request::Body::EndTran(end_tran) => {
+                    Some((end_tran.connection_id, end_tran.operation))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn status_reply(
+        status: OperationStatus,
+        success: bool,
+        sql_state: &str,
+        message: &str,
+    ) -> response::Body {
+        response::Body::Operation(OperationResponse {
+            success,
+            status: status as i32,
+            sql_state: sql_state.to_owned(),
+            error_message: message.to_owned(),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn end_tran_env_forwards_in_ascending_handle_order_and_skips_ineligible() {
+        let (env, client, env_id) = transaction_env(true);
+        // Handle ids are allocated in call order; connection ids are reversed
+        // to prove the fan-out follows handle-id order.
+        let (first, _first_id) = connected_dbc(env_id, 30, true);
+        let (second, _second_id) = connected_dbc(env_id, 10, true);
+        let (mirror_on, _mirror_on_id) = connected_dbc(env_id, 20, false);
+        let (unconnected, _unconnected_id) = connected_dbc(env_id, 40, true);
+        unconnected.take_connected();
+        let (_freed, freed_id) = connected_dbc(env_id, 50, true);
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(freed_id.get())),
+            SQL_SUCCESS
+        );
+        let (session, _alt_client) = bound_session(&env, "alt", false);
+        let (incapable, _incapable_id) = connected_dbc(env_id, 60, true);
+        incapable.bind_session(Some(Arc::clone(&session)));
+
+        client.push_reply(operation(true));
+        client.push_reply(operation(true));
+        assert_eq!(env.end_tran(SQL_COMMIT), SQL_SUCCESS);
+        assert_eq!(
+            end_tran_requests(&client),
+            vec![
+                (30, EndTranOperation::Commit as i32),
+                (10, EndTranOperation::Commit as i32),
+            ]
+        );
+        assert!(first.diags().is_empty());
+        assert!(second.diags().is_empty());
+        assert!(mirror_on.diags().is_empty());
+        assert!(env.diags().is_empty());
+    }
+
+    #[test]
+    fn end_tran_env_with_no_eligible_connection_is_a_local_success() {
+        let (env, client, env_id) = transaction_env(true);
+        let (_dbc, _id) = connected_dbc(env_id, 1, false);
+        env.diags().set(SqlState::GeneralError, 0, "stale");
+        assert_eq!(env.end_tran(SQL_ROLLBACK), SQL_SUCCESS);
+        assert!(end_tran_requests(&client).is_empty());
+        assert!(env.diags().is_empty());
+
+        let host_only = Environment::new();
+        assert_eq!(host_only.end_tran(SQL_COMMIT), SQL_SUCCESS);
+        assert!(host_only.diags().is_empty());
+    }
+
+    #[test]
+    fn end_tran_env_continues_after_failure_cancel_and_malformed_replies() {
+        let (env, client, env_id) = transaction_env(true);
+        let (first, _first_id) = connected_dbc(env_id, 1, true);
+        let (second, _second_id) = connected_dbc(env_id, 2, true);
+        let (third, _third_id) = connected_dbc(env_id, 3, true);
+        client.push_reply(status_reply(
+            OperationStatus::Error,
+            false,
+            "40001",
+            "serialization failure",
+        ));
+        client.push_failure(IpcError::Cancelled);
+        client.push_reply(response::Body::Attribute(Default::default()));
+
+        assert_eq!(env.end_tran(SQL_COMMIT), SQL_ERROR);
+        assert_eq!(end_tran_requests(&client).len(), 3);
+        assert_eq!(first.diags().records()[0].state_str(), "40001");
+        assert_eq!(second.diags().records()[0].state_str(), "HY008");
+        assert_eq!(third.diags().records()[0].state_str(), "HY000");
+        let env_records = env.diags().records();
+        assert_eq!(env_records.len(), 1);
+        assert_eq!(env_records[0].state_str(), "40001");
+        assert_eq!(client.shutdown_count(), 0);
+    }
+
+    #[test]
+    fn end_tran_env_timeout_stops_the_fan_out() {
+        let (env, client, env_id) = transaction_env(true);
+        let (first, _first_id) = connected_dbc(env_id, 1, true);
+        let (second, _second_id) = connected_dbc(env_id, 2, true);
+        client.push_failure(IpcError::Timeout { deadline_ms: 1 });
+
+        assert_eq!(env.end_tran(SQL_COMMIT), SQL_ERROR);
+        assert_eq!(end_tran_requests(&client).len(), 1);
+        assert_eq!(first.diags().records()[0].state_str(), "HYT01");
+        assert!(second.diags().is_empty());
+        assert_eq!(env.diags().records()[0].state_str(), "HYT01");
+        assert_eq!(client.shutdown_count(), 0);
+    }
+
+    #[test]
+    fn end_tran_env_transport_failure_marks_only_that_session() {
+        let (env, client, env_id) = transaction_env(true);
+        let (first, _first_id) = connected_dbc(env_id, 1, true);
+        let (second, _second_id) = connected_dbc(env_id, 2, true);
+        let (session, alt_client) = bound_session(&env, "alt", true);
+        let (third, _third_id) = connected_dbc(env_id, 3, true);
+        third.bind_session(Some(Arc::clone(&session)));
+
+        client.push_failure(IpcError::Closed);
+        alt_client.push_reply(operation(true));
+
+        assert_eq!(env.end_tran(SQL_COMMIT), SQL_ERROR);
+        assert_eq!(
+            end_tran_requests(&client),
+            vec![(1, EndTranOperation::Commit as i32)]
+        );
+        assert_eq!(
+            end_tran_requests(&alt_client),
+            vec![(3, EndTranOperation::Commit as i32)]
+        );
+        assert_eq!(first.diags().records()[0].state_str(), "08007");
+        assert_eq!(second.diags().records()[0].state_str(), "08007");
+        assert!(third.diags().is_empty());
+        assert_eq!(client.shutdown_count(), 1);
+        assert_eq!(alt_client.shutdown_count(), 0);
+        assert_eq!(env.diags().records()[0].state_str(), "08007");
+    }
+
+    #[test]
+    fn end_tran_env_aggregates_warning_and_error_precedence() {
+        let (env, client, env_id) = transaction_env(true);
+        let (first, _first_id) = connected_dbc(env_id, 1, true);
+        let (second, _second_id) = connected_dbc(env_id, 2, true);
+        client.push_reply(status_reply(
+            OperationStatus::SuccessWithInfo,
+            true,
+            "01000",
+            "warning one",
+        ));
+        client.push_reply(status_reply(
+            OperationStatus::SuccessWithInfo,
+            true,
+            "01000",
+            "warning two",
+        ));
+        assert_eq!(env.end_tran(SQL_COMMIT), SQL_SUCCESS_WITH_INFO);
+        assert_eq!(env.diags().records()[0].state_str(), "01000");
+        assert_eq!(env.diags().records()[0].message, "warning one");
+        assert_eq!(first.diags().records()[0].message, "warning one");
+        assert_eq!(second.diags().records()[0].message, "warning two");
+
+        // An error beats a warning even when the warning came first.
+        first.take_connected();
+        second.take_connected();
+        let (third, _third_id) = connected_dbc(env_id, 3, true);
+        let (fourth, _fourth_id) = connected_dbc(env_id, 4, true);
+        client.push_reply(status_reply(
+            OperationStatus::SuccessWithInfo,
+            true,
+            "01000",
+            "warning three",
+        ));
+        client.push_reply(status_reply(
+            OperationStatus::Error,
+            false,
+            "40002",
+            "integrity constraint",
+        ));
+        assert_eq!(env.end_tran(SQL_ROLLBACK), SQL_ERROR);
+        assert_eq!(env.diags().records()[0].state_str(), "40002");
+        assert_eq!(third.diags().records()[0].state_str(), "01000");
+        assert_eq!(fourth.diags().records()[0].state_str(), "40002");
+    }
+
+    #[test]
+    fn end_tran_env_skips_a_connection_freed_or_disconnected_during_fan_out() {
+        let (env, client, env_id) = transaction_env(true);
+        let (first, _first_id) = connected_dbc(env_id, 1, true);
+        let (_freed, freed_id) = connected_dbc(env_id, 2, true);
+        let (disconnected, _disconnected_id) = connected_dbc(env_id, 3, true);
+        let freed_raw = freed_id.get();
+        let disconnected_dbc = Arc::clone(&disconnected);
+        client.set_on_request(move |body| {
+            if matches!(body, request::Body::EndTran(_)) {
+                assert_eq!(
+                    handles::free(SQL_HANDLE_DBC, handles::to_handle(freed_raw)),
+                    SQL_SUCCESS
+                );
+                disconnected_dbc.take_connected();
+            }
+        });
+        client.push_reply(operation(true));
+        assert_eq!(env.end_tran(SQL_COMMIT), SQL_SUCCESS);
+        assert_eq!(
+            end_tran_requests(&client),
+            vec![(1, EndTranOperation::Commit as i32)]
+        );
+        assert!(first.diags().is_empty());
+    }
+
+    #[test]
+    fn end_tran_env_need_data_connection_is_hy010_and_continues() {
+        let (env, client, env_id) = transaction_env(true);
+        let (need_data, need_data_id) = connected_dbc(env_id, 1, true);
+        let (other, _other_id) = connected_dbc(env_id, 2, true);
+        let stmt_id = handles::alloc_stmt(need_data_id).expect("stmt");
+        let stmt = handles::get_stmt(stmt_id).expect("stmt");
+        stmt.begin_data_at_execution(crate::odbc::handles::statement::DataAtExecutionState::new(
+            crate::odbc::handles::statement::DataAtExecutionTarget::Direct("select ?".to_owned()),
+            Vec::new(),
+            vec![1],
+        ));
+        client.push_reply(operation(true));
+        assert_eq!(env.end_tran(SQL_COMMIT), SQL_ERROR);
+        assert_eq!(
+            end_tran_requests(&client),
+            vec![(2, EndTranOperation::Commit as i32)]
+        );
+        assert_eq!(need_data.diags().records()[0].state_str(), "HY010");
+        assert!(other.diags().is_empty());
+        assert_eq!(env.diags().records()[0].state_str(), "HY010");
     }
 
     #[path = "../../weak_restore_tests.rs"]

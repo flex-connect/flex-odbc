@@ -217,7 +217,7 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn operation_maps_every_request_body_variant() {
-        let cases: [(Operation, request::Body, &str, bool); 35] = [
+        let cases: [(Operation, request::Body, &str, bool); 36] = [
             (
                 Operation::Hello,
                 request::Body::Hello(Default::default()),
@@ -428,6 +428,12 @@ mod tests {
                 "get_type_info",
                 true,
             ),
+            (
+                Operation::EndTran,
+                request::Body::EndTran(Default::default()),
+                "end_tran",
+                true,
+            ),
         ];
         for (operation, body, name, governed) in cases {
             assert_eq!(Operation::of(&body), operation);
@@ -438,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn operation_governed_partition_is_24_and_11() {
+    fn operation_governed_partition_is_25_and_11() {
         let operations = [
             Operation::Hello,
             Operation::AllocEnv,
@@ -475,13 +481,14 @@ mod tests {
             Operation::SetPos,
             Operation::Enumerate,
             Operation::GetTypeInfo,
+            Operation::EndTran,
         ];
         let governed = operations.iter().filter(|op| op.governed()).count();
-        assert_eq!(governed, 24);
+        assert_eq!(governed, 25);
         assert_eq!(operations.len() - governed, 11);
         let mut names: Vec<&str> = operations.iter().map(|op| op.as_str()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 35);
+        assert_eq!(names.len(), 36);
     }
 }

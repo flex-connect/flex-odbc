@@ -1804,6 +1804,1018 @@ fn end_tran_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env_empty), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
+
+    // ===== Forwarding (ADR 0036 Slice 1) =====
+    drop(_config);
+
+    let get_connect_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetConnectAttr\0") }.expect("SQLGetConnectAttr");
+    let get_info: Symbol<'_, GetInfoFn> =
+        unsafe { library.get(b"SQLGetInfo\0") }.expect("SQLGetInfo");
+    let cancel_handle: Symbol<'_, CancelHandleFn> =
+        unsafe { library.get(b"SQLCancelHandle\0") }.expect("SQLCancelHandle");
+    let bind_parameter: Symbol<'_, BindParameterFn> =
+        unsafe { library.get(b"SQLBindParameter\0") }.expect("SQLBindParameter");
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let env_guard = EnvGuard::new();
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
+    env_guard.set("MOCK_SIDECAR_TRANSACTIONS", "1");
+    for name in [
+        "MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE",
+        "MOCK_SIDECAR_TXN_CAPABLE",
+        "MOCK_SIDECAR_MODE",
+        "MOCK_SIDECAR_SQLSTATE",
+        "MOCK_SIDECAR_MESSAGE",
+        "MOCK_SIDECAR_END_TRAN_NO_DATA",
+        "MOCK_SIDECAR_END_TRAN_UNEXPECTED",
+    ] {
+        env_guard.remove(name);
+    }
+
+    let frames = |line: &'static str| -> usize {
+        std::fs::read_to_string(&report)
+            .unwrap_or_default()
+            .lines()
+            .filter(|candidate| *candidate == line)
+            .count()
+    };
+    let open_env = || -> (SqlHandle, SqlHandle) {
+        let mut env: SqlHandle = std::ptr::null_mut();
+        let mut dbc: SqlHandle = std::ptr::null_mut();
+        // SAFETY: the driver owns whatever it allocates and we free it below.
+        unsafe {
+            assert_eq!(
+                alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        }
+        (env, dbc)
+    };
+    let connect_mock = |dbc: SqlHandle| -> SqlReturn {
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        // SAFETY: live DBC handle; buffers are sized for the call.
+        unsafe {
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            )
+        }
+    };
+    let set_off = |dbc: SqlHandle| -> SqlReturn {
+        // SAFETY: live DBC handle.
+        unsafe {
+            set_connect_attr(
+                dbc,
+                SQL_ATTR_AUTOCOMMIT,
+                SQL_AUTOCOMMIT_OFF as *mut c_void,
+                0,
+            )
+        }
+    };
+    let get_autocommit = |dbc: SqlHandle| -> (SqlReturn, u32) {
+        let mut value: u32 = u32::MAX;
+        let mut length: i32 = 0;
+        // SAFETY: live DBC handle; the output buffer is a SQLUINTEGER.
+        let return_code = unsafe {
+            get_connect_attr(
+                dbc,
+                SQL_ATTR_AUTOCOMMIT,
+                std::ptr::addr_of_mut!(value).cast(),
+                4,
+                &mut length,
+            )
+        };
+        (return_code, value)
+    };
+    let get_info_u16 = |dbc: SqlHandle, info_type: u16| -> (SqlReturn, u16, i16) {
+        let mut value: u16 = u16::MAX;
+        let mut length: i16 = -7;
+        // SAFETY: live DBC handle; the output buffer is a SQLUSMALLINT.
+        let return_code = unsafe {
+            get_info(
+                dbc,
+                info_type,
+                std::ptr::addr_of_mut!(value).cast(),
+                0,
+                &mut length,
+            )
+        };
+        (return_code, value, length)
+    };
+    let get_info_u32 = |dbc: SqlHandle, info_type: u16| -> (SqlReturn, u32, i16) {
+        let mut value: u32 = u32::MAX;
+        let mut length: i16 = -7;
+        // SAFETY: live DBC handle; the output buffer is a SQLUINTEGER.
+        let return_code = unsafe {
+            get_info(
+                dbc,
+                info_type,
+                std::ptr::addr_of_mut!(value).cast(),
+                0,
+                &mut length,
+            )
+        };
+        (return_code, value, length)
+    };
+    let get_dbms_name = |dbc: SqlHandle| -> SqlReturn {
+        let mut value = [0u8; 64];
+        let mut length: i16 = 0;
+        // SAFETY: live DBC handle; the buffer is sized for the name.
+        unsafe {
+            get_info(
+                dbc,
+                17,
+                value.as_mut_ptr().cast(),
+                value.len() as i16,
+                &mut length,
+            )
+        }
+    };
+    let exec_customers = |stmt: SqlHandle| -> SqlReturn {
+        let mut text = b"select customer_id, name from customers order by customer_id\0".to_vec();
+        // SAFETY: live STMT handle; the text is NUL-terminated.
+        unsafe { exec_direct(stmt, text.as_mut_ptr(), -3) }
+    };
+
+    // SAFETY: every call below passes live handles the driver allocated and
+    // buffers sized for the call.
+    unsafe {
+        let _txn_config = DriverConfigFixture::with_sidecar(mock.as_path());
+
+        // --- 17. Capability, attributes, commit/rollback, isolation, autocommit ON no-wire ---
+        {
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+
+            assert_eq!(
+                get_info_u16(dbc, SQL_TXN_CAPABLE),
+                (SQL_SUCCESS, SQL_TC_DML, 2)
+            );
+            let (rc, value, length) = get_info_u32(dbc, SQL_SQL_CONFORMANCE);
+            assert_eq!((rc, value, length), (SQL_SUCCESS, SQL_SC_SQL92_ENTRY, 4));
+            assert_eq!(
+                get_info_u32(dbc, SQL_DEFAULT_TXN_ISOLATION),
+                (SQL_SUCCESS, 0, 4)
+            );
+            assert_eq!(
+                get_info_u32(dbc, SQL_TXN_ISOLATION_OPTION),
+                (SQL_SUCCESS, 0, 4)
+            );
+            assert_eq!(
+                get_info_u16(dbc, SQL_CURSOR_COMMIT_BEHAVIOR),
+                (SQL_SUCCESS, SQL_CB_PRESERVE, 2)
+            );
+            assert_eq!(
+                get_info_u16(dbc, SQL_CURSOR_ROLLBACK_BEHAVIOR),
+                (SQL_SUCCESS, SQL_CB_PRESERVE, 2)
+            );
+
+            assert_eq!(get_autocommit(dbc), (SQL_SUCCESS, SQL_AUTOCOMMIT_ON as u32));
+            let set_before = frames("request set_attribute");
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            assert_eq!(
+                get_autocommit(dbc),
+                (SQL_SUCCESS, SQL_AUTOCOMMIT_OFF as u32)
+            );
+            assert_eq!(frames("request set_attribute"), set_before + 1);
+
+            assert_eq!(
+                set_connect_attr(dbc, SQL_ATTR_AUTOCOMMIT, 7usize as *mut c_void, 0),
+                SQL_ERROR
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HY024"
+            );
+            assert_eq!(
+                get_autocommit(dbc),
+                (SQL_SUCCESS, SQL_AUTOCOMMIT_OFF as u32)
+            );
+
+            assert_eq!(
+                set_connect_attr(
+                    dbc,
+                    SQL_ATTR_TXN_ISOLATION,
+                    SQL_TXN_READ_COMMITTED as *mut c_void,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_connect_attr(
+                    dbc,
+                    SQL_ATTR_TXN_ISOLATION,
+                    SQL_TXN_SERIALIZABLE as *mut c_void,
+                    0,
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HYC00"
+            );
+            assert_eq!(
+                set_connect_attr(dbc, SQL_ATTR_TXN_ISOLATION, 99usize as *mut c_void, 0),
+                SQL_ERROR
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HY024"
+            );
+
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt), SQL_SUCCESS);
+            assert_eq!(
+                set_connect_attr(
+                    dbc,
+                    SQL_ATTR_TXN_ISOLATION,
+                    SQL_TXN_READ_COMMITTED as *mut c_void,
+                    0,
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HY011"
+            );
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+            let end_before = frames("request end_tran");
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_SUCCESS);
+            assert_eq!(frames("request end_tran"), end_before + 1);
+            assert_eq!(
+                diagnostic_return(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                SQL_NO_DATA
+            );
+
+            assert_eq!(exec_customers(stmt), SQL_SUCCESS);
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_ROLLBACK), SQL_SUCCESS);
+            assert_eq!(frames("request end_tran"), end_before + 2);
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_SUCCESS);
+            assert_eq!(frames("request end_tran"), end_before + 3);
+
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, 2), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HY012"
+            );
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, -1), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HY012"
+            );
+            assert_eq!(frames("request end_tran"), end_before + 3);
+
+            assert_eq!(exec_customers(stmt), SQL_SUCCESS);
+            let set_before = frames("request set_attribute");
+            assert_eq!(
+                set_connect_attr(
+                    dbc,
+                    SQL_ATTR_AUTOCOMMIT,
+                    SQL_AUTOCOMMIT_ON as *mut c_void,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(get_autocommit(dbc), (SQL_SUCCESS, SQL_AUTOCOMMIT_ON as u32));
+            assert_eq!(frames("request set_attribute"), set_before + 1);
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_SUCCESS);
+            assert_eq!(frames("request end_tran"), end_before + 3);
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+
+        // --- 18. Cursor and prepared state preserved across forwarded commit/rollback ---
+        {
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt), SQL_SUCCESS);
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_SUCCESS);
+            let mut columns: i16 = 0;
+            assert_eq!(num_result_cols(stmt, &mut columns), SQL_SUCCESS);
+            assert_eq!(columns, 2);
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            let mut value = [0u8; 64];
+            let mut indicator: isize = 0;
+            assert_eq!(
+                get_data(
+                    stmt,
+                    1,
+                    SQL_C_CHAR,
+                    value.as_mut_ptr().cast(),
+                    value.len() as isize,
+                    &mut indicator,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(&value[..2], b"2\0");
+            assert_eq!(indicator, 1);
+            let mut name = [0u8; 64];
+            let mut name_indicator: isize = 0;
+            assert_eq!(
+                get_data(
+                    stmt,
+                    2,
+                    SQL_C_CHAR,
+                    name.as_mut_ptr().cast(),
+                    name.len() as isize,
+                    &mut name_indicator,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(&name[..4], b"Bob\0");
+            assert_eq!(name_indicator, 3);
+            let mut row_count_value: isize = 0;
+            assert_eq!(row_count(stmt, &mut row_count_value), SQL_SUCCESS);
+            assert_eq!(row_count_value, -1);
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+            let mut prepared =
+                b"select customer_id, name from customers order by customer_id\0".to_vec();
+            assert_eq!(prepare(stmt, prepared.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_ROLLBACK), SQL_SUCCESS);
+            assert_eq!(execute(stmt), SQL_SUCCESS);
+            assert_eq!(num_result_cols(stmt, &mut columns), SQL_SUCCESS);
+            assert_eq!(columns, 2);
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_SUCCESS);
+
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+
+        // --- 19. SQL_NEED_DATA HY010 gate (DBC and ENV) ---
+        {
+            let (env, dbc_a) = open_env();
+            let mut dbc_b: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc_b), SQL_SUCCESS);
+            assert_eq!(connect_mock(dbc_a), SQL_SUCCESS);
+            assert_eq!(connect_mock(dbc_b), SQL_SUCCESS);
+            assert_eq!(set_off(dbc_a), SQL_SUCCESS);
+            assert_eq!(set_off(dbc_b), SQL_SUCCESS);
+
+            let mut stmt_a: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc_a, &mut stmt_a), SQL_SUCCESS);
+            let mut indicator: isize = SQL_DATA_AT_EXEC;
+            assert_eq!(
+                bind_parameter(
+                    stmt_a,
+                    1,
+                    SQL_PARAM_INPUT,
+                    SQL_C_CHAR,
+                    SQL_VARCHAR,
+                    10,
+                    0,
+                    std::ptr::dangling_mut::<c_void>(),
+                    0,
+                    &mut indicator,
+                ),
+                SQL_SUCCESS
+            );
+            let mut need_data_text = b"select name from customers where customer_id = ?\0".to_vec();
+            assert_eq!(
+                exec_direct(stmt_a, need_data_text.as_mut_ptr(), -3),
+                SQL_NEED_DATA
+            );
+
+            let end_before = frames("request end_tran");
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc_a, SQL_COMMIT), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc_a),
+                *b"HY010"
+            );
+            assert_eq!(frames("request end_tran"), end_before);
+
+            let mut stmt_b: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc_b, &mut stmt_b), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt_b), SQL_SUCCESS);
+            assert_eq!(close_cursor(stmt_b), SQL_SUCCESS);
+
+            assert_eq!(end_tran(SQL_HANDLE_ENV, env, SQL_COMMIT), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_ENV, env),
+                *b"HY010"
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc_a),
+                *b"HY010"
+            );
+            assert_eq!(frames("request end_tran"), end_before + 1);
+
+            assert_eq!(cancel_handle(SQL_HANDLE_STMT, stmt_a), SQL_SUCCESS);
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc_a, SQL_COMMIT), SQL_SUCCESS);
+            assert_eq!(frames("request end_tran"), end_before + 2);
+
+            assert_eq!(free(SQL_HANDLE_STMT, stmt_a), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_STMT, stmt_b), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc_a), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc_b), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc_a), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc_b), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+
+        // --- 20. ENV fan-out order, skip set, and no-eligible ---
+        {
+            let (env, dbc_a) = open_env();
+            let mut dbc_b: SqlHandle = std::ptr::null_mut();
+            let mut dbc_c: SqlHandle = std::ptr::null_mut();
+            let mut dbc_d: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc_b), SQL_SUCCESS);
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc_c), SQL_SUCCESS);
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc_d), SQL_SUCCESS);
+            assert_eq!(connect_mock(dbc_a), SQL_SUCCESS);
+            assert_eq!(connect_mock(dbc_b), SQL_SUCCESS);
+            assert_eq!(connect_mock(dbc_c), SQL_SUCCESS);
+            assert_eq!(set_off(dbc_a), SQL_SUCCESS);
+            assert_eq!(set_off(dbc_b), SQL_SUCCESS);
+
+            let mut stmt_a: SqlHandle = std::ptr::null_mut();
+            let mut stmt_b: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc_a, &mut stmt_a), SQL_SUCCESS);
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc_b, &mut stmt_b), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt_a), SQL_SUCCESS);
+            assert_eq!(close_cursor(stmt_a), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt_b), SQL_SUCCESS);
+            assert_eq!(close_cursor(stmt_b), SQL_SUCCESS);
+
+            let end_before = frames("request end_tran");
+            assert_eq!(end_tran(SQL_HANDLE_ENV, env, SQL_COMMIT), SQL_SUCCESS);
+            assert_eq!(frames("request end_tran"), end_before + 2);
+            assert_eq!(
+                diagnostic_return(*get_diag_rec, SQL_HANDLE_ENV, env),
+                SQL_NO_DATA
+            );
+
+            assert_eq!(free(SQL_HANDLE_STMT, stmt_a), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_STMT, stmt_b), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc_a), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc_b), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc_c), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc_d), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc_c), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc_b), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc_a), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+        {
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            let end_before = frames("request end_tran");
+            assert_eq!(end_tran(SQL_HANDLE_ENV, env, SQL_COMMIT), SQL_SUCCESS);
+            assert_eq!(frames("request end_tran"), end_before);
+            assert_eq!(
+                diagnostic_return(*get_diag_rec, SQL_HANDLE_ENV, env),
+                SQL_NO_DATA
+            );
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+
+        // --- 21. ENV failure reply (all eligible fail; each DBC keeps its diagnostic) ---
+        {
+            env_guard.set("MOCK_SIDECAR_MODE", "end-tran-fail");
+            env_guard.set("MOCK_SIDECAR_SQLSTATE", "40001");
+            env_guard.set("MOCK_SIDECAR_MESSAGE", "transaction conflict");
+            let (env, dbc_a) = open_env();
+            let mut dbc_b: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc_b), SQL_SUCCESS);
+            assert_eq!(connect_mock(dbc_a), SQL_SUCCESS);
+            assert_eq!(connect_mock(dbc_b), SQL_SUCCESS);
+            assert_eq!(set_off(dbc_a), SQL_SUCCESS);
+            assert_eq!(set_off(dbc_b), SQL_SUCCESS);
+            let mut stmt_a: SqlHandle = std::ptr::null_mut();
+            let mut stmt_b: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc_a, &mut stmt_a), SQL_SUCCESS);
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc_b, &mut stmt_b), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt_a), SQL_SUCCESS);
+            assert_eq!(close_cursor(stmt_a), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt_b), SQL_SUCCESS);
+            assert_eq!(close_cursor(stmt_b), SQL_SUCCESS);
+
+            let end_before = frames("request end_tran");
+            assert_eq!(end_tran(SQL_HANDLE_ENV, env, SQL_COMMIT), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_ENV, env),
+                *b"40001"
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc_a),
+                *b"40001"
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc_b),
+                *b"40001"
+            );
+            assert_eq!(frames("request end_tran"), end_before + 2);
+
+            assert_eq!(disconnect(dbc_a), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc_a),
+                *b"25000"
+            );
+            assert_eq!(disconnect(dbc_b), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc_b),
+                *b"25000"
+            );
+
+            assert_eq!(free(SQL_HANDLE_STMT, stmt_a), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_STMT, stmt_b), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc_a), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc_b), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+            env_guard.remove("MOCK_SIDECAR_MODE");
+            env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+            env_guard.remove("MOCK_SIDECAR_MESSAGE");
+        }
+
+        // --- 22. Failure reply mapping (40001, HYC00, empty SQLSTATE -> HY000) ---
+        for (sqlstate, completion, expected) in [
+            ("40001", SQL_COMMIT, *b"40001"),
+            ("HYC00", SQL_ROLLBACK, *b"HYC00"),
+            ("", SQL_COMMIT, *b"HY000"),
+        ] {
+            env_guard.set("MOCK_SIDECAR_MODE", "end-tran-fail");
+            env_guard.set("MOCK_SIDECAR_SQLSTATE", sqlstate);
+            env_guard.set("MOCK_SIDECAR_MESSAGE", "transaction conflict");
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt), SQL_SUCCESS);
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, completion), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                expected,
+                "SQLSTATE {sqlstate:?}"
+            );
+            if sqlstate == "40001" {
+                let message = diagnostic_message(*get_diag_rec, SQL_HANDLE_DBC, dbc);
+                assert!(
+                    message
+                        .windows(b"transaction conflict".len())
+                        .any(|window| window == b"transaction conflict"),
+                    "message: {:?}",
+                    String::from_utf8_lossy(&message)
+                );
+            }
+            if !sqlstate.is_empty() {
+                assert_eq!(disconnect(dbc), SQL_ERROR);
+                assert_eq!(
+                    diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                    *b"25000"
+                );
+            }
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+        env_guard.remove("MOCK_SIDECAR_MESSAGE");
+
+        // --- 23. NO_DATA and unexpected reply -> HY000, session usable ---
+        for (name, value) in [
+            ("MOCK_SIDECAR_END_TRAN_NO_DATA", "1"),
+            ("MOCK_SIDECAR_END_TRAN_UNEXPECTED", "1"),
+        ] {
+            env_guard.set(name, value);
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt), SQL_SUCCESS);
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HY000",
+                "{name}"
+            );
+            assert_eq!(get_dbms_name(dbc), SQL_SUCCESS, "{name}: session usable");
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+            env_guard.remove(name);
+        }
+
+        // --- 24. Timeout HYT01, session usable ---
+        {
+            env_guard.set("MOCK_SIDECAR_MODE", "hang-end-tran");
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(
+                set_connect_attr(
+                    dbc,
+                    SQL_ATTR_CONNECTION_TIMEOUT,
+                    std::ptr::dangling_mut::<c_void>(),
+                    0
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt), SQL_SUCCESS);
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HYT01"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            assert_eq!(get_dbms_name(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+            env_guard.remove("MOCK_SIDECAR_MODE");
+        }
+
+        // --- 25. Cancel HY008, mirror unchanged ---
+        {
+            env_guard.set("MOCK_SIDECAR_MODE", "cancel-end-tran");
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt), SQL_SUCCESS);
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+            let end_before = frames("request end_tran");
+            let end_tran_fn = *end_tran;
+            let dbc_token = dbc as usize;
+            let handle = std::thread::spawn(move || {
+                end_tran_fn(SQL_HANDLE_DBC, dbc_token as SqlHandle, SQL_COMMIT)
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while frames("request end_tran") == end_before {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the end_tran request never reached the mock"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(cancel_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(handle.join().expect("end_tran thread"), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HY008"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            assert_eq!(
+                get_autocommit(dbc),
+                (SQL_SUCCESS, SQL_AUTOCOMMIT_OFF as u32)
+            );
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+            env_guard.remove("MOCK_SIDECAR_MODE");
+        }
+        {
+            env_guard.set("MOCK_SIDECAR_MODE", "end-tran-fail");
+            env_guard.set("MOCK_SIDECAR_SQLSTATE", "HY008");
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt), SQL_SUCCESS);
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HY008"
+            );
+            assert_eq!(
+                get_autocommit(dbc),
+                (SQL_SUCCESS, SQL_AUTOCOMMIT_OFF as u32)
+            );
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+            env_guard.remove("MOCK_SIDECAR_MODE");
+            env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+        }
+
+        // --- 26. Transport failure 08007, sidecar shut down ---
+        {
+            env_guard.set("MOCK_SIDECAR_MODE", "die-after-execute");
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            let mut prepared =
+                b"select customer_id, name from customers order by customer_id\0".to_vec();
+            assert_eq!(prepare(stmt, prepared.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(execute(stmt), SQL_SUCCESS);
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"08007"
+            );
+            assert_eq!(get_dbms_name(dbc), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"08S01"
+            );
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+            env_guard.remove("MOCK_SIDECAR_MODE");
+        }
+
+        drop(_txn_config);
+
+        // --- 27 (host-only). Config-failed ENV skips the gate; existing 08S01 ---
+        {
+            let _failed_config = DriverConfigFixture::unusable();
+            let (env, dbc) = config_failed_handles(*alloc, *set_env_attr);
+            assert_eq!(
+                set_connect_attr(
+                    dbc,
+                    SQL_ATTR_AUTOCOMMIT,
+                    SQL_AUTOCOMMIT_OFF as *mut c_void,
+                    0,
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"08S01"
+            );
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+
+        let _default_config = DriverConfigFixture::with_sidecar(mock.as_path());
+        env_guard.remove("MOCK_SIDECAR_TRANSACTIONS");
+
+        // --- 27. Capability-absent fallback unchanged (default mock) ---
+        {
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(
+                get_info_u16(dbc, SQL_TXN_CAPABLE),
+                (SQL_SUCCESS, SQL_TC_NONE, 2)
+            );
+            let set_before = frames("request set_attribute");
+            assert_eq!(set_off(dbc), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HYC00"
+            );
+            assert_eq!(frames("request set_attribute"), set_before);
+            assert_eq!(get_autocommit(dbc), (SQL_SUCCESS, SQL_AUTOCOMMIT_ON as u32));
+            let end_before = frames("request end_tran");
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_SUCCESS);
+            assert_eq!(frames("request end_tran"), end_before);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+        {
+            let (env, dbc) = open_env();
+            let set_before = frames("request set_attribute");
+            assert_eq!(set_off(dbc), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HYC00"
+            );
+            assert_eq!(frames("request set_attribute"), set_before);
+            assert_eq!(get_autocommit(dbc), (SQL_SUCCESS, SQL_AUTOCOMMIT_ON as u32));
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+
+        // --- 28. Bit 23 without bit 19 (contract-violating fixture) ---
+        {
+            env_guard.set("MOCK_SIDECAR_TRANSACTIONS", "1");
+            env_guard.set("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE", "1");
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(
+                get_info_u16(dbc, SQL_TXN_CAPABLE),
+                (SQL_SUCCESS, SQL_TC_NONE, 2)
+            );
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt), SQL_SUCCESS);
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            let end_before = frames("request end_tran");
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_SUCCESS);
+            assert_eq!(frames("request end_tran"), end_before + 1);
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+            env_guard.remove("MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE");
+        }
+
+        // --- 29. Bit 19 without bit 23 (contract-violating fixture) ---
+        {
+            env_guard.remove("MOCK_SIDECAR_TRANSACTIONS");
+            env_guard.set("MOCK_SIDECAR_TXN_CAPABLE", "1");
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(
+                get_info_u16(dbc, SQL_TXN_CAPABLE),
+                (SQL_SUCCESS, SQL_TC_DML, 2)
+            );
+            let set_before = frames("request set_attribute");
+            assert_eq!(set_off(dbc), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HYC00"
+            );
+            assert_eq!(frames("request set_attribute"), set_before);
+            let end_before = frames("request end_tran");
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_SUCCESS);
+            assert_eq!(frames("request end_tran"), end_before);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+            env_guard.remove("MOCK_SIDECAR_TXN_CAPABLE");
+        }
+
+        // --- 30. Disconnect with an active transaction (25000), other failure 01002, timeout HYT01 ---
+        env_guard.set("MOCK_SIDECAR_TRANSACTIONS", "1");
+        {
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"25000"
+            );
+            let message = diagnostic_message(*get_diag_rec, SQL_HANDLE_DBC, dbc);
+            assert!(
+                message
+                    .windows(b"incomplete transaction".len())
+                    .any(|window| window == b"incomplete transaction"),
+                "message: {:?}",
+                String::from_utf8_lossy(&message)
+            );
+            assert_eq!(
+                get_autocommit(dbc),
+                (SQL_SUCCESS, SQL_AUTOCOMMIT_OFF as u32)
+            );
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"25000"
+            );
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+        {
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt), SQL_SUCCESS);
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"25000"
+            );
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_ROLLBACK), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+        {
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt), SQL_SUCCESS);
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(
+                set_connect_attr(
+                    dbc,
+                    SQL_ATTR_AUTOCOMMIT,
+                    SQL_AUTOCOMMIT_ON as *mut c_void,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+        {
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+        {
+            env_guard.set("MOCK_SIDECAR_MODE", "disconnect-fail");
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(exec_customers(stmt), SQL_SUCCESS);
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS_WITH_INFO);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"01002"
+            );
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"08003"
+            );
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+            env_guard.remove("MOCK_SIDECAR_MODE");
+        }
+        {
+            env_guard.set("MOCK_SIDECAR_MODE", "hang-disconnect");
+            let (env, dbc) = open_env();
+            assert_eq!(connect_mock(dbc), SQL_SUCCESS);
+            assert_eq!(set_off(dbc), SQL_SUCCESS);
+            assert_eq!(
+                set_connect_attr(
+                    dbc,
+                    SQL_ATTR_CONNECTION_TIMEOUT,
+                    std::ptr::dangling_mut::<c_void>(),
+                    0
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(disconnect(dbc), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HYT01"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            assert_eq!(
+                set_connect_attr(dbc, SQL_ATTR_CONNECTION_TIMEOUT, 10usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+            env_guard.remove("MOCK_SIDECAR_MODE");
+        }
+    }
 }
 
 #[test]

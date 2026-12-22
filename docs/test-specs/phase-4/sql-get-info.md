@@ -1509,14 +1509,17 @@ disconnect), and an override does not relax that.
 - The bit is a reporting gate: a sidecar advertises
   `supports_txn_capable = true` only when it answers `get_info` InfoType 46
   with the connection's true `SQL_TXN_CAPABLE` value.
-- A real sidecar must not advertise a non-`NONE` value until the H2
-  transaction-policy ADR forwards transaction control (autocommit OFF,
-  commit, rollback).
+- A real sidecar must not advertise a non-`NONE` value unless it also
+  advertises `HelloResponse.supports_transactions` (bit 23, ADR 0036) and
+  implements the transaction contract (autocommit OFF, commit, rollback, and
+  the `25000` disconnect rule). ADR 0036 Slice 1 lands that forwarding; the
+  execution gate is bit 23 alone.
 - An autocommit-only sidecar either leaves the bit false (host fallback
   `SQL_TC_NONE`) or advertises it and answers `SQL_TC_NONE`.
-- The host does not add an execution guard: it validates 0-4 and trusts the
-  capability contract, as for every other hello bit. The H2 transaction-policy
-  ADR owns any execution gate.
+- The host does not add an execution guard to `SQL_TXN_CAPABLE`: it validates
+  0-4 and trusts the capability contract, as for every other hello bit. The
+  execution gate is `HelloResponse.supports_transactions` (bit 23), which is
+  independent of this reporting bit.
 
 ### Mock fixture switches (Slice 1)
 
@@ -1525,7 +1528,9 @@ disconnect), and an override does not relax that.
   default 0 is `SQL_TC_NONE`, matching the mock's autocommit-only attribute
   policy. A non-zero value is an internal fixture mode, not a conforming
   deployment, and deliberately does not change the attribute policy or
-  InfoType 72.
+  InfoType 72. With `MOCK_SIDECAR_TRANSACTIONS=1` (ADR 0036) the default is
+  `SQL_TC_DML` (1) and the mock advertises `supports_transactions` when the
+  host sent the request bit.
 - `MOCK_SIDECAR_TXN_CAPABLE_FAIL_SQLSTATE=<state>` with optional
   `MOCK_SIDECAR_TXN_CAPABLE_FAIL_MESSAGE` returns a failure reply with that
   SQLSTATE.

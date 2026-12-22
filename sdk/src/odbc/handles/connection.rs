@@ -4,12 +4,18 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use flex_odbc_proto::{DisconnectRequest, FreeConnectRequest, request, set_attribute_request};
+use flex_odbc_proto::{
+    DisconnectRequest, EndTranOperation, EndTranRequest, FreeConnectRequest, request, response,
+    set_attribute_request,
+};
 
 use crate::oauth::ConnectCancel;
 use crate::oauth::cache::{CacheKey, TokenCache};
+use crate::odbc::attributes::AutocommitMirror;
 use crate::odbc::auth::RefreshContext;
 use crate::odbc::diag::{DiagSink, SqlState};
+use crate::odbc::error::finish_dbc;
+use crate::odbc::response::{map_end_tran_reply, request_failure};
 use crate::odbc::sql_normalize::{Normalizer, SqlDialect};
 use crate::odbc::{
     SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
@@ -192,6 +198,23 @@ impl Connection {
         self.capabilities().supports_raw_sql
     }
 
+    /// Whether the bound session's sidecar advertised transaction execution
+    /// (`HelloResponse.supports_transactions`, bit 23 alone; ADR 0036).
+    pub(crate) fn transaction_capable(&self) -> bool {
+        self.capabilities().supports_transactions
+    }
+
+    /// Whether any live statement on this connection is in `SQL_NEED_DATA`.
+    pub(crate) fn has_pending_need_data(&self) -> bool {
+        let statements: Vec<Weak<Statement>> =
+            self.statements.lock_recover().values().cloned().collect();
+        statements.into_iter().any(|weak| {
+            weak.upgrade().is_some_and(|stmt| {
+                super::is_live(stmt.handle().get()) && stmt.has_data_at_execution()
+            })
+        })
+    }
+
     /// The bound session's unimplemented functions.
     #[cfg(test)]
     pub(crate) fn unimplemented_functions(&self) -> Vec<String> {
@@ -342,6 +365,7 @@ impl Connection {
     /// discard their replies and run under the fixed teardown deadline, not the
     /// DBC connection timeout.
     pub(crate) fn release(&self) {
+        self.attributes.reset_autocommit();
         self.clear_dbms_cache();
         self.clear_pre_connect_attributes();
         if self.connection_id().get() == 0 {
@@ -423,10 +447,12 @@ impl Connection {
 
     /// `SQLEndTran` for a connection scope.
     ///
-    /// The host is autocommit-only, so a connected connection has no active
-    /// transaction and either valid `CompletionType` is a documented no-op
-    /// success. A never-connected or disconnected connection is `08003`; an
-    /// invalid completion type is `HY012` and is checked first.
+    /// Validation order: `CompletionType` (`HY012`), connected (`08003`), a
+    /// statement in `SQL_NEED_DATA` (`HY010`). A connection whose sidecar is
+    /// not transaction-capable, or whose autocommit mirror is `On`, is the
+    /// shipped local no-op success. Otherwise the commit or rollback is
+    /// forwarded as `end_tran` on the connection-scoped request path under
+    /// `SQL_ATTR_CONNECTION_TIMEOUT` (ADR 0036).
     pub fn end_tran(&self, completion_type: SQLSMALLINT) -> SQLRETURN {
         if completion_type != SQL_COMMIT && completion_type != SQL_ROLLBACK {
             self.diags.set(
@@ -441,8 +467,58 @@ impl Connection {
                 .set(SqlState::ConnectionNotOpen, 0, "Connection not open");
             return SQL_ERROR;
         }
-        self.diags.clear();
-        SQL_SUCCESS
+        if self.has_pending_need_data() {
+            self.diags.set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: a statement is in SQL_NEED_DATA",
+            );
+            return SQL_ERROR;
+        }
+        if !self.transaction_capable() || self.attributes.autocommit() == AutocommitMirror::On {
+            self.diags.clear();
+            return SQL_SUCCESS;
+        }
+        self.forward_end_tran(completion_type)
+    }
+
+    /// Send `end_tran` for a manual-commit connection and map the reply with
+    /// the dedicated ADR 0036 mapping.
+    fn forward_end_tran(&self, completion_type: SQLSMALLINT) -> SQLRETURN {
+        let operation = if completion_type == SQL_COMMIT {
+            EndTranOperation::Commit
+        } else {
+            EndTranOperation::Rollback
+        };
+        let deadline = self.attributes.connection_timeout();
+        match self.env.request_with_refresh(
+            self,
+            |connection_id| {
+                request::Body::EndTran(EndTranRequest {
+                    connection_id,
+                    operation: operation as i32,
+                })
+            },
+            deadline,
+        ) {
+            Ok(response::Body::Operation(reply)) => map_end_tran_reply(&self.diags, &reply),
+            Ok(_) => {
+                self.diags
+                    .unexpected_reply(SqlState::GeneralError, "end_tran");
+                SQL_ERROR
+            }
+            Err(error) => finish_dbc(
+                &self.diags,
+                &self.env,
+                self,
+                Err(request_failure(
+                    error,
+                    SqlState::ConnectionTimeoutExpired,
+                    SqlState::ConnectionFailureDuringTransaction,
+                    " during end_tran",
+                )),
+            ),
+        }
     }
 
     /// The cached `(SQL_DBMS_NAME, SQL_DBMS_VER)` pair, if both have been
@@ -511,9 +587,92 @@ impl Drop for ConnectWindowGuard<'_> {
 #[cfg(test)]
 mod tests {
     use super::Connection;
+    use crate::error::IpcError;
+    use crate::odbc::attributes::AutocommitMirror;
     use crate::odbc::handles::env::Environment;
     use crate::odbc::handles::ids::{DbcId, WireConnId};
+    use crate::odbc::handles::statement::{DataAtExecutionState, DataAtExecutionTarget};
+    use crate::odbc::handles::{self, EnvReady};
+    use crate::odbc::{
+        SQL_AUTOCOMMIT_OFF, SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
+    };
+    use crate::sidecar::SidecarConnector;
+    use crate::sidecar::test_support::{FakeSidecarClient, FakeSidecarConnector};
+    use crate::transport::GrpcClientPlan;
+    use flex_odbc_proto::{
+        EndTranOperation, HelloResponse, OperationResponse, OperationStatus, request, response,
+    };
     use std::sync::Arc;
+
+    fn plan() -> GrpcClientPlan {
+        GrpcClientPlan {
+            uri_host: "127.0.0.1".to_owned(),
+            port: 443,
+            server_name: "localhost".to_owned(),
+            loopback: true,
+            cert_pem: None,
+            key_pem: None,
+            token: None,
+            token_property: None,
+            idle_timeout: None,
+            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
+            pin: None,
+            launch: None,
+        }
+    }
+
+    fn connected_dbc(
+        supports_transactions: bool,
+    ) -> (
+        Arc<Connection>,
+        Arc<FakeSidecarClient>,
+        handles::EnvId,
+        handles::DbcId,
+    ) {
+        let client = Arc::new(FakeSidecarClient::new());
+        client.push_reply(response::Body::Hello(HelloResponse {
+            version: crate::ipc::PROTOCOL_VERSION,
+            supports_transactions,
+            ..Default::default()
+        }));
+        client.push_reply(response::Body::Operation(OperationResponse {
+            success: true,
+            ..Default::default()
+        }));
+        let connector: Arc<dyn SidecarConnector> =
+            Arc::new(FakeSidecarConnector::new(client.clone()));
+        let env_id = handles::alloc_env_with_connector(connector);
+        let env = handles::env_object(env_id).expect("env");
+        assert_eq!(
+            env.establish_with_plan(plan()).expect("establish"),
+            EnvReady::Connected
+        );
+        let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(1)).expect("dbc");
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        dbc.mark_connected();
+        (dbc, client, env_id, dbc_id)
+    }
+
+    fn end_tran_requests(client: &FakeSidecarClient) -> Vec<(u64, i32)> {
+        client
+            .requests()
+            .into_iter()
+            .filter_map(|(_, body)| match body {
+                request::Body::EndTran(end_tran) => {
+                    Some((end_tran.connection_id, end_tran.operation))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn operation(status: OperationStatus, success: bool) -> response::Body {
+        response::Body::Operation(OperationResponse {
+            success,
+            status: status as i32,
+            ..Default::default()
+        })
+    }
 
     #[test]
     fn dbms_cache_set_reuse_and_clear() {
@@ -537,5 +696,133 @@ mod tests {
 
         connection.clear_dbms_cache();
         assert_eq!(connection.cached_dbms(), None);
+    }
+
+    #[test]
+    fn end_tran_is_a_local_noop_without_the_execution_capability_or_with_mirror_on() {
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(false);
+        dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
+        assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_SUCCESS);
+        assert!(end_tran_requests(&client).is_empty());
+
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(true);
+        assert_eq!(dbc.attributes().autocommit(), AutocommitMirror::On);
+        assert_eq!(dbc.end_tran(SQL_ROLLBACK), SQL_SUCCESS);
+        assert!(end_tran_requests(&client).is_empty());
+    }
+
+    #[test]
+    fn end_tran_forwards_commit_and_rollback_when_capable_and_manual_commit() {
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(true);
+        dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
+        client.push_reply(operation(OperationStatus::Success, true));
+        assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_SUCCESS);
+        client.push_reply(operation(OperationStatus::Success, true));
+        assert_eq!(dbc.end_tran(SQL_ROLLBACK), SQL_SUCCESS);
+        assert_eq!(
+            end_tran_requests(&client),
+            vec![
+                (1, EndTranOperation::Commit as i32),
+                (1, EndTranOperation::Rollback as i32),
+            ]
+        );
+    }
+
+    #[test]
+    fn end_tran_forwards_when_the_mirror_is_unknown() {
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(true);
+        dbc.attributes().record_autocommit_unknown();
+        client.push_reply(operation(OperationStatus::Success, true));
+        assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_SUCCESS);
+        assert_eq!(end_tran_requests(&client).len(), 1);
+    }
+
+    #[test]
+    fn end_tran_maps_warning_and_failure_replies() {
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(true);
+        dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
+        client.push_reply(operation(OperationStatus::SuccessWithInfo, true));
+        assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_SUCCESS_WITH_INFO);
+        assert_eq!(dbc.diags().records()[0].state_str(), "01000");
+
+        client.push_reply(response::Body::Operation(OperationResponse {
+            success: false,
+            status: OperationStatus::Error as i32,
+            sql_state: "40001".to_owned(),
+            error_message: "conflict".to_owned(),
+            ..Default::default()
+        }));
+        assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_ERROR);
+        assert_eq!(dbc.diags().records()[0].state_str(), "40001");
+    }
+
+    #[test]
+    fn end_tran_unexpected_reply_is_hy000() {
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(true);
+        dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
+        client.push_reply(response::Body::Attribute(Default::default()));
+        assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_ERROR);
+        assert_eq!(dbc.diags().records()[0].state_str(), "HY000");
+    }
+
+    #[test]
+    fn end_tran_maps_timeout_cancel_and_transport_failures() {
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(true);
+        dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
+
+        client.push_failure(IpcError::Timeout { deadline_ms: 1 });
+        assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_ERROR);
+        assert_eq!(dbc.diags().records()[0].state_str(), "HYT01");
+
+        client.push_failure(IpcError::Cancelled);
+        assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_ERROR);
+        assert_eq!(dbc.diags().records()[0].state_str(), "HY008");
+
+        client.push_failure(IpcError::Closed);
+        assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_ERROR);
+        assert_eq!(dbc.diags().records()[0].state_str(), "08007");
+        assert_eq!(client.shutdown_count(), 1);
+    }
+
+    #[test]
+    fn end_tran_validates_completion_type_and_connection_state() {
+        let (dbc, client, _env_id, _dbc_id) = connected_dbc(true);
+        dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
+        assert_eq!(dbc.end_tran(2), SQL_ERROR);
+        assert_eq!(dbc.diags().records()[0].state_str(), "HY012");
+        assert!(end_tran_requests(&client).is_empty());
+
+        let (unconnected, client, _env_id, _dbc_id) = connected_dbc(true);
+        unconnected.take_connected();
+        unconnected
+            .attributes()
+            .record_autocommit(SQL_AUTOCOMMIT_OFF);
+        assert_eq!(unconnected.end_tran(SQL_COMMIT), SQL_ERROR);
+        assert_eq!(unconnected.diags().records()[0].state_str(), "08003");
+        assert!(end_tran_requests(&client).is_empty());
+    }
+
+    #[test]
+    fn end_tran_is_hy010_while_a_statement_is_in_need_data() {
+        let (dbc, client, _env_id, dbc_id) = connected_dbc(true);
+        dbc.attributes().record_autocommit(SQL_AUTOCOMMIT_OFF);
+        let stmt_id = handles::alloc_stmt(dbc_id).expect("stmt");
+        let stmt = handles::get_stmt(stmt_id).expect("stmt");
+        stmt.begin_data_at_execution(DataAtExecutionState::new(
+            DataAtExecutionTarget::Direct("select ?".to_owned()),
+            Vec::new(),
+            vec![1],
+        ));
+        assert_eq!(dbc.end_tran(SQL_COMMIT), SQL_ERROR);
+        assert_eq!(dbc.diags().records()[0].state_str(), "HY010");
+        assert!(end_tran_requests(&client).is_empty());
+    }
+
+    #[test]
+    fn transaction_capability_uses_bit_23_alone() {
+        let (dbc, _client, _env_id, _dbc_id) = connected_dbc(true);
+        assert!(dbc.transaction_capable());
+        let (dbc, _client, _env_id, _dbc_id) = connected_dbc(false);
+        assert!(!dbc.transaction_capable());
     }
 }

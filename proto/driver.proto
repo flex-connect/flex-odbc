@@ -76,6 +76,9 @@ message Request {
         // Backend-owned SQL type catalog (ADR 0026). Sent only when the
         // sidecar advertised `HelloResponse.supports_type_info`.
         GetTypeInfoRequest get_type_info = 44;
+        // Commit or roll back a connection's transaction (ADR 0036). Sent only
+        // when the sidecar advertised `HelloResponse.supports_transactions`.
+        EndTranRequest end_tran = 45;
     }
 }
 
@@ -113,6 +116,7 @@ message HelloRequest {
     bool supports_certificate_auth = 14; // the host can send CertificateAuth
     bool supports_get_info_advertisement = 15; // the host reads HelloResponse.get_info_values (ADR 0028)
     bool supports_parameter_arrays = 16; // the host can send Parameter.values (ADR 0029)
+    bool supports_transactions = 17; // the host can send EndTranRequest (ADR 0036)
 }
 
 message HelloResponse {
@@ -141,6 +145,7 @@ message HelloResponse {
     bool supports_get_info_advertisement = 20; // the sidecar populates get_info_values (ADR 0028)
     repeated GetInfoValue get_info_values = 21; // environment-scoped SQLGetInfo values (ADR 0028)
     bool supports_parameter_arrays = 22; // the sidecar can execute Parameter.values and return parameter_rows (ADR 0029)
+    bool supports_transactions = 23; // the sidecar can answer EndTranRequest (ADR 0036)
 }
 
 // Out-of-band cancellation of one in-flight data request (ADR 0002).

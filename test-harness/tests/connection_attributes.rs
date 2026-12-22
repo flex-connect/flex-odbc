@@ -74,6 +74,15 @@ fn report_count(report: &str, line: &str) -> usize {
         .count()
 }
 
+fn end_tran(
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    completion_type: SQLSMALLINT,
+) -> SQLRETURN {
+    // SAFETY: the handle is live and the completion type is passed by value.
+    unsafe { SQLEndTran(handle_type, handle, completion_type) }
+}
+
 #[test]
 fn connection_attributes() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
@@ -714,5 +723,157 @@ fn connection_attributes_invalid_handles() {
         SQL_INVALID_HANDLE
     );
 
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// Transaction mode (ADR 0036): the mock advertises `supports_transactions`,
+/// accepts `SQL_AUTOCOMMIT_OFF`, opens a transaction on execute, and answers
+/// `25000` on disconnect until `SQLEndTran` ends it.
+#[test]
+fn connection_attributes_transaction_mode() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_env("MOCK_SIDECAR_TRANSACTIONS", "1");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+
+    // The transaction capability is advertised and SQL_TXN_CAPABLE reports DML.
+    let (return_code, buffer, _) = get_info(
+        dbc,
+        SQL_TXN_CAPABLE,
+        std::mem::size_of::<SQLUSMALLINT>() as SQLSMALLINT,
+        false,
+    );
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(
+        SQLUSMALLINT::from_ne_bytes([buffer[0], buffer[1]]),
+        SQL_TC_DML
+    );
+
+    // Autocommit defaults to ON and can be switched OFF in transaction mode.
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_AUTOCOMMIT),
+        (SQL_SUCCESS, SQL_AUTOCOMMIT_ON as SQLUINTEGER)
+    );
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_AUTOCOMMIT),
+        (SQL_SUCCESS, SQL_AUTOCOMMIT_OFF as SQLUINTEGER)
+    );
+
+    // READ_COMMITTED is accepted; the other defined levels are HYC00.
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_TXN_ISOLATION, SQL_TXN_READ_COMMITTED),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_TXN_ISOLATION),
+        (SQL_SUCCESS, SQL_TXN_READ_COMMITTED as SQLUINTEGER)
+    );
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_TXN_ISOLATION, SQL_TXN_SERIALIZABLE),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "serializable isolation");
+
+    // With no transaction open, SQLEndTran is a forwarded success.
+    assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_SUCCESS);
+
+    // A successful execute in manual-commit mode opens a transaction.
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    let mut query = b"select customer_id from customers\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+
+    // Isolation cannot change while a transaction is open.
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_TXN_ISOLATION, SQL_TXN_READ_COMMITTED),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY011", "isolation in transaction");
+
+    // Disconnect with an incomplete transaction is 25000 and keeps the
+    // connection open.
+    assert_eq!(disconnect(dbc), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "25000", "incomplete transaction");
+    assert!(
+        diagnostics(SQL_HANDLE_DBC, dbc).contains("An incomplete transaction is active"),
+        "the sidecar's message is reported"
+    );
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_CONNECTION_DEAD),
+        (SQL_SUCCESS, SQL_CD_FALSE as SQLUINTEGER)
+    );
+
+    // Rollback ends the transaction; disconnect then succeeds.
+    assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_ROLLBACK), SQL_SUCCESS);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+    // Reconnect: the successful disconnect reset autocommit to ON.
+    connect_dbc(dbc);
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_AUTOCOMMIT),
+        (SQL_SUCCESS, SQL_AUTOCOMMIT_ON as SQLUINTEGER)
+    );
+
+    // Switching autocommit ON commits the open transaction.
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF),
+        SQL_SUCCESS
+    );
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    let mut query = b"select customer_id from customers\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_ON),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_AUTOCOMMIT),
+        (SQL_SUCCESS, SQL_AUTOCOMMIT_ON as SQLUINTEGER)
+    );
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+    // A bad completion type is HY012; an ENV with no eligible connection is a
+    // local success.
+    assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, 99), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY012", "bad completion type");
+    assert_eq!(end_tran(SQL_HANDLE_ENV, env, SQL_COMMIT), SQL_SUCCESS);
+
+    // ENV scope forwards to the connected manual-commit connection.
+    connect_dbc(dbc);
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF),
+        SQL_SUCCESS
+    );
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    let mut query = b"select customer_id from customers\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    assert_eq!(end_tran(SQL_HANDLE_ENV, env, SQL_COMMIT), SQL_SUCCESS);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
 }

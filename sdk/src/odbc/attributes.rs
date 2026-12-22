@@ -23,7 +23,7 @@
 //! open, and each fetch consumes up to the array size rows. Both substituted
 //! values are restored when the cursor closes.
 
-use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::odbc::descriptor::Descriptor;
@@ -826,16 +826,50 @@ fn seconds_deadline(seconds: isize) -> Option<Duration> {
     (seconds > 0).then(|| Duration::from_secs(u64::try_from(seconds).unwrap_or(u64::MAX)))
 }
 
+/// The host's read-only mirror of the sidecar-owned `SQL_ATTR_AUTOCOMMIT`
+/// value (ADR 0036).
+///
+/// The sidecar owns the attribute policy and read-back; the host keeps this
+/// tri-state only to decide whether `SQLEndTran` crosses the wire and whether
+/// `SQLDisconnect` takes the observing path. It is never read for
+/// `SQLGetConnectAttr`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutocommitMirror {
+    On,
+    Off,
+    Unknown,
+}
+
+impl AutocommitMirror {
+    const fn code(self) -> u8 {
+        match self {
+            Self::On => 0,
+            Self::Off => 1,
+            Self::Unknown => 2,
+        }
+    }
+
+    const fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::Off,
+            2 => Self::Unknown,
+            _ => Self::On,
+        }
+    }
+}
+
 /// The connection-scope host state.
 ///
 /// Every connection attribute except `SQL_ATTR_CONNECTION_DEAD` and the
 /// character `SQL_ATTR_CURRENT_CATALOG` ABI is forwarded to the sidecar, which
 /// owns the per-connection store and policy (ADR 0012). The host keeps only
 /// the deadlines its own requests derive from a successful forwarded
-/// `SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT` set.
+/// `SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT` set, and the
+/// read-only autocommit mirror (ADR 0036).
 pub struct ConnectionAttributes {
     login_timeout: AtomicIsize,
     connection_timeout: AtomicIsize,
+    autocommit: AtomicU8,
 }
 
 impl ConnectionAttributes {
@@ -843,7 +877,39 @@ impl ConnectionAttributes {
         Self {
             login_timeout: AtomicIsize::new(0),
             connection_timeout: AtomicIsize::new(0),
+            autocommit: AtomicU8::new(AutocommitMirror::On.code()),
         }
+    }
+
+    /// The autocommit mirror. Defaults to `On`; never read for
+    /// `SQLGetConnectAttr`.
+    pub fn autocommit(&self) -> AutocommitMirror {
+        AutocommitMirror::from_code(self.autocommit.load(Ordering::Acquire))
+    }
+
+    /// Record a successful forwarded `SQL_ATTR_AUTOCOMMIT` set: `Off` for
+    /// `SQL_AUTOCOMMIT_OFF`, `On` otherwise.
+    pub fn record_autocommit(&self, value: isize) {
+        let mirror = if value == SQL_AUTOCOMMIT_OFF {
+            AutocommitMirror::Off
+        } else {
+            AutocommitMirror::On
+        };
+        self.autocommit.store(mirror.code(), Ordering::Release);
+    }
+
+    /// Record an outcome-unknown `SQL_ATTR_AUTOCOMMIT` set (timeout, cancel,
+    /// transport failure, or malformed/unexpected reply).
+    pub fn record_autocommit_unknown(&self) {
+        self.autocommit
+            .store(AutocommitMirror::Unknown.code(), Ordering::Release);
+    }
+
+    /// Reset the mirror to `On` (successful disconnect, failed connect,
+    /// release, and transparent reopen).
+    pub fn reset_autocommit(&self) {
+        self.autocommit
+            .store(AutocommitMirror::On.code(), Ordering::Release);
     }
 
     /// The connect and auth-exchange deadline `SQL_ATTR_LOGIN_TIMEOUT` names;
@@ -1817,5 +1883,24 @@ mod tests {
             attributes.get(SQL_ATTR_FETCH_BOOKMARK_PTR),
             Ok(AttributeValue::Integer(pointer as isize))
         );
+    }
+
+    #[test]
+    fn connection_autocommit_mirror_is_tri_state_and_resets_on() {
+        let attributes = ConnectionAttributes::new();
+        assert_eq!(attributes.autocommit(), AutocommitMirror::On);
+
+        attributes.record_autocommit(SQL_AUTOCOMMIT_OFF);
+        assert_eq!(attributes.autocommit(), AutocommitMirror::Off);
+
+        attributes.record_autocommit(SQL_AUTOCOMMIT_ON);
+        assert_eq!(attributes.autocommit(), AutocommitMirror::On);
+
+        attributes.record_autocommit(SQL_AUTOCOMMIT_OFF);
+        attributes.record_autocommit_unknown();
+        assert_eq!(attributes.autocommit(), AutocommitMirror::Unknown);
+
+        attributes.reset_autocommit();
+        assert_eq!(attributes.autocommit(), AutocommitMirror::On);
     }
 }

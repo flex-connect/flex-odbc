@@ -2,11 +2,11 @@
 
 use flex_odbc_proto::{
     CancelRequest, CancelResponse, Cell, Column, ColumnDetail, ConnectRequest, DecimalValue,
-    Diagnostic, EnumerateRequest, EnumerateResponse, EnumerateScope, ExecDirectRequest,
-    ExecuteRequest, FetchRequest, FreeStmtRequest, GetInfoValue, GetTablesRequest,
-    GetTypeInfoRequest, HelloRequest, HelloResponse, MoreResultsRequest, OperationResponse,
-    OperationStatus, Page, Parameter, Request, Response, Result, Row, SetEnvAttrRequest,
-    TimestampValue, Value, get_info_value, request, response, value,
+    Diagnostic, EndTranOperation, EndTranRequest, EnumerateRequest, EnumerateResponse,
+    EnumerateScope, ExecDirectRequest, ExecuteRequest, FetchRequest, FreeStmtRequest, GetInfoValue,
+    GetTablesRequest, GetTypeInfoRequest, HelloRequest, HelloResponse, MoreResultsRequest,
+    OperationResponse, OperationStatus, Page, Parameter, Request, Response, Result, Row,
+    SetEnvAttrRequest, TimestampValue, Value, get_info_value, request, response, value,
 };
 use prost::Message;
 
@@ -1290,4 +1290,76 @@ fn cancel_response_diagnostics_bytes_are_pinned() {
         ..Default::default()
     };
     assert_eq!(response.encode_to_vec(), expected);
+}
+
+#[test]
+fn end_tran_request_bytes_are_pinned() {
+    // Request.end_tran = 45: tag = (45 << 3) | 2 = 362 -> 0xEA 0x02.
+    let minimal = Request {
+        protocol_version: 1,
+        request_id: 1,
+        body: Some(request::Body::EndTran(EndTranRequest::default())),
+    };
+    assert_eq!(
+        minimal.encode_to_vec(),
+        [0x08, 0x01, 0x10, 0x01, 0xEA, 0x02, 0x00]
+    );
+
+    // EndTranRequest fields: connection_id = 1 (0x08), operation = 2 (0x10).
+    let request = Request {
+        protocol_version: 1,
+        request_id: 9,
+        body: Some(request::Body::EndTran(EndTranRequest {
+            connection_id: 42,
+            operation: EndTranOperation::Rollback as i32,
+        })),
+    };
+    assert_eq!(
+        Request::decode(request.encode_to_vec().as_slice()).expect("decode"),
+        request
+    );
+    let body = EndTranRequest {
+        connection_id: 42,
+        operation: EndTranOperation::Commit as i32,
+    };
+    assert_eq!(body.encode_to_vec(), [0x08, 0x2A, 0x10, 0x01]);
+    assert_eq!(
+        EndTranRequest::decode(body.encode_to_vec().as_slice()).expect("decode"),
+        body
+    );
+    assert_eq!(EndTranOperation::Unspecified as i32, 0);
+    assert_eq!(EndTranOperation::Commit as i32, 1);
+    assert_eq!(EndTranOperation::Rollback as i32, 2);
+}
+
+#[test]
+fn hello_transactions_capability_bytes_are_pinned() {
+    // HelloRequest field 17: tag = (17 << 3) | 0 = 136 -> 0x88 0x01.
+    let request = HelloRequest {
+        supports_transactions: true,
+        ..Default::default()
+    };
+    assert_eq!(request.encode_to_vec(), [0x88, 0x01, 0x01]);
+    assert!(
+        HelloRequest::decode(&[0x88u8, 0x01, 0x01][..])
+            .expect("decode")
+            .supports_transactions
+    );
+
+    // HelloResponse field 23: tag = (23 << 3) | 0 = 184 -> 0xB8 0x01.
+    let response = HelloResponse {
+        supports_transactions: true,
+        ..Default::default()
+    };
+    assert_eq!(response.encode_to_vec(), [0xB8, 0x01, 0x01]);
+    assert!(
+        HelloResponse::decode(&[0xB8u8, 0x01, 0x01][..])
+            .expect("decode")
+            .supports_transactions
+    );
+    assert!(
+        !HelloResponse::decode(&[0x08u8, 0x01][..])
+            .expect("decode")
+            .supports_transactions
+    );
 }
