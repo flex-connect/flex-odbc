@@ -319,4 +319,56 @@ mod tests {
 
         assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
     }
+
+    #[test]
+    fn disconnected_connection_with_live_statement_is_invalid_handle() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_object = handles::get_dbc(dbc).expect("dbc object");
+        dbc_object.mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        // Clear the connected flag without freeing the statement, as a
+        // disconnect would if the statement stayed registered.
+        assert!(dbc_object.take_connected());
+        drop(dbc_object);
+        let stmt_handle = handles::to_handle(stmt.get());
+
+        assert_eq!(
+            StmtCtx::resolve_connected(stmt_handle).err(),
+            Some(SQL_INVALID_HANDLE)
+        );
+
+        // `SQLNumResultCols` resolves through `StmtCtx::resolve_connected`.
+        let mut count: SQLSMALLINT = 0;
+        // SAFETY: the statement token is live and `count` is writable.
+        let return_code = unsafe { crate::odbc::ffi::SQLNumResultCols(stmt_handle, &mut count) };
+        assert_eq!(return_code, SQL_INVALID_HANDLE);
+
+        // `SQLTables` resolves through `with_stmt`.
+        // SAFETY: the statement token is live; null filters are unconstrained.
+        let return_code = unsafe {
+            crate::odbc::ffi::SQLTables(
+                stmt_handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(return_code, SQL_INVALID_HANDLE);
+
+        assert_eq!(handles::free(SQL_HANDLE_STMT, stmt_handle), SQL_SUCCESS);
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
 }
