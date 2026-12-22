@@ -4192,7 +4192,7 @@ function Invoke-FixtureFreezeSelfTests {
         $prefixMatch = [regex]::Match($freezeScriptText, '(?s)\$script:FrozenPrefixes\s*=\s*@\((.*?)\)')
         Assert-FfTrue $prefixMatch.Success 'fixture-freeze-prefix-list' 'check-fixture-freeze.ps1 defines $script:FrozenPrefixes'
         $scriptPrefixes = @([regex]::Matches($prefixMatch.Groups[1].Value, "'([^']+)'") | ForEach-Object { $_.Groups[1].Value })
-        Assert-FfEqual ($script:FixtureFrozenPrefixes -join ',') ($scriptPrefixes -join ',') 'fixture-freeze-prefix-list' 'the runner frozen prefixes match check-fixture-freeze.ps1'
+        Assert-FfEqual ((Get-FixtureFrozenPrefixes) -join ',') ($scriptPrefixes -join ',') 'fixture-freeze-prefix-list' 'the runner frozen prefixes match check-fixture-freeze.ps1'
         Write-Host 'PASS fixture-freeze-prefix-list'
 
         $noEvent = New-FfTask 'ff-no-event' 'reviewed' @()
@@ -4681,7 +4681,8 @@ function Invoke-SplitSelfTests {
             'Invoke-PlainDeliveryPush', 'Push-BranchWithLease', 'Invoke-AmendedTipReplay',
             'Sync-DeliveryBranch', 'Test-BranchBehindBase', 'Get-StaleBaseRefreshDecision',
             'Invoke-StaleBaseRefresh', 'Invoke-ArchitectPrFollowUp', 'Wait-ForChecks',
-            'Test-EarlyPrSubmit', 'Invoke-EarlyPrSubmit', 'Test-FixtureFreezeForTask',
+            'Test-EarlyPrSubmit', 'Invoke-EarlyPrSubmit', 'Get-FixtureFrozenPrefixes',
+            'Test-TaskTouchesFrozenPath', 'Test-FixtureFreezeForTask',
             'Test-ReviewerTreeUnchanged', 'Set-TaskGuardBlock', 'Test-DeliveryGuard',
             'Invoke-Delivery'
         )
@@ -4756,7 +4757,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 224'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 226'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })
