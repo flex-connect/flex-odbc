@@ -58,12 +58,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: an operator edit to `.claude/rules/wire-protocol.md` for the ADR 0022 stage-1 contract (field 17 `supports_raw_sql`, default normalized, raw opt-out keeps encoding validation, `SqlDialect` profiles/key/override, profile-aware `SQLNumParams`); the lane cannot write `.claude/`. Draft: `docs/agent-changes/sql-normalization-seam-wire-rule.md`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-21-sql-normalization-seam-wire-rule`
 
-### DEF-2026-12-20-dev-bundle-test-script-no-selftest — `scripts/test-dev-bundle.ps1` has no self-test for its summary and missing-zip failure paths — open
-- Function: tooling
-- Task: dev-bundle-test-script-selftest
-- Needed: decide whether to add a pure-output self-test for `Assert-BundleSummary` and the missing-zip `-RequireRun` path (requires a spec revision to the `test-dev-bundle.ps1` contract); the script is exercised end-to-end by the `Developer bundle build` CI job.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-dev-bundle-test-script-no-selftest`
-
 ### DEF-2026-12-18-sql-normalization-seam-adr — SQL normalization extension seam and si… — open
 - Function: cross-cutting
 - Needed: S2 is ADR-pending: ADR 0022 decides the seam, profiles, and opt-out.

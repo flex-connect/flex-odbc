@@ -1,10 +1,12 @@
 # Developer bundle build (Phase 12, tooling)
 
-Plan task: `dev-bundle-build`, revised by `dev-bundle-crates` and by the
-2026-12-22 runtime-environment revision. Branch:
-`feat/dev-bundle-runtime-env` for the latest revision (the original task branch
-was `feat/dev-bundle-build`). Design: ADR 0025 decision 8
-(`docs/adr/0025-windows-installer.md`), amended by all three revisions.
+Plan task: `dev-bundle-build`, revised by `dev-bundle-crates`, by the
+2026-12-22 runtime-environment revision, and by `dev-bundle-test-script-selftest`
+(branch `feat/dev-bundle-test-script-selftest`, the latest revision). Branch:
+`feat/dev-bundle-runtime-env` for the runtime-environment revision (the original
+task branch was `feat/dev-bundle-build`). Design: ADR 0025 decision 8
+(`docs/adr/0025-windows-installer.md`), amended by the first three revisions
+(not by the self-test revision).
 
 This is a **tooling** fixture, not an ODBC function capture. There is no ODBC
 reference URL and no Reference digest is needed: the bundle is packaging and
@@ -25,6 +27,22 @@ and no new ODBC deviation entry in `docs/deferred.md`. Nothing under
 | ADR amendment | `docs/adr/0025-windows-installer.md` (decision 8 `**Amendment (2026-12-22).**`) |
 | Docs | `BUILD.md`, `DEVELOPMENT.md`, `CHANGELOG.md`, `docs/ai-assisted-development.md`, `docs/developer/grpc-deployment.md`, `docs/developer/sidecar-guide.md` §11 |
 | Spec | `docs/test-specs/phase-12/dev-bundle-build.md` (this file) |
+
+This revision (`dev-bundle-test-script-selftest`, branch
+`feat/dev-bundle-test-script-selftest`) changes only:
+
+| File | Change |
+|---|---|
+| `scripts/test-dev-bundle.ps1` | adds the `-SelfTest` switch and its pure-output self-test (see "Self-test matrix" below) |
+| `.github/workflows/ci.yml` | `scripts_selftest` adds `.\scripts\test-dev-bundle.ps1 -SelfTest`; the `dev_bundle` job still runs `.\scripts\test-dev-bundle.ps1 -RequireRun` end-to-end |
+| `docs/queue-lanes.md` | "Script self-tests" lists `scripts/test-dev-bundle.ps1 -SelfTest` |
+| `docs/test-specs/phase-12/dev-bundle-build.md` | this spec revision |
+| `docs/deferred/open.md` | removes `DEF-2026-12-20-dev-bundle-test-script-no-selftest` |
+| `docs/deferred/archive/2026-12.md` | marks that entry `resolved (...)` (item count stays 381) |
+| `docs/deferred.md` | open items 64 → 63; archive items stays 381 |
+
+No new deferred entry is added. Nothing under `sdk/`, `proto/`, `test-data/`,
+or `tools/sqlserver-baseline/` changes.
 
 Out of scope:
 
@@ -266,9 +284,14 @@ Parameters:
 |---|---|---|
 | `-Zip` | string, default `''` | Path to the bundle zip. When omitted, select the newest `target\dev-bundle\flex-odbc-*-dev-x64.zip` by `LastWriteTime`. |
 | `-RequireRun` | switch | Turn a missing zip (or missing prerequisite) into a failure; without it, print `SKIP:` and exit 0. CI uses `-RequireRun`. |
+| `-SelfTest` | switch | Run the pure-output self-test and exit before resolving any zip or creating any scratch directory. |
+
+`-Zip` and `-RequireRun` behavior is unchanged.
 
 Behavior:
 
+- `-SelfTest` runs the self-test (section below) and exits; it needs no built
+  zip, runs no cargo, and creates no scratch directory.
 - Resolve the zip; if none exists, skip (or fail with `-RequireRun`).
 - Unpack the zip into a scratch directory under `target\dev-bundle\`
   (`test-scratch-<guid>`), removed in `finally` even on failure.
@@ -296,6 +319,25 @@ Behavior:
   `SUMMARY tier=queries passed=<n> failed=0`,
   `SUMMARY tier=parameters passed=<n> failed=0`.
 - Clean up the scratch directory in `finally`.
+
+## Self-test matrix (`scripts/test-dev-bundle.ps1 -SelfTest`)
+
+Pure-output only: no built zip, no cargo, no scratch extraction, no
+`target\dev-bundle\` writes. Output format mirrors `build-dev-bundle.ps1
+-SelfTest`: one `self-test <name>: pass` line per case on success and
+`self-test <name>: fail - <detail>` on failure; summary `self-test: <n> passed`
+with exit 0, or `self-test: <n> failed` with exit 1.
+
+| Case | Assertion |
+|---|---|
+| `summary-assert` | `Assert-BundleSummary` accepts output containing the four SUMMARY lines (`lifecycle`, `replay`, `queries`, `parameters` with `failed=0`; replay also `pending=<n> skipped=0`) even with other harness lines around them, CRLF and LF line endings, and leading/trailing whitespace; it rejects output missing each tier line in turn and rejects a non-zero `failed=` or a wrong `skipped=`. Pure function call, no zip. |
+| `missing-zip` | The missing-zip path with `-RequireRun` prints `FAIL: ...` and exits 1; without `-RequireRun` it prints `SKIP: ...` and exits 0. Both invocations pass a nonexistent `-Zip` path so no built zip is needed and the flow exits before any scratch directory is created. This must exercise the real script path (a child process invoking `scripts/test-dev-bundle.ps1`), not a copied reimplementation; the child wait is bounded. |
+| `no-collateral` | `-SelfTest` creates or modifies nothing under `target\dev-bundle\`. |
+
+`-SelfTest` needs no built zip and runs no cargo.
+
+Green state: every case passes, exit 0, and the script prints
+`self-test: 3 passed`.
 
 ## CI contract
 
@@ -325,7 +367,10 @@ Behavior:
   restoring the Cargo cache.
 - Uploads `flex-odbc-dev-bundle` with the zip and `.sha256`.
 
-`scripts_selftest` runs `.\scripts\build-dev-bundle.ps1 -SelfTest`.
+`scripts_selftest` runs both `.\scripts\build-dev-bundle.ps1 -SelfTest` and
+`.\scripts\test-dev-bundle.ps1 -SelfTest`. The `dev_bundle` job still runs
+`.\scripts\test-dev-bundle.ps1 -RequireRun` end-to-end. `docs/queue-lanes.md`
+"Script self-tests" lists `scripts/test-dev-bundle.ps1 -SelfTest`.
 
 ## ADR 0025 decision 8 amendment
 
@@ -355,6 +400,7 @@ From the repository root in PowerShell 7:
 
 ```powershell
 .\scripts\build-dev-bundle.ps1 -SelfTest
+.\scripts\test-dev-bundle.ps1 -SelfTest
 .\scripts\build-dev-bundle.ps1 -SkipBuild   # or .\scripts\build-dev-bundle.ps1
 .\scripts\test-dev-bundle.ps1 -RequireRun
 .\scripts\gate.ps1
@@ -363,6 +409,10 @@ Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error,Warning `
 ```
 
 `.\scripts\build-dev-bundle.ps1 -SelfTest` must print `self-test: 9 passed`.
+`.\scripts\test-dev-bundle.ps1 -SelfTest` must print `self-test: 3 passed` with
+exit 0; red before implementation (`-SelfTest` does not exist yet, so parameter
+binding fails), green after. `.\scripts\test-dev-bundle.ps1 -RequireRun` still
+needs a built zip.
 The zip root contains the six binaries, `config/setup-schema.json`,
 `register.ps1`, `unregister.ps1`, `README.md`, `test-data/`, `proto/`,
 `samples/` source and READMEs, and `docs/developer/{sidecar-guide,dm-proxy}.md`,
@@ -394,3 +444,7 @@ and no `Cargo.toml`, `crates/`, project/build files, or build outputs.
   `.editorconfig`, or build outputs.
 - **Unsigned binaries.** The bundle binaries are unsigned; SmartScreen or
   Defender may warn on first use.
+- **Resolved deferred item.** `DEF-2026-12-20-dev-bundle-test-script-no-selftest`
+  is resolved by this revision (the pure-output `-SelfTest` above); the archive
+  entry is marked `resolved (...)` and removed from `docs/deferred/open.md`.
+  No ODBC reference or capture conflict applies to this tooling revision.

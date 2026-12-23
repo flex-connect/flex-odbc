@@ -3,15 +3,23 @@
 # the extracted harness against the bundled mock sidecar with the bundled
 # flex_odbc_test.dll. -Zip selects a specific zip; when omitted, the newest
 # target\dev-bundle\flex-odbc-*-dev-x64.zip is used. -RequireRun turns a
-# missing zip into a failure (CI uses -RequireRun).
+# missing zip into a failure (CI uses -RequireRun). -SelfTest runs the
+# pure-output self-test and exits before resolving any zip or creating any
+# scratch directory.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     # Path to the bundle zip under test.
     [string]$Zip = '',
     # Turn a missing zip into a failure instead of a skip.
-    [switch]$RequireRun
+    [switch]$RequireRun,
+    # Run the pure-output self-test and exit before resolving any zip.
+    [switch]$SelfTest
 )
 $ErrorActionPreference = 'Stop'
+
+# build-dev-bundle.ps1 has its own -SelfTest switch; dot-sourcing it binds its
+# parameters into this scope and would overwrite $SelfTest with $false.
+$selfTestRequested = [bool]$SelfTest
 
 . (Join-Path $PSScriptRoot 'build-dev-bundle.ps1')
 . (Join-Path $PSScriptRoot 'harness-invocation.ps1')
@@ -60,6 +68,220 @@ function Assert-BundleSummary {
             throw "missing SUMMARY line for tier $($check.Name) with failed=0."
         }
     }
+}
+
+function Invoke-BundleTestChild {
+    param(
+        [string]$ScriptPath,
+        [string[]]$Arguments,
+        [int]$TimeoutSeconds = 60
+    )
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = (Get-Process -Id $PID).Path
+    $psi.ArgumentList.Add('-NoProfile')
+    $psi.ArgumentList.Add('-File')
+    $psi.ArgumentList.Add($ScriptPath)
+    foreach ($argument in $Arguments) { $psi.ArgumentList.Add($argument) }
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $process = [System.Diagnostics.Process]::Start($psi)
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $timedOut = $false
+    if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+        $timedOut = $true
+        try { $process.Kill($true) } catch { }
+        if (-not $process.WaitForExit(5000)) {
+            $process.Dispose()
+            return [pscustomobject]@{
+                TimedOut = $true
+                ExitCode = -1
+                Output   = ''
+            }
+        }
+    }
+    $stdout = $stdoutTask.GetAwaiter().GetResult()
+    $stderr = $stderrTask.GetAwaiter().GetResult()
+    $exitCode = if ($timedOut) { -1 } else { $process.ExitCode }
+    $process.Dispose()
+    return [pscustomobject]@{
+        TimedOut = $timedOut
+        ExitCode = $exitCode
+        Output   = ($stdout + $stderr)
+    }
+}
+
+function Add-TestDevBundleSelfTestResult {
+    param($Results, [string]$Name, [bool]$Pass, [string]$Detail = '')
+    $status = if ($Pass) { 'pass' } else { 'fail' }
+    $Results.Add([pscustomobject]@{ Name = $Name; Status = $status; Detail = $Detail })
+}
+
+function Get-ScratchDirectoryNames {
+    param([string]$BundleDir)
+    if (-not (Test-Path -LiteralPath $BundleDir -PathType Container)) {
+        return @()
+    }
+    return @(Get-ChildItem -LiteralPath $BundleDir -Directory -Filter 'test-scratch-*' -Force |
+            ForEach-Object { $_.Name })
+}
+
+function Invoke-TestDevBundleSelfTest {
+    param([string]$RepoRoot, [string]$ScriptPath)
+    $results = [System.Collections.Generic.List[object]]::new()
+    $bundleDir = Join-Path $RepoRoot 'target\dev-bundle'
+    $bundleBefore = Get-BundleDirectorySignature -Path $bundleDir
+
+    try {
+        $detail = $null
+        $validLines = @(
+            'noise line before',
+            'SUMMARY tier=lifecycle passed=10 failed=0',
+            'SUMMARY tier=replay passed=20 failed=0 pending=3 skipped=0',
+            'SUMMARY tier=queries passed=30 failed=0',
+            'SUMMARY tier=parameters passed=40 failed=0',
+            'noise line after'
+        )
+        foreach ($separator in @("`r`n", "`n")) {
+            if ($detail) { break }
+            $output = $validLines -join $separator
+            try { Assert-BundleSummary -Output $output }
+            catch { $detail = "valid output rejected: $($_.Exception.Message)" }
+        }
+        if (-not $detail) {
+            $padded = @(
+                '  noise  ',
+                '  SUMMARY tier=lifecycle passed=1 failed=0  ',
+                "`tSUMMARY tier=replay passed=2 failed=0 pending=1 skipped=0`t",
+                ' SUMMARY tier=queries passed=3 failed=0',
+                'SUMMARY tier=parameters passed=4 failed=0 '
+            ) -join "`r`n"
+            try { Assert-BundleSummary -Output $padded }
+            catch { $detail = "whitespace-padded output rejected: $($_.Exception.Message)" }
+        }
+        if (-not $detail) {
+            foreach ($tier in @('lifecycle', 'replay', 'queries', 'parameters')) {
+                if ($detail) { break }
+                $without = @($validLines | Where-Object { $_ -notmatch "SUMMARY tier=$tier " }) -join "`n"
+                $accepted = $true
+                try { Assert-BundleSummary -Output $without } catch { $accepted = $false }
+                if ($accepted) { $detail = "output missing tier $tier was accepted" }
+            }
+        }
+        if (-not $detail) {
+            $badFailed = @($validLines | ForEach-Object {
+                    if ($_ -match '^SUMMARY tier=lifecycle ') { 'SUMMARY tier=lifecycle passed=10 failed=1' } else { $_ }
+                }) -join "`n"
+            $accepted = $true
+            try { Assert-BundleSummary -Output $badFailed } catch { $accepted = $false }
+            if ($accepted) { $detail = 'non-zero failed= was accepted' }
+        }
+        if (-not $detail) {
+            $badSkipped = @($validLines | ForEach-Object {
+                    if ($_ -match '^SUMMARY tier=replay ') { 'SUMMARY tier=replay passed=20 failed=0 pending=3 skipped=1' } else { $_ }
+                }) -join "`n"
+            $accepted = $true
+            try { Assert-BundleSummary -Output $badSkipped } catch { $accepted = $false }
+            if ($accepted) { $detail = 'wrong skipped= was accepted' }
+        }
+        if ($detail) {
+            Add-TestDevBundleSelfTestResult -Results $results -Name 'summary-assert' -Pass $false -Detail $detail
+        }
+        else {
+            Add-TestDevBundleSelfTestResult -Results $results -Name 'summary-assert' -Pass $true
+        }
+    }
+    catch {
+        Add-TestDevBundleSelfTestResult -Results $results -Name 'summary-assert' -Pass $false -Detail $_.Exception.Message
+    }
+
+    try {
+        $detail = $null
+        $missingZip = Join-Path ([IO.Path]::GetTempPath()) `
+            ("flex-odbc-missing-" + [guid]::NewGuid().ToString('N') + ".zip")
+        $childBefore = Get-BundleDirectorySignature -Path $bundleDir
+        $scratchBefore = @(Get-ScratchDirectoryNames -BundleDir $bundleDir)
+        $requireResult = Invoke-BundleTestChild -ScriptPath $ScriptPath `
+            -Arguments @('-Zip', $missingZip, '-RequireRun')
+        if ($requireResult.TimedOut) {
+            $detail = 'the -RequireRun child process timed out'
+        }
+        elseif ($requireResult.ExitCode -ne 1) {
+            $detail = "-RequireRun exited $($requireResult.ExitCode), expected 1"
+        }
+        elseif ($requireResult.Output -notmatch 'FAIL:') {
+            $detail = "-RequireRun output lacked FAIL: '$($requireResult.Output.Trim())'"
+        }
+        if (-not $detail) {
+            $skipResult = Invoke-BundleTestChild -ScriptPath $ScriptPath `
+                -Arguments @('-Zip', $missingZip)
+            if ($skipResult.TimedOut) {
+                $detail = 'the plain child process timed out'
+            }
+            elseif ($skipResult.ExitCode -ne 0) {
+                $detail = "plain invocation exited $($skipResult.ExitCode), expected 0"
+            }
+            elseif ($skipResult.Output -notmatch 'SKIP:') {
+                $detail = "plain invocation output lacked SKIP: '$($skipResult.Output.Trim())'"
+            }
+        }
+        $childAfter = Get-BundleDirectorySignature -Path $bundleDir
+        if (-not $detail -and $childAfter -ne $childBefore) {
+            $detail = 'the missing-zip child changed target\dev-bundle'
+        }
+        if (-not $detail) {
+            $scratchAfter = @(Get-ScratchDirectoryNames -BundleDir $bundleDir)
+            foreach ($name in $scratchAfter) {
+                if ($detail) { break }
+                if ($scratchBefore -notcontains $name) {
+                    $detail = "the missing-zip child created scratch directory $name"
+                }
+            }
+        }
+        if ($detail) {
+            Add-TestDevBundleSelfTestResult -Results $results -Name 'missing-zip' -Pass $false -Detail $detail
+        }
+        else {
+            Add-TestDevBundleSelfTestResult -Results $results -Name 'missing-zip' -Pass $true
+        }
+    }
+    catch {
+        Add-TestDevBundleSelfTestResult -Results $results -Name 'missing-zip' -Pass $false -Detail $_.Exception.Message
+    }
+
+    $bundleAfter = Get-BundleDirectorySignature -Path $bundleDir
+    if ($bundleAfter -ne $bundleBefore) {
+        Add-TestDevBundleSelfTestResult -Results $results -Name 'no-collateral' -Pass $false `
+            -Detail 'target\dev-bundle changed during the self-test'
+    }
+    else {
+        Add-TestDevBundleSelfTestResult -Results $results -Name 'no-collateral' -Pass $true
+    }
+
+    return @($results)
+}
+
+if ($selfTestRequested) {
+    $selfTestResults = @(Invoke-TestDevBundleSelfTest -RepoRoot $RepoRoot `
+            -ScriptPath (Join-Path $PSScriptRoot 'test-dev-bundle.ps1'))
+    $selfTestFailed = 0
+    foreach ($result in $selfTestResults) {
+        if ($result.Status -eq 'pass') {
+            Write-Output ("self-test {0}: pass" -f $result.Name)
+        }
+        else {
+            Write-Output ("self-test {0}: fail - {1}" -f $result.Name, $result.Detail)
+            $selfTestFailed++
+        }
+    }
+    if ($selfTestFailed -gt 0) {
+        Write-Output ("self-test: {0} failed" -f $selfTestFailed)
+        exit 1
+    }
+    Write-Output ("self-test: {0} passed" -f $selfTestResults.Count)
+    exit 0
 }
 
 $zipPath = Resolve-BundleZip -Requested $Zip -Directory $BundleDir
