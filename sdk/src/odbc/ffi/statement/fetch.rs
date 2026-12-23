@@ -452,6 +452,7 @@ pub(super) unsafe fn set_pos(
                 stmt_id,
                 wire_operation.unwrap_or(SetPosOperation::Refresh),
                 position,
+                lock_type,
             )
         };
     }
@@ -706,7 +707,16 @@ fn set_pos_check_target(
     let status = unsafe { read_row_status(stmt, row_number) };
     let positioned = stmt.cursor_contains_row(absolute);
     let deleted = stmt.cursor_row_is_deleted(absolute);
-    if status == Some(SQL_ROW_NOROW) || status == Some(SQL_ROW_DELETED) || deleted || !positioned {
+    // A lock-carrying `SQL_POSITION` must target a row buffered in the current
+    // rowset, not merely one present in the snapshot.
+    let unbuffered_position =
+        wire_operation == Some(SetPosOperation::Position) && stmt.cursor_row_at(absolute).is_none();
+    if status == Some(SQL_ROW_NOROW)
+        || status == Some(SQL_ROW_DELETED)
+        || deleted
+        || !positioned
+        || unbuffered_position
+    {
         // SAFETY: write the failing element within the same array.
         unsafe { write_row_status(stmt, row_number, SQL_ROW_ERROR) };
         stmt.diags().set(
@@ -2106,6 +2116,10 @@ unsafe fn fetch_static_host_local(
                         } else {
                             None
                         };
+                        // The fetch that includes the row consumes its updated
+                        // mark, regardless of the row's outcome; the deleted
+                        // mark persists.
+                        result_set.cursor.clear_row_updated(number);
                         state.scratch.marks.push(mark);
                         state.scratch.outcomes.push(outcome);
                     }
@@ -2225,6 +2239,10 @@ unsafe fn fetch_static_remote(
                             } else {
                                 None
                             };
+                            // The fetch that includes the row consumes its
+                            // updated mark, regardless of the row's outcome;
+                            // the deleted mark persists.
+                            result_set.cursor.clear_row_updated(number);
                             state.scratch.marks.push(mark);
                             state.scratch.outcomes.push(outcome);
                             consumed += 1;

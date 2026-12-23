@@ -1223,6 +1223,14 @@ pub(super) unsafe fn set_pos_add_alias(
     if let Err(return_code) = set_pos_lock(stmt, lock_type) {
         return return_code;
     }
+    if lock_type != SQL_LOCK_NO_CHANGE {
+        stmt.diags().set(
+            SqlState::InvalidAttributeIdentifier,
+            0,
+            "Invalid attribute or option identifier: SQL_ADD requires SQL_LOCK_NO_CHANGE",
+        );
+        return SQL_ERROR;
+    }
     if stmt.attributes().concurrency() == SQL_CONCUR_READ_ONLY {
         stmt.diags().set(
             SqlState::InvalidAttributeIdentifier,
@@ -1294,7 +1302,16 @@ pub(super) unsafe fn set_pos_multirow(
     stmt_id: usize,
     operation: SetPosOperation,
     position: RowsetPosition,
+    lock_type: SQLUSMALLINT,
 ) -> SQLRETURN {
+    if lock_type != SQL_LOCK_NO_CHANGE {
+        stmt.diags().set(
+            SqlState::OptionalFeatureNotImplemented,
+            0,
+            "Optional feature not implemented: row locks are not supported for multirow SQLSetPos",
+        );
+        return SQL_ERROR;
+    }
     let Some(kind) = BulkKind::from_set_pos_operation(operation) else {
         stmt.diags().set(
             SqlState::OptionalFeatureNotImplemented,
