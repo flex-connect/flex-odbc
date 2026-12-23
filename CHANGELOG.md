@@ -32,13 +32,15 @@ bulk operations, `SQLBrowseConnect`, and asynchronous execution are outside
   `.sha256` files. `workflow_dispatch` is a dry run that uploads the
   `flex-odbc-release` artifact without creating a release.
 - Developer bundle (`flex-odbc-<version>-dev-x64.zip`): a prebuilt, no-MSI
-  environment with the release driver and setup DLLs, the `test-trust-roots`
-  driver DLL, the conformance harness and mock sidecar, the Driver Manager
-  call tracer, the setup schema, `register.ps1` / `unregister.ps1` (same
-  `flex-odbc` driver name as the MSI, sample user DSN `flex-odbc-dev`, launch
-  mode by default), the sanitized fixtures, the protocol definitions, the
-  sidecar guide, and `samples/` source files as seed code. Project/build files
-  are not shipped.
+  environment with the debug host DLL (`flex_odbc_debug.dll`, the
+  `test-trust-roots` build), the debug setup DLL
+  (`flex_odbc_setup_debug.dll`) and `config/setup-schema.json`, the
+  conformance harness and mock sidecar, the Driver Manager call tracer
+  (`flex_odbc_dm_proxy.dll`), the sanitized fixtures, the protocol
+  definitions, the sidecar guide, the dm-proxy guide, and Java/C#/Rust
+  `samples/` reference source. No release driver/setup DLLs, no registration
+  scripts, no crates or workspace manifest, and no project/build files are
+  shipped.
 - Host-spawned sidecar launch mode (ADR 0021): the driver starts the sidecar
   executable, passes launch material over an inherited stdin channel, mints a
   per-launch token and ephemeral pinned certificate, chooses a random loopback

@@ -1,7 +1,7 @@
 # Test the flex-odbc developer bundle zip. Unpacks the zip into a scratch
 # directory under target\dev-bundle\, asserts the extracted layout, and runs
 # the extracted harness against the bundled mock sidecar with the bundled
-# flex_odbc_test.dll. -Zip selects a specific zip; when omitted, the newest
+# flex_odbc_debug.dll. -Zip selects a specific zip; when omitted, the newest
 # target\dev-bundle\flex-odbc-*-dev-x64.zip is used. -RequireRun turns a
 # missing zip into a failure (CI uses -RequireRun). -SelfTest runs the
 # pure-output self-test and exits before resolving any zip or creating any
@@ -313,36 +313,14 @@ try {
     if ($problems.Count -gt 0) {
         throw "the extracted bundle layout is invalid: $($problems -join '; ')"
     }
-    $registerScript = Join-Path $scratch 'register.ps1'
-    $unregisterScript = Join-Path $scratch 'unregister.ps1'
-    if (-not (Test-Path -LiteralPath $registerScript -PathType Leaf)) {
-        throw "the extracted register script was not found at $registerScript."
-    }
-    if (-not (Test-Path -LiteralPath $unregisterScript -PathType Leaf)) {
-        throw "the extracted unregister script was not found at $unregisterScript."
-    }
-    $registerOutput = (& $registerScript -WhatIf *>&1 | Out-String)
-    if ($registerOutput -notmatch 'HKLM:\\SOFTWARE\\ODBC\\ODBCINST\.INI\\flex-odbc') {
-        throw 'register.ps1 -WhatIf did not name the flex-odbc driver key.'
-    }
-    if ($registerOutput -notmatch 'HKCU:\\SOFTWARE\\ODBC\\ODBC\.INI\\flex-odbc-dev') {
-        throw 'register.ps1 -WhatIf did not name the flex-odbc-dev sample DSN.'
-    }
-    if ($registerOutput -notmatch 'SidecarLaunchExecutable') {
-        throw 'register.ps1 -WhatIf did not select launch mode by default.'
-    }
-    $unregisterOutput = (& $unregisterScript -WhatIf *>&1 | Out-String)
-    if ($unregisterOutput -notmatch 'Would remove HKLM:\\SOFTWARE\\ODBC\\ODBCINST\.INI\\flex-odbc') {
-        throw 'unregister.ps1 -WhatIf did not name the flex-odbc driver key.'
-    }
     $harness = Join-Path $scratch 'flex-odbc-test-harness.exe'
-    $dll = Join-Path $scratch 'flex_odbc_test.dll'
+    $dll = Join-Path $scratch 'flex_odbc_debug.dll'
     $sidecarPath = Join-Path $scratch 'flex-odbc-mock-sidecar.exe'
     if (-not (Test-Path -LiteralPath $harness -PathType Leaf)) {
         throw "the extracted harness was not found at $harness."
     }
     if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
-        throw "the extracted test DLL was not found at $dll."
+        throw "the extracted debug host DLL was not found at $dll."
     }
     if (-not (Test-Path -LiteralPath $sidecarPath -PathType Leaf)) {
         throw "the extracted mock sidecar was not found at $sidecarPath."
