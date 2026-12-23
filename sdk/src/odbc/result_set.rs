@@ -369,6 +369,9 @@ pub struct Cursor {
     current_valid: bool,
     /// Absolute row numbers deleted through `SQLSetPos`.
     deleted_rows: HashSet<usize>,
+    /// Absolute row numbers updated through `SQLSetPos` and not since
+    /// refreshed or deleted.
+    updated_rows: HashSet<usize>,
 }
 
 /// Outcome of advancing the cursor without a sidecar round-trip.
@@ -418,6 +421,7 @@ impl Cursor {
             previous_rowset_size: 0,
             current_valid: false,
             deleted_rows: HashSet::new(),
+            updated_rows: HashSet::new(),
         }
     }
 
@@ -469,6 +473,7 @@ impl Cursor {
     /// decisions 13 and 15).
     pub fn mark_row_deleted(&mut self, absolute: usize) {
         self.deleted_rows.insert(absolute);
+        self.updated_rows.remove(&absolute);
         let row = self.row_at(absolute).unwrap_or(Row {
             cells: Vec::new(),
             bookmark: absolute as u64,
@@ -529,6 +534,31 @@ impl Cursor {
     /// reports `HY109`.
     pub fn mark_row_deleted_in_place(&mut self, absolute: usize) {
         self.deleted_rows.insert(absolute);
+        self.updated_rows.remove(&absolute);
+    }
+
+    /// Record that the absolute row was updated through `SQLSetPos`.
+    pub fn mark_row_updated(&mut self, absolute: usize) {
+        if !self.deleted_rows.contains(&absolute) {
+            self.updated_rows.insert(absolute);
+        }
+    }
+
+    /// Clear an own-updated mark (a successful `SQL_REFRESH`).
+    pub fn clear_row_updated(&mut self, absolute: usize) {
+        self.updated_rows.remove(&absolute);
+    }
+
+    /// Whether the absolute row was deleted through the cursor's own
+    /// `SQLSetPos(SQL_DELETE)`.
+    pub fn row_is_deleted(&self, absolute: usize) -> bool {
+        self.deleted_rows.contains(&absolute)
+    }
+
+    /// Whether the absolute row was updated through the cursor's own
+    /// `SQLSetPos(SQL_UPDATE)` and not since refreshed or deleted.
+    pub fn row_is_updated(&self, absolute: usize) -> bool {
+        self.updated_rows.contains(&absolute)
     }
 
     /// The cursor's positioned rowset (ADR 0010 decision 4).
@@ -1961,6 +1991,9 @@ pub(crate) enum RowOutcome {
 pub(crate) struct FetchScratch {
     pub(crate) outcomes: Vec<RowOutcome>,
     pub(crate) statuses: Vec<SQLUSMALLINT>,
+    /// Per-row own-change marks (`SQL_ROW_UPDATED`/`SQL_ROW_DELETED`), parallel
+    /// to `outcomes`; `None` means no own change.
+    pub(crate) marks: Vec<Option<SQLUSMALLINT>>,
 }
 
 /// The outcome of one row's bound-column write.
@@ -1986,26 +2019,39 @@ pub(crate) fn rowset_statuses(
     extended: bool,
 ) -> Vec<SQLUSMALLINT> {
     let mut statuses = Vec::with_capacity(rowset_size);
-    fill_rowset_statuses(outcomes, rowset_size, extended, &mut statuses);
+    fill_rowset_statuses(outcomes, &[], rowset_size, extended, &mut statuses);
     statuses
 }
 
 /// Fill a reusable buffer with one fetched rowset's status array.
 ///
+/// `marks` carries the cursor's own per-row changes (`SQL_ROW_UPDATED` /
+/// `SQL_ROW_DELETED`). A deleted row reports `SQL_ROW_DELETED`; an updated row
+/// reports `SQL_ROW_UPDATED` unless its conversion warned or failed, which
+/// keeps `SQL_ROW_SUCCESS_WITH_INFO`/`SQL_ROW_ERROR` over the update mark.
+///
 /// The buffer is cleared first, so a caller may pass the per-statement scratch
 /// buffer and keep its capacity across calls.
 pub(crate) fn fill_rowset_statuses(
     outcomes: &[RowOutcome],
+    marks: &[Option<SQLUSMALLINT>],
     rowset_size: usize,
     extended: bool,
     statuses: &mut Vec<SQLUSMALLINT>,
 ) {
     statuses.clear();
-    statuses.extend(outcomes.iter().map(|outcome| match outcome {
-        RowOutcome::Success => SQL_ROW_SUCCESS,
-        RowOutcome::SuccessWithInfo if extended => SQL_ROW_SUCCESS,
-        RowOutcome::SuccessWithInfo => SQL_ROW_SUCCESS_WITH_INFO,
-        RowOutcome::Error => SQL_ROW_ERROR,
+    statuses.extend(outcomes.iter().enumerate().map(|(index, outcome)| {
+        let base = match outcome {
+            RowOutcome::Success => SQL_ROW_SUCCESS,
+            RowOutcome::SuccessWithInfo if extended => SQL_ROW_SUCCESS,
+            RowOutcome::SuccessWithInfo => SQL_ROW_SUCCESS_WITH_INFO,
+            RowOutcome::Error => SQL_ROW_ERROR,
+        };
+        match marks.get(index).copied().flatten() {
+            Some(SQL_ROW_DELETED) => SQL_ROW_DELETED,
+            Some(SQL_ROW_UPDATED) if *outcome == RowOutcome::Success => SQL_ROW_UPDATED,
+            _ => base,
+        }
     }));
     statuses.resize(rowset_size, SQL_ROW_NOROW);
 }

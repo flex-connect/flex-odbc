@@ -916,6 +916,7 @@ impl Statement {
         let mut taken = std::mem::take(&mut *scratch);
         taken.outcomes.clear();
         taken.statuses.clear();
+        taken.marks.clear();
         taken
     }
 
@@ -1854,6 +1855,42 @@ impl Statement {
         } = state.effective_mut()
         {
             result_set.cursor.mark_row_deleted(absolute);
+        }
+    }
+
+    /// Record that the absolute row was updated through `SQLSetPos`.
+    pub fn mark_cursor_row_updated(&self, absolute: usize) {
+        let mut state = lock(&self.state);
+        if let StmtState::Executed {
+            cursor: Some(result_set),
+            ..
+        } = state.effective_mut()
+        {
+            result_set.cursor.mark_row_updated(absolute);
+        }
+    }
+
+    /// Clear an own-updated mark after a successful `SQL_REFRESH`.
+    pub fn clear_cursor_row_updated(&self, absolute: usize) {
+        let mut state = lock(&self.state);
+        if let StmtState::Executed {
+            cursor: Some(result_set),
+            ..
+        } = state.effective_mut()
+        {
+            result_set.cursor.clear_row_updated(absolute);
+        }
+    }
+
+    /// Whether the open cursor's own `SQLSetPos(SQL_DELETE)` deleted the row.
+    pub fn cursor_row_is_deleted(&self, absolute: usize) -> bool {
+        let state = lock(&self.state);
+        match state.effective() {
+            StmtState::Executed {
+                cursor: Some(result_set),
+                ..
+            } => result_set.cursor.row_is_deleted(absolute),
+            _ => false,
         }
     }
 

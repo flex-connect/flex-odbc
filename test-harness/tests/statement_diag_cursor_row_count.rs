@@ -20,8 +20,8 @@ const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 /// Windows SDK `sqlext.h` value; the SDK constant lands with the
 /// implementation, so the fixture pins the numeric value.
 const DIAG_CURSOR_ROW_COUNT: SQLSMALLINT = -1249;
-const CA2_CRC_EXACT: SQLUINTEGER = 0x0000_1000;
-const CA2_CRC_APPROXIMATE: SQLUINTEGER = 0x0000_2000;
+const CA2_CRC_EXACT: SQLUINTEGER = 0x0000_2000;
+const CA2_CRC_APPROXIMATE: SQLUINTEGER = 0x0000_4000;
 
 const STATIC_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 /// `customers` has six rows in the mock fixture.

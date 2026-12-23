@@ -20,10 +20,6 @@ const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
 const SQL_ALL_TYPES: SQLSMALLINT = 0;
 
-/// `SQL_CA2_CRC_EXACT`: the static cursor's exact row count is available in
-/// `SQL_DIAG_CURSOR_ROW_COUNT` (ADR 0010 section 8).
-const SQL_CA2_CRC_EXACT: SQLUINTEGER = 0x0000_1000;
-
 const STATIC_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 const MANY_QUERY: &[u8] = b"select n from many_rows\0";
 
@@ -266,24 +262,18 @@ fn statement_static_cursor() {
         )
     );
     assert_eq!(info_u32(dbc, SQL_STATIC_SENSITIVITY), (SQL_SUCCESS, 0, 4));
+    // Standard sqlext.h bits: NEXT|ABSOLUTE|RELATIVE|BOOKMARK|POS_POSITION.
+    // A static cursor always advertises POS_POSITION; without positioned
+    // updates it advertises no update/delete/refresh/lock bits and no
+    // sensitivity bits.
     assert_eq!(
         info_u32(dbc, SQL_STATIC_CURSOR_ATTRIBUTES1),
-        (
-            SQL_SUCCESS,
-            SQL_CA1_NEXT | SQL_CA1_ABSOLUTE | SQL_CA1_RELATIVE | SQL_CA1_BOOKMARK,
-            4
-        )
+        (SQL_SUCCESS, 0x0000_020F, 4)
     );
+    // READ_ONLY_CONCURRENCY|MAX_ROWS_SELECT|MAX_ROWS_CATALOG|CRC_EXACT.
     assert_eq!(
         info_u32(dbc, SQL_STATIC_CURSOR_ATTRIBUTES2),
-        (
-            SQL_SUCCESS,
-            SQL_CA2_READ_ONLY_CONCURRENCY
-                | SQL_CA2_MAX_ROWS_SELECT
-                | SQL_CA2_MAX_ROWS_CATALOG
-                | SQL_CA2_CRC_EXACT,
-            4
-        )
+        (SQL_SUCCESS, 0x0000_2881, 4)
     );
     assert_eq!(
         info_u16(dbc, SQL_CURSOR_COMMIT_BEHAVIOR),
@@ -767,47 +757,114 @@ fn retrieve_data_off_fetch_scroll() {
 
 #[test]
 fn get_info_static_cursor_bulk_bits() {
-    const POSITIONED_BITS: SQLUINTEGER = SQL_CA1_LOCK_NO_CHANGE
-        | SQL_CA1_POS_POSITION
-        | SQL_CA1_POS_UPDATE
-        | SQL_CA1_POS_DELETE
-        | SQL_CA1_POS_REFRESH;
-    const BULK_WRITE_BITS: SQLUINTEGER =
-        SQL_CA1_BULK_ADD | SQL_CA1_BULK_UPDATE_BY_BOOKMARK | SQL_CA1_BULK_DELETE_BY_BOOKMARK;
-    const BULK_ALL: SQLUINTEGER = BULK_WRITE_BITS | SQL_CA1_BULK_FETCH_BY_BOOKMARK;
-
-    let cases: [(&str, Option<&str>, SQLUINTEGER); 6] = [
-        ("bulk", None, 0x000F | POSITIONED_BITS | BULK_ALL),
-        (
-            "bulk",
-            Some("MOCK_SIDECAR_BULK_NO_SET_POS"),
-            0x000F | SQL_CA1_BULK_FETCH_BY_BOOKMARK,
-        ),
-        (
-            "no-bookmarks",
-            None,
-            SQL_CA1_NEXT | SQL_CA1_ABSOLUTE | SQL_CA1_RELATIVE,
-        ),
-        ("set-pos", None, 0x000F | POSITIONED_BITS),
-        ("default", None, 0x000F),
-        ("no-static-cursor", None, 0),
+    // All masks are the standard sqlext.h SQL_CA1_*/SQL_CA2_* values. The
+    // static+positioned-update gate is `supports_static_cursor &&
+    // supports_set_pos`: only then do ROW_UPDATES ("Y"), the sensitivity bits
+    // (SQL_SS_UPDATES|SQL_SS_DELETIONS = 0x6 in both the InfoType and A2), and
+    // the two extra lock bits appear.
+    struct Case {
+        mode: &'static str,
+        flag: Option<&'static str>,
+        static_a1: u32,
+        static_a2: u32,
+        row_updates: &'static [u8],
+        sensitivity: u32,
+        scroll_concurrency: u32,
+    }
+    let cases = [
+        Case {
+            mode: "bulk",
+            flag: None,
+            static_a1: 0x000F_1FCF,
+            static_a2: 0x0000_28E3,
+            row_updates: b"Y",
+            sensitivity: 0x6,
+            scroll_concurrency: 0x3,
+        },
+        Case {
+            mode: "bulk",
+            flag: Some("MOCK_SIDECAR_BULK_NO_SET_POS"),
+            static_a1: 0x0008_020F,
+            static_a2: 0x0000_2881,
+            row_updates: b"N",
+            sensitivity: 0,
+            scroll_concurrency: 0x1,
+        },
+        Case {
+            mode: "no-bookmarks",
+            flag: None,
+            static_a1: 0x0000_0207,
+            static_a2: 0x0000_2881,
+            row_updates: b"N",
+            sensitivity: 0,
+            scroll_concurrency: 0x1,
+        },
+        Case {
+            mode: "set-pos",
+            flag: None,
+            static_a1: 0x0000_1FCF,
+            static_a2: 0x0000_28E3,
+            row_updates: b"Y",
+            sensitivity: 0x6,
+            scroll_concurrency: 0x3,
+        },
+        Case {
+            mode: "default",
+            flag: None,
+            static_a1: 0x0000_020F,
+            static_a2: 0x0000_2881,
+            row_updates: b"N",
+            sensitivity: 0,
+            scroll_concurrency: 0x1,
+        },
+        Case {
+            mode: "no-static-cursor",
+            flag: None,
+            static_a1: 0,
+            static_a2: 0,
+            row_updates: b"N",
+            sensitivity: 0,
+            scroll_concurrency: 0x1,
+        },
     ];
 
-    for (mode, flag, expected) in cases {
+    for case in cases {
         let config = SidecarConfig::new(std::path::Path::new(env!(
             "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
         )));
-        config.set_mode(mode);
-        if let Some(flag) = flag {
+        config.set_mode(case.mode);
+        if let Some(flag) = case.flag {
             config.set_env(flag, "1");
         }
         let env = alloc_env();
         let dbc = alloc_connect(env);
         connect(dbc);
+        let context = format!("mode {} flag {:?}", case.mode, case.flag);
         assert_eq!(
             info_u32(dbc, SQL_STATIC_CURSOR_ATTRIBUTES1),
-            (SQL_SUCCESS, expected, 4),
-            "mode {mode} flag {flag:?}"
+            (SQL_SUCCESS, case.static_a1, 4),
+            "static A1 {context}"
+        );
+        assert_eq!(
+            info_u32(dbc, SQL_STATIC_CURSOR_ATTRIBUTES2),
+            (SQL_SUCCESS, case.static_a2, 4),
+            "static A2 {context}"
+        );
+        assert_eq!(
+            info_u32(dbc, SQL_STATIC_SENSITIVITY),
+            (SQL_SUCCESS, case.sensitivity, 4),
+            "static sensitivity {context}"
+        );
+        assert_eq!(
+            info_u32(dbc, SQL_SCROLL_CONCURRENCY),
+            (SQL_SUCCESS, case.scroll_concurrency, 4),
+            "scroll concurrency {context}"
+        );
+        let (return_code, bytes, length) = get_info(dbc, SQL_ROW_UPDATES, 64, false);
+        assert_eq!(
+            (return_code, &bytes[..1], length),
+            (SQL_SUCCESS, case.row_updates, 1),
+            "ROW_UPDATES {context}"
         );
         assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);

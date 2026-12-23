@@ -8,11 +8,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: gate `SQLSetEnvAttr` (and consider `SQL_NEED_DATA` parity) with `HY010` while any statement on the environment has a streamed output parameter available, per the `SQL_PARAM_DATA_AVAILABLE` function list; the host currently allows it — `SQL_ATTR_OUTPUT_NTS` succeeds, `SQL_ATTR_ODBC_VERSION` fails `HY010` only because connections exist, `SQL_ATTR_CP_MATCH` is `HYC00`
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sqlsetenvattr-streamed-phase-gate`
 
-### DEF-2026-12-22-sqlgetinfo-ca1-bit-values — `SQLGetInfo` `SQL_CA1_POS_*`/`SQL_CA1_LOCK_NO_CHANGE` constants are non-standard — open
-- Function: SQLGetInfo
-- Needed: a separate fix PR (D4) correcting the constants, the phase-9 spec, and the host tests together; verify `SQL_CA2_CRC_EXACT` against `um/sqlext.h` first. ADR 0040 uses the standard values for the new `SQL_CA1_BULK_*` bits and does not change the pre-existing constants.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-sqlgetinfo-ca1-bit-values`
-
 ### DEF-2026-12-22-bulk-data-at-execution-need-data — `SQLBulkOperations`/`SQLSetPos` data-at-execution columns return `HYC00` instead of `SQL_NEED_DATA` — open (deviation)
 - Function: SQLBulkOperations, SQLSetPos
 - Needed: a follow-up implementing the column data-at-execution flow (`SQLParamData`/`SQLPutData` for columns) for `SQLBulkOperations` and `SQLSetPos`; until then this is a documented deviation.
@@ -32,11 +27,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: docs
 - Needed: an operator edit to `.claude/rules/wire-protocol.md` moving `SQLDescribeParam` from the `SQL_ATTR_QUERY_TIMEOUT` group to the `SQL_ATTR_CONNECTION_TIMEOUT` group in the data-dispatch deadline bullet; the lane cannot write `.claude/`. Draft: `docs/agent-changes/describe-param-timeout-wire-rule.md`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-describe-param-timeout-wire-rule`
-
-### DEF-2026-12-22-sqlsetpos-follow-up-refresh-failure-tests — SQLSetPos cross-page UPDATE follow-up REFRESH failure branches have no host-local tests — open
-- Function: SQLSetPos
-- Needed: a mock `set-pos` hook that can fail the follow-up `set_pos` REFRESH request (empty page, operation error/`NoData`, unexpected reply, transport/timeout, cursor closed) plus a cross-page UPDATE scenario covering those branches; the mock `set-pos` mode currently has no hook to fail the second request.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-sqlsetpos-follow-up-refresh-failure-tests`
 
 ### DEF-2026-12-22-claude-rules-odbc-behavior-sqlsetpos-positioning — `.claude/rules/odbc-behavior.md` `SQLSetPos` bullet still says UPDATE/DELETE positioning is open — open
 - Function: docs
@@ -198,11 +188,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: nothing for the ADR model; the capture is the documented deviation.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-sqlsrv32-keeps-sql-rowset-size-separate`
 
-### DEF-2026-12-08-sqlgetinfo-cursor-values-are-sql-server — `SQLGetInfo` cursor values are SQL Serv… — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: nothing; the Phase 9 `SQLGetInfo` implementation reports ADR 0010 section 8 val…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-sqlgetinfo-cursor-values-are-sql-server`
-
 ### DEF-2026-12-08-sqlextendedfetch-does-not-alias-sql-attr — `SQLExtendedFetch` does not alias `SQL_… — open
 - Function: SQLFetchScroll, SQLExtendedFetch
 - Needed: nothing for the ADR model; the capture is the documented deviation.
@@ -222,11 +207,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: security
 - Needed: a later ADR per remaining grant if a target data source requires it.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-oauth2-grants-beyond-code-pkce-client-cr`
-
-### DEF-2026-12-07-static-cursors-do-not-detect-their-own-c — Static cursors do not detect their own … — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: revisit with positioned updates.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-static-cursors-do-not-detect-their-own-c`
 
 ### DEF-2026-12-07-the-literal-sqlsetstmtoption-sqlsetscrol — The literal `SQLSetStmtOption`/`SQLSetS… — open
 - Function: SQLFetchScroll, SQLExtendedFetch

@@ -503,9 +503,11 @@ dynamic substitute static or forward-only with `01S02`;
 `SQL_SENSITIVITY_SENSITIVE` is `HYC00`; a positive keyset size substitutes 0
 with `01S02`; `VALUES`/`ROWVER` substitute `LOCK` when `positioned_operations`
 (6 + 11) holds and `READ_ONLY` otherwise with `01S02`; keyset/dynamic
-`SQLGetInfo` masks are 0; `SQL_STATIC_SENSITIVITY` is 0; `SQL_ROW_UPDATES` is
-`"N"`; `SQL_ATTR_SIMULATE_CURSOR` is `HYC00` without 11; bookmarks stay
-static-only. The existing `PENDING_REPLAY` reasons and the permanent-deviation
+`SQLGetInfo` masks are 0; `SQL_STATIC_SENSITIVITY` is 0 and `SQL_ROW_UPDATES`
+is `"N"` without positioned updates (with 6 + 11 the merged task
+`static-cursor-self-update-detection` sets sensitivity `0x6` and `"Y"`, plus
+the lock/sensitivity CA1/CA2 bits); `SQL_ATTR_SIMULATE_CURSOR` is `HYC00`
+without 11; bookmarks stay static-only. The existing `PENDING_REPLAY` reasons and the permanent-deviation
 list stay valid for no-live sidecars. The only existing-expectation changes
 are the four ADR 0041 section 11 no-live corrections ("No-live corrections"
 below), applied in implementation Slices 1/3; the scenario rows affected are
@@ -577,7 +579,7 @@ sidecar with 6 + 11 keeps ADR 0010 decision 13's behavior (`LOCK` accepted,
 | `get_cursor_attrs_defaults` | type 0, scrollable 0, sensitivity 0, concurrency 1, array size 1, bind type 0, max rows 0, bookmarks 0, keyset size 0 | sensitivity 1; other values match |
 | `rows_size_alias` | `SQL_ROWSET_SIZE` and `SQL_ATTR_ROW_ARRAY_SIZE` share one ARD header: 2 then 3 read back through either name; only the call returns are asserted | SQLSRV32 keeps the two separate (array size 1 after rowset 2; rowset size 2 after array size 3) |
 | `get_info_scroll_options_and_limits` | `SCROLL_OPTIONS` = 0x11 (forward-only + static); `SCROLL_CONCURRENCY` = 1 (read-only); `FETCH_DIRECTION` = 0x3F (NEXT/FIRST/LAST/PRIOR/ABSOLUTE/RELATIVE), 0xBF (191) when the sidecar advertises bookmarks (`\| SQL_FD_FETCH_BOOKMARK` 0x80), never RESUME (0x40); `STATIC_SENSITIVITY` = 0; `ROW_UPDATES` = "N" | 23; 15; 191; 10517887; three 0xFF bytes |
-| `get_info_cursor_attributes_forward_static` | forward A1 = 1, A2 = 0x881; static A1 = 135 (7 + `SQL_CA1_POS_POSITION` 0x80, ADR 0041 correction applied in Slice 3: POSITION is host-local and advertised whenever static is supported, even without `supports_set_pos`), plus `SQL_CA1_BOOKMARK` (8) when the sidecar advertises bookmarks, A2 = 0x881 | 57345; 3983; 3; 7585780 |
+| `get_info_cursor_attributes_forward_static` | forward A1 = 1, A2 = 0x881; static A1 = 0x20F (7 + `SQL_CA1_POS_POSITION` 0x200, advertised whenever static is supported even without `supports_set_pos`, + `SQL_CA1_BOOKMARK` 0x8; 0x207 without bookmarks; with positioned updates 0x1FCF), A2 = 0x2881 (with positioned updates 0x28E3) | 57345; 3983; 3; 7585780 |
 | `get_info_cursor_attributes_keyset_dynamic` | all four masks 0 | keyset 1048143 / 73695; dynamic 3 / 1 |
 | `get_info_cursor_behavior` | commit 2 (`SQL_CB_PRESERVE`), rollback 2 | 1 (`SQL_CB_CLOSE`) |
 
@@ -818,8 +820,9 @@ expected-outcome row changed is `get_info_cursor_attributes_forward_static`
    `INSENSITIVE` over an updatable concurrency.
 4. `SQL_STATIC_CURSOR_ATTRIBUTES1` includes `SQL_CA1_POS_POSITION` whenever
    static is supported (6), even without `supports_set_pos` (the host-local
-   `SQL_POSITION` works without 11); `POS_UPDATE`/`POS_DELETE`/`POS_REFRESH`/
-   `LOCK_NO_CHANGE` still require 6 + 11.
+   `SQL_POSITION` works without 11); the standard `POS_UPDATE`/`POS_DELETE`/
+   `POS_REFRESH`/`LOCK_NO_CHANGE`/`LOCK_EXCLUSIVE`/`LOCK_UNLOCK` bits require
+   6 + 11.
 5. A sidecar advertising 6 + 11 gets the host-owned
    `SQL_ATTR_SIMULATE_CURSOR` behavior (below: UNIQUE `SQL_SUCCESS`, relaxed
    levels `SQL_SUCCESS_WITH_INFO`/`01S02` with UNIQUE read-back) instead of
@@ -829,8 +832,9 @@ Everything else for a no-live sidecar is unchanged: keyset/dynamic substitute
 static or forward-only (`01S02`); `SENSITIVE` is `HYC00`; positive keyset
 sizes substitute 0 (`01S02`); `ROWVER`/`VALUES` substitute `LOCK` (6 + 11) or
 `READ_ONLY` (`01S02`); keyset/dynamic `SQLGetInfo` masks stay 0;
-`SQL_STATIC_SENSITIVITY` stays 0; `SQL_ROW_UPDATES` stays `"N"`; bookmarks
-stay static-only.
+`SQL_STATIC_SENSITIVITY` stays 0 and `SQL_ROW_UPDATES` stays `"N"` without
+positioned updates (with static + 11 the merged task reports sensitivity `0x6`
+and `"Y"`); bookmarks stay static-only.
 
 ### Attribute consistency (ADR 0041 section 2)
 
@@ -1066,22 +1070,33 @@ For each row of a fetched rowset the host maps `Row.change`:
   `HY109` and its status becomes `SQL_ROW_ERROR`. The existing per-row
   diagnostic rules (`01S01` first record for `SQLExtendedFetch`,
   `SQL_SUCCESS_WITH_INFO` when a row warns or errors) are unchanged. Static
-  own-change status detection remains deferred; static statuses stay
-  `SUCCESS`/`SUCCESS_WITH_INFO`/`ERROR`/`NOROW`.
+  own-change status detection is implemented by the merged task
+  `static-cursor-self-update-detection`: a static fetch reports
+  `SQL_ROW_UPDATED` for the cursor's own positioned update (current cells
+  written) and `SQL_ROW_DELETED` for its own delete (buffer untouched,
+  `SQLGetData` `HY109`, counts toward rows fetched); a conversion warning or
+  error keeps `SUCCESS_WITH_INFO`/`ERROR`; `SQL_ROW_ADDED` stays call-status
+  only because inserted rows do not join the snapshot (ADR 0040). See
+  `static-cursor-self-update-detection.md`.
 
 ### Optimistic concurrency via SQLSetPos (ADR 0041 section 5)
 
-The single-row validation order of ADR 0010 decision 13 is kept: state
-`HY010`/`24000`; unknown operation/lock `HY092`; `SQL_ADD` and
-`SQL_LOCK_EXCLUSIVE`/`UNLOCK` `HYC00`; forward-only `HY109`; no positioned
-rowset `24000`; `RowNumber = 0` `HY109` (`SQL_POSITION`) or `HYC00` (other
-operations); `RowNumber` past the rowset `HY107`; deleted/unfetched target
-`HY109`; `UPDATE`/`DELETE` at read-only `HY092`; no `supports_set_pos`
-`HYC00`; no updatable column `21S02`; per-column length/indicator `HY090`/
-`HYC00`. Multirow `RowNumber = 0` and `SQL_ADD` remain ADR 0040's scope.
+The validation order of ADR 0010 decision 13 is kept, with the merged task
+`static-cursor-self-update-detection` amendments: state `HY010`; unknown
+operation/lock `HY092`; `SQL_ADD` `HYC00` without bulk write (ADR 0040);
+`SQL_LOCK_EXCLUSIVE`/`UNLOCK` are valid when `supports_set_pos` is advertised
+and `HYC00` without it; forward-only `HY109`; no positioned rowset `24000`;
+`RowNumber = 0` `HY109` (`SQL_POSITION`) or `HYC00` (other operations);
+`RowNumber` past the rowset `HY107`; deleted/unfetched target `HY109`;
+`UPDATE`/`DELETE` at read-only `HY092`; REFRESH/UPDATE/DELETE or a
+non-`SQL_LOCK_NO_CHANGE` lock without `supports_set_pos` `HYC00`; no updatable
+column `21S02`; per-column length/indicator `HY090`/`HYC00`. Multirow
+`RowNumber = 0` and `SQL_ADD` remain ADR 0040's scope.
 
-- **Addressing.** `SQL_POSITION` stays host-local. `SQL_REFRESH`, `SQL_UPDATE`,
-  and `SQL_DELETE` send `SetPosRequest` when the sidecar advertises 11 (static
+- **Addressing.** `SQL_POSITION` with `SQL_LOCK_NO_CHANGE` stays host-local;
+  with `SQL_LOCK_EXCLUSIVE` or `SQL_LOCK_UNLOCK` it sends `SetPosRequest` when
+  the sidecar advertises 11. `SQL_REFRESH`, `SQL_UPDATE`, and `SQL_DELETE`
+  send `SetPosRequest` when the sidecar advertises 11 (static
   or live). The host addresses the target row by its 1-based rowset position
   (`RowNumber`): static sends `row_number` = absolute snapshot row; live sends
   `row_key` when the target row is in the buffered page, else `row_number`
@@ -1155,12 +1170,12 @@ capabilities. Without 26 they are ADR 0010 section 8 except the
 | `SQL_SCROLL_OPTIONS` | `SQL_SO_FORWARD_ONLY \| SQL_SO_STATIC \| SQL_SO_KEYSET_DRIVEN \| SQL_SO_DYNAMIC \| SQL_SO_MIXED` (`0x1F`) |
 | `SQL_SCROLL_CONCURRENCY` | `SQL_SCCO_READ_ONLY`, plus `SQL_SCCO_LOCK` when 6 + 11, plus `SQL_SCCO_OPT_ROWVER \| SQL_SCCO_OPT_VALUES` when 26 + 6 + 11 (`0xF` with positioned operations, `0x1` without) |
 | `SQL_FETCH_DIRECTION` | unchanged (static's `0x3F` plus `SQL_FD_FETCH_BOOKMARK` when bookmarks; live adds no orientation bit) |
-| `SQL_STATIC_SENSITIVITY` | `SQL_SS_UPDATES \| SQL_SS_DELETIONS` (`0x6`) when 26 + 6 + 11, else `0` (own updates visible; own deletes detected as `SQL_ROW_DELETED` holes because the keyset keeps the key; `SQL_SS_ADDITIONS` clear until own inserts land; static status-array flags remain deferred) |
-| `SQL_ROW_UPDATES` | `"Y"` (keyset/mixed detect any user's updates since last fetch) |
+| `SQL_STATIC_SENSITIVITY` | `SQL_SS_UPDATES \| SQL_SS_DELETIONS` (`0x6`) when 6 + 11 (static own updates/deletes detected; live keyset holes keep the key), else `0`; `SQL_SS_ADDITIONS` clear until own inserts join fetch order |
+| `SQL_ROW_UPDATES` | `"Y"` when 6 + 11 (static own updates and keyset/mixed updates since last fetch), else `"N"` |
 | `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1` | `SQL_CA1_NEXT` (unchanged) |
 | `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2` | unchanged (`READ_ONLY_CONCURRENCY \| MAX_ROWS_SELECT \| MAX_ROWS_CATALOG`) |
-| `SQL_STATIC_CURSOR_ATTRIBUTES1` | `NEXT \| ABSOLUTE \| RELATIVE \| POS_POSITION`, plus `BOOKMARK` with bookmarks, plus `POS_UPDATE \| POS_DELETE \| POS_REFRESH \| LOCK_NO_CHANGE` when 6 + 11 |
-| `SQL_STATIC_CURSOR_ATTRIBUTES2` | `READ_ONLY_CONCURRENCY \| MAX_ROWS_SELECT \| MAX_ROWS_CATALOG \| CRC_EXACT`, plus `LOCK_CONCURRENCY` when 6 + 11, plus `OPT_ROWVER_CONCURRENCY \| OPT_VALUES_CONCURRENCY` when 26 + 6 + 11; no `SIMULATE_*` |
+| `SQL_STATIC_CURSOR_ATTRIBUTES1` | `NEXT \| ABSOLUTE \| RELATIVE \| POS_POSITION`, plus `BOOKMARK` with bookmarks, plus `POS_UPDATE \| POS_DELETE \| POS_REFRESH \| LOCK_NO_CHANGE \| LOCK_EXCLUSIVE \| LOCK_UNLOCK` when 6 + 11 |
+| `SQL_STATIC_CURSOR_ATTRIBUTES2` | `READ_ONLY_CONCURRENCY \| MAX_ROWS_SELECT \| MAX_ROWS_CATALOG \| CRC_EXACT`, plus `LOCK_CONCURRENCY \| SENSITIVITY_UPDATES \| SENSITIVITY_DELETIONS` when 6 + 11, plus `OPT_ROWVER_CONCURRENCY \| OPT_VALUES_CONCURRENCY` when 26 + 6 + 11; no `SIMULATE_*` |
 | `SQL_KEYSET_CURSOR_ATTRIBUTES1` | `0` without 26; otherwise `NEXT \| ABSOLUTE \| RELATIVE \| POS_POSITION`, plus `POS_UPDATE \| POS_DELETE \| POS_REFRESH \| LOCK_NO_CHANGE` when 6 + 11; never `BOOKMARK` or `SELECT_FOR_UPDATE` |
 | `SQL_KEYSET_CURSOR_ATTRIBUTES2` | `0` without 26; otherwise `READ_ONLY_CONCURRENCY \| MAX_ROWS_SELECT \| MAX_ROWS_CATALOG \| SENSITIVITY_UPDATES`, plus `LOCK_CONCURRENCY` when 6 + 11, plus `OPT_ROWVER_CONCURRENCY \| OPT_VALUES_CONCURRENCY` when 26 + 6 + 11; no `SENSITIVITY_DELETIONS` (holes are kept), no `SENSITIVITY_ADDITIONS`, no CRC, no `SIMULATE_*` |
 | `SQL_DYNAMIC_CURSOR_ATTRIBUTES1` | `0` without 26; otherwise `NEXT \| ABSOLUTE \| RELATIVE \| POS_POSITION`, plus the `POS_*`/`LOCK_NO_CHANGE` bits when 6 + 11; never `BOOKMARK` or `SELECT_FOR_UPDATE` |
@@ -1194,8 +1209,11 @@ sets `SQL_CA2_SIMULATE_UNIQUE`/`TRY_UNIQUE`/`NON_UNIQUE`.
 - **`SQL_FETCH_BOOKMARK` `HY106` on live cursors.** The reference's `HY106`
   row names forward-only/non-scrollable cursors; live cursors behave like
   forward-only for bookmarks and return `HY106`.
-- **Static own-change statuses deferred.** Static cursors keep
-  `SUCCESS`/`SUCCESS_WITH_INFO`/`ERROR`/`NOROW`.
+- **Static own-change statuses.** Implemented by
+  `static-cursor-self-update-detection`: static fetch reports
+  `SQL_ROW_UPDATED`/`SQL_ROW_DELETED` for the cursor's own positioned changes;
+  `SQL_ROW_ADDED` stays call-status only (own inserts do not join the snapshot,
+  ADR 0040).
 - **Driver-defined choices:** the post-`SQL_UPDATE` fresh-token splice, the
   open-to-first-fetch `SQL_ROW_UPDATED` baseline, and the
   `SQL_ATTR_SIMULATE_CURSOR` `SQL_SC_UNIQUE` read-back.
@@ -1304,9 +1322,9 @@ Optimistic concurrency via `SQLSetPos`:
 | --- | --- |
 | `get_info_live_scroll_options` | `SQL_SCROLL_OPTIONS` = `0x1F` |
 | `get_info_live_scroll_concurrency` | `SQL_SCROLL_CONCURRENCY` = `0x1` without 11, `0xF` with 6 + 11 |
-| `get_info_live_static_sensitivity` | `SQL_STATIC_SENSITIVITY` = `SQL_SS_UPDATES \| SQL_SS_DELETIONS` (`0x6`) with 26 + 6 + 11, else 0 |
-| `get_info_live_row_updates` | `SQL_ROW_UPDATES` = `"Y"` |
-| `get_info_live_static_attributes` | static A1 = `NEXT\|ABSOLUTE\|RELATIVE\|POS_POSITION` (+`BOOKMARK` with bookmarks) (+`POS_UPDATE\|POS_DELETE\|POS_REFRESH\|LOCK_NO_CHANGE` with 6 + 11); A2 = `READ_ONLY_CONCURRENCY\|MAX_ROWS_SELECT\|MAX_ROWS_CATALOG\|CRC_EXACT` (+`LOCK_CONCURRENCY` with 6 + 11) (+`OPT_ROWVER_CONCURRENCY\|OPT_VALUES_CONCURRENCY` with 26 + 6 + 11) |
+| `get_info_live_static_sensitivity` | `SQL_STATIC_SENSITIVITY` = `SQL_SS_UPDATES \| SQL_SS_DELETIONS` (`0x6`) with 6 + 11 (static + positioned updates), else 0 |
+| `get_info_live_row_updates` | `SQL_ROW_UPDATES` = `"Y"` with 6 + 11, else `"N"` |
+| `get_info_live_static_attributes` | static A1 = `NEXT\|ABSOLUTE\|RELATIVE\|POS_POSITION` (+`BOOKMARK` with bookmarks) (+`POS_UPDATE\|POS_DELETE\|POS_REFRESH\|LOCK_NO_CHANGE\|LOCK_EXCLUSIVE\|LOCK_UNLOCK` with 6 + 11); A2 = `READ_ONLY_CONCURRENCY\|MAX_ROWS_SELECT\|MAX_ROWS_CATALOG\|CRC_EXACT` (+`LOCK_CONCURRENCY\|SENSITIVITY_UPDATES\|SENSITIVITY_DELETIONS` with 6 + 11) (+`OPT_ROWVER_CONCURRENCY\|OPT_VALUES_CONCURRENCY` with 26 + 6 + 11) |
 | `get_info_live_keyset_attributes` | keyset A1 = `NEXT\|ABSOLUTE\|RELATIVE\|POS_POSITION` (+`POS_*`/`LOCK_NO_CHANGE` with 6 + 11); A2 = `READ_ONLY_CONCURRENCY\|MAX_ROWS_SELECT\|MAX_ROWS_CATALOG\|SENSITIVITY_UPDATES` (+`LOCK_CONCURRENCY` with 6 + 11) (+`OPT_ROWVER_CONCURRENCY\|OPT_VALUES_CONCURRENCY` with 26 + 6 + 11); no `SENSITIVITY_DELETIONS`/`ADDITIONS`, no CRC |
 | `get_info_live_dynamic_attributes` | dynamic A1 = `NEXT\|ABSOLUTE\|RELATIVE\|POS_POSITION` (+`POS_*`/`LOCK_NO_CHANGE` with 6 + 11); A2 = `READ_ONLY_CONCURRENCY\|MAX_ROWS_SELECT\|MAX_ROWS_CATALOG\|SENSITIVITY_UPDATES\|SENSITIVITY_DELETIONS\|SENSITIVITY_ADDITIONS` (+`LOCK_CONCURRENCY` with 6 + 11) (+`OPT_ROWVER_CONCURRENCY\|OPT_VALUES_CONCURRENCY` with 26 + 6 + 11); no CRC |
 | `get_info_live_no_simulate_bits_bookmark_persistence` | no `SQL_CA2_SIMULATE_*` bit in any cursor attribute pair; `SQL_BOOKMARK_PERSISTENCE` 0 |
@@ -1669,7 +1687,9 @@ sidecar is unaware of the field.
 The reference types the field `SQLLEN` (the queue goal's `SQLULEN` has the same
 8-byte width on Win64; the reference's type wins). The Windows SDK value is
 `SQL_DIAG_CURSOR_ROW_COUNT = -1249` (`um/sqlext.h`); `SQL_CA2_CRC_EXACT =
-0x00001000` and `SQL_CA2_CRC_APPROXIMATE = 0x00002000` (`um/sqlext.h`).
+0x00002000` and `SQL_CA2_CRC_APPROXIMATE = 0x00004000` (`um/sqlext.h`; the
+earlier host constants 0x1000/0x2000 were non-standard and corrected by
+`static-cursor-self-update-detection`).
 
 ### Reference
 

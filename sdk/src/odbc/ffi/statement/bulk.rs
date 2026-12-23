@@ -1062,7 +1062,9 @@ fn row_result_mark(
             Some(row_mark(SQL_ROW_ADDED, result_warning))
         }
         BulkKind::UpdateByBookmark => {
-            apply_update_in_place(stmt, sent_row.bookmark as usize, &sent_row.values);
+            let absolute = sent_row.bookmark as usize;
+            apply_update_in_place(stmt, absolute, &sent_row.values);
+            stmt.mark_cursor_row_updated(absolute);
             Some(row_mark(SQL_ROW_UPDATED, result_warning))
         }
         BulkKind::DeleteByBookmark => {
@@ -1079,24 +1081,49 @@ fn row_result_mark(
                 return None;
             };
             match write_fetched_row(stmt, layout, row, sent_row.element_index, row_number) {
-                RowOutcome::Error => Some(RowMark {
-                    status: SQL_ROW_ERROR,
-                    class: RowClass::Error,
-                }),
-                RowOutcome::SuccessWithInfo => Some(row_mark(SQL_ROW_SUCCESS_WITH_INFO, true)),
-                RowOutcome::Success => Some(row_mark(
-                    if result_warning {
-                        SQL_ROW_SUCCESS_WITH_INFO
+                RowOutcome::Error => {
+                    let absolute = if kind == BulkKind::FetchByBookmark {
+                        sent_row.bookmark as usize
                     } else {
-                        SQL_ROW_SUCCESS
-                    },
-                    result_warning,
-                )),
+                        sent_row.absolute.unwrap_or(0)
+                    };
+                    stmt.clear_cursor_row_updated(absolute);
+                    Some(RowMark {
+                        status: SQL_ROW_ERROR,
+                        class: RowClass::Error,
+                    })
+                }
+                RowOutcome::SuccessWithInfo => {
+                    let absolute = if kind == BulkKind::FetchByBookmark {
+                        sent_row.bookmark as usize
+                    } else {
+                        sent_row.absolute.unwrap_or(0)
+                    };
+                    stmt.clear_cursor_row_updated(absolute);
+                    Some(row_mark(SQL_ROW_SUCCESS_WITH_INFO, true))
+                }
+                RowOutcome::Success => {
+                    let absolute = if kind == BulkKind::FetchByBookmark {
+                        sent_row.bookmark as usize
+                    } else {
+                        sent_row.absolute.unwrap_or(0)
+                    };
+                    stmt.clear_cursor_row_updated(absolute);
+                    Some(row_mark(
+                        if result_warning {
+                            SQL_ROW_SUCCESS_WITH_INFO
+                        } else {
+                            SQL_ROW_SUCCESS
+                        },
+                        result_warning,
+                    ))
+                }
             }
         }
         BulkKind::UpdateRows => {
             let absolute = sent_row.absolute.unwrap_or(0);
             apply_update_in_place(stmt, absolute, &sent_row.values);
+            stmt.mark_cursor_row_updated(absolute);
             Some(row_mark(
                 if result_warning {
                     SQL_ROW_SUCCESS_WITH_INFO
@@ -1204,6 +1231,14 @@ pub(super) unsafe fn set_pos_add_alias(
     if let Err(return_code) = set_pos_lock(stmt, lock_type) {
         return return_code;
     }
+    if lock_type != SQL_LOCK_NO_CHANGE {
+        stmt.diags().set(
+            SqlState::InvalidAttributeIdentifier,
+            0,
+            "Invalid attribute or option identifier: SQL_ADD requires SQL_LOCK_NO_CHANGE",
+        );
+        return SQL_ERROR;
+    }
     if stmt.attributes().concurrency() == SQL_CONCUR_READ_ONLY {
         stmt.diags().set(
             SqlState::InvalidAttributeIdentifier,
@@ -1275,7 +1310,16 @@ pub(super) unsafe fn set_pos_multirow(
     stmt_id: usize,
     operation: SetPosOperation,
     position: RowsetPosition,
+    lock_type: SQLUSMALLINT,
 ) -> SQLRETURN {
+    if lock_type != SQL_LOCK_NO_CHANGE {
+        stmt.diags().set(
+            SqlState::OptionalFeatureNotImplemented,
+            0,
+            "Optional feature not implemented: row locks are not supported for multirow SQLSetPos",
+        );
+        return SQL_ERROR;
+    }
     let Some(kind) = BulkKind::from_set_pos_operation(operation) else {
         stmt.diags().set(
             SqlState::OptionalFeatureNotImplemented,
