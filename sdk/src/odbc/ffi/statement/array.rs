@@ -5,7 +5,7 @@
 //! set numbers, writes the status array and processed count, posts per-row
 //! diagnostics, and writes each set's output parameters at that set's address.
 
-use flex_odbc_proto::{OperationResponse, ParameterRowResult};
+use flex_odbc_proto::{OperationResponse, OutputParameter, ParameterRowResult};
 
 use super::*;
 use crate::odbc::convert::parameter::{
@@ -334,7 +334,7 @@ pub(super) fn handle_array_reply(
         return SQL_ERROR;
     }
 
-    let mut return_code = handle_operation(stmt.diags(), operation);
+    let return_code = handle_operation(stmt.diags(), operation);
     let fallback = match operation.page.as_ref() {
         Some(page) if page.rows.is_empty() && !page.has_more => 0,
         Some(_) => handles::UNKNOWN_ROW_COUNT,
@@ -344,6 +344,7 @@ pub(super) fn handle_array_reply(
     let Some(row_count) = reply_row_count(stmt, operation, fallback) else {
         return SQL_ERROR;
     };
+    let has_result = operation.page.is_some();
     let result = operation.result.take().unwrap_or_default();
     if let Some(page) = operation.page.take() {
         let cursor_type = if static_cursor {
@@ -360,21 +361,66 @@ pub(super) fn handle_array_reply(
     if let Some(query) = direct_query {
         stmt.mark_direct_executed(query.to_string());
     }
-    stmt.set_array_batch(execution.proceeded.clone());
 
-    let output_warning = match write_array_outputs(execution, bindings, operation, &validated) {
-        Ok(warning) => warning,
+    let outputs = match prepare_array_outputs(execution, bindings, operation, &validated) {
+        Ok(outputs) => outputs,
         Err((error, set)) => return output_error(stmt, error, set),
     };
-    post_row_diagnostics(stmt, &validated);
-    if return_code == SQL_SUCCESS
-        && validated
-            .iter()
-            .any(|row| row.status != OperationStatus::Success)
-    {
+    apply_array_outputs(
+        stmt,
+        execution,
+        &validated,
+        outputs,
+        return_code,
+        has_result,
+        parameter_warning,
+    )
+}
+
+/// Install streamed-output phases (or clear none) and post the per-set
+/// diagnostics and return code precedence for a successful array reply.
+fn apply_array_outputs(
+    stmt: &handles::Statement,
+    execution: &ArrayExecution,
+    validated: &[ValidatedRow],
+    outputs: ArrayOutputs,
+    mut return_code: SQLRETURN,
+    has_result: bool,
+    parameter_warning: Option<&'static str>,
+) -> SQLRETURN {
+    let row_warning = validated
+        .iter()
+        .any(|row| row.status != OperationStatus::Success);
+    if !outputs.streamed_sets.is_empty() {
+        let warning = return_code == SQL_SUCCESS_WITH_INFO
+            || row_warning
+            || outputs.warning.is_some()
+            || parameter_warning.is_some();
+        let active = !has_result && !warning;
+        stmt.install_streamed_outputs(outputs.streamed_sets, active);
+        if active {
+            post_row_diagnostics(stmt, validated);
+            stmt.diags().record_return(SQL_PARAM_DATA_AVAILABLE);
+            return SQL_PARAM_DATA_AVAILABLE;
+        }
+        stmt.set_array_batch(execution.proceeded.clone());
+        post_row_diagnostics(stmt, validated);
+        if return_code == SQL_SUCCESS && row_warning {
+            return_code = SQL_SUCCESS_WITH_INFO;
+        }
+        if let Some(state) = outputs.warning.or(parameter_warning) {
+            return push_array_warning(stmt, state);
+        }
+        return return_code;
+    }
+    stmt.install_streamed_outputs(Vec::new(), false);
+    stmt.set_array_batch(execution.proceeded.clone());
+
+    post_row_diagnostics(stmt, validated);
+    if return_code == SQL_SUCCESS && row_warning {
         return_code = SQL_SUCCESS_WITH_INFO;
     }
-    if let Some(state) = output_warning.or(parameter_warning) {
+    if let Some(state) = outputs.warning.or(parameter_warning) {
         return push_array_warning(stmt, state);
     }
     return_code
@@ -404,6 +450,93 @@ fn output_error(
     SQL_ERROR
 }
 
+/// The output records for one set: the execute reply's top-level list for the
+/// first set when it carries output parameters (the mock duplicates record
+/// one there), otherwise the set's own `ParameterRowResult` records.
+fn set_outputs<'a>(
+    execution: &ArrayExecution,
+    operation: &'a OperationResponse,
+    row: &'a ValidatedRow,
+) -> &'a [OutputParameter] {
+    if execution.proceeded.first() == Some(&row.original_set)
+        && !operation.output_parameters.is_empty()
+    {
+        &operation.output_parameters
+    } else {
+        &row.row.output_parameters
+    }
+}
+
+/// The bindings adjusted to one parameter set's addresses.
+fn set_bindings(
+    execution: &ArrayExecution,
+    bindings: &[(usize, ParameterBinding)],
+    set: usize,
+) -> Vec<(usize, ParameterBinding)> {
+    // SAFETY: the bind offset pointer, when non-null, is readable.
+    let offset = unsafe { execution.array.offset() };
+    bindings
+        .iter()
+        .map(|(number, binding)| {
+            // SAFETY: the application's buffers are valid at each set's
+            // address.
+            let adjusted = unsafe { execution.array.binding_for_set(binding, set, offset) };
+            (*number, adjusted)
+        })
+        .collect()
+}
+
+struct ArrayOutputs {
+    streamed_sets: Vec<handles::StreamedSet>,
+    warning: Option<&'static str>,
+}
+
+/// Write each non-streamed set's output parameters immediately and collect the
+/// sets with pending streamed outputs (whose bound outputs are deferred).
+fn prepare_array_outputs(
+    execution: &ArrayExecution,
+    bindings: &[(usize, ParameterBinding)],
+    operation: &OperationResponse,
+    validated: &[ValidatedRow],
+) -> Result<ArrayOutputs, (crate::odbc::convert::ConvertError, usize)> {
+    let mut warning = None;
+    let mut streamed_sets = Vec::new();
+    for row in validated {
+        if !row.row.success || row.status == OperationStatus::Error {
+            continue;
+        }
+        let outputs = set_outputs(execution, operation, row);
+        let adjusted = set_bindings(execution, bindings, row.original_set);
+        // The streamed token is the bound `ParameterValuePtr` as passed to
+        // SQLBindParameter; only the deferred bound-output write-back uses
+        // each set's adjusted buffer address.
+        let pending = super::exec::collect_streamed_parameters(bindings, outputs);
+        if !pending.is_empty() {
+            streamed_sets.push(handles::StreamedSet {
+                parameters: pending,
+                current: None,
+                completed: false,
+                bound_bindings: adjusted,
+                bound_outputs: outputs.to_vec(),
+            });
+            continue;
+        }
+        // SAFETY: the application's buffers are valid at each set's address.
+        match unsafe { parameter::write_output_parameters(&adjusted, outputs) } {
+            Ok(row_warning) => {
+                if warning.is_none() {
+                    warning = row_warning;
+                }
+            }
+            Err(error) => return Err((error, row.original_set)),
+        }
+    }
+    Ok(ArrayOutputs {
+        streamed_sets,
+        warning,
+    })
+}
+
 /// Write each successful set's output parameters at that set's address.
 fn write_array_outputs(
     execution: &ArrayExecution,
@@ -411,33 +544,13 @@ fn write_array_outputs(
     operation: &OperationResponse,
     validated: &[ValidatedRow],
 ) -> Result<Option<&'static str>, (crate::odbc::convert::ConvertError, usize)> {
-    // SAFETY: the bind offset pointer, when non-null, is readable.
-    let offset = unsafe { execution.array.offset() };
     let mut warning = None;
     for row in validated {
         if !row.row.success || row.status == OperationStatus::Error {
             continue;
         }
-        let outputs = if row.original_set == execution.proceeded[0]
-            && !operation.output_parameters.is_empty()
-        {
-            &operation.output_parameters
-        } else {
-            &row.row.output_parameters
-        };
-        let adjusted: Vec<(usize, ParameterBinding)> = bindings
-            .iter()
-            .map(|(number, binding)| {
-                // SAFETY: the application's buffers are valid at each set's
-                // address.
-                let adjusted = unsafe {
-                    execution
-                        .array
-                        .binding_for_set(binding, row.original_set, offset)
-                };
-                (*number, adjusted)
-            })
-            .collect();
+        let outputs = set_outputs(execution, operation, row);
+        let adjusted = set_bindings(execution, bindings, row.original_set);
         // SAFETY: the application's buffers are valid at each set's address.
         match unsafe { parameter::write_output_parameters(&adjusted, outputs) } {
             Ok(row_warning) => {

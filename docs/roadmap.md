@@ -93,11 +93,23 @@ same commit that completes a phase.
 - `SQLBindParameter` is host-local APD state: it validates the reference's
   argument rules (`07009`, `HY105`, `HY003`, `HY004`, `HY009`, `HY090`,
   `HY104`) and stores the binding. Input, input/output, and output parameters
-  are implemented; the ODBC 3.8 streamed kinds bind (`SQL_SUCCESS`), a kind-8
-  input bound buffer is `07007` at execute, and the unimplemented streaming
-  slice is `HYC00` at execute before any request. Output values are
-  written back after a successful execute through the SQLGetData conversion
-  matrix, gated by the sidecar's `supports_output_parameters`.
+  are implemented; the ODBC 3.8 streamed kinds bind (`SQL_SUCCESS`) and map to
+  wire `input_output_type` 2/4. A kind-8 input bound buffer is `07007` at
+  execute; a kind-8 data-at-execution marker enters `SQL_NEED_DATA` and the
+  final data-at-execution `SQLParamData` returns the execute code. The streamed
+  slice returns `SQL_PARAM_DATA_AVAILABLE` (101) when execute has no result set
+  or warning, reports each streamed parameter's bound `ParameterValuePtr` token
+  through `SQLParamData` in ascending parameter order, serves parameter values
+  through `SQLGetData` with the SQL-to-C matrix, activates a pending stream
+  after `SQLMoreResults` drains the batch, supports per-set streams for
+  parameter arrays, and defers bound kinds 2/4 write-back to the final streamed
+  `SQLParamData` (unchanged at execute, nothing written on failure, cancel,
+  close, drop, or discard). Output-capable bindings (including kinds 2, 4, 8,
+  and 16) require the sidecar's `supports_output_parameters` (`HYC00` before
+  any request after the kind-8 `07007` check). Output values are written back
+  through the SQLGetData conversion matrix; `SQL_GETDATA_EXTENSIONS` reports
+  `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER | SQL_GD_BLOCK | SQL_GD_OUTPUT_PARAMS`
+  (23).
   `SQLExecDirect` and `SQLExecute` snapshot the bindings, convert each C value
   to the bound SQL type, and send them as `repeated Parameter` (ADR 0004); the
   mock and the three samples substitute each marker with the value's SQL

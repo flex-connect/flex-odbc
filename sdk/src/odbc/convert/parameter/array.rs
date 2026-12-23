@@ -12,14 +12,14 @@ use flex_odbc_proto::{Cell, Parameter};
 
 use super::{
     ConvertError, Converted, PARAMETER_FIELD_OVERHEAD, apply_wide_decimal_cell, check_pair,
-    convert, input_from_bytes, input_output_type, read_input, record_conversion,
+    convert, input_from_bytes, input_output_type, is_output_only_kind, read_input,
+    record_conversion,
 };
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
 use crate::odbc::descriptor::{Descriptor, ParameterBinding, RowsProcessedWidth};
 use crate::odbc::result_set::binding_element_size;
 use crate::odbc::{
-    SQL_PARAM_IGNORE, SQL_PARAM_OUTPUT, SQL_ROW_ERROR, SQL_ROW_UPDATED, SQLLEN, SQLUINTEGER,
-    SQLULEN, SQLUSMALLINT,
+    SQL_PARAM_IGNORE, SQL_ROW_ERROR, SQL_ROW_UPDATED, SQLLEN, SQLUINTEGER, SQLULEN, SQLUSMALLINT,
 };
 
 /// Data-at-execution chunks keyed by `(original set, parameter number)`;
@@ -291,7 +291,7 @@ pub unsafe fn parameter_array_values(
             .encoded_len()
             .checked_add(PARAMETER_FIELD_OVERHEAD)
             .and_then(|len| {
-                if binding.parameter_kind == SQL_PARAM_OUTPUT {
+                if is_output_only_kind(binding.parameter_kind) {
                     Some(len)
                 } else {
                     len.checked_add(VALUES_FIELD_OVERHEAD)
@@ -315,7 +315,7 @@ pub unsafe fn parameter_array_values(
             });
         }
         total = skeleton;
-        if binding.parameter_kind == SQL_PARAM_OUTPUT {
+        if is_output_only_kind(binding.parameter_kind) {
             parameters.push(parameter);
             continue;
         }
@@ -380,7 +380,7 @@ pub unsafe fn data_at_execution_targets(
     let mut targets = Vec::new();
     for &set in proceeded {
         for (number, binding) in bindings {
-            if binding.parameter_kind == SQL_PARAM_OUTPUT {
+            if is_output_only_kind(binding.parameter_kind) {
                 continue;
             }
             // SAFETY: forwarded from the caller.
@@ -416,7 +416,7 @@ pub unsafe fn validate_parameter_array_values(
     let offset = unsafe { array.offset() };
     for &set in proceeded {
         for (number, binding) in bindings {
-            if binding.parameter_kind == SQL_PARAM_OUTPUT {
+            if is_output_only_kind(binding.parameter_kind) {
                 continue;
             }
             // SAFETY: forwarded from the caller.

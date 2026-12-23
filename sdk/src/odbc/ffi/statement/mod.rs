@@ -232,6 +232,27 @@ fn need_data_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
     }
 }
 
+/// The streamed-output phase gate for an entrypoint outside the ODBC 3.8
+/// streamed-parameter whitelist.
+fn streamed_phase_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
+    if stmt.has_streamed_phase() {
+        stmt.diags().set(
+            SqlState::FunctionSequenceError,
+            0,
+            "Function sequence error: a streamed output parameter is available",
+        );
+        Some(SQL_ERROR)
+    } else {
+        None
+    }
+}
+
+/// The combined data-at-execution and streamed-output gate for entrypoints
+/// that cannot run in either active phase.
+fn active_phase_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
+    need_data_gate(stmt).or_else(|| streamed_phase_gate(stmt))
+}
+
 /// Release the sidecar cursor state for a statement whose buffered cursor is
 /// open, and clear the buffer once the release succeeds.
 ///

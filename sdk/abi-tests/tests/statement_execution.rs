@@ -1646,6 +1646,247 @@ fn data_at_execution_through_the_dll() {
     }
 }
 
+/// The ODBC 3.8 streamed output slice through the real DLL: kind 8/16 map to
+/// the output-capable wire directions, the execute code is
+/// `SQL_PARAM_DATA_AVAILABLE` (101), `SQLParamData` reports the bound token,
+/// `SQLGetData` reads the streamed parameter, `SQLMoreResults` activates a
+/// pending stream after a result set, and the deferred bound output is written
+/// only at the final `SQLParamData`.
+#[test]
+fn streamed_output_parameters_through_the_dll() {
+    const SQL_PARAM_INPUT_OUTPUT_STREAM: i16 = 8;
+    const SQL_PARAM_OUTPUT: i16 = 4;
+    const SQL_PARAM_OUTPUT_STREAM: i16 = 16;
+    const SQL_PARAM_DATA_AVAILABLE: i16 = 101;
+
+    with_mock(|library| {
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let alloc: Symbol<'_, AllocHandleFn> =
+            unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+        let free: Symbol<'_, FreeHandleFn> =
+            unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+        let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+            unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+        let driver_connect: Symbol<'_, DriverConnectFn> =
+            unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+        let disconnect: Symbol<'_, DisconnectFn> =
+            unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+        let prepare: Symbol<'_, PrepareFn> =
+            unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+        let execute: Symbol<'_, ExecuteFn> =
+            unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
+        let exec_direct: Symbol<'_, ExecDirectFn> =
+            unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+        let bind_parameter: Symbol<'_, BindParameterFn> =
+            unsafe { library.get(b"SQLBindParameter\0") }.expect("SQLBindParameter");
+        let get_data: Symbol<'_, GetDataFn> =
+            unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
+        let param_data: Symbol<'_, ParamDataFn> =
+            unsafe { library.get(b"SQLParamData\0") }.expect("SQLParamData");
+        let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+        let more_results: Symbol<'_, MoreResultsFn> =
+            unsafe { library.get(b"SQLMoreResults\0") }.expect("SQLMoreResults");
+
+        let mut env: SqlHandle = std::ptr::null_mut();
+        let mut dbc: SqlHandle = std::ptr::null_mut();
+        let mut stmt: SqlHandle = std::ptr::null_mut();
+        // SAFETY: the driver owns whatever it allocates and we free it below.
+        unsafe {
+            assert_eq!(
+                alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+            let mut connect_text = b"DSN=mock;\0".to_vec();
+            let mut connect_output = [0u8; 128];
+            let mut connect_output_length: i16 = 0;
+            let connect_rc = driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                connect_text.as_mut_ptr(),
+                -3,
+                connect_output.as_mut_ptr(),
+                connect_output.len() as i16,
+                &mut connect_output_length,
+                0,
+            );
+            assert_eq!(
+                connect_rc,
+                SQL_SUCCESS,
+                "connect: {} / {}",
+                diag_state(library, SQL_HANDLE_DBC, dbc),
+                diag_message(library, SQL_HANDLE_DBC, dbc)
+            );
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+            // Set up the mock's echo procedure on a setup statement.
+            let mut setup = stmt;
+            let mut ddl = b"create procedure dbo.usp_parameter_echo @in int, @out int output as begin set nocount on; set @out = @in + 1; end\0".to_vec();
+            assert_eq!(exec_direct(setup, ddl.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_STMT, setup), SQL_SUCCESS);
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut setup), SQL_SUCCESS);
+
+            // 1. Kind 8 NULL input with a streamed token and an ordinary input
+            // parameter: SQLExecute is host-local and returns
+            // SQL_PARAM_DATA_AVAILABLE.
+            let mut call = b"{call usp_parameter_echo(?, ?)}\0".to_vec();
+            assert_eq!(
+                prepare(setup, call.as_mut_ptr(), -3),
+                SQL_SUCCESS,
+                "prepare: {}",
+                diag_state(library, SQL_HANDLE_STMT, setup)
+            );
+            let mut token: i32 = 0;
+            let token_address = std::ptr::from_mut(&mut token).cast::<c_void>();
+            let mut null_indicator: isize = SQL_NULL_DATA;
+            assert_eq!(
+                bind_parameter(
+                    setup,
+                    1,
+                    SQL_PARAM_INPUT_OUTPUT_STREAM,
+                    SQL_C_SLONG,
+                    SQL_INTEGER,
+                    10,
+                    0,
+                    token_address,
+                    4,
+                    &mut null_indicator,
+                ),
+                SQL_SUCCESS
+            );
+            let mut input: i32 = 5;
+            let mut input_indicator: isize = 4;
+            assert_eq!(
+                bind_parameter(
+                    setup,
+                    2,
+                    SQL_PARAM_INPUT,
+                    SQL_C_SLONG,
+                    SQL_INTEGER,
+                    10,
+                    0,
+                    std::ptr::from_mut(&mut input).cast(),
+                    4,
+                    &mut input_indicator,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                execute(setup),
+                SQL_PARAM_DATA_AVAILABLE,
+                "execute: {}",
+                diag_state(library, SQL_HANDLE_STMT, setup)
+            );
+            let mut reported: *mut c_void = std::ptr::null_mut();
+            assert_eq!(param_data(setup, &mut reported), SQL_PARAM_DATA_AVAILABLE);
+            assert_eq!(reported, token_address);
+            let mut value: i32 = 0;
+            let mut indicator: isize = 0;
+            assert_eq!(
+                get_data(
+                    setup,
+                    1,
+                    SQL_C_SLONG,
+                    std::ptr::from_mut(&mut value).cast(),
+                    4,
+                    &mut indicator,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!((value, indicator), (41, 4));
+            let mut sentinel = 0x1234usize as *mut c_void;
+            assert_eq!(param_data(setup, &mut sentinel), SQL_SUCCESS);
+            assert_eq!(sentinel as usize, 0x1234);
+            assert_eq!(more_results(setup), SQL_NO_DATA);
+            assert_eq!(free(SQL_HANDLE_STMT, setup), SQL_SUCCESS);
+
+            // 2. A result-set query with a kind-16 stream and a kind-4 bound
+            // output: the result set wins at execute, SQLMoreResults activates
+            // the stream, the active-phase gate rejects SQLExecDirect, and the
+            // final SQLParamData writes the deferred bound output.
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            let mut token2: i32 = 0;
+            let token2_address = std::ptr::from_mut(&mut token2).cast::<c_void>();
+            assert_eq!(
+                bind_parameter(
+                    stmt,
+                    1,
+                    SQL_PARAM_OUTPUT_STREAM,
+                    SQL_C_SLONG,
+                    SQL_INTEGER,
+                    10,
+                    0,
+                    token2_address,
+                    4,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            let mut bound_output: i32 = 0;
+            let mut bound_indicator: isize = 0;
+            assert_eq!(
+                bind_parameter(
+                    stmt,
+                    2,
+                    SQL_PARAM_OUTPUT,
+                    SQL_C_SLONG,
+                    SQL_INTEGER,
+                    10,
+                    0,
+                    std::ptr::from_mut(&mut bound_output).cast(),
+                    4,
+                    &mut bound_indicator,
+                ),
+                SQL_SUCCESS
+            );
+            let mut query = b"select name from customers order by customer_id\0".to_vec();
+            assert_eq!(
+                exec_direct(stmt, query.as_mut_ptr(), -3),
+                SQL_SUCCESS,
+                "exec: {}",
+                diag_state(library, SQL_HANDLE_STMT, stmt)
+            );
+            assert_eq!((bound_output, bound_indicator), (0, 0));
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(more_results(stmt), SQL_PARAM_DATA_AVAILABLE);
+            assert_eq!((bound_output, bound_indicator), (0, 0));
+            let mut blocked_query = b"select name from customers\0".to_vec();
+            assert_eq!(exec_direct(stmt, blocked_query.as_mut_ptr(), -3), SQL_ERROR);
+            assert_eq!(diag_state(library, SQL_HANDLE_STMT, stmt), "HY010");
+            let mut reported: *mut c_void = std::ptr::null_mut();
+            assert_eq!(param_data(stmt, &mut reported), SQL_PARAM_DATA_AVAILABLE);
+            assert_eq!(reported, token2_address);
+            let mut streamed: i32 = 0;
+            let mut indicator: isize = 0;
+            assert_eq!(
+                get_data(
+                    stmt,
+                    1,
+                    SQL_C_SLONG,
+                    std::ptr::from_mut(&mut streamed).cast(),
+                    4,
+                    &mut indicator,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!((streamed, indicator), (41, 4));
+            let mut sentinel = 0x1234usize as *mut c_void;
+            assert_eq!(param_data(stmt, &mut sentinel), SQL_SUCCESS);
+            assert_eq!((bound_output, bound_indicator), (42, 4));
+            assert_eq!(more_results(stmt), SQL_NO_DATA);
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+    });
+}
+
 /// `SQLSetPos` through the real DLL: the sequence gate and the capability gate
 /// of ADR 0010 decision 13. `SQL_POSITION` is host-local, so the default mock
 /// answers the no-cursor path before any capability check.

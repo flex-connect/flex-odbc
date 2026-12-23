@@ -216,6 +216,18 @@ impl Connection {
         })
     }
 
+    /// Whether any live statement on this connection has a streamed-output
+    /// parameter phase active.
+    pub(crate) fn has_pending_streamed_phase(&self) -> bool {
+        let statements: Vec<Weak<Statement>> =
+            self.statements.lock_recover().values().cloned().collect();
+        statements.into_iter().any(|weak| {
+            weak.upgrade().is_some_and(|stmt| {
+                super::is_live(stmt.handle().get()) && stmt.has_streamed_phase()
+            })
+        })
+    }
+
     /// The bound session's unimplemented functions.
     #[cfg(test)]
     pub(crate) fn unimplemented_functions(&self) -> Vec<String> {
@@ -473,6 +485,14 @@ impl Connection {
                 SqlState::FunctionSequenceError,
                 0,
                 "Function sequence error: a statement is in SQL_NEED_DATA",
+            );
+            return SQL_ERROR;
+        }
+        if self.has_pending_streamed_phase() {
+            self.diags.set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: a statement has a streamed output parameter available",
             );
             return SQL_ERROR;
         }

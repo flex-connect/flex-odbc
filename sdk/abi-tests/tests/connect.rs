@@ -3335,13 +3335,14 @@ fn get_info_through_the_dll() {
         assert_eq!(length, 2);
         assert_eq!(&numeric[..2], &1u16.to_le_bytes());
 
-        // SQL_GETDATA_EXTENSIONS (InfoType 81) is an SQLUINTEGER bitmask.
+        // SQL_GETDATA_EXTENSIONS (InfoType 81) is an SQLUINTEGER bitmask:
+        // ANY_COLUMN | ANY_ORDER | BLOCK | OUTPUT_PARAMS.
         assert_eq!(
             get_info(dbc, 81, numeric.as_mut_ptr().cast(), 0, &mut length),
             SQL_SUCCESS
         );
         assert_eq!(length, 4);
-        assert_eq!(&numeric[..4], &7u32.to_le_bytes());
+        assert_eq!(&numeric[..4], &23u32.to_le_bytes());
 
         // SQL_CONVERT_WCHAR (122), SQL_CONVERT_WLONGVARCHAR (125), and
         // SQL_CONVERT_WVARCHAR (126) are SQLUINTEGER bitmasks ODBC 3.5 defines;
@@ -3738,7 +3739,7 @@ fn get_info_w_through_the_dll() {
         let mut uint_value: u32 = 0;
         let uint_ptr = (&mut uint_value as *mut u32).cast::<c_void>();
         assert_eq!(get_info_w(dbc, 81, uint_ptr, 0, &mut length), SQL_SUCCESS);
-        assert_eq!(uint_value, 7);
+        assert_eq!(uint_value, 23);
         assert_eq!(length, 4);
 
         // A representative numeric capability value (`SQL_STRING_FUNCTIONS`)
@@ -3770,7 +3771,7 @@ fn get_info_w_through_the_dll() {
         assert_eq!(small_value, 1);
         uint_value = 0;
         assert_eq!(get_info_w(dbc, 81, uint_ptr, 3, &mut length), SQL_SUCCESS);
-        assert_eq!(uint_value, 7);
+        assert_eq!(uint_value, 23);
         assert_eq!(
             get_info_w(dbc, 81, std::ptr::null_mut(), 0, &mut length),
             SQL_SUCCESS

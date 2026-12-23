@@ -1587,7 +1587,7 @@ fn streamed_input_output_parameter_with_an_input_buffer_is_07007_at_exec_direct(
 }
 
 #[test]
-fn streamed_parameter_with_an_allowed_indicator_is_hyc00_at_execute() {
+fn streamed_parameter_allowed_indicators_do_not_return_hyc00_at_execute() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
@@ -1600,17 +1600,19 @@ fn streamed_parameter_with_an_allowed_indicator_is_hyc00_at_execute() {
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
     let mut token: i32 = 1;
-    let before = config.reported();
 
-    // Every indicator the reference allows for SQL_PARAM_INPUT_OUTPUT_STREAM
-    // passes the 07007 check and reaches the unimplemented streaming slice:
-    // HYC00, before any frame and before the data-at-execution SQL_NEED_DATA
-    // path.
-    for (name, indicator) in [
-        ("SQL_NULL_DATA", SQL_NULL_DATA),
-        ("SQL_DEFAULT_PARAM", SQL_DEFAULT_PARAM),
-        ("SQL_DATA_AT_EXEC", SQL_DATA_AT_EXEC),
-        ("SQL_LEN_DATA_AT_EXEC(10)", SQL_LEN_DATA_AT_EXEC_OFFSET - 10),
+    // Kind 8 with the four indicators the reference allows no longer hits a
+    // HYC00 streaming boundary: NULL input executes, DEFAULT_PARAM stays
+    // 07S01, and the two DAE markers enter SQL_NEED_DATA.
+    for (name, indicator, expected) in [
+        ("SQL_NULL_DATA", SQL_NULL_DATA, SQL_SUCCESS),
+        ("SQL_DEFAULT_PARAM", SQL_DEFAULT_PARAM, SQL_ERROR),
+        ("SQL_DATA_AT_EXEC", SQL_DATA_AT_EXEC, SQL_NEED_DATA),
+        (
+            "SQL_LEN_DATA_AT_EXEC(10)",
+            SQL_LEN_DATA_AT_EXEC_OFFSET - 10,
+            SQL_NEED_DATA,
+        ),
     ] {
         let mut indicator = indicator;
         assert_eq!(
@@ -1630,114 +1632,110 @@ fn streamed_parameter_with_an_allowed_indicator_is_hyc00_at_execute() {
             "bind streamed input/output with {name}: {}",
             diagnostics(SQL_HANDLE_STMT, stmt)
         );
-        assert_eq!(execute(stmt), SQL_ERROR, "execute with {name}");
-        expect_sqlstate(
-            SQL_HANDLE_STMT,
-            stmt,
-            "HYC00",
-            &format!("streamed input/output with {name}"),
-        );
-        assert_eq!(
-            config.reported(),
-            before,
-            "the streamed-kind check must reject before any execute frame ({name})"
-        );
+        let before = config.reported();
+        assert_eq!(execute(stmt), expected, "execute with {name}");
+        match name {
+            "SQL_DEFAULT_PARAM" => {
+                expect_sqlstate(
+                    SQL_HANDLE_STMT,
+                    stmt,
+                    "07S01",
+                    "streamed input/output with SQL_DEFAULT_PARAM",
+                );
+                assert_eq!(
+                    config.reported(),
+                    before,
+                    "SQL_DEFAULT_PARAM is rejected before any execute frame"
+                );
+            }
+            "SQL_NULL_DATA" => {
+                assert_eq!(
+                    free_stmt(stmt, SQL_CLOSE),
+                    SQL_SUCCESS,
+                    "close the result set after NULL input"
+                );
+            }
+            _ => {
+                assert_eq!(
+                    config.reported(),
+                    before,
+                    "a DAE execute sends no frame before the data ({name})"
+                );
+                assert_eq!(cancel(stmt), SQL_SUCCESS, "cancel {name}");
+                assert_eq!(
+                    free_stmt(stmt, SQL_CLOSE),
+                    SQL_SUCCESS,
+                    "return to the prepared state after cancel ({name})"
+                );
+            }
+        }
     }
 
-    // SQL_PARAM_OUTPUT_STREAM ignores the indicator at input: a data-at-
-    // execution marker, an ordinary length, and both pointers null all reach
-    // the same HYC00 boundary.
-    let mut data_at_exec: SQLLEN = SQL_DATA_AT_EXEC;
+    // Kind 16 ignores its indicator at input: SQL_DATA_AT_EXEC, an ordinary
+    // length, and both pointers null all execute with SQL_SUCCESS and never
+    // enter SQL_NEED_DATA or HYC00.
+    let mut query2 = b"select name from customers order by customer_id\0".to_vec();
     assert_eq!(
-        bind_parameter(
-            stmt,
-            1,
-            SQL_PARAM_OUTPUT_STREAM,
-            SQL_C_CHAR,
-            SQL_TYPE_VARCHAR,
-            20,
-            0,
-            (&mut token as *mut i32).cast(),
-            0,
-            &mut data_at_exec,
-        ),
+        free_stmt(stmt, SQL_CLOSE),
         SQL_SUCCESS,
-        "bind streamed output: {}",
+        "reset after kind-8 cases"
+    );
+    assert_eq!(
+        prepare(stmt, Some(query2.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare kind-16 query: {}",
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
-    assert_eq!(execute(stmt), SQL_ERROR);
-    expect_sqlstate(
-        SQL_HANDLE_STMT,
-        stmt,
-        "HYC00",
-        "streamed output with SQL_DATA_AT_EXEC",
-    );
-    assert_eq!(config.reported(), before, "no frame for streamed output");
-
-    let mut ordinary: SQLLEN = 9;
-    assert_eq!(
-        bind_parameter(
-            stmt,
-            1,
-            SQL_PARAM_OUTPUT_STREAM,
-            SQL_C_CHAR,
-            SQL_TYPE_VARCHAR,
-            20,
-            0,
-            (&mut token as *mut i32).cast(),
-            0,
-            &mut ordinary,
-        ),
-        SQL_SUCCESS,
-        "bind streamed output with an ordinary indicator: {}",
-        diagnostics(SQL_HANDLE_STMT, stmt)
-    );
-    assert_eq!(execute(stmt), SQL_ERROR);
-    expect_sqlstate(
-        SQL_HANDLE_STMT,
-        stmt,
-        "HYC00",
-        "streamed output with an ordinary indicator",
-    );
-    assert_eq!(
-        config.reported(),
-        before,
-        "no frame for streamed output with an ordinary indicator"
-    );
-
-    assert_eq!(
-        bind_parameter(
-            stmt,
-            1,
-            SQL_PARAM_OUTPUT_STREAM,
-            SQL_C_CHAR,
-            SQL_TYPE_VARCHAR,
-            20,
-            0,
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null_mut(),
-        ),
-        SQL_SUCCESS,
-        "bind streamed output with both pointers null: {}",
-        diagnostics(SQL_HANDLE_STMT, stmt)
-    );
-    assert_eq!(execute(stmt), SQL_ERROR);
-    expect_sqlstate(
-        SQL_HANDLE_STMT,
-        stmt,
-        "HYC00",
-        "streamed output with both pointers null",
-    );
-    assert_eq!(
-        config.reported(),
-        before,
-        "no frame for streamed output with both pointers null"
-    );
+    for (name, pointer_nulls) in [
+        ("SQL_DATA_AT_EXEC", false),
+        ("ordinary length", false),
+        ("both pointers null", true),
+    ] {
+        let mut data_at_exec: SQLLEN = SQL_DATA_AT_EXEC;
+        let mut ordinary: SQLLEN = 9;
+        let indicator: *mut SQLLEN = match name {
+            "SQL_DATA_AT_EXEC" => &mut data_at_exec,
+            "ordinary length" => &mut ordinary,
+            _ => std::ptr::null_mut(),
+        };
+        let value: *mut std::ffi::c_void = if pointer_nulls {
+            std::ptr::null_mut()
+        } else {
+            (&mut token as *mut i32).cast()
+        };
+        assert_eq!(
+            bind_parameter(
+                stmt,
+                1,
+                SQL_PARAM_OUTPUT_STREAM,
+                SQL_C_CHAR,
+                SQL_TYPE_VARCHAR,
+                20,
+                0,
+                value,
+                0,
+                indicator,
+            ),
+            SQL_SUCCESS,
+            "bind streamed output with {name}: {}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_eq!(
+            execute(stmt),
+            SQL_SUCCESS,
+            "streamed output with {name} must execute, not enter SQL_NEED_DATA or HYC00: {}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_eq!(
+            free_stmt(stmt, SQL_CLOSE),
+            SQL_SUCCESS,
+            "close the result set after kind 16 ({name})"
+        );
+    }
 }
 
 #[test]
-fn streamed_parameter_with_an_allowed_indicator_is_hyc00_at_exec_direct() {
+fn streamed_parameter_allowed_indicator_exec_direct_enters_need_data() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
@@ -1765,17 +1763,14 @@ fn streamed_parameter_with_an_allowed_indicator_is_hyc00_at_exec_direct() {
     let mut query = b"select name from customers where customer_id = ?\0".to_vec();
     assert_eq!(
         exec_direct(stmt, Some(query.as_mut_slice()), NTS),
-        SQL_ERROR
-    );
-    expect_sqlstate(
-        SQL_HANDLE_STMT,
-        stmt,
-        "HYC00",
-        "streamed input/output with SQL_DATA_AT_EXEC at SQLExecDirect",
+        SQL_NEED_DATA,
+        "kind-8 DAE at SQLExecDirect must enter SQL_NEED_DATA, not HYC00: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
     );
     assert_eq!(
         config.reported(),
         before,
-        "the streamed-kind check must reject before any exec_direct frame"
+        "SQLExecDirect entering SQL_NEED_DATA sends no exec_direct frame"
     );
+    assert_eq!(cancel(stmt), SQL_SUCCESS, "cancel the NEED_DATA sequence");
 }

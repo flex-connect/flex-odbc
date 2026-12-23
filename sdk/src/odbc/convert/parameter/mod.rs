@@ -565,7 +565,7 @@ pub unsafe fn data_at_execution_numbers(bindings: &[(usize, ParameterBinding)]) 
     bindings
         .iter()
         .filter(|(_, binding)| {
-            if binding.parameter_kind == SQL_PARAM_OUTPUT {
+            if is_output_only_kind(binding.parameter_kind) {
                 return false;
             }
             // SAFETY: the caller guarantees every binding's indicator is readable.
@@ -599,14 +599,18 @@ pub fn is_streamed_kind(kind: SQLSMALLINT) -> bool {
     )
 }
 
+/// Whether a binding's kind is output-only (carries no input value).
+pub fn is_output_only_kind(kind: SQLSMALLINT) -> bool {
+    matches!(kind, SQL_PARAM_OUTPUT | SQL_PARAM_OUTPUT_STREAM)
+}
+
 /// Validate the execute-time streamed-parameter rules.
 ///
 /// A `SQL_PARAM_INPUT_OUTPUT_STREAM` binding must carry one of the reference's
 /// four indicators (`SQL_NULL_DATA`, `SQL_DEFAULT_PARAM`, `SQL_DATA_AT_EXEC`,
 /// or `SQL_LEN_DATA_AT_EXEC(len)`); an input bound buffer (including a null
-/// indicator pointer) is `07007`. After that check, any streamed-kind binding
-/// is the unimplemented streaming slice (`HYC00`). `SQL_PARAM_OUTPUT_STREAM`
-/// ignores its indicator at input, so it is never `07007`.
+/// indicator pointer) is `07007`. `SQL_PARAM_OUTPUT_STREAM` ignores its
+/// indicator at input, so it is never `07007`.
 ///
 /// # Safety
 ///
@@ -634,14 +638,6 @@ pub unsafe fn validate_streamed_parameters(
             ));
         }
     }
-    if bindings
-        .iter()
-        .any(|(_, binding)| is_streamed_kind(binding.parameter_kind))
-    {
-        return Err(ConvertError::unsupported(
-            "Optional feature not implemented: streamed parameters",
-        ));
-    }
     Ok(())
 }
 
@@ -660,7 +656,7 @@ pub unsafe fn validate_parameter_values(
     bindings: &[(usize, ParameterBinding)],
 ) -> Result<(), ConvertError> {
     for (_, binding) in bindings {
-        if binding.parameter_kind == SQL_PARAM_OUTPUT {
+        if is_output_only_kind(binding.parameter_kind) {
             continue;
         }
         // SAFETY: the caller guarantees every non-data-at-execution indicator is
@@ -702,7 +698,7 @@ pub unsafe fn parameter_values_with_data_at_execution(
     for (number, binding) in bindings {
         // An output-only binding carries its direction and no input value; the
         // application's buffers are written after a successful reply.
-        let value = if binding.parameter_kind == SQL_PARAM_OUTPUT {
+        let value = if is_output_only_kind(binding.parameter_kind) {
             None
         } else if let Some(bytes) = assembled.and_then(|values| values.get(number)) {
             let input = match bytes {
@@ -1213,18 +1209,25 @@ fn convert(
 /// The ODBC `InputOutputType` wire value for a bound parameter kind.
 fn input_output_type(kind: SQLSMALLINT) -> i32 {
     match kind {
-        SQL_PARAM_INPUT_OUTPUT => 2,
-        SQL_PARAM_OUTPUT => 4,
+        SQL_PARAM_INPUT_OUTPUT | SQL_PARAM_INPUT_OUTPUT_STREAM => 2,
+        SQL_PARAM_OUTPUT | SQL_PARAM_OUTPUT_STREAM => 4,
         _ => 0,
     }
 }
 
-/// Whether a binding's kind can return an output value.
+/// Whether a binding's kind can return a bound output value written back into
+/// the application's buffer (input/output or output).
 pub fn is_output_capable(binding: &ParameterBinding) -> bool {
     matches!(
         binding.parameter_kind,
         SQL_PARAM_INPUT_OUTPUT | SQL_PARAM_OUTPUT
     )
+}
+
+/// Whether a binding's kind requires the sidecar's output-parameter
+/// capability: the bound output kinds and the ODBC 3.8 streamed kinds.
+pub fn requires_output_capability(binding: &ParameterBinding) -> bool {
+    is_output_capable(binding) || is_streamed_kind(binding.parameter_kind)
 }
 
 /// Write the sidecar's returned output values into the bound application

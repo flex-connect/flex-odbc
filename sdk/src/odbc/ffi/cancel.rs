@@ -143,6 +143,7 @@ fn cancel_handle_impl(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN 
             // any diagnostic record.
             if matches!(outcome, CancelOutcome::NoOperation) {
                 stmt.clear_data_at_execution();
+                stmt.discard_streamed();
             }
             stmt.reset_diag_row_count();
             finish(outcome, stmt.diags())
