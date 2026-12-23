@@ -55,7 +55,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-22-sql-diag-class-origin-implementation — ADR 0035 owner approval and `default_class_origin` implementation follow-up — open
 - Function: SQLGetDiagField
-- Needed: owner approval of ADR 0035 (`docs/adr/0035-sql-diag-class-origin.md`, currently Proposed), then a follow-up task to change `default_class_origin` in `sdk/src/odbc/ffi/diagnostics.rs`, its unit test, and the specs so class `HY` (including `HYT00`/`HYT01`) derives `"ISO 9075"` and only class `IM` derives `"ODBC 3.0"`.
+- Needed: none — the owner approved ADR 0035 (`docs/adr/0035-sql-diag-class-origin.md`, accepted 2026-12-23); follow-up task `sql-diag-class-origin-hy-iso` is queued to change `default_class_origin` in `sdk/src/odbc/ffi/diagnostics.rs`, its unit test, and the specs so class `HY` (including `HYT00`/`HYT01`) derives `"ISO 9075"` and only class `IM` derives `"ODBC 3.0"`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-sql-diag-class-origin-implementation`
 
 ### DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type — 200 KB LONGVARCHAR query case captures SQL Server `text`/`varchar(max)` spellings — open
