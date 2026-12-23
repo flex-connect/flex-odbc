@@ -1795,7 +1795,12 @@ returned." (Converting Data from C to SQL Data Types.)
   type -> the matching `SQL_C_INTERVAL_*`. The resolved default C type follows
   its implemented state: `SQL_GUID` resolves to `SQL_C_GUID`, which converts
   (D12), and `SQL_INTERVAL_*` resolves to the matching `SQL_C_INTERVAL_*`,
-  which converts (D13). An SQL type with no default C type is `HYC00`.
+  which converts (D13). An SQL type with no default C type is `HYC00` at the
+  conversion layer (asserted by the unit test
+  `sql_c_default_resolves_to_the_bound_sql_type_default_c_type` in
+  `sdk/src/odbc/convert/parameter/mod.rs`); `SQLBindParameter` rejects an
+  invalid `ParameterType` (for example 1234) with `HY004` at bind before any
+  conversion.
 - Within a table the rows are the mutually exclusive outcomes of one test; exactly
   one row applies.
 - ODBC 2.x names share the same rows and behavior:
@@ -2044,8 +2049,11 @@ The rows are covered by these grouped tests:
   `bind_parameter_binary_to_guid_is_undefined` (binary);
 - `bind_parameter_default_c_type_resolves_before_classification`,
   `bind_parameter_default_c_type_covers_every_default_target`, and
-  `bind_parameter_default_c_type_rejects_unknown_sql_type` (`SQL_C_DEFAULT`
-  resolution, D8);
+  `sql_c_default_resolves_to_the_bound_sql_type_default_c_type` (`SQL_C_DEFAULT`
+  resolution, D8; the third is the unit test in
+  `sdk/src/odbc/convert/parameter/mod.rs`, which also pins the conversion-layer
+  `HYC00` fallback for an SQL type with no default C type, while an invalid
+  `ParameterType` is `HY004` at bind);
 - `bind_parameter_character_interval_literal_converts_to_the_target_literal`,
   `bind_parameter_character_interval_overflow_is_22015`,
   `bind_parameter_character_interval_invalid_is_22018`, and
@@ -2057,9 +2065,14 @@ The rows are covered by these grouped tests:
   `bind_parameter_data_at_execution_is_input_in_parts`, and
   `bind_parameter_data_at_execution_pair_check_precedes_the_deferred_c_type`
   (D3 deferral, undefined precedence, and data-at-execution);
-- `output_parameter_write_back_converts_binary_numeric_guid_interval_and_default`
+- `output_parameter_write_back_converts_binary_numeric_and_default`
   and `output_parameter_conversion_failure_reports_the_conversion_sqlstate`
-  (narrowed output write-back gate: `to_c::convert` decides).
+  (narrowed output write-back gate: `to_c::convert` decides; the first covers
+  `SQL_C_BINARY`, `SQL_C_NUMERIC`, and `SQL_C_DEFAULT` output write-back, while
+  GUID and interval output write-back are covered host-locally by the unit test
+  `output_write_back_gate_defers_to_the_sql_to_c_matrix` in
+  `sdk/src/odbc/convert/parameter/mod.rs`, because the mock has no GUID or
+  interval output record).
 
 The six ODBC 2.x success rows are asserted by
 `bind_parameter_odbc2_temporal_c_identifiers_share_the_temporal_rows` in
@@ -2166,7 +2179,7 @@ cell the mock substitutes) and the binary-to-fixed-target round trip.
 | `bind_parameter_input_default_binary` | `SQL_C_DEFAULT` | `SQL_BINARY` / `SQL_VARBINARY` | 4 / 0 | 0x01020304 | `SQL_SUCCESS` (resolves to `SQL_C_BINARY`) | host-local (SDK) |
 | `bind_parameter_input_default_datetime` | `SQL_C_DEFAULT` | `SQL_TYPE_DATE` / `SQL_TYPE_TIME` / `SQL_TYPE_TIMESTAMP` | 10 / 0, 8 / 0, 23 / 0 | 2024-02-29, 10:30:00, 2024-02-29 10:30:00 | `SQL_SUCCESS` (resolves to `SQL_C_TYPE_DATE` / `SQL_C_TYPE_TIME` / `SQL_C_TYPE_TIMESTAMP`) | host-local (SDK) |
 | `bind_parameter_input_default_guid_and_interval` | `SQL_C_DEFAULT` | `SQL_GUID` / `SQL_INTERVAL_YEAR` | 16 / 0, 32 / 0 | a GUID / `INTERVAL '1' YEAR` | `SQL_SUCCESS` for both: `SQL_GUID` resolves to `SQL_C_GUID` (D12) and `SQL_INTERVAL_YEAR` resolves to `SQL_C_INTERVAL_YEAR` (D13) | host-local (SDK) |
-| `bind_parameter_input_default_unknown_sql_type` | `SQL_C_DEFAULT` | 1234 | 10 / 0 | 1 | `SQL_ERROR` / `HYC00` (no default C type) | host-local (SDK) |
+| `bind_parameter_input_default_unknown_sql_type` | `SQL_C_DEFAULT` | 1234 | 10 / 0 | 1 | `SQL_ERROR` / `HY004` (invalid SQL type at bind) | host-local (SDK) |
 | `bind_parameter_input_character_interval_year` | `SQL_C_CHAR` | `SQL_INTERVAL_YEAR` | 32 / 0 | `INTERVAL '1' YEAR` | `SQL_SUCCESS` (target literal text sent) | host-local (SDK) / mock sidecar |
 | `bind_parameter_input_character_interval_overflow` | `SQL_C_CHAR` | `SQL_INTERVAL_YEAR` | 32 / 0 | `INTERVAL '123' YEAR(3)` | `SQL_ERROR` / `22015` | host-local (SDK) |
 | `bind_parameter_input_character_interval_invalid` | `SQL_C_CHAR` | `SQL_INTERVAL_YEAR` | 32 / 0 | `INTERVAL '1' MONTH` | `SQL_ERROR` / `22018` | host-local (SDK) |
@@ -3319,13 +3332,13 @@ only on `return`.
 | `bind_parameter_null_value_data_at_exec` | flex / portable | green in the golden set |
 | `bind_parameter_negative_decimal_digits_numeric` | flex / portable | green in the golden set |
 | `bind_parameter_column_size_out_of_range_character` | flex / portable | green in the golden set |
-| `bind_parameter_output_kind` | flex / portable | golden; replays green once the host binds `SQL_PARAM_OUTPUT` |
-| `bind_parameter_input_output_kind` | flex / portable | golden; replays green once the host binds `SQL_PARAM_INPUT_OUTPUT` |
+| `bind_parameter_output_kind` | flex / portable | green in the golden set |
+| `bind_parameter_input_output_kind` | flex / portable | green in the golden set |
 | `bind_parameter_streamed_output_kinds` | flex / portable | `PENDING_REPLAY`: DM `HY105` at bind; host accepts the bind and implements the full streaming slice (`SQL_PARAM_DATA_AVAILABLE`, `SQLParamData`, `SQLGetData`, `SQLMoreResults`, deferred write-back); the DM capture remains invalid |
 | `bind_parameter_null_indicator` | flex / portable | green in the golden set |
 | `bind_parameter_null_value_ordinary_indicator` | flex / portable | `PENDING_REPLAY`: capture binds, host `HY009` |
-| `bind_parameter_negative_decimal_digits_ignored` | flex / portable | golden; replays green once validation is scoped to the mapped types (coder removes the `PENDING_REPLAY` entry) |
-| `bind_parameter_column_size_ignored_for_integer` | flex / portable | golden; replays green once validation is scoped to the mapped types (coder removes the `PENDING_REPLAY` entry) |
+| `bind_parameter_negative_decimal_digits_ignored` | flex / portable | green in the golden set |
+| `bind_parameter_column_size_ignored_for_integer` | flex / portable | green in the golden set |
 | `bind_parameter_parameter_number_zero` | flex / dm | not replayed |
 | `bind_parameter_invalid_kind` | flex / dm | not replayed |
 | `bind_parameter_unknown_value_type` | flex / dm | not replayed |
@@ -3337,24 +3350,24 @@ only on `return`.
 | `bind_parameter_execute_double_to_decimal` | flex / portable | green in the golden set |
 | `bind_parameter_execute_float` | flex / portable | green in the golden set |
 | `bind_parameter_execute_null` | flex / portable | green in the golden set |
-| `bind_parameter_execute_character_varchar` | flex / portable | golden; replays green once the mock and the Java sample model the `name = ?` predicate (coder removes the `PENDING_REPLAY` entry) |
-| `bind_parameter_execute_timestamp` | flex / portable | golden; replays green once the mock and the Java sample model the `created_at = ?` predicate (coder removes the `PENDING_REPLAY` entry) |
-| `bind_parameter_execute_date_to_timestamp` | flex / portable | golden; replays green once the mock and the Java sample model the date-cast predicate (coder removes the `PENDING_REPLAY` entry) |
+| `bind_parameter_execute_character_varchar` | flex / portable | green in the golden set |
+| `bind_parameter_execute_timestamp` | flex / portable | green in the golden set |
+| `bind_parameter_execute_date_to_timestamp` | flex / portable | green in the golden set |
 | `bind_parameter_execute_date` | flex / portable | `PENDING_REPLAY`: SQLSRV32 `HYC00` at bind, host `SQL_SUCCESS` (capture deviation) |
 | `bind_parameter_execute_time` | flex / portable | `PENDING_REPLAY`: SQLSRV32 `HYC00` at bind, host `SQL_SUCCESS` (capture deviation) |
-| `bind_parameter_execute_input_output_value` | flex / portable | golden; replays green once the mock and the Java sample model the `{call}` echo procedure (coder removes the `PENDING_REPLAY` entry) |
-| `bind_parameter_execute_output_value` | flex / portable | golden; replays green once the mock and the Java sample model the `{call}` echo procedure (coder removes the `PENDING_REPLAY` entry) |
-| `bind_parameter_execute_default_integer` | flex / portable | `PENDING_REPLAY`: red-first D8; host currently `HYC00` for `SQL_C_DEFAULT` |
-| `bind_parameter_execute_default_varchar` | flex / portable | `PENDING_REPLAY`: red-first D8; host currently `HYC00` for `SQL_C_DEFAULT` |
-| `bind_parameter_execute_default_decimal` | flex / portable | `PENDING_REPLAY`: red-first D8; host currently `HYC00` for `SQL_C_DEFAULT` |
-| `bind_parameter_execute_default_double` | flex / portable | `PENDING_REPLAY`: red-first D8; host currently `HYC00` for `SQL_C_DEFAULT` |
-| `bind_parameter_execute_default_float` | flex / portable | `PENDING_REPLAY`: red-first D8; host currently `HYC00` for `SQL_C_DEFAULT` |
-| `bind_parameter_execute_default_timestamp` | flex / portable | `PENDING_REPLAY`: red-first D8; host currently `HYC00` for `SQL_C_DEFAULT` |
-| `bind_parameter_execute_default_input_output` | flex / portable | `PENDING_REPLAY`: red-first D8; host currently `HYC00` for `SQL_C_DEFAULT` |
-| `bind_parameter_execute_default_output` | flex / portable | `PENDING_REPLAY`: red-first D8; host currently `HYC00` for `SQL_C_DEFAULT` |
-| `bind_parameter_execute_output_binary` | flex / portable | `PENDING_REPLAY`: output write-back gate rejects `SQL_C_BINARY` with `HYC00`; after the gate the host writes the 4-byte LE image |
-| `bind_parameter_execute_output_numeric` | flex / portable | `PENDING_REPLAY`: gate rejects `SQL_C_NUMERIC` with `HYC00`; after the gate SQLSRV32 writes struct precision 38 vs host digit count 1 (driver-defined; recorded in `docs/deferred.md`) |
-| `bind_parameter_execute_output_guid` | flex / portable | `PENDING_REPLAY`: gate rejects `SQL_C_GUID` with `HYC00`; mock and Java sample also need `usp_parameter_guid_echo` and a `SQL_GUID` output record |
+| `bind_parameter_execute_input_output_value` | flex / portable | green in the golden set |
+| `bind_parameter_execute_output_value` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_integer` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_varchar` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_decimal` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_double` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_float` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_timestamp` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_input_output` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_output` | flex / portable | green in the golden set |
+| `bind_parameter_execute_output_binary` | flex / portable | green in the golden set |
+| `bind_parameter_execute_output_numeric` | flex / portable | `PENDING_REPLAY`: capture deviation: SQLSRV32 writes `SQL_NUMERIC_STRUCT` precision 38 for an integer source while the host writes the digit count 1 (driver-defined precision field, `DEF-2026-12-23-sql-c-numeric-output-struct-precision` in `docs/deferred/open.md`) |
+| `bind_parameter_execute_output_guid` | flex / portable | `PENDING_REPLAY`: awaited replay data: the mock and Java sample need the `usp_parameter_guid_echo` procedure and a `SQL_GUID` output record before it can replay green |
 
 - **Converter component pass capture (2026-12-23).** Eleven new scenarios in
   `Scenarios.Bind` (`bind_parameter_execute_default_*`,
@@ -3365,8 +3378,14 @@ only on `return`.
   scenarios use the echo procedure and a new `usp_parameter_guid_echo`
   procedure; `Odbc32.cs` gains `SQL_GUID` and `ScenarioContext.cs` reads the
   full output buffer length for `SQL_C_DEFAULT`/`SQL_C_BINARY` fixed targets.
-  All eleven are in `REQUIRED_SCENARIOS` and are classified `PENDING_REPLAY`
-  with the reasons in the table; the coder removes each as it lands. No
+  All eleven are in `REQUIRED_SCENARIOS`; nine are green in the golden set and
+  two remain `PENDING_REPLAY`: `bind_parameter_execute_output_numeric` (capture
+  deviation: SQLSRV32 writes `SQL_NUMERIC_STRUCT` precision 38 for an integer
+  source while the host writes the digit count 1, recorded as
+  `DEF-2026-12-23-sql-c-numeric-output-struct-precision` in
+  `docs/deferred/open.md`) and `bind_parameter_execute_output_guid` (awaited
+  replay data: the mock and Java sample need the `usp_parameter_guid_echo`
+  procedure and a `SQL_GUID` output record). No
   interval C scenario is captured: SQLSRV32 rejects interval SQL targets at
   bind with `HYC00`. No `SQLSetPos` scenario is captured: the baseline tool has
   no wrapper for it. The frozen matrix, expected outcomes, and output
@@ -3442,21 +3461,20 @@ only on `return`.
   implements the full streaming slice (see
   `docs/test-specs/phase-3/sql-bind-parameter-streamed-kinds.md`).
   `REQUIRED_SCENARIOS` and both baseline files are
-  unchanged. The direct SDK tests listed under "Scenarios" are the red-first
-  contract: on the current tree they fail because the host still reports
-  `HYC00` at bind, the mock does not advertise or return output parameters, and
-  no write-back exists. They must pass once the proto fields, capability
-  negotiation, host write-back, and the mock convention land.
+  unchanged. The direct SDK tests listed under "Scenarios" were the red-first
+  contract for that slice: they failed before the proto fields, capability
+  negotiation, host write-back, and the mock convention landed. They are green
+  now, and the narrowed write-back gate defers to `to_c::convert`.
 - **Output NULL with a null indicator is `22002` (red-first revision,
   2026-12-15).** The three direct SDK tests
   `output_parameter_null_with_a_null_indicator_is_22002`,
   `input_output_parameter_null_with_a_null_indicator_is_22002`, and
-  `output_parameter_absent_record_with_a_null_indicator_is_22002` are the
-  red-first contract for the corrected write-back rule: on the current tree each
-  fails because the host returns `SQL_SUCCESS` when there is no indicator to
-  write; they must pass once the `22002` rule lands.
-  `output_parameter_value_with_a_null_indicator_writes_the_value` is green on
-  the current tree and must stay green (the rule is only for NULL data). The
+  `output_parameter_absent_record_with_a_null_indicator_is_22002` were the
+  red-first contract for the corrected write-back rule: each failed while the
+  host returned `SQL_SUCCESS` with no indicator to write. They are green now
+  with the `22002` rule landed.
+  `output_parameter_value_with_a_null_indicator_writes_the_value` stays green
+  (the rule is only for NULL data). The
   existing both-null discard and non-NULL output tests stay green. No capture, `ScenarioDefinition`,
   `REQUIRED_SCENARIOS` entry, golden-list entry, or `PENDING_REPLAY` entry is
   added: the rule is reference-derived. The 2026-12-15 bound-value capture now
@@ -3479,10 +3497,9 @@ only on `return`.
   `PENDING_REPLAY` change.
 - The three direct-execute describe scenarios are direct SDK conformance tests,
   not captures, so `REQUIRED_SCENARIOS` and the capture files stay unchanged.
-  They are the red-first contract for this slice: on the current tree each one
-  fails at its first assertion because a successful `SQLExecDirect` is still
-  `HY010`; they must pass once the direct execution state is retained, while
-  the prepared-statement describe tests stay green.
+  They were the red-first contract for that slice: each one failed at its first
+  assertion until the direct execution state was retained; they are green now,
+  while the prepared-statement describe tests stay green.
 - `DriverApi` surface: the harness gains free functions `bind_parameter`,
   `num_params`, and `describe_param`; the ABI tier resolves the three exports by
   name in `bind_parameter_through_the_dll`. The conversion tests reuse the
@@ -3492,9 +3509,8 @@ only on `return`.
   is observed through the caller's buffer and indicator.
 - Replay test location and scenario filter: the conversions are the direct
   conformance file `test-harness/tests/statement_parameter_conversions.rs`; no
-  replay filter applies. The shipped conversion cases are green; the round-2
-  corrections listed below are red-first until the coder changes the pair
-  classification.
+  replay filter applies. The shipped conversion cases and the round-2
+  corrections listed below are green.
 - **Frozen C-to-SQL matrix.** Until 2026-12-15 the capture tool never
   executed a parameterized statement; the bound-value execute capture now
   pins the character/numeric/approximate/NULL success paths and the temporal
@@ -3548,32 +3564,30 @@ only on `return`.
   `DEF-2026-12-15-the-apd-reports-the-concise-type-for-sql`. It is host-local
   descriptor reporting: no wire change, no SQL Server capture, no
   `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline change, no
-  golden-list entry, and no `PENDING_REPLAY` entry. The red-first contract is
+  golden-list entry, and no `PENDING_REPLAY` entry. The red-first contract was
   the three direct SDK tests in `test-harness/tests/statement_descriptor.rs`:
   `bind_parameter_apd_reports_datetime_descriptor_fields`,
   `bind_col_ard_reports_datetime_descriptor_fields`, and
-  `bind_parameter_ipd_reports_datetime_descriptor_fields`. On the current tree
-  each fails at its first assertion because `SQL_DESC_TYPE` reports the concise
-  type (91/92/93 or 9/10/11) instead of `SQL_DATETIME` (9), and
-  `SQL_DESC_DATETIME_INTERVAL_CODE` is `HY091` on the field path and 0 on the
-  record path for the 2.x identifiers; they must pass once
-  `ColumnFamily::of`, `derived_datetime_interval_code`, and
-  `descriptor_numeric` in `sdk/src/odbc/descriptor/` recognize both identifier
-  families. The coder extends the unit tests in
-  `sdk/src/odbc/ffi/statement/mod.rs` and adds the ABI/unit coverage in the
-  implementation commit, and closes the deferred entry there. The reference
-  decides every field; the capture is silent on descriptor fields.
+  `bind_parameter_ipd_reports_datetime_descriptor_fields`. Each failed at its
+  first assertion before `SQL_DESC_TYPE` reported `SQL_DATETIME` (9) and
+  `SQL_DESC_DATETIME_INTERVAL_CODE` reported 1/2/3 on both the field and record
+  paths for the 2.x identifiers, i.e. before `ColumnFamily::of`,
+  `derived_datetime_interval_code`, and `descriptor_numeric` in
+  `sdk/src/odbc/descriptor/` recognized both identifier families. They are green
+  now, the unit tests in `sdk/src/odbc/ffi/statement/mod.rs` are extended, and
+  the deferred entry is closed. The reference decides every field; the capture
+  is silent on descriptor fields.
 - **`ParameterNumber` host cap (memory-audit M3).** The bind rejects a number
   above `SQLSMALLINT::MAX` (32767) with `SQL_ERROR`/`07009` instead of growing
   the APD/IPD record lists to the application's index. It is a host cap, not a
   capture deviation (a capture cannot exercise a 65535-parameter bind and the
   reference is silent above the `SQL_DESC_COUNT` range). The red-first contract
-  is the unit
+  was the unit
   `descriptor.rs::bind_parameter_rejects_a_parameter_number_above_the_host_cap`
   and the SDK test
   `bind_parameter_rejects_a_parameter_number_above_the_host_cap` in
-  `test-harness/tests/statement_bind_parameter.rs`; both land in the
-  implementation commit. No `ScenarioDefinition`, `REQUIRED_SCENARIOS` entry,
+  `test-harness/tests/statement_bind_parameter.rs`; both have landed. No
+  `ScenarioDefinition`, `REQUIRED_SCENARIOS` entry,
   baseline change, mock change, golden-list entry, or `PENDING_REPLAY` entry is
   added.
 - **Parameter arrays and multi-row execute (ADR 0029, task
@@ -3588,8 +3602,8 @@ only on `return`.
   `HelloResponse.supports_parameter_arrays = 22` and handle `Parameter.values`;
   the Rust and C# CSV starters keep the bit false and return `HYC00` for every
   statement attribute. The phase-10 Part 4 4.7–4.10 gate disposition is revised
-  in this fixture commit to the capability-gated array path. The tests are
-  red-first until the slices land: Slice 1 (host-owned attributes, capability
+  in this fixture commit to the capability-gated array path. The tests were
+  red-first until the slices landed: Slice 1 (host-owned attributes, capability
   bits, wire shape, mock/samples/server-crate, attribute tests, operation
   array), Slice 2 (per-set results and row counts through the batch queue,
   `SQLGetInfo` values), Slice 3 (per-set output-parameter write-back and
