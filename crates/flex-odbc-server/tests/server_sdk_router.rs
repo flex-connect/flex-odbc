@@ -1933,9 +1933,9 @@ fn check_router_types(sources: &[Source], failures: &mut Vec<String>) {
                             ));
                         }
                     } else {
-                        if sig.params.len() != 2
-                            || !sig.params[1].contains("impl")
-                            || !sig.params[1].contains(ty)
+                        if sig.params.len() != 1
+                            || !sig.params[0].contains("impl")
+                            || !sig.params[0].contains(ty)
                         {
                             failures.push(format!(
                                 "server src: `RouterBuilder::{name}` must take `impl {ty}`, found {:?}",
@@ -2403,6 +2403,18 @@ fn router_call_body(sources: &[Source]) -> Option<(Source, Vec<String>)> {
     Some((source.clone(), block.body[start..end].to_vec()))
 }
 
+fn pascal_case(snake: &str) -> String {
+    let mut out = String::with_capacity(snake.len());
+    for part in snake.split('_') {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            out.push(first.to_ascii_uppercase());
+            out.extend(chars);
+        }
+    }
+    out
+}
+
 fn check_router_call_arms(tokens: &[String], failures: &mut Vec<String>) {
     let mut match_bodies = Vec::new();
     let mut i = 0;
@@ -2457,12 +2469,16 @@ fn check_router_call_arms(tokens: &[String], failures: &mut Vec<String>) {
         return;
     };
     for variant in REQUEST_BODY_VARIANTS {
+        let rust_variant = pascal_case(variant);
         let present = arms.windows(4).any(|window| {
-            window[0] == "Body" && window[1] == ":" && window[2] == ":" && window[3] == variant
+            window[0] == "Body"
+                && window[1] == ":"
+                && window[2] == ":"
+                && window[3] == rust_variant.as_str()
         });
         if !present {
             failures.push(format!(
-                "server src: the Router dispatch must match `request::Body::{variant}`"
+                "server src: the Router dispatch must match `request::Body::{rust_variant}`"
             ));
         }
     }
@@ -2998,14 +3014,14 @@ fn check_deferred(root: &Path, failures: &mut Vec<String>) {
     let deferred_path = root.join("docs/deferred.md");
     match read_normalized(&deferred_path) {
         Ok(text) => {
-            if !text.contains("Open items: 60 in `docs/deferred/open.md`.") {
+            if !text.contains("Open items: 59 in `docs/deferred/open.md`.") {
                 failures.push(
-                    "docs/deferred.md: open count must be 60 (`Open items: 60 in `docs/deferred/open.md`.` )"
+                    "docs/deferred.md: open count must be 59 (`Open items: 59 in `docs/deferred/open.md`.` )"
                         .to_string(),
                 );
             }
-            if text.contains("Open items: 61 in `docs/deferred/open.md`.") {
-                failures.push("docs/deferred.md: stale open count 61".to_string());
+            if text.contains("Open items: 60 in `docs/deferred/open.md`.") {
+                failures.push("docs/deferred.md: stale open count 60".to_string());
             }
             let archive_row = text.lines().any(|line| {
                 line.contains("2026-12")

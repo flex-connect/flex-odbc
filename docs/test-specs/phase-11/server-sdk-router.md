@@ -55,7 +55,7 @@ In scope (no wire, proto, capability-bit, C ABI, or ODBC behavior change):
    `docs/developer/grpc-deployment.md` §Server side; resolve
    `DEF-2026-12-18-server-sdk-router-adr` in
    `docs/deferred/archive/2026-12.md`, remove it from `docs/deferred/open.md`,
-   and decrement the open count in `docs/deferred.md` from 61 to 60. ADR 0023
+   and decrement the open count in `docs/deferred.md` from 60 to 59. ADR 0023
    Status stays `Proposed`.
 
 Out of scope:
@@ -569,7 +569,7 @@ The old test name `enumerate_request_is_refused_as_unsupported` is removed.
   capability traits, typed Router, sample migration, and docs updates.
 - `docs/deferred/open.md`: remove the `DEF-2026-12-18-server-sdk-router-adr`
   entry.
-- `docs/deferred.md`: `Open items: 60 in docs/deferred/open.md.` (from 61); the
+- `docs/deferred.md`: `Open items: 59 in docs/deferred/open.md.` (from 60); the
   archive index row for 2026-12 stays 381.
 - `docs/adr/0023-server-sdk-router.md`: Status stays `Proposed`.
 
@@ -589,8 +589,8 @@ pre-refactor tree and fails there). It asserts:
   `RouterSessionFactory` (`new`, `SessionFactory`, `type Session = Router`),
   `Router`'s `SessionHandler` impl, and the `lib.rs` re-exports.
 - `router_owns_envelope_decisions_and_exhaustive_dispatch`: the Router's
-  `SessionHandler::call` body matches all 36 proto `Request.body` variants with
-  no top-level wildcard, calls every capability method, produces all 9 response
+  `SessionHandler::call` body matches all 36 `request::Body` Rust variants
+  (PascalCase) with no top-level wildcard, calls every capability method, produces all 9 response
   body variants, contains the `08001`/`HYC00`/`HY092`/cancel refusal strings,
   and does not reference authorization; `close` calls `free_env`;
   `connected_count` delegates; `service.rs` still owns the transport checks.
@@ -609,7 +609,7 @@ pre-refactor tree and fails there). It asserts:
   the Router and trait names; ADR 0023 Status stays Proposed.
 - `deferred_server_sdk_router_adr_is_resolved`: the archive heading is
   `resolved (...)`, the entry has a `Resolved:` bullet, `open.md` no longer
-  lists it, and `docs/deferred.md` says 60.
+  lists it, and `docs/deferred.md` says 59.
 - `wire_protocol_and_stage_two_samples_are_unchanged`: `proto/driver.proto`
   still has 36 `Request.body` variants and 9 `Response.body` variants; the
   server's `PROTOCOL_VERSION` is 1 and the Router uses it; the sample's
