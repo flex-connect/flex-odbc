@@ -209,6 +209,11 @@ pub const SQL_CA1_POS_POSITION: SQLUINTEGER = 0x80;
 pub const SQL_CA1_POS_UPDATE: SQLUINTEGER = 0x100;
 pub const SQL_CA1_POS_DELETE: SQLUINTEGER = 0x200;
 pub const SQL_CA1_POS_REFRESH: SQLUINTEGER = 0x400;
+/// `SQLBulkOperations` static-cursor capability bits (ADR 0040).
+pub const SQL_CA1_BULK_ADD: SQLUINTEGER = 0x0001_0000;
+pub const SQL_CA1_BULK_UPDATE_BY_BOOKMARK: SQLUINTEGER = 0x0002_0000;
+pub const SQL_CA1_BULK_DELETE_BY_BOOKMARK: SQLUINTEGER = 0x0004_0000;
+pub const SQL_CA1_BULK_FETCH_BY_BOOKMARK: SQLUINTEGER = 0x0008_0000;
 pub const SQL_CA2_READ_ONLY_CONCURRENCY: SQLUINTEGER = 0x1;
 pub const SQL_CA2_LOCK_CONCURRENCY: SQLUINTEGER = 0x2;
 pub const SQL_CA2_MAX_ROWS_SELECT: SQLUINTEGER = 0x80;
@@ -382,14 +387,22 @@ pub const SQL_PAS_BATCH: SQLUINTEGER = 1;
 pub const SQL_PAS_NO_BATCH: SQLUINTEGER = 2;
 pub const SQL_PAS_NO_SELECT: SQLUINTEGER = 3;
 
-/// `SQLSetPos` operations (ADR 0010 decision 13).
+/// `SQLSetPos` operations (ADR 0010 decision 13, ADR 0040).
 pub const SQL_POSITION: SQLUSMALLINT = 0;
 pub const SQL_REFRESH: SQLUSMALLINT = 1;
 pub const SQL_UPDATE: SQLUSMALLINT = 2;
 pub const SQL_DELETE: SQLUSMALLINT = 3;
-/// Deprecated for ODBC 3.x and deferred to `SQLBulkOperations`; this host
-/// answers `HYC00`.
+/// `SQLSetPos(SQL_ADD)` is the ODBC 3.x compatibility alias for
+/// `SQLBulkOperations(SQL_ADD)` (ADR 0040).
 pub const SQL_ADD: SQLUSMALLINT = 4;
+/// `SQLBulkOperations` operations beyond `SQL_ADD`.
+pub const SQL_UPDATE_BY_BOOKMARK: SQLUSMALLINT = 5;
+pub const SQL_DELETE_BY_BOOKMARK: SQLUSMALLINT = 6;
+pub const SQL_FETCH_BY_BOOKMARK: SQLUSMALLINT = 7;
+
+/// Row operation array values (`SQL_ATTR_ROW_OPERATION_PTR`, ADR 0040).
+pub const SQL_ROW_PROCEED: SQLUSMALLINT = 0;
+pub const SQL_ROW_IGNORE: SQLUSMALLINT = 1;
 
 /// `SQLSetPos` lock types. `SQL_LOCK_EXCLUSIVE` and `SQL_LOCK_UNLOCK` are
 /// unadvertised and answer `HYC00`; `SQL_LOCK_NO_CHANGE` is the supported one.
@@ -397,8 +410,10 @@ pub const SQL_LOCK_NO_CHANGE: SQLUSMALLINT = 0;
 pub const SQL_LOCK_EXCLUSIVE: SQLUSMALLINT = 1;
 pub const SQL_LOCK_UNLOCK: SQLUSMALLINT = 2;
 
-/// The `SQLSetPos` UPDATE length/indicator value that omits a bound column.
-pub const SQL_COLUMN_IGNORE: SQLLEN = -3;
+/// The `SQLSetPos`/`SQLBulkOperations` length/indicator value that omits a
+/// bound column. `sqlext.h` defines `SQL_IGNORE (-6)` and
+/// `SQL_COLUMN_IGNORE SQL_IGNORE` (ODBCVER >= 0x0300).
+pub const SQL_COLUMN_IGNORE: SQLLEN = -6;
 
 /// `SQLGetInfo` information types implemented by the host and the sidecar.
 ///

@@ -2,6 +2,7 @@
 //! state and answers each protocol operation.
 
 mod csv_backend;
+mod customer_snapshot;
 mod customer_types_provider;
 mod held_token;
 mod longvarchar_200kb_provider;
@@ -45,6 +46,8 @@ pub fn router(backend: CsvBackend) -> Result<Router, RouterError> {
     .info(shared.clone())
     .auth_refresh(shared.clone())
     .auth_config(shared.clone())
+    .set_pos(shared.clone())
+    .bulk(shared.clone())
     .type_info(shared)
     .build()
 }

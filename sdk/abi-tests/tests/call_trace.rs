@@ -21,10 +21,12 @@ type AllocEnvFn = unsafe extern "system" fn(*mut SqlHandle) -> SqlReturn;
 type FreeEnvFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type AllocConnectFn = unsafe extern "system" fn(SqlHandle, *mut SqlHandle) -> SqlReturn;
 type FreeConnectFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
+type BulkOperationsFn = unsafe extern "system" fn(SqlHandle, u16) -> SqlReturn;
 
 const SQL_DRIVER_NAME: u16 = 6;
 const SQL_OV_ODBC3: usize = 3;
 const SQL_POSITION: u16 = 0;
+const SQL_ADD: u16 = 4;
 
 fn mock() -> PathBuf {
     let path = mock_sidecar_path();
@@ -562,6 +564,12 @@ fn extended_fetch(
 fn set_pos(library: &Library, stmt: SqlHandle, row: usize, operation: u16, lock: u16) -> SqlReturn {
     let set: Symbol<SetPosFn> = unsafe { library.get(b"SQLSetPos\0") }.expect("SQLSetPos");
     unsafe { set(stmt, row, operation, lock) }
+}
+
+fn bulk_operations(library: &Library, stmt: SqlHandle, operation: u16) -> SqlReturn {
+    let bulk: Symbol<BulkOperationsFn> =
+        unsafe { library.get(b"SQLBulkOperations\0") }.expect("SQLBulkOperations");
+    unsafe { bulk(stmt, operation) }
 }
 
 fn bind_col(
@@ -3895,6 +3903,9 @@ fn call_symbol(
         "SQLSetPos" => {
             let _ = set_pos(library, stmt, 1, SQL_POSITION, SQL_LOCK_NO_CHANGE);
         }
+        "SQLBulkOperations" => {
+            let _ = bulk_operations(library, stmt, SQL_ADD);
+        }
         other => panic!("unhandled exported symbol: {other}"),
     }
     cleanup
@@ -3927,7 +3938,7 @@ fn trace_every_exported_entrypoint_writes_one_line_under_its_own_name() {
     fixture.set("TraceFile", &trace_path.display().to_string());
     let library = library();
     let symbols = read_exported_symbols();
-    assert_eq!(symbols.len(), 92, "exported symbol count");
+    assert_eq!(symbols.len(), 93, "exported symbol count");
 
     let main_env = alloc_env(&library);
     assert_eq!(

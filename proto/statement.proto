@@ -141,6 +141,44 @@ message SetPosValue {
     Cell value = 2;
 }
 
+// SQLBulkOperations and multirow SQLSetPos operation (ADR 0040).
+enum BulkOperation {
+    BULK_OPERATION_UNSPECIFIED = 0;
+    BULK_OPERATION_ADD = 1;
+    BULK_OPERATION_UPDATE_BY_BOOKMARK = 2;
+    BULK_OPERATION_DELETE_BY_BOOKMARK = 3;
+    BULK_OPERATION_FETCH_BY_BOOKMARK = 4;
+    BULK_OPERATION_REFRESH_ROWS = 5;
+    BULK_OPERATION_UPDATE_ROWS = 6;
+    BULK_OPERATION_DELETE_ROWS = 7;
+}
+
+// One row of a bulk request. `bookmark` is the 1-based snapshot position for
+// by-bookmark operations; `row_number` the 1-based absolute snapshot row for
+// multirow SQLSetPos; `values` the bound column values for ADD,
+// UPDATE_BY_BOOKMARK, and UPDATE_ROWS.
+message BulkRow {
+    uint64 bookmark = 1;
+    uint64 row_number = 2;
+    repeated SetPosValue values = 3;
+}
+
+message BulkRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+    BulkOperation operation = 3;
+    repeated BulkRow rows = 4;
+}
+
+message BulkRowResult {
+    bool success = 1;
+    string sql_state = 2;
+    string error_message = 3;
+    repeated Diagnostic diagnostics = 4;
+    Row row = 5;
+    uint64 bookmark = 6;
+}
+
 message FreeStmtRequest {
     uint64 connection_id = 1;
     uint64 statement_id = 2;

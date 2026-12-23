@@ -100,6 +100,9 @@ impl InFlight {
             request::Body::SetPos(request) => {
                 (Some(request.connection_id), Some(request.statement_id))
             }
+            request::Body::Bulk(request) => {
+                (Some(request.connection_id), Some(request.statement_id))
+            }
             request::Body::GetTables(request) => {
                 (Some(request.connection_id), Some(request.statement_id))
             }

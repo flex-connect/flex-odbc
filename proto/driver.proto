@@ -79,6 +79,10 @@ message Request {
         // Commit or roll back a connection's transaction (ADR 0036). Sent only
         // when the sidecar advertised `HelloResponse.supports_transactions`.
         EndTranRequest end_tran = 45;
+        // SQLBulkOperations and multirow SQLSetPos (ADR 0040). Sent only
+        // when the sidecar advertised HelloResponse.supports_bulk_operations
+        // and supports_static_cursor.
+        BulkRequest bulk = 46;
     }
 }
 
@@ -117,6 +121,7 @@ message HelloRequest {
     bool supports_get_info_advertisement = 15; // the host reads HelloResponse.get_info_values (ADR 0028)
     bool supports_parameter_arrays = 16; // the host can send Parameter.values (ADR 0029)
     bool supports_transactions = 17; // the host can send EndTranRequest (ADR 0036)
+    bool supports_bulk_operations = 18; // the host can send BulkRequest (ADR 0040)
 }
 
 message HelloResponse {
@@ -147,6 +152,7 @@ message HelloResponse {
     bool supports_parameter_arrays = 22; // the sidecar can execute Parameter.values and return parameter_rows (ADR 0029)
     bool supports_transactions = 23; // the sidecar can answer EndTranRequest (ADR 0036)
     bool supports_user_name = 24; // the sidecar answers SQLGetInfo SQL_USER_NAME (ADR 0037)
+    bool supports_bulk_operations = 25; // the sidecar can serve BulkRequest (ADR 0040)
 }
 
 // Out-of-band cancellation of one in-flight data request (ADR 0002).
@@ -247,6 +253,7 @@ message OperationResponse {
     repeated OutputParameter output_parameters = 11; // returned output/input-output values
     repeated Diagnostic diagnostics = 12;
     repeated ParameterRowResult parameter_rows = 13; // per-set outcomes for a parameter-array execute (ADR 0029)
+    repeated BulkRowResult bulk_rows = 14; // per-row outcomes for a bulk request (ADR 0040)
 }
 
 // Database/schema name enumeration for the setup engine (ADR 0019).

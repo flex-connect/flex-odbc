@@ -11,10 +11,10 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use flex_odbc_proto::{
-    AttributeResponse, AttributeScope, AuthConfigRequest, AuthConfigResponse, CancelResponse,
-    ConnectRequest, DescribeParamRequest, DescribeParamResponse, DisconnectRequest, EndTranRequest,
-    EnumerateRequest, EnumerateResponse, ExecDirectRequest, ExecuteRequest, FetchRequest,
-    FreeConnectRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
+    AttributeResponse, AttributeScope, AuthConfigRequest, AuthConfigResponse, BulkRequest,
+    CancelResponse, ConnectRequest, DescribeParamRequest, DescribeParamResponse, DisconnectRequest,
+    EndTranRequest, EnumerateRequest, EnumerateResponse, ExecDirectRequest, ExecuteRequest,
+    FetchRequest, FreeConnectRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
     GetColumnPrivilegesRequest, GetColumnsRequest, GetForeignKeysRequest, GetInfoRequest,
     GetInfoResponse, GetInfoValue, GetPrimaryKeysRequest, GetProcedureColumnsRequest,
     GetProceduresRequest, GetSpecialColumnsRequest, GetStatisticsRequest,
@@ -25,9 +25,9 @@ use flex_odbc_proto::{
 };
 
 use crate::capability::{
-    AttributeBackend, AuthConfigBackend, AuthRefreshBackend, CatalogBackend, ConnectionBackend,
-    EndTranBackend, EnumerationBackend, EnvironmentBackend, InfoBackend, SetPosBackend,
-    StatementBackend, TypeInfoBackend,
+    AttributeBackend, AuthConfigBackend, AuthRefreshBackend, BulkBackend, CatalogBackend,
+    ConnectionBackend, EndTranBackend, EnumerationBackend, EnvironmentBackend, InfoBackend,
+    SetPosBackend, StatementBackend, TypeInfoBackend,
 };
 use crate::service::PROTOCOL_VERSION;
 use crate::session::{CancelToken, SessionFactory, SessionHandler, SessionReply};
@@ -127,6 +127,7 @@ pub struct RouterBuilder {
     attributes: Option<Box<dyn AttributeBackend>>,
     info: Option<Box<dyn InfoBackend>>,
     set_pos: Option<Box<dyn SetPosBackend>>,
+    bulk: Option<Box<dyn BulkBackend>>,
     auth_refresh: Option<Box<dyn AuthRefreshBackend>>,
     enumeration: Option<Box<dyn EnumerationBackend>>,
     auth_config: Option<Box<dyn AuthConfigBackend>>,
@@ -146,6 +147,7 @@ impl RouterBuilder {
             attributes: None,
             info: None,
             set_pos: None,
+            bulk: None,
             auth_refresh: None,
             enumeration: None,
             auth_config: None,
@@ -193,6 +195,12 @@ impl RouterBuilder {
     /// Registers the optional positioned-update backend.
     pub fn set_pos(mut self, backend: impl SetPosBackend) -> Self {
         self.set_pos = Some(Box::new(backend));
+        self
+    }
+
+    /// Registers the optional bulk-operation backend.
+    pub fn bulk(mut self, backend: impl BulkBackend) -> Self {
+        self.bulk = Some(Box::new(backend));
         self
     }
 
@@ -247,6 +255,7 @@ impl RouterBuilder {
             attributes: self.attributes,
             info: self.info,
             set_pos: self.set_pos,
+            bulk: self.bulk,
             auth_refresh: self.auth_refresh,
             enumeration: self.enumeration,
             auth_config: self.auth_config,
@@ -267,6 +276,7 @@ pub struct Router {
     attributes: Option<Box<dyn AttributeBackend>>,
     info: Option<Box<dyn InfoBackend>>,
     set_pos: Option<Box<dyn SetPosBackend>>,
+    bulk: Option<Box<dyn BulkBackend>>,
     auth_refresh: Option<Box<dyn AuthRefreshBackend>>,
     enumeration: Option<Box<dyn EnumerationBackend>>,
     auth_config: Option<Box<dyn AuthConfigBackend>>,
@@ -290,6 +300,7 @@ impl Router {
             supports_integrated_auth: self.capabilities.supports_integrated_auth,
             supports_bookmarks: self.capabilities.supports_bookmarks,
             supports_set_pos: self.set_pos.is_some(),
+            supports_bulk_operations: self.bulk.is_some(),
             supports_certificate_auth: self.capabilities.supports_certificate_auth,
             supports_enumeration: self.enumeration.is_some(),
             supports_wide_decimal: self.capabilities.supports_wide_decimal,
@@ -327,6 +338,9 @@ impl Router {
         }
         if self.set_pos.is_none() {
             push_unique(&mut names, "SQLSetPos");
+        }
+        if self.bulk.is_none() {
+            push_unique(&mut names, "SQLBulkOperations");
         }
         names
     }
@@ -581,6 +595,13 @@ impl SessionHandler for Router {
                 let reply = match &mut self.set_pos {
                     Some(backend) => backend.set_pos(set_pos),
                     None => unsupported_operation("set_pos"),
+                };
+                (response::Body::Operation(reply), false)
+            }
+            request::Body::Bulk(bulk) => {
+                let reply = match &mut self.bulk {
+                    Some(backend) => backend.bulk(bulk),
+                    None => unsupported_operation("bulk"),
                 };
                 (response::Body::Operation(reply), false)
             }
@@ -899,6 +920,12 @@ impl<B: InfoBackend> InfoBackend for Shared<B> {
 impl<B: SetPosBackend> SetPosBackend for Shared<B> {
     fn set_pos(&mut self, request: SetPosRequest) -> OperationResponse {
         self.lock().set_pos(request)
+    }
+}
+
+impl<B: BulkBackend> BulkBackend for Shared<B> {
+    fn bulk(&mut self, request: BulkRequest) -> OperationResponse {
+        self.lock().bulk(request)
     }
 }
 
@@ -1323,6 +1350,13 @@ mod tests {
         }
     }
 
+    impl BulkBackend for RecordingBackend {
+        fn bulk(&mut self, request: BulkRequest) -> OperationResponse {
+            self.record(format!("bulk:{request:?}"));
+            recorded_operation()
+        }
+    }
+
     impl AuthRefreshBackend for RecordingBackend {
         fn refresh_auth(&mut self, request: RefreshAuthRequest) -> RefreshAuthResponse {
             self.record(format!("refresh_auth:{request:?}"));
@@ -1403,6 +1437,7 @@ mod tests {
             .attributes(shared.clone())
             .info(shared.clone())
             .set_pos(shared.clone())
+            .bulk(shared.clone())
             .auth_refresh(shared.clone())
             .enumeration(shared.clone())
             .auth_config(shared.clone())
@@ -2198,6 +2233,7 @@ mod tests {
         assert!(!hello.supports_integrated_auth);
         assert!(!hello.supports_bookmarks);
         assert!(hello.supports_set_pos);
+        assert!(hello.supports_bulk_operations);
         assert!(hello.supports_certificate_auth);
         assert!(hello.supports_enumeration);
         assert!(!hello.supports_wide_decimal);
@@ -2278,6 +2314,7 @@ mod tests {
         assert!(!hello.supports_auth_config);
         assert!(!hello.supports_auth_refresh);
         assert!(!hello.supports_set_pos);
+        assert!(!hello.supports_bulk_operations);
         assert!(!hello.supports_enumeration);
         assert!(!hello.supports_type_info);
         assert!(!hello.supports_transactions);
@@ -2302,6 +2339,7 @@ mod tests {
                 "SQLSetConnectAttr",
                 "SQLGetConnectAttr",
                 "SQLSetPos",
+                "SQLBulkOperations",
             ]
         );
     }
@@ -2352,6 +2390,7 @@ mod tests {
                 "get_special_columns",
             ),
             (request::Body::SetPos(SetPosRequest::default()), "set_pos"),
+            (request::Body::Bulk(BulkRequest::default()), "bulk"),
             (
                 request::Body::GetTypeInfo(GetTypeInfoRequest::default()),
                 "get_type_info",
@@ -3503,13 +3542,14 @@ mod tests {
             "FreeCursor",
             "MoreResults",
             "SetPos",
+            "Bulk",
             "Enumerate",
             "GetTypeInfo",
             "EndTran",
         ];
-        assert_eq!(variants.len(), 36);
+        assert_eq!(variants.len(), 37);
         let total = block.matches("request::Body::").count();
-        assert_eq!(total, 36, "expected exactly 36 request::Body arms");
+        assert_eq!(total, 37, "expected exactly 37 request::Body arms");
         for variant in variants {
             let needle = format!("request::Body::{variant}");
             assert_eq!(
@@ -3534,6 +3574,7 @@ mod tests {
         let hello = hello_response(&reply.response);
         assert!(hello.supports_type_info);
         assert!(hello.supports_set_pos);
+        assert!(hello.supports_bulk_operations);
         assert!(hello.supports_transactions);
 
         handle.clear();
@@ -3574,13 +3615,30 @@ mod tests {
         );
 
         handle.clear();
+        let bulk_request = BulkRequest {
+            connection_id: 10,
+            statement_id: 11,
+            ..BulkRequest::default()
+        };
+        let expected_entry = format!("bulk:{bulk_request:?}");
+        let reply = router.call(
+            request(4, request::Body::Bulk(bulk_request)),
+            CancelToken::default(),
+        );
+        assert_eq!(operation(&reply.response), &recorded_operation());
+        assert_eq!(
+            handle.entries().last().map(String::as_str),
+            Some(expected_entry.as_str())
+        );
+
+        handle.clear();
         let end_tran_request = EndTranRequest {
             connection_id: 9,
             operation: 1,
         };
         let expected_entry = format!("end_tran:{end_tran_request:?}");
         let reply = router.call(
-            request(4, request::Body::EndTran(end_tran_request)),
+            request(5, request::Body::EndTran(end_tran_request)),
             CancelToken::default(),
         );
         assert_eq!(operation(&reply.response), &recorded_operation());
@@ -3591,12 +3649,13 @@ mod tests {
 
         let (mut absent, _handle) = build_required_router(default_capabilities(), 0);
         let reply = absent.call(
-            request(5, request::Body::Hello(HelloRequest::default())),
+            request(6, request::Body::Hello(HelloRequest::default())),
             CancelToken::default(),
         );
         let hello = hello_response(&reply.response);
         assert!(!hello.supports_type_info);
         assert!(!hello.supports_set_pos);
+        assert!(!hello.supports_bulk_operations);
         assert!(!hello.supports_transactions);
         for (body, operation_name) in [
             (
@@ -3604,6 +3663,7 @@ mod tests {
                 "get_type_info",
             ),
             (request::Body::SetPos(SetPosRequest::default()), "set_pos"),
+            (request::Body::Bulk(BulkRequest::default()), "bulk"),
             (
                 request::Body::EndTran(EndTranRequest::default()),
                 "end_tran",

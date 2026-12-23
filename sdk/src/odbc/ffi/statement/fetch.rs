@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_WCHAR};
+
 /// The output destinations and 2.x quirks of one fetch call.
 ///
 /// `SQLFetch` and `SQLFetchScroll` read their outputs from the statement's IRD
@@ -35,11 +37,11 @@ impl FetchContract {
 
 /// The row-wise placement applied to each bound column of one fetch.
 #[derive(Clone, Copy)]
-struct BindLayout {
-    bind_type: SQLLEN,
-    bind_offset: isize,
+pub(super) struct BindLayout {
+    pub(super) bind_type: SQLLEN,
+    pub(super) bind_offset: isize,
     /// The column-0 bookmark binding, when the application bound one.
-    bookmark: Option<ColumnBinding>,
+    pub(super) bookmark: Option<ColumnBinding>,
 }
 
 /// The rowset attributes and bound-buffer layout read once for one fetch call.
@@ -117,7 +119,7 @@ impl FetchPlan {
 /// Each binding's target buffer must be writable for the C type's size
 /// (fixed targets) or `BufferLength` bytes (character targets), and a
 /// non-zero indicator address must be writable for an `SQLLEN`.
-unsafe fn write_row(
+pub(super) unsafe fn write_row(
     stmt: &handles::Statement,
     result_set: &ResultSet,
     row: &Row,
@@ -184,7 +186,10 @@ unsafe fn write_row(
 ///
 /// A non-zero status pointer must address a `SQLUSMALLINT` array with at least
 /// `row_number` writable elements (the application's rowset contract).
-unsafe fn read_row_status(stmt: &handles::Statement, row_number: usize) -> Option<SQLUSMALLINT> {
+pub(super) unsafe fn read_row_status(
+    stmt: &handles::Statement,
+    row_number: usize,
+) -> Option<SQLUSMALLINT> {
     let pointer = stmt.ird().array_status_ptr();
     if pointer == 0 || row_number == 0 {
         return None;
@@ -198,7 +203,11 @@ unsafe fn read_row_status(stmt: &handles::Statement, row_number: usize) -> Optio
 /// # Safety
 ///
 /// As [`read_row_status`], with a writable element.
-unsafe fn write_row_status(stmt: &handles::Statement, row_number: usize, status: SQLUSMALLINT) {
+pub(super) unsafe fn write_row_status(
+    stmt: &handles::Statement,
+    row_number: usize,
+    status: SQLUSMALLINT,
+) {
     let pointer = stmt.ird().array_status_ptr();
     if pointer == 0 || row_number == 0 {
         return;
@@ -216,10 +225,12 @@ unsafe fn write_row_status(stmt: &handles::Statement, row_number: usize, status:
 ///
 /// Column-wise, row-wise, and `SQL_ATTR_ROW_BIND_OFFSET_PTR` placement follows
 /// the fetch path's `binding_element_size`/`bound_address` rules.
-/// `SQL_COLUMN_IGNORE` omits a column, `SQL_NULL_DATA` sends a NULL cell, and a
-/// non-negative length is converted through the parameter path. A
-/// data-at-execution marker is `HYC00`; any other negative length is `HY090`.
-/// No updatable column is `21S02`.
+/// `SQL_COLUMN_IGNORE` omits a column, `SQL_NULL_DATA` sends a NULL cell,
+/// `SQL_NTS` reads NUL-terminated character/binary data, and a non-negative
+/// length is converted through the parameter path. A data-at-execution marker
+/// is `HYC00`; a null data pointer with a non-zero length is `HY090` and with
+/// length 0 is `HY009`; any other negative length is `HY090`. No updatable
+/// column is `21S02`.
 fn collect_update_values(
     stmt: &handles::Statement,
     row_index: usize,
@@ -272,12 +283,6 @@ fn collect_update_values(
                 indicator_element,
                 row_index,
             ),
-            octet_length: result_set::bound_address(
-                binding.octet_length,
-                bind_offset,
-                indicator_element,
-                row_index,
-            ),
             ..binding
         };
         let indicator = if element.indicator == 0 {
@@ -308,19 +313,29 @@ fn collect_update_values(
                 );
                 return Err(SQL_ERROR);
             }
-            Some(length) if length < 0 => {
-                stmt.diags().invalid_length();
-                return Err(SQL_ERROR);
-            }
             _ => {}
         }
         if element.target_value == 0 {
-            stmt.diags().set(
-                SqlState::InvalidUseOfNullPointer,
-                0,
-                "Invalid use of null pointer",
-            );
+            if matches!(indicator, Some(length) if length != 0) {
+                stmt.diags().invalid_length();
+            } else {
+                stmt.diags().set(
+                    SqlState::InvalidUseOfNullPointer,
+                    0,
+                    "Invalid use of null pointer",
+                );
+            }
             return Err(SQL_ERROR);
+        }
+        if let Some(length) = indicator
+            && length < 0
+        {
+            let nts_allowed = length == SQLLEN::from(SQL_NTS)
+                && matches!(binding.target_type, SQL_C_CHAR | SQL_C_WCHAR | SQL_C_BINARY);
+            if !nts_allowed {
+                stmt.diags().invalid_length();
+                return Err(SQL_ERROR);
+            }
         }
         let column = &columns[number - 1];
         let column_size = SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX);
@@ -374,11 +389,29 @@ pub(super) unsafe fn set_pos(
     if let Some(return_code) = need_data_gate(&stmt) {
         return return_code;
     }
+    // A wire-reaching `SQLBulkOperations` leaves the block position undefined
+    // until the next fetch, cursor close, execute, or prepare (ADR 0040).
+    if stmt.bulk_position_undefined() {
+        stmt.diags().set(
+            SqlState::InvalidCursorPosition,
+            0,
+            "Invalid cursor position: the cursor position is undefined after SQLBulkOperations",
+        );
+        return SQL_ERROR;
+    }
 
     // 1. An open cursor at a positioned rowset.
     let Some((cursor_type, position)) = set_pos_cursor_shape(&stmt) else {
         return set_pos_no_cursor(&stmt);
     };
+
+    // The ODBC 3.x backward-compatibility alias for SQLBulkOperations(SQL_ADD)
+    // is routed before the positioned-rowset checks (ADR 0040).
+    if operation == SQL_ADD {
+        // SAFETY: forwarded from the caller; bound ARD buffers and output
+        // arrays are the application's ODBC contract.
+        return unsafe { bulk::set_pos_add_alias(&stmt, &dbc, stmt_id, row_number, lock_type) };
+    }
 
     // 2. Operation and lock.
     let wire_operation = match set_pos_operation(&stmt, operation) {
@@ -395,9 +428,25 @@ pub(super) unsafe fn set_pos(
         return return_code;
     }
 
-    // 5. RowNumber 0 is the bulk form, which this slice defers.
-    if let Err(return_code) = set_pos_check_row_number(&stmt, row_number, wire_operation) {
-        return return_code;
+    // 5. RowNumber 0 is multirow SQLSetPos, except SQL_POSITION (HY109).
+    if row_number == 0 {
+        if wire_operation.is_none() {
+            return match set_pos_check_row_number(&stmt, row_number, wire_operation) {
+                Err(return_code) => return_code,
+                Ok(()) => SQL_ERROR,
+            };
+        }
+        // SAFETY: forwarded from the caller; bound ARD buffers and output
+        // arrays are the application's ODBC contract.
+        return unsafe {
+            bulk::set_pos_multirow(
+                &stmt,
+                &dbc,
+                stmt_id,
+                wire_operation.unwrap_or(SetPosOperation::Refresh),
+                position,
+            )
+        };
     }
 
     // 6. RowNumber must name an element of the current rowset.
@@ -523,7 +572,12 @@ fn set_pos_operation(
 }
 
 /// Validate the `SQLSetPos` lock type.
-fn set_pos_lock(stmt: &handles::Statement, lock_type: SQLUSMALLINT) -> Result<(), SQLRETURN> {
+pub(super) fn set_pos_lock(
+    stmt: &handles::Statement,
+    lock_type: SQLUSMALLINT,
+) -> Result<(), SQLRETURN> {
+    // Bulk operations require SQL_LOCK_NO_CHANGE; the existing HYC00/HY092
+    // mapping applies to the other lock types.
     match lock_type {
         SQL_LOCK_NO_CHANGE => Ok(()),
         SQL_LOCK_EXCLUSIVE | SQL_LOCK_UNLOCK => {
@@ -1099,13 +1153,13 @@ impl Drop for FetchScratchGuard<'_> {
 /// Holds the statement's open cursor out of the statement state for the
 /// duration of an operation, returning it on drop so no state lock is held
 /// across I/O.
-struct CursorGuard<'a> {
+pub(super) struct CursorGuard<'a> {
     statement: &'a handles::Statement,
     cursor: Option<ResultSet>,
 }
 
 impl<'a> CursorGuard<'a> {
-    fn take(statement: &'a handles::Statement) -> Self {
+    pub(super) fn take(statement: &'a handles::Statement) -> Self {
         Self {
             statement,
             cursor: statement.take_cursor(),
@@ -1800,6 +1854,9 @@ unsafe fn fetch_rowset(
     }
 
     let plan = FetchPlan::new(&stmt, contract);
+    // A fetch that reaches the cursor clears the undefined-position marker
+    // even when it returns SQL_NO_DATA (ADR 0040).
+    stmt.clear_bulk_position_undefined();
     if cursor_type == CursorType::Static {
         // SAFETY: the statement, connection, and environment are live.
         unsafe { fetch_static(&stmt, &dbc, stmt_id, orientation, &plan) }

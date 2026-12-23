@@ -12,18 +12,26 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-const STATEMENT_SUBMODULES: [&str; 5] = ["exec", "fetch", "catalog", "descriptor", "attributes"];
+const STATEMENT_SUBMODULES: [&str; 6] = [
+    "exec",
+    "fetch",
+    "catalog",
+    "descriptor",
+    "attributes",
+    "bulk",
+];
 
-const STATEMENT_FILES: [&str; 6] = [
+const STATEMENT_FILES: [&str; 7] = [
     "mod.rs",
     "exec.rs",
     "fetch.rs",
     "catalog.rs",
     "descriptor.rs",
     "attributes.rs",
+    "bulk.rs",
 ];
 
-const STATEMENT_ENTRYPOINTS: [&str; 63] = [
+const STATEMENT_ENTRYPOINTS: [&str; 64] = [
     "SQLExecDirect",
     "SQLExecDirectW",
     "SQLPrepare",
@@ -37,6 +45,7 @@ const STATEMENT_ENTRYPOINTS: [&str; 63] = [
     "SQLDescribeParam",
     "SQLBindCol",
     "SQLSetPos",
+    "SQLBulkOperations",
     "SQLFetch",
     "SQLFetchScroll",
     "SQLExtendedFetch",
@@ -89,7 +98,7 @@ const STATEMENT_ENTRYPOINTS: [&str; 63] = [
     "SQLCopyDesc",
 ];
 
-const STATEMENT_TESTS: [&str; 34] = [
+const STATEMENT_TESTS: [&str; 36] = [
     "header_field_ignores_rec_number_on_ard_and_explicit_descriptor",
     "cursor_name_copy_keeps_whole_encoded_characters",
     "catalog_pages_map_datetime_codes_and_binary_precision",
@@ -124,9 +133,11 @@ const STATEMENT_TESTS: [&str; 34] = [
     "describe_col_and_get_desc_rec_ignore_column_detail",
     "non_ascii_type_name_ansi_and_wide_use_their_code_pages",
     "wide_column_detail_truncation_is_pair_safe",
+    "bulk_budget_stops_before_the_row_that_exceeds_the_limit",
+    "bulk_request_reserve_and_row_lengths_match_the_encoded_envelope",
 ];
 
-const EXPORTED_SYMBOL_COUNT: usize = 92;
+const EXPORTED_SYMBOL_COUNT: usize = 93;
 
 fn repo_root() -> PathBuf {
     match PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent() {

@@ -263,10 +263,37 @@ transport failure and leaves a host-only environment whose connect reports
 | `supports_transactions` | The sidecar executes transactions (ADR 0036): the host sets `HelloRequest.supports_transactions` (field 17) unconditionally and the sidecar sets `HelloResponse.supports_transactions` (field 23) when it honors `end_tran`, `SQL_AUTOCOMMIT_OFF`, and the `25000` disconnect contract. The host forwards `end_tran`, accepts `SQL_AUTOCOMMIT_OFF`, and observes `25000` on `SQLDisconnect` only when the response bit is true; absent or false keeps the autocommit-only no-op fallback |
 | `supports_user_name` | The sidecar answers `get_info` InfoType 47 (`SQL_USER_NAME`) with the connection's database user as a text value (ADR 0037); advertise only when it does, and answer every connected InfoType 47 with `success = true` and `text` (never `HYC00`); absent or false keeps the host's empty-string fallback with no request |
 | `supports_parameter_arrays` | The sidecar executes `Parameter.values` and returns `OperationResponse.parameter_rows` (field 22); the host sets `HelloRequest.supports_parameter_arrays` (field 16) unconditionally and sends `values` only when the response bit is true |
+| `supports_bulk_operations` | The sidecar serves `BulkRequest` (field 46) and returns `OperationResponse.bulk_rows` (field 14) (ADR 0040); the host sets `HelloRequest.supports_bulk_operations` (field 18) unconditionally and sends `bulk` only when the response bit (25) and `supports_static_cursor` are both true; bulk writes also need `supports_set_pos`; by-bookmark operations also need `supports_bookmarks` |
 
 Advertise a capability only when the behavior is implemented. A false bit is
 always safe; a true bit that is not honored produces a host-side failure or a
 degraded cursor.
+
+**Bulk operations and multirow `SQLSetPos` (ADR 0040).** The host sets
+`HelloRequest.supports_bulk_operations = 18` unconditionally. A sidecar that
+implements `BulkRequest` and returns `OperationResponse.bulk_rows` sets
+`HelloResponse.supports_bulk_operations = 25`. Effective bulk read requires
+`supports_static_cursor` and the response bit; effective bulk write additionally
+requires `supports_set_pos`; the by-bookmark operations additionally require
+`supports_bookmarks`. Without the effective capability the host rejects the
+call with `HYC00` before any request. The host reads
+`SQL_ATTR_ROW_OPERATION_PTR` at call time for multirow `SQLSetPos`
+(`REFRESH_ROWS`/`UPDATE_ROWS`/`DELETE_ROWS`) and filters ignored rows before
+building the request; the sidecar never sees the pointer. The host builds the
+request incrementally and stops with `HY000` before adding the row whose
+encoded size would exceed `MAX_MESSAGE_SIZE`; it checks the final
+`Request::encoded_len()` and never marks the transport dead for a host-built
+oversize request. The sidecar bounds the encoded reply by `MAX_MESSAGE_SIZE`
+and returns a whole-request `HY000` with empty `bulk_rows` when exceeded. It
+processes rows in order without retaining beyond the snapshot. Inserted rows
+carry bookmark `row_count + k`, are bookmark-addressable but not in fetch
+order, and `Page.row_count` and `FetchRequest.bookmark` (`1..=row_count`) are
+unchanged; tombstones apply to inserted rows. A later execute sees the base
+table (inserted rows visible, deleted rows gone). The mock's test hooks are
+`MOCK_SIDECAR_BULK_FAIL_ROW`, `MOCK_SIDECAR_BULK_FAIL_SQLSTATE`,
+`MOCK_SIDECAR_BULK_WARN_ROW`, `MOCK_SIDECAR_BULK_WARN_SQLSTATE`,
+`MOCK_SIDECAR_BULK_WHOLE_FAIL`, `MOCK_SIDECAR_BULK_NO_SET_POS`, and
+`MOCK_SIDECAR_BULK_REPLY_LIMIT`.
 
 **Parameter arrays (ADR 0029).** The host sets
 `HelloRequest.supports_parameter_arrays = 16` unconditionally. A sidecar that
@@ -570,8 +597,8 @@ passed to the in-process policy, never logged, and its `Debug` renders
 
 **Governed and exempt.** The policy governs `connect`, `prepare`, `execute`,
 `exec_direct`, `fetch`, `get_info`, every catalog request, `describe_param`,
-`set_attribute`, `get_attribute`, `refresh_auth`, `set_pos`, `more_results`,
-`enumerate`, `get_type_info`, and `end_tran`. Lifecycle, teardown, and control entries are always dispatched
+`set_attribute`, `get_attribute`, `refresh_auth`, `set_pos`, `bulk`,
+`more_results`, `enumerate`, `get_type_info`, and `end_tran`. Lifecycle, teardown, and control entries are always dispatched
 so a deny cannot strand a session: `hello`, `alloc_env`, `free_env`,
 `alloc_connect`, `set_env_attr`, `disconnect`, `free_connect`, `free_stmt`,
 `free_cursor`, `auth_config`, and `cancel`. With a policy configured, a
@@ -923,6 +950,8 @@ error. Every operation below is sent by the current host.
 | `get_column_privileges` | `GetColumnPrivilegesRequest` | `OperationResponse` | Statement; catalog result and first page |
 | `get_special_columns` | `GetSpecialColumnsRequest` | `OperationResponse` | Statement; identifier, scope, nullability |
 | `get_type_info` | `GetTypeInfoRequest` | `OperationResponse` | Statement; sent only when the sidecar advertised `supports_type_info`; type catalog and first page |
+| `set_pos` | `SetPosRequest` | `OperationResponse` | Statement; sent only when the sidecar advertised `supports_set_pos`; `SQL_POSITION` never crosses the wire |
+| `bulk` | `BulkRequest` | `OperationResponse` | Statement; sent only when the sidecar advertised `supports_bulk_operations` (field 25) with `supports_static_cursor`; writes additionally need `supports_set_pos` (ADR 0040). Carries `operation` (`BULK_OPERATION_ADD`/`UPDATE_BY_BOOKMARK`/`DELETE_BY_BOOKMARK`/`FETCH_BY_BOOKMARK`/`REFRESH_ROWS`/`UPDATE_ROWS`/`DELETE_ROWS`) and `rows` (`BulkRow { bookmark, row_number, values }`); the reply carries per-row `bulk_rows` |
 | `enumerate` | `EnumerateRequest` | `EnumerateResponse` | Connection; setup-only probe, sent only when the sidecar advertised `supports_enumeration` (§5) |
 | `cancel` | `CancelRequest` | `CancelResponse` | Targets an in-flight `request_id`; no handle |
 
@@ -1148,6 +1177,16 @@ without the capability is `SQL_ERROR`/`22003`.
 - `affected_rows_unavailable`: set for a searched DML whose count the backend
   cannot report; the host then caches `-1` for `SQLRowCount`;
 - `diagnostics`: an optional `repeated Diagnostic` of full records;
+- `bulk_rows`: an optional `repeated BulkRowResult` on a bulk reply (ADR 0040),
+  one record per row in request order: `{ success, sql_state, error_message,
+  diagnostics, row, bookmark }`. `row` carries the refreshed cells for
+  `FETCH_BY_BOOKMARK`/`REFRESH_ROWS`; `bookmark` carries the assigned bookmark
+  for `ADD`. A whole-request failure is top-level `ERROR` with empty
+  `bulk_rows`; a partial failure is top-level `SUCCESS_WITH_INFO` with the
+  failed records carrying `success = false`, `sql_state`, `error_message`, and
+  optional `diagnostics`. The host retains at most `MAX_RECORDS` (16)
+  diagnostic records and maps the records to row status, rows fetched, and
+  row-numbered diagnostics;
 - `parameter_rows`: an optional `repeated ParameterRowResult` on a
   parameter-array execute reply (ADR 0029), one record per executed set in the
   order the sets were sent: `{ row_number, success, sql_state, error_message,

@@ -79,8 +79,7 @@ pub(crate) fn set_attribute_value(
         | SQL_ATTR_PARAM_OPERATION_PTR
         | SQL_ATTR_PARAM_STATUS_PTR
         | SQL_ATTR_PARAMS_PROCESSED_PTR
-        | SQL_ATTR_PARAMSET_SIZE
-        | SQL_ATTR_ROW_OPERATION_PTR => AttributeOutcome::Failed(
+        | SQL_ATTR_PARAMSET_SIZE => AttributeOutcome::Failed(
             "HYC00",
             "parameter arrays and bookmark pointers are not implemented",
         ),
@@ -114,8 +113,7 @@ pub(crate) fn get_attribute_value(store: &HashMap<i32, u64>, attribute: i32) -> 
         | SQL_ATTR_PARAM_OPERATION_PTR
         | SQL_ATTR_PARAM_STATUS_PTR
         | SQL_ATTR_PARAMS_PROCESSED_PTR
-        | SQL_ATTR_PARAMSET_SIZE
-        | SQL_ATTR_ROW_OPERATION_PTR => AttributeOutcome::Failed(
+        | SQL_ATTR_PARAMSET_SIZE => AttributeOutcome::Failed(
             "HYC00",
             "parameter arrays and bookmark pointers are not implemented",
         ),

@@ -1,11 +1,11 @@
 //! Statement entrypoints: execute, fetch, get-data, metadata, and close/free.
 
 use flex_odbc_proto::{
-    AttributeResponse, AttributeScope, Cell, Column, DescribeParamRequest, ExecDirectRequest,
-    ExecuteRequest, FetchRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
-    MoreResultsRequest, OperationStatus, Page, PrepareRequest, Row, SetAttributeRequest,
-    SetPosOperation, SetPosRequest, SetPosValue, attribute_response, request, response,
-    set_attribute_request, value,
+    AttributeResponse, AttributeScope, BulkOperation, BulkRequest, BulkRow, BulkRowResult, Cell,
+    Column, DescribeParamRequest, ExecDirectRequest, ExecuteRequest, FetchRequest,
+    FreeCursorRequest, FreeStmtRequest, GetAttributeRequest, MoreResultsRequest, OperationStatus,
+    Page, PrepareRequest, Row, SetAttributeRequest, SetPosOperation, SetPosRequest, SetPosValue,
+    attribute_response, request, response, set_attribute_request, value,
 };
 
 use crate::odbc::attributes::{AttributeSet, AttributeValue, CursorCapabilities};
@@ -411,6 +411,7 @@ fn set_descriptor_set_error(diags: &crate::odbc::diag::DiagSink, error: Descript
 
 mod array;
 mod attributes;
+mod bulk;
 mod catalog;
 mod descriptor;
 mod exec;
@@ -420,6 +421,7 @@ pub use attributes::{
     SQLCloseCursor, SQLFreeStmt, SQLGetCursorName, SQLGetCursorNameW, SQLGetStmtAttr,
     SQLGetStmtAttrW, SQLSetCursorName, SQLSetCursorNameW, SQLSetStmtAttr, SQLSetStmtAttrW,
 };
+pub use bulk::SQLBulkOperations;
 pub use catalog::{
     SQLColumnPrivileges, SQLColumnPrivilegesW, SQLColumns, SQLColumnsW, SQLForeignKeys,
     SQLForeignKeysW, SQLGetTypeInfo, SQLGetTypeInfoW, SQLPrimaryKeys, SQLPrimaryKeysW,

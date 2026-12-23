@@ -23,6 +23,7 @@ use crate::error::IpcError;
 use crate::odbc::handles::Connection;
 use crate::odbc::statement_text::MAX_STATEMENT_UNITS;
 use crate::odbc::*;
+use crate::sidecar::SidecarCapabilities;
 
 /// A resolved information value. The numeric variants carry the C width the
 /// InfoType names.
@@ -147,6 +148,48 @@ fn forward_only_cursor_attributes2() -> SQLUINTEGER {
 
 /// The `SQL_CA2_*` mask a static cursor reports. It adds the exact-CRC bit
 /// unconditionally and `SQL_CA2_LOCK_CONCURRENCY` only when the sidecar
+/// `SQL_STATIC_CURSOR_ATTRIBUTES1` for the sidecar's effective capabilities
+/// (ADR 0010 section 8, ADR 0040).
+fn static_cursor_attributes1(capabilities: &SidecarCapabilities) -> SQLUINTEGER {
+    if !capabilities.supports_static_cursor {
+        return 0;
+    }
+    let bookmarks_supported = capabilities.bookmarks();
+    let set_pos_supported = capabilities.supports_set_pos;
+    SQL_CA1_NEXT
+        | SQL_CA1_ABSOLUTE
+        | SQL_CA1_RELATIVE
+        | if bookmarks_supported {
+            SQL_CA1_BOOKMARK
+        } else {
+            0
+        }
+        | if set_pos_supported {
+            SQL_CA1_POS_POSITION
+                | SQL_CA1_POS_UPDATE
+                | SQL_CA1_POS_DELETE
+                | SQL_CA1_POS_REFRESH
+                | SQL_CA1_LOCK_NO_CHANGE
+        } else {
+            0
+        }
+        | if capabilities.bulk_write() {
+            SQL_CA1_BULK_ADD
+        } else {
+            0
+        }
+        | if capabilities.bulk_by_bookmark_write() {
+            SQL_CA1_BULK_UPDATE_BY_BOOKMARK | SQL_CA1_BULK_DELETE_BY_BOOKMARK
+        } else {
+            0
+        }
+        | if capabilities.bulk_by_bookmark_read() {
+            SQL_CA1_BULK_FETCH_BY_BOOKMARK
+        } else {
+            0
+        }
+}
+
 /// supports positioned updates.
 fn static_cursor_attributes2(set_pos_supported: bool) -> SQLUINTEGER {
     forward_only_cursor_attributes2()
@@ -184,23 +227,7 @@ fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> 
         } else {
             0
         };
-    let cursor_attributes1 = SQL_CA1_NEXT
-        | SQL_CA1_ABSOLUTE
-        | SQL_CA1_RELATIVE
-        | if bookmarks_supported {
-            SQL_CA1_BOOKMARK
-        } else {
-            0
-        }
-        | if set_pos_supported {
-            SQL_CA1_POS_POSITION
-                | SQL_CA1_POS_UPDATE
-                | SQL_CA1_POS_DELETE
-                | SQL_CA1_POS_REFRESH
-                | SQL_CA1_LOCK_NO_CHANGE
-        } else {
-            0
-        };
+    let cursor_attributes1 = static_cursor_attributes1(&capabilities);
     let forward_only_bits = forward_only_cursor_attributes2();
     let static_attributes2 = static_cursor_attributes2(set_pos_supported);
     Some(match info_type {
@@ -213,11 +240,7 @@ fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> 
         SQL_ROW_UPDATES => InfoValue::Text("N".to_owned()),
         SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1 => InfoValue::Integer(SQL_CA1_NEXT),
         SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2 => InfoValue::Integer(forward_only_bits),
-        SQL_STATIC_CURSOR_ATTRIBUTES1 => InfoValue::Integer(if static_supported {
-            cursor_attributes1
-        } else {
-            0
-        }),
+        SQL_STATIC_CURSOR_ATTRIBUTES1 => InfoValue::Integer(cursor_attributes1),
         SQL_STATIC_CURSOR_ATTRIBUTES2 => InfoValue::Integer(if static_supported {
             static_attributes2
         } else {
@@ -1011,6 +1034,126 @@ mod tests {
             static_cursor_attributes2(false) & SQL_CA2_LOCK_CONCURRENCY,
             0
         );
+    }
+
+    fn bulk_capabilities(
+        static_cursor: bool,
+        bulk: bool,
+        set_pos: bool,
+        bookmarks: bool,
+    ) -> SidecarCapabilities {
+        SidecarCapabilities {
+            supports_static_cursor: static_cursor,
+            supports_bulk_operations: bulk,
+            supports_set_pos: set_pos,
+            supports_bookmarks: bookmarks,
+            ..SidecarCapabilities::default()
+        }
+    }
+
+    #[test]
+    fn get_info_static_cursor_bulk_bits() {
+        const BASE: SQLUINTEGER = SQL_CA1_NEXT | SQL_CA1_ABSOLUTE | SQL_CA1_RELATIVE;
+        const BOOKMARK: SQLUINTEGER = SQL_CA1_BOOKMARK;
+        const POS: SQLUINTEGER = SQL_CA1_POS_POSITION
+            | SQL_CA1_POS_UPDATE
+            | SQL_CA1_POS_DELETE
+            | SQL_CA1_POS_REFRESH
+            | SQL_CA1_LOCK_NO_CHANGE;
+        const BULK_ALL: SQLUINTEGER = SQL_CA1_BULK_ADD
+            | SQL_CA1_BULK_UPDATE_BY_BOOKMARK
+            | SQL_CA1_BULK_DELETE_BY_BOOKMARK
+            | SQL_CA1_BULK_FETCH_BY_BOOKMARK;
+        assert_eq!(
+            BULK_ALL,
+            SQL_CA1_BULK_ADD
+                | SQL_CA1_BULK_UPDATE_BY_BOOKMARK
+                | SQL_CA1_BULK_DELETE_BY_BOOKMARK
+                | SQL_CA1_BULK_FETCH_BY_BOOKMARK
+        );
+
+        // Bulk mode: all four bulk bits, with the existing bookmark and
+        // positioned-update bits unchanged.
+        assert_eq!(
+            static_cursor_attributes1(&bulk_capabilities(true, true, true, true)),
+            BASE | BOOKMARK | POS | BULK_ALL
+        );
+        // Bulk without positioned updates: only SQL_FETCH_BY_BOOKMARK (0x80000).
+        assert_eq!(
+            static_cursor_attributes1(&bulk_capabilities(true, true, false, true)),
+            BASE | BOOKMARK | SQL_CA1_BULK_FETCH_BY_BOOKMARK
+        );
+        // Without bookmarks only SQL_CA1_BULK_ADD (0x10000).
+        assert_eq!(
+            static_cursor_attributes1(&bulk_capabilities(true, true, true, false)),
+            BASE | POS | SQL_CA1_BULK_ADD
+        );
+        // Default, set-pos-only, and no-static advertise no bulk bits.
+        for capabilities in [
+            bulk_capabilities(true, false, false, true),
+            bulk_capabilities(true, false, true, true),
+            bulk_capabilities(false, true, true, true),
+        ] {
+            assert_eq!(
+                static_cursor_attributes1(&capabilities) & BULK_ALL,
+                0,
+                "{capabilities:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn get_info_effective_bulk_capability_matrix() {
+        const BASE: SQLUINTEGER = SQL_CA1_NEXT | SQL_CA1_ABSOLUTE | SQL_CA1_RELATIVE;
+        const BOOKMARK: SQLUINTEGER = SQL_CA1_BOOKMARK;
+        const POS: SQLUINTEGER = SQL_CA1_POS_POSITION
+            | SQL_CA1_POS_UPDATE
+            | SQL_CA1_POS_DELETE
+            | SQL_CA1_POS_REFRESH
+            | SQL_CA1_LOCK_NO_CHANGE;
+        for static_cursor in [false, true] {
+            for bulk in [false, true] {
+                for set_pos in [false, true] {
+                    for bookmarks in [false, true] {
+                        let capabilities =
+                            bulk_capabilities(static_cursor, bulk, set_pos, bookmarks);
+                        let read = static_cursor && bulk;
+                        let write = read && set_pos;
+                        let bookmark_gate = static_cursor && bookmarks;
+                        assert_eq!(capabilities.bulk_read(), read);
+                        assert_eq!(capabilities.bulk_write(), write);
+                        assert_eq!(capabilities.bulk_by_bookmark_read(), read && bookmark_gate);
+                        assert_eq!(
+                            capabilities.bulk_by_bookmark_write(),
+                            write && bookmark_gate
+                        );
+                        let expected = if static_cursor {
+                            BASE | if bookmarks { BOOKMARK } else { 0 }
+                                | if set_pos { POS } else { 0 }
+                                | if write { SQL_CA1_BULK_ADD } else { 0 }
+                                | if write && bookmark_gate {
+                                    SQL_CA1_BULK_UPDATE_BY_BOOKMARK
+                                        | SQL_CA1_BULK_DELETE_BY_BOOKMARK
+                                } else {
+                                    0
+                                }
+                                | if read && bookmark_gate {
+                                    SQL_CA1_BULK_FETCH_BY_BOOKMARK
+                                } else {
+                                    0
+                                }
+                        } else {
+                            0
+                        };
+                        assert_eq!(
+                            static_cursor_attributes1(&capabilities),
+                            expected,
+                            "static={static_cursor} bulk={bulk} set_pos={set_pos} bookmarks={bookmarks}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

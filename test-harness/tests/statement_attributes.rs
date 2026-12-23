@@ -889,9 +889,10 @@ fn statement_attributes_forwarded() {
         (SQL_SUCCESS, 1234)
     );
 
-    // The six parameter-array attributes are host-owned (ADR 0029): set/get
-    // round-trip without a sidecar frame. `SQL_ATTR_ROW_OPERATION_PTR` stays
-    // forwarded and is HYC00 on both.
+    // The six parameter-array attributes are host-owned (ADR 0029), and
+    // `SQL_ATTR_ROW_OPERATION_PTR` is host-owned in the effective ARD header
+    // `SQL_DESC_ARRAY_STATUS_PTR` (ADR 0040): set/get round-trip including
+    // null with no sidecar frame.
     assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 3), SQL_SUCCESS);
     assert_eq!(get_ulen(stmt, SQL_ATTR_PARAMSET_SIZE), (SQL_SUCCESS, 3));
     assert_eq!(
@@ -904,6 +905,7 @@ fn statement_attributes_forwarded() {
         SQL_ATTR_PARAM_OPERATION_PTR,
         SQL_ATTR_PARAM_STATUS_PTR,
         SQL_ATTR_PARAMS_PROCESSED_PTR,
+        SQL_ATTR_ROW_OPERATION_PTR,
     ] {
         assert_eq!(
             set_pointer(stmt, attribute, 0x1234 as SQLPOINTER),
@@ -917,12 +919,36 @@ fn statement_attributes_forwarded() {
         );
     }
     assert_eq!(
-        set_attribute(stmt, SQL_ATTR_ROW_OPERATION_PTR, 0),
-        SQL_ERROR
+        set_pointer(stmt, SQL_ATTR_ROW_OPERATION_PTR, std::ptr::null_mut()),
+        SQL_SUCCESS
     );
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "row operation pointer");
-    assert_eq!(get_uinteger(stmt, SQL_ATTR_ROW_OPERATION_PTR).0, SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "row operation pointer get");
+    assert_eq!(
+        get_pointer(stmt, SQL_ATTR_ROW_OPERATION_PTR),
+        (SQL_SUCCESS, std::ptr::null_mut())
+    );
+    // The ARD header SQL_DESC_ARRAY_STATUS_PTR shares the same store.
+    let ard = descriptor_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(
+        set_desc_pointer_value(
+            ard,
+            0,
+            SQL_DESC_ARRAY_STATUS_PTR as SQLSMALLINT,
+            0x2468 as SQLPOINTER
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_pointer(stmt, SQL_ATTR_ROW_OPERATION_PTR),
+        (SQL_SUCCESS, 0x2468 as SQLPOINTER)
+    );
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_OPERATION_PTR, 0x1357 as SQLPOINTER),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_desc_pointer_value(ard, 0, SQL_DESC_ARRAY_STATUS_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, 0x1357 as SQLPOINTER)
+    );
 
     // An out-of-set value is HY024 on set.
     for (attribute, value) in [
@@ -988,6 +1014,65 @@ fn stmt_attr_use_bookmarks_round_trips() {
 
     assert_eq!(set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, 99), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "undefined bookmarks value");
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// Scenario 48: `SQL_ATTR_ROW_OPERATION_PTR` is host-owned in the effective
+/// ARD header and works without any sidecar support (ADR 0040).
+#[test]
+fn set_stmt_attr_row_operation_ptr_host_owned() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_OPERATION_PTR, 0x1234 as SQLPOINTER),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_pointer(stmt, SQL_ATTR_ROW_OPERATION_PTR),
+        (SQL_SUCCESS, 0x1234 as SQLPOINTER)
+    );
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_OPERATION_PTR, std::ptr::null_mut()),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_pointer(stmt, SQL_ATTR_ROW_OPERATION_PTR),
+        (SQL_SUCCESS, std::ptr::null_mut())
+    );
+
+    // The ARD header SQL_DESC_ARRAY_STATUS_PTR shares the same store.
+    let ard = descriptor_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(
+        set_desc_pointer_value(
+            ard,
+            0,
+            SQL_DESC_ARRAY_STATUS_PTR as SQLSMALLINT,
+            0x2468 as SQLPOINTER
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_pointer(stmt, SQL_ATTR_ROW_OPERATION_PTR),
+        (SQL_SUCCESS, 0x2468 as SQLPOINTER)
+    );
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_OPERATION_PTR, 0x1357 as SQLPOINTER),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_desc_pointer_value(ard, 0, SQL_DESC_ARRAY_STATUS_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, 0x1357 as SQLPOINTER)
+    );
 
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
     assert_eq!(disconnect(dbc), SQL_SUCCESS);
@@ -1326,6 +1411,18 @@ fn get_desc_pointer_value(
         )
     };
     (return_code, value)
+}
+
+/// `SQLSetDescField` for a pointer header field.
+fn set_desc_pointer_value(
+    desc: SQLHDESC,
+    rec: SQLSMALLINT,
+    field: SQLSMALLINT,
+    value: SQLPOINTER,
+) -> SQLRETURN {
+    // SAFETY: the descriptor handle is live and pointer fields take the address
+    // by value in ValuePtr.
+    unsafe { SQLSetDescField(desc, rec, field, value, 0) }
 }
 
 fn free_statement_connection(env: SQLHENV, dbc: SQLHDBC, stmt: SQLHSTMT) {

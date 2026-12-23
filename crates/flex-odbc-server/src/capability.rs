@@ -6,15 +6,15 @@
 //! [`crate::Shared`].
 
 use flex_odbc_proto::{
-    AttributeResponse, AuthConfigRequest, AuthConfigResponse, ConnectRequest, DescribeParamRequest,
-    DescribeParamResponse, DisconnectRequest, EndTranRequest, EnumerateRequest, EnumerateResponse,
-    ExecDirectRequest, ExecuteRequest, FetchRequest, FreeConnectRequest, FreeCursorRequest,
-    FreeStmtRequest, GetAttributeRequest, GetColumnPrivilegesRequest, GetColumnsRequest,
-    GetForeignKeysRequest, GetInfoRequest, GetInfoResponse, GetPrimaryKeysRequest,
-    GetProcedureColumnsRequest, GetProceduresRequest, GetSpecialColumnsRequest,
-    GetStatisticsRequest, GetTablePrivilegesRequest, GetTablesRequest, GetTypeInfoRequest,
-    MoreResultsRequest, OperationResponse, PrepareRequest, RefreshAuthRequest, RefreshAuthResponse,
-    SetAttributeRequest, SetEnvAttrRequest, SetPosRequest,
+    AttributeResponse, AuthConfigRequest, AuthConfigResponse, BulkRequest, ConnectRequest,
+    DescribeParamRequest, DescribeParamResponse, DisconnectRequest, EndTranRequest,
+    EnumerateRequest, EnumerateResponse, ExecDirectRequest, ExecuteRequest, FetchRequest,
+    FreeConnectRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
+    GetColumnPrivilegesRequest, GetColumnsRequest, GetForeignKeysRequest, GetInfoRequest,
+    GetInfoResponse, GetPrimaryKeysRequest, GetProcedureColumnsRequest, GetProceduresRequest,
+    GetSpecialColumnsRequest, GetStatisticsRequest, GetTablePrivilegesRequest, GetTablesRequest,
+    GetTypeInfoRequest, MoreResultsRequest, OperationResponse, PrepareRequest, RefreshAuthRequest,
+    RefreshAuthResponse, SetAttributeRequest, SetEnvAttrRequest, SetPosRequest,
 };
 
 use crate::session::CancelToken;
@@ -155,6 +155,13 @@ pub trait InfoBackend: Send + 'static {
 pub trait SetPosBackend: Send + 'static {
     /// Apply one positioned operation.
     fn set_pos(&mut self, request: SetPosRequest) -> OperationResponse;
+}
+
+/// Optional bulk-operation backend (`SQLBulkOperations` and multirow
+/// `SQLSetPos`).
+pub trait BulkBackend: Send + 'static {
+    /// Apply one bulk operation request.
+    fn bulk(&mut self, request: BulkRequest) -> OperationResponse;
 }
 
 /// Optional mid-session authentication refresh backend.

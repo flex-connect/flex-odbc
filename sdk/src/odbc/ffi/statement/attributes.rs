@@ -824,6 +824,10 @@ unsafe fn set_stmt_attr(
             attributes::set_row_status_ptr(stmt.ird(), value_pointer as usize);
             return SQL_SUCCESS;
         }
+        SQL_ATTR_ROW_OPERATION_PTR => {
+            attributes::set_row_operation_ptr(&ard, value_pointer as usize);
+            return SQL_SUCCESS;
+        }
         SQL_ATTR_ROWS_FETCHED_PTR => {
             attributes::set_rows_fetched_ptr(stmt.ird(), value_pointer as usize);
             return SQL_SUCCESS;
@@ -993,6 +997,8 @@ unsafe fn get_stmt_attr(
         AttributeValue::Integer(stmt.effective_ard().array_size())
     } else if attribute == SQL_ATTR_ROW_STATUS_PTR {
         AttributeValue::Integer(stmt.ird().array_status_ptr() as isize)
+    } else if attribute == SQL_ATTR_ROW_OPERATION_PTR {
+        AttributeValue::Integer(stmt.effective_ard().array_status_ptr() as isize)
     } else if attribute == SQL_ATTR_ROWS_FETCHED_PTR {
         AttributeValue::Integer(stmt.ird().rows_processed_ptr() as isize)
     } else if attribute == SQL_ATTR_PARAM_BIND_TYPE {

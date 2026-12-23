@@ -401,7 +401,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 90 | Envelope routing, the reduced CSV starter and marker scan, and the gRPC server |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 210 | Envelope routing, the H2 backend, backend selection, parameter substitution, and the gRPC server |
 
-`docs/developer/conformance-matrix.md` maps each of the 92 exports to the
+`docs/developer/conformance-matrix.md` maps each of the 93 exports to the
 SQLSTATEs and argument rules the host enforces and to the test of record that
 asserts them.
 

@@ -259,6 +259,7 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
             case GET_ATTRIBUTE -> "get_attribute";
             case REFRESH_AUTH -> "refresh_auth";
             case SET_POS -> "set_pos";
+            case BULK -> "bulk";
             case MORE_RESULTS -> "more_results";
             case ENUMERATE -> "enumerate";
             case END_TRAN -> "end_tran";
@@ -305,6 +306,10 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
             case SET_POS:
                 connectionId = id(request.getSetPos().getConnectionId());
                 statementId = id(request.getSetPos().getStatementId());
+                break;
+            case BULK:
+                connectionId = id(request.getBulk().getConnectionId());
+                statementId = id(request.getBulk().getStatementId());
                 break;
             case GET_INFO:
                 connectionId = id(request.getGetInfo().getConnectionId());

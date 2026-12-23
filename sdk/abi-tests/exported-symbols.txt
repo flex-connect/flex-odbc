@@ -100,3 +100,4 @@ SQLSetConnectAttrW direct
 SQLGetConnectAttr
 SQLGetConnectAttrW
 SQLSetPos
+SQLBulkOperations

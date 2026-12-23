@@ -4,22 +4,24 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::{
-    AttributeResponse, AuthConfigRequest, AuthConfigResponse, AuthMaterial, CertificateStore,
-    ConnectRequest, DescribeParamRequest, DescribeParamResponse, DisconnectRequest,
-    ExecDirectRequest, ExecuteRequest, FetchRequest, FreeConnectRequest, FreeCursorRequest,
-    FreeStmtRequest, GetAttributeRequest, GetColumnPrivilegesRequest, GetColumnsRequest,
-    GetForeignKeysRequest, GetInfoRequest, GetInfoResponse, GetPrimaryKeysRequest,
-    GetProcedureColumnsRequest, GetProceduresRequest, GetSpecialColumnsRequest,
-    GetStatisticsRequest, GetTablePrivilegesRequest, GetTablesRequest, GetTypeInfoRequest,
-    MoreResultsRequest, OAuth2Auth, OperationResponse, PrepareRequest, RefreshAuthRequest,
-    RefreshAuthResponse, SetAttributeRequest, SetEnvAttrRequest, auth_material, certificate_auth,
+    AttributeResponse, AuthConfigRequest, AuthConfigResponse, AuthMaterial, BulkRequest,
+    CertificateStore, ConnectRequest, DescribeParamRequest, DescribeParamResponse,
+    DisconnectRequest, ExecDirectRequest, ExecuteRequest, FetchRequest, FreeConnectRequest,
+    FreeCursorRequest, FreeStmtRequest, GetAttributeRequest, GetColumnPrivilegesRequest,
+    GetColumnsRequest, GetForeignKeysRequest, GetInfoRequest, GetInfoResponse,
+    GetPrimaryKeysRequest, GetProcedureColumnsRequest, GetProceduresRequest,
+    GetSpecialColumnsRequest, GetStatisticsRequest, GetTablePrivilegesRequest, GetTablesRequest,
+    GetTypeInfoRequest, MoreResultsRequest, OAuth2Auth, OperationResponse, PrepareRequest,
+    RefreshAuthRequest, RefreshAuthResponse, SetAttributeRequest, SetEnvAttrRequest, SetPosRequest,
+    auth_material, certificate_auth,
 };
 use flex_odbc_server::{
-    AttributeBackend, AuthConfigBackend, AuthRefreshBackend, CancelToken, CatalogBackend,
-    ConnectionBackend, EnvironmentBackend, InfoBackend, StatementBackend, TypeInfoBackend,
+    AttributeBackend, AuthConfigBackend, AuthRefreshBackend, BulkBackend, CancelToken,
+    CatalogBackend, ConnectionBackend, EnvironmentBackend, InfoBackend, SetPosBackend,
+    StatementBackend, TypeInfoBackend,
 };
 
 use crate::data::CsvDataSource;
@@ -29,6 +31,7 @@ use crate::model::{
 };
 use crate::view::{ResponseFactory, ResultProjection};
 
+use super::customer_snapshot::{self, BaseRow, SnapshotRows};
 use super::customer_types_provider::CustomerTypesPageProvider;
 use super::held_token::HeldToken;
 use super::longvarchar_200kb_provider::LongVarchar200KbPageProvider;
@@ -53,7 +56,13 @@ pub struct CsvBackend {
     next_connection_id: u64,
     connections: HashMap<u64, bool>,
     data: Arc<SampleData>,
+    /// The CSV sample's base table, shared by statements for re-execute
+    /// visibility.
+    base_rows: Vec<BaseRow>,
     cursors: HashMap<(u64, u64), RowCursor>,
+    /// The static snapshot shared between a statement's cursor and its
+    /// `SQLSetPos`/`SQLBulkOperations` mutations.
+    snapshots: HashMap<(u64, u64), Arc<Mutex<SnapshotRows>>>,
     /// The `?` marker count recorded by `prepare` for each statement.
     prepared_markers: HashMap<(u64, u64), usize>,
     /// The access token held per open connection after a refresh.
@@ -82,11 +91,14 @@ impl CsvBackend {
     }
 
     fn from_data(data: SampleData) -> Self {
+        let base_rows = customer_snapshot::base_rows(&data);
         Self {
             next_connection_id: 1,
             connections: HashMap::new(),
             data: Arc::new(data),
+            base_rows,
             cursors: HashMap::new(),
+            snapshots: HashMap::new(),
             prepared_markers: HashMap::new(),
             tokens: HashMap::new(),
             integrated_allow_ui: HashMap::new(),
@@ -113,6 +125,8 @@ impl CsvBackend {
     fn retain_connection_cursors(&mut self, connection_id: u64) {
         self.cursors
             .retain(|(cursor_connection, _), _| *cursor_connection != connection_id);
+        self.snapshots
+            .retain(|(snapshot_connection, _), _| *snapshot_connection != connection_id);
     }
 }
 
@@ -246,6 +260,7 @@ impl EnvironmentBackend for CsvBackend {
 
     fn free_env(&mut self) {
         self.cursors.clear();
+        self.snapshots.clear();
         self.tokens.clear();
     }
 
@@ -455,6 +470,8 @@ impl StatementBackend for CsvBackend {
         // No statement is a batch: an exhausted batch is SQL_NO_DATA and
         // releases the statement's cursor.
         self.cursors.remove(&(connection_id, request.statement_id));
+        self.snapshots
+            .remove(&(connection_id, request.statement_id));
         ResponseFactory::no_data(connection_id)
     }
 
@@ -463,12 +480,16 @@ impl StatementBackend for CsvBackend {
         // A cursor close discards the cursor but is cleanup, not an optional
         // feature; the host's close path sends it.
         self.cursors.remove(&(connection_id, request.statement_id));
+        self.snapshots
+            .remove(&(connection_id, request.statement_id));
         ResponseFactory::success(connection_id)
     }
 
     fn free_stmt(&mut self, request: FreeStmtRequest) -> OperationResponse {
         let connection_id = request.connection_id;
         self.cursors.remove(&(connection_id, request.statement_id));
+        self.snapshots
+            .remove(&(connection_id, request.statement_id));
         self.prepared_markers
             .remove(&(connection_id, request.statement_id));
         ResponseFactory::success(connection_id)
@@ -611,6 +632,42 @@ impl TypeInfoBackend for CsvBackend {
     }
 }
 
+impl SetPosBackend for CsvBackend {
+    fn set_pos(&mut self, request: SetPosRequest) -> OperationResponse {
+        match self.connections.get(&request.connection_id) {
+            None => return ResponseFactory::failure("HY000", "unknown connection id"),
+            Some(false) => return ResponseFactory::failure("08003", "connection not open"),
+            Some(true) => {}
+        }
+        let Some(shared) = self
+            .snapshots
+            .get(&(request.connection_id, request.statement_id))
+            .cloned()
+        else {
+            return ResponseFactory::failure("HY010", "statement has no static snapshot");
+        };
+        customer_snapshot::set_pos(&mut self.base_rows, &shared, &request)
+    }
+}
+
+impl BulkBackend for CsvBackend {
+    fn bulk(&mut self, request: BulkRequest) -> OperationResponse {
+        match self.connections.get(&request.connection_id) {
+            None => return ResponseFactory::failure("HY000", "unknown connection id"),
+            Some(false) => return ResponseFactory::failure("08003", "connection not open"),
+            Some(true) => {}
+        }
+        let Some(shared) = self
+            .snapshots
+            .get(&(request.connection_id, request.statement_id))
+            .cloned()
+        else {
+            return ResponseFactory::failure("HY010", "statement has no static snapshot");
+        };
+        customer_snapshot::bulk(&mut self.base_rows, &shared, &request)
+    }
+}
+
 impl CsvBackend {
     fn exec_direct_cancellable(
         &mut self,
@@ -622,23 +679,40 @@ impl CsvBackend {
         if !self.is_connected(connection_id) {
             return ResponseFactory::failure("08003", "connection not open");
         }
-        // A new execution replaces the statement's cursor, including when the
-        // text is not one of the implemented queries.
+        // A new execution replaces the statement's cursor and snapshot,
+        // including when the text is not one of the implemented queries.
         self.cursors.remove(&(connection_id, statement_id));
-        let (schema, provider): (ResultSchema, Box<dyn crate::model::PageProvider>) =
-            if is_customer_types(&request.query) {
+        self.snapshots.remove(&(connection_id, statement_id));
+        let (schema, provider, snapshot): (
+            ResultSchema,
+            Box<dyn crate::model::PageProvider>,
+            Option<Arc<Mutex<SnapshotRows>>>,
+        ) = if is_customer_types(&request.query) {
+            if request.static_cursor {
+                let limit = usize::try_from(request.row_limit).unwrap_or(usize::MAX);
+                let width = customer_types_schema().columns.len();
+                let shared = customer_snapshot::new_snapshot(&self.base_rows, limit, width);
+                (
+                    customer_types_schema(),
+                    Box::new(customer_snapshot::provider(Arc::clone(&shared))),
+                    Some(shared),
+                )
+            } else {
                 (
                     customer_types_schema(),
                     Box::new(CustomerTypesPageProvider::new(Arc::clone(&self.data))),
+                    None,
                 )
-            } else if is_longvarchar_200kb(&request.query) {
-                (
-                    longvarchar_200kb_schema(),
-                    Box::new(LongVarchar200KbPageProvider::new()),
-                )
-            } else {
-                return starter_gap("this statement");
-            };
+            }
+        } else if is_longvarchar_200kb(&request.query) {
+            (
+                longvarchar_200kb_schema(),
+                Box::new(LongVarchar200KbPageProvider::new()),
+                None,
+            )
+        } else {
+            return starter_gap("this statement");
+        };
         // Build the page before committing the cursor, so a cancel leaves the
         // prior state untouched.
         let mut cursor = RowCursor::new(provider);
@@ -655,6 +729,9 @@ impl CsvBackend {
             return ResponseFactory::cancelled();
         };
         self.cursors.insert((connection_id, statement_id), cursor);
+        if let Some(shared) = snapshot {
+            self.snapshots.insert((connection_id, statement_id), shared);
+        }
         ResponseFactory::success_with_result(
             connection_id,
             ResultProjection::result(&schema),
@@ -739,6 +816,7 @@ impl CsvBackend {
             return ResponseFactory::cancelled();
         };
         self.cursors.insert((connection_id, statement_id), cursor);
+        self.snapshots.remove(&(connection_id, statement_id));
         self.prepared_markers.remove(&(connection_id, statement_id));
         ResponseFactory::success_with_result(
             connection_id,
@@ -769,11 +847,13 @@ mod tests {
         GetSpecialColumnsRequest, GetStatisticsRequest, GetTablePrivilegesRequest,
         GetTablesRequest, GetTypeInfoRequest, MoreResultsRequest, OAuth2Auth, OperationResponse,
         OperationStatus, Page, PrepareRequest, RefreshAuthRequest, SetAttributeRequest,
-        SetEnvAttrRequest, get_info_response, set_attribute_request, value,
+        SetEnvAttrRequest, SetPosOperation, SetPosRequest, get_info_response,
+        set_attribute_request, value,
     };
     use flex_odbc_server::{
-        AttributeBackend, AuthRefreshBackend, CancelToken, CatalogBackend, ConnectionBackend,
-        EnvironmentBackend, InfoBackend, StatementBackend, TypeInfoBackend,
+        AttributeBackend, AuthRefreshBackend, BulkBackend, CancelToken, CatalogBackend,
+        ConnectionBackend, EnvironmentBackend, InfoBackend, SetPosBackend, StatementBackend,
+        TypeInfoBackend,
     };
 
     use super::{CUSTOMER_TYPES_SQL, CsvBackend, LONGVARCHAR_200KB_SQL, SQL_ATTR_ODBC_VERSION};
@@ -2108,5 +2188,332 @@ mod tests {
         let describe = run_describe_param(&mut backend, describe_request(id, 2, 1));
         assert!(!describe.success);
         assert_eq!(describe.sql_state, "HY010");
+    }
+
+    fn proto_integer(value: i64) -> Cell {
+        Cell {
+            null: false,
+            value: Some(flex_odbc_proto::Value {
+                kind: Some(value::Kind::Integer(value)),
+            }),
+        }
+    }
+
+    fn proto_text(value: &str) -> Cell {
+        Cell {
+            null: false,
+            value: Some(flex_odbc_proto::Value {
+                kind: Some(value::Kind::Text(value.to_owned())),
+            }),
+        }
+    }
+
+    fn value(column: u32, cell: Cell) -> flex_odbc_proto::SetPosValue {
+        flex_odbc_proto::SetPosValue {
+            column,
+            value: Some(cell),
+        }
+    }
+
+    fn bulk(
+        backend: &mut CsvBackend,
+        id: u64,
+        operation: flex_odbc_proto::BulkOperation,
+        rows: Vec<flex_odbc_proto::BulkRow>,
+    ) -> OperationResponse {
+        BulkBackend::bulk(
+            backend,
+            flex_odbc_proto::BulkRequest {
+                connection_id: id,
+                statement_id: 1,
+                operation: operation as i32,
+                rows,
+            },
+        )
+    }
+
+    fn fetch_by_bookmark(backend: &mut CsvBackend, id: u64, bookmark: u64) -> OperationResponse {
+        bulk(
+            backend,
+            id,
+            flex_odbc_proto::BulkOperation::FetchByBookmark,
+            vec![flex_odbc_proto::BulkRow {
+                bookmark,
+                row_number: 0,
+                values: Vec::new(),
+            }],
+        )
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn bulk_operations_mutate_the_csv_snapshot_and_re_execute_sees_the_base() {
+        let (mut backend, id) = connected();
+        let started = run_exec_direct(
+            &mut backend,
+            ExecDirectRequest {
+                static_cursor: true,
+                ..direct(id, 1, CUSTOMER_TYPES_SQL)
+            },
+        );
+        assert!(started.success, "{}", started.error_message);
+        let initial_rows = started.page.expect("initial page").row_count;
+        assert!(initial_rows >= 4, "fixture needs rows for every operation");
+
+        // FETCH_BY_BOOKMARK reads the first row.
+        let fetched = fetch_by_bookmark(&mut backend, id, 1);
+        assert!(fetched.success, "{}", fetched.error_message);
+        let fetched = fetched.bulk_rows.into_iter().next().expect("one row");
+        assert!(fetched.success, "{}", fetched.error_message);
+        assert_eq!(fetched.bookmark, 1);
+        let row = fetched.row.expect("fetched row");
+        assert_eq!(integer_cell(&row.cells[0]), 1);
+
+        // UPDATE_BY_BOOKMARK updates the first row.
+        let updated = bulk(
+            &mut backend,
+            id,
+            flex_odbc_proto::BulkOperation::UpdateByBookmark,
+            vec![flex_odbc_proto::BulkRow {
+                bookmark: 1,
+                row_number: 0,
+                values: vec![value(3, proto_text("ZZ"))],
+            }],
+        );
+        assert!(
+            updated.bulk_rows[0].success,
+            "{}",
+            updated.bulk_rows[0].error_message
+        );
+        let fetched = fetch_by_bookmark(&mut backend, id, 1);
+        assert_eq!(
+            text_cell(&fetched.bulk_rows[0].row.as_ref().expect("row").cells[2]),
+            "ZZ"
+        );
+
+        // SQLSetPos shares the snapshot and is no longer HYC00.
+        let refreshed = SetPosBackend::set_pos(
+            &mut backend,
+            SetPosRequest {
+                connection_id: id,
+                statement_id: 1,
+                row_number: 1,
+                operation: SetPosOperation::Refresh as i32,
+                lock_type: 0,
+                values: Vec::new(),
+            },
+        );
+        assert!(refreshed.success, "{}", refreshed.error_message);
+        assert_eq!(
+            text_cell(&refreshed.page.expect("refresh page").rows[0].cells[2]),
+            "ZZ"
+        );
+        let set_updated = SetPosBackend::set_pos(
+            &mut backend,
+            SetPosRequest {
+                connection_id: id,
+                statement_id: 1,
+                row_number: 1,
+                operation: SetPosOperation::Update as i32,
+                lock_type: 0,
+                values: vec![value(3, proto_text("YY"))],
+            },
+        );
+        assert!(set_updated.success, "{}", set_updated.error_message);
+
+        // ADD inserts two rows with bookmarks after the snapshot.
+        let added = bulk(
+            &mut backend,
+            id,
+            flex_odbc_proto::BulkOperation::Add,
+            vec![
+                flex_odbc_proto::BulkRow {
+                    bookmark: 0,
+                    row_number: 0,
+                    values: vec![
+                        value(1, proto_integer(901)),
+                        value(2, proto_text("Bulk One")),
+                        value(3, proto_text("US")),
+                    ],
+                },
+                flex_odbc_proto::BulkRow {
+                    bookmark: 0,
+                    row_number: 0,
+                    values: vec![
+                        value(1, proto_integer(902)),
+                        value(2, proto_text("Bulk Two")),
+                        value(3, proto_text("US")),
+                    ],
+                },
+            ],
+        );
+        assert!(added.success, "{}", added.error_message);
+        assert_eq!(added.bulk_rows.len(), 2);
+        assert!(added.bulk_rows.iter().all(|row| row.success));
+        assert_eq!(added.bulk_rows[0].bookmark, initial_rows + 1);
+        assert_eq!(added.bulk_rows[1].bookmark, initial_rows + 2);
+        let fetched = fetch_by_bookmark(&mut backend, id, initial_rows + 1);
+        assert_eq!(
+            text_cell(&fetched.bulk_rows[0].row.as_ref().expect("row").cells[1]),
+            "Bulk One"
+        );
+
+        // UPDATE_ROWS and REFRESH_ROWS use absolute snapshot positions.
+        let rows_updated = bulk(
+            &mut backend,
+            id,
+            flex_odbc_proto::BulkOperation::UpdateRows,
+            vec![flex_odbc_proto::BulkRow {
+                bookmark: 0,
+                row_number: 3,
+                values: vec![value(2, proto_text("Rows Updated"))],
+            }],
+        );
+        assert!(rows_updated.bulk_rows[0].success);
+        let rows_refreshed = bulk(
+            &mut backend,
+            id,
+            flex_odbc_proto::BulkOperation::RefreshRows,
+            vec![flex_odbc_proto::BulkRow {
+                bookmark: 0,
+                row_number: 3,
+                values: Vec::new(),
+            }],
+        );
+        assert_eq!(
+            text_cell(&rows_refreshed.bulk_rows[0].row.as_ref().expect("row").cells[1]),
+            "Rows Updated"
+        );
+
+        // DELETE_BY_BOOKMARK and DELETE_ROWS tombstone rows, and later
+        // address by bookmark fails with HY109.
+        let deleted = bulk(
+            &mut backend,
+            id,
+            flex_odbc_proto::BulkOperation::DeleteByBookmark,
+            vec![flex_odbc_proto::BulkRow {
+                bookmark: 2,
+                row_number: 0,
+                values: Vec::new(),
+            }],
+        );
+        assert!(deleted.bulk_rows[0].success);
+        assert_eq!(
+            fetch_by_bookmark(&mut backend, id, 2).bulk_rows[0].sql_state,
+            "HY109"
+        );
+        let rows_deleted = bulk(
+            &mut backend,
+            id,
+            flex_odbc_proto::BulkOperation::DeleteRows,
+            vec![flex_odbc_proto::BulkRow {
+                bookmark: 0,
+                row_number: 4,
+                values: Vec::new(),
+            }],
+        );
+        assert!(rows_deleted.bulk_rows[0].success);
+        assert_eq!(
+            fetch_by_bookmark(&mut backend, id, 4).bulk_rows[0].sql_state,
+            "HY109"
+        );
+
+        // Re-execute rebuilds the snapshot from the mutated base table.
+        let reexecuted = run_exec_direct(
+            &mut backend,
+            ExecDirectRequest {
+                static_cursor: true,
+                ..direct(id, 1, CUSTOMER_TYPES_SQL)
+            },
+        );
+        assert!(reexecuted.success, "{}", reexecuted.error_message);
+        let page = reexecuted.page.expect("reexecuted page");
+        assert_eq!(page.row_count, initial_rows - 2 + 2);
+        let mut rows = page.rows.clone();
+        let mut has_more = page.has_more;
+        while has_more {
+            let next = run_fetch(&mut backend, fetch_request(id, 1));
+            assert!(next.success, "{}", next.error_message);
+            let next_page = next.page.expect("reexecuted continuation");
+            has_more = next_page.has_more;
+            rows.extend(next_page.rows);
+        }
+        assert_eq!(rows.len() as u64, initial_rows);
+        assert_eq!(text_cell(&rows[0].cells[2]), "YY");
+        assert_eq!(text_cell(&rows[1].cells[1]), "Rows Updated");
+        assert!(
+            rows.iter()
+                .any(|row| text_cell(&row.cells[1]) == "Bulk Two")
+        );
+        assert!(!rows.iter().any(|row| integer_cell(&row.cells[0]) == 2));
+    }
+
+    #[test]
+    fn bulk_add_on_empty_snapshot_uses_schema_width() {
+        let (mut backend, id) = connected();
+        let started = run_exec_direct(
+            &mut backend,
+            ExecDirectRequest {
+                static_cursor: true,
+                ..direct(id, 1, CUSTOMER_TYPES_SQL)
+            },
+        );
+        assert!(started.success, "{}", started.error_message);
+        let initial_rows = started.page.expect("initial page").row_count;
+        let deletes = (1..=initial_rows)
+            .map(|row_number| flex_odbc_proto::BulkRow {
+                bookmark: 0,
+                row_number,
+                values: Vec::new(),
+            })
+            .collect();
+        let deleted = bulk(
+            &mut backend,
+            id,
+            flex_odbc_proto::BulkOperation::DeleteRows,
+            deletes,
+        );
+        assert!(deleted.success, "{}", deleted.error_message);
+        assert!(deleted.bulk_rows.iter().all(|row| row.success));
+
+        let added = bulk(
+            &mut backend,
+            id,
+            flex_odbc_proto::BulkOperation::Add,
+            vec![flex_odbc_proto::BulkRow {
+                bookmark: 0,
+                row_number: 0,
+                values: vec![
+                    value(1, proto_integer(901)),
+                    value(2, proto_text("Empty Snapshot")),
+                    value(3, proto_text("US")),
+                ],
+            }],
+        );
+        assert!(added.success, "{}", added.error_message);
+        assert!(
+            added.bulk_rows[0].success,
+            "{}",
+            added.bulk_rows[0].error_message
+        );
+        let bookmark = added.bulk_rows[0].bookmark;
+        assert_eq!(bookmark, initial_rows + 1);
+        let fetched = fetch_by_bookmark(&mut backend, id, bookmark);
+        let inserted = fetched.bulk_rows[0].row.as_ref().expect("inserted row");
+        assert_eq!(inserted.cells.len(), 7);
+
+        let reexecuted = run_exec_direct(
+            &mut backend,
+            ExecDirectRequest {
+                static_cursor: true,
+                ..direct(id, 1, CUSTOMER_TYPES_SQL)
+            },
+        );
+        assert!(reexecuted.success, "{}", reexecuted.error_message);
+        let page = reexecuted.page.expect("reexecuted page");
+        assert_eq!(page.row_count, 1);
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].cells.len(), 7);
+        assert_eq!(integer_cell(&page.rows[0].cells[0]), 901);
     }
 }

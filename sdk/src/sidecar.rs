@@ -130,6 +130,7 @@ pub struct SidecarCapabilities {
     pub supports_parameter_arrays: bool,
     pub supports_transactions: bool,
     pub supports_user_name: bool,
+    pub supports_bulk_operations: bool,
     pub unimplemented: FunctionBitmap,
 }
 
@@ -148,6 +149,28 @@ impl SidecarCapabilities {
     /// capability bits are required (ADR 0010 decision 12).
     pub fn bookmarks(&self) -> bool {
         self.supports_static_cursor && self.supports_bookmarks
+    }
+
+    /// Effective bulk read capability (ADR 0040): a static snapshot plus the
+    /// bulk-operations bit.
+    pub fn bulk_read(&self) -> bool {
+        self.supports_static_cursor && self.supports_bulk_operations
+    }
+
+    /// Effective bulk write capability (ADR 0040): bulk read plus positioned
+    /// updates.
+    pub fn bulk_write(&self) -> bool {
+        self.bulk_read() && self.supports_set_pos
+    }
+
+    /// Whether `SQLBulkOperations` by-bookmark reads are usable.
+    pub fn bulk_by_bookmark_read(&self) -> bool {
+        self.bulk_read() && self.bookmarks()
+    }
+
+    /// Whether `SQLBulkOperations` by-bookmark writes are usable.
+    pub fn bulk_by_bookmark_write(&self) -> bool {
+        self.bulk_write() && self.bookmarks()
     }
 
     /// The ODBC functions the sidecar advertised as unimplemented.
@@ -178,6 +201,7 @@ impl From<&HelloResponse> for SidecarCapabilities {
             supports_parameter_arrays: hello.supports_parameter_arrays,
             supports_transactions: hello.supports_transactions,
             supports_user_name: hello.supports_user_name,
+            supports_bulk_operations: hello.supports_bulk_operations,
             unimplemented: FunctionBitmap::from_names(&hello.unimplemented_functions),
         }
     }
@@ -1022,6 +1046,7 @@ pub(crate) fn run_handshake(
             supports_get_info_advertisement: true,
             supports_parameter_arrays: true,
             supports_transactions: true,
+            supports_bulk_operations: true,
         }),
         deadline,
     );
@@ -1698,6 +1723,28 @@ mod tests {
             sidecar.capabilities().supports_enumeration,
             "the sidecar-advertised bit is recorded"
         );
+    }
+
+    #[test]
+    fn handshake_advertises_and_records_bulk_operations() {
+        let reply = HelloResponse {
+            version: PROTOCOL_VERSION,
+            supports_static_cursor: true,
+            supports_bulk_operations: true,
+            ..Default::default()
+        };
+        let (sidecar, host_hello) = handshake_with_hello(reply);
+
+        assert!(
+            host_hello.supports_bulk_operations,
+            "the host advertises the bulk request bit on every hello (field 18)"
+        );
+        assert!(
+            sidecar.capabilities().supports_bulk_operations,
+            "the sidecar-advertised bulk bit is recorded (field 25)"
+        );
+        assert!(sidecar.capabilities().bulk_read());
+        assert!(!sidecar.capabilities().bulk_write());
     }
 
     #[test]

@@ -43,16 +43,16 @@ pub use connection::{
 pub use diagnostics::{SQLGetDiagField, SQLGetDiagFieldW, SQLGetDiagRec, SQLGetDiagRecW};
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLGetEnvAttr, SQLSetEnvAttr};
 pub use statement::{
-    SQLBindCol, SQLBindParameter, SQLCloseCursor, SQLColAttribute, SQLColAttributeW,
-    SQLColumnPrivileges, SQLColumnPrivilegesW, SQLColumns, SQLColumnsW, SQLCopyDesc,
-    SQLDescribeCol, SQLDescribeColW, SQLDescribeParam, SQLExecDirect, SQLExecDirectW, SQLExecute,
-    SQLExtendedFetch, SQLFetch, SQLFetchScroll, SQLForeignKeys, SQLForeignKeysW, SQLFreeStmt,
-    SQLGetCursorName, SQLGetCursorNameW, SQLGetData, SQLGetDescField, SQLGetDescFieldW,
-    SQLGetDescRec, SQLGetDescRecW, SQLGetStmtAttr, SQLGetStmtAttrW, SQLGetTypeInfo,
-    SQLGetTypeInfoW, SQLMoreResults, SQLNumParams, SQLNumResultCols, SQLParamData, SQLPrepare,
-    SQLPrepareW, SQLPrimaryKeys, SQLPrimaryKeysW, SQLProcedureColumns, SQLProcedureColumnsW,
-    SQLProcedures, SQLProceduresW, SQLPutData, SQLRowCount, SQLSetCursorName, SQLSetCursorNameW,
-    SQLSetDescField, SQLSetDescFieldW, SQLSetDescRec, SQLSetPos, SQLSetStmtAttr, SQLSetStmtAttrW,
-    SQLSpecialColumns, SQLSpecialColumnsW, SQLStatistics, SQLStatisticsW, SQLTablePrivileges,
-    SQLTablePrivilegesW, SQLTables, SQLTablesW,
+    SQLBindCol, SQLBindParameter, SQLBulkOperations, SQLCloseCursor, SQLColAttribute,
+    SQLColAttributeW, SQLColumnPrivileges, SQLColumnPrivilegesW, SQLColumns, SQLColumnsW,
+    SQLCopyDesc, SQLDescribeCol, SQLDescribeColW, SQLDescribeParam, SQLExecDirect, SQLExecDirectW,
+    SQLExecute, SQLExtendedFetch, SQLFetch, SQLFetchScroll, SQLForeignKeys, SQLForeignKeysW,
+    SQLFreeStmt, SQLGetCursorName, SQLGetCursorNameW, SQLGetData, SQLGetDescField,
+    SQLGetDescFieldW, SQLGetDescRec, SQLGetDescRecW, SQLGetStmtAttr, SQLGetStmtAttrW,
+    SQLGetTypeInfo, SQLGetTypeInfoW, SQLMoreResults, SQLNumParams, SQLNumResultCols, SQLParamData,
+    SQLPrepare, SQLPrepareW, SQLPrimaryKeys, SQLPrimaryKeysW, SQLProcedureColumns,
+    SQLProcedureColumnsW, SQLProcedures, SQLProceduresW, SQLPutData, SQLRowCount, SQLSetCursorName,
+    SQLSetCursorNameW, SQLSetDescField, SQLSetDescFieldW, SQLSetDescRec, SQLSetPos, SQLSetStmtAttr,
+    SQLSetStmtAttrW, SQLSpecialColumns, SQLSpecialColumnsW, SQLStatistics, SQLStatisticsW,
+    SQLTablePrivileges, SQLTablePrivilegesW, SQLTables, SQLTablesW,
 };

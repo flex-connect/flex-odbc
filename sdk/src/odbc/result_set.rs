@@ -504,6 +504,33 @@ impl Cursor {
         self.install_rowset_current(row, absolute);
     }
 
+    /// Replace buffered cells for `absolute` without changing the cursor's
+    /// current row number, position, or validity (ADR 0040 multirow
+    /// `SQLSetPos`). A matching current row keeps its position.
+    pub fn merge_rowset_row_in_place(&mut self, row: Row, absolute: usize) {
+        if let Some(index) = absolute.checked_sub(self.first_row)
+            && let Some(slot) = self.page.rows.get_mut(index)
+        {
+            *slot = row.clone();
+        }
+        if self.current_number == absolute && self.current.is_some() {
+            self.current = Some(row);
+        }
+    }
+
+    /// Whether the current row was tombstoned by a multirow delete.
+    pub fn current_deleted(&self) -> bool {
+        self.current.is_some() && self.deleted_rows.contains(&self.current_number)
+    }
+
+    /// Tombstone `absolute` without repositioning or changing the current row
+    /// number (ADR 0040 multirow `SQLSetPos` delete). `SQL_ATTR_ROW_NUMBER`
+    /// stays unchanged; a later `SQLGetData` on a deleted current row still
+    /// reports `HY109`.
+    pub fn mark_row_deleted_in_place(&mut self, absolute: usize) {
+        self.deleted_rows.insert(absolute);
+    }
+
     /// The cursor's positioned rowset (ADR 0010 decision 4).
     pub fn position(&self) -> RowsetPosition {
         self.position
@@ -981,7 +1008,7 @@ impl ResultSet {
             );
             return SQL_ERROR;
         };
-        if !self.cursor.current_is_valid() {
+        if !self.cursor.current_is_valid() || self.cursor.current_deleted() {
             diags.set(
                 SqlState::InvalidCursorPosition,
                 0,

@@ -1142,6 +1142,6 @@ mod tests {
         assert!(wide.contains("not in the checked-in"));
         assert!(wide.contains("SQLRowCount"));
         // Neither form is in the checked-in export list.
-        assert!(pending_reason("SQLBulkOperations").contains("not in the checked-in"));
+        assert!(pending_reason("SQLBindParam").contains("not in the checked-in"));
     }
 }
