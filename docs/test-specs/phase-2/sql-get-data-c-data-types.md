@@ -3106,7 +3106,9 @@ From the SQLGetInfo page, `SQL_GETDATA_EXTENSIONS`:
 ### Contract
 
 - `SQLGetInfo(SQL_GETDATA_EXTENSIONS)` returns
-  `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER | SQL_GD_BLOCK` = 7. The value is
+  `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER | SQL_GD_BLOCK | SQL_GD_OUTPUT_PARAMS`
+  = 23 (streamed output parameters; see
+  `docs/test-specs/phase-3/sql-bind-parameter-streamed-kinds.md`). The value is
   host-local and connection-scoped like the other host-owned `SQLGetInfo`
   values.
 - With a scrollable (static) cursor and rowset size greater than 1,
@@ -3140,7 +3142,7 @@ static snapshot returns six rows, ids 1-6, with 1-based bookmarks):
 
 | Test | Setup | Expected outcome |
 | --- | --- | --- |
-| `connection_get_info` (existing test) | `SQLGetInfo(SQL_GETDATA_EXTENSIONS)` | `SQL_SUCCESS`; `SQL_GD_ANY_COLUMN \| SQL_GD_ANY_ORDER \| SQL_GD_BLOCK` (7) |
+| `connection_get_info` (existing test) | `SQLGetInfo(SQL_GETDATA_EXTENSIONS)` | `SQL_SUCCESS`; `SQL_GD_ANY_COLUMN \| SQL_GD_ANY_ORDER \| SQL_GD_BLOCK \| SQL_GD_OUTPUT_PARAMS` (23) |
 | `get_data_block_rowset_reads_positioned_row` | static, rowset 2, `NEXT`; then `SQLSetPos(SQL_POSITION, 2)`; then `RELATIVE 2` | `SQLGetData(1)` = "1", then "2", then "3" |
 | `get_data_block_rowset_partial_rowset_reads_first_row` | static, rowset 4, `NEXT`, `NEXT` (rows 5-6) | `SQLGetData(1)` = "5"; statuses [SUCCESS, SUCCESS, NOROW, NOROW]; rows fetched 2 |
 | `get_data_block_rowset_retrieve_data_off_reads_positioned_row` | static, rowset 2, `SQL_RD_OFF`, `NEXT`, `SQL_POSITION 2` | `SQLGetData(1)` = "1", then "2" |

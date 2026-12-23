@@ -1,24 +1,23 @@
 # SQLBindParameter: the ODBC 3.8 streamed parameter kinds (Phase 3)
 
-This spec freezes the partial `SQLBindParameter` contract for the two ODBC 3.8
-streamed parameter kinds, `SQL_PARAM_INPUT_OUTPUT_STREAM` (8) and
-`SQL_PARAM_OUTPUT_STREAM` (16), and the execute-time rules that follow from
-them. It was revised on 2026-12-20 (task `streamed-parameter-kinds`) to
-supersede the earlier fixture that froze `HYC00` at bind: the host now accepts
-both kinds at bind, enforces the reference's execute-time `07007` rule for
-kind 8, and returns `HYC00` at execute for the unimplemented streaming slice.
-
-The full streaming surface — the `SQL_PARAM_DATA_AVAILABLE` state machine,
-`SQLGetData` on parameters, the `SQLParamData` token, `SQLMoreResults` for
-streamed output, and deferred bound output write-back — is deferred (see
-`docs/deferred/open.md`, `DEF-2026-12-02-output-parameters-and-data-at-execution`).
-This fixture lands the bind acceptance and the execute-time `07007`/`HYC00`
-boundary only.
+This spec freezes the `SQLBindParameter` contract for the two ODBC 3.8 streamed
+parameter kinds, `SQL_PARAM_INPUT_OUTPUT_STREAM` (8) and
+`SQL_PARAM_OUTPUT_STREAM` (16), and the full streaming slice left open by task
+`streamed-parameter-kinds`: the `SQL_PARAM_DATA_AVAILABLE` (101) state machine,
+the `SQLParamData` token, `SQLGetData` on parameters, `SQLMoreResults` for
+streamed output, deferred bound output write-back, parameter-array behavior,
+and the state gating while streamed output is outstanding. It was revised on
+2026-12-23 (task `sql-bind-parameter-streamed-output`) to supersede the earlier
+`HYC00`-at-execute boundary. The host accepts both kinds at bind, enforces the
+execute-time `07007` rule for kind 8, maps kind 8 to wire
+`input_output_type = 2` and kind 16 to `4`, and serves streamed outputs through
+the reference state machine.
 
 There is no new SQL Server capture and none is possible: the capture tool's
 legacy Driver Manager rejects the streamed kinds with `HY105` before the driver
 sees the call, so the Microsoft reference is the sole oracle for the host
-contract and the one existing capture records the deviation.
+contract, the mock sidecar is the oracle for model reply shapes, and the one
+existing capture records the deviation (`PENDING_REPLAY`).
 
 ## Reference
 
@@ -36,6 +35,8 @@ contract and the one existing capture records the deviation.
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlputdata-function?view=sql-server-ver17
 - SQLGetData (SVR17 view):
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+- SQLMoreResults (SVR17 view):
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlmoreresults-function?view=sql-server-ver17
 - Phase-3 parent spec this document extends:
   `docs/test-specs/phase-3/sql-bind-parameter.md`.
 
@@ -708,6 +709,59 @@ value. For more information about streamed output parameter, see [Retrieving
 Output Parameters Using
 SQLGetData](../develop-app/retrieving-output-parameters-using-sqlgetdata)."
 
+### SQLMoreResults — Returns
+
+SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_STILL\_EXECUTING, SQL\_NO\_DATA,
+SQL\_ERROR, SQL\_INVALID\_HANDLE, OR SQL\_PARAM\_DATA\_AVAILABLE.
+
+### SQLMoreResults — SQLSTATE
+
+"When **SQLMoreResults** returns SQL\_ERROR or SQL\_SUCCESS\_WITH\_INFO, an
+associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a
+*HandleType* of SQL\_HANDLE\_STMT and a *Handle* of *StatementHandle*. The
+following table lists the SQLSTATE values commonly returned by
+**SQLMoreResults** and explains each one in the context of this function; the
+notation "(DM)" precedes the descriptions of SQLSTATEs returned by the Driver
+Manager. The return code associated with each SQLSTATE value is SQL\_ERROR,
+unless noted otherwise."
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 01S02 | Option value has changed | The value of a statement attribute changed as the batch was being processed. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| 40001 | Serialization failure | The transaction was rolled back due to a resource deadlock with another transaction. |
+| 40003 | Statement completion unknown | The associated connection failed during the execution of this function and the state of the transaction cannot be determined. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY008 | Operation canceled | Asynchronous processing was enabled for the *StatementHandle*. The **SQLMoreResults** function was called and, before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle*. Then the **SQLMoreResults** function was called again on the *StatementHandle*. The **SQLMoreResults** function was called and, before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle* from a different thread in a multithread application. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when the **SQLMoreResults** function was called. (DM) An asynchronously executing function (not this one) was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL\_NEED\_DATA. This function was called before data was sent for all data-at-execution parameters or columns. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL\_ATTR\_CONNECTION\_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
+| IM018 | **SQLCompleteAsync** has not been called to complete the previous asynchronous operation on this handle. | If the previous function call on the handle returns SQL\_STILL\_EXECUTING and if notification mode is enabled, **SQLCompleteAsync** must be called on the handle to do post-processing and complete the operation. |
+
+### SQLMoreResults — Comments
+
+"If there was a current result set with unfetched rows, **SQLMoreResults**
+discards that result set and makes the next result set or count available. If
+all results have been processed, **SQLMoreResults** returns SQL\_NO\_DATA. For
+some drivers, output parameters and return values are not available until all
+result sets and row counts have been processed. For such drivers, output
+parameters and return values become available when **SQLMoreResults** returns
+SQL\_NO\_DATA."
+
+"Calling **SQLCloseCursor**, or **SQLFreeStmt** with an *Option* of SQL\_CLOSE,
+discards all the result sets and row counts that were available as a result of
+the execution of the batch. The statement handle returns to either the
+allocated or prepared state."
+
+"For more information about SQL\_PARAM\_DATA\_AVAILABLE and streamed output
+parameters, see [Retrieving Output Parameters Using
+SQLGetData](../develop-app/retrieving-output-parameters-using-sqlgetdata)."
+
 ## Contract
 
 - **Bind acceptance.** `SQLBindParameter` accepts
@@ -758,61 +812,201 @@ SQLGetData](../develop-app/retrieving-output-parameters-using-sqlgetdata)."
   `SQL_PARAM_INPUT_OUTPUT`; the rule applies to
   `SQL_PARAM_INPUT_OUTPUT_STREAM` (the row's first sentence names it, and the
   `InputOutputType` rules require the four indicators for kind 8).
-- **Kind 16 is not `07007`.** `SQL_PARAM_OUTPUT_STREAM` ignores its indicator at
-  input, so no indicator value is `07007`.
-- **Execute-time `HYC00` partial boundary.** After the `07007` check, a
-  statement with any streamed-kind binding (kind 8 or 16) returns
-  `SQL_ERROR`/`HYC00` ("Optional feature not implemented: streamed parameters")
-  at `SQLExecute`/`SQLExecDirect`, before any execute frame and before the
-  data-at-execution `SQL_NEED_DATA` path. This covers kind 8 with any of the
-  four allowed indicators (including `SQL_DATA_AT_EXEC` and
-  `SQL_LEN_DATA_AT_EXEC(len)`, which would otherwise enter `SQL_NEED_DATA`) and
-  kind 16 with any indicator (including `SQL_DATA_AT_EXEC`, an ordinary length,
-  a null indicator, and both pointers null).
-- **Precedence at execute.** The existing gates run first (handle/connection,
-  prepared state for `SQLExecute`, open cursor `24000`, multi-row parameter
-  array size `HYC00`). Then the kind-8 `07007` check, then the streamed-kind
-  `HYC00` check, then the existing output-capability check, the DAE
-  `SQL_NEED_DATA` path, the parameter conversion, and the request. The
-  streamed-kind `HYC00` and the output-capability `HYC00` share a SQLSTATE, so
-  their relative order is not observable in the SQLSTATE.
-- **State.** The execute-time `07007` and `HYC00` are validation failures before
-  any request: no frame is sent, the binding remains in the APD, the prepared
-  state is unchanged for `SQLExecute` (a later rebind and execute succeeds),
-  and a directly executed statement stays idle.
-- **Host-local.** The bind acceptance and the execute-time checks are decided
-  entirely in the host; no sidecar request is sent for a bind or for a rejected
-  execute. The remaining streaming slice is deferred.
+- **Kind 16 is not `07007` and never takes input.** `SQL_PARAM_OUTPUT_STREAM`
+  ignores its indicator at input, so no indicator value is `07007` and no value
+  enters `SQL_NEED_DATA`; the request carries no input value for the binding.
+  The both-null-pointer form discards the output value (no streamed output is
+  available for that binding).
+- **Wire mapping (wire-neutral).** The host maps kind 8 to the existing wire
+  `input_output_type = 2` and kind 16 to `4`; no proto, capability, mock, or
+  export change is needed. The mock and existing sidecars already return
+  `OutputParameter` records for directions 2 and 4. Kind 8 input follows the
+  existing input/output rules: `SQL_NULL_DATA` sends a null input value,
+  `SQL_DEFAULT_PARAM` stays `SQL_ERROR`/`07S01` before any request,
+  `SQL_DATA_AT_EXEC`/`SQL_LEN_DATA_AT_EXEC(len)` enters the `SQL_NEED_DATA`
+  sequence (the final `SQLParamData` sends the execute request and returns the
+  execute code, including `SQL_PARAM_DATA_AVAILABLE` when streamed output
+  follows).
+- **Capability gate.** Any binding of kind 8 or kind 16 requires
+  `HelloResponse.supports_output_parameters`. Without the bit, `SQLExecute` and
+  `SQLExecDirect` return `SQL_ERROR`/`HYC00` before any request, before the
+  DAE `SQL_NEED_DATA` path, and after the kind-8 `07007` check (the existing
+  output-capability gate extends to streamed kinds). No `HYC00` streaming
+  boundary remains.
+- **Streamed output availability.** A streamed output is available when the
+  execute or `SQLMoreResults` reply carries an `OutputParameter` record whose
+  number matches a streamed-kind binding (kind 8 or kind 16) that did not bind
+  both pointers null. An explicit NULL cell is available and `SQLGetData`
+  returns `SQL_NULL_DATA`; an absent record means that parameter is skipped and
+  not reported by `SQLParamData`. Available streamed outputs are reported in
+  ascending parameter-number order. The `SQLParamData` token is the bound
+  `ParameterValuePtr` value. The host buffers the typed value and serves it
+  through `SQLGetData` with the same SQL-to-C conversion matrix and read-state
+  continuation semantics as column data: character/binary part reads report
+  `01004` with the bytes remaining at the start of the call, fractional
+  truncation is `01S07`, whole-part loss is `22003`, an undefined pair is
+  `07006`, an unknown target type is `HY003`, a negative `BufferLength` is
+  `HY090`, a null target pointer is `HY009`, an unknown/out-of-range parameter
+  ordinal is `07009`, NULL data with a null indicator is `22002`, a consumed
+  parameter is `SQL_NO_DATA`, and `SQLGetData` before a token is `HY010`.
+  `SQL_APD_TYPE` uses the C type recorded by `SQLBindParameter`; `SQL_ARD_TYPE`
+  and unknown target types are `HY003`; `SQL_C_DEFAULT` selects the default C
+  type for the returned SQL type; `BufferLength` comes from the `SQLGetData`
+  call, not the binding; and the decimal scale comes from the returned decimal
+  value. A NULL cell with a non-null indicator sets `SQL_NULL_DATA` and
+  consumes the parameter.
+- **Execute return codes.** `SQLExecute`/`SQLExecDirect` returns
+  `SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO` when the reply installs a result set or
+  carries a warning (streamed outputs are handled after the results through
+  `SQLMoreResults`); otherwise, when streamed outputs are available, it returns
+  `SQL_PARAM_DATA_AVAILABLE` (101). A warning from the execute reply is
+  reported on the execute call as today. On a `SQL_NEED_DATA` sequence, the
+  final `SQLParamData` returns the execute code (including
+  `SQL_PARAM_DATA_AVAILABLE`).
+- **`SQLMoreResults` and the streamed phase.** `SQLMoreResults` drains batch
+  results as today; when the batch is exhausted and streamed outputs are
+  pending, it returns `SQL_PARAM_DATA_AVAILABLE` instead of `SQL_NO_DATA`.
+  During the streamed phase, `SQLParamData` reports the next available token and
+  returns `SQL_PARAM_DATA_AVAILABLE`, discarding any unread remainder of the
+  current parameter; `SQLGetData` reads the current parameter. The call after
+  the last streamed parameter writes the deferred bound outputs and returns
+  `SQL_SUCCESS` (or `SQL_SUCCESS_WITH_INFO`/`SQL_ERROR` from that write-back).
+  Completion does not write `ValuePtrPtr`. A null `ValuePtrPtr` during the
+  streamed phase is `HY009`; `SQLParamData` outside a DAE or streamed phase is
+  `HY010`. `SQLMoreResults` during the streamed phase discards every remaining
+  streamed output and advances to the next parameter set (for arrays) or
+  returns `SQL_NO_DATA`; discarded outputs do not trigger bound write-back.
+- **Deferred bound write-back.** When any streamed-kind binding is present, the
+  bound outputs of kinds 2 and 4 are not written at execute time. They are
+  written only when the streamed phase completes via the final `SQLParamData`,
+  with the existing write-back semantics (absent record sets `SQL_NULL_DATA`,
+  both-null binding discards, character truncation is a `01004` warning,
+  conversion errors keep their SQLSTATE). With no streamed-kind binding,
+  write-back at execute is unchanged. A failed execute, cancel, close, or
+  discard writes nothing.
+- **Parameter arrays.** Per-set streamed and bound outputs are buffered from
+  the reply's `parameter_rows` (set 1 may use the top-level
+  `output_parameters`). `SQLMoreResults` advances to the next set and returns
+  `SQL_PARAM_DATA_AVAILABLE` for each set that has streamed outputs. A set's
+  bound write-back is deferred until that set's streamed outputs complete.
+- **State gating while `SQL_PARAM_DATA_AVAILABLE` is outstanding.** The
+  reference's whitelist is allowed: `SQLParamData`, `SQLGetData` after a token,
+  `SQLMoreResults`, `SQLGetDiagRec`/`SQLGetDiagField`, `SQLGetStmtAttr`,
+  `SQLCancel`/`SQLCancelHandle`, `SQLCloseCursor`, `SQLFreeStmt` with
+  `SQL_CLOSE`/`SQL_DROP`/`SQL_UNBIND`, `SQLFreeHandle(SQL_HANDLE_STMT)`,
+  `SQLGetDescField`/`SQLGetDescRec`/`SQLSetDescField`/`SQLSetDescRec`,
+  `SQLNumParams`, `SQLDescribeParam`, `SQLGetInfo`, `SQLGetFunctions`,
+  `SQLGetConnectAttr`, `SQLGetEnvAttr`, `SQLNativeSql`, `SQLAllocHandle`,
+  `SQLDisconnect`, and (Driver Manager functions not exported by the host)
+  `SQLDataSources`/`SQLDrivers`. Every other statement, catalog, and
+  descriptor entrypoint returns `SQL_ERROR`/`HY010` before any request,
+  including `SQLExecDirect`, `SQLExecute`, `SQLPrepare`, `SQLBindParameter`,
+  `SQLBindCol`, `SQLFetch`, `SQLFetchScroll`, `SQLSetPos`, `SQLBulkOperations`,
+  `SQLPutData`, `SQLSetStmtAttr`, `SQLRowCount`, `SQLNumResultCols`,
+  `SQLDescribeCol`, `SQLColAttribute`, catalog calls, and `SQLFreeStmt`
+  (`SQL_RESET_PARAMS`). `SQLSetConnectAttr` is not in the reference whitelist
+  and is `HY010`. `SQLCancel`/`SQLCancelHandle` ends the phase with
+  `SQL_SUCCESS` and sends no request; `SQLCloseCursor` (normal close return) and
+  `SQLFreeStmt(SQL_CLOSE)` discard pending outputs; `SQLFreeStmt(SQL_DROP)` and
+  `SQLFreeHandle(SQL_HANDLE_STMT)` are allowed and drop them; `SQLDisconnect` is
+  allowed and invalidates the connection's statement handles.
+- **`SQL_GETDATA_EXTENSIONS`.** The host advertises `SQL_GD_OUTPUT_PARAMS`
+  (`0x10`) in addition to `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER | SQL_GD_BLOCK`,
+  so the `SQLGetInfo` value is 23. The existing SDK test expectation in
+  `test-harness/tests/connection_get_info.rs` and the ABI expectations are
+  updated; the captured baseline entry (value 4) is not edited.
 
 ## Frozen wire scope
 
-- This contract is host-local. No request is sent at bind time for any kind; the
+- This contract is wire-neutral. No proto message, mock sidecar, sample,
+  capability bit, export, or sidecar-side behavior changes.
+- Kind 8 maps to the existing wire `input_output_type = 2` and kind 16 to `4`;
+  the existing sidecars and mock already return `OutputParameter` records for
+  directions 2 and 4. Streamed output is the same reply field named by parameter
+  number; no new wire field is introduced.
+- Bind remains host-local: no request is sent at bind time for any kind; the
   existing host-local test `bind_parameter_is_host_local_across_bind_rebind_and_null`
   (`test-harness/tests/statement_bind_parameter.rs`) asserts the sidecar sees no
   frame across bind, rebind, and a null bind.
-- A streamed-kind bind is stored on the APD/IPD like the other kinds, but the
-  execute-time `07007`/`HYC00` checks reject before the APD snapshot is sent, so
-  a streamed-kind binding never reaches the wire.
-- No proto message, mock sidecar, sample, capability bit, or sidecar-side
-  behavior changes. The `SQL_PARAM_DATA_AVAILABLE` state machine, `SQLGetData`
-  on parameters, the `SQLParamData` token, `SQLMoreResults` for streamed output,
-  and deferred bound output write-back belong to the deferred future slice.
+- A rejected execute (`07007`, `07S01`, missing capability `HYC00`, gate
+  `HY010`) sends no frame. An accepted streamed execute sends the same execute
+  or exec-direct request as an input/output binding, with the mapped direction.
+- No new capture or scenario exists: the capture tool's legacy Driver Manager
+  cannot drive kinds 8/16, so the mock sidecar is the oracle for the reply
+  shapes and the reference is the oracle for the state machine.
 
 ## Conformance cases
 
-Host-local SDK cases, not baseline captures. One row per case. "Frame" says
-whether the mock must receive a request; a bind never sends one, and a rejected
-execute sends none, so every row is "no". The cases are in
-`test-harness/tests/statement_bind_parameter.rs`.
+Host-local SDK cases, not baseline captures. One row per case. The cases live
+in `test-harness/tests/statement_bind_parameter.rs` (updated existing cases),
+`test-harness/tests/statement_streamed_output.rs` (new streaming slice), and
+`test-harness/tests/connection_get_info.rs` (updated `SQL_GETDATA_EXTENSIONS`).
 
 | Case | API | Input | Expected | Frame |
 | --- | --- | --- | --- | --- |
-| `bind_parameter_argument_rules_match_the_reference` (updated) | `SQLBindParameter` | kinds 1, 2, 4, 8, 16 with valid arguments | `SQL_SUCCESS` for every kind; `HY105` only for an invalid kind | no |
-| `bind_parameter_accepts_streamed_kinds_and_reports_parameter_type` | `SQLBindParameter` + `SQLGetDescField` | kind 8 with `SQL_DATA_AT_EXEC`; kind 16 with `SQL_DATA_AT_EXEC`; kind 16 with an ordinary length, a null indicator, and both pointers null; kind 8 with both pointers null | `SQL_SUCCESS` for the streamed binds; `SQL_DESC_PARAMETER_TYPE` = 8/16 on IPD and APD records 1/2; `HY009` for kind 8 both null | no |
-| `streamed_input_output_parameter_with_an_input_buffer_is_07007_at_execute` | `SQLExecute` | prepared statement; kind 8 with indicator 9, `SQL_NTS`, and a null indicator; then rebind as input and execute; a second statement with kind 8 indicator 9 plus a DAE input binding | `SQL_ERROR`/`07007` each, no frame; the prepared state survives (rebind executes and fetches `Carol`); `07007` precedes the DAE path | no |
-| `streamed_input_output_parameter_with_an_input_buffer_is_07007_at_exec_direct` | `SQLExecDirect` | kind 8 with indicator 9 | `SQL_ERROR`/`07007`, no frame | no |
-| `streamed_parameter_with_an_allowed_indicator_is_hyc00_at_execute` | `SQLExecute` | kind 8 with `SQL_NULL_DATA`, `SQL_DEFAULT_PARAM`, `SQL_DATA_AT_EXEC`, `SQL_LEN_DATA_AT_EXEC(10)`; kind 16 with `SQL_DATA_AT_EXEC`, an ordinary length, and both pointers null | `SQL_ERROR`/`HYC00` each, no frame | no |
-| `streamed_parameter_with_an_allowed_indicator_is_hyc00_at_exec_direct` | `SQLExecDirect` | kind 8 with `SQL_DATA_AT_EXEC` | `SQL_ERROR`/`HYC00` (not `SQL_NEED_DATA`), no frame | no |
+| `bind_parameter_argument_rules_match_the_reference` (existing) | `SQLBindParameter` | kinds 1, 2, 4, 8, 16 with valid arguments | `SQL_SUCCESS` for every kind; `HY105` only for an invalid kind | no |
+| `bind_parameter_accepts_streamed_kinds_and_reports_parameter_type` (existing) | `SQLBindParameter` + `SQLGetDescField` | kind 8 with `SQL_DATA_AT_EXEC`; kind 16 with `SQL_DATA_AT_EXEC`; kind 16 with an ordinary length, a null indicator, and both pointers null; kind 8 both null | `SQL_SUCCESS` for streamed binds; `SQL_DESC_PARAMETER_TYPE` = 8/16 on IPD/APD; `HY009` for kind 8 both null | no |
+| `streamed_input_output_parameter_with_an_input_buffer_is_07007_at_execute` (existing) | `SQLExecute` | prepared statement; kind 8 with indicator 9, `SQL_NTS`, null indicator; rebind as input; kind 8 indicator 9 plus DAE binding | `SQL_ERROR`/`07007`, no frame; prepared state survives; `07007` precedes DAE | no |
+| `streamed_input_output_parameter_with_an_input_buffer_is_07007_at_exec_direct` (existing) | `SQLExecDirect` | kind 8 with indicator 9 | `SQL_ERROR`/`07007`, no frame | no |
+| `streamed_parameter_allowed_indicators_do_not_return_hyc00_at_execute` (updated) | `SQLExecute` | kind 8 with `SQL_NULL_DATA` / `SQL_DEFAULT_PARAM` / `SQL_DATA_AT_EXEC` / `SQL_LEN_DATA_AT_EXEC(10)`; kind 16 with `SQL_DATA_AT_EXEC`, ordinary length, both pointers null | no `HYC00`: kind-8 null executes, default is `07S01`, DAE enters `SQL_NEED_DATA`; kind-16 indicators ignored and execute succeeds | yes for accepted executes |
+| `streamed_parameter_allowed_indicator_exec_direct_enters_need_data` (updated) | `SQLExecDirect` | kind 8 with `SQL_DATA_AT_EXEC` | `SQL_NEED_DATA`, not `HYC00`; cancel ends sequence; no execute frame before DAE data | no before DAE |
+| `streamed_kinds_require_the_output_parameter_capability` | `SQLExecute`/`SQLExecDirect` | `no-output-parameters` mode; kind 8 DAE and kind 16 | `SQL_ERROR`/`HYC00`, no frame, before DAE | no |
+| `streamed_output_executes_and_returns_sql_param_data_available` | `SQLExecute` + `SQLParamData` + `SQLGetData` | echo procedure: input 3, kind-16 output param 2 | `SQL_PARAM_DATA_AVAILABLE`; token 2; `SQLGetData` = 4; final `SQLParamData` `SQL_SUCCESS`; `ValuePtrPtr` unchanged; `SQLMoreResults` `SQL_NO_DATA` | yes |
+| `streamed_input_output_dae_parameter_inputs_then_streams_output` | `SQLExecute` + `SQLParamData`/`SQLPutData` + `SQLGetData` | echo: kind-8 param 1 with `SQL_DATA_AT_EXEC` and `SQL_LEN_DATA_AT_EXEC(10)`, kind-16 param 2 | `SQL_NEED_DATA`; token 1; input 3; final DAE `SQLParamData` `SQL_PARAM_DATA_AVAILABLE`; next `SQLParamData` token 1; outputs 41 and 4 in order | yes |
+| `streamed_input_output_null_input_executes_and_streams_output` | `SQLExecute` | echo: kind-8 param 1 with `SQL_NULL_DATA`, param 2 input 0 | `SQL_PARAM_DATA_AVAILABLE`; token 1; `SQLGetData` = 41; final `SQL_SUCCESS` | yes |
+| `streamed_input_output_default_parameter_is_07s01` | `SQLExecute` | echo: kind-8 param 1 with `SQL_DEFAULT_PARAM` | `SQL_ERROR`/`07S01`, no frame | no |
+| `streamed_output_ignores_its_indicator_and_sends_no_input` | `SQLExecute` | echo: kind-16 param 2 with `SQL_DATA_AT_EXEC`, ordinary length, null indicator; modeled query with both pointers null | never `SQL_NEED_DATA`/`07007`; outputs available as 4; both-null executes `SQL_SUCCESS` with no streamed output | yes for echo |
+| `exec_direct_returns_the_streamed_execute_code` | `SQLExecDirect` | echo: input 3, kind-16 param 2 | `SQL_PARAM_DATA_AVAILABLE`; token 2; `SQLGetData` = 4; final `SQL_SUCCESS` | yes |
+| `execute_return_code_follows_result_set_and_warning` | `SQLExecDirect` | modeled result query with kind 16; `exec-success-with-info-affected`; `exec-success-with-info` | result set: `SQL_SUCCESS`, fetch, `SQLMoreResults` `SQL_PARAM_DATA_AVAILABLE`; warning without result: `SQL_SUCCESS_WITH_INFO`/`01S02`, then streamed; warning with result: `SQL_SUCCESS_WITH_INFO`/`01S02`, fetch, then streamed | yes |
+| `streamed_outputs_are_reported_in_ascending_parameter_order` | `SQLExecute` + `SQLParamData` | modeled result query with kind-16 params 1 and 2 | tokens 1 then 2 in order; `SQLGetData` before token `HY010`; wrong ordinal `07009`; consumed `SQL_NO_DATA`; final `SQL_SUCCESS`; extra `SQLParamData` `HY010` | yes |
+| `streamed_parameter_discards_unread_remainder_on_next_param_data` | `SQLParamData` + `SQLGetData` | modeled result query with kind-16 params 1 and 2 (text) | partial read `out`/`01004`/8; next `SQLParamData` token 2; param 1 consumed `SQL_NO_DATA`; param 2 full text; final `SQL_SUCCESS` | yes |
+| `streamed_output_absent_record_is_skipped` | `SQLExecute`/`SQLMoreResults` | modeled result query: param 1 kind 16 `SQL_TYPE_DATE` (mock omits), param 2 integer | execute `SQL_SUCCESS`; `SQLMoreResults` `SQL_PARAM_DATA_AVAILABLE`; only token 2 is reported; `SQLGetData(1)` `07009`; param 2 = 42; final `SQL_SUCCESS`; `SQL_NO_DATA` | yes |
+| `streamed_null_output_is_available_and_returns_sql_null_data` | `SQLGetData` | `OUTPUT_NULL` query with kind-16 param 1 | `SQL_PARAM_DATA_AVAILABLE`; token 1; null indicator `22002` not consumed; with indicator `SQL_NULL_DATA` and consumed; final `SQL_SUCCESS` | yes |
+| `sql_param_data_token_pointer_and_phase_errors` | `SQLParamData` | active streamed phase with null `ValuePtrPtr`; outside phase; `SQLGetData` before token/ordinal 0/wrong | null `ValuePtrPtr` `HY009` and phase recovers; outside phase `HY010`; `SQLGetData` before token `HY010`; ordinal 0/wrong `07009` | yes |
+| `streamed_parameter_sql_get_data_conversion_matrix` | `SQLGetData` | text/wide/binary/integer/decimal/double/timestamp outputs across C targets | part read/continuation `01004`; `SQL_C_WCHAR` bytes; binary part read; `SQL_C_DEFAULT`; decimal `12.5`/`SQL_C_NUMERIC` `01S07`; double-to-integer `01S07`; timestamp-to-date `01S07`; undefined pair `07006`; integer 240 to `SQL_C_STINYINT` `22003` | yes |
+| `streamed_parameter_sql_get_data_target_rules` | `SQLGetData` | `SQL_APD_TYPE`, `SQL_ARD_TYPE`, unknown 9999, negative buffer, null target, binding buffer 1 vs get-data buffer | `SQL_APD_TYPE` uses binding C type and get-data buffer; `SQL_ARD_TYPE`/9999 `HY003`; negative `HY090`; null target `HY009`; buffer length comes from `SQLGetData` | yes |
+| `sql_more_results_drains_batch_before_streamed_output` | `SQLMoreResults` | two-result batch with kind-16 param 1 | execute first result `SQL_SUCCESS`; second `SQLMoreResults` `SQL_SUCCESS`; third `SQL_PARAM_DATA_AVAILABLE`; token/getdata; final `SQL_SUCCESS`; `SQL_NO_DATA` | yes |
+| `sql_more_results_during_streamed_phase_discards_outputs` | `SQLMoreResults` | modeled result query with kind-16 params 1/2 and bound kind-4 param 3 | after token 1, `SQLMoreResults` `SQL_NO_DATA`; bound output untouched; `SQLParamData` `HY010` | yes |
+| `deferred_bound_output_write_back_at_final_sql_param_data` | `SQLParamData` | echo kind-8 DAE param 1 + bound kind-4 param 2; modeled query kind-16 param 1 + bound kind-4 param 2 | bound output untouched at execute/final DAE; written only at final streamed `SQLParamData` (`4` for echo, `42` for modeled query) | yes |
+| `deferred_bound_output_warning_and_error_at_final_sql_param_data` | `SQLParamData` | modeled query kind-16 param 1 + bound kind-4 param 2 with 4-byte char buffer; bound kind-4 `SQL_C_SLONG`/`SQL_VARCHAR` | final `SQLParamData` `SQL_SUCCESS_WITH_INFO`/`01004` (indicator 8); error variant `SQL_ERROR`/`22018` | yes |
+| `deferred_bound_output_absent_and_null_at_final_sql_param_data` | `SQLParamData` | modeled query kind-16 param 1 + bound kind-4 param 2 (`SQL_TYPE_DATE` absent; `OUTPUT_NULL` null) | absent writes `SQL_NULL_DATA`; null writes `SQL_NULL_DATA` and leaves buffer untouched; final `SQL_SUCCESS` | yes |
+| `bound_output_write_back_is_immediate_without_streamed_kinds` | `SQLExecDirect` | modeled result query with bound kind-4 param 1 only | output written at execute as today; `SQLMoreResults` `SQL_NO_DATA`; `SQLParamData` `HY010` | yes |
+| `streamed_output_cancel_ends_the_phase_without_write_back` | `SQLCancel`/`SQLCancelHandle` | modeled query kind-16 param 1 + bound kind-4 param 2 during phase | cancel `SQL_SUCCESS`, no frame; `SQLParamData` `HY010`; bound output untouched | no for cancel |
+| `streamed_output_close_drop_and_free_discard_without_write_back` | `SQLCloseCursor`/`SQLFreeStmt`/`SQLFreeHandle` | pending outputs with bound output; `SQL_CLOSE`, `SQLCloseCursor`, `SQL_DROP`, `SQLFreeHandle(STMT)`, `SQLDisconnect` | open-cursor `SQLCloseCursor` and `SQL_CLOSE` succeed and discard; no-cursor `SQLCloseCursor` is `24000` and still discards; bound untouched; drop/free succeed and invalidate handle; disconnect succeeds and invalidates statement | yes |
+| `streamed_phase_gate_matrix` | all disallowed entrypoints + allowed whitelist | active `SQL_PARAM_DATA_AVAILABLE` phase | disallowed each `HY010` with no frame; allowed diag/stmt-attr/desc/num-params/describe/get-info/functions/connect-attr/env-attr/native-sql/alloc/describe-param/unbind succeed | yes only for allowed forwarded calls |
+| `parameter_array_streamed_output_advances_per_set` | `SQLExecute`/`SQLMoreResults`/`SQLParamData` | echo array size 2: input [3,5], kind-16 param 2 | execute `SQL_PARAM_DATA_AVAILABLE`; set 1 token/getdata 4; `SQLMoreResults` `SQL_PARAM_DATA_AVAILABLE`; set 2 token/getdata 6; `SQL_NO_DATA` | yes |
+| `parameter_array_streamed_output_discard_advances_to_next_set` | `SQLMoreResults` | same array setup | `SQLMoreResults` discards set 1 and returns `SQL_PARAM_DATA_AVAILABLE` for set 2; set 2 reads 6; `SQL_NO_DATA` | yes |
+| `parameter_array_deferred_bound_output_write_back_per_set` | `SQLParamData` | echo array size 2: kind-8 param 1 `SQL_NULL_DATA` stream, bound kind-4 param 2 | per-set bound outputs untouched until that set's final `SQLParamData`; each writes 42 at its own completion | yes |
+| `get_info_getdata_extensions_includes_output_parameters` (updated in `connection_get_info.rs`) | `SQLGetInfo(SQL_GETDATA_EXTENSIONS)` | connected DBC | `SQLUINTEGER` 23 (`ANY_COLUMN | ANY_ORDER | BLOCK | OUTPUT_PARAMS`) | no |
+
+### Host-local mapping
+
+- `test-harness/tests/statement_streamed_output.rs`: all streaming-slice cases
+  above except the four updated existing cases and the `SQLGetInfo` case.
+- `test-harness/tests/statement_bind_parameter.rs`: the existing bind acceptance
+  and `07007` cases, plus the two rewritten allowed-indicator cases (no `HYC00`
+  expectation remains).
+- `test-harness/tests/connection_get_info.rs`: `SQL_GETDATA_EXTENSIONS` = 23.
+- `test-harness/src/function_baseline_replay.rs`: `PENDING_REPLAY` reason
+  updated (scenario stays in `PENDING_REPLAY`; `REQUIRED_SCENARIOS` unchanged).
+
+### ABI tests the coder must add or update (`sdk/abi-tests/`)
+
+- `sdk/abi-tests/tests/connect.rs` (near the `SQL_GETDATA_EXTENSIONS`
+  assertion): change the expected `SQLUINTEGER` from `7` to `23` (add
+  `SQL_GD_OUTPUT_PARAMS`).
+- `sdk/abi-tests/tests/statement_attributes.rs` (near the
+  `SQL_GETDATA_EXTENSIONS` mask assertion): change the expected mask from `7`
+  to `23`.
+- Add ABI coverage for the streaming slice (new test in an existing
+  statement/bind ABI file or a new `statement_streamed_output.rs`): bind kinds
+  8 and 16 through the DLL exports, assert `SQL_PARAM_DATA_AVAILABLE` (101) from
+  `SQLExecute`/`SQLExecDirect`, `SQLParamData` token, `SQLGetData` on the
+  parameter, deferred bound kind-4 write-back only after final `SQLParamData`,
+  `SQLMoreResults` returning `SQL_PARAM_DATA_AVAILABLE`, and a gate `HY010`
+  for a disallowed entrypoint while the phase is active. The mock sidecar is
+  the reply oracle; no new `.def`/export entry is needed (`SQLParamData`,
+  `SQLGetData`, `SQLMoreResults`, `SQLBindParameter` already exist).
 
 ## Expected outcomes
 
@@ -829,102 +1023,221 @@ execute sends none, so every row is "no". The cases are in
 | `SQLBindParameter(kind = 8, ParameterValuePtr null and StrLen_or_IndPtr null)` | `SQL_ERROR` | `HY009` | kind 8 is not `SQL_PARAM_OUTPUT` |
 | `SQLBindParameter(kind = 16, ParameterValuePtr null and StrLen_or_IndPtr null)` | `SQL_SUCCESS` | — | the reference discards the output value |
 | `SQLBindParameter(kind = 16, ordinary length indicator)` | `SQL_SUCCESS` | — | the indicator is ignored at input |
-| `SQLBindParameter(kind = 8, indicator = 9 / SQL_NTS / null)` at `SQLExecute` or `SQLExecDirect` | `SQL_ERROR` | `07007` | an input bound buffer is not allowed for kind 8 |
-| `SQLBindParameter(kind = 8, indicator = SQL_NULL_DATA / SQL_DEFAULT_PARAM / SQL_DATA_AT_EXEC / SQL_LEN_DATA_AT_EXEC(len))` at `SQLExecute` or `SQLExecDirect` | `SQL_ERROR` | `HYC00` | the streaming slice is not implemented |
-| `SQLBindParameter(kind = 16, any indicator)` at `SQLExecute` or `SQLExecDirect` | `SQL_ERROR` | `HYC00` | the streaming slice is not implemented; kind 16 is not `07007` |
+| `SQLBindParameter(kind = 8, indicator = 9 / SQL_NTS / null)` at `SQLExecute`/`SQLExecDirect` | `SQL_ERROR` | `07007` | an input bound buffer is not allowed for kind 8 |
 | `SQLExecute`/`SQLExecDirect` with a kind-8 `07007` binding and a DAE input binding | `SQL_ERROR` | `07007` | the `07007` check precedes the DAE path |
-| `SQLExecute`/`SQLExecDirect` with a streamed-kind binding | `SQL_ERROR` | `HYC00` | no frame; the prepared state is unchanged |
+| `SQLExecute`/`SQLExecDirect` with any kind-8/16 binding and no `supports_output_parameters` | `SQL_ERROR` | `HYC00` | capability gate before any request/DAE |
+| `SQLExecute`/`SQLExecDirect` kind 8 with `SQL_DEFAULT_PARAM` | `SQL_ERROR` | `07S01` | default parameter value is disallowed |
+| `SQLExecute`/`SQLExecDirect` kind 8 with `SQL_DATA_AT_EXEC` or `SQL_LEN_DATA_AT_EXEC(len)` | `SQL_NEED_DATA` | — | enters DAE; final `SQLParamData` returns the execute code |
+| `SQLExecute`/`SQLExecDirect` kind 16 with any indicator (including DAE/ordinary/null/both null) | never `SQL_NEED_DATA`, never `07007`; execute code | — | indicator ignored at input; no input value sent |
+| `SQLExecute`/`SQLExecDirect` with result set only | `SQL_SUCCESS` | — | result installed; streamed outputs via `SQLMoreResults` |
+| `SQLExecute`/`SQLExecDirect` with warning and no result set | `SQL_SUCCESS_WITH_INFO` | warning SQLSTATE (e.g. `01S02`) | warning reported; streamed outputs via `SQLMoreResults` |
+| `SQLExecute`/`SQLExecDirect` with warning and result set | `SQL_SUCCESS_WITH_INFO` | warning SQLSTATE (e.g. `01S02`) | fetch result; streamed outputs via `SQLMoreResults` |
+| `SQLExecute`/`SQLExecDirect` with only streamed outputs | `SQL_PARAM_DATA_AVAILABLE` (101) | — | streamed outputs pending |
+| `SQLMoreResults` with batch results remaining | `SQL_SUCCESS` / `SQL_SUCCESS_WITH_INFO` | — | batch drain unchanged |
+| `SQLMoreResults` batch exhausted with streamed outputs pending | `SQL_PARAM_DATA_AVAILABLE` | — | instead of `SQL_NO_DATA` |
+| `SQLMoreResults` batch exhausted with no streamed outputs pending | `SQL_NO_DATA` | — | unchanged |
+| `SQLMoreResults` during the streamed phase | `SQL_NO_DATA` (arrays: `SQL_PARAM_DATA_AVAILABLE` for next set) | — | discards remaining streamed outputs; no bound write-back |
+| `SQLParamData` during streamed phase, next parameter available | `SQL_PARAM_DATA_AVAILABLE` + token | — | ascending parameter order; token = `ParameterValuePtr`; discards unread remainder |
+| `SQLParamData` after the last streamed parameter | `SQL_SUCCESS` / `SQL_SUCCESS_WITH_INFO` / `SQL_ERROR` | bound write-back SQLSTATE | writes deferred bound outputs; does not write `ValuePtrPtr` |
+| `SQLParamData` with null `ValuePtrPtr` during streamed phase | `SQL_ERROR` | `HY009` | phase remains active |
+| `SQLParamData` outside DAE and streamed phases | `SQL_ERROR` | `HY010` | function sequence |
+| `SQLGetData` before a streamed token is presented | `SQL_ERROR` | `HY010` | function sequence |
+| `SQLGetData` ordinal 0 or not the available parameter | `SQL_ERROR` | `07009` | invalid descriptor index |
+| `SQLGetData` on a consumed streamed parameter | `SQL_NO_DATA` | — | consumed after first successful/failed-consuming read |
+| `SQLGetData` NULL streamed cell with null indicator | `SQL_ERROR` | `22002` | not consumed; retry with indicator gets `SQL_NULL_DATA` |
+| `SQLGetData` NULL streamed cell with indicator | `SQL_SUCCESS` | — | indicator `SQL_NULL_DATA`; consumed |
+| `SQLGetData` streamed output conversion/part read | matrix return | `01004`, `01S07`, `22003`, `07006`, `HY003` | same SQL-to-C matrix as columns |
+| `SQLGetData` with `SQL_APD_TYPE` | target from binding C type | — | buffer length from the `SQLGetData` call |
+| `SQLGetData` with `SQL_ARD_TYPE` or unknown target | `SQL_ERROR` | `HY003` | parameter data does not use ARD |
+| `SQLGetData` negative `BufferLength` / null target | `SQL_ERROR` | `HY090` / `HY009` | reference argument rules |
+| `SQLExecute`/`SQLExecDirect` with streamed-kind binding and bound kind 2/4 outputs | bound outputs untouched at execute | — | deferred until final streamed `SQLParamData` |
+| Final `SQLParamData` deferred bound write-back | success/warning/error of write-back | existing write-back SQLSTATEs (`01004`, `22018`, `HYC00`, `22002`, etc.) | absent record -> `SQL_NULL_DATA`; null -> `SQL_NULL_DATA`; both-null discard |
+| `SQLExecute` with only bound kind 2/4 outputs (no streamed kind) | `SQL_SUCCESS` | — | write-back at execute unchanged |
+| Failed execute, cancel, close, drop, free, or `SQLMoreResults` discard during streamed phase | nothing written to bound outputs | — | deferred write-back suppressed |
+| `SQLCancel`/`SQLCancelHandle` during streamed phase | `SQL_SUCCESS` | — | ends phase; no request |
+| `SQLCloseCursor` / `SQLFreeStmt(SQL_CLOSE)` during pending streamed outputs | normal close return (`SQL_SUCCESS` with open cursor) | — | discards pending outputs |
+| `SQLFreeStmt(SQL_DROP)` / `SQLFreeHandle(SQL_HANDLE_STMT)` during pending streamed outputs | `SQL_SUCCESS` | — | drops outputs; handle invalid afterwards |
+| `SQLDisconnect` during streamed phase | `SQL_SUCCESS` | — | allowed; invalidates statement handles |
+| Any disallowed entrypoint during `SQL_PARAM_DATA_AVAILABLE` phase (list in contract) | `SQL_ERROR` | `HY010` | before any request |
+| Allowed whitelist calls during `SQL_PARAM_DATA_AVAILABLE` phase | normal return | — | `SQLGetData` only after token; `SQLParamData`/`SQLMoreResults` drive phase |
+| `SQLGetInfo(SQL_GETDATA_EXTENSIONS)` | `SQL_SUCCESS` (value 23) | — | `ANY_COLUMN \| ANY_ORDER \| BLOCK \| OUTPUT_PARAMS` |
+| Parameter array set with streamed output | execute / `SQLMoreResults` returns `SQL_PARAM_DATA_AVAILABLE` per set | — | per-set buffered outputs; per-set deferred bound write-back |
+| Parameter array `SQLMoreResults` during set's streamed phase | `SQL_PARAM_DATA_AVAILABLE` for the next set, or `SQL_NO_DATA` after the last set | — | discards remainder of the current set |
 
 ## Replay plan
 
-- **DriverApi methods needed:** none new. The contract is entirely inside the
-  existing `SQLBindParameter`, `SQLExecute`, and `SQLExecDirect`; no entrypoint,
-  wire message, wide form, or mock change.
-- **Replay test location and scenario filter:** direct SDK tests in
-  `test-harness/tests/statement_bind_parameter.rs`; no new `ScenarioDefinition`
-  and no `--replay` filter.
-- **`PENDING_REPLAY` entries this spec adds or removes:** none added or
-  removed. The existing `bind_parameter_streamed_output_kinds` stays in
-  `PENDING_REPLAY` (`test-harness/src/function_baseline_replay.rs`) with an
-  updated reason: the legacy SQLSRV32 Driver Manager rejects the kinds with
-  `HY105` before the driver sees the call, while the host accepts the bind
-  (`SQL_SUCCESS`) and reports `HYC00` at execute after the `07007` check. The
-  scenario's captured `SQL_ERROR`/`HY105` still fails replay, so the entry
-  remains valid. `REQUIRED_SCENARIOS` is unchanged.
+- **DriverApi methods needed:** none new. The contract uses the existing
+  `SQLBindParameter`, `SQLExecute`, `SQLExecDirect`, `SQLParamData`,
+  `SQLPutData`, `SQLGetData`, `SQLMoreResults`, `SQLCancel`,
+  `SQLCancelHandle`, `SQLCloseCursor`, `SQLFreeStmt`, `SQLFreeHandle`,
+  `SQLGetInfo`, and the existing statement/catalog/descriptor gate
+  entrypoints. No new export, wire message, wide form, or mock behavior.
+- **Replay test location and scenario filter:** direct SDK host-local tests in
+  `test-harness/tests/statement_streamed_output.rs`,
+  `test-harness/tests/statement_bind_parameter.rs`, and
+  `test-harness/tests/connection_get_info.rs`; no new `ScenarioDefinition` and
+  no `--replay` filter. `test-harness/src/function_baseline_replay.rs` updates
+  only the reason of the existing `PENDING_REPLAY` entry; no new entry is
+  added or removed.
+- **Capture:** no new SQL Server capture; the legacy SQLSRV32 Driver Manager
+  rejects kinds 8/16 with `HY105`, so the reference is the contract oracle and
+  the mock sidecar is the reply-shape oracle. Baseline JSON, `Scenarios/`,
+  `REQUIRED_SCENARIOS`, and `test-data/expected/*` are untouched.
 - **Classification (existing scenario):** `bind_parameter_streamed_output_kinds`
   in `test-data/expected/function-baselines.json` is `replay: flex`,
   `portability: portable`, and is listed in `REQUIRED_SCENARIOS`
-  (`test-harness/src/function_baselines.rs`). Outcome: `PENDING_REPLAY`,
-  unchanged, because the capture is the deviation and the host follows the
-  reference. No new scenario exists here, so there is no new `replay` /
-  `portability` value to classify.
-- **Scenario/case outcomes:** the six host-local tests above are red-first on
-  the pre-implementation tree (the bind returns `HYC00` today) and must pass
-  once the bind acceptance and the execute-time `07007`/`HYC00` checks land.
-  The one existing baseline scenario is and remains `PENDING_REPLAY`.
-- **Assertions:** a streamed bind asserts `SQL_SUCCESS` and the
-  `SQL_DESC_PARAMETER_TYPE` read-back; the `07007` cases assert `SQL_ERROR`,
-  the exact first SQLSTATE, and no frame; the `HYC00` cases assert `SQL_ERROR`,
-  the exact first SQLSTATE, and no frame; the state case asserts the prepared
-  statement still executes after a rebind.
-- **Mock observability:** the mock's report file proves no frame is sent for a
-  bind or a rejected execute.
-- **Validation:** `cargo test -p flex-odbc-test-harness --test
-  statement_bind_parameter -- --test-threads=1` (PowerShell).
+  (`test-harness/src/function_baselines.rs`). Outcome: `PENDING_REPLAY`
+  (unchanged), because the capture's `SQL_ERROR`/`HY105` is the Driver Manager
+  deviation and contradicts the reference. Updated reason: the streaming slice
+  is now host-implemented (bind acceptance, `07007`, kind 8/16 mapping,
+  `SQL_PARAM_DATA_AVAILABLE`, `SQLParamData`, `SQLGetData`, `SQLMoreResults`,
+  and deferred bound write-back) while the DM capture remains invalid. No new
+  scenario exists here, so no new `replay` / `portability` value is introduced.
+- **Host-local case outcomes (red-first on the pre-implementation tree):**
+  every case in the conformance table is expected to fail red before the coder
+  lands the streaming slice and to pass green after it, with the mock sidecar
+  as the only sidecar. Cases are not baseline scenarios and therefore carry no
+  `replay`/`portability` field; they are portable host-local SDK tests in the
+  same flex/portable posture as the existing bind-parameter suite. The updated
+  `connection_get_info` case fails red until `SQL_GETDATA_EXTENSIONS` returns
+  23. The rewritten allowed-indicator cases in `statement_bind_parameter.rs`
+  fail red while the old `HYC00` boundary stands and pass once the streaming
+  behavior lands. The existing bind-acceptance and `07007` cases stay green
+  throughout.
+- **Assertions:** bind acceptance asserts `SQL_SUCCESS` and
+  `SQL_DESC_PARAMETER_TYPE`; `07007`/`07S01`/missing-capability cases assert
+  the exact SQLSTATE and no frame; streamed cases assert the exact return code,
+  token pointer, `SQLGetData` conversion result/content/indicator/continuation,
+  `SQLMoreResults` return codes, deferred write-back timing and SQLSTATE, gate
+  `HY010` with no frame for disallowed calls, and allowed-call success.
+- **Mock observability:** the mock report proves no frame on rejected executes
+  and on `SQLCancel`/`SQLCancelHandle`, a frame on accepted executes and
+  `SQLMoreResults`, and no frame for rejected gate calls (capture the report
+  count before and after the disallowed batch; allowed `SQLDescribeParam` may
+  send its own frame).
+- **Validation (PowerShell):**
+  `cargo test -p flex-odbc-test-harness --test statement_streamed_output -- --test-threads=1`,
+  `cargo test -p flex-odbc-test-harness --test statement_bind_parameter -- --test-threads=1`,
+  `cargo test -p flex-odbc-test-harness --test connection_get_info -- --test-threads=1`.
 
 ## Resolved decisions
 
 - **(a) Bind acceptance, not `HYC00` at bind.** The reference defines
   `SQL_PARAM_INPUT_OUTPUT_STREAM` (8) and `SQL_PARAM_OUTPUT_STREAM` (16) as
   valid `InputOutputType` values; `HY105` is for an invalid value. The host
-  accepts both at bind and records the kind. The earlier fixture's
-  `HYC00`-at-bind posture is superseded.
+  accepts both at bind and records the kind; the earlier `HYC00`-at-bind
+  posture is superseded.
 - **(b) `07007` is an execute-time rule, not a bind-time rule.** The
-  `SQLBindParameter` SQLSTATE table has no `07007` row; the `SQLExecute` and
-  `SQLExecDirect` tables do. The host enforces it at execute time. The
-  reference's `07007` row has a typo naming `SQL_PARAM_INPUT_OUTPUT`; the rule
-  applies to `SQL_PARAM_INPUT_OUTPUT_STREAM`, as the row's first sentence and
-  the `InputOutputType` rules state.
-- **(c) Kind 16 ignores its indicator at input.** The reference says
-  `SQL_PARAM_OUTPUT_STREAM`'s `StrLen_or_IndPtr` is ignored at input and both
-  null pointers discard the output value. Kind 16 is therefore never `07007`;
-  it reaches the `HYC00` boundary with any indicator.
-- **(d) The partial boundary is `HYC00` at execute after `07007`.** The full
-  streaming slice is too large for this PR; after the `07007` check, a
-  streamed-kind binding returns `SQL_ERROR`/`HYC00` before any frame and before
-  the DAE `SQL_NEED_DATA` path. This is a defined optional feature this driver
-  does not implement yet, not an invalid argument.
-- **(e) The remaining streaming slice is deferred.** The
-  `SQL_PARAM_DATA_AVAILABLE` state machine, `SQLGetData` on parameters, the
-  `SQLParamData` token, `SQLMoreResults` for streamed output, and deferred
-  bound output write-back are recorded in `docs/deferred/open.md`
-  (`DEF-2026-12-02-output-parameters-and-data-at-execution`).
-- **(f) No new capture.** The capture tool's legacy Driver Manager rejects the
-  streamed kinds with `HY105` before the driver sees the call, so it cannot
-  exercise the new host behavior. The reference is the sole oracle; the
-  existing capture stays `PENDING_REPLAY`.
+  `SQLBindParameter` SQLSTATE table has no `07007` row; `SQLExecute` and
+  `SQLExecDirect` do. The reference's `07007` row names
+  `SQL_PARAM_INPUT_OUTPUT` by typo; the rule applies to
+  `SQL_PARAM_INPUT_OUTPUT_STREAM`, as the row's first sentence and the
+  `InputOutputType` rules state.
+- **(c) Kind 16 ignores its indicator at input.** `SQL_PARAM_OUTPUT_STREAM`'s
+  `StrLen_or_IndPtr` is ignored at input and both null pointers discard the
+  output. Kind 16 is therefore never `07007` and never enters
+  `SQL_NEED_DATA`, and the execute request carries no input value for it.
+- **(d) The `HYC00`-at-execute streaming boundary is superseded.** The coder
+  implements the full streaming slice; no streamed-kind binding is rejected
+  with `HYC00` merely for being streamed. The only remaining capability `HYC00`
+  is the existing `supports_output_parameters` gate, now extended to kinds 8
+  and 16.
+- **(e) Wire-neutral mapping.** Kind 8 maps to existing wire
+  `input_output_type = 2` and kind 16 to `4`; the sidecars and mock already
+  return `OutputParameter` records for directions 2 and 4. No proto, export,
+  capability, mock, or sample change.
+- **(f) Streamed availability and token.** A streamed output is available when
+  the execute/`SQLMoreResults` reply carries an `OutputParameter` record for
+  the bound streamed parameter number; an explicit NULL cell is available
+  (`SQLGetData` returns `SQL_NULL_DATA`), an absent record is skipped. Tokens
+  are reported in ascending parameter-number order and are the bound
+  `ParameterValuePtr`. Kind 8 follows existing input rules (`SQL_NULL_DATA`
+  null input, `SQL_DEFAULT_PARAM` `07S01`, DAE markers enter `SQL_NEED_DATA`,
+  final DAE `SQLParamData` returns the execute code).
+- **(g) `SQLGetData` on parameters.** The host buffers the typed output and
+  serves it with the column SQL-to-C matrix and continuation state: character
+  and binary part reads `01004` (remaining length at the start of the call),
+  `01S07`, `22003`, `07006`, `HY003`, `HY090`, `HY009`, `22002`,
+  `SQL_NULL_DATA`, consumed `SQL_NO_DATA`, wrong ordinal `07009`, before a
+  token `HY010`. `SQL_APD_TYPE` uses the binding's C type; `SQL_ARD_TYPE` and
+  unknown target types are `HY003`; `SQL_C_DEFAULT` uses the default mapping;
+  buffer length comes from `SQLGetData`; decimal scale comes from the returned
+  decimal.
+- **(h) Return codes and `SQLMoreResults`.** Execute/`SQLExecDirect` returns
+  `SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO` when the reply has a result set or
+  warning, otherwise `SQL_PARAM_DATA_AVAILABLE`. `SQLMoreResults` drains batch
+  results as today, then returns `SQL_PARAM_DATA_AVAILABLE` when the batch is
+  exhausted and streamed outputs are pending (instead of `SQL_NO_DATA`).
+  `SQLParamData` advances tokens with `SQL_PARAM_DATA_AVAILABLE`, discarding
+  unread remainder; the call after the last parameter writes deferred bound
+  outputs and returns `SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO`/`SQL_ERROR`.
+  Completion does not write `ValuePtrPtr`. A null `ValuePtrPtr` in the phase
+  is `HY009`; outside the phase `SQLParamData` is `HY010`. `SQLMoreResults`
+  during the phase discards remaining streamed outputs and advances arrays or
+  returns `SQL_NO_DATA`.
+- **(i) Deferred bound write-back.** With any streamed-kind binding present,
+  bound kinds 2/4 are not written at execute; they are written only at final
+  streamed `SQLParamData` with existing semantics (absent -> `SQL_NULL_DATA`,
+  both-null discard, truncation warning, conversion SQLSTATE). With no
+  streamed-kind binding, execute write-back is unchanged. Failed execute,
+  cancel, close, or discard writes nothing.
+- **(j) Parameter arrays.** Per-set streamed and bound outputs come from
+  `parameter_rows` (set 1 may use top-level `output_parameters`);
+  `SQLMoreResults` advances sets and returns `SQL_PARAM_DATA_AVAILABLE` per set
+  with streamed outputs; each set's bound write-back is deferred until that
+  set's streamed outputs complete.
+- **(k) State gating.** While `SQL_PARAM_DATA_AVAILABLE` is outstanding, the
+  reference's whitelist is allowed (including `SQLCancel`/`SQLCancelHandle`,
+  `SQLCloseCursor`, `SQLFreeStmt` CLOSE/DROP/UNBIND, `SQLFreeHandle(STMT)`,
+  descriptor get/set, `SQLNumParams`, `SQLDescribeParam`, `SQLGetInfo`,
+  `SQLGetFunctions`, `SQLGetConnectAttr`/`SQLGetEnvAttr`, `SQLNativeSql`,
+  `SQLAllocHandle`, `SQLDisconnect`, and the Driver Manager-only
+  `SQLDataSources`/`SQLDrivers`). Every other statement/catalog/descriptor
+  entrypoint is `HY010` before any request, including `SQLSetConnectAttr`
+  (not in the reference whitelist) and `SQLFreeStmt(SQL_RESET_PARAMS)`.
+  `SQLCancel`/`SQLCancelHandle` ends the phase with `SQL_SUCCESS` and no
+  request; `SQLCloseCursor`/`SQL_CLOSE`/`DROP`/`SQLFreeHandle(STMT)` discard
+  pending outputs. `SQLDataSources`/`SQLDrivers` are Driver Manager functions,
+  not host exports, so they are not called directly by host-local tests.
+- **(l) `SQL_GETDATA_EXTENSIONS`.** The host advertises `SQL_GD_OUTPUT_PARAMS`
+  (`0x10`), making the value 23. Existing SDK and ABI expectations are updated;
+  the captured baseline is not edited.
+- **(m) No new capture.** Legacy SQLSRV32 DM rejects the kinds with `HY105`
+  before the driver sees the call. The reference is the sole oracle; the
+  existing capture stays `PENDING_REPLAY` with the reason updated to say the
+  streaming slice is host-implemented while the DM capture remains invalid.
 
 ## Conflicts / pending
 
 - **Capture deviation (recorded, not open).** `bind_parameter_streamed_output_kinds`
   binds parameter 1 as kind 8 and parameter 2 as kind 16 with
   `SQL_C_CHAR`/`SQL_VARCHAR`(20) and indicator -2; the legacy SQLSRV32 Driver
-  Manager returns `SQL_ERROR`/`HY105` "Invalid parameter type" before the driver
-  sees the call, whereas the reference defines the kinds and the host accepts
-  the bind (`SQL_SUCCESS`) and reports `HYC00` at execute. The deviation is
-  recorded in `docs/deferred/archive/2026-12.md`, the scenario is
-  `PENDING_REPLAY` in `test-harness/src/function_baseline_replay.rs`, and it is
-  required in `test-harness/src/function_baselines.rs`. This fixture changes
-  none of the baseline files or `REQUIRED_SCENARIOS`.
+  Manager returns `SQL_ERROR`/`HY105` "Invalid parameter type" before the
+  driver sees the call, whereas the reference defines the kinds and the host
+  now implements the full streaming slice. The deviation is recorded in
+  `docs/deferred/archive/2026-12.md`, the scenario stays `PENDING_REPLAY` in
+  `test-harness/src/function_baseline_replay.rs` with its updated reason, and
+  it remains in `REQUIRED_SCENARIOS` (`test-harness/src/function_baselines.rs`).
+  This fixture changes none of the baseline files, `Scenarios/`, or
+  `REQUIRED_SCENARIOS`.
 - **No new capture.** The capture tool's legacy Driver Manager cannot drive the
   streamed kinds, so this fixture adds no scenario, baseline,
-  `REQUIRED_SCENARIOS`, or `PENDING_REPLAY` entry; the reference is the sole
-  oracle for the host contract.
+  `REQUIRED_SCENARIOS`, or `PENDING_REPLAY` entry.
+- **Deferred-open entry to retire.** `docs/deferred/open.md`
+  (`DEF-2026-12-02-output-parameters-and-data-at-execution`) still describes the
+  streaming slice as open. The coder/architect should retire or narrow it once
+  the implementation lands; this fixture does not edit it.
 - **`.claude/rules/odbc-behavior.md` needs a wording update (not edited).** Its
-  `SQLBindParameter` bullet still says the streamed kinds are "defined but
-  unsupported (`HYC00`)". The host now accepts them at bind and returns `HYC00`
-  at execute after the `07007` check. The lane cannot write `.claude/`; the
-  architect/operator should update the bullet.
-- **Parent spec updated.** The stale streamed-kind lines in
-  `docs/test-specs/phase-3/sql-bind-parameter.md` are updated in this fixture
-  (the earlier self-contained note is superseded).
+  `SQLBindParameter` bullet still says the streamed kinds are defined but
+  unsupported (`HYC00`) and do not describe the streamed phase. The lane cannot
+  write `.claude/`; the architect/operator should update the bullet after
+  implementation.
+- **ABI test expectations.** `sdk/abi-tests/tests/connect.rs` and
+  `sdk/abi-tests/tests/statement_attributes.rs` still expect the old
+  `SQL_GETDATA_EXTENSIONS` value 7; the coder must update them to 23 and add
+  the streamed ABI coverage listed under Conformance cases.
+- **Parent and phase-2 specs updated.** Stale streamed-kind lines in
+  `docs/test-specs/phase-3/sql-bind-parameter.md` and the
+  `SQL_GETDATA_EXTENSIONS` value in
+  `docs/test-specs/phase-2/sql-get-data-c-data-types.md` are updated in this
+  fixture.
