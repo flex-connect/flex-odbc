@@ -3,7 +3,10 @@
 //! A sidecar that wants to serve the remote transport accepts TLS channels and
 //! answers the unary `Sidecar.Call` RPC with the same `Request` / `Response`
 //! envelope the pipe carries. This crate owns the transport concerns so an
-//! application only implements [`SessionHandler`] and [`SessionFactory`]:
+//! application serves a backend through the typed [`Router`] (assembled with
+//! [`RouterBuilder`] and [`Capabilities`] from backends implementing the
+//! capability traits) or implements [`SessionHandler`] and [`SessionFactory`]
+//! directly:
 //!
 //! - a TLS-only listener with a bearer token and/or mutual-TLS authentication
 //!   checked before dispatch;
@@ -18,6 +21,12 @@
 //!
 //! The application surface is [`ServerConfig`], [`TlsIdentity`], [`AuthToken`],
 //! [`AuthorizationPolicy`], [`RequestContext`], [`Decision`], [`AuthMethod`],
+//! [`Router`], [`RouterBuilder`], [`Capabilities`], [`RouterError`],
+//! [`RouterSessionFactory`], [`Shared`], the capability traits
+//! ([`EnvironmentBackend`], [`ConnectionBackend`], [`StatementBackend`],
+//! [`CatalogBackend`], [`AttributeBackend`], [`InfoBackend`],
+//! [`SetPosBackend`], [`AuthRefreshBackend`], [`EnumerationBackend`],
+//! [`AuthConfigBackend`], [`TypeInfoBackend`], [`EndTranBackend`]),
 //! [`SessionHandler`], [`SessionFactory`], [`SessionReply`], [`CancelToken`],
 //! [`bind`], [`BoundServer`], and [`serve_blocking`].
 //!
@@ -34,13 +43,20 @@
 #![warn(clippy::wildcard_enum_match_arm)]
 
 mod authorization;
+mod capability;
 mod config;
 mod launch_material;
+mod router;
 mod server;
 mod service;
 mod session;
 
 pub use authorization::{AuthMethod, AuthorizationPolicy, Decision, RequestContext};
+pub use capability::{
+    AttributeBackend, AuthConfigBackend, AuthRefreshBackend, CatalogBackend, ConnectionBackend,
+    EndTranBackend, EnumerationBackend, EnvironmentBackend, InfoBackend, SetPosBackend,
+    StatementBackend, TypeInfoBackend,
+};
 pub use config::{
     AuthToken, DEFAULT_CALL_TIMEOUT, DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
     DEFAULT_CONNECTED_IDLE_TIMEOUT, DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
@@ -50,6 +66,7 @@ pub use config::{
 };
 pub use flex_odbc_proto::Operation;
 pub use launch_material::LaunchMaterial;
+pub use router::{Capabilities, Router, RouterBuilder, RouterError, RouterSessionFactory, Shared};
 pub use server::{BoundServer, bind, serve_blocking};
 pub use session::{CancelToken, SessionFactory, SessionHandler, SessionReply};
 

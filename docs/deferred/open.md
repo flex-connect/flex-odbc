@@ -64,12 +64,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: decide whether to add a pure-output self-test for `Assert-BundleSummary` and the missing-zip `-RequireRun` path (requires a spec revision to the `test-dev-bundle.ps1` contract); the script is exercised end-to-end by the `Developer bundle build` CI job.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-dev-bundle-test-script-no-selftest`
 
-### DEF-2026-12-18-server-sdk-router-adr — Server SDK typed router and capability… — open
-- Function: cross-cutting
-- Task: server-sdk-router
-- Needed: S5 is ADR-pending: ADR 0023 decides the typed Router, capability-split traits,…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-server-sdk-router-adr`
-
 ### DEF-2026-12-18-sql-normalization-seam-adr — SQL normalization extension seam and si… — open
 - Function: cross-cutting
 - Needed: S2 is ADR-pending: ADR 0022 decides the seam, profiles, and opt-out.

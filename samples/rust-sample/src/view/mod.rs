@@ -4,5 +4,5 @@
 mod response_factory;
 mod result_projection;
 
-pub use response_factory::ResponseFactory;
+pub use response_factory::{ResponseFactory, UNIMPLEMENTED_FUNCTIONS};
 pub use result_projection::ResultProjection;

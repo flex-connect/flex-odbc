@@ -258,9 +258,9 @@ reply posts its own `sql_state`. The full table is ADR 0009 decision 8.
 All three samples use the same layers:
 
 ```
-main / Program / Main  ->  server  ->  controller  ->  backend  ->  model
-                                            |            |
-                                            +-> view ----+-> data
+main / Program / Main  ->  server  ->  router  ->  backend  ->  model
+                                            |          |
+                                            +-> view --+-> data
 ```
 
 - `model` — fixture entities, result metadata, row values, cursor/page policy,
@@ -275,10 +275,13 @@ main / Program / Main  ->  server  ->  controller  ->  backend  ->  model
   layer is the shared package-private `WireBackend`, and `H2Backend` adds the
   JDBC execution and keeps JDBC confined to itself. Owns connection/cursor
   state and SQLSTATE decisions.
-- `controller` — `RequestRouter` and the environment/connection/statement
-  handlers; owns version, missing-body, and close decisions.
+- `router` — the Rust sample uses the `flex-odbc-server` SDK `Router`, which
+  dispatches each envelope to the capability traits wired by `RouterBuilder`;
+  the C# and Java samples keep their own `RequestRouter` and
+  environment/connection/statement handlers. Owns version, missing-body, and
+  close decisions.
 - `server` — the gRPC `Sidecar.Call` service: decodes the request envelope,
-  delegates to the controller, and encodes the reply.
+  delegates to the router, and encodes the reply.
 - the entry point is the composition root: backend selection, data load, stderr
   diagnostics, and exit code. For Rust that is `run` in `src/lib.rs` (the thin
   `src/main.rs` only maps its result to an exit code); for C# and Java it is
@@ -421,16 +424,18 @@ unconditionally: `test-harness/tests/grpc_conformance.rs` is part of the normal
 workspace suite (always `--test-threads=1`, since `GrpcConfig` mutates
 `FLEX_ODBC_ODBCINST_ROOT` and `FLEX_ODBC_SAMPLE_DATA`). It starts a real TLS
 listener on loopback with minted PKI and either a CSV session that routes
-through the Rust sample's unchanged `RequestRouter` or a stub session with
+through the Rust sample's SDK `Router` or a stub session with
 delay, block, mismatched-id, wrong-body, and oversize faults, then drives the
 same `DriverApi` lifecycle, query, function-replay, and parameter tiers. The
 `test-harness/tests/cli_usage.rs` case asserts the retired `--grpc` flag is
 rejected as an unknown argument.
 
-The C# and Java samples carry the same server contract natively. Each sample's
-gRPC server tests run in its normal suite (no feature gate): a real TLS
-loopback listener with a generated client driving the sample backend
-(`CsvBackend` in C#, `H2Backend` in Java) and `RequestRouter` for the
+The C# and Java samples carry the same server contract natively, and the Rust
+sample exercises its `Router` wiring in the same tier. Each sample's gRPC
+server tests run in its normal suite (no feature gate): a real TLS loopback
+listener with a generated client driving the sample backend (the capability
+traits on `CsvBackend` in Rust, `CsvBackend` in C#, `H2Backend` in Java) and
+the sample's router (`Router` in Rust, `RequestRouter` in C# and Java) for the
 handshake/`alloc_env`/`free_env` path, per-channel
 session creation and exactly-once cleanup, bearer-token auth before dispatch,
 cancel/`HY008`, configuration validation and redaction, and server flag
@@ -895,8 +900,8 @@ layers as the Rust sample:
   `mvn package` produces the executable `target/java-sidecar.jar` whose manifest
   class is `dev.flexconnect.odbc.Main`.
 - The Rust sample is a library (`src/lib.rs`) plus a thin `src/main.rs`; its
-  modules are `model`, `data`, `view`, `backend`, `controller`, and `grpc` (the
-  gRPC server).
+  modules are `model`, `data`, `view`, `backend` (the capability-trait
+  implementations and `Router` wiring), and `grpc` (the gRPC server).
 - The Rust and C# samples' CSV backends load the
   source `customers.csv` and `orders.csv` from `FLEX_ODBC_SAMPLE_DATA` at
   startup and answer the fixture queries with two-row pages. The Java backend is

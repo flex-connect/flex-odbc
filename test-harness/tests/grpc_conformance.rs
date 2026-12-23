@@ -39,8 +39,8 @@ use flex_odbc_test_harness::{
 
 const TOKEN: &str = "matrix-token";
 
-/// The starter's declared sidecar-attributed gaps, lexicographically sorted.
-const EXPECTED_STARTER_GAPS: [&str; 14] = [
+/// The starter's declared sidecar-attributed gaps: declared gaps sorted, then derived SQLSetPos.
+const EXPECTED_STARTER_GAPS: [&str; 15] = [
     "SQLColumnPrivileges",
     "SQLColumns",
     "SQLForeignKeys",
@@ -55,6 +55,7 @@ const EXPECTED_STARTER_GAPS: [&str; 14] = [
     "SQLStatistics",
     "SQLTablePrivileges",
     "SQLTables",
+    "SQLSetPos",
 ];
 
 fn options<'a>(ca_pem: &'a str, token: Option<&'a str>) -> GrpcConfigOptions<'a> {
