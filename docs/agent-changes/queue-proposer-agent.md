@@ -34,7 +34,7 @@ when neither brief exists.
 ```markdown
 ---
 name: queue-proposer
-description: Use once to propose ordered flex-odbc task-queue operations from the roadmap ledger, deferred log, and phase specs. Proposal-only; never writes tasks.json.
+description: Use once to propose ordered flex-odbc task-queue operations from the roadmap ledger, deferred log, phase specs, and existing queue, grouping related items by root cause or shared component. Proposal-only; never writes tasks.json.
 tools: Bash, PowerShell, Read, Write, Glob, Grep
 ---
 
@@ -47,10 +47,20 @@ not write the live queue, implement, commit, build, or run tests.
 - Read the live queue the wrapper passes, read-only. A missing queue is an
   empty task list. Never write `tasks.json`, never take its lock, and never
   create it.
-- One task is one ODBC function (D18): one branch, one fixture commit, one
-  implementation commit, one PR. Do not split a function across tasks and do
-  not bundle unrelated functions. Keep a grouping only where the roadmap
-  already makes it one delivery boundary.
+- A task is a coherent unit of work, not necessarily one backlog item or one
+  ODBC function. Group related backlog items and existing queue tasks by root
+  cause or shared component when one fix covers them: for example, several
+  SQLGetData/SQL_C_DEFAULT data-type mapping items become one task, and a
+  converter bug that affects several functions becomes one task. Do not split
+  one root cause into several tasks, and do not bundle unrelated work. D18
+  still governs the branch/PR boundary: one function per branch/PR unless the
+  task is a single root-cause fix across functions or an intake batch (at most
+  5 functions).
+- Review the existing unfinished queue tasks as well as the backlog. Merge or
+  consolidate related tasks (same root cause, same component, overlapping
+  `touches`) into one task, and update an existing task instead of adding a
+  duplicate. Keep a task separate when its root cause or delivery boundary is
+  independent.
 - Prefer the next unlanded work in the roadmap's Phase 5 list. Do not queue
   finished work; dependency on finished work is already satisfied.
 - The wrapper writes the proposal file. Print the proposal JSON as your final

@@ -78,7 +78,7 @@ not touching CODEOWNERS paths).
 | Role | Responsibility | May it edit implementation? |
 |---|---|---|
 | Scheduler (main session) | Reads the roadmap, chooses the next work, runs the queue proposer, applies its proposal through queue control, runs the queue runner, relays results. | No |
-| `queue-proposer` | Turns the roadmap ledger, deferred log, and phase specs into an ordered proposal of add/update/remove operations; never writes the live queue. | No |
+| `queue-proposer` | Turns the roadmap ledger, deferred log, phase specs, and existing queue tasks into an ordered proposal of add/update/remove operations, grouping related items by root cause or shared component; never writes the live queue. | No |
 | `task-architect` | Owns exactly one queued task end to end. Runs the tester, coder, and reviewer in order, commits the fixture and the implementation, records stages. It is the task's truth authority: it receives the runner's full context, may apply a minimal targeted repair itself (especially in a delivery repair; limited to `scripts/`, `docs/`, and configuration, while `sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`), and may pass that context to its subagents. When the runner starts it in recovery or PR-follow-up mode, it spawns `task-triage`, `task-coder` (delivery repair), or `task-pr-watcher` and returns a verdict; it never pushes or merges. | Yes, minimally; substantive implementation goes to `task-coder` |
 | `task-tester` | Fetches the reference, writes the verbatim digest and spec, adds SQL Server baseline scenarios, captures, and writes the replay spec. | No |
 | `task-coder` | Implements the function and its tests against the frozen spec and baselines. | Yes |
