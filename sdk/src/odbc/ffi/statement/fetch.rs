@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_WCHAR};
+use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_WCHAR};
 use crate::odbc::result_set::ParameterReadTarget;
 
 /// The output destinations and 2.x quirks of one fetch call.
@@ -2425,6 +2425,7 @@ fn resolve_get_data_target(
     stmt: &handles::Statement,
     column_number: SQLUSMALLINT,
     requested_target_type: SQLSMALLINT,
+    column_type_code: Option<i32>,
 ) -> Result<
     (
         SQLSMALLINT,
@@ -2432,7 +2433,8 @@ fn resolve_get_data_target(
     ),
     SQLRETURN,
 > {
-    use crate::odbc::convert::interval::IntervalPrecision;
+    use crate::odbc::convert::interval::{self, IntervalPrecision};
+    use crate::odbc::convert::types::SqlType;
     // `SQL_ARD_TYPE` uses the ARD record's concise type for column data;
     // `SQL_APD_TYPE` selects a parameter binding, so it is invalid here
     // (HY003). An unset or zero concise type is HY003; a column past the ARD
@@ -2477,7 +2479,16 @@ fn resolve_get_data_target(
         }
         other => other,
     };
-    let interval_precision = if requested_target_type == SQL_ARD_TYPE && column_number > 0 {
+    let default_is_interval = column_type_code
+        .and_then(|code| i16::try_from(code).ok())
+        .and_then(|code| SqlType::try_from(code).ok())
+        .is_some_and(|sql_type| {
+            interval::interval_type(sql_type.default_c_type() as i16).is_some()
+        });
+    let interval_precision = if column_number > 0
+        && (requested_target_type == SQL_ARD_TYPE
+            || (requested_target_type == SQL_C_DEFAULT && default_is_interval))
+    {
         stmt.effective_ard()
             .record(column_number)
             .map(|record| IntervalPrecision {
@@ -2578,11 +2589,19 @@ pub unsafe extern "system" fn SQLGetData(
 
                 // Resolve the descriptor-driven pseudo C targets and interval
                 // precision overrides.
-                let (target_type, interval_precision) =
-                    match resolve_get_data_target(&stmt, column_number, target_type) {
-                        Ok(resolved) => resolved,
-                        Err(return_code) => return return_code,
-                    };
+                let column_type_code = usize::from(column_number)
+                    .checked_sub(1)
+                    .and_then(|index| result_set.result.columns.get(index))
+                    .map(|column| column.type_code);
+                let (target_type, interval_precision) = match resolve_get_data_target(
+                    &stmt,
+                    column_number,
+                    target_type,
+                    column_type_code,
+                ) {
+                    Ok(resolved) => resolved,
+                    Err(return_code) => return return_code,
+                };
 
                 // SAFETY: the caller guarantees `target_value` is writable for the
                 // target the driver selects and `length_or_indicator` is null or

@@ -1130,8 +1130,17 @@ unsafe fn set_desc_field(
     }
 
     let value = match value_kind {
-        // An integer field's value is the `ValuePtr` value itself.
-        DescriptorFieldValueKind::Integer => DescriptorFieldValue::Integer(value_pointer as isize),
+        // An integer field's value is the `ValuePtr` value itself, read at the
+        // field's documented width. A record `SQL_DESC_DATETIME_INTERVAL_PRECISION`
+        // is SQLINTEGER, not a pointer-sized integer.
+        DescriptorFieldValueKind::Integer => {
+            let value = if field == SQL_DESC_DATETIME_INTERVAL_PRECISION {
+                value_pointer as usize as i32 as isize
+            } else {
+                value_pointer as isize
+            };
+            DescriptorFieldValue::Integer(value)
+        }
         DescriptorFieldValueKind::Pointer => DescriptorFieldValue::Pointer(value_pointer as usize),
         DescriptorFieldValueKind::Text => {
             if buffer_length < 0 && buffer_length != SQLINTEGER::from(SQL_NTS) {
@@ -1195,13 +1204,13 @@ fn descriptor_field_width(field: SQLUSMALLINT) -> usize {
         | SQL_DESC_PRECISION
         | SQL_DESC_SCALE
         | SQL_DESC_DATETIME_INTERVAL_CODE
-        | SQL_DESC_DATETIME_INTERVAL_PRECISION
         | SQL_DESC_NULLABLE
         | SQL_DESC_UNSIGNED
         | SQL_DESC_SEARCHABLE
         | SQL_DESC_FIXED_PREC_SCALE
         | SQL_DESC_UNNAMED
         | SQL_DESC_PARAMETER_TYPE => std::mem::size_of::<SQLUSMALLINT>(),
+        SQL_DESC_DATETIME_INTERVAL_PRECISION => std::mem::size_of::<SQLINTEGER>(),
         SQL_DESC_BIND_TYPE
         | SQL_DESC_AUTO_UNIQUE_VALUE
         | SQL_DESC_CASE_SENSITIVE

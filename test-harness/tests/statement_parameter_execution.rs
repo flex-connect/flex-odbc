@@ -775,6 +775,47 @@ fn output_character_truncation_is_01004_with_the_untruncated_indicator() {
 }
 
 #[test]
+fn output_binary_truncation_is_01004_with_the_untruncated_indicator() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The mock returns binary 0x0102 for SQL_VARBINARY. A one-byte buffer
+    // copies 0x01, leaves the rest untouched, warns 01004, and reports the
+    // untruncated length (2) in the indicator.
+    let mut output = [0xAAu8; 2];
+    let mut indicator: SQLLEN = -1;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_BINARY,
+            SQL_VARBINARY,
+            16,
+            output.as_mut_ptr().cast(),
+            1,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut query = b"select name from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS_WITH_INFO,
+        "exec_direct: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "binary output truncation");
+    assert_eq!(output, [0x01, 0xAA]);
+    assert_eq!(indicator, 2);
+}
+
+#[test]
 fn output_parameter_conversion_failure_reports_the_conversion_sqlstate() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"

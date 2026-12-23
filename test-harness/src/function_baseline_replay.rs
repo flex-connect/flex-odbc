@@ -626,10 +626,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "capture deviation: SQLSRV32 rejects the SQL_TYPE_TIME parameter target with HYC00; the reference and the host implement the pair (docs/deferred.md)",
     ),
     (
-        "get_data_interval_overflow",
-        "capture deviation: SQLSRV32 returns 22018 for a valid interval literal whose leading precision is lost; the reference and host return 22015 (docs/deferred.md)",
-    ),
-    (
         "bind_parameter_execute_output_numeric",
         "capture deviation: SQLSRV32 writes SQL_NUMERIC_STRUCT precision 38 for an integer source while the host writes the digit count 1 (driver-defined precision field, DEF-2026-12-23-sql-c-numeric-output-struct-precision in docs/deferred/open.md)",
     ),
@@ -4609,6 +4605,7 @@ mod tests {
             "get_data_executed_no_result",
             "get_data_integer_targets",
             "get_data_interval_invalid",
+            "get_data_interval_overflow",
             "get_data_interval_targets",
             "get_data_invalid_column",
             "get_data_no_data_after_read",

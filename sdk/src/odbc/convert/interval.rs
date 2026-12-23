@@ -245,37 +245,33 @@ struct ParsedLiteral {
 }
 
 /// Parse `INTERVAL [<sign>] '<value>' <qualifier>` with leading and trailing
-/// spaces ignored. A literal's declared precision is checked while parsing; an
-/// undeclared leading field or fraction is valid here and checked against the
-/// target precision afterwards.
+/// spaces ignored. The optional sign is outside the quotes. An unspecified
+/// leading precision defaults to 2 and seconds precision to 6, so every
+/// leading field and fraction is checked against the literal's own effective
+/// precision while parsing; the target's precision is checked afterwards.
 fn parse(text: &str) -> Option<ParsedLiteral> {
     let text = text.trim_matches(' ');
-    if text.len() < 8 || !text[..8].eq_ignore_ascii_case("INTERVAL") {
+    if text.len() < 8 || !text.get(..8)?.eq_ignore_ascii_case("INTERVAL") {
         return None;
     }
-    let mut rest = text[8..].trim_start_matches(' ');
-    let mut outside_sign = 0;
-    if let Some(after) = rest.strip_prefix('+') {
+    let mut rest = text.get(8..)?.trim_start_matches(' ');
+    let sign = if let Some(after) = rest.strip_prefix('+') {
         rest = after.trim_start_matches(' ');
+        0
     } else if let Some(after) = rest.strip_prefix('-') {
-        outside_sign = 1;
         rest = after.trim_start_matches(' ');
-    }
+        1
+    } else {
+        0
+    };
     let rest = rest.strip_prefix('\'')?;
     let end = rest.find('\'')?;
     let value = &rest[..end];
-    let qualifier = rest[end + 1..].trim_matches(' ');
+    let qualifier = rest.get(end + 1..)?.trim_matches(' ');
 
     let (type_code, declared_leading, declared_seconds) = parse_qualifier(qualifier)?;
-    let (inside_sign, value) = match value.strip_prefix('-') {
-        Some(rest) => (1, rest),
-        None => (0, value.strip_prefix('+').unwrap_or(value)),
-    };
-    let sign = if inside_sign != 0 {
-        inside_sign
-    } else {
-        outside_sign
-    };
+    let leading_precision = declared_leading.unwrap_or(2);
+    let seconds_precision = declared_seconds.unwrap_or(6);
     let fields = type_fields(type_code)?;
     let mut slots = [0_u32; 5];
     let mut rest = value;
@@ -299,14 +295,12 @@ fn parse(text: &str) -> Option<ParsedLiteral> {
                 if seconds.len() > 2 || parsed > 59 {
                     return None;
                 }
-            } else if let Some(limit) = declared_leading
-                && decimal_digits(parsed) > limit
-            {
+            } else if seconds.len() > leading_precision {
                 return None;
             }
             slots[3] = parsed;
             if let Some(fraction) = fraction {
-                let (nanos, extra_nonzero) = parse_fraction(fraction, declared_seconds)?;
+                let (nanos, extra_nonzero) = parse_fraction(fraction, seconds_precision)?;
                 slots[4] = nanos;
                 fraction_extra_nonzero |= extra_nonzero;
             }
@@ -321,9 +315,7 @@ fn parse(text: &str) -> Option<ParsedLiteral> {
         rest = &rest[digits..];
         let parsed = segment.parse::<u32>().ok()?;
         if index == 0 {
-            if let Some(limit) = declared_leading
-                && decimal_digits(parsed) > limit
-            {
+            if segment.len() > leading_precision {
                 return None;
             }
         } else {
@@ -356,13 +348,11 @@ fn parse(text: &str) -> Option<ParsedLiteral> {
 
 /// Parse a seconds fraction into nanoseconds padded to nine digits plus whether
 /// any digit beyond the nine stored digits is nonzero.
-fn parse_fraction(fraction: &str, limit: Option<usize>) -> Option<(u32, bool)> {
+fn parse_fraction(fraction: &str, limit: usize) -> Option<(u32, bool)> {
     if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    if let Some(limit) = limit
-        && fraction.len() > limit
-    {
+    if fraction.len() > limit {
         return None;
     }
     let mut nanos = 0_u32;
@@ -598,9 +588,33 @@ mod tests {
     #[test]
     fn a_three_digit_leading_field_loses_leading_precision() {
         let error = text_to_fixed("INTERVAL '163' YEAR", SQL_C_INTERVAL_YEAR).unwrap_err();
-        assert_eq!(error.sql_state, "22015");
+        assert_eq!(error.sql_state, "22018");
         let error = text_to_fixed("INTERVAL '123' YEAR(2)", SQL_C_INTERVAL_YEAR).unwrap_err();
         assert_eq!(error.sql_state, "22018");
+        let error = text_to_fixed("INTERVAL '123' YEAR(3)", SQL_C_INTERVAL_YEAR).unwrap_err();
+        assert_eq!(error.sql_state, "22015");
+    }
+
+    #[test]
+    fn an_implied_precision_too_small_is_invalid_22018() {
+        let cases = [
+            ("INTERVAL '123' YEAR", SQL_C_INTERVAL_YEAR),
+            ("INTERVAL '123.1' SECOND", SQL_C_INTERVAL_SECOND),
+            ("INTERVAL '1.1234567' SECOND", SQL_C_INTERVAL_SECOND),
+            ("INTERVAL '123' YEAR(2)", SQL_C_INTERVAL_YEAR),
+        ];
+        for (text, target) in cases {
+            let error = text_to_fixed(text, target).unwrap_err();
+            assert_eq!(error.sql_state, "22018", "{text}");
+        }
+    }
+
+    #[test]
+    fn a_multibyte_character_at_the_keyword_or_value_boundary_is_invalid() {
+        for text in ["aééééé", "€€€", "INTERVAL 'é' YEAR", "INTERVAL '63' YEAR é"] {
+            let error = text_to_fixed(text, SQL_C_INTERVAL_YEAR).unwrap_err();
+            assert_eq!(error.sql_state, "22018", "{text}");
+        }
     }
 
     #[test]
@@ -646,9 +660,11 @@ mod tests {
 
     #[test]
     fn a_negative_interval_sets_the_sign() {
-        let parsed = parse("INTERVAL '-63' YEAR").unwrap();
+        let parsed = parse("INTERVAL -'63' YEAR").unwrap();
         assert_eq!(parsed.sign, 1);
         assert_eq!(parsed.slots[0], 63);
+        assert!(parse("INTERVAL '-63' YEAR").is_none());
+        assert!(parse("INTERVAL '+63' YEAR").is_none());
     }
 
     fn hex(bytes: &[u8]) -> String {
@@ -1112,7 +1128,7 @@ mod tests {
     #[test]
     fn character_interval_ard_leading_precision_allows_three_digits() {
         let conversion = text_to_fixed_with_precision(
-            "INTERVAL '163' YEAR",
+            "INTERVAL '163' YEAR(3)",
             SQL_C_INTERVAL_YEAR,
             IntervalPrecision {
                 leading: Some(3),
@@ -1190,7 +1206,7 @@ mod tests {
         let diags = DiagSink::new();
         let mut result_set = positioned_text(
             i32::from(super::super::types::SQL_INTERVAL_YEAR),
-            "INTERVAL '163' YEAR",
+            "INTERVAL '123' YEAR(3)",
         );
         let mut data = [0u8; 28];
         let mut indicator: SQLLEN = 0;

@@ -308,6 +308,10 @@ const SQL_BINARY: i32 = -2;
 /// SQL_GUID. The wire has no GUID variant, so a GUID cell carries the canonical
 /// 16 bytes as the binary family.
 const SQL_GUID: i32 = -11;
+/// `SQL_INTERVAL_YEAR` and `SQL_INTERVAL_SECOND`; the wire carries their text
+/// literal form (D2).
+const SQL_INTERVAL_YEAR: i32 = 101;
+const SQL_INTERVAL_SECOND: i32 = 106;
 
 /// The sample catalog's tables, in the reference's `TABLE_TYPE`, `TABLE_CAT`,
 /// `TABLE_SCHEM`, `TABLE_NAME` order. Every table reports the sample catalog
@@ -402,6 +406,10 @@ const DEFAULT_PAGE_ROWS: u32 = 500;
 /// A modeled query whose column nullability the backend cannot determine. It
 /// is the `SQL_NULLABLE_UNKNOWN` (2) carriage the host must pass through.
 const UNKNOWN_NULLABILITY_QUERY: &str = "select unknown_nullability from unknowns";
+/// Interval SQL columns carried as canonical literal text (D2); these exercise
+/// `SQL_C_DEFAULT`'s interval C target and ARD precision overrides.
+const INTERVAL_SQL_YEAR_QUERY: &str = "select 'interval ''123'' year(3)' as iv_col";
+const INTERVAL_SQL_SECOND_QUERY: &str = "select 'interval ''59.163'' second(3)' as iv_sec";
 
 /// The DECIMAL(38,0) fixture: one column at the maximum advertised precision
 /// carrying `10^38 - 1`, so the SDK conformance tier exercises the wide wire
@@ -3206,6 +3214,26 @@ fn demo_result(query: &str) -> ResultMeta {
         };
     }
 
+    let normalized = normalize_sql(query);
+    if normalized == INTERVAL_SQL_YEAR_QUERY || normalized == INTERVAL_SQL_SECOND_QUERY {
+        let (name, type_code, column_size) = if normalized == INTERVAL_SQL_YEAR_QUERY {
+            ("iv_col", SQL_INTERVAL_YEAR, 18)
+        } else {
+            ("iv_sec", SQL_INTERVAL_SECOND, 22)
+        };
+        return ResultMeta {
+            columns: vec![Column {
+                name: name.to_owned(),
+                type_code,
+                column_size,
+                decimal_digits: 0,
+                nullable: false,
+                nullability: known_nullability(false),
+                detail: None,
+            }],
+        };
+    }
+
     let (name, type_code, column_size, nullable) =
         if normalize_sql(query) == "select n from many_rows" {
             ("n", 4, 10, false)
@@ -3415,6 +3443,12 @@ fn demo_page(query: &str) -> Page {
     }
     if normalize_sql(query) == UNKNOWN_NULLABILITY_QUERY {
         return page_from_typed(&["1"], SQL_INTEGER, 0);
+    }
+    if normalize_sql(query) == INTERVAL_SQL_YEAR_QUERY {
+        return page_from_typed(&["INTERVAL '123' YEAR(3)"], SQL_INTERVAL_YEAR, 0);
+    }
+    if normalize_sql(query) == INTERVAL_SQL_SECOND_QUERY {
+        return page_from_typed(&["INTERVAL '59.163' SECOND(3)"], SQL_INTERVAL_SECOND, 0);
     }
     if query.contains("select 'ab😀cd' as pair_text") {
         return page_from_typed(&["ab😀cd"], SQL_WVARCHAR, 0);

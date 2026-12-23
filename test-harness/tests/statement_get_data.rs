@@ -52,6 +52,8 @@ const BAD_TS_TEXT_QUERY: &[u8] = b"select cast('2023-13-45' as varchar(20)) as b
 const INTERVAL_QUERY: &[u8] = b"select 'INTERVAL ''63'' YEAR' as c1, 'INTERVAL ''11'' MONTH' as c2, 'INTERVAL ''63'' DAY' as c3, 'INTERVAL ''12'' HOUR' as c4, 'INTERVAL ''39'' MINUTE' as c5, 'INTERVAL ''59.163'' SECOND(3)' as c6, 'INTERVAL ''63-11'' YEAR TO MONTH' as c7, 'INTERVAL ''63 12'' DAY TO HOUR' as c8, 'INTERVAL ''63 12:39'' DAY TO MINUTE' as c9, 'INTERVAL ''63 12:39:59.163'' DAY TO SECOND(3)' as c10, 'INTERVAL ''12:39'' HOUR TO MINUTE' as c11, 'INTERVAL ''12:39:59.163'' HOUR TO SECOND(3)' as c12, 'INTERVAL ''39:59.163'' MINUTE TO SECOND(3)' as c13\0";
 const INTERVAL_OVERFLOW_QUERY: &[u8] = b"select 'INTERVAL ''163'' YEAR' as iv_text\0";
 const INTERVAL_INVALID_QUERY: &[u8] = b"select 'INTERVAL ''abc'' YEAR' as iv_text\0";
+const INTERVAL_SQL_YEAR_QUERY: &[u8] = b"select 'INTERVAL ''123'' YEAR(3)' as iv_col\0";
+const INTERVAL_SQL_SECOND_QUERY: &[u8] = b"select 'INTERVAL ''59.163'' SECOND(3)' as iv_sec\0";
 
 fn connect(dbc: SQLHDBC) {
     let mut input = b"DSN=mock;\0".to_vec();
@@ -419,8 +421,8 @@ fn statement_get_data() {
     assert_eq!(get_data_bytes(stmt, 1, SQL_C_TYPE_DATE, 0).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "22007", "invalid temporal text");
 
-    // Interval text converts to SQL_INTERVAL_STRUCT; leading-precision loss is
-    // 22015 and invalid text is 22018.
+    // Interval text converts to SQL_INTERVAL_STRUCT; an implied leading
+    // precision of 2 makes a three-digit literal invalid (22018).
     positioned(stmt, INTERVAL_QUERY);
     let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_INTERVAL_YEAR, 0);
     assert_eq!(
@@ -435,7 +437,7 @@ fn statement_get_data() {
     );
     positioned(stmt, INTERVAL_OVERFLOW_QUERY);
     assert_eq!(get_data_bytes(stmt, 1, SQL_C_INTERVAL_YEAR, 0).0, SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22015", "interval overflow");
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22018", "interval implied precision");
     positioned(stmt, INTERVAL_INVALID_QUERY);
     assert_eq!(get_data_bytes(stmt, 1, SQL_C_INTERVAL_YEAR, 0).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "22018", "invalid interval text");
@@ -609,6 +611,100 @@ fn statement_get_data_ard_type_and_apd_type() {
     positioned(stmt, CUSTOMER_QUERY);
     assert_eq!(get_data(stmt, 1, SQL_APD_TYPE, 64).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY003", "APD_TYPE on column data");
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// `SQL_C_DEFAULT` resolving to an interval C type reads the ARD interval
+/// precision overrides, and record `SQL_DESC_DATETIME_INTERVAL_PRECISION` is a
+/// 4-byte `SQLINTEGER` on both get and set.
+#[test]
+fn get_data_default_interval_uses_ard_precision() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    let (return_code, ard) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS, "read the implicit ARD");
+
+    // SQLINTEGER width: only the low 32 bits of ValuePtr are the value.
+    assert_eq!(
+        set_desc_field_numeric(
+            ard,
+            1,
+            SQL_DESC_DATETIME_INTERVAL_PRECISION as SQLSMALLINT,
+            0x1_0000_0001,
+            0,
+        ),
+        SQL_SUCCESS
+    );
+    let (return_code, value) =
+        get_desc_field_numeric(ard, 1, SQL_DESC_DATETIME_INTERVAL_PRECISION as SQLSMALLINT);
+    assert_eq!((return_code, value), (SQL_SUCCESS, 1));
+
+    positioned(stmt, INTERVAL_SQL_YEAR_QUERY);
+    assert_eq!(get_data_bytes(stmt, 1, SQL_C_DEFAULT, 28).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "22015",
+        "ARD leading precision 1 overflows three digits",
+    );
+
+    assert_eq!(
+        set_desc_field_numeric(
+            ard,
+            1,
+            SQL_DESC_DATETIME_INTERVAL_PRECISION as SQLSMALLINT,
+            3,
+            0,
+        ),
+        SQL_SUCCESS
+    );
+    let (return_code, value) =
+        get_desc_field_numeric(ard, 1, SQL_DESC_DATETIME_INTERVAL_PRECISION as SQLSMALLINT);
+    assert_eq!((return_code, value), (SQL_SUCCESS, 3));
+
+    positioned(stmt, INTERVAL_SQL_YEAR_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_DEFAULT, 28);
+    assert_eq!(
+        (return_code, indicator),
+        (SQL_SUCCESS, 28),
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 123);
+
+    assert_eq!(
+        set_desc_field_numeric(ard, 1, SQL_DESC_PRECISION as SQLSMALLINT, 2, 0),
+        SQL_SUCCESS
+    );
+    positioned(stmt, INTERVAL_SQL_SECOND_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_DEFAULT, 28);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS_WITH_INFO,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "01S07",
+        "ARD seconds precision 2 truncates the fraction",
+    );
+    assert_eq!(indicator, 28);
+    assert_eq!(
+        u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
+        160_000_000
+    );
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");

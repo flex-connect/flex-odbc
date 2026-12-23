@@ -5568,6 +5568,7 @@ fn descriptor_numeric_width(field: SQLUSMALLINT) -> usize {
         SQL_DESC_BIND_TYPE
         | SQL_DESC_AUTO_UNIQUE_VALUE
         | SQL_DESC_CASE_SENSITIVE
+        | SQL_DESC_DATETIME_INTERVAL_PRECISION
         | SQL_DESC_DISPLAY_SIZE
         | SQL_DESC_NUM_PREC_RADIX
         | SQL_DESC_UPDATABLE => std::mem::size_of::<SQLUINTEGER>(),
