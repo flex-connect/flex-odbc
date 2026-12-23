@@ -3,6 +3,18 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-22-sqlgetinfo-ca1-bit-values — `SQLGetInfo` `SQL_CA1_POS_*`/`SQL_CA1_LOCK_NO_CHANGE` constants are non-standard — open
+- Function: SQLGetInfo
+- Task: bulk-operations
+- Needed: a separate fix PR (D4) correcting the constants, the phase-9 spec, and the host tests together; verify `SQL_CA2_CRC_EXACT` against `um/sqlext.h` first. ADR 0040 uses the standard values for the new `SQL_CA1_BULK_*` bits and does not change the pre-existing constants.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-sqlgetinfo-ca1-bit-values`
+
+### DEF-2026-12-22-bulk-data-at-execution-need-data — `SQLBulkOperations`/`SQLSetPos` data-at-execution columns return `HYC00` instead of `SQL_NEED_DATA` — open (deviation)
+- Function: SQLBulkOperations, SQLSetPos
+- Task: bulk-operations
+- Needed: a follow-up implementing the column data-at-execution flow (`SQLParamData`/`SQLPutData` for columns) for `SQLBulkOperations` and `SQLSetPos`; until then this is a documented deviation.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-bulk-data-at-execution-need-data`
+
 ### DEF-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt — `SQLDriverConnect` COMPLETE/COMPLETE_REQUIRED does not prompt to collect a missing `UID` when `PWD` is supplied — open
 - Function: SQLDriverConnect
 - Needed: optional follow-up; prompting to collect a missing `UID` is out of scope for `driver-connect-complete-credential-prompt`. The existing ADR 0009 family inference rejects `PWD` without `UID` with `IM001` (and removed credential keys or contradictory selectors keep their inference errors); ADR 0039 decision 1 keeps that error as a non-prompt trigger, so a `COMPLETE`/`COMPLETE_REQUIRED` connection string with `PWD` and no `UID` returns `IM001` rather than opening the setup dialog. A follow-up could define how the dialog collects a missing user ID (or a schema user property) without changing the inference-error contract.
