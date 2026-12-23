@@ -43,6 +43,7 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "sqlconnect_registered_dsn",
     "driver_connect_invalid_driver_completion",
     "driver_connect_noprompt_missing_required",
+    "browse_connect_dsn_not_found",
     "free_env_with_live_dbc",
     "free_dbc_with_live_stmt",
     "diag_rec_iteration",

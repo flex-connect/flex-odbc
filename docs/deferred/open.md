@@ -38,11 +38,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: a follow-up implementing the column data-at-execution flow (`SQLParamData`/`SQLPutData` for columns) for `SQLBulkOperations` and `SQLSetPos`; until then this is a documented deviation.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-bulk-data-at-execution-need-data`
 
-### DEF-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt — `SQLDriverConnect` COMPLETE/COMPLETE_REQUIRED does not prompt to collect a missing `UID` when `PWD` is supplied — open
-- Function: SQLDriverConnect
-- Needed: optional follow-up; prompting to collect a missing `UID` is out of scope for `driver-connect-complete-credential-prompt`. The existing ADR 0009 family inference rejects `PWD` without `UID` with `IM001` (and removed credential keys or contradictory selectors keep their inference errors); ADR 0039 decision 1 keeps that error as a non-prompt trigger, so a `COMPLETE`/`COMPLETE_REQUIRED` connection string with `PWD` and no `UID` returns `IM001` rather than opening the setup dialog. A follow-up could define how the dialog collects a missing user ID (or a schema user property) without changing the inference-error contract.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt`
-
 ### DEF-2026-12-22-describe-param-timeout-wire-rule — `.claude/rules/wire-protocol.md` still assigns `SQLDescribeParam` to `SQL_ATTR_QUERY_TIMEOUT` — open
 - Function: docs
 - Needed: an operator edit to `.claude/rules/wire-protocol.md` moving `SQLDescribeParam` from the `SQL_ATTR_QUERY_TIMEOUT` group to the `SQL_ATTR_CONNECTION_TIMEOUT` group in the data-dispatch deadline bullet; the lane cannot write `.claude/`. Draft: `docs/agent-changes/describe-param-timeout-wire-rule.md`.

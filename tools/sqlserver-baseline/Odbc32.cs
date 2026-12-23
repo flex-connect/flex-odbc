@@ -483,6 +483,15 @@ internal static class Odbc
         short nameLength3);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLBrowseConnect(
+        IntPtr connectionHandle,
+        byte[] inConnectionString,
+        short stringLength1,
+        IntPtr outConnectionString,
+        short bufferLength,
+        out short stringLength2);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLDisconnect(IntPtr connectionHandle);
 
     /// <summary>

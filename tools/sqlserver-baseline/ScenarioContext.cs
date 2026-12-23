@@ -288,6 +288,52 @@ internal sealed class ScenarioContext
         return Connect(connection, "", 1024, "assert", ["return", "sql_state"]);
     }
 
+    /// <summary>
+    /// Call SQLBrowseConnect. The browse request string is never recorded in
+    /// the step args (credentials may ride in it); only its kind and length
+    /// class are recorded, matching <see cref="Connect"/>.
+    /// </summary>
+    internal short BrowseConnect(
+        IntPtr connection,
+        string? text = null,
+        short outputLength = 1024,
+        string role = "setup",
+        string[]? match = null,
+        DiagnosticSelection diagnosticSelection = DiagnosticSelection.First)
+    {
+        byte[] input = Ansi(text ?? connectionString);
+        IntPtr output = Marshal.AllocHGlobal(outputLength);
+        Dictionary<string, object?> args = Args(
+            ("kind", "browse_connect"),
+            ("dbc", "dbc"),
+            ("input", text is null ? "default" : text.Length == 0 ? "empty" : "given"),
+            ("outputLength", (int)outputLength));
+        try
+        {
+            return Run(
+                "browse_connect",
+                "SQLBrowseConnect",
+                args,
+                role,
+                match ?? ["return"],
+                () => Odbc.SQLBrowseConnect(
+                    connection,
+                    input,
+                    Odbc.SQL_NTS,
+                    output,
+                    outputLength,
+                    out _),
+                Odbc.SQL_HANDLE_DBC,
+                connection,
+                customize: null,
+                diagnosticSelection: diagnosticSelection);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(output);
+        }
+    }
+
     internal short ConnectTruncated(IntPtr connection)
     {
         return Connect(
