@@ -507,10 +507,11 @@ fn host_value(info_type: SQLUSMALLINT) -> Option<InfoValue> {
         // other-character InfoType (empty string). It is the sole value
         // answerable without an open connection.
         SQL_ODBC_VER => InfoValue::Text(String::new()),
-        // `SQLGetData` may read any column in any order.
-        SQL_GETDATA_EXTENSIONS => {
-            InfoValue::Integer(SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER | SQL_GD_BLOCK)
-        }
+        // `SQLGetData` may read any column in any order and streamed output
+        // parameters.
+        SQL_GETDATA_EXTENSIONS => InfoValue::Integer(
+            SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER | SQL_GD_BLOCK | SQL_GD_OUTPUT_PARAMS,
+        ),
         _ => return capability_value(info_type),
     })
 }
@@ -1185,7 +1186,7 @@ mod tests {
         );
         assert_eq!(
             host_value(SQL_GETDATA_EXTENSIONS),
-            Some(InfoValue::Integer(7))
+            Some(InfoValue::Integer(23))
         );
         assert_eq!(host_value(SQL_DBMS_NAME), None);
         assert_eq!(host_value(9999), None);

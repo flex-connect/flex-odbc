@@ -104,8 +104,7 @@ pub(super) fn exec_direct(
         Err(return_code) => return return_code,
     };
     // The streamed-kind rules run before the output-capability check and the
-    // data-at-execution path: a kind-8 input bound buffer is 07007, and any
-    // streamed-kind binding is the unimplemented streaming slice (HYC00).
+    // data-at-execution path: a kind-8 input bound buffer is 07007.
     // SAFETY: SQLBindParameter requires the application buffers to remain
     // valid until the statement is executed.
     if let Err(error) = unsafe { parameter::validate_streamed_parameters(&bindings) } {
@@ -114,7 +113,7 @@ pub(super) fn exec_direct(
     }
     let has_output = bindings
         .iter()
-        .any(|(_, binding)| parameter::is_output_capable(binding));
+        .any(|(_, binding)| parameter::requires_output_capability(binding));
 
     let data_at_execution = array::data_at_execution_targets(&bindings, array.as_ref());
     if !data_at_execution.is_empty() {
@@ -235,6 +234,7 @@ fn install_execute_success(
     let Some(row_count) = reply_row_count(stmt, operation, fallback) else {
         return SQL_ERROR;
     };
+    let has_result = operation.page.is_some();
     let result = operation.result.take().unwrap_or_default();
     // A successful statement without a page has no result set.
     if let Some(page) = operation.page.take() {
@@ -256,6 +256,40 @@ fn install_execute_success(
     if let Some(query) = direct_query {
         stmt.mark_direct_executed(query.to_string());
     }
+    let pending = collect_streamed_parameters(bindings, &operation.output_parameters);
+    if !pending.is_empty() {
+        // Bound output write-back is deferred until each set's final streamed
+        // SQLParamData. A result set or warning takes precedence over the
+        // streamed phase, which SQLMoreResults activates after the batch is
+        // drained.
+        let warning = return_code == SQL_SUCCESS_WITH_INFO || parameter_warning.is_some();
+        let active = !has_result && !warning;
+        stmt.install_streamed_outputs(
+            vec![handles::StreamedSet {
+                parameters: pending,
+                current: None,
+                completed: false,
+                bound_bindings: bindings.to_vec(),
+                bound_outputs: operation.output_parameters.clone(),
+            }],
+            active,
+        );
+        if active {
+            stmt.diags().record_return(SQL_PARAM_DATA_AVAILABLE);
+            return SQL_PARAM_DATA_AVAILABLE;
+        }
+        if let Some(state) = parameter_warning {
+            stmt.diags().push(
+                Severity::Warning,
+                state,
+                0,
+                conversion_warning_message(state),
+            );
+            return SQL_SUCCESS_WITH_INFO;
+        }
+        return return_code;
+    }
+    stmt.install_streamed_outputs(Vec::new(), false);
     // SAFETY: every binding in the snapshot was validated at bind time; the C
     // value and indicator pointers it stores remain the caller's until the
     // statement is freed or rebound, and the FFI adapter holds the statement
@@ -290,6 +324,48 @@ fn install_execute_success(
     return_code
 }
 
+/// Build the pending streamed output parameters for one set, in ascending
+/// parameter order. An absent output record is skipped; an explicit NULL cell
+/// stays available; a streamed binding with both pointers null discards its
+/// value.
+pub(super) fn collect_streamed_parameters(
+    bindings: &[(usize, ParameterBinding)],
+    outputs: &[flex_odbc_proto::OutputParameter],
+) -> Vec<handles::StreamedParameter> {
+    let mut pending = Vec::new();
+    for output in outputs {
+        let Ok(number) = usize::try_from(output.number) else {
+            continue;
+        };
+        let Some((_, binding)) = bindings.iter().find(|(bound, _)| *bound == number) else {
+            continue;
+        };
+        if !parameter::is_streamed_kind(binding.parameter_kind) {
+            continue;
+        }
+        if binding.value == 0 && binding.indicator == 0 {
+            continue;
+        }
+        if pending
+            .iter()
+            .any(|param: &handles::StreamedParameter| param.number == number)
+        {
+            continue;
+        }
+        pending.push(handles::StreamedParameter {
+            number,
+            token: binding.value,
+            value_type: binding.value_type,
+            parameter_type: binding.parameter_type,
+            decimal_digits: binding.decimal_digits,
+            value: output.value.clone(),
+            read_state: None,
+        });
+    }
+    pending.sort_by_key(|param| param.number);
+    pending
+}
+
 /// Send an `exec_direct` request and install or map its reply.
 fn run_exec_direct(call: ExecuteCall<'_>, query: String) -> SQLRETURN {
     let ExecuteCall {
@@ -307,7 +383,7 @@ fn run_exec_direct(call: ExecuteCall<'_>, query: String) -> SQLRETURN {
     // reject before any execute frame.
     let has_output = bindings
         .iter()
-        .any(|(_, binding)| parameter::is_output_capable(binding));
+        .any(|(_, binding)| parameter::requires_output_capability(binding));
     if has_output && !dbc.capabilities().supports_output_parameters {
         stmt.diags().set(
             SqlState::OptionalFeatureNotImplemented,
@@ -514,7 +590,7 @@ pub unsafe extern "system" fn SQLExecDirect(
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
-                if let Some(return_code) = need_data_gate(&stmt) {
+                if let Some(return_code) = active_phase_gate(&stmt) {
                     return return_code;
                 }
 
@@ -590,7 +666,7 @@ pub unsafe extern "system" fn SQLExecDirectW(
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
-                if let Some(return_code) = need_data_gate(&stmt) {
+                if let Some(return_code) = active_phase_gate(&stmt) {
                     return return_code;
                 }
 
@@ -743,7 +819,7 @@ pub unsafe extern "system" fn SQLPrepare(
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
-                if let Some(return_code) = need_data_gate(&stmt) {
+                if let Some(return_code) = active_phase_gate(&stmt) {
                     return return_code;
                 }
 
@@ -827,7 +903,7 @@ pub unsafe extern "system" fn SQLPrepareW(
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
-                if let Some(return_code) = need_data_gate(&stmt) {
+                if let Some(return_code) = active_phase_gate(&stmt) {
                     return return_code;
                 }
 
@@ -942,7 +1018,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
-                if let Some(return_code) = need_data_gate(&stmt) {
+                if let Some(return_code) = active_phase_gate(&stmt) {
                     return return_code;
                 }
 
@@ -979,9 +1055,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                     Err(return_code) => return return_code,
                 };
                 // The streamed-kind rules run before the output-capability check and
-                // the data-at-execution path: a kind-8 input bound buffer is 07007,
-                // and any streamed-kind binding is the unimplemented streaming slice
-                // (HYC00).
+                // the data-at-execution path: a kind-8 input bound buffer is 07007.
                 // SAFETY: SQLBindParameter requires the application buffers to remain
                 // valid until the statement is executed.
                 if let Err(error) = unsafe { parameter::validate_streamed_parameters(&bindings) } {
@@ -990,7 +1064,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 }
                 let has_output = bindings
                     .iter()
-                    .any(|(_, binding)| parameter::is_output_capable(binding));
+                    .any(|(_, binding)| parameter::requires_output_capability(binding));
                 let data_at_execution = array::data_at_execution_targets(&bindings, array.as_ref());
                 if !data_at_execution.is_empty() {
                     return begin_data_at_execution(
@@ -1086,7 +1160,7 @@ fn run_execute(call: ExecuteCall<'_>) -> SQLRETURN {
     // reject before any execute frame.
     let has_output = bindings
         .iter()
-        .any(|(_, binding)| parameter::is_output_capable(binding));
+        .any(|(_, binding)| parameter::requires_output_capability(binding));
     if has_output && !dbc.capabilities().supports_output_parameters {
         stmt.diags().set(
             SqlState::OptionalFeatureNotImplemented,
@@ -1233,7 +1307,9 @@ pub unsafe extern "system" fn SQLParamData(
 
                 // A null output pointer is an invalid argument while a value token
                 // must be reported; outside the session the sequence error wins.
-                if stmt.has_data_at_execution() && value_ptr_ptr.is_null() {
+                if (stmt.has_data_at_execution() || stmt.has_streamed_phase())
+                    && value_ptr_ptr.is_null()
+                {
                     stmt.diags().set(
                         SqlState::InvalidUseOfNullPointer,
                         0,
@@ -1318,6 +1394,11 @@ pub unsafe extern "system" fn SQLParamData(
 
                 match outcome {
                     None => {
+                        if stmt.has_streamed_phase() {
+                            // SAFETY: the output pointer was checked non-null
+                            // above.
+                            return unsafe { streamed_param_data(&stmt, value_ptr_ptr) };
+                        }
                         stmt.diags().set(
                             SqlState::FunctionSequenceError,
                             0,
@@ -1353,6 +1434,80 @@ pub unsafe extern "system" fn SQLParamData(
             )
         },
     )
+}
+
+/// Complete one parameter set's streamed outputs: write the deferred bound
+/// output parameters (kinds 2/4) and, on the final set, end the phase and
+/// close the statement's cursor so a later `SQLMoreResults` is host-local
+/// `SQL_NO_DATA`.
+fn finish_streamed_outputs(
+    stmt: &handles::Statement,
+    bindings: &[(usize, ParameterBinding)],
+    outputs: &[flex_odbc_proto::OutputParameter],
+    last: bool,
+) -> SQLRETURN {
+    // SAFETY: every binding was validated at bind time and the application's
+    // buffers remain valid until execution completes.
+    let result = match unsafe { parameter::write_output_parameters(bindings, outputs) } {
+        Ok(warning) => warning,
+        Err(error) => {
+            stmt.diags().set(error.sql_state, 0, error.message);
+            if last {
+                stmt.discard_streamed();
+                stmt.close_cursor();
+            }
+            return SQL_ERROR;
+        }
+    };
+    let return_code = if let Some(state) = result {
+        stmt.diags().push(
+            Severity::Warning,
+            state,
+            0,
+            conversion_warning_message(state),
+        );
+        SQL_SUCCESS_WITH_INFO
+    } else {
+        SQL_SUCCESS
+    };
+    if last {
+        stmt.discard_streamed();
+        stmt.close_cursor();
+    }
+    return_code
+}
+
+/// Advance one streamed-output `SQLParamData` step: report the next token, or
+/// complete the phase and write deferred bound outputs.
+///
+/// # Safety
+///
+/// `value_ptr_ptr` must be non-null and writable when a token is reported.
+unsafe fn streamed_param_data(
+    stmt: &handles::Statement,
+    value_ptr_ptr: *mut SQLPOINTER,
+) -> SQLRETURN {
+    match stmt.streamed_param_data_step() {
+        handles::StreamedParamDataStep::Token { token, .. } => {
+            // SAFETY: the caller guarantees `value_ptr_ptr` is non-null and
+            // writable.
+            unsafe { *value_ptr_ptr = token as SQLPOINTER };
+            SQL_PARAM_DATA_AVAILABLE
+        }
+        handles::StreamedParamDataStep::Complete {
+            bindings,
+            outputs,
+            last,
+        } => finish_streamed_outputs(stmt, &bindings, &outputs, last),
+        handles::StreamedParamDataStep::SequenceError => {
+            stmt.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: no streamed parameter is awaiting SQLParamData",
+            );
+            SQL_ERROR
+        }
+    }
 }
 
 /// Assemble the data-at-execution values into the parameter snapshot and run
@@ -1770,6 +1925,15 @@ fn more_results(
     stmt: &handles::Statement,
     statement_id: usize,
 ) -> SQLRETURN {
+    if stmt.has_streamed_phase() {
+        if stmt.streamed_advance_set() {
+            stmt.diags().record_return(SQL_PARAM_DATA_AVAILABLE);
+            return SQL_PARAM_DATA_AVAILABLE;
+        }
+        stmt.discard_streamed();
+        stmt.close_cursor();
+        return finish_dbc(stmt.diags(), dbc.env(), dbc, Ok(SqlOk::NoData));
+    }
     if !stmt.is_executed() {
         return finish_dbc(stmt.diags(), dbc.env(), dbc, Ok(SqlOk::NoData));
     }
@@ -1845,9 +2009,15 @@ fn more_results(
             if operation_status(&operation) == OperationStatus::NoData =>
         {
             // The batch is exhausted. Closing the cursor returns a prepared
-            // statement to S2 and a directly executed one to S1; a repeated
-            // call stays SQL_NO_DATA.
+            // statement to S2 and a directly executed one to S1. A pending
+            // streamed-output phase activates now; otherwise a repeated call
+            // stays SQL_NO_DATA.
             stmt.close_cursor();
+            if stmt.has_streamed_pending() {
+                stmt.activate_streamed();
+                stmt.diags().record_return(SQL_PARAM_DATA_AVAILABLE);
+                return SQL_PARAM_DATA_AVAILABLE;
+            }
             finish_dbc(stmt.diags(), &env, dbc, Ok(SqlOk::NoData))
         }
         Ok(response::Body::Operation(operation)) => {
@@ -1955,7 +2125,7 @@ pub unsafe extern "system" fn SQLBindParameter(
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
-                if let Some(return_code) = need_data_gate(&stmt) {
+                if let Some(return_code) = active_phase_gate(&stmt) {
                     return return_code;
                 }
                 let target = BindTarget {
@@ -2090,7 +2260,7 @@ fn bind_parameter_kind(
 ) -> Result<(), SQLRETURN> {
     match input_output_type {
         // The reference defines the streamed kinds; the host accepts them at
-        // bind and enforces the execute-time 07007/HYC00 rules.
+        // bind and enforces the execute-time streamed-parameter rules.
         SQL_PARAM_INPUT
         | SQL_PARAM_INPUT_OUTPUT
         | SQL_PARAM_OUTPUT
@@ -2605,7 +2775,7 @@ fn bind_col(
 ) -> SQLRETURN {
     let StmtCtx { stmt, .. } = ctx;
     clear_statement_diags(&stmt);
-    if let Some(return_code) = need_data_gate(&stmt) {
+    if let Some(return_code) = active_phase_gate(&stmt) {
         return return_code;
     }
 

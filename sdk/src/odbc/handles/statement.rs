@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
+use flex_odbc_proto::{Cell, Column, OutputParameter, Page, Result as ResultMeta, Row};
 
 use super::connection::Connection;
 use super::ids::{DescId, StmtId};
@@ -13,7 +13,7 @@ use crate::odbc::convert::parameter::ParameterArray;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind, ParameterBinding};
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::result_set::{
-    BookmarkMode, CursorType, FetchMode, FetchScratch, ResultSet, RowsetPosition,
+    BookmarkMode, CursorType, FetchMode, FetchScratch, ReadState, ResultSet, RowsetPosition,
 };
 use crate::odbc::{
     SQL_ATTR_APP_PARAM_DESC, SQL_ATTR_APP_ROW_DESC, SQL_ATTR_IMP_PARAM_DESC, SQL_ATTR_IMP_ROW_DESC,
@@ -600,6 +600,60 @@ pub enum RowNumberState {
     Positioned(usize),
 }
 
+/// One pending streamed output parameter and its read state.
+#[derive(Debug, Clone)]
+pub struct StreamedParameter {
+    pub number: usize,
+    pub token: usize,
+    pub value_type: SQLSMALLINT,
+    pub parameter_type: SQLSMALLINT,
+    pub decimal_digits: SQLLEN,
+    pub value: Option<Cell>,
+    pub read_state: Option<ReadState>,
+}
+
+/// One result set's (or parameter set's) pending streamed outputs and the
+/// deferred bound output write-back for that set.
+#[derive(Debug, Clone)]
+pub struct StreamedSet {
+    pub parameters: Vec<StreamedParameter>,
+    pub current: Option<usize>,
+    pub completed: bool,
+    pub bound_bindings: Vec<(usize, ParameterBinding)>,
+    pub bound_outputs: Vec<OutputParameter>,
+}
+
+/// The pending streamed-output phase of a statement.
+#[derive(Debug)]
+pub(super) struct StreamedState {
+    pub sets: Vec<StreamedSet>,
+    pub set_index: usize,
+    pub active: bool,
+}
+
+/// The result of one streamed `SQLParamData` step.
+pub enum StreamedParamDataStep {
+    /// Report the token for this parameter; its value can now be read.
+    Token { number: usize, token: usize },
+    /// The set's final `SQLParamData`: write these deferred bound outputs.
+    Complete {
+        bindings: Vec<(usize, ParameterBinding)>,
+        outputs: Vec<OutputParameter>,
+        last: bool,
+    },
+    /// No active streamed parameter is awaiting a call.
+    SequenceError,
+}
+
+/// Where a requested parameter number sits relative to the active streamed
+/// phase.
+pub enum StreamedOrdinal {
+    Current,
+    Passed,
+    Future,
+    NotIssued,
+}
+
 pub struct Statement {
     connection: Arc<Connection>,
     /// This statement's registry token.
@@ -644,6 +698,8 @@ pub struct Statement {
     diag_row_count: AtomicIsize,
     /// The parameter-array sets remaining for `SQLMoreResults` (ADR 0029).
     array_batch: Mutex<Option<ArrayBatch>>,
+    /// The ODBC 3.8 streamed-output parameter phase.
+    streamed: Mutex<Option<StreamedState>>,
     /// Set after a wire-reaching `SQLBulkOperations` until the next fetch,
     /// cursor close, execute, or prepare (ADR 0040).
     bulk_position_undefined: AtomicBool,
@@ -672,6 +728,7 @@ impl Statement {
             fetch_scratch: Mutex::new(FetchScratch::default()),
             diag_row_count: AtomicIsize::new(0),
             array_batch: Mutex::new(None),
+            streamed: Mutex::new(None),
             bulk_position_undefined: AtomicBool::new(false),
             closed_after_execute: AtomicBool::new(false),
             diags: DiagSink::new(),
@@ -1024,6 +1081,160 @@ impl Statement {
     /// Discard the parameter-array batch tracking.
     pub fn clear_array_batch(&self) {
         *lock(&self.array_batch) = None;
+    }
+
+    /// Install the pending streamed-output sets for a successful execute. An
+    /// empty list clears any previous state.
+    pub fn install_streamed_outputs(&self, sets: Vec<StreamedSet>, active: bool) {
+        *lock(&self.streamed) = if sets.is_empty() {
+            None
+        } else {
+            Some(StreamedState {
+                sets,
+                set_index: 0,
+                active,
+            })
+        };
+    }
+
+    /// Whether the statement is currently in the streamed-output phase.
+    pub fn has_streamed_phase(&self) -> bool {
+        lock(&self.streamed)
+            .as_ref()
+            .is_some_and(|state| state.active)
+    }
+
+    /// Whether streamed outputs are pending, active or waiting for
+    /// `SQLMoreResults` to finish the batch.
+    pub fn has_streamed_pending(&self) -> bool {
+        lock(&self.streamed).is_some()
+    }
+
+    /// Activate a pending streamed phase after the batch is drained.
+    pub fn activate_streamed(&self) -> bool {
+        let mut guard = lock(&self.streamed);
+        let Some(state) = guard.as_mut() else {
+            return false;
+        };
+        state.active = true;
+        !state.sets.is_empty()
+    }
+
+    /// Discard the pending streamed outputs without writing bindings back.
+    pub fn discard_streamed(&self) {
+        *lock(&self.streamed) = None;
+    }
+
+    /// Advance one streamed `SQLParamData` step: report the next parameter
+    /// token, or complete the current set.
+    pub fn streamed_param_data_step(&self) -> StreamedParamDataStep {
+        let mut guard = lock(&self.streamed);
+        let Some(state) = guard.as_mut() else {
+            return StreamedParamDataStep::SequenceError;
+        };
+        if !state.active {
+            return StreamedParamDataStep::SequenceError;
+        }
+        let set_index = state.set_index;
+        let set_count = state.sets.len();
+        let Some(set) = state.sets.get_mut(set_index) else {
+            return StreamedParamDataStep::SequenceError;
+        };
+        if set.completed {
+            return StreamedParamDataStep::SequenceError;
+        }
+        match set.current {
+            None => {
+                let Some(param) = set.parameters.first_mut() else {
+                    return StreamedParamDataStep::SequenceError;
+                };
+                param.read_state = None;
+                set.current = Some(0);
+                StreamedParamDataStep::Token {
+                    number: param.number,
+                    token: param.token,
+                }
+            }
+            Some(index) => {
+                if let Some(param) = set.parameters.get_mut(index) {
+                    param.read_state = None;
+                }
+                if index + 1 < set.parameters.len() {
+                    let next = index + 1;
+                    set.current = Some(next);
+                    let param = &set.parameters[next];
+                    StreamedParamDataStep::Token {
+                        number: param.number,
+                        token: param.token,
+                    }
+                } else {
+                    set.completed = true;
+                    StreamedParamDataStep::Complete {
+                        bindings: set.bound_bindings.clone(),
+                        outputs: set.bound_outputs.clone(),
+                        last: set_index + 1 >= set_count,
+                    }
+                }
+            }
+        }
+    }
+
+    /// Advance the active streamed phase to the next parameter set after
+    /// discarding the current one. Returns whether a next set exists.
+    pub fn streamed_advance_set(&self) -> bool {
+        let mut guard = lock(&self.streamed);
+        let Some(state) = guard.as_mut() else {
+            return false;
+        };
+        if !state.active || state.set_index + 1 >= state.sets.len() {
+            return false;
+        }
+        state.set_index += 1;
+        if let Some(set) = state.sets.get_mut(state.set_index) {
+            set.current = None;
+            set.completed = false;
+        }
+        true
+    }
+
+    /// Locate a requested parameter number in the active streamed phase.
+    pub fn streamed_lookup(&self, number: usize) -> Option<StreamedOrdinal> {
+        let guard = lock(&self.streamed);
+        let state = guard.as_ref()?;
+        if !state.active {
+            return None;
+        }
+        let set = state.sets.get(state.set_index)?;
+        let Some(index) = set.current else {
+            return Some(StreamedOrdinal::NotIssued);
+        };
+        let current = set.parameters.get(index)?;
+        if current.number == number {
+            Some(StreamedOrdinal::Current)
+        } else if set.parameters[..index]
+            .iter()
+            .any(|param| param.number == number)
+        {
+            Some(StreamedOrdinal::Passed)
+        } else {
+            Some(StreamedOrdinal::Future)
+        }
+    }
+
+    /// Run `body` against the current streamed parameter.
+    pub fn with_streamed_parameter<R>(
+        &self,
+        body: impl FnOnce(&mut StreamedParameter) -> R,
+    ) -> Option<R> {
+        let mut guard = lock(&self.streamed);
+        let state = guard.as_mut()?;
+        if !state.active {
+            return None;
+        }
+        let set = state.sets.get_mut(state.set_index)?;
+        let index = set.current?;
+        let param = set.parameters.get_mut(index)?;
+        Some(body(param))
     }
 
     /// Enter the data-at-execution state returned by `SQL_NEED_DATA`.

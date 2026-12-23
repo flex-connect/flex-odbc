@@ -182,7 +182,7 @@ unsafe fn bulk_operations(statement_handle: SQLHSTMT, operation: SQLUSMALLINT) -
         return SQL_INVALID_HANDLE;
     };
     clear_statement_diags(&stmt);
-    if let Some(return_code) = need_data_gate(&stmt) {
+    if let Some(return_code) = active_phase_gate(&stmt) {
         return return_code;
     }
 

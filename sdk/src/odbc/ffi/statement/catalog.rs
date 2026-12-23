@@ -29,7 +29,7 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
         return SQL_INVALID_HANDLE;
     };
     clear_statement_diags(&stmt);
-    if let Some(return_code) = need_data_gate(&stmt) {
+    if let Some(return_code) = active_phase_gate(&stmt) {
         return return_code;
     }
 
@@ -325,7 +325,7 @@ unsafe fn tables<E: OdbcText>(
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         clear_statement_diags(&cx.stmt);
-        if let Some(return_code) = need_data_gate(&cx.stmt) {
+        if let Some(return_code) = active_phase_gate(&cx.stmt) {
             return return_code;
         }
 
@@ -473,7 +473,7 @@ unsafe fn columns<E: OdbcText>(
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         clear_statement_diags(&cx.stmt);
-        if let Some(return_code) = need_data_gate(&cx.stmt) {
+        if let Some(return_code) = active_phase_gate(&cx.stmt) {
             return return_code;
         }
 
@@ -626,7 +626,7 @@ unsafe fn primary_keys<E: OdbcText>(
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         clear_statement_diags(&cx.stmt);
-        if let Some(return_code) = need_data_gate(&cx.stmt) {
+        if let Some(return_code) = active_phase_gate(&cx.stmt) {
             return return_code;
         }
 
@@ -774,7 +774,7 @@ unsafe fn statistics<E: OdbcText>(
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         clear_statement_diags(&cx.stmt);
-        if let Some(return_code) = need_data_gate(&cx.stmt) {
+        if let Some(return_code) = active_phase_gate(&cx.stmt) {
             return return_code;
         }
 
@@ -943,7 +943,7 @@ unsafe fn special_columns<E: OdbcText>(
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         clear_statement_diags(&cx.stmt);
-        if let Some(return_code) = need_data_gate(&cx.stmt) {
+        if let Some(return_code) = active_phase_gate(&cx.stmt) {
             return return_code;
         }
 
@@ -1109,7 +1109,7 @@ unsafe fn foreign_keys<E: OdbcText>(
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         clear_statement_diags(&cx.stmt);
-        if let Some(return_code) = need_data_gate(&cx.stmt) {
+        if let Some(return_code) = active_phase_gate(&cx.stmt) {
             return return_code;
         }
 
@@ -1279,7 +1279,7 @@ unsafe fn procedures<E: OdbcText>(
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         clear_statement_diags(&cx.stmt);
-        if let Some(return_code) = need_data_gate(&cx.stmt) {
+        if let Some(return_code) = active_phase_gate(&cx.stmt) {
             return return_code;
         }
 
@@ -1429,7 +1429,7 @@ unsafe fn table_privileges<E: OdbcText>(
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         clear_statement_diags(&cx.stmt);
-        if let Some(return_code) = need_data_gate(&cx.stmt) {
+        if let Some(return_code) = active_phase_gate(&cx.stmt) {
             return return_code;
         }
 
@@ -1581,7 +1581,7 @@ unsafe fn column_privileges<E: OdbcText>(
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         clear_statement_diags(&cx.stmt);
-        if let Some(return_code) = need_data_gate(&cx.stmt) {
+        if let Some(return_code) = active_phase_gate(&cx.stmt) {
             return return_code;
         }
 
@@ -1741,7 +1741,7 @@ unsafe fn procedure_columns<E: OdbcText>(
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         clear_statement_diags(&cx.stmt);
-        if let Some(return_code) = need_data_gate(&cx.stmt) {
+        if let Some(return_code) = active_phase_gate(&cx.stmt) {
             return return_code;
         }
 

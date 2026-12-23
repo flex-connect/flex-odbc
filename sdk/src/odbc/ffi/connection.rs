@@ -1224,6 +1224,29 @@ fn has_pending_need_data(dbc: &Connection) -> bool {
     dbc.has_pending_need_data()
 }
 
+/// The connection-attribute sequence gate: a statement on the connection in
+/// `SQL_NEED_DATA`, or with a streamed output parameter available, is `HY010`
+/// before any request or state change.
+fn connection_attr_phase_gate(dbc: &Connection) -> Option<SQLRETURN> {
+    if has_pending_need_data(dbc) {
+        dbc.diags().set(
+            SqlState::FunctionSequenceError,
+            0,
+            "Function sequence error: a statement is in SQL_NEED_DATA",
+        );
+        return Some(SQL_ERROR);
+    }
+    if dbc.has_pending_streamed_phase() {
+        dbc.diags().set(
+            SqlState::FunctionSequenceError,
+            0,
+            "Function sequence error: a statement has a streamed output parameter available",
+        );
+        return Some(SQL_ERROR);
+    }
+    None
+}
+
 /// `SQLSetConnectAttr`: forward one connection attribute to the sidecar.
 ///
 /// A live connection handle accepts the forwarded attributes before or after
@@ -1331,15 +1354,11 @@ unsafe fn set_connect_attr<E: OdbcText>(
     };
     dbc.diags().clear();
 
-    // A statement on the connection in `SQL_NEED_DATA` gates every
-    // connection-attribute set (`HY010`) before any request or state change.
-    if has_pending_need_data(&dbc) {
-        dbc.diags().set(
-            SqlState::FunctionSequenceError,
-            0,
-            "Function sequence error: a statement is in SQL_NEED_DATA",
-        );
-        return SQL_ERROR;
+    // A statement on the connection in `SQL_NEED_DATA`, or with a streamed
+    // output parameter available, gates every connection-attribute set
+    // (`HY010`) before any request or state change.
+    if let Some(return_code) = connection_attr_phase_gate(&dbc) {
+        return return_code;
     }
 
     // The reference forbids changing the catalog while a result set is

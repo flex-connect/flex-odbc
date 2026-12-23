@@ -1,6 +1,7 @@
 use super::*;
 
 use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_WCHAR};
+use crate::odbc::result_set::ParameterReadTarget;
 
 /// The output destinations and 2.x quirks of one fetch call.
 ///
@@ -386,7 +387,7 @@ pub(super) unsafe fn set_pos(
         return SQL_INVALID_HANDLE;
     };
     clear_statement_diags(&stmt);
-    if let Some(return_code) = need_data_gate(&stmt) {
+    if let Some(return_code) = active_phase_gate(&stmt) {
         return return_code;
     }
     // A wire-reaching `SQLBulkOperations` leaves the block position undefined
@@ -1698,7 +1699,7 @@ unsafe fn fetch_rowset(
         return SQL_INVALID_HANDLE;
     };
     clear_statement_diags(&stmt);
-    if let Some(return_code) = need_data_gate(&stmt) {
+    if let Some(return_code) = active_phase_gate(&stmt) {
         return return_code;
     }
 
@@ -2192,6 +2193,122 @@ unsafe fn fetch_static_remote(
     Ok(())
 }
 
+/// Read the current streamed output parameter with the `SQLGetData`
+/// conversion matrix.
+///
+/// # Safety
+///
+/// `target_value` must be writable for the bytes the chosen C target writes
+/// (the C type's size for fixed targets, `buffer_length` for character
+/// targets), and `length_or_indicator` must be null or writable.
+unsafe fn streamed_parameter_get_data(
+    stmt: &handles::Statement,
+    column_number: SQLUSMALLINT,
+    target_type: SQLSMALLINT,
+    target_value: SQLPOINTER,
+    buffer_length: SQLLEN,
+    length_or_indicator: *mut SQLLEN,
+) -> SQLRETURN {
+    match stmt.streamed_lookup(usize::from(column_number)) {
+        Some(handles::StreamedOrdinal::Current) => {}
+        Some(handles::StreamedOrdinal::Passed) => {
+            stmt.diags().record_return(SQL_NO_DATA);
+            return SQL_NO_DATA;
+        }
+        Some(handles::StreamedOrdinal::NotIssued) | None => {
+            stmt.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: SQLParamData has not reported a parameter",
+            );
+            return SQL_ERROR;
+        }
+        Some(handles::StreamedOrdinal::Future) => {
+            stmt.diags().set(
+                SqlState::InvalidDescriptorIndex,
+                0,
+                "Invalid descriptor index",
+            );
+            return SQL_ERROR;
+        }
+    }
+
+    let result = stmt.with_streamed_parameter(|param| {
+        let resolved = match target_type {
+            SQL_APD_TYPE => param.value_type,
+            SQL_ARD_TYPE => {
+                stmt.diags().set(
+                    SqlState::InvalidApplicationBufferType,
+                    0,
+                    "Invalid application buffer type: SQL_ARD_TYPE is not a parameter target",
+                );
+                return SQL_ERROR;
+            }
+            other => other,
+        };
+        if CType::try_from(resolved).is_err() {
+            stmt.diags().set(
+                SqlState::InvalidApplicationBufferType,
+                0,
+                format!("Invalid application buffer type: C type {resolved}"),
+            );
+            return SQL_ERROR;
+        }
+        if buffer_length < 0 {
+            stmt.diags().invalid_length();
+            return SQL_ERROR;
+        }
+        if target_value.is_null() {
+            stmt.diags().set(
+                SqlState::InvalidUseOfNullPointer,
+                0,
+                "Invalid use of null pointer",
+            );
+            return SQL_ERROR;
+        }
+        let mut column = Column {
+            name: format!("parameter {}", param.number),
+            type_code: i32::from(param.parameter_type),
+            decimal_digits: i32::try_from(param.decimal_digits).unwrap_or(0),
+            ..Default::default()
+        };
+        if let Some(cell) = param.value.as_ref()
+            && let Some(value) = cell.value.as_ref()
+            && let Some(flex_odbc_proto::value::Kind::DecimalValue(decimal)) = value.kind.as_ref()
+            && matches!(param.parameter_type, SQL_NUMERIC | SQL_DECIMAL)
+        {
+            column.decimal_digits = decimal.scale;
+        }
+        // SAFETY: forwarded from the caller with the SQLGetData target buffer
+        // contract.
+        unsafe {
+            ResultSet::read_parameter_data(
+                stmt.diags(),
+                &mut param.read_state,
+                &column,
+                param.value.as_ref(),
+                ParameterReadTarget {
+                    target_type: resolved,
+                    target_value,
+                    buffer_length,
+                    length_or_indicator,
+                },
+            )
+        }
+    });
+    match result {
+        Some(return_code) => return_code,
+        None => {
+            stmt.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: no streamed parameter is available",
+            );
+            SQL_ERROR
+        }
+    }
+}
+
 /// Read one unbound column of the current row into the C target the
 /// application requested. `SQLBindCol` and wide entrypoints are not
 /// implemented; the ANSI entrypoint supports the character and fixed C
@@ -2217,6 +2334,23 @@ pub unsafe extern "system" fn SQLGetData(
                 clear_statement_diags(&stmt);
                 if let Some(return_code) = need_data_gate(&stmt) {
                     return return_code;
+                }
+
+                // During a streamed-output phase, SQLGetData reads the current
+                // output parameter rather than a result column.
+                if stmt.has_streamed_phase() {
+                    // SAFETY: forwarded from the caller with the SQLGetData
+                    // target buffer contract.
+                    return unsafe {
+                        streamed_parameter_get_data(
+                            &stmt,
+                            column_number,
+                            target_type,
+                            target_value,
+                            buffer_length,
+                            length_or_indicator,
+                        )
+                    };
                 }
 
                 let mut cursor = CursorGuard::take(&stmt);
@@ -2352,7 +2486,7 @@ pub unsafe extern "system" fn SQLNumResultCols(
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
-                if let Some(return_code) = need_data_gate(&stmt) {
+                if let Some(return_code) = active_phase_gate(&stmt) {
                     return return_code;
                 }
 
@@ -2534,7 +2668,7 @@ unsafe fn describe_col(
         return SQL_INVALID_HANDLE;
     };
     clear_statement_diags(&stmt);
-    if let Some(return_code) = need_data_gate(&stmt) {
+    if let Some(return_code) = active_phase_gate(&stmt) {
         return return_code;
     }
 
@@ -2780,7 +2914,7 @@ unsafe fn col_attribute<E: OdbcText>(
         return SQL_INVALID_HANDLE;
     };
     clear_statement_diags(&stmt);
-    if let Some(return_code) = need_data_gate(&stmt) {
+    if let Some(return_code) = active_phase_gate(&stmt) {
         return return_code;
     }
 
@@ -2931,7 +3065,7 @@ pub unsafe extern "system" fn SQLRowCount(
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
-                if let Some(return_code) = need_data_gate(&stmt) {
+                if let Some(return_code) = active_phase_gate(&stmt) {
                     return return_code;
                 }
 

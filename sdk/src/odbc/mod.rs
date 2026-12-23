@@ -330,11 +330,14 @@ pub const SQL_LEN_DATA_AT_EXEC_OFFSET: SQLLEN = -100;
 pub const SQL_PARAM_INPUT: SQLSMALLINT = 1;
 pub const SQL_PARAM_INPUT_OUTPUT: SQLSMALLINT = 2;
 pub const SQL_PARAM_OUTPUT: SQLSMALLINT = 4;
-/// Data-at-execution and streamed parameter types. These are defined by the
-/// reference but not implemented: `SQLBindParameter` reports `HYC00`.
+/// The unknown parameter type and the ODBC 3.8 streamed parameter kinds.
 pub const SQL_PARAM_TYPE_UNKNOWN: SQLSMALLINT = 0;
 pub const SQL_PARAM_INPUT_OUTPUT_STREAM: SQLSMALLINT = 8;
 pub const SQL_PARAM_OUTPUT_STREAM: SQLSMALLINT = 16;
+
+/// `SQLParamData` return code meaning a streamed output parameter is
+/// available to read with `SQLGetData`.
+pub const SQL_PARAM_DATA_AVAILABLE: SQLRETURN = 101;
 
 /// Maximum number of rows the host requests in one result `Page`.
 ///
@@ -556,6 +559,7 @@ pub const SQL_INFO_DRIVER_START: SQLUSMALLINT = 1000;
 pub const SQL_GD_ANY_COLUMN: SQLUINTEGER = 0x1;
 pub const SQL_GD_ANY_ORDER: SQLUINTEGER = 0x2;
 pub const SQL_GD_BLOCK: SQLUINTEGER = 0x4;
+pub const SQL_GD_OUTPUT_PARAMS: SQLUINTEGER = 0x10;
 
 /// `SQL_TXN_CAPABLE` values (`SQLUSMALLINT`).
 pub const SQL_TC_NONE: SQLUSMALLINT = 0;

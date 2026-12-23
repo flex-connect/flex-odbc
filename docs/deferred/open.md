@@ -5,13 +5,11 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-22-sqlgetinfo-ca1-bit-values — `SQLGetInfo` `SQL_CA1_POS_*`/`SQL_CA1_LOCK_NO_CHANGE` constants are non-standard — open
 - Function: SQLGetInfo
-- Task: bulk-operations
 - Needed: a separate fix PR (D4) correcting the constants, the phase-9 spec, and the host tests together; verify `SQL_CA2_CRC_EXACT` against `um/sqlext.h` first. ADR 0040 uses the standard values for the new `SQL_CA1_BULK_*` bits and does not change the pre-existing constants.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-sqlgetinfo-ca1-bit-values`
 
 ### DEF-2026-12-22-bulk-data-at-execution-need-data — `SQLBulkOperations`/`SQLSetPos` data-at-execution columns return `HYC00` instead of `SQL_NEED_DATA` — open (deviation)
 - Function: SQLBulkOperations, SQLSetPos
-- Task: bulk-operations
 - Needed: a follow-up implementing the column data-at-execution flow (`SQLParamData`/`SQLPutData` for columns) for `SQLBulkOperations` and `SQLSetPos`; until then this is a documented deviation.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-bulk-data-at-execution-need-data`
 
@@ -269,11 +267,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLPrepare
 - Needed: the `SQLPrepare` slice stores the query and must not fabricate a prepare-time v…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-02-server-side-prepare-validation-is-deferr`
-
-### DEF-2026-12-02-output-parameters-and-data-at-execution — Output parameters and data-at-execution… — output values and data-at-execution resolved; streamed kinds bind, streaming slice open
-- Function: SQLBindParameter
-- Needed: the ODBC 3.8 streamed kinds bind and enforce the execute-time 07007 rule, but the streaming slice (SQL_PARAM_DATA_AVAILABLE, SQLGetData on parameters, SQLParamData token, SQLMoreResults, deferred bound output write-back) still returns HYC00 at execute; it is a separate surface from data-at-execution.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-02-output-parameters-and-data-at-execution`
 
 ### DEF-2026-12-02-a-freed-connection-handle-as-an-sql-hand — A freed connection handle as an SQL_HAN… — open
 - Function: SQLGetDescField, SQLSetDescField, SQLGetDescRec, SQLSetDescRec, SQLCopyDesc

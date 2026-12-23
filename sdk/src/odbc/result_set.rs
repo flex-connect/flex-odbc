@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
+use flex_odbc_proto::{Cell, Column, Page, Result as ResultMeta, Row};
 
 use crate::odbc::SQLSMALLINT;
 use crate::odbc::convert::TargetData;
@@ -914,6 +914,15 @@ pub struct ResultSet {
     pub catalog_map: bool,
 }
 
+/// Target buffer and C type for one streamed parameter `SQLGetData` read.
+#[derive(Clone, Copy)]
+pub(crate) struct ParameterReadTarget {
+    pub target_type: SQLSMALLINT,
+    pub target_value: SQLPOINTER,
+    pub buffer_length: SQLLEN,
+    pub length_or_indicator: *mut SQLLEN,
+}
+
 impl ResultSet {
     pub fn new(result: ResultMeta, page: Page) -> Self {
         Self {
@@ -1061,7 +1070,7 @@ impl ResultSet {
             // buffer contract as the full path.
             return unsafe {
                 write_character(
-                    &mut self.cursor,
+                    &mut self.cursor.read_state,
                     diags,
                     target_value,
                     buffer_length,
@@ -1126,7 +1135,8 @@ impl ResultSet {
         // SAFETY: forwarded from the caller; the target buffer contract is the
         // same as the full path.
         unsafe {
-            self.write_get_data_conversion(
+            write_get_data_conversion(
+                &mut self.cursor.read_state,
                 diags,
                 target_value,
                 buffer_length,
@@ -1206,111 +1216,107 @@ impl ResultSet {
         (fresh, consumed, continuation)
     }
 
-    /// Write a converted `SQLGetData` value into the application's target.
+    /// Read a streamed output parameter through the same SQL-to-C conversion
+    /// and read-state rules as a result column.
     ///
     /// # Safety
     ///
     /// `target_value` must be writable for the bytes the chosen C target writes
     /// (the C type's size for fixed targets, `buffer_length` for character
     /// targets), and `length_or_indicator` must be null or writable.
-    unsafe fn write_get_data_conversion(
-        &mut self,
+    pub(crate) unsafe fn read_parameter_data(
         diags: &DiagSink,
-        target_value: SQLPOINTER,
-        buffer_length: SQLLEN,
-        length_or_indicator: *mut SQLLEN,
-        fresh: bool,
-        conversion: Conversion,
+        read_state: &mut Option<ReadState>,
+        column_metadata: &Column,
+        cell: Option<&Cell>,
+        target: ParameterReadTarget,
     ) -> SQLRETURN {
-        match conversion.data {
-            TargetData::Fixed(bytes) => {
-                // SAFETY: the caller guarantees the fixed target is writable for
-                // the C type's size, and the pointer was checked non-null.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        bytes.as_ptr(),
-                        target_value as *mut u8,
-                        bytes.len(),
-                    );
+        let ParameterReadTarget {
+            target_type,
+            target_value,
+            buffer_length,
+            length_or_indicator,
+        } = target;
+        let same_column = read_state.as_ref().is_some_and(|state| state.column == 0);
+        let consumed = same_column && read_state.as_ref().is_some_and(|state| state.consumed);
+        let fresh = !same_column
+            || !read_state
+                .as_ref()
+                .is_some_and(|state| state.target_type == target_type);
+        let continuation = !fresh
+            && !consumed
+            && read_state.as_ref().is_some_and(|state| {
+                state.encoded.is_some()
+                    && (state.length_independent || state.validated_buffer_length == buffer_length)
+            });
+        if continuation {
+            // SAFETY: forwarded from the caller, with the same character-target
+            // buffer contract as the full path.
+            return unsafe {
+                write_character(
+                    read_state,
+                    diags,
+                    target_value,
+                    buffer_length,
+                    length_or_indicator,
+                    false,
+                )
+            };
+        }
+        if consumed {
+            diags.record_return(SQL_NO_DATA);
+            return SQL_NO_DATA;
+        }
+
+        let value = match cell {
+            None => SqlValue::Null,
+            Some(cell) => match value_from_cell(column_metadata, cell) {
+                Ok(value) => value,
+                Err(error) => {
+                    diags.set(error.sql_state, 0, error.message);
+                    return SQL_ERROR;
                 }
-                if !length_or_indicator.is_null() {
-                    // SAFETY: as above.
-                    unsafe { *length_or_indicator = bytes.len() as SQLLEN };
-                }
-                if let Some(state) = self.cursor.read_state.as_mut() {
-                    state.consumed = true;
-                }
-                if let Some(warning) = conversion.warning {
-                    diags.push(Severity::Warning, warning, 0, "Fractional truncation");
-                    return SQL_SUCCESS_WITH_INFO;
-                }
-                SQL_SUCCESS
+            },
+        };
+        if value == SqlValue::Null {
+            if length_or_indicator.is_null() {
+                diags.set(
+                    SqlState::IndicatorVariableRequired,
+                    0,
+                    "Indicator variable required but not supplied",
+                );
+                return SQL_ERROR;
             }
-            TargetData::Binary(bytes) => {
-                // SAFETY: the caller guarantees the binary target is writable
-                // for `buffer_length` bytes.
-                unsafe {
-                    write_binary(
-                        &mut self.cursor,
-                        diags,
-                        target_value,
-                        buffer_length,
-                        length_or_indicator,
-                        &bytes,
-                        conversion.warning,
-                        fresh,
-                    )
-                }
+            // SAFETY: the caller supplies a writable SQLLEN when non-null.
+            unsafe { *length_or_indicator = SQL_NULL_DATA };
+            *read_state = Some(ReadState {
+                consumed: true,
+                ..ReadState::new(0, target_type)
+            });
+            return SQL_SUCCESS;
+        }
+        let conversion = match convert(&value, column_metadata, target_type, buffer_length) {
+            Ok(conversion) => conversion,
+            Err(error) => {
+                diags.set(error.sql_state, 0, error.message);
+                return SQL_ERROR;
             }
-            TargetData::Char(text) => {
-                // Cache the whole encoded value so a continuation at the same
-                // `BufferLength` slices it instead of re-encoding.
-                if let Some(state) = self.cursor.read_state.as_mut() {
-                    state.encoded = Some(encode_ansi(&text));
-                    state.warning = conversion.warning;
-                    state.validated_buffer_length = buffer_length;
-                    state.length_independent = conversion.length_independent;
-                    state.unit = 1;
-                }
-                // SAFETY: the caller guarantees the character target is writable
-                // for `buffer_length` bytes.
-                unsafe {
-                    write_character(
-                        &mut self.cursor,
-                        diags,
-                        target_value,
-                        buffer_length,
-                        length_or_indicator,
-                        fresh,
-                    )
-                }
-            }
-            TargetData::Wchar(text) => {
-                // Cache the whole UTF-16LE value so a continuation at the same
-                // `BufferLength` slices it instead of re-encoding.
-                let mut encoded = Vec::with_capacity(text.len() * 2);
-                for unit in text.encode_utf16() {
-                    encoded.extend_from_slice(&unit.to_le_bytes());
-                }
-                if let Some(state) = self.cursor.read_state.as_mut() {
-                    state.encoded = Some(encoded);
-                    state.warning = conversion.warning;
-                    state.validated_buffer_length = buffer_length;
-                    state.length_independent = conversion.length_independent;
-                    state.unit = 2;
-                }
-                // SAFETY: as above, with UTF-16LE units.
-                unsafe {
-                    write_character(
-                        &mut self.cursor,
-                        diags,
-                        target_value,
-                        buffer_length,
-                        length_or_indicator,
-                        fresh,
-                    )
-                }
-            }
+        };
+        if fresh {
+            *read_state = Some(ReadState::new(0, target_type));
+        }
+        // SAFETY: forwarded from the caller; the target buffer contract is the
+        // same as the full path.
+        unsafe {
+            write_get_data_conversion(
+                read_state,
+                diags,
+                target_value,
+                buffer_length,
+                length_or_indicator,
+                fresh,
+                conversion,
+            )
         }
     }
 
@@ -1414,7 +1420,7 @@ impl ResultSet {
                 // buffer contract.
                 unsafe {
                     write_binary(
-                        &mut self.cursor,
+                        &mut self.cursor.read_state,
                         diags,
                         target_value,
                         buffer_length,
@@ -2192,6 +2198,110 @@ unsafe fn write_bound_character(
     copied < encoded.len() || buffer_length < unit as SQLLEN
 }
 
+/// Write a converted `SQLGetData` value into the application's target.
+///
+/// # Safety
+///
+/// `target_value` must be writable for the bytes the chosen C target writes
+/// (the C type's size for fixed targets, `buffer_length` for character
+/// targets), and `length_or_indicator` must be null or writable.
+unsafe fn write_get_data_conversion(
+    read_state: &mut Option<ReadState>,
+    diags: &DiagSink,
+    target_value: SQLPOINTER,
+    buffer_length: SQLLEN,
+    length_or_indicator: *mut SQLLEN,
+    fresh: bool,
+    conversion: Conversion,
+) -> SQLRETURN {
+    match conversion.data {
+        TargetData::Fixed(bytes) => {
+            // SAFETY: the caller guarantees the fixed target is writable for
+            // the C type's size, and the pointer was checked non-null.
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value as *mut u8, bytes.len());
+            }
+            if !length_or_indicator.is_null() {
+                // SAFETY: as above.
+                unsafe { *length_or_indicator = bytes.len() as SQLLEN };
+            }
+            if let Some(state) = read_state.as_mut() {
+                state.consumed = true;
+            }
+            if let Some(warning) = conversion.warning {
+                diags.push(Severity::Warning, warning, 0, "Fractional truncation");
+                return SQL_SUCCESS_WITH_INFO;
+            }
+            SQL_SUCCESS
+        }
+        TargetData::Binary(bytes) => {
+            // SAFETY: the caller guarantees the binary target is writable
+            // for `buffer_length` bytes.
+            unsafe {
+                write_binary(
+                    read_state,
+                    diags,
+                    target_value,
+                    buffer_length,
+                    length_or_indicator,
+                    &bytes,
+                    conversion.warning,
+                    fresh,
+                )
+            }
+        }
+        TargetData::Char(text) => {
+            // Cache the whole encoded value so a continuation at the same
+            // `BufferLength` slices it instead of re-encoding.
+            if let Some(state) = read_state.as_mut() {
+                state.encoded = Some(encode_ansi(&text));
+                state.warning = conversion.warning;
+                state.validated_buffer_length = buffer_length;
+                state.length_independent = conversion.length_independent;
+                state.unit = 1;
+            }
+            // SAFETY: the caller guarantees the character target is writable
+            // for `buffer_length` bytes.
+            unsafe {
+                write_character(
+                    read_state,
+                    diags,
+                    target_value,
+                    buffer_length,
+                    length_or_indicator,
+                    fresh,
+                )
+            }
+        }
+        TargetData::Wchar(text) => {
+            // Cache the whole UTF-16LE value so a continuation at the same
+            // `BufferLength` slices it instead of re-encoding.
+            let mut encoded = Vec::with_capacity(text.len() * 2);
+            for unit in text.encode_utf16() {
+                encoded.extend_from_slice(&unit.to_le_bytes());
+            }
+            if let Some(state) = read_state.as_mut() {
+                state.encoded = Some(encoded);
+                state.warning = conversion.warning;
+                state.validated_buffer_length = buffer_length;
+                state.length_independent = conversion.length_independent;
+                state.unit = 2;
+            }
+            // SAFETY: as above, with UTF-16LE units.
+            unsafe {
+                write_character(
+                    read_state,
+                    diags,
+                    target_value,
+                    buffer_length,
+                    length_or_indicator,
+                    fresh,
+                )
+            }
+        }
+    }
+}
+
 /// Copy the next part of an encoded character target and report its
 /// indicator, truncation warning, and consumption.
 ///
@@ -2209,14 +2319,14 @@ unsafe fn write_bound_character(
 /// pair stays whole for the next call; the indicator and `01004` rule still
 /// describe the bytes remaining at the start of the call.
 unsafe fn write_character(
-    cursor: &mut Cursor,
+    read_state: &mut Option<ReadState>,
     diags: &DiagSink,
     target_value: SQLPOINTER,
     buffer_length: SQLLEN,
     length_or_indicator: *mut SQLLEN,
     fresh: bool,
 ) -> SQLRETURN {
-    let Some(state) = cursor.read_state.as_mut() else {
+    let Some(state) = read_state.as_mut() else {
         // The caller always installs the state before dispatching here.
         diags.set(
             SqlState::GeneralError,
@@ -2321,7 +2431,7 @@ unsafe fn write_character(
 /// `01004` marks a call that returned fewer than that.
 #[allow(clippy::too_many_arguments)]
 unsafe fn write_binary(
-    cursor: &mut Cursor,
+    read_state: &mut Option<ReadState>,
     diags: &DiagSink,
     target_value: SQLPOINTER,
     buffer_length: SQLLEN,
@@ -2330,7 +2440,7 @@ unsafe fn write_binary(
     warning: Option<&'static str>,
     fresh: bool,
 ) -> SQLRETURN {
-    let Some(state) = cursor.read_state.as_mut() else {
+    let Some(state) = read_state.as_mut() else {
         diags.set(
             SqlState::GeneralError,
             0,

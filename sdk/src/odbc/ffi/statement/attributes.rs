@@ -35,7 +35,7 @@ pub unsafe extern "system" fn SQLSetCursorName(
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
-                if let Some(return_code) = need_data_gate(&stmt) {
+                if let Some(return_code) = active_phase_gate(&stmt) {
                     return return_code;
                 }
 
@@ -110,7 +110,7 @@ pub unsafe extern "system" fn SQLSetCursorNameW(
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
-                if let Some(return_code) = need_data_gate(&stmt) {
+                if let Some(return_code) = active_phase_gate(&stmt) {
                     return return_code;
                 }
 
@@ -273,7 +273,7 @@ pub unsafe extern "system" fn SQLGetCursorName(
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
-                if let Some(return_code) = need_data_gate(&stmt) {
+                if let Some(return_code) = active_phase_gate(&stmt) {
                     return return_code;
                 }
 
@@ -347,7 +347,7 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
                     return SQL_INVALID_HANDLE;
                 };
                 clear_statement_diags(&stmt);
-                if let Some(return_code) = need_data_gate(&stmt) {
+                if let Some(return_code) = active_phase_gate(&stmt) {
                     return return_code;
                 }
 
@@ -415,6 +415,11 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
                 }
 
                 if !stmt.has_open_cursor() {
+                    // Closing during the streamed phase still discards the
+                    // pending outputs even though there is no cursor to close.
+                    if stmt.has_streamed_phase() || stmt.has_streamed_pending() {
+                        stmt.discard_streamed();
+                    }
                     stmt.diags().set(
                         SqlState::InvalidCursorState,
                         0,
@@ -424,7 +429,11 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
                 }
                 // Closing the cursor returns the statement to its prepared state (with
                 // the prepare-time IRD) or, for a direct execute, to idle.
-                release_cursor(&stmt, &dbc, dbc.env(), stmt_id)
+                let return_code = release_cursor(&stmt, &dbc, dbc.env(), stmt_id);
+                if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
+                    stmt.discard_streamed();
+                }
+                return_code
             })
         },
         String::new,
@@ -460,6 +469,9 @@ pub unsafe extern "system" fn SQLFreeStmt(
 
                 match option {
                     SQL_CLOSE => {
+                        // Closing discards any pending streamed outputs without
+                        // write-back, both with and without an open cursor.
+                        stmt.discard_streamed();
                         // Closing an open cursor releases the sidecar cursor state and
                         // discards pending results; a later SQLFetch finds no open
                         // cursor (`HY010`). A prepared statement keeps its query and
@@ -480,6 +492,9 @@ pub unsafe extern "system" fn SQLFreeStmt(
                     // Release every parameter binding; with nothing bound this still
                     // succeeds. `SQL_DESC_COUNT` of the APD returns to 0.
                     SQL_RESET_PARAMS => {
+                        if let Some(return_code) = streamed_phase_gate(&stmt) {
+                            return return_code;
+                        }
                         stmt.effective_apd().clear_parameters();
                         stmt.ipd().clear_parameters();
                         SQL_SUCCESS
@@ -737,7 +752,7 @@ unsafe fn set_stmt_attr(
         return SQL_INVALID_HANDLE;
     };
     clear_statement_diags(&stmt);
-    if let Some(return_code) = need_data_gate(&stmt) {
+    if let Some(return_code) = active_phase_gate(&stmt) {
         return return_code;
     }
 

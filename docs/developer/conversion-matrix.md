@@ -421,9 +421,12 @@ fixed by the class-local `check_pair`.
   (unknown `ValueType`/`ParameterType`), `HY009` (both value and indicator
   null for input/input-output; an output-only discard is allowed), `HY090`
   (negative length), `HY104` (size/digits). The streamed kinds bind
-  (`SQL_SUCCESS`); at execute a kind-8 input bound buffer is `07007` and the
-  unimplemented streaming slice is `HYC00` after that check (see
-  `docs/test-specs/phase-3/sql-bind-parameter-streamed-kinds.md`). At execute:
+  (`SQL_SUCCESS`) and map to wire `input_output_type` 2/4; at execute a kind-8
+  binding whose indicator is not `SQL_NULL_DATA`, `SQL_DEFAULT_PARAM`,
+  `SQL_DATA_AT_EXEC`, or `SQL_LEN_DATA_AT_EXEC(len)` is `07007` before any
+  request, and the output capability gate is `HYC00` after that check (see
+  `docs/test-specs/phase-3/sql-bind-parameter-streamed-kinds.md` and
+  `docs/test-specs/phase-3/sql-bind-parameter-streamed-output.md`). At execute:
   `SQL_DEFAULT_PARAM`
   is `07S01`; a data-at-
   execution marker defers its value to the final `SQLParamData`; a
@@ -432,11 +435,15 @@ fixed by the class-local `check_pair`.
   is `07006`, a defined-but-deferred pair is `HYC00`. Only after that are
   `22001`/`22003`/`22018`/`22007`/`22008`/`22015` applied. A rejected
   parameter sends no frame and leaves the statement unchanged.
-- **Output write-back.** After a successful execute, an output or
-  input/output binding's value is written back with Matrix 1 (NULL
+- **Output write-back.** After a successful execute, or at the final streamed
+  `SQLParamData` when a streamed-kind binding makes write-back deferred, an
+  output or input/output binding's value is written back with Matrix 1 (NULL
   `SQL_NULL_DATA`, character truncation `01004`, deferred target `HYC00`,
   undefined pair `07006`, whole-digit loss `22003`, fractional truncation
-  `01S07`). See `bind_parameter_execute_output_value` and
+  `01S07`). Streamed parameters are read by `SQLGetData` with the same matrix
+  and read-state continuation; an explicit NULL cell sets `SQL_NULL_DATA`, and
+  an absent record is skipped (no `SQL_NULL_DATA` write-back). See
+  `bind_parameter_execute_output_value` and
   `bind_parameter_execute_input_output_value`.
 
 ## Settled policy

@@ -66,6 +66,25 @@ fn descriptor_need_data_gate(desc: &crate::odbc::descriptor::Descriptor) -> Opti
     Some(SQL_ERROR)
 }
 
+/// The combined phase gate for descriptor operations not in the streamed
+/// whitelist (`SQLCopyDesc`).
+fn descriptor_active_phase_gate(desc: &crate::odbc::descriptor::Descriptor) -> Option<SQLRETURN> {
+    let stmt = associated_statement(desc)?;
+    if !stmt.has_data_at_execution() && !stmt.has_streamed_phase() {
+        return None;
+    }
+    let diags = match desc.kind() {
+        Some(_) => stmt.diags(),
+        None => &desc.diags,
+    };
+    diags.set(
+        SqlState::FunctionSequenceError,
+        0,
+        "Function sequence error: a statement is in SQL_NEED_DATA or has a streamed output parameter available",
+    );
+    Some(SQL_ERROR)
+}
+
 /// Reset the associated statement's `SQL_DIAG_ROW_COUNT` header field for an
 /// implicit descriptor. A descriptor call is a nondiagnostic call on the
 /// statement, so the reference resets the field; an explicit descriptor has no
@@ -1029,10 +1048,10 @@ fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLR
         return SQL_INVALID_HANDLE;
     };
     reset_implicit_statement_row_count(&target);
-    if let Some(return_code) = descriptor_need_data_gate(&source) {
+    if let Some(return_code) = descriptor_active_phase_gate(&source) {
         return return_code;
     }
-    if let Some(return_code) = descriptor_need_data_gate(&target) {
+    if let Some(return_code) = descriptor_active_phase_gate(&target) {
         return return_code;
     }
     target.diags.clear();
