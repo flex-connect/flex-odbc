@@ -26,6 +26,9 @@ const SQL_C_CHAR: SQLSMALLINT = 1;
 const SQL_C_WCHAR: SQLSMALLINT = -8;
 const SQL_DECIMAL: SQLSMALLINT = 3;
 const SQL_NUMERIC: SQLSMALLINT = 2;
+const SQL_C_DEFAULT: SQLSMALLINT = 99;
+const SQL_FLOAT: SQLSMALLINT = 6;
+const SQL_INTERVAL_YEAR: SQLSMALLINT = 101;
 const SQL_TIMESTAMP: SQLSMALLINT = 11;
 const SQL_TYPE_TIMESTAMP: SQLSMALLINT = 93;
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
@@ -39,6 +42,7 @@ const SQL_WVARCHAR: SQLSMALLINT = -9;
 const SQL_INTEGER: SQLSMALLINT = 4;
 const SQL_SMALLINT: SQLSMALLINT = 5;
 const SQL_BIT: SQLSMALLINT = -7;
+const SQL_BINARY: SQLSMALLINT = -2;
 const SQL_VARBINARY: SQLSMALLINT = -3;
 const SQL_GUID: SQLSMALLINT = -11;
 const SQL_INTERVAL_DAY: SQLSMALLINT = 103;
@@ -3720,5 +3724,355 @@ fn bind_parameter_numeric_struct_null_data_binds_a_null() {
         config.reported().contains("1 = NULL"),
         "the mock substitutes NULL: {}",
         config.reported()
+    );
+}
+
+#[test]
+fn bind_parameter_default_c_type_resolves_before_classification() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // SQL_C_DEFAULT on SQL_VARCHAR resolves to SQL_C_CHAR (text), not a
+    // deferred C type of its own.
+    let mut text = Param::char("3");
+    text.value_type = SQL_C_DEFAULT;
+    assert_eq!(
+        text.bind(stmt, SQL_VARCHAR, 20, 0),
+        SQL_SUCCESS,
+        "bind default varchar"
+    );
+    let before = config.reported();
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_C_DEFAULT -> SQL_VARCHAR");
+    let reported = config.reported();
+    assert!(
+        reported[before.len()..].contains("1 = '3'"),
+        "default varchar is sent as text: {}",
+        &reported[before.len()..]
+    );
+
+    // SQL_C_DEFAULT on SQL_INTEGER resolves to SQL_C_SLONG (integer).
+    let mut integer = FixedParam::raw(SQL_C_DEFAULT, &3i32.to_le_bytes());
+    assert_eq!(
+        integer.bind(stmt, SQL_INTEGER, 10, 0),
+        SQL_SUCCESS,
+        "bind default integer"
+    );
+    let before = config.reported();
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_C_DEFAULT -> SQL_INTEGER");
+    let reported = config.reported();
+    assert!(
+        reported[before.len()..].contains("1 = 3"),
+        "default integer is sent as an integer: {}",
+        &reported[before.len()..]
+    );
+}
+
+#[test]
+fn bind_parameter_input_default_unknown_sql_type() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+    let before = config.reported();
+
+    let mut param = FixedParam::raw(SQL_C_DEFAULT, &1i32.to_le_bytes());
+    assert_eq!(
+        param.bind(stmt, 1234, 10, 0),
+        SQL_ERROR,
+        "an unknown ParameterType is rejected at bind"
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY004", "unknown ParameterType");
+    assert_eq!(
+        config.reported(),
+        before,
+        "a bind must not reach the sidecar"
+    );
+}
+
+#[test]
+fn bind_parameter_default_c_type_covers_every_default_target() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // Character SQL targets resolve to SQL_C_CHAR / SQL_C_WCHAR.
+    let mut varchar = Param::char("3");
+    varchar.value_type = SQL_C_DEFAULT;
+    assert_eq!(
+        varchar.bind(stmt, SQL_VARCHAR, 20, 0),
+        SQL_SUCCESS,
+        "bind default varchar"
+    );
+    assert_bound_success(stmt, "SQL_C_DEFAULT -> SQL_VARCHAR");
+
+    let mut wvarchar = Param::wide("3");
+    wvarchar.value_type = SQL_C_DEFAULT;
+    assert_eq!(
+        wvarchar.bind(stmt, SQL_WVARCHAR, 20, 0),
+        SQL_SUCCESS,
+        "bind default wvarchar"
+    );
+    assert_bound_success(stmt, "SQL_C_DEFAULT -> SQL_WVARCHAR");
+
+    // DECIMAL and NUMERIC resolve to SQL_C_CHAR.
+    for parameter_type in [SQL_DECIMAL, SQL_NUMERIC] {
+        let mut exact = Param::char("12.34");
+        exact.value_type = SQL_C_DEFAULT;
+        assert_eq!(
+            exact.bind(stmt, parameter_type, 6, 2),
+            SQL_SUCCESS,
+            "bind default exact numeric {parameter_type}"
+        );
+        assert_bound_success(stmt, &format!("SQL_C_DEFAULT -> {parameter_type}"));
+    }
+
+    // The integer family resolves to its matching C integer width.
+    let integer_cases: [(SQLSMALLINT, Vec<u8>); 4] = [
+        (SQL_INTEGER, 3i32.to_le_bytes().to_vec()),
+        (SQL_SMALLINT, 3i16.to_le_bytes().to_vec()),
+        (SQL_TINYINT, vec![3u8]),
+        (SQL_BIGINT, 3i64.to_le_bytes().to_vec()),
+    ];
+    for (parameter_type, bytes) in integer_cases {
+        let mut param = FixedParam::raw(SQL_C_DEFAULT, &bytes);
+        assert_eq!(
+            param.bind(stmt, parameter_type, 10, 0),
+            SQL_SUCCESS,
+            "bind default integer {parameter_type}"
+        );
+        assert_bound_success(stmt, &format!("SQL_C_DEFAULT -> {parameter_type}"));
+    }
+
+    // Approximate and bit targets resolve to SQL_C_DOUBLE / SQL_C_FLOAT /
+    // SQL_C_BIT.
+    let approximate_cases: [(SQLSMALLINT, Vec<u8>); 3] = [
+        (SQL_DOUBLE, 3.0f64.to_le_bytes().to_vec()),
+        (SQL_FLOAT, 3.0f64.to_le_bytes().to_vec()),
+        (SQL_REAL, 3.0f32.to_le_bytes().to_vec()),
+    ];
+    for (parameter_type, bytes) in approximate_cases {
+        let mut param = FixedParam::raw(SQL_C_DEFAULT, &bytes);
+        assert_eq!(
+            param.bind(stmt, parameter_type, 10, 0),
+            SQL_SUCCESS,
+            "bind default approximate {parameter_type}"
+        );
+        assert_bound_success(stmt, &format!("SQL_C_DEFAULT -> {parameter_type}"));
+    }
+    let mut bit = FixedParam::raw(SQL_C_DEFAULT, &[1u8]);
+    assert_eq!(
+        bit.bind(stmt, SQL_BIT, 1, 0),
+        SQL_SUCCESS,
+        "bind default bit"
+    );
+    assert_bound_success(stmt, "SQL_C_DEFAULT -> SQL_BIT");
+
+    // Datetime targets resolve to their matching C structure.
+    let mut date = FixedParam::date(2024, 2, 29).with_type(SQL_C_DEFAULT);
+    assert_eq!(
+        date.bind(stmt, SQL_TYPE_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind default date"
+    );
+    assert_bound_success(stmt, "SQL_C_DEFAULT -> SQL_TYPE_DATE");
+
+    let mut time = FixedParam::time(10, 30, 0).with_type(SQL_C_DEFAULT);
+    assert_eq!(
+        time.bind(stmt, SQL_TYPE_TIME, 8, 0),
+        SQL_SUCCESS,
+        "bind default time"
+    );
+    assert_bound_success(stmt, "SQL_C_DEFAULT -> SQL_TYPE_TIME");
+
+    let mut timestamp = FixedParam::timestamp(2024, 2, 29, 10, 30, 0, 0).with_type(SQL_C_DEFAULT);
+    assert_eq!(
+        timestamp.bind(stmt, SQL_TYPE_TIMESTAMP, 23, 0),
+        SQL_SUCCESS,
+        "bind default timestamp"
+    );
+    assert_bound_success(stmt, "SQL_C_DEFAULT -> SQL_TYPE_TIMESTAMP");
+
+    // Binary and GUID default targets bind; the mock and samples do not model
+    // a binary parameter literal (HYC00), so the host-local conversion tests
+    // cover their round trips.
+    for parameter_type in [SQL_BINARY, SQL_VARBINARY] {
+        let mut binary = FixedParam::raw(SQL_C_DEFAULT, &[1, 2, 3, 4]);
+        assert_eq!(
+            binary.bind(stmt, parameter_type, 4, 0),
+            SQL_SUCCESS,
+            "bind default binary {parameter_type}"
+        );
+    }
+    let mut guid = FixedParam::raw(SQL_C_DEFAULT, &GUID);
+    assert_eq!(
+        guid.bind(stmt, SQL_GUID, 16, 0),
+        SQL_SUCCESS,
+        "bind default guid"
+    );
+
+    // An interval target resolves to the matching interval C type.
+    let mut interval =
+        FixedParam::interval(SQL_C_INTERVAL_YEAR, 0, [1, 0, 0, 0, 0]).with_type(SQL_C_DEFAULT);
+    assert_eq!(
+        interval.bind(stmt, SQL_INTERVAL_YEAR, 32, 0),
+        SQL_SUCCESS,
+        "bind default interval"
+    );
+    assert_bound_success(stmt, "SQL_C_DEFAULT -> SQL_INTERVAL_YEAR");
+}
+
+#[test]
+fn bind_parameter_character_interval_literal_converts_to_the_target_literal() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut literal = Param::char("INTERVAL '1' YEAR");
+    assert_eq!(
+        literal.bind(stmt, SQL_INTERVAL_YEAR, 32, 0),
+        SQL_SUCCESS,
+        "bind character interval"
+    );
+    let before = config.reported();
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "INTERVAL '1' YEAR -> SQL_INTERVAL_YEAR");
+    let reported = config.reported();
+    assert!(
+        reported[before.len()..].contains("1 = '1'"),
+        "the target literal text rides the text cell: {}",
+        &reported[before.len()..]
+    );
+}
+
+#[test]
+fn bind_parameter_character_interval_overflow_is_22015() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut overflow = Param::char("INTERVAL '123' YEAR(3)");
+    assert_eq!(
+        overflow.bind(stmt, SQL_INTERVAL_YEAR, 32, 0),
+        SQL_SUCCESS,
+        "bind character interval overflow"
+    );
+    assert_bound_rejected(&config, stmt, "22015", "leading precision loss is 22015");
+}
+
+#[test]
+fn bind_parameter_character_interval_invalid_is_22018() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut invalid = Param::char("INTERVAL '1' MONTH");
+    assert_eq!(
+        invalid.bind(stmt, SQL_INTERVAL_YEAR, 32, 0),
+        SQL_SUCCESS,
+        "bind character interval invalid"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22018",
+        "a mismatched qualifier is not a valid interval literal",
+    );
+}
+
+#[test]
+fn bind_parameter_interval_sources_convert_to_character_exact_and_same_class() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // Character target.
+    let mut character = FixedParam::interval(SQL_C_INTERVAL_YEAR, 0, [63, 0, 0, 0, 0]);
+    assert_eq!(
+        character.bind(stmt, SQL_VARCHAR, 2, 0),
+        SQL_SUCCESS,
+        "bind interval -> varchar"
+    );
+    let before = config.reported();
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_C_INTERVAL_YEAR -> SQL_VARCHAR");
+    let reported = config.reported();
+    assert!(
+        reported[before.len()..].contains("1 = '63'"),
+        "interval text: {}",
+        &reported[before.len()..]
+    );
+
+    // Exact numeric target.
+    let mut numeric = FixedParam::interval(SQL_C_INTERVAL_YEAR, 0, [63, 0, 0, 0, 0]);
+    assert_eq!(
+        numeric.bind(stmt, SQL_INTEGER, 2, 0),
+        SQL_SUCCESS,
+        "bind interval -> integer"
+    );
+    let before = config.reported();
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_C_INTERVAL_YEAR -> SQL_INTEGER");
+    let reported = config.reported();
+    assert!(
+        reported[before.len()..].contains("1 = 63"),
+        "interval integer: {}",
+        &reported[before.len()..]
+    );
+
+    // Same-class interval target: the converted value is the target literal
+    // text in the text cell with the interval sql_type.
+    let mut same_class = FixedParam::interval(SQL_C_INTERVAL_YEAR, 0, [63, 0, 0, 0, 0]);
+    assert_eq!(
+        same_class.bind(stmt, SQL_INTERVAL_YEAR, 32, 0),
+        SQL_SUCCESS,
+        "bind interval -> interval"
+    );
+    let before = config.reported();
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_C_INTERVAL_YEAR -> SQL_INTERVAL_YEAR");
+    let reported = config.reported();
+    assert!(
+        reported[before.len()..].contains("1 = '63'"),
+        "same-class interval text: {}",
+        &reported[before.len()..]
     );
 }

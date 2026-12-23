@@ -419,8 +419,8 @@ fn statement_get_data() {
     assert_eq!(get_data_bytes(stmt, 1, SQL_C_TYPE_DATE, 0).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "22007", "invalid temporal text");
 
-    // Interval text converts to SQL_INTERVAL_STRUCT; overflow and invalid text
-    // are 22018.
+    // Interval text converts to SQL_INTERVAL_STRUCT; leading-precision loss is
+    // 22015 and invalid text is 22018.
     positioned(stmt, INTERVAL_QUERY);
     let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_INTERVAL_YEAR, 0);
     assert_eq!(
@@ -435,7 +435,7 @@ fn statement_get_data() {
     );
     positioned(stmt, INTERVAL_OVERFLOW_QUERY);
     assert_eq!(get_data_bytes(stmt, 1, SQL_C_INTERVAL_YEAR, 0).0, SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22018", "interval overflow");
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22015", "interval overflow");
     positioned(stmt, INTERVAL_INVALID_QUERY);
     assert_eq!(get_data_bytes(stmt, 1, SQL_C_INTERVAL_YEAR, 0).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "22018", "invalid interval text");

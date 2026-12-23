@@ -196,15 +196,18 @@ pub(super) fn interval_target(
     input: &InputValue,
     binding: &ParameterBinding,
 ) -> Result<value::Kind, ConvertError> {
+    let target_fields = interval_fields(binding.parameter_type)
+        .ok_or_else(|| ConvertError::restricted("the SQL type is not an interval"))?;
+    if let InputValue::Text(text) = input {
+        return character_interval_target(text, binding, target_fields);
+    }
     let InputValue::Interval(interval) = input else {
         return Err(ConvertError::restricted(
-            "only interval C data can bind to an interval parameter",
+            "only character or interval C data can bind to an interval parameter",
         ));
     };
     let source_fields = interval_fields(interval.value_type)
         .ok_or_else(|| ConvertError::restricted("the C type is not an interval"))?;
-    let target_fields = interval_fields(binding.parameter_type)
-        .ok_or_else(|| ConvertError::restricted("the SQL type is not an interval"))?;
     // The pair check already confined the target to the source's class.
     if source_fields
         .iter()
@@ -251,6 +254,336 @@ pub(super) fn interval_target(
         &slots,
         seconds_precision,
     )))
+}
+
+/// A valid input interval literal before it is checked against the target's
+/// precision.
+struct ParsedLiteral {
+    sign: i16,
+    slots: [u32; 5],
+    fraction_digits: usize,
+    fraction_extra_nonzero: bool,
+}
+
+/// Convert a character interval literal to the target interval SQL type. The
+/// literal's own expressed or implied precision decides validity (`22018`);
+/// a valid literal whose leading field or seconds fraction exceeds the target
+/// precision is `22015`. The success text is the target interval's value form.
+fn character_interval_target(
+    text: &str,
+    binding: &ParameterBinding,
+    target_fields: &[IntervalField],
+) -> Result<value::Kind, ConvertError> {
+    let parsed = parse_input_literal(text, binding.parameter_type, target_fields)?;
+    let leading = parsed.slots[interval_slot(target_fields[0])];
+    if leading.to_string().len() > 2 {
+        return Err(interval_truncation(
+            "the leading field exceeds the target's leading precision",
+        ));
+    }
+    let seconds_precision = if target_fields.contains(&IntervalField::Second) {
+        interval_seconds_precision(binding.decimal_digits)
+    } else {
+        0
+    };
+    if target_fields.contains(&IntervalField::Second)
+        && literal_fraction_exceeds(
+            parsed.slots[4],
+            parsed.fraction_digits,
+            parsed.fraction_extra_nonzero,
+            seconds_precision,
+        )
+    {
+        return Err(interval_truncation(
+            "the seconds fraction is truncated by the target",
+        ));
+    }
+    let mut slots = parsed.slots;
+    if target_fields.contains(&IntervalField::Second) {
+        if seconds_precision < 9 {
+            let unit = 10u32.pow((9 - seconds_precision) as u32);
+            slots[4] = (slots[4] / unit) * unit;
+        }
+    } else {
+        slots[4] = 0;
+    }
+    Ok(value::Kind::Text(render_interval(
+        target_fields,
+        parsed.sign,
+        &slots,
+        seconds_precision,
+    )))
+}
+
+fn invalid_literal() -> ConvertError {
+    ConvertError::invalid_character(
+        "Invalid character value for cast specification: not a valid interval literal",
+    )
+}
+
+fn literal_fraction_exceeds(
+    nanoseconds: u32,
+    digits: usize,
+    extra_nonzero: bool,
+    target_precision: usize,
+) -> bool {
+    if target_precision >= 9 {
+        digits > 9 && extra_nonzero
+    } else {
+        digits > target_precision && interval_fraction_truncated(nanoseconds, target_precision)
+    }
+}
+
+/// Parse the complete strict input grammar `INTERVAL[+|-] 'value' qualifier`.
+/// The qualifier must name the target interval type; leading/trailing blanks
+/// and an inside-quote sign are invalid.
+fn parse_input_literal(
+    text: &str,
+    target_type: SQLSMALLINT,
+    target_fields: &[IntervalField],
+) -> Result<ParsedLiteral, ConvertError> {
+    let bad = invalid_literal;
+    let rest = text.strip_prefix("INTERVAL").ok_or_else(bad)?;
+    let rest = rest.trim_start_matches(' ');
+    let (sign, rest) = if let Some(rest) = rest.strip_prefix('+') {
+        (0, rest)
+    } else if let Some(rest) = rest.strip_prefix('-') {
+        (1, rest)
+    } else {
+        (0, rest)
+    };
+    let rest = rest.trim_start_matches(' ');
+    let rest = rest.strip_prefix('\'').ok_or_else(bad)?;
+    let end = rest.find('\'').ok_or_else(bad)?;
+    let value = &rest[..end];
+    let after = rest[end + 1..].strip_prefix(' ').ok_or_else(bad)?;
+    let qualifier = after.trim_start_matches(' ');
+    let (leading_precision, seconds_precision) =
+        parse_qualifier(qualifier, target_type, target_fields).ok_or_else(bad)?;
+
+    let mut slots = [0u32; 5];
+    let mut rest = value;
+    let mut previous = None;
+    for (index, &field) in target_fields.iter().enumerate() {
+        if let Some(prev) = previous {
+            let separator = interval_separator(prev, field);
+            rest = rest.strip_prefix(separator).ok_or_else(bad)?;
+        }
+        let last = index + 1 == target_fields.len();
+        if last && field == IntervalField::Second {
+            let (seconds, fraction) = match rest.split_once('.') {
+                Some((seconds, fraction)) => (seconds, Some(fraction)),
+                None => (rest, None),
+            };
+            check_digits(seconds, index, leading_precision, bad)?;
+            let seconds_value = seconds.parse::<u32>().map_err(|_| invalid_literal())?;
+            if index > 0 && seconds_value > 59 {
+                return Err(invalid_literal());
+            }
+            slots[3] = seconds_value;
+            let mut fraction_digits = 0usize;
+            let mut extra_nonzero = false;
+            if let Some(fraction) = fraction {
+                if fraction.is_empty()
+                    || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+                    || fraction.len() > seconds_precision
+                {
+                    return Err(invalid_literal());
+                }
+                fraction_digits = fraction.len();
+                let mut nanos = 0u32;
+                for (position, byte) in fraction.bytes().enumerate() {
+                    let digit = u32::from(byte - b'0');
+                    if position < 9 {
+                        nanos = nanos * 10 + digit;
+                    } else if digit != 0 {
+                        extra_nonzero = true;
+                    }
+                }
+                let significant = fraction.len().min(9);
+                for _ in significant..9 {
+                    nanos *= 10;
+                }
+                slots[4] = nanos;
+            }
+            return finish_literal(sign, slots, fraction_digits, extra_nonzero);
+        }
+
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return Err(invalid_literal());
+        }
+        let segment = &rest[..digits];
+        rest = &rest[digits..];
+        check_digits(segment, index, leading_precision, bad)?;
+        let parsed = segment.parse::<u32>().map_err(|_| invalid_literal())?;
+        if index > 0 {
+            let valid = match field {
+                IntervalField::Month => (1..=12).contains(&parsed),
+                IntervalField::Hour => parsed <= 23,
+                IntervalField::Minute | IntervalField::Second => parsed <= 59,
+                IntervalField::Year | IntervalField::Day => true,
+            };
+            if !valid {
+                return Err(invalid_literal());
+            }
+        }
+        slots[interval_slot(field)] = parsed;
+        previous = Some(field);
+    }
+    if !rest.is_empty() {
+        return Err(invalid_literal());
+    }
+    finish_literal(sign, slots, 0, false)
+}
+
+fn finish_literal(
+    sign: i16,
+    slots: [u32; 5],
+    fraction_digits: usize,
+    fraction_extra_nonzero: bool,
+) -> Result<ParsedLiteral, ConvertError> {
+    let nonzero = slots.iter().any(|&value| value != 0) || fraction_extra_nonzero;
+    Ok(ParsedLiteral {
+        sign: if nonzero { sign } else { 0 },
+        slots,
+        fraction_digits,
+        fraction_extra_nonzero,
+    })
+}
+
+fn check_digits(
+    segment: &str,
+    index: usize,
+    leading_precision: usize,
+    bad: fn() -> ConvertError,
+) -> Result<(), ConvertError> {
+    if segment.is_empty() || !segment.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(bad());
+    }
+    if index == 0 {
+        if segment.len() > leading_precision {
+            return Err(bad());
+        }
+    } else if segment.len() > 2 {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+/// Parse the qualifier and return its literal leading and seconds precision.
+fn parse_qualifier(
+    qualifier: &str,
+    target_type: SQLSMALLINT,
+    target_fields: &[IntervalField],
+) -> Option<(usize, usize)> {
+    let (field, rest) = parse_field_name(qualifier)?;
+    let (parameters, tail) = take_parenthesized(rest)?;
+    if field == IntervalField::Second {
+        if !tail.is_empty() {
+            return None;
+        }
+        let (leading, seconds) = parse_second_parameters(parameters)?;
+        if target_fields != [IntervalField::Second] || interval_type(target_type) != Some(6) {
+            return None;
+        }
+        return Some((leading.unwrap_or(2), seconds.unwrap_or(6)));
+    }
+    let leading = match parameters {
+        Some(parameters) => Some(parse_one_number(parameters)?),
+        None => None,
+    };
+    if tail.is_empty() {
+        if target_fields != [field] {
+            return None;
+        }
+        return Some((
+            leading.unwrap_or(2),
+            if target_fields.contains(&IntervalField::Second) {
+                6
+            } else {
+                0
+            },
+        ));
+    }
+    let tail = tail.strip_prefix(" TO ")?;
+    let (last, last_rest) = parse_field_name(tail)?;
+    let (last_parameters, last_tail) = take_parenthesized(last_rest)?;
+    if !last_tail.is_empty() {
+        return None;
+    }
+    let seconds = if last == IntervalField::Second {
+        match last_parameters {
+            Some(parameters) => Some(parse_one_number(parameters)?),
+            None => None,
+        }
+    } else {
+        if last_parameters.is_some() {
+            return None;
+        }
+        None
+    };
+    if target_fields.first() != Some(&field) || target_fields.last() != Some(&last) {
+        return None;
+    }
+    let seconds = if target_fields.contains(&IntervalField::Second) {
+        seconds.unwrap_or(6)
+    } else {
+        0
+    };
+    Some((leading.unwrap_or(2), seconds))
+}
+
+fn parse_field_name(text: &str) -> Option<(IntervalField, &str)> {
+    for (name, field) in [
+        ("YEAR", IntervalField::Year),
+        ("MONTH", IntervalField::Month),
+        ("DAY", IntervalField::Day),
+        ("HOUR", IntervalField::Hour),
+        ("MINUTE", IntervalField::Minute),
+        ("SECOND", IntervalField::Second),
+    ] {
+        if let Some(rest) = text.strip_prefix(name) {
+            if rest.starts_with(|character: char| character.is_ascii_alphabetic()) {
+                continue;
+            }
+            return Some((field, rest));
+        }
+    }
+    None
+}
+
+fn take_parenthesized(text: &str) -> Option<(Option<&str>, &str)> {
+    let Some(rest) = text.strip_prefix('(') else {
+        return Some((None, text));
+    };
+    let close = rest.find(')')?;
+    Some((Some(&rest[..close]), &rest[close + 1..]))
+}
+
+fn parse_one_number(text: &str) -> Option<usize> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+fn parse_second_parameters(parameters: Option<&str>) -> Option<(Option<usize>, Option<usize>)> {
+    let Some(parameters) = parameters else {
+        return Some((None, None));
+    };
+    match parameters.split_once(',') {
+        Some((leading, seconds)) => {
+            if seconds.contains(',') {
+                return None;
+            }
+            Some((
+                Some(parse_one_number(leading)?),
+                Some(parse_one_number(seconds)?),
+            ))
+        }
+        None => Some((Some(parse_one_number(parameters)?), None)),
+    }
 }
 
 /// The target's seconds precision: `DecimalDigits` when set, else the default

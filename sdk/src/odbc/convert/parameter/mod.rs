@@ -7,14 +7,17 @@
 //! unbound number is omitted from the request.
 //!
 //! Character C data (`SQL_C_CHAR`/`SQL_C_WCHAR`) converts to the exact-numeric,
-//! timestamp, and binary SQL targets, and this module also implements the
-//! date/time targets from character and temporal C sources,
+//! timestamp, binary, and interval SQL targets (the interval literal grammar
+//! produces the target literal text with `22015`/`22018`), and this module also
+//! implements the date/time targets from character and temporal C sources,
 //! approximate-to-exact numeric, binary values, the `SQL_C_NUMERIC`
 //! `SQL_NUMERIC_STRUCT` source for every pair its C-to-SQL table defines, and
 //! the `SQL_C_GUID` `SQLGUID` source for the six character targets and
 //! `SQL_GUID`. The interval C sources (`SQL_C_INTERVAL_*`) decode the 28-byte
 //! `SQL_INTERVAL_STRUCT` and convert to the character, single-field exact
-//! numeric, and same-class interval targets. The C source family selects the
+//! numeric, and same-class interval targets. `SQL_C_DEFAULT` resolves to the
+//! bound SQL type's default C type before classification, for input,
+//! input/output, and output write-back. The C source family selects the
 //! governing C-to-SQL table: an undefined pair is `07006` and a
 //! defined-but-deferred pair is `HYC00`, both before any value or length state.
 
@@ -30,19 +33,19 @@ use super::ConvertError;
 use super::guid;
 use super::interval::interval_type;
 use super::types::{
-    CType, SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DATE,
-    SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID, SQL_C_LONG, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SHORT,
-    SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TIME, SQL_C_TIMESTAMP, SQL_C_TINYINT,
-    SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT, SQL_C_ULONG,
-    SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR, SQL_CHAR, SQL_DATE, SQL_DECIMAL, SQL_DOUBLE,
-    SQL_FLOAT, SQL_GUID, SQL_INTEGER, SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL,
-    SQL_SMALLINT, SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME,
+    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DATE,
+    SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID, SQL_C_LONG, SQL_C_NUMERIC, SQL_C_SBIGINT,
+    SQL_C_SHORT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TIME, SQL_C_TIMESTAMP,
+    SQL_C_TINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT,
+    SQL_C_ULONG, SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR, SQL_CHAR, SQL_DATE, SQL_DECIMAL,
+    SQL_DOUBLE, SQL_FLOAT, SQL_GUID, SQL_INTEGER, SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC,
+    SQL_REAL, SQL_SMALLINT, SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME,
     SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
-    descriptor_c_type_size,
+    SqlType,
 };
 use super::value::{integer_in_range, valid_date, valid_time, valid_timestamp};
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
-use crate::odbc::descriptor::{ColumnBinding, NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding};
+use crate::odbc::descriptor::{ColumnBinding, ParameterBinding};
 use crate::odbc::{
     SQL_DATA_AT_EXEC, SQL_DEFAULT_PARAM, SQL_LEN_DATA_AT_EXEC_OFFSET, SQL_NTS, SQL_NULL_DATA,
     SQL_PARAM_INPUT, SQL_PARAM_INPUT_OUTPUT, SQL_PARAM_INPUT_OUTPUT_STREAM, SQL_PARAM_OUTPUT,
@@ -398,15 +401,32 @@ fn pair_is_deferred(source: SourceFamily, target: TargetFamily) -> bool {
         // `SQL_C_DEFAULT` and the identifiers the bind gate let through stay
         // deferred.
         SourceFamily::Default => true,
-        SourceFamily::Character => target == TargetFamily::Interval,
         SourceFamily::ExactNumeric => target == TargetFamily::Interval,
         _ => false,
     }
 }
 
+/// Resolve `SQL_C_DEFAULT` to the bound SQL type's default C type before the
+/// family classification. An SQL type with no default C type stays `HYC00`.
+fn resolve_value_type(
+    value_type: SQLSMALLINT,
+    parameter_type: SQLSMALLINT,
+) -> Result<SQLSMALLINT, ConvertError> {
+    if value_type != SQL_C_DEFAULT {
+        return Ok(value_type);
+    }
+    let sql_type = SqlType::try_from(parameter_type).map_err(|_| {
+        ConvertError::unsupported(format!(
+            "Optional feature not implemented: SQL type {parameter_type} has no default C type"
+        ))
+    })?;
+    Ok(sql_type.default_c_type() as SQLSMALLINT)
+}
+
 /// The family check precedes every value and length state: an undefined pair is
 /// `07006` and a defined-but-deferred pair is `HYC00`.
 fn check_pair(value_type: SQLSMALLINT, parameter_type: SQLSMALLINT) -> Result<(), ConvertError> {
+    let value_type = resolve_value_type(value_type, parameter_type)?;
     let source = source_family(value_type);
     let target = target_family(parameter_type);
     // A single-field interval boundary decides the cross-family pairs: an
@@ -457,18 +477,14 @@ pub unsafe fn bound_column_value(
     binding: &ColumnBinding,
     sql_type: SQLSMALLINT,
     column_size: SQLLEN,
+    target_decimal_digits: SQLLEN,
+    source_precision: SQLLEN,
+    source_scale: SQLLEN,
 ) -> Result<Cell, ConvertError> {
-    // A bound column has no APD source precision or scale, so a
-    // `SQL_C_NUMERIC` value is not converted on the `SQLSetPos` UPDATE input
-    // path; the pair stays deferred (`HYC00`).
-    if binding.target_type == SQL_C_NUMERIC {
-        return Err(ConvertError::unsupported(
-            "SQL_C_NUMERIC bound-column input is not implemented",
-        ));
-    }
+    let value_type = resolve_value_type(binding.target_type, sql_type)?;
     let local_indicator: SQLLEN;
     let indicator = if binding.indicator == 0 {
-        local_indicator = match binding.target_type {
+        local_indicator = match value_type {
             SQL_C_CHAR | SQL_C_WCHAR => SQLLEN::from(SQL_NTS),
             _ => 0,
         };
@@ -477,16 +493,16 @@ pub unsafe fn bound_column_value(
         binding.indicator
     };
     let parameter = ParameterBinding {
-        value_type: binding.target_type,
+        value_type,
         parameter_type: sql_type,
         parameter_kind: SQL_PARAM_INPUT,
         value: binding.target_value,
         buffer_length: binding.buffer_length,
         indicator,
         column_size,
-        decimal_digits: 0,
-        source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
-        source_scale: 0,
+        decimal_digits: target_decimal_digits,
+        source_precision,
+        source_scale,
     };
     // SAFETY: forwarded from the caller; the binding contract covers the read.
     let input = unsafe { read_input(&parameter)? };
@@ -809,7 +825,8 @@ unsafe fn input_from_bytes(
     binding: &ParameterBinding,
     bytes: &[u8],
 ) -> Result<InputValue, ConvertError> {
-    let input = match binding.value_type {
+    let value_type = resolve_value_type(binding.value_type, binding.parameter_type)?;
+    let input = match value_type {
         SQL_C_CHAR => InputValue::Text(decode_ansi(bytes)),
         SQL_C_WCHAR => {
             let units: Vec<u16> = bytes
@@ -909,7 +926,7 @@ unsafe fn input_from_bytes(
             }
             let mut raw = [0u8; INTERVAL_STRUCT_LEN];
             raw.copy_from_slice(&bytes[..INTERVAL_STRUCT_LEN]);
-            InputValue::Interval(decode_interval(&raw, binding.value_type))
+            InputValue::Interval(decode_interval(&raw, value_type))
         }
         other => {
             return Err(ConvertError::unsupported(format!(
@@ -942,9 +959,10 @@ unsafe fn fixed<T: Copy>(bytes: &[u8]) -> Result<T, ConvertError> {
 /// [`bound_column_value`] applies for a bound column.
 #[allow(clippy::too_many_lines)]
 unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, ConvertError> {
+    let value_type = resolve_value_type(binding.value_type, binding.parameter_type)?;
     let local_indicator: SQLLEN;
     let indicator = if binding.indicator == 0 {
-        local_indicator = match binding.value_type {
+        local_indicator = match value_type {
             SQL_C_CHAR | SQL_C_WCHAR => SQLLEN::from(SQL_NTS),
             _ => 0,
         };
@@ -980,7 +998,7 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
         ));
     }
 
-    let input = match binding.value_type {
+    let input = match value_type {
         SQL_C_CHAR => {
             // SAFETY: forwarded from the caller.
             let bytes = unsafe { character_bytes(pointer, indicator, binding.buffer_length, 1)? };
@@ -1098,7 +1116,7 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
             unsafe {
                 std::ptr::copy_nonoverlapping(pointer, bytes.as_mut_ptr(), INTERVAL_STRUCT_LEN);
             }
-            InputValue::Interval(decode_interval(&bytes, binding.value_type))
+            InputValue::Interval(decode_interval(&bytes, value_type))
         }
         other => {
             return Err(ConvertError::unsupported(format!(
@@ -1144,6 +1162,11 @@ fn convert(
     binding: &ParameterBinding,
 ) -> Result<Converted, ConvertError> {
     check_pair(binding.value_type, binding.parameter_type)?;
+    let resolved = resolve_value_type(binding.value_type, binding.parameter_type)?;
+    let binding = &ParameterBinding {
+        value_type: resolved,
+        ..*binding
+    };
     let Some(input) = input else {
         return Ok(Converted::plain(Cell {
             null: true,
@@ -1234,10 +1257,10 @@ pub fn requires_output_capability(binding: &ParameterBinding) -> bool {
 /// buffers, honoring each binding's C type and `BufferLength`.
 ///
 /// A returned number with no output-capable binding is ignored. A NULL or
-/// absent value sets `SQL_NULL_DATA` and leaves the data buffer untouched. A
-/// known-but-deferred C target is `HYC00`; the remaining conversion states are
-/// the SQLGetData SQL-to-C matrix (`07006`, `22003`, `01S07`, `01004`). The
-/// return is `Ok(Some(sql_state))` for a warning (`01S07` or `01004`).
+/// absent value sets `SQL_NULL_DATA` and leaves the data buffer untouched. The
+/// conversion states are the SQLGetData SQL-to-C matrix (`07006`, `HYC00` for a
+/// defined-but-deferred pair, `22003`, `01S07`, `01004`). The return is
+/// `Ok(Some(sql_state))` for a warning (`01S07` or `01004`).
 ///
 /// # Safety
 ///
@@ -1287,18 +1310,6 @@ pub unsafe fn write_output_parameters(
             continue;
         }
 
-        // A C target with no SQL-to-C output row is deferred: the bind gate
-        // accepts it, so it is `HYC00` rather than the `HY003` an unknown
-        // identifier would earn.
-        if !CType::try_from(binding.value_type).is_ok_and(CType::is_character)
-            && descriptor_c_type_size(binding.value_type).is_none()
-        {
-            return Err(ConvertError::unsupported(format!(
-                "output parameter C type {} is not implemented",
-                binding.value_type
-            )));
-        }
-
         let Some(cell) = output.value.as_ref() else {
             // The NULL check above handles `value: None`; reaching here means
             // the sidecar sent a non-NULL cell with no typed value.
@@ -1328,8 +1339,7 @@ pub unsafe fn write_output_parameters(
             super::TargetData::Fixed(bytes) => {
                 if binding.value != 0 {
                     // SAFETY: the binding contract makes a fixed target writable
-                    // for the C type's size; the gate above excluded variable
-                    // targets other than the two character forms.
+                    // for the C type's size.
                     unsafe {
                         std::ptr::copy_nonoverlapping(
                             bytes.as_ptr(),
@@ -1372,12 +1382,26 @@ pub unsafe fn write_output_parameters(
                     )
                 }
             }
-            // The deferred-target gate above rejects the binary target.
-            super::TargetData::Binary(_) => {
-                return Err(ConvertError::unsupported(format!(
-                    "output parameter C type {} is not implemented",
-                    binding.value_type
-                )));
+            super::TargetData::Binary(bytes) => {
+                let capacity = usize::try_from(binding.buffer_length.max(0)).unwrap_or(0);
+                let copied = capacity.min(bytes.len());
+                if copied > 0 && binding.value != 0 {
+                    // SAFETY: the binding contract makes the output buffer
+                    // writable for `BufferLength` bytes.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            bytes.as_ptr(),
+                            binding.value as *mut u8,
+                            copied,
+                        );
+                    }
+                }
+                if !indicator.is_null() {
+                    // SAFETY: the indicator is writable under the binding
+                    // contract.
+                    unsafe { *indicator = bytes.len() as SQLLEN };
+                }
+                binding.value != 0 && copied < bytes.len()
             }
         };
 
@@ -1475,9 +1499,12 @@ mod tests {
         SQL_C_INTERVAL_DAY_TO_SECOND, SQL_C_INTERVAL_HOUR, SQL_C_INTERVAL_HOUR_TO_MINUTE,
         SQL_C_INTERVAL_HOUR_TO_SECOND, SQL_C_INTERVAL_MINUTE, SQL_C_INTERVAL_MINUTE_TO_SECOND,
         SQL_C_INTERVAL_MONTH, SQL_C_INTERVAL_SECOND, SQL_C_INTERVAL_YEAR,
-        SQL_C_INTERVAL_YEAR_TO_MONTH, SQL_INTERVAL_DAY, SQL_INTERVAL_DAY_TO_MINUTE,
-        SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_SECOND, SQL_INTERVAL_YEAR,
+        SQL_C_INTERVAL_YEAR_TO_MONTH, SQL_INTERVAL_DAY, SQL_INTERVAL_DAY_TO_HOUR,
+        SQL_INTERVAL_DAY_TO_MINUTE, SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_HOUR_TO_MINUTE,
+        SQL_INTERVAL_HOUR_TO_SECOND, SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_MONTH,
+        SQL_INTERVAL_SECOND, SQL_INTERVAL_YEAR, SQL_INTERVAL_YEAR_TO_MONTH,
     };
+    use super::super::types::{SQL_INTERVAL_HOUR, SQL_INTERVAL_MINUTE};
     use super::*;
 
     /// The `SQLGUID` bytes from the spec's worked example: `Data1`/`Data2`/
@@ -1504,7 +1531,7 @@ mod tests {
             indicator: 0,
             column_size: 0,
             decimal_digits: 0,
-            source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+            source_precision: crate::odbc::descriptor::NUMERIC_SOURCE_PRECISION_DEFAULT,
             source_scale: 0,
         }
     }
@@ -1782,15 +1809,6 @@ mod tests {
 
     #[test]
     fn unsupported_c_types_and_data_at_execution_are_unimplemented() {
-        // `SQL_C_DEFAULT` is a known C type whose conversion this slice still
-        // defers.
-        let mut value: i32 = 7;
-        let mut indicator: SQLLEN = 0;
-        let mut apd = binding(super::super::types::SQL_C_DEFAULT, SQL_INTEGER);
-        apd.value = (&mut value as *mut i32) as usize;
-        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
-        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
-
         let mut data_at_exec: SQLLEN = SQL_DATA_AT_EXEC;
         let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
         apd.indicator = (&mut data_at_exec as *mut SQLLEN) as usize;
@@ -2487,6 +2505,432 @@ mod tests {
             );
             assert_eq!(indicator, expected.len() as SQLLEN, "C type {value_type}");
         }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn sql_c_default_resolves_to_the_bound_sql_type_default_c_type() {
+        let mut text = b"3\0".to_vec();
+        let mut indicator: SQLLEN = 1;
+        let mut apd = byte_binding(&mut text, &mut indicator, SQL_C_DEFAULT, SQL_VARCHAR);
+        apd.column_size = 20;
+        assert_eq!(
+            materialize_one(apd).expect("varchar default"),
+            value::Kind::Text("3".to_owned())
+        );
+
+        let mut wide = wide_bytes("3");
+        wide.extend_from_slice(&[0, 0]);
+        let mut indicator: SQLLEN = 2;
+        let mut apd = byte_binding(&mut wide, &mut indicator, SQL_C_DEFAULT, SQL_WVARCHAR);
+        apd.column_size = 20;
+        assert_eq!(
+            materialize_one(apd).expect("wvarchar default"),
+            value::Kind::Text("3".to_owned())
+        );
+
+        let mut small: i16 = 3;
+        let mut indicator: SQLLEN = 0;
+        let apd = struct_binding(&mut small, &mut indicator, SQL_C_DEFAULT, SQL_SMALLINT);
+        assert_eq!(
+            materialize_one(apd).expect("smallint default"),
+            value::Kind::Integer(3)
+        );
+
+        let mut tiny: i8 = 3;
+        let mut indicator: SQLLEN = 0;
+        let apd = struct_binding(&mut tiny, &mut indicator, SQL_C_DEFAULT, SQL_TINYINT);
+        assert_eq!(
+            materialize_one(apd).expect("tinyint default"),
+            value::Kind::Integer(3)
+        );
+
+        let mut big: i64 = 3;
+        let mut indicator: SQLLEN = 0;
+        let apd = struct_binding(&mut big, &mut indicator, SQL_C_DEFAULT, SQL_BIGINT);
+        assert_eq!(
+            materialize_one(apd).expect("bigint default"),
+            value::Kind::Integer(3)
+        );
+
+        for (sql_type, expected) in [(SQL_DECIMAL, "12.34"), (SQL_NUMERIC, "12.34")] {
+            let mut decimal = expected.as_bytes().to_vec();
+            decimal.push(0);
+            let mut indicator: SQLLEN = expected.len() as SQLLEN;
+            let mut apd = byte_binding(&mut decimal, &mut indicator, SQL_C_DEFAULT, sql_type);
+            apd.column_size = 6;
+            apd.decimal_digits = 2;
+            assert_eq!(
+                materialize_one(apd).expect("decimal default"),
+                value::Kind::DecimalValue(DecimalValue {
+                    unscaled: 1_234,
+                    scale: 2,
+                    unscaled_be: Vec::new(),
+                })
+            );
+        }
+
+        let mut real: f32 = 3.0;
+        let mut indicator: SQLLEN = 0;
+        let apd = struct_binding(&mut real, &mut indicator, SQL_C_DEFAULT, SQL_REAL);
+        assert_eq!(
+            materialize_one(apd).expect("real default"),
+            value::Kind::DoubleValue(3.0)
+        );
+
+        for sql_type in [SQL_FLOAT, SQL_DOUBLE] {
+            let mut double: f64 = 3.0;
+            let mut indicator: SQLLEN = 0;
+            let apd = struct_binding(&mut double, &mut indicator, SQL_C_DEFAULT, sql_type);
+            assert_eq!(
+                materialize_one(apd).expect("approximate default"),
+                value::Kind::DoubleValue(3.0)
+            );
+        }
+
+        let mut bit = [1u8];
+        let mut indicator: SQLLEN = 0;
+        let apd = byte_binding(&mut bit, &mut indicator, SQL_C_DEFAULT, SQL_BIT);
+        assert_eq!(
+            materialize_one(apd).expect("bit default"),
+            value::Kind::Bit(true)
+        );
+
+        for sql_type in [SQL_BINARY, SQL_VARBINARY] {
+            let mut binary = [1u8, 2, 3, 4];
+            let mut indicator: SQLLEN = 4;
+            let mut apd = byte_binding(&mut binary, &mut indicator, SQL_C_DEFAULT, sql_type);
+            apd.column_size = 4;
+            assert_eq!(
+                materialize_one(apd).expect("binary default"),
+                value::Kind::Binary(vec![1, 2, 3, 4])
+            );
+        }
+
+        let mut date = DateStruct {
+            year: 2024,
+            month: 2,
+            day: 29,
+        };
+        let mut indicator: SQLLEN = 0;
+        let apd = struct_binding(&mut date, &mut indicator, SQL_C_DEFAULT, SQL_TYPE_DATE);
+        assert_eq!(
+            materialize_one(apd).expect("date default"),
+            value::Kind::Date(DateValue {
+                year: 2024,
+                month: 2,
+                day: 29,
+            })
+        );
+
+        let mut time = TimeStruct {
+            hour: 10,
+            minute: 30,
+            second: 0,
+        };
+        let mut indicator: SQLLEN = 0;
+        let apd = struct_binding(&mut time, &mut indicator, SQL_C_DEFAULT, SQL_TYPE_TIME);
+        assert_eq!(
+            materialize_one(apd).expect("time default"),
+            value::Kind::Time(TimeValue {
+                hour: 10,
+                minute: 30,
+                second: 0,
+                nanosecond: 0,
+            })
+        );
+
+        let mut timestamp = TimestampStruct {
+            year: 2024,
+            month: 2,
+            day: 29,
+            hour: 10,
+            minute: 30,
+            second: 0,
+            fraction: 0,
+        };
+        let mut indicator: SQLLEN = 0;
+        let apd = struct_binding(
+            &mut timestamp,
+            &mut indicator,
+            SQL_C_DEFAULT,
+            SQL_TYPE_TIMESTAMP,
+        );
+        assert_eq!(
+            materialize_one(apd).expect("timestamp default"),
+            value::Kind::Timestamp(TimestampValue {
+                year: 2024,
+                month: 2,
+                day: 29,
+                hour: 10,
+                minute: 30,
+                second: 0,
+                nanosecond: 0,
+            })
+        );
+
+        let mut guid = GUID_STRUCT;
+        let mut indicator: SQLLEN = 16;
+        let mut apd = byte_binding(&mut guid, &mut indicator, SQL_C_DEFAULT, SQL_GUID);
+        apd.column_size = 16;
+        assert_eq!(
+            materialize_one(apd).expect("guid default"),
+            value::Kind::Binary(GUID_CANONICAL.to_vec())
+        );
+
+        let mut interval = interval_struct(1, 0, [1, 0, 0, 0, 0]);
+        let mut indicator: SQLLEN = 28;
+        let apd = byte_binding(
+            &mut interval,
+            &mut indicator,
+            SQL_C_DEFAULT,
+            SQL_INTERVAL_YEAR,
+        );
+        assert_eq!(
+            materialize_one(apd).expect("interval default"),
+            value::Kind::Text("1".to_owned())
+        );
+
+        let mut unknown = [1u8];
+        let mut indicator: SQLLEN = 0;
+        let apd = byte_binding(&mut unknown, &mut indicator, SQL_C_DEFAULT, 1234);
+        assert_eq!(
+            materialize_one(apd).unwrap_err().sql_state,
+            "HYC00",
+            "an SQL type with no default C type"
+        );
+    }
+
+    #[test]
+    fn output_write_back_gate_defers_to_the_sql_to_c_matrix() {
+        fn output(kind: value::Kind) -> [OutputParameter; 1] {
+            [OutputParameter {
+                number: 1,
+                value: Some(Cell {
+                    null: false,
+                    value: Some(Value { kind: Some(kind) }),
+                }),
+            }]
+        }
+
+        // SQL_C_BINARY.
+        let mut binary = [0u8; 4];
+        let mut indicator: SQLLEN = 0;
+        let mut apd = byte_binding(&mut binary, &mut indicator, SQL_C_BINARY, SQL_VARBINARY);
+        apd.parameter_kind = SQL_PARAM_OUTPUT;
+        let outputs = output(value::Kind::Binary(vec![1, 2, 3, 4]));
+        // SAFETY: the buffers above outlive the call.
+        assert_eq!(
+            unsafe { write_output_parameters(&[(1, apd)], &outputs) }.expect("binary output"),
+            None
+        );
+        assert_eq!(binary, [1, 2, 3, 4]);
+        assert_eq!(indicator, 4);
+
+        // SQL_C_NUMERIC writes the 19-byte SQL_NUMERIC_STRUCT.
+        let mut numeric = [0xAAu8; 19];
+        let mut indicator: SQLLEN = 0;
+        let mut apd = byte_binding(&mut numeric, &mut indicator, SQL_C_NUMERIC, SQL_INTEGER);
+        apd.parameter_kind = SQL_PARAM_OUTPUT;
+        let outputs = output(value::Kind::Integer(7));
+        // SAFETY: the buffers above outlive the call.
+        assert_eq!(
+            unsafe { write_output_parameters(&[(1, apd)], &outputs) }.expect("numeric output"),
+            None
+        );
+        assert_eq!(indicator, 19);
+        assert_eq!(&numeric[..4], &[1, 0, 1, 7]);
+
+        // SQL_C_GUID writes the 16-byte SQLGUID struct.
+        let mut guid = [0xAAu8; 16];
+        let mut indicator: SQLLEN = 0;
+        let mut apd = byte_binding(&mut guid, &mut indicator, SQL_C_GUID, SQL_GUID);
+        apd.parameter_kind = SQL_PARAM_OUTPUT;
+        let outputs = output(value::Kind::Binary(GUID_CANONICAL.to_vec()));
+        // SAFETY: the buffers above outlive the call.
+        assert_eq!(
+            unsafe { write_output_parameters(&[(1, apd)], &outputs) }.expect("guid output"),
+            None
+        );
+        assert_eq!(guid, GUID_STRUCT);
+        assert_eq!(indicator, 16);
+
+        // An interval C target writes the 28-byte SQL_INTERVAL_STRUCT.
+        let mut interval = [0u8; 28];
+        let mut indicator: SQLLEN = 0;
+        let mut apd = byte_binding(
+            &mut interval,
+            &mut indicator,
+            SQL_C_INTERVAL_YEAR,
+            SQL_VARCHAR,
+        );
+        apd.parameter_kind = SQL_PARAM_OUTPUT;
+        let outputs = output(value::Kind::Text("INTERVAL '63' YEAR".to_owned()));
+        // SAFETY: the buffers above outlive the call.
+        assert_eq!(
+            unsafe { write_output_parameters(&[(1, apd)], &outputs) }.expect("interval output"),
+            None
+        );
+        assert_eq!(interval, interval_struct(1, 0, [63, 0, 0, 0, 0]));
+        assert_eq!(indicator, 28);
+
+        // SQL_C_DEFAULT resolves to the bound SQL type's default C type.
+        let mut integer = [0u8; 4];
+        let mut indicator: SQLLEN = 0;
+        let mut apd = byte_binding(&mut integer, &mut indicator, SQL_C_DEFAULT, SQL_INTEGER);
+        apd.parameter_kind = SQL_PARAM_OUTPUT;
+        let outputs = output(value::Kind::Integer(7));
+        // SAFETY: the buffers above outlive the call.
+        assert_eq!(
+            unsafe { write_output_parameters(&[(1, apd)], &outputs) }.expect("default output"),
+            None
+        );
+        assert_eq!(integer, 7i32.to_ne_bytes());
+        assert_eq!(indicator, 4);
+
+        let mut text = [0u8; 8];
+        let mut indicator: SQLLEN = 0;
+        let mut apd = byte_binding(&mut text, &mut indicator, SQL_C_DEFAULT, SQL_VARCHAR);
+        apd.buffer_length = text.len() as SQLLEN;
+        apd.parameter_kind = SQL_PARAM_OUTPUT;
+        let outputs = output(value::Kind::Text("hi".to_owned()));
+        // SAFETY: the buffers above outlive the call.
+        assert_eq!(
+            unsafe { write_output_parameters(&[(1, apd)], &outputs) }.expect("default char output"),
+            None
+        );
+        assert_eq!(&text[..3], b"hi\0");
+        assert_eq!(indicator, 2);
+
+        // A defined-but-deferred pair is HYC00.
+        let mut interval = [0u8; 28];
+        let mut indicator: SQLLEN = 0;
+        let mut apd = byte_binding(
+            &mut interval,
+            &mut indicator,
+            SQL_C_INTERVAL_YEAR,
+            SQL_INTEGER,
+        );
+        apd.parameter_kind = SQL_PARAM_OUTPUT;
+        let outputs = output(value::Kind::Integer(7));
+        // SAFETY: the buffer is sized for the interval target.
+        assert_eq!(
+            unsafe { write_output_parameters(&[(1, apd)], &outputs) }
+                .expect_err("deferred pair")
+                .sql_state,
+            "HYC00"
+        );
+
+        // A pair the SQL-to-C matrix does not define is 07006.
+        let mut guid = [0u8; 16];
+        let mut indicator: SQLLEN = 0;
+        let mut apd = byte_binding(&mut guid, &mut indicator, SQL_C_GUID, SQL_INTEGER);
+        apd.parameter_kind = SQL_PARAM_OUTPUT;
+        let outputs = output(value::Kind::Integer(7));
+        // SAFETY: the buffer is sized for the GUID target.
+        assert_eq!(
+            unsafe { write_output_parameters(&[(1, apd)], &outputs) }
+                .expect_err("undefined pair")
+                .sql_state,
+            "07006"
+        );
+    }
+
+    #[test]
+    fn sqlsetpos_bound_column_numeric_uses_ard_precision_and_scale() {
+        fn column(
+            target_type: SQLSMALLINT,
+            value: usize,
+            buffer_length: SQLLEN,
+            indicator: usize,
+        ) -> ColumnBinding {
+            ColumnBinding {
+                target_type,
+                target_value: value,
+                buffer_length,
+                indicator,
+                octet_length: indicator,
+            }
+        }
+        fn kind(cell: &Cell) -> &value::Kind {
+            cell.value
+                .as_ref()
+                .and_then(|value| value.kind.as_ref())
+                .expect("a typed cell")
+        }
+
+        // ARD precision 5 / scale 2 governs over the struct's precision and
+        // scale bytes: magnitude 12345 becomes decimal 123.45.
+        let mut numeric = numeric_struct_bytes(9, 7, 1, 12_345);
+        let mut indicator: SQLLEN = 19;
+        let binding = column(
+            SQL_C_NUMERIC,
+            numeric.as_mut_ptr() as usize,
+            numeric.len() as SQLLEN,
+            (&mut indicator as *mut SQLLEN) as usize,
+        );
+        // SAFETY: the numeric struct and indicator outlive the call.
+        let cell =
+            unsafe { bound_column_value(&binding, SQL_DECIMAL, 5, 2, 5, 2) }.expect("ARD scale");
+        assert_eq!(
+            kind(&cell),
+            &value::Kind::DecimalValue(DecimalValue {
+                unscaled: 12_345,
+                scale: 2,
+                unscaled_be: Vec::new(),
+            })
+        );
+
+        // With the ARD unset the defaults 38/0 govern; the struct's pbyte 9 and
+        // sbyte 7 are ignored.
+        let mut indicator: SQLLEN = 19;
+        let binding = column(
+            SQL_C_NUMERIC,
+            numeric.as_mut_ptr() as usize,
+            numeric.len() as SQLLEN,
+            (&mut indicator as *mut SQLLEN) as usize,
+        );
+        // SAFETY: the numeric struct and indicator outlive the call.
+        let cell =
+            unsafe { bound_column_value(&binding, SQL_DECIMAL, 38, 0, 38, 0) }.expect("defaults");
+        assert_eq!(
+            kind(&cell),
+            &value::Kind::DecimalValue(DecimalValue {
+                unscaled: 12_345,
+                scale: 0,
+                unscaled_be: Vec::new(),
+            })
+        );
+
+        // Whole-digit loss against the target decimal precision is 22003.
+        let mut indicator: SQLLEN = 19;
+        let binding = column(
+            SQL_C_NUMERIC,
+            numeric.as_mut_ptr() as usize,
+            numeric.len() as SQLLEN,
+            (&mut indicator as *mut SQLLEN) as usize,
+        );
+        // SAFETY: the numeric struct and indicator outlive the call.
+        assert_eq!(
+            unsafe { bound_column_value(&binding, SQL_DECIMAL, 3, 2, 5, 2) }
+                .expect_err("whole-digit loss")
+                .sql_state,
+            "22003"
+        );
+
+        // SQL_C_DEFAULT resolves to SQL_C_SLONG for an INTEGER column.
+        let mut integer: i32 = 42;
+        let mut indicator: SQLLEN = 0;
+        let binding = column(
+            SQL_C_DEFAULT,
+            (&mut integer as *mut i32) as usize,
+            4,
+            (&mut indicator as *mut SQLLEN) as usize,
+        );
+        // SAFETY: the integer and indicator outlive the call.
+        let cell =
+            unsafe { bound_column_value(&binding, SQL_INTEGER, 10, 0, 38, 0) }.expect("default");
+        assert_eq!(kind(&cell), &value::Kind::Integer(42));
     }
 
     #[test]
@@ -3424,12 +3868,213 @@ mod tests {
     }
 
     #[test]
-    fn character_interval_target_stays_deferred() {
+    fn character_interval_target_converts_the_literal() {
+        let mut text = b"INTERVAL '1' DAY".to_vec();
+        let mut indicator: SQLLEN = text.len() as SQLLEN;
+        let mut apd = byte_binding(
+            &mut text,
+            &mut indicator,
+            SQL_C_CHAR,
+            super::super::types::SQL_INTERVAL_DAY,
+        );
+        apd.column_size = 15;
         assert_eq!(
-            character_hex_result(b"01FF", 4, super::super::types::SQL_INTERVAL_DAY, 10)
-                .expect_err("deferred pair")
+            materialize_one(apd).expect("character interval literal"),
+            value::Kind::Text("1".to_owned())
+        );
+    }
+
+    fn character_interval_result(
+        text: &str,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLLEN,
+        decimal_digits: SQLLEN,
+    ) -> Result<value::Kind, ConvertError> {
+        let mut bytes = text.as_bytes().to_vec();
+        let mut indicator: SQLLEN = bytes.len() as SQLLEN;
+        let mut apd = byte_binding(&mut bytes, &mut indicator, SQL_C_CHAR, parameter_type);
+        apd.column_size = column_size;
+        apd.decimal_digits = decimal_digits;
+        materialize_one(apd)
+    }
+
+    #[test]
+    fn character_interval_literal_converts_to_all_thirteen_targets() {
+        let cases = [
+            (SQL_INTERVAL_YEAR, "INTERVAL '63' YEAR", "63"),
+            (SQL_INTERVAL_MONTH, "INTERVAL '11' MONTH", "11"),
+            (SQL_INTERVAL_DAY, "INTERVAL '63' DAY", "63"),
+            (SQL_INTERVAL_HOUR, "INTERVAL '12' HOUR", "12"),
+            (SQL_INTERVAL_MINUTE, "INTERVAL '39' MINUTE", "39"),
+            (SQL_INTERVAL_SECOND, "INTERVAL '59' SECOND", "59.000000"),
+            (
+                SQL_INTERVAL_YEAR_TO_MONTH,
+                "INTERVAL '63-11' YEAR TO MONTH",
+                "63-11",
+            ),
+            (
+                SQL_INTERVAL_DAY_TO_HOUR,
+                "INTERVAL '63 12' DAY TO HOUR",
+                "63 12",
+            ),
+            (
+                SQL_INTERVAL_DAY_TO_MINUTE,
+                "INTERVAL '63 12:39' DAY TO MINUTE",
+                "63 12:39",
+            ),
+            (
+                SQL_INTERVAL_DAY_TO_SECOND,
+                "INTERVAL '63 12:39:59.163' DAY TO SECOND(3)",
+                "63 12:39:59.163000",
+            ),
+            (
+                SQL_INTERVAL_HOUR_TO_MINUTE,
+                "INTERVAL '12:39' HOUR TO MINUTE",
+                "12:39",
+            ),
+            (
+                SQL_INTERVAL_HOUR_TO_SECOND,
+                "INTERVAL '12:39:59.163' HOUR TO SECOND(3)",
+                "12:39:59.163000",
+            ),
+            (
+                SQL_INTERVAL_MINUTE_TO_SECOND,
+                "INTERVAL '39:59.163' MINUTE TO SECOND(3)",
+                "39:59.163000",
+            ),
+        ];
+        for (parameter_type, literal, expected) in cases {
+            let actual = character_interval_result(literal, parameter_type, 32, 0)
+                .unwrap_or_else(|error| panic!("{literal}: {error:?}"));
+            assert_eq!(actual, value::Kind::Text(expected.to_owned()), "{literal}");
+        }
+    }
+
+    #[test]
+    fn character_interval_literal_requires_the_full_form_and_uppercase_keyword() {
+        for bad in [
+            "INTERVAL '63'",
+            "INTERVAL 63 YEAR",
+            "INTERVAL '63' YEAR(2) TO MONTH",
+            "interval '63' YEAR",
+            " INTERVAL '63' YEAR",
+            "INTERVAL '63' YEAR ",
+        ] {
+            let error = character_interval_result(bad, SQL_INTERVAL_YEAR, 32, 0)
+                .expect_err("invalid literal");
+            assert_eq!(error.sql_state, "22018", "{bad}");
+        }
+    }
+
+    #[test]
+    fn character_interval_literal_sign_is_outside_the_quotes() {
+        assert_eq!(
+            character_interval_result("INTERVAL -'63' YEAR", SQL_INTERVAL_YEAR, 32, 0).unwrap(),
+            value::Kind::Text("-63".to_owned())
+        );
+        assert_eq!(
+            character_interval_result("INTERVAL '-63' YEAR", SQL_INTERVAL_YEAR, 32, 0)
+                .unwrap_err()
                 .sql_state,
-            "HYC00"
+            "22018"
+        );
+    }
+
+    #[test]
+    fn character_interval_literal_implied_precision_overflow_is_22018() {
+        assert_eq!(
+            character_interval_result("INTERVAL '123' YEAR", SQL_INTERVAL_YEAR, 32, 0)
+                .unwrap_err()
+                .sql_state,
+            "22018"
+        );
+        assert_eq!(
+            character_interval_result("INTERVAL '1.1234567' SECOND", SQL_INTERVAL_SECOND, 32, 6)
+                .unwrap_err()
+                .sql_state,
+            "22018"
+        );
+    }
+
+    #[test]
+    fn character_interval_literal_declared_precision_overflow_is_22015() {
+        let cases = [
+            (SQL_INTERVAL_YEAR, "INTERVAL '123' YEAR(3)", 32, 0),
+            (SQL_INTERVAL_SECOND, "INTERVAL '123.1' SECOND(3,1)", 32, 0),
+            (
+                SQL_INTERVAL_SECOND,
+                "INTERVAL '1.1234567' SECOND(2,7)",
+                32,
+                0,
+            ),
+            (
+                SQL_INTERVAL_YEAR_TO_MONTH,
+                "INTERVAL '123-01' YEAR(3) TO MONTH",
+                32,
+                0,
+            ),
+        ];
+        for (parameter_type, literal, column_size, decimal_digits) in cases {
+            let error =
+                character_interval_result(literal, parameter_type, column_size, decimal_digits)
+                    .expect_err("target precision overflow");
+            assert_eq!(error.sql_state, "22015", "{literal}");
+        }
+    }
+
+    #[test]
+    fn character_interval_literal_fits_the_target_precision() {
+        assert!(
+            character_interval_result("INTERVAL '1.1234' SECOND(2,4)", SQL_INTERVAL_SECOND, 32, 4)
+                .is_ok()
+        );
+        assert_eq!(
+            character_interval_result("INTERVAL '1.1234' SECOND(2,4)", SQL_INTERVAL_SECOND, 32, 3)
+                .unwrap_err()
+                .sql_state,
+            "22015"
+        );
+    }
+
+    #[test]
+    fn character_interval_literal_calendar_trailing_field_is_22018() {
+        let error = character_interval_result(
+            "INTERVAL '163-13' YEAR(3) TO MONTH",
+            SQL_INTERVAL_YEAR_TO_MONTH,
+            32,
+            0,
+        )
+        .unwrap_err();
+        assert_eq!(error.sql_state, "22018");
+    }
+
+    #[test]
+    fn wide_character_interval_literal_converts_like_ansi() {
+        let mut buffer = wide_bytes("INTERVAL '63-11' YEAR TO MONTH");
+        let mut indicator = buffer.len() as SQLLEN;
+        let apd =
+            wide_character_binding(&mut buffer, &mut indicator, SQL_INTERVAL_YEAR_TO_MONTH, 32);
+        assert_eq!(
+            materialize_one(apd).expect("wide interval literal"),
+            value::Kind::Text("63-11".to_owned())
+        );
+    }
+
+    #[test]
+    fn character_interval_null_data_is_a_null_parameter() {
+        let mut indicator: SQLLEN = SQL_NULL_DATA;
+        let mut apd = binding(SQL_C_CHAR, SQL_INTERVAL_DAY);
+        apd.value = 0;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }.expect("null value");
+        assert!(parameters[0].value.as_ref().is_some_and(|cell| cell.null));
+    }
+
+    #[test]
+    fn character_interval_column_size_is_not_a_conversion_bound() {
+        assert_eq!(
+            character_interval_result("INTERVAL '1' YEAR", SQL_INTERVAL_YEAR, 1, 0).unwrap(),
+            value::Kind::Text("1".to_owned())
         );
     }
 
@@ -3487,14 +4132,20 @@ mod tests {
             value::Kind::Binary(vec![0x01])
         );
 
-        // Character to interval is defined but deferred.
-        let apd = byte_binding(
-            &mut text,
+        // Character to interval is defined and converts the literal.
+        let mut literal = b"INTERVAL '1' DAY".to_vec();
+        let mut indicator: SQLLEN = literal.len() as SQLLEN;
+        let mut apd = byte_binding(
+            &mut literal,
             &mut indicator,
             SQL_C_CHAR,
             super::super::types::SQL_INTERVAL_DAY,
         );
-        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
+        apd.column_size = 15;
+        assert_eq!(
+            materialize_one(apd).expect("SQL_C_CHAR -> SQL_INTERVAL_DAY"),
+            value::Kind::Text("1".to_owned())
+        );
     }
 
     #[test]

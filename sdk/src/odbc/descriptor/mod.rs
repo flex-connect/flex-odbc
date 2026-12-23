@@ -44,14 +44,15 @@ use crate::odbc::{
     SQL_DESC_AUTO_UNIQUE_VALUE, SQL_DESC_BASE_COLUMN_NAME, SQL_DESC_BASE_TABLE_NAME,
     SQL_DESC_BIND_OFFSET_PTR, SQL_DESC_BIND_TYPE, SQL_DESC_CASE_SENSITIVE, SQL_DESC_CATALOG_NAME,
     SQL_DESC_CONCISE_TYPE, SQL_DESC_COUNT, SQL_DESC_DATA_PTR, SQL_DESC_DATETIME_INTERVAL_CODE,
-    SQL_DESC_DISPLAY_SIZE, SQL_DESC_FIXED_PREC_SCALE, SQL_DESC_INDICATOR_PTR, SQL_DESC_LABEL,
-    SQL_DESC_LENGTH, SQL_DESC_LITERAL_PREFIX, SQL_DESC_LITERAL_SUFFIX, SQL_DESC_LOCAL_TYPE_NAME,
-    SQL_DESC_NAME, SQL_DESC_NULLABLE, SQL_DESC_NUM_PREC_RADIX, SQL_DESC_OCTET_LENGTH,
-    SQL_DESC_OCTET_LENGTH_PTR, SQL_DESC_PARAMETER_TYPE, SQL_DESC_PRECISION,
-    SQL_DESC_ROWS_PROCESSED_PTR, SQL_DESC_SCALE, SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE,
-    SQL_DESC_TABLE_NAME, SQL_DESC_TYPE, SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED,
-    SQL_DESC_UPDATABLE, SQL_NO_NULLS, SQL_NTS, SQL_NULLABLE, SQL_NULLABLE_UNKNOWN, SQL_PARAM_INPUT,
-    SQLINTEGER, SQLLEN, SQLSMALLINT, SQLUSMALLINT,
+    SQL_DESC_DATETIME_INTERVAL_PRECISION, SQL_DESC_DISPLAY_SIZE, SQL_DESC_FIXED_PREC_SCALE,
+    SQL_DESC_INDICATOR_PTR, SQL_DESC_LABEL, SQL_DESC_LENGTH, SQL_DESC_LITERAL_PREFIX,
+    SQL_DESC_LITERAL_SUFFIX, SQL_DESC_LOCAL_TYPE_NAME, SQL_DESC_NAME, SQL_DESC_NULLABLE,
+    SQL_DESC_NUM_PREC_RADIX, SQL_DESC_OCTET_LENGTH, SQL_DESC_OCTET_LENGTH_PTR,
+    SQL_DESC_PARAMETER_TYPE, SQL_DESC_PRECISION, SQL_DESC_ROWS_PROCESSED_PTR, SQL_DESC_SCALE,
+    SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE, SQL_DESC_TABLE_NAME, SQL_DESC_TYPE,
+    SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED, SQL_DESC_UPDATABLE, SQL_NO_NULLS,
+    SQL_NTS, SQL_NULLABLE, SQL_NULLABLE_UNKNOWN, SQL_PARAM_INPUT, SQLINTEGER, SQLLEN, SQLSMALLINT,
+    SQLUSMALLINT,
 };
 mod binding;
 mod field;
@@ -1372,8 +1373,16 @@ impl Descriptor {
         // An IRD is read-only except for its two pointer headers. The reference
         // spells this out as HY016 and names the two exceptions.
         self.require_writable(field)?;
+        if self.kind() == Some(DescriptorKind::Ird)
+            && field == SQL_DESC_DATETIME_INTERVAL_PRECISION
+            && rec_number > 0
+        {
+            return Err(DescriptorSetError::ImplementationRow);
+        }
 
-        if is_header_field(field) {
+        if is_header_field(field)
+            && !(field == SQL_DESC_DATETIME_INTERVAL_PRECISION && rec_number > 0)
+        {
             return self.set_header_field(field, &value);
         }
 
@@ -1631,6 +1640,12 @@ impl Descriptor {
                             Some(concise_type_for_subtype(SQL_INTERVAL_TYPE_CODE, code));
                     }
                 }
+                Ok(())
+            }
+            SQL_DESC_DATETIME_INTERVAL_PRECISION => {
+                let mut records = lock(&self.records);
+                grow_records(&mut records, index);
+                records[index].overrides.datetime_interval_precision = Some(value);
                 Ok(())
             }
             // PARAMETER_TYPE and UNNAMED are IPD-only record fields; the ARD,
@@ -3618,6 +3633,7 @@ mod tests {
             (SQL_DESC_NUM_PREC_RADIX, 10),
             (SQL_DESC_LENGTH, 12),
             (SQL_DESC_DATETIME_INTERVAL_CODE, 3),
+            (SQL_DESC_DATETIME_INTERVAL_PRECISION, 3),
         ];
         for (kind, descriptor) in &descriptors {
             for (field, value) in fields {
@@ -3691,6 +3707,7 @@ mod tests {
             SQL_DESC_NUM_PREC_RADIX,
             SQL_DESC_LENGTH,
             SQL_DESC_DATETIME_INTERVAL_CODE,
+            SQL_DESC_DATETIME_INTERVAL_PRECISION,
             SQL_DESC_PARAMETER_TYPE,
             SQL_DESC_UNNAMED,
         ] {
@@ -4922,11 +4939,7 @@ mod tests {
         ] {
             bind(parameter_type, 20, 5);
             assert_eq!(read(SQL_DESC_LENGTH), 20, "type {parameter_type} LENGTH");
-            assert_eq!(
-                read(SQL_DESC_PRECISION),
-                0,
-                "type {parameter_type} PRECISION"
-            );
+            assert_eq!(read(SQL_DESC_PRECISION), 0);
             assert_eq!(read(SQL_DESC_SCALE), 0, "type {parameter_type} SCALE");
         }
 
@@ -4976,7 +4989,19 @@ mod tests {
                 "interval {parameter_type} PRECISION"
             );
             assert_eq!(read(SQL_DESC_SCALE), 0, "interval {parameter_type} SCALE");
+            assert_eq!(
+                read(SQL_DESC_DATETIME_INTERVAL_PRECISION),
+                2,
+                "interval {parameter_type} DATETIME_INTERVAL_PRECISION"
+            );
         }
+        // A seconds-bearing interval's default seconds precision is 6.
+        bind(SQL_INTERVAL_SECOND, 10, 0);
+        assert_eq!(
+            read(SQL_DESC_PRECISION),
+            6,
+            "interval default seconds precision"
+        );
 
         // Exact and approximate numeric: PRECISION = ColumnSize; SCALE =
         // DecimalDigits for DECIMAL/NUMERIC only.

@@ -251,7 +251,9 @@ unsafe fn get_desc_field(request: DescFieldRequest) -> SQLRETURN {
     let field = request.field_identifier as SQLUSMALLINT;
     let record_number = i32::from(request.rec_number);
 
-    if is_header_field(field) {
+    if is_header_field(field)
+        && !(field == SQL_DESC_DATETIME_INTERVAL_PRECISION && record_number > 0)
+    {
         // SAFETY: forwarded from the caller.
         return unsafe { get_desc_header_field(&desc, diags, field, record_number, &request) };
     }
@@ -1115,7 +1117,7 @@ unsafe fn set_desc_field(
     desc.diags.clear();
 
     let field = field_identifier as SQLUSMALLINT;
-    let Some(value_kind) = set_field_value_kind(field) else {
+    let Some(mut value_kind) = set_field_value_kind(field) else {
         desc.diags.set(
             SqlState::InvalidDescriptorFieldIdentifier,
             0,
@@ -1123,6 +1125,9 @@ unsafe fn set_desc_field(
         );
         return SQL_ERROR;
     };
+    if field == SQL_DESC_DATETIME_INTERVAL_PRECISION && rec_number > 0 {
+        value_kind = DescriptorFieldValueKind::Integer;
+    }
 
     let value = match value_kind {
         // An integer field's value is the `ValuePtr` value itself.
@@ -1190,6 +1195,7 @@ fn descriptor_field_width(field: SQLUSMALLINT) -> usize {
         | SQL_DESC_PRECISION
         | SQL_DESC_SCALE
         | SQL_DESC_DATETIME_INTERVAL_CODE
+        | SQL_DESC_DATETIME_INTERVAL_PRECISION
         | SQL_DESC_NULLABLE
         | SQL_DESC_UNSIGNED
         | SQL_DESC_SEARCHABLE

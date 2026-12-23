@@ -22,6 +22,8 @@ pub struct RecordOverrides {
     pub length: Option<SQLLEN>,
     /// `SQL_DESC_DATETIME_INTERVAL_CODE`.
     pub datetime_interval_code: Option<SQLLEN>,
+    /// `SQL_DESC_DATETIME_INTERVAL_PRECISION` (identifier 26 on a record).
+    pub datetime_interval_precision: Option<SQLLEN>,
     /// `SQL_DESC_PARAMETER_TYPE` for an IPD record.
     pub parameter_type: Option<SQLLEN>,
     /// `SQL_DESC_UNNAMED` for an IPD record.
@@ -309,6 +311,7 @@ impl DescriptorRecord {
             || self.overrides.num_prec_radix.is_some()
             || self.overrides.length.is_some()
             || self.overrides.datetime_interval_code.is_some()
+            || self.overrides.datetime_interval_precision.is_some()
             || self.overrides.parameter_type.is_some()
             || self.overrides.unnamed.is_some()
             || self.overrides.name.is_some()
@@ -435,6 +438,11 @@ impl DescriptorRecord {
         {
             return Some(value);
         }
+        if field == SQL_DESC_DATETIME_INTERVAL_PRECISION
+            && let Some(value) = self.overrides.datetime_interval_precision
+        {
+            return Some(value);
+        }
         if field == SQL_DESC_DATETIME_INTERVAL_CODE
             && let Some(type_code) = self.overrides.concise_type
         {
@@ -474,6 +482,12 @@ impl DescriptorRecord {
                         let size = descriptor_c_type_size(binding.target_type)
                             .map_or(binding.buffer_length, |size| size as SQLLEN);
                         Some(size)
+                    }
+                    SQL_DESC_DATETIME_INTERVAL_PRECISION
+                        if crate::odbc::convert::interval::interval_type(binding.target_type)
+                            .is_some() =>
+                    {
+                        Some(2)
                     }
                     _ => None,
                 }
@@ -516,12 +530,25 @@ impl DescriptorRecord {
                     SQL_DESC_PRECISION => Some(
                         if ipd_precision_from_column_size(parameter.parameter_type) {
                             parameter.column_size
+                        } else if is_interval_type(parameter.parameter_type)
+                            && has_seconds_precision(parameter.parameter_type)
+                        {
+                            if parameter.decimal_digits > 0 {
+                                parameter.decimal_digits
+                            } else {
+                                6
+                            }
                         } else if ipd_precision_from_decimal_digits(parameter.parameter_type) {
                             parameter.decimal_digits
                         } else {
                             0
                         },
                     ),
+                    SQL_DESC_DATETIME_INTERVAL_PRECISION
+                        if is_interval_type(parameter.parameter_type) =>
+                    {
+                        Some(2)
+                    }
                     SQL_DESC_SCALE => Some(if ipd_scale_is_mapped(parameter.parameter_type) {
                         parameter.decimal_digits
                     } else {
@@ -608,6 +635,18 @@ impl DescriptorRecord {
             SQL_DESC_DATA_PTR | SQL_DESC_INDICATOR_PTR | SQL_DESC_OCTET_LENGTH_PTR
         );
         (application_descriptor && pointer_field).then_some(0)
+    }
+
+    /// The application's `SQL_DESC_DATETIME_INTERVAL_PRECISION` override, or
+    /// `None` when unset (the conversion default of 2 applies).
+    pub fn interval_leading_precision(&self) -> Option<SQLLEN> {
+        self.overrides.datetime_interval_precision
+    }
+
+    /// The application's `SQL_DESC_PRECISION` override, or `None` when unset
+    /// (the conversion default of 6 applies).
+    pub fn interval_seconds_precision(&self) -> Option<SQLLEN> {
+        self.overrides.precision
     }
 
     /// The effective `SQL_DESC_PRECISION` of an APD record for a
