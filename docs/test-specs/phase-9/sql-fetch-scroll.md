@@ -931,8 +931,9 @@ values are `HY024`; `SQL_ATTR_CURSOR_SCROLLABLE` other values `HY024`;
 - With 26: 0 is accepted (fully keyset-driven); a value in
   `1..=MAX_KEYSET_SIZE` (`MAX_KEYSET_SIZE = 65_535`) is accepted and read
   back; any value above 65_535, including the all-ones `SQLULEN` bit pattern,
-  substitutes 65_535 with `01S02` (restored on close). A negative value is
-  `HY024`.
+  substitutes 65_535 with `01S02` (restored on close). Under 26 the host reads
+  the `SQLULEN` value unsigned, so the all-ones pattern is above the maximum,
+  not a negative `HY024`; the signed negative check stays without 26.
 - An open cursor keeps the keyset size it was installed with: both the 0 and
   the positive branch guard on the open cursor (today's 0 branch stores the
   effective 0 while a cursor is open — corrected in Slice 1); the request
@@ -981,18 +982,27 @@ driver-defined equivalence). The capability gate is `positioned_operations`
   first row; holes occupy positions for keyset/mixed; deleted rows are absent
   for dynamic). `BEFORE` returns the up-to-`max_rows` rows immediately before
   `anchor_key`, in result order (an empty anchor starts at the last row).
-  `FIRST`/`LAST` return the first/last page of the current result order.
+  `FIRST`/`LAST` return the first rowset or the last complete rowset (the
+  reference's `LastResultRow - RowsetSize + 1`); a result shorter than one
+  rowset starts at row 1.
   `ABSOLUTE` with `start_row > 0` selects that 1-based row (holes count for
   keyset); `offset < 0` selects the `|offset|`-th row from the end;
   `SQL_FETCH_ABSOLUTE 0` is host-local before-start (unchanged). `RELATIVE`
   moves `offset` rows from the row identified by `anchor_key`; offset 0
   refetches the rowset starting at the anchor row. Static cursors keep the
   existing `start_row`/`bookmark` fetch path.
+- **Anchor key per orientation.** The host sets `anchor_key` to the key of a
+  row in its buffered page: `AFTER` sends the last row's key (empty before the
+  first fetch, which starts at the first row); `BEFORE` and `RELATIVE` send
+  the first row's key (empty before the first fetch: `BEFORE` starts at the
+  last row, `RELATIVE` from the first row). `FIRST`, `LAST`, and `ABSOLUTE`
+  send no anchor key; `ABSOLUTE` uses `start_row` or a negative `offset`.
 - **Keyset holes.** A keyset/mixed key whose row no longer exists or whose key
   values changed is a hole: returned with `change = ROW_CHANGE_DELETED`, empty
   cells, and its key, keeping its position; the status is `SQL_ROW_DELETED`,
   `SQLGetData` on it is `HY109`, and it counts toward rows fetched. Own
-  deletes keep the key and are reported this way (`SQL_SS_UPDATES`).
+  deletes keep the key and are reported this way (`SQL_SS_UPDATES` and
+  `SQL_SS_DELETIONS`).
 - **Dynamic absent rows.** Deleted rows are absent; `ROW_CHANGE_DELETED` is
   never returned for a dynamic row.
 - **Mixed window.** Inside the keyset window the keyset rules apply (holes,
@@ -1145,16 +1155,16 @@ capabilities. Without 26 they are ADR 0010 section 8 except the
 | `SQL_SCROLL_OPTIONS` | `SQL_SO_FORWARD_ONLY \| SQL_SO_STATIC \| SQL_SO_KEYSET_DRIVEN \| SQL_SO_DYNAMIC \| SQL_SO_MIXED` (`0x1F`) |
 | `SQL_SCROLL_CONCURRENCY` | `SQL_SCCO_READ_ONLY`, plus `SQL_SCCO_LOCK` when 6 + 11, plus `SQL_SCCO_OPT_ROWVER \| SQL_SCCO_OPT_VALUES` when 26 + 6 + 11 (`0xF` with positioned operations, `0x1` without) |
 | `SQL_FETCH_DIRECTION` | unchanged (static's `0x3F` plus `SQL_FD_FETCH_BOOKMARK` when bookmarks; live adds no orientation bit) |
-| `SQL_STATIC_SENSITIVITY` | `SQL_SS_UPDATES` (`0x4`) when 26 + 6 + 11, else `0` (own updates visible; `SQL_SS_DELETIONS` clear because keyset leaves holes; `SQL_SS_ADDITIONS` clear until own inserts land; static status-array flags remain deferred) |
+| `SQL_STATIC_SENSITIVITY` | `SQL_SS_UPDATES \| SQL_SS_DELETIONS` (`0x6`) when 26 + 6 + 11, else `0` (own updates visible; own deletes detected as `SQL_ROW_DELETED` holes because the keyset keeps the key; `SQL_SS_ADDITIONS` clear until own inserts land; static status-array flags remain deferred) |
 | `SQL_ROW_UPDATES` | `"Y"` (keyset/mixed detect any user's updates since last fetch) |
 | `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1` | `SQL_CA1_NEXT` (unchanged) |
 | `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2` | unchanged (`READ_ONLY_CONCURRENCY \| MAX_ROWS_SELECT \| MAX_ROWS_CATALOG`) |
 | `SQL_STATIC_CURSOR_ATTRIBUTES1` | `NEXT \| ABSOLUTE \| RELATIVE \| POS_POSITION`, plus `BOOKMARK` with bookmarks, plus `POS_UPDATE \| POS_DELETE \| POS_REFRESH \| LOCK_NO_CHANGE` when 6 + 11 |
 | `SQL_STATIC_CURSOR_ATTRIBUTES2` | `READ_ONLY_CONCURRENCY \| MAX_ROWS_SELECT \| MAX_ROWS_CATALOG \| CRC_EXACT`, plus `LOCK_CONCURRENCY` when 6 + 11, plus `OPT_ROWVER_CONCURRENCY \| OPT_VALUES_CONCURRENCY` when 26 + 6 + 11; no `SIMULATE_*` |
 | `SQL_KEYSET_CURSOR_ATTRIBUTES1` | `0` without 26; otherwise `NEXT \| ABSOLUTE \| RELATIVE \| POS_POSITION`, plus `POS_UPDATE \| POS_DELETE \| POS_REFRESH \| LOCK_NO_CHANGE` when 6 + 11; never `BOOKMARK` or `SELECT_FOR_UPDATE` |
-| `SQL_KEYSET_CURSOR_ATTRIBUTES2` | `0` without 26; otherwise `MAX_ROWS_SELECT \| MAX_ROWS_CATALOG \| SENSITIVITY_UPDATES`, plus `LOCK_CONCURRENCY` when 6 + 11, plus `OPT_ROWVER_CONCURRENCY \| OPT_VALUES_CONCURRENCY` when 26 + 6 + 11; no `SENSITIVITY_DELETIONS` (holes are kept), no `SENSITIVITY_ADDITIONS`, no CRC, no `SIMULATE_*` |
+| `SQL_KEYSET_CURSOR_ATTRIBUTES2` | `0` without 26; otherwise `READ_ONLY_CONCURRENCY \| MAX_ROWS_SELECT \| MAX_ROWS_CATALOG \| SENSITIVITY_UPDATES`, plus `LOCK_CONCURRENCY` when 6 + 11, plus `OPT_ROWVER_CONCURRENCY \| OPT_VALUES_CONCURRENCY` when 26 + 6 + 11; no `SENSITIVITY_DELETIONS` (holes are kept), no `SENSITIVITY_ADDITIONS`, no CRC, no `SIMULATE_*` |
 | `SQL_DYNAMIC_CURSOR_ATTRIBUTES1` | `0` without 26; otherwise `NEXT \| ABSOLUTE \| RELATIVE \| POS_POSITION`, plus the `POS_*`/`LOCK_NO_CHANGE` bits when 6 + 11; never `BOOKMARK` or `SELECT_FOR_UPDATE` |
-| `SQL_DYNAMIC_CURSOR_ATTRIBUTES2` | `0` without 26; otherwise `MAX_ROWS_SELECT \| MAX_ROWS_CATALOG \| SENSITIVITY_UPDATES \| SENSITIVITY_DELETIONS \| SENSITIVITY_ADDITIONS`, plus `LOCK_CONCURRENCY` when 6 + 11, plus `OPT_ROWVER_CONCURRENCY \| OPT_VALUES_CONCURRENCY` when 26 + 6 + 11; no CRC, no `SIMULATE_*` |
+| `SQL_DYNAMIC_CURSOR_ATTRIBUTES2` | `0` without 26; otherwise `READ_ONLY_CONCURRENCY \| MAX_ROWS_SELECT \| MAX_ROWS_CATALOG \| SENSITIVITY_UPDATES \| SENSITIVITY_DELETIONS \| SENSITIVITY_ADDITIONS`, plus `LOCK_CONCURRENCY` when 6 + 11, plus `OPT_ROWVER_CONCURRENCY \| OPT_VALUES_CONCURRENCY` when 26 + 6 + 11; no CRC, no `SIMULATE_*` |
 | `SQL_BOOKMARK_PERSISTENCE` | `0` (bookmarks remain static-only) |
 | `SQL_CURSOR_COMMIT_BEHAVIOR` / `SQL_CURSOR_ROLLBACK_BEHAVIOR` | `SQL_CB_PRESERVE` (unchanged) |
 
@@ -1221,7 +1231,7 @@ Attribute consistency:
 | `set_cursor_readonly_keyset_dynamic_reads_unspecified` | `READ_ONLY` keyset/dynamic read back `UNSPECIFIED` (documented reference conflict) |
 | `set_cursor_never_insensitive_with_updatable` | no set sequence leaves `INSENSITIVE` with an updatable concurrency (`SENSITIVE` -> `DYNAMIC`; `STATIC`/`FORWARD_ONLY` after updatable -> `UNSPECIFIED`; `READ_ONLY` on dynamic -> `UNSPECIFIED`) |
 | `set_cursor_state_gates_live` | open cursor `CURSOR_TYPE`/`CONCURRENCY`/`SIMULATE_CURSOR`/`USE_BOOKMARKS` `SQL_ERROR`/`24000`; prepared `HY011`; both before the value check |
-| `set_cursor_unknown_values_hy024` | unknown cursor type, concurrency, sensitivity, or scrollable value, and a negative `SQL_ATTR_KEYSET_SIZE` -> `SQL_ERROR`/`HY024` |
+| `set_cursor_unknown_values_hy024` | unknown cursor type, concurrency, sensitivity, or scrollable value, and (without 26) a negative `SQL_ATTR_KEYSET_SIZE` -> `SQL_ERROR`/`HY024`; with 26 the value is read unsigned and the all-ones pattern substitutes 65_535 with `01S02` |
 
 Concurrency and keyset size:
 
@@ -1294,11 +1304,11 @@ Optimistic concurrency via `SQLSetPos`:
 | --- | --- |
 | `get_info_live_scroll_options` | `SQL_SCROLL_OPTIONS` = `0x1F` |
 | `get_info_live_scroll_concurrency` | `SQL_SCROLL_CONCURRENCY` = `0x1` without 11, `0xF` with 6 + 11 |
-| `get_info_live_static_sensitivity` | `SQL_STATIC_SENSITIVITY` = `SQL_SS_UPDATES` (`0x4`) with 26 + 6 + 11, else 0 |
+| `get_info_live_static_sensitivity` | `SQL_STATIC_SENSITIVITY` = `SQL_SS_UPDATES \| SQL_SS_DELETIONS` (`0x6`) with 26 + 6 + 11, else 0 |
 | `get_info_live_row_updates` | `SQL_ROW_UPDATES` = `"Y"` |
 | `get_info_live_static_attributes` | static A1 = `NEXT\|ABSOLUTE\|RELATIVE\|POS_POSITION` (+`BOOKMARK` with bookmarks) (+`POS_UPDATE\|POS_DELETE\|POS_REFRESH\|LOCK_NO_CHANGE` with 6 + 11); A2 = `READ_ONLY_CONCURRENCY\|MAX_ROWS_SELECT\|MAX_ROWS_CATALOG\|CRC_EXACT` (+`LOCK_CONCURRENCY` with 6 + 11) (+`OPT_ROWVER_CONCURRENCY\|OPT_VALUES_CONCURRENCY` with 26 + 6 + 11) |
-| `get_info_live_keyset_attributes` | keyset A1 = `NEXT\|ABSOLUTE\|RELATIVE\|POS_POSITION` (+`POS_*`/`LOCK_NO_CHANGE` with 6 + 11); A2 = `MAX_ROWS_SELECT\|MAX_ROWS_CATALOG\|SENSITIVITY_UPDATES` (+`LOCK_CONCURRENCY` with 6 + 11) (+`OPT_ROWVER_CONCURRENCY\|OPT_VALUES_CONCURRENCY` with 26 + 6 + 11); no `SENSITIVITY_DELETIONS`/`ADDITIONS`, no CRC |
-| `get_info_live_dynamic_attributes` | dynamic A1 = `NEXT\|ABSOLUTE\|RELATIVE\|POS_POSITION` (+`POS_*`/`LOCK_NO_CHANGE` with 6 + 11); A2 = `MAX_ROWS_SELECT\|MAX_ROWS_CATALOG\|SENSITIVITY_UPDATES\|SENSITIVITY_DELETIONS\|SENSITIVITY_ADDITIONS` (+`LOCK_CONCURRENCY` with 6 + 11) (+`OPT_ROWVER_CONCURRENCY\|OPT_VALUES_CONCURRENCY` with 26 + 6 + 11); no CRC |
+| `get_info_live_keyset_attributes` | keyset A1 = `NEXT\|ABSOLUTE\|RELATIVE\|POS_POSITION` (+`POS_*`/`LOCK_NO_CHANGE` with 6 + 11); A2 = `READ_ONLY_CONCURRENCY\|MAX_ROWS_SELECT\|MAX_ROWS_CATALOG\|SENSITIVITY_UPDATES` (+`LOCK_CONCURRENCY` with 6 + 11) (+`OPT_ROWVER_CONCURRENCY\|OPT_VALUES_CONCURRENCY` with 26 + 6 + 11); no `SENSITIVITY_DELETIONS`/`ADDITIONS`, no CRC |
+| `get_info_live_dynamic_attributes` | dynamic A1 = `NEXT\|ABSOLUTE\|RELATIVE\|POS_POSITION` (+`POS_*`/`LOCK_NO_CHANGE` with 6 + 11); A2 = `READ_ONLY_CONCURRENCY\|MAX_ROWS_SELECT\|MAX_ROWS_CATALOG\|SENSITIVITY_UPDATES\|SENSITIVITY_DELETIONS\|SENSITIVITY_ADDITIONS` (+`LOCK_CONCURRENCY` with 6 + 11) (+`OPT_ROWVER_CONCURRENCY\|OPT_VALUES_CONCURRENCY` with 26 + 6 + 11); no CRC |
 | `get_info_live_no_simulate_bits_bookmark_persistence` | no `SQL_CA2_SIMULATE_*` bit in any cursor attribute pair; `SQL_BOOKMARK_PERSISTENCE` 0 |
 
 Recorded deviations:
