@@ -1062,7 +1062,9 @@ fn row_result_mark(
             Some(row_mark(SQL_ROW_ADDED, result_warning))
         }
         BulkKind::UpdateByBookmark => {
-            apply_update_in_place(stmt, sent_row.bookmark as usize, &sent_row.values);
+            let absolute = sent_row.bookmark as usize;
+            apply_update_in_place(stmt, absolute, &sent_row.values);
+            stmt.mark_cursor_row_updated(absolute);
             Some(row_mark(SQL_ROW_UPDATED, result_warning))
         }
         BulkKind::DeleteByBookmark => {
@@ -1083,20 +1085,37 @@ fn row_result_mark(
                     status: SQL_ROW_ERROR,
                     class: RowClass::Error,
                 }),
-                RowOutcome::SuccessWithInfo => Some(row_mark(SQL_ROW_SUCCESS_WITH_INFO, true)),
-                RowOutcome::Success => Some(row_mark(
-                    if result_warning {
-                        SQL_ROW_SUCCESS_WITH_INFO
+                RowOutcome::SuccessWithInfo => {
+                    let absolute = if kind == BulkKind::FetchByBookmark {
+                        sent_row.bookmark as usize
                     } else {
-                        SQL_ROW_SUCCESS
-                    },
-                    result_warning,
-                )),
+                        sent_row.absolute.unwrap_or(0)
+                    };
+                    stmt.clear_cursor_row_updated(absolute);
+                    Some(row_mark(SQL_ROW_SUCCESS_WITH_INFO, true))
+                }
+                RowOutcome::Success => {
+                    let absolute = if kind == BulkKind::FetchByBookmark {
+                        sent_row.bookmark as usize
+                    } else {
+                        sent_row.absolute.unwrap_or(0)
+                    };
+                    stmt.clear_cursor_row_updated(absolute);
+                    Some(row_mark(
+                        if result_warning {
+                            SQL_ROW_SUCCESS_WITH_INFO
+                        } else {
+                            SQL_ROW_SUCCESS
+                        },
+                        result_warning,
+                    ))
+                }
             }
         }
         BulkKind::UpdateRows => {
             let absolute = sent_row.absolute.unwrap_or(0);
             apply_update_in_place(stmt, absolute, &sent_row.values);
+            stmt.mark_cursor_row_updated(absolute);
             Some(row_mark(
                 if result_warning {
                     SQL_ROW_SUCCESS_WITH_INFO

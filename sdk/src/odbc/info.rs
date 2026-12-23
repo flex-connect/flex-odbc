@@ -146,8 +146,6 @@ fn forward_only_cursor_attributes2() -> SQLUINTEGER {
     SQL_CA2_READ_ONLY_CONCURRENCY | SQL_CA2_MAX_ROWS_SELECT | SQL_CA2_MAX_ROWS_CATALOG
 }
 
-/// The `SQL_CA2_*` mask a static cursor reports. It adds the exact-CRC bit
-/// unconditionally and `SQL_CA2_LOCK_CONCURRENCY` only when the sidecar
 /// `SQL_STATIC_CURSOR_ATTRIBUTES1` for the sidecar's effective capabilities
 /// (ADR 0010 section 8, ADR 0040).
 fn static_cursor_attributes1(capabilities: &SidecarCapabilities) -> SQLUINTEGER {
@@ -159,17 +157,19 @@ fn static_cursor_attributes1(capabilities: &SidecarCapabilities) -> SQLUINTEGER 
     SQL_CA1_NEXT
         | SQL_CA1_ABSOLUTE
         | SQL_CA1_RELATIVE
+        | SQL_CA1_POS_POSITION
         | if bookmarks_supported {
             SQL_CA1_BOOKMARK
         } else {
             0
         }
         | if set_pos_supported {
-            SQL_CA1_POS_POSITION
-                | SQL_CA1_POS_UPDATE
+            SQL_CA1_POS_UPDATE
                 | SQL_CA1_POS_DELETE
                 | SQL_CA1_POS_REFRESH
                 | SQL_CA1_LOCK_NO_CHANGE
+                | SQL_CA1_LOCK_EXCLUSIVE
+                | SQL_CA1_LOCK_UNLOCK
         } else {
             0
         }
@@ -190,12 +190,14 @@ fn static_cursor_attributes1(capabilities: &SidecarCapabilities) -> SQLUINTEGER 
         }
 }
 
-/// supports positioned updates.
+/// `SQL_STATIC_CURSOR_ATTRIBUTES2`: the forward-only base plus the exact-CRC
+/// bit, and lock concurrency plus update/delete sensitivity when positioned
+/// updates are supported.
 fn static_cursor_attributes2(set_pos_supported: bool) -> SQLUINTEGER {
     forward_only_cursor_attributes2()
         | SQL_CA2_CRC_EXACT
         | if set_pos_supported {
-            SQL_CA2_LOCK_CONCURRENCY
+            SQL_CA2_LOCK_CONCURRENCY | SQL_CA2_SENSITIVITY_UPDATES | SQL_CA2_SENSITIVITY_DELETIONS
         } else {
             0
         }
@@ -236,8 +238,12 @@ fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> 
             SQL_SCCO_READ_ONLY | if set_pos_supported { SQL_SCCO_LOCK } else { 0 },
         ),
         SQL_FETCH_DIRECTION => InfoValue::Integer(fetch_direction),
-        SQL_STATIC_SENSITIVITY => InfoValue::Integer(0),
-        SQL_ROW_UPDATES => InfoValue::Text("N".to_owned()),
+        SQL_STATIC_SENSITIVITY => InfoValue::Integer(if set_pos_supported {
+            SQL_SS_UPDATES | SQL_SS_DELETIONS
+        } else {
+            0
+        }),
+        SQL_ROW_UPDATES => InfoValue::Text(if set_pos_supported { "Y" } else { "N" }.to_owned()),
         SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1 => InfoValue::Integer(SQL_CA1_NEXT),
         SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2 => InfoValue::Integer(forward_only_bits),
         SQL_STATIC_CURSOR_ATTRIBUTES1 => InfoValue::Integer(cursor_attributes1),
@@ -1027,13 +1033,18 @@ mod tests {
         let static_with_set_pos = static_cursor_attributes2(true);
         assert_ne!(static_with_set_pos & SQL_CA2_LOCK_CONCURRENCY, 0);
         assert_ne!(static_with_set_pos & SQL_CA2_CRC_EXACT, 0);
+        assert_ne!(static_with_set_pos & SQL_CA2_SENSITIVITY_UPDATES, 0);
+        assert_ne!(static_with_set_pos & SQL_CA2_SENSITIVITY_DELETIONS, 0);
         assert_eq!(
-            static_with_set_pos & !SQL_CA2_LOCK_CONCURRENCY,
+            static_with_set_pos
+                & !(SQL_CA2_LOCK_CONCURRENCY
+                    | SQL_CA2_SENSITIVITY_UPDATES
+                    | SQL_CA2_SENSITIVITY_DELETIONS),
             forward_only | SQL_CA2_CRC_EXACT
         );
         assert_eq!(
-            static_cursor_attributes2(false) & SQL_CA2_LOCK_CONCURRENCY,
-            0
+            static_cursor_attributes2(false),
+            forward_only | SQL_CA2_CRC_EXACT
         );
     }
 
@@ -1056,11 +1067,12 @@ mod tests {
     fn get_info_static_cursor_bulk_bits() {
         const BASE: SQLUINTEGER = SQL_CA1_NEXT | SQL_CA1_ABSOLUTE | SQL_CA1_RELATIVE;
         const BOOKMARK: SQLUINTEGER = SQL_CA1_BOOKMARK;
-        const POS: SQLUINTEGER = SQL_CA1_POS_POSITION
-            | SQL_CA1_POS_UPDATE
+        const POS: SQLUINTEGER = SQL_CA1_POS_UPDATE
             | SQL_CA1_POS_DELETE
             | SQL_CA1_POS_REFRESH
-            | SQL_CA1_LOCK_NO_CHANGE;
+            | SQL_CA1_LOCK_NO_CHANGE
+            | SQL_CA1_LOCK_EXCLUSIVE
+            | SQL_CA1_LOCK_UNLOCK;
         const BULK_ALL: SQLUINTEGER = SQL_CA1_BULK_ADD
             | SQL_CA1_BULK_UPDATE_BY_BOOKMARK
             | SQL_CA1_BULK_DELETE_BY_BOOKMARK
@@ -1073,21 +1085,22 @@ mod tests {
                 | SQL_CA1_BULK_FETCH_BY_BOOKMARK
         );
 
-        // Bulk mode: all four bulk bits, with the existing bookmark and
-        // positioned-update bits unchanged.
+        // Bulk mode: all four bulk bits, with the bookmark and positioned-update
+        // bits.
         assert_eq!(
             static_cursor_attributes1(&bulk_capabilities(true, true, true, true)),
-            BASE | BOOKMARK | POS | BULK_ALL
+            BASE | SQL_CA1_POS_POSITION | BOOKMARK | POS | BULK_ALL
         );
-        // Bulk without positioned updates: only SQL_FETCH_BY_BOOKMARK (0x80000).
+        // Bulk without positioned updates: POS_POSITION plus only
+        // SQL_FETCH_BY_BOOKMARK (0x80000).
         assert_eq!(
             static_cursor_attributes1(&bulk_capabilities(true, true, false, true)),
-            BASE | BOOKMARK | SQL_CA1_BULK_FETCH_BY_BOOKMARK
+            BASE | SQL_CA1_POS_POSITION | BOOKMARK | SQL_CA1_BULK_FETCH_BY_BOOKMARK
         );
         // Without bookmarks only SQL_CA1_BULK_ADD (0x10000).
         assert_eq!(
             static_cursor_attributes1(&bulk_capabilities(true, true, true, false)),
-            BASE | POS | SQL_CA1_BULK_ADD
+            BASE | SQL_CA1_POS_POSITION | POS | SQL_CA1_BULK_ADD
         );
         // Default, set-pos-only, and no-static advertise no bulk bits.
         for capabilities in [
@@ -1107,11 +1120,12 @@ mod tests {
     fn get_info_effective_bulk_capability_matrix() {
         const BASE: SQLUINTEGER = SQL_CA1_NEXT | SQL_CA1_ABSOLUTE | SQL_CA1_RELATIVE;
         const BOOKMARK: SQLUINTEGER = SQL_CA1_BOOKMARK;
-        const POS: SQLUINTEGER = SQL_CA1_POS_POSITION
-            | SQL_CA1_POS_UPDATE
+        const POS: SQLUINTEGER = SQL_CA1_POS_UPDATE
             | SQL_CA1_POS_DELETE
             | SQL_CA1_POS_REFRESH
-            | SQL_CA1_LOCK_NO_CHANGE;
+            | SQL_CA1_LOCK_NO_CHANGE
+            | SQL_CA1_LOCK_EXCLUSIVE
+            | SQL_CA1_LOCK_UNLOCK;
         for static_cursor in [false, true] {
             for bulk in [false, true] {
                 for set_pos in [false, true] {
@@ -1129,7 +1143,8 @@ mod tests {
                             write && bookmark_gate
                         );
                         let expected = if static_cursor {
-                            BASE | if bookmarks { BOOKMARK } else { 0 }
+                            BASE | SQL_CA1_POS_POSITION
+                                | if bookmarks { BOOKMARK } else { 0 }
                                 | if set_pos { POS } else { 0 }
                                 | if write { SQL_CA1_BULK_ADD } else { 0 }
                                 | if write && bookmark_gate {

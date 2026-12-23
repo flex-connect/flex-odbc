@@ -422,6 +422,12 @@ pub(super) unsafe fn set_pos(
     if let Err(return_code) = set_pos_lock(&stmt, lock_type) {
         return return_code;
     }
+    // A `SQL_POSITION` carrying a lock change crosses the wire as a Position
+    // request; a plain `SQL_POSITION` stays host-local.
+    let wire_operation = match wire_operation {
+        None if lock_type != SQL_LOCK_NO_CHANGE => Some(SetPosOperation::Position),
+        other => other,
+    };
 
     // 3./4. A forward-only cursor cannot be positioned; a static cursor that
     // has not positioned a rowset (or has run past its end) is 24000.
@@ -431,8 +437,8 @@ pub(super) unsafe fn set_pos(
 
     // 5. RowNumber 0 is multirow SQLSetPos, except SQL_POSITION (HY109).
     if row_number == 0 {
-        if wire_operation.is_none() {
-            return match set_pos_check_row_number(&stmt, row_number, wire_operation) {
+        if operation == SQL_POSITION {
+            return match set_pos_check_row_number(&stmt, row_number, None) {
                 Err(return_code) => return_code,
                 Ok(()) => SQL_ERROR,
             };
@@ -577,17 +583,19 @@ pub(super) fn set_pos_lock(
     stmt: &handles::Statement,
     lock_type: SQLUSMALLINT,
 ) -> Result<(), SQLRETURN> {
-    // Bulk operations require SQL_LOCK_NO_CHANGE; the existing HYC00/HY092
-    // mapping applies to the other lock types.
     match lock_type {
         SQL_LOCK_NO_CHANGE => Ok(()),
         SQL_LOCK_EXCLUSIVE | SQL_LOCK_UNLOCK => {
-            stmt.diags().set(
-                SqlState::OptionalFeatureNotImplemented,
-                0,
-                "Optional feature not implemented: row locks are not supported",
-            );
-            Err(SQL_ERROR)
+            if stmt.supports_set_pos() {
+                Ok(())
+            } else {
+                stmt.diags().set(
+                    SqlState::OptionalFeatureNotImplemented,
+                    0,
+                    "Optional feature not implemented: row locks are not supported",
+                );
+                Err(SQL_ERROR)
+            }
         }
         _ => {
             stmt.diags().set(
@@ -697,7 +705,8 @@ fn set_pos_check_target(
     // SAFETY: the status array is the application's rowset contract.
     let status = unsafe { read_row_status(stmt, row_number) };
     let positioned = stmt.cursor_contains_row(absolute);
-    if status == Some(SQL_ROW_NOROW) || status == Some(SQL_ROW_DELETED) || !positioned {
+    let deleted = stmt.cursor_row_is_deleted(absolute);
+    if status == Some(SQL_ROW_NOROW) || status == Some(SQL_ROW_DELETED) || deleted || !positioned {
         // SAFETY: write the failing element within the same array.
         unsafe { write_row_status(stmt, row_number, SQL_ROW_ERROR) };
         stmt.diags().set(
@@ -801,6 +810,15 @@ fn set_pos_reply(reply: SetPosReply<'_>) -> SQLRETURN {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             let return_code = handle_operation(stmt.diags(), &operation);
             let mut result_code = return_code;
+            if operation_code == SetPosOperation::Position {
+                // A lock-carrying SQL_POSITION positions the cursor and never
+                // writes the row status array.
+                let position_code = set_pos_position(stmt, absolute);
+                if position_code != SQL_SUCCESS {
+                    return position_code;
+                }
+                return result_code;
+            }
             if operation_code == SetPosOperation::Refresh {
                 let page = operation.page.unwrap_or_default();
                 let Some(row) = page.rows.first().cloned() else {
@@ -823,6 +841,7 @@ fn set_pos_reply(reply: SetPosReply<'_>) -> SQLRETURN {
                 if refresh_code == SQL_SUCCESS_WITH_INFO {
                     result_code = SQL_SUCCESS_WITH_INFO;
                 }
+                stmt.clear_cursor_row_updated(absolute);
             }
             if operation_code == SetPosOperation::Update {
                 // SAFETY: the statement's cursor is open and the bound ARD
@@ -837,6 +856,7 @@ fn set_pos_reply(reply: SetPosReply<'_>) -> SQLRETURN {
                 if update_code == SQL_SUCCESS_WITH_INFO {
                     result_code = SQL_SUCCESS_WITH_INFO;
                 }
+                stmt.mark_cursor_row_updated(absolute);
             }
             let status = match operation_code {
                 SetPosOperation::Update => SQL_ROW_UPDATED,
@@ -1375,6 +1395,7 @@ unsafe fn write_forward_rows(
                         if first_row.is_none() {
                             *first_row = Some(row);
                         }
+                        scratch.marks.push(None);
                         scratch.outcomes.push(outcome);
                     }
                     BoundRow::FunctionError => {
@@ -1560,8 +1581,18 @@ fn request_static_page(
 /// for a `SQLULEN`.
 unsafe fn write_fetch_outputs(plan: &FetchPlan, scratch: &mut FetchScratchGuard<'_>) {
     if plan.status_pointer != 0 {
-        let result_set::FetchScratch { outcomes, statuses } = &mut **scratch;
-        result_set::fill_rowset_statuses(outcomes, plan.rowset_size, plan.extended, statuses);
+        let result_set::FetchScratch {
+            outcomes,
+            statuses,
+            marks,
+        } = &mut **scratch;
+        result_set::fill_rowset_statuses(
+            outcomes,
+            marks,
+            plan.rowset_size,
+            plan.extended,
+            statuses,
+        );
         // SAFETY: the application supplied a SQLUSMALLINT array with at least
         // `rowset_size` elements.
         unsafe {
@@ -2042,9 +2073,14 @@ unsafe fn fetch_static_host_local(
             state.scratch.outcomes.len(),
         ) {
             RowsetStep::Row { row, number, index } => {
+                let deleted = result_set.cursor.row_is_deleted(number);
+                let updated = result_set.cursor.row_is_updated(number);
                 // `SQL_RD_OFF` consumes the row without touching the bound
-                // buffers (or the bind-offset cell).
-                let outcome = if state.plan.retrieve_data {
+                // buffers (or the bind-offset cell); an own-deleted row also
+                // leaves its bound buffers untouched.
+                let outcome = if deleted || !state.plan.retrieve_data {
+                    BoundRow::Row(RowOutcome::Success)
+                } else {
                     // SAFETY: forwarded from the caller.
                     unsafe {
                         write_row(
@@ -2057,14 +2093,20 @@ unsafe fn fetch_static_host_local(
                             state.plan.extended,
                         )
                     }
-                } else {
-                    BoundRow::Row(RowOutcome::Success)
                 };
                 match outcome {
                     BoundRow::Row(outcome) => {
                         if state.first_row.is_none() {
                             state.first_row = Some(row);
                         }
+                        let mark = if deleted {
+                            Some(SQL_ROW_DELETED)
+                        } else if updated {
+                            Some(SQL_ROW_UPDATED)
+                        } else {
+                            None
+                        };
+                        state.scratch.marks.push(mark);
                         state.scratch.outcomes.push(outcome);
                     }
                     BoundRow::FunctionError => {
@@ -2150,9 +2192,14 @@ unsafe fn fetch_static_remote(
                 state.scratch.outcomes.len(),
             ) {
                 RowsetStep::Row { row, number, index } => {
+                    let deleted = result_set.cursor.row_is_deleted(number);
+                    let updated = result_set.cursor.row_is_updated(number);
                     // `SQL_RD_OFF` consumes the row without touching the bound
-                    // buffers (or the bind-offset cell).
-                    let outcome = if state.plan.retrieve_data {
+                    // buffers (or the bind-offset cell); an own-deleted row
+                    // also leaves its bound buffers untouched.
+                    let outcome = if deleted || !state.plan.retrieve_data {
+                        BoundRow::Row(RowOutcome::Success)
+                    } else {
                         // SAFETY: forwarded from the caller.
                         unsafe {
                             write_row(
@@ -2165,14 +2212,20 @@ unsafe fn fetch_static_remote(
                                 state.plan.extended,
                             )
                         }
-                    } else {
-                        BoundRow::Row(RowOutcome::Success)
                     };
                     match outcome {
                         BoundRow::Row(outcome) => {
                             if state.first_row.is_none() {
                                 state.first_row = Some(row);
                             }
+                            let mark = if deleted {
+                                Some(SQL_ROW_DELETED)
+                            } else if updated {
+                                Some(SQL_ROW_UPDATED)
+                            } else {
+                                None
+                            };
+                            state.scratch.marks.push(mark);
                             state.scratch.outcomes.push(outcome);
                             consumed += 1;
                         }
