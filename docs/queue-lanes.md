@@ -12,7 +12,9 @@ repository-root `.local/` directory (outside `target/`, so `cargo clean` and
 necessarily one backlog item or one ODBC function: group related backlog items
 and existing queue tasks by root cause or shared component when one fix covers
 them (for example, SQLGetData/SQL_C_DEFAULT data-type mappings, or a converter
-bug affecting several functions). D18 still governs the branch/PR boundary:
+bug affecting several functions). A small, simple fix related to a larger task
+rides along with it (a free ride) to share its branch, gate, and CI overhead
+instead of paying for its own task. D18 still governs the branch/PR boundary:
 one function per branch/PR, except an intake batch of at most 5 functions in
 one PR (D18 exception) or a single root-cause fix that spans functions; the
 branch is `feat/<slug>` for feature work or `fix/<slug>` for a tooling hotfix,
