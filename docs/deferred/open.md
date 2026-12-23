@@ -18,10 +18,15 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: decide whether to align the host output precision byte with SQLSRV32 (38) or keep the digit-count convention; `bind_parameter_execute_output_numeric` stays `PENDING_REPLAY` until then.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sql-c-numeric-output-struct-precision`
 
-### DEF-2026-12-23-interval-overflow-capture-returns-22018 — SQLSRV32 returns `22018` for an interval leading-precision overflow — open (deviation)
-- Function: SQLGetData
-- Needed: keep the capture as a documented deviation; the host follows the reference (`22015`), and `get_data_interval_overflow` stays an explicit `PENDING_REPLAY` entry.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-interval-overflow-capture-returns-22018`
+### DEF-2026-12-23-sqlfetch-bound-interval-ard-precision — SQLFetch bound-column interval conversion ignores the ARD precision overrides — open
+- Function: SQLFetch, SQLBindCol
+- Needed: use the ARD `SQL_DESC_DATETIME_INTERVAL_PRECISION`/`SQL_DESC_PRECISION` overrides for bound-column interval conversion; `SQLFetch`/`SQLBindCol` currently uses the defaults 2/6, while the `SQLGetData` `SQL_ARD_TYPE`/`SQL_C_DEFAULT` path honors them.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sqlfetch-bound-interval-ard-precision`
+
+### DEF-2026-12-23-sqlbulkoperations-numeric-ard-precision — SQLBulkOperations bound-column `SQL_C_NUMERIC` input ignores the ARD precision and scale — open
+- Function: SQLBulkOperations
+- Needed: use the ARD `SQL_DESC_PRECISION`/`SQL_DESC_SCALE` for bound-column `SQL_C_NUMERIC` input instead of the default source precision 38 and scale 0; `SQLSetPos` UPDATE reads the ARD.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sqlbulkoperations-numeric-ard-precision`
 
 ### DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate — `SQLSetEnvAttr` is not gated while a streamed output parameter is available — open (deviation)
 - Function: SQLSetEnvAttr

@@ -180,7 +180,7 @@ variable length and part-reads.
 | time | SQL to C: Time | `to_c.rs`: `time_source_converts_to_time_and_character`, `fractional_time_to_time_struct_warns_01s07`, `time_character_buffer_below_nine_units_is_22003`, `time_to_date_numeric_or_binary_follows_the_matrix`, `time_to_timestamp_uses_the_current_date`; replay `get_data_time_targets`, `get_data_time_fraction_targets` | replay; portable |
 | timestamp | SQL to C: Timestamp | `to_c.rs`: `timestamp_character_uses_the_column_scale`, `timestamp_character_buffer_below_the_whole_form_is_22003`, `timestamp_to_numeric_is_07006`; `temporal.rs`: `timestamp_struct_matches_the_capture`, `date_struct_matches_the_capture_with_time_truncation`, `time_struct_discards_the_date_and_any_fraction`; replay `get_data_timestamp_targets` | replay; portable |
 | GUID | SQL to C: GUID, all three C targets; footnote [a] (fixed targets ignore `BufferLength`) | `to_c.rs`: `guid_column_converts_to_guid_and_binary`, `guid_character_buffer_below_the_whole_form_is_22003`, `guid_binary_buffer_below_the_raw_form_is_22003`; spec "SQL to C: GUID (verbatim)"; no replay scenario (the former `get_data_guid_target` was dropped with the vendor-construct scenarios in phase-0 `sql-normalization.md`); NULL is replayed by `get_data_null_new_targets` | host-local unit-test-only; the reference defines the pairs |
-| interval SQL single/multi-field | SQL to C: Year-Month Intervals and Day-Time Intervals, "All ... C interval types" row, n/a / `01S07` / `22015`; footnote [a] (any same-class interval SQL type converts) | `interval.rs` parser tests; spec interval sections; no replay scenario | wire-unreachable for non-NULL; NULL is replayed by `get_data_null_new_targets`; host-local |
+| interval SQL single/multi-field | SQL to C: Year-Month Intervals and Day-Time Intervals, "All ... C interval types" row, n/a / `01S07` / `22015`; footnote [a] (any same-class interval SQL type converts) | `interval.rs`: `interval_sql_text_cell_converts_to_interval_c`, `interval_sql_text_cell_overflow_is_22015`, `interval_sql_text_cell_invalid_is_22018`, plus the character parser tests; spec phase-2 D1/D2 section; no replay scenario | non-NULL interval SQL cell carried as the canonical ODBC interval literal text in `Value.text` with the column's interval `type_code` (D2); NULL is replayed by `get_data_null_new_targets`; host-local / mock wire |
 | NULL cell | Converting Data from SQL to C: the NULL rule quoted above | `result_set.rs`: `a_null_cell_without_an_indicator_is_22002`; SDK `statement_get_data`; ABI `get_data_c_targets_through_the_dll`; replay `get_data_null_new_targets`, `get_data_null_targets` | replay; portable |
 
 The `SQL_C_DEFAULT` column resolves from `default_c_type`:
@@ -232,12 +232,19 @@ default still reports `22003` above 127.
   same interval type as the literal qualifier. The parser implements the
   Character table's "All C interval types" states: success on an untruncated
   literal; trailing-field or fractional-second truncation `SQL_SUCCESS_WITH_INFO`/`01S07`;
-  leading-field precision loss `22015`; invalid literal or qualifier mismatch
+  leading-field precision loss `22015` for a valid literal whose declared
+  precision exceeds the target's; invalid literal or qualifier mismatch
   `22018`. Leading and trailing spaces are ignored; the default leading
   precision is 2 and seconds precision 6 unless `SQL_ARD_TYPE` overrides them.
-  The captured `get_data_interval_overflow` (`SQLSRV32` returns `22018` where
-  the reference requires `22015`) is a documented capture deviation,
-  `PENDING_REPLAY`; the host follows the reference.
+  Per the Interval Literals rules the sign is outside the quoted string and an
+  unspecified leading precision defaults to 2 (seconds precision 6), so a
+  literal whose leading field has more digits than its declared or implied
+  precision is invalid (`22018`): `INTERVAL '163' YEAR` and
+  `INTERVAL '123' YEAR(2)` are invalid literals, while
+  `INTERVAL '123' YEAR(3)` against the target's default 2 is `22015`. The
+  captured `get_data_interval_overflow` (`INTERVAL '163' YEAR` -> `22018`)
+  matches the reference and is golden and green; there is no capture deviation
+  and no `PENDING_REPLAY` entry.
 - **Exact numeric -> `SQL_C_NUMERIC`.** The struct uses target scale 0, so a
   fractional source truncates with `01S07`; the 16-byte magnitude fits every
   driver-represented exact value, so there is no `22003` path from an exact
@@ -465,11 +472,13 @@ These are settled product decisions; the code above is audited against them.
      (`INTERVAL '<value>' <qualifier>`) whose qualifier names the same
      interval type as the target. The parser implements the Character table's
      "All C interval types" states: trailing-field or fractional-second
-     truncation `01S07`, leading-field precision loss `22015`, invalid or
+     truncation `01S07`, leading-field precision loss `22015` for a valid
+     literal whose declared precision exceeds the target's, invalid or
      mismatched text `22018`; leading and trailing spaces are ignored and the
      default leading precision is 2 (seconds precision 6) unless the ARD
-     overrides them. `get_data_interval_overflow` stays an explicit
-     `PENDING_REPLAY` capture deviation (`SQLSRV32` returns `22018`).
+     overrides them. An unspecified leading precision defaults to 2, so
+     `INTERVAL '163' YEAR` is an invalid literal (`22018`); the captured
+     `get_data_interval_overflow` matches the reference and is golden.
    - C -> SQL (character C source -> interval SQL target): implemented (D10).
      The reference defines the pair with a closed outcome list (n/a / `22015` /
      `22018`; no `01S07` and no `22001` for an interval target). The host
@@ -509,7 +518,7 @@ These are settled product decisions; the code above is audited against them.
 
 | ID | Pair or behavior | Reference | Host at `ef771b9c` | Disposition |
 | --- | --- | --- | --- | --- |
-| D1 | Character SQL -> interval C | Character table, "All C interval types": trailing-field truncation `01S07`, leading-field precision loss `22015`, invalid interval `22018` | Implemented: parser states `01S07`/`22015`/`22018`; default leading precision 2, seconds 6, ARD override; captured `get_data_interval_overflow` returns `22018` (capture deviation, `PENDING_REPLAY`) | **no deviation** — implemented by `sql-parameter-conversion-fixes`; capture deviation recorded in `docs/deferred/open.md` |
+| D1 | Character SQL -> interval C | Character table, "All C interval types": trailing-field truncation `01S07`, leading-field precision loss `22015`, invalid interval `22018`; Interval Literals: unspecified leading precision 2, seconds precision 6, sign outside quotes | Implemented: parser states `01S07`/`22015`/`22018`; default leading precision 2, seconds 6, ARD override; implied leading precision 2 makes `INTERVAL '163' YEAR` an invalid literal (`22018`), matching the captured `get_data_interval_overflow` (golden and green) | **no deviation** — implemented by `sql-parameter-conversion-fixes`; the capture matches the reference |
 | D2 | Interval SQL -> interval C / other C targets | Interval pages: any same-class interval SQL type converts to any same-class interval C type; `01S07`/`22015` rows | Implemented: non-NULL interval SQL cell carried as canonical ODBC interval literal text in `Value.text` with the column's interval `type_code`, parsed with the same interval parser (`22018`/`22015`/`01S07`); no proto change; NULL succeeds | **no deviation** — implemented by `sql-parameter-conversion-fixes` |
 | D3 | Exact numeric SQL -> single-field interval C | Numeric table, single-field interval row: success, `01S07`, `22015`; footnote [c] admits the exact numeric SQL types | `HYC00` by policy (2026-12-15); multi-field `07006` | **policy-declined** — already recorded in `docs/deferred.md` (2026-12-15) |
 | D4 | `SQL_C_BINARY` from non-binary SQL sources | Each source page defines the pair; the byte layout is driver-defined | Implemented canonical images | **no deviation**; `.claude/rules/odbc-behavior.md` still says `HYC00` — documentation inconsistency, see below |
@@ -528,9 +537,8 @@ These are settled product decisions; the code above is audited against them.
 D8, D10, D1, and D2 are implemented by `sql-parameter-conversion-fixes`
 (only the D3 policy-declined exact-numeric-to-single-field-interval pair stays
 deferred). D9, D11, D12, D13, and D15 landed earlier; none is a deviation.
-The D1 capture deviation (`SQLSRV32` `22018` for `get_data_interval_overflow`)
-is recorded in `docs/deferred/open.md` and is an explicit `PENDING_REPLAY`
-entry, never a host expectation.
+The D1 `get_data_interval_overflow` capture (`22018`) matches the reference and
+is golden and green; it is not a capture deviation.
 
 ### Reference-silent, driver-defined choices (not deviations)
 
@@ -563,11 +571,10 @@ capture deviations: the host follows the reference. The harness lists both in
 its `PENDING_REPLAY` set with those reasons. The former GUID-default deviation
 scenario (`get_data_default_guid_deviation`) was dropped with the
 vendor-construct scenarios (phase-0 `sql-normalization.md`), so the GUID
-default row is now host-local. `get_data_interval_overflow` is a capture
-deviation: SQLSRV32 returns `22018` for `INTERVAL '163' YEAR` → `SQL_C_INTERVAL_YEAR`
-where the Character table requires `22015` (D1); the host follows the reference,
-the scenario is an explicit `PENDING_REPLAY` entry, and the deviation is
-recorded in `docs/deferred/open.md`. The captured `bind_parameter_*` success
+default row is now host-local. `get_data_interval_overflow` is not a deviation:
+SQLSRV32 returns `22018` for `INTERVAL '163' YEAR` → `SQL_C_INTERVAL_YEAR`,
+which matches the reference (implied leading precision 2 makes the literal
+invalid); the scenario is golden and green. The captured `bind_parameter_*` success
 paths (character, numeric, approximate, NULL, date-to-timestamp) are
 reference-conformant and are the replay basis for Matrix 2.
 
@@ -615,8 +622,8 @@ This audit adds no scenario, baseline, capture, `REQUIRED_SCENARIOS` entry, or
   the interval SQL text cell (D2) are unit-test-only. The D1/D2 cases are named
   in `docs/test-specs/phase-2/sql-get-data-c-data-types.md`; the interval SQL
   source carries its canonical interval literal text in `Value.text` with the
-  column's interval `type_code`, with no proto change. The capture deviation on
-  the character overflow row is an explicit `PENDING_REPLAY` entry.
+  column's interval `type_code`, with no proto change. The character overflow
+  row (`get_data_interval_overflow`) is golden and matches the reference.
 - **Matrix 2 replay basis.** Existing captured scenarios:
   `bind_parameter_execute_character_integer`,
   `bind_parameter_execute_character_varchar`, `bind_parameter_execute_date`,
@@ -659,7 +666,7 @@ revision; `sql-parameter-conversion-fixes` is the current in-flight task.
 | `3-sql-bind-parameter-guid-c-struct` | `done`, `merged` | #703 | Implements the `SQL_C_GUID` input rows (D12). |
 | `3-sql-bind-parameter-character-binary` | `done`, `merged` | #705 | Implements character C -> binary SQL (D9). |
 | `3-sql-bind-parameter-interval-c-sources` | `done`, `merged` | #712 | Implements the interval C source rows (D13) and fixes the cross-class family boundary (D15). |
-| `sql-parameter-conversion-fixes` | in flight | — | Implements `SQL_C_DEFAULT` resolution (D8), character C -> interval SQL (D10), character -> interval C parser states (D1), and the interval SQL text cell (D2); only D3 stays deferred. |
+| `sql-parameter-conversion-fixes` | in flight | — | Implements `SQL_C_DEFAULT` resolution (D8), character C -> interval SQL (D10), character -> interval C parser states (D1; implied leading precision 2 makes `INTERVAL '163' YEAR` invalid `22018`, matching the golden `get_data_interval_overflow`), and the interval SQL text cell (D2); only D3 stays deferred. |
 
 ## Cross-references
 
