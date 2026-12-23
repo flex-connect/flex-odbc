@@ -771,9 +771,14 @@ like this:
   non-empty and contain every recorded subject (cherry-pick preserves
   subjects). The same patch-equivalent range records the subjects before the
   repair, so a reviewed commit whose patch already landed upstream is not
-  required: its replay is an empty pick that drops it. A zero agent exit whose
-  branch lost a reviewed commit that is not already upstream is treated as a
-  failed repair, "reviewed commits missing after replay";
+  required: its replay is an empty pick that drops it. A reviewed commit whose
+  changes `origin/main` already carries is upstream-subsumed: every line the
+  commit removed is absent from `origin/main` and every line it added is
+  present, allowing an upstream extension of the same added line. Its
+  cherry-pick is empty and it is not required after replay. A zero agent exit
+  whose branch lost a reviewed commit that is neither already upstream nor
+  upstream-subsumed is treated as a failed repair, "reviewed commits missing
+  after replay";
 - when the task also carries a known deterministic `checks-failed` fingerprint
   and a bounded failed-CI excerpt, and the evidence is not substantive, the
   same architect/coder pass fixes that failure: it adds exactly one fix
@@ -812,12 +817,14 @@ fetches and classifies the divergence:
 - replayed tip: a conflict-repair replay changes every parent, so the amend
   signature cannot match. Every remote-only commit must instead have a
   local-only counterpart with the same subject (the identity the replay
-  verification uses) or a patch that already landed on `origin/main` (an empty
-  pick the replay drops). The runner confirms the replay still carries every
-  reviewed subject and force-pushes it with the fetched remote tip as an
-  explicit lease;
-- any remote-only commit without either counterpart: the runner never forces
-  and the delivery fails naming the commit it would drop.
+  verification uses), a patch that already landed on `origin/main` (the
+  `git cherry` patch-equivalence check; an empty pick the replay drops), or be
+  upstream-subsumed (every removed line absent from `origin/main`, every added
+  line present, allowing an upstream extension of the same line). The runner
+  confirms the replay still carries every reviewed subject and force-pushes it
+  with the fetched remote tip as an explicit lease;
+- any remote-only commit without one of these counterparts: the runner never
+  forces and the delivery fails naming the commit it would drop.
 
 The signatures recognize a tip amend and a cherry-pick replay. A
 `gh pr update-branch` merge commit has neither a same-parents nor a
@@ -1037,9 +1044,13 @@ already starts with it) or
 
 When the runner itself rewrites the branch — a delivery-time amended-tip
 replay, a `replayed` push-state replacement, or a conflict-repair replay — it
-re-records the progress after the push: after a conflict-repair push, and
-whenever `Sync-DeliveryBranch` reports a replay/fast-forward detail
-(amended-tip replay, `replayed` push state, behind fast-forward). Each
+re-records the progress: a conflict-repair replay re-records the replayed SHAs
+after verification and the combined-fix gate pass but before the force-push, so
+a failed push or retry does not leave stale SHAs. A retried delivery also
+re-records them before the delivery guards run when the local branch is a
+`replayed` tip of the pushed branch. `Sync-DeliveryBranch` re-records whenever
+it reports a replay/fast-forward detail (amended-tip replay, `replayed` push
+state, behind fast-forward). Each
 `fixture-committed` / `fixture_committed` `commit`, `triage-fix` `commit`, and
 `review-fix-done` `commit` that is no longer an ancestor of the branch tip is
 matched by subject against the commits in `origin/main..<branch-tip>` and

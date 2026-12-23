@@ -376,7 +376,9 @@ Give task-coder these steps in $script:RepoRoot:
 3. git checkout -B $branch origin/main
 4. Cherry-pick the commits $ReplaySource that origin/main does not have, oldest
    first (git rev-list --reverse origin/main..$ReplaySource), resolving each
-   conflict as above.
+   conflict as above. A commit whose changes origin/main already carries (an
+   empty cherry-pick, for example an upstream rewrite of the same lines) is
+   upstream work, not lost work: skip it with git cherry-pick --skip.
 5. Verify with: cargo fmt --all -- --check and a targeted cargo check for the
    crates touched by the replay.
 6. If a known failure is listed above, add exactly one fix commit on top of the
