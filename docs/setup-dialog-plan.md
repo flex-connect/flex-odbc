@@ -171,10 +171,10 @@ Rules:
   provider's UI keeps required controls enabled and disables the rest, except
   properties named in `flags.editable_keys`. It is false in every other mode.
 - `flags.editable_keys` is an additive, defaulted JSON array of schema property
-  keys that stay editable even when `required_only` is true. It is empty in
-  every non-`COMPLETE_REQUIRED` prompt; for `COMPLETE_REQUIRED` it is `["PWD"]`
+  keys that stay editable even when `required_only` is true. It is `["PWD"]`
   on the missing-password prompt and `["PWD", "UID"]` (the schema user property
-  key when declared) on the sidecar `28000` retry prompt (ADR 0039). The
+  key when declared) on the sidecar `28000` retry prompt (ADR 0039); it is
+  empty for every other prompt. The
   contract id `flex-odbc-setup/1` and the schema version 1 are unchanged.
   **Compatibility rule:** a provider ignores unknown flag fields, and an absent
   `editable_keys` defaults to an empty array, so older providers keep working
