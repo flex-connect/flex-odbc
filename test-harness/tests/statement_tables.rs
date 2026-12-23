@@ -614,3 +614,338 @@ fn tables_all_catalogs_unchanged() {
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
     free_catalog_statement(config, env, dbc, stmt);
 }
+
+fn set_metadata_id(stmt: SQLHSTMT, value: isize) -> SQLRETURN {
+    set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, value as SQLPOINTER, 0)
+}
+
+#[test]
+fn tables_metadata_id_true_identifier_semantics() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("ok");
+    assert_eq!(set_metadata_id(stmt, 1), SQL_SUCCESS);
+
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"FLEX_ODBC_TEST  "),
+            FilterArg::nts(b"DBO  "),
+            FilterArg::nts(b"CUSTOMERS  "),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt), [expected("customers")]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"  \"flex_odbc_test\"  "),
+            FilterArg::nts(b"\"dbo\""),
+            FilterArg::nts(b"\"customers\""),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt), [expected("customers")]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // A delimited identifier is case-sensitive; wildcards are literal.
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"\"FLEX_ODBC_TEST\""),
+            FilterArg::nts(b"\"dbo\""),
+            FilterArg::nts(b"\"customers\""),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert!(read_rows(stmt).is_empty());
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    for table in [&b"%"[..], &b"order_"[..]] {
+        assert_eq!(
+            call_tables(
+                stmt,
+                FilterArg::nts(b"flex_odbc_test"),
+                FilterArg::nts(b"dbo"),
+                FilterArg::nts(table),
+                FilterArg::null(),
+            ),
+            SQL_SUCCESS
+        );
+        assert!(
+            read_rows(stmt).is_empty(),
+            "SQL_TRUE must treat {} literally",
+            String::from_utf8_lossy(table)
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    }
+
+    // SQL_FALSE keeps case-sensitive literals and pattern wildcards.
+    assert_eq!(set_metadata_id(stmt, 0), SQL_SUCCESS);
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"order_"),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt), [expected("orders")]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"CUSTOMERS"),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert!(read_rows(stmt).is_empty());
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_catalog_statement(config, env, dbc, stmt);
+}
+
+#[test]
+fn tables_metadata_id_true_null_identifiers() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("ok");
+    assert_eq!(set_metadata_id(stmt, 1), SQL_SUCCESS);
+    for (catalog, schema, table) in [
+        (
+            FilterArg::null(),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"customers"),
+        ),
+        (
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::null(),
+            FilterArg::nts(b"customers"),
+        ),
+        (
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::null(),
+        ),
+    ] {
+        assert_eq!(
+            call_tables(stmt, catalog, schema, table, FilterArg::null()),
+            SQL_ERROR
+        );
+        expect_state(stmt, "HY009", "SQL_TRUE null SQLTables identifier");
+    }
+
+    // A null TableType remains unconstrained and succeeds.
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"customers"),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt), [expected("customers")]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // Under SQL_FALSE all three names are unconstrained.
+    assert_eq!(set_metadata_id(stmt, 0), SQL_SUCCESS);
+    assert_eq!(call_all_null(stmt), SQL_SUCCESS);
+    assert_eq!(read_rows(stmt), [expected("customers"), expected("orders")]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_catalog_statement(config, env, dbc, stmt);
+}
+
+#[test]
+fn tables_metadata_id_true_table_type_unaffected() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("ok");
+    for (table_type, expected_rows) in [
+        (None, 1),
+        (Some(&b"TABLE"[..]), 1),
+        (Some(&b"'TABLE'"[..]), 1),
+        (Some(&b""[..]), 1),
+        (Some(&b"'TABLE','VIEW'"[..]), 1),
+        (Some(&b"'VIEW'"[..]), 0),
+        (Some(&b"%"[..]), 1),
+    ] {
+        let mut false_rows = Vec::new();
+        let mut true_rows = Vec::new();
+        for (metadata_id, rows) in [(0, &mut false_rows), (1, &mut true_rows)] {
+            assert_eq!(set_metadata_id(stmt, metadata_id), SQL_SUCCESS);
+            let table_type = match table_type {
+                None => FilterArg::null(),
+                Some(bytes) if bytes.is_empty() => FilterArg::explicit(bytes, 0),
+                Some(bytes) => FilterArg::nts(bytes),
+            };
+            assert_eq!(
+                call_tables(
+                    stmt,
+                    FilterArg::nts(b"flex_odbc_test"),
+                    FilterArg::nts(b"dbo"),
+                    FilterArg::nts(b"orders"),
+                    table_type,
+                ),
+                SQL_SUCCESS
+            );
+            *rows = read_rows(stmt);
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        }
+        assert_eq!(true_rows, false_rows);
+        assert_eq!(true_rows.len(), expected_rows);
+        assert!(true_rows.is_empty() || true_rows == [expected("orders")]);
+    }
+    free_catalog_statement(config, env, dbc, stmt);
+}
+
+#[test]
+fn tables_metadata_id_true_all_catalogs_literal() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("ok");
+    assert_eq!(set_metadata_id(stmt, 1), SQL_SUCCESS);
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"%"),
+            FilterArg::explicit(b"", 0),
+            FilterArg::explicit(b"", 0),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert!(read_rows(stmt).is_empty());
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    assert_eq!(set_metadata_id(stmt, 0), SQL_SUCCESS);
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"%"),
+            FilterArg::explicit(b"", 0),
+            FilterArg::explicit(b"", 0),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt), [catalog_row()]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_catalog_statement(config, env, dbc, stmt);
+}
+
+#[test]
+fn tables_metadata_id_schema_enumeration_false_only() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("ok");
+    assert_eq!(set_metadata_id(stmt, 1), SQL_SUCCESS);
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::explicit(b"", 0),
+            FilterArg::explicit(b"", 0),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert!(read_rows(stmt).is_empty());
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    assert_eq!(set_metadata_id(stmt, 0), SQL_SUCCESS);
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::explicit(b"", 0),
+            FilterArg::explicit(b"", 0),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        read_rows(stmt),
+        [[
+            Some("flex_odbc_test".to_owned()),
+            Some("dbo".to_owned()),
+            None,
+            None,
+            None,
+        ]]
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_catalog_statement(config, env, dbc, stmt);
+}
+
+#[test]
+fn tables_metadata_id_scope_inherit_and_override_in_catalog() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("ok");
+    assert_eq!(
+        set_connect_attr(dbc, SQL_ATTR_METADATA_ID, 1 as SQLPOINTER, 0,),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"FLEX_ODBC_TEST"),
+            FilterArg::nts(b"DBO"),
+            FilterArg::nts(b"CUSTOMERS"),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt), [expected("customers")]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    assert_eq!(set_metadata_id(stmt, 0), SQL_SUCCESS);
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"order_"),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt), [expected("orders")]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // A statement-level override is unaffected by a later connection change.
+    assert_eq!(
+        set_connect_attr(dbc, SQL_ATTR_METADATA_ID, 0 as SQLPOINTER, 0,),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"order_"),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt), [expected("orders")]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    let (allocated, second) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+    assert_eq!(set_metadata_id(second, 1), SQL_SUCCESS);
+    assert_eq!(
+        call_tables(
+            second,
+            FilterArg::nts(b"FLEX_ODBC_TEST"),
+            FilterArg::nts(b"DBO"),
+            FilterArg::nts(b"ORDERS"),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(second), [expected("orders")]);
+    assert_eq!(close_cursor(second), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_STMT, second), SQL_SUCCESS);
+    free_catalog_statement(config, env, dbc, stmt);
+}

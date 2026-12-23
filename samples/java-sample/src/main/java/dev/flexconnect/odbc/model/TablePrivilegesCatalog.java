@@ -39,6 +39,27 @@ public final class TablePrivilegesCatalog {
 
     /** Apply the literal and pattern filters to the sample catalog. */
     public static List<DataRow> rows(TablePrivilegeFilters filters) {
+        return rows(filters, false);
+    }
+
+    /** Apply the filters under the effective {@code SQL_ATTR_METADATA_ID}. */
+    public static List<DataRow> rows(TablePrivilegeFilters filters, boolean metadataId) {
+        if (metadataId) {
+            if (filters.catalog() == null || filters.schema() == null || filters.table() == null
+                    || !TableCatalog.identifierMatchesAbsent(filters.catalog())
+                    || !TableCatalog.identifierMatches(filters.schema(), SAMPLE_SCHEMA)) {
+                return List.of();
+            }
+            List<DataRow> rows = new ArrayList<>();
+            for (String table : SAMPLE_TABLES) {
+                if (TableCatalog.identifierMatches(filters.table(), table)) {
+                    for (String privilege : SAMPLE_PRIVILEGES) {
+                        rows.add(row(table, privilege));
+                    }
+                }
+            }
+            return rows;
+        }
         // The sample has no catalog, so only a null catalog matches.
         if (filters.catalog() != null
                 || !patternMatches(filters.schema(), SAMPLE_SCHEMA)) {

@@ -712,3 +712,153 @@ fn columns_under_odbc2_map_datetime_codes() {
 
     free_catalog_statement(config, env, dbc, stmt);
 }
+
+fn set_metadata_id(stmt: SQLHSTMT, value: isize) -> SQLRETURN {
+    set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, value as SQLPOINTER, 0)
+}
+
+#[test]
+fn columns_metadata_id_true_identifier_semantics() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("ok");
+    assert_eq!(set_metadata_id(stmt, 1), SQL_SUCCESS);
+
+    assert_eq!(
+        call_columns(
+            stmt,
+            FilterArg::nts(b"FLEX_ODBC_TEST  "),
+            FilterArg::nts(b"DBO  "),
+            FilterArg::nts(b"CUSTOMERS  "),
+            FilterArg::nts(b"CUSTOMER_ID  "),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(table_names(&read_rows(stmt)), ["customers"]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    assert_eq!(
+        call_columns(
+            stmt,
+            FilterArg::nts(b"  \"flex_odbc_test\"  "),
+            FilterArg::nts(b"\"dbo\""),
+            FilterArg::nts(b"\"customers\""),
+            FilterArg::nts(b"\"customer_id\""),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(table_names(&read_rows(stmt)), ["customers"]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // A delimited identifier is case-sensitive; wildcards are literal.
+    for (table, column) in [
+        (b"\"CUSTOMERS\"" as &[u8], b"\"customer_id\"" as &[u8]),
+        (b"\"customers\"", b"\"CUSTOMER_ID\""),
+        (b"\"customers\"", b"%"),
+        (b"order_", b"%"),
+    ] {
+        assert_eq!(
+            call_columns(
+                stmt,
+                FilterArg::nts(b"flex_odbc_test"),
+                FilterArg::nts(b"dbo"),
+                FilterArg::nts(table),
+                FilterArg::nts(column),
+            ),
+            SQL_SUCCESS
+        );
+        assert!(
+            read_rows(stmt).is_empty(),
+            "SQL_TRUE must treat {} and {} as identifiers",
+            String::from_utf8_lossy(table),
+            String::from_utf8_lossy(column)
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    }
+
+    // An empty identifier matches no sample catalog name.
+    assert_eq!(
+        call_columns(
+            stmt,
+            FilterArg::explicit(b"", 0),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"customers"),
+            FilterArg::nts(b"customer_id"),
+        ),
+        SQL_SUCCESS
+    );
+    assert!(read_rows(stmt).is_empty());
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // SQL_FALSE keeps case-sensitive literals and pattern wildcards.
+    assert_eq!(set_metadata_id(stmt, 0), SQL_SUCCESS);
+    assert_eq!(
+        call_columns(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"customers"),
+            FilterArg::nts(b"customer_%"),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(column_names(&read_rows(stmt)), ["customer_id"]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    assert_eq!(
+        call_columns(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"CUSTOMERS"),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert!(read_rows(stmt).is_empty());
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_catalog_statement(config, env, dbc, stmt);
+}
+
+#[test]
+fn columns_metadata_id_true_null_identifiers() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("ok");
+    assert_eq!(set_metadata_id(stmt, 1), SQL_SUCCESS);
+    for (catalog, schema, table, column) in [
+        (
+            FilterArg::null(),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"customers"),
+            FilterArg::null(),
+        ),
+        (
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::null(),
+            FilterArg::nts(b"customers"),
+            FilterArg::null(),
+        ),
+        (
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::null(),
+            FilterArg::null(),
+        ),
+        (
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"customers"),
+            FilterArg::null(),
+        ),
+    ] {
+        assert_eq!(
+            call_columns(stmt, catalog, schema, table, column),
+            SQL_ERROR
+        );
+        expect_state(stmt, "HY009", "SQL_TRUE null SQLColumns identifier");
+    }
+
+    // Under SQL_FALSE all four names are unconstrained.
+    assert_eq!(set_metadata_id(stmt, 0), SQL_SUCCESS);
+    assert_eq!(call_all_null(stmt), SQL_SUCCESS);
+    assert_eq!(read_rows(stmt).len(), 14);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_catalog_statement(config, env, dbc, stmt);
+}

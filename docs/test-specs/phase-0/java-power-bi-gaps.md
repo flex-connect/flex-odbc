@@ -441,7 +441,9 @@ confirm this correction.
   call has an empty *TableType*, which is one of the enumerated shapes.
 - **Host-normalizer correction.** See above: the observed decimal defect is
   H2's `SUM` type inference, not host pass-through. No deferred entry is added.
-- **`SQL_ATTR_METADATA_ID`.** Unchanged from `java-catalog-identity`: the
-  sample assumes the default `SQL_FALSE`; no scenario sets the attribute.
+- **`SQL_ATTR_METADATA_ID`.** Unchanged from `java-catalog-identity` for this
+  fixture: the scenarios assume the default `SQL_FALSE` and set no attribute;
+  phase 5 adds attribute support and `SQL_TRUE` identifier semantics to the
+  Java full backend (`docs/test-specs/phase-5/sql-attributes.md`).
 - No SQL Server capture, reference ambiguity, `test-data/expected/*`, SQL
   Server baseline, mock, harness, `sdk/`, or `proto/` change is involved.

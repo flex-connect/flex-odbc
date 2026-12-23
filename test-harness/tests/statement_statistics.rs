@@ -401,3 +401,161 @@ fn statement_statistics() {
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }
+
+fn set_metadata_id(stmt: SQLHSTMT, value: isize) -> SQLRETURN {
+    set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, value as SQLPOINTER, 0)
+}
+
+fn fresh_statistics_statement() -> (SidecarConfig, SQLHENV, SQLHDBC, SQLHSTMT) {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+    (config, env, dbc, stmt)
+}
+
+fn free_statistics_statement(_config: SidecarConfig, env: SQLHENV, dbc: SQLHDBC, stmt: SQLHSTMT) {
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+#[test]
+fn statistics_metadata_id_true_identifier_semantics() {
+    let (config, env, dbc, stmt) = fresh_statistics_statement();
+    assert_eq!(set_metadata_id(stmt, 1), SQL_SUCCESS);
+
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::nts(b"FLEX_ODBC_TEST  "),
+            FilterArg::nts(b"DBO  "),
+            FilterArg::nts(b"CUSTOMERS  "),
+            SQL_INDEX_ALL,
+        ),
+        SQL_SUCCESS
+    );
+    let rows = read_rows(stmt);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0][2].as_deref(), Some("customers"));
+    assert_eq!(rows[1][5].as_deref(), Some("PK_customers"));
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::nts(b"  \"flex_odbc_test\"  "),
+            FilterArg::nts(b"\"dbo\""),
+            FilterArg::nts(b"\"customers\""),
+            SQL_INDEX_ALL,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt).len(), 2);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // A delimited identifier is case-sensitive; wildcards are literal.
+    for table in [&b"\"CUSTOMERS\""[..], &b"c%"[..], &b"order_"[..]] {
+        assert_eq!(
+            call(
+                stmt,
+                FilterArg::nts(b"flex_odbc_test"),
+                FilterArg::nts(b"dbo"),
+                FilterArg::nts(table),
+                SQL_INDEX_ALL,
+            ),
+            SQL_SUCCESS
+        );
+        assert!(
+            read_rows(stmt).is_empty(),
+            "SQL_TRUE must treat {} literally",
+            String::from_utf8_lossy(table)
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    }
+
+    // SQL_FALSE keeps case-sensitive literals and pattern semantics.
+    assert_eq!(set_metadata_id(stmt, 0), SQL_SUCCESS);
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"customers"),
+            SQL_INDEX_ALL,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt).len(), 2);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"CUSTOMERS"),
+            SQL_INDEX_ALL,
+        ),
+        SQL_SUCCESS
+    );
+    assert!(read_rows(stmt).is_empty());
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_statistics_statement(config, env, dbc, stmt);
+}
+
+#[test]
+fn statistics_metadata_id_true_null_identifiers() {
+    let (config, env, dbc, stmt) = fresh_statistics_statement();
+    assert_eq!(set_metadata_id(stmt, 1), SQL_SUCCESS);
+    for (catalog, schema, table) in [
+        (
+            FilterArg::null(),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"customers"),
+        ),
+        (
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::null(),
+            FilterArg::nts(b"customers"),
+        ),
+    ] {
+        assert_eq!(call(stmt, catalog, schema, table, SQL_INDEX_ALL), SQL_ERROR);
+        expect_state(stmt, "HY009", "SQL_TRUE null SQLStatistics identifier");
+    }
+
+    // TableName is required in both modes.
+    for metadata_id in [1, 0] {
+        assert_eq!(set_metadata_id(stmt, metadata_id), SQL_SUCCESS);
+        assert_eq!(
+            call(
+                stmt,
+                FilterArg::nts(b"flex_odbc_test"),
+                FilterArg::nts(b"dbo"),
+                FilterArg::null(),
+                SQL_INDEX_ALL,
+            ),
+            SQL_ERROR
+        );
+        expect_state(stmt, "HY009", "SQLStatistics with a null TableName");
+    }
+
+    // Under SQL_FALSE a null catalog/schema is unconstrained.
+    assert_eq!(set_metadata_id(stmt, 0), SQL_SUCCESS);
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::null(),
+            FilterArg::null(),
+            FilterArg::nts(b"customers"),
+            SQL_INDEX_ALL,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt).len(), 2);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_statistics_statement(config, env, dbc, stmt);
+}

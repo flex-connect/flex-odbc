@@ -378,3 +378,139 @@ fn statement_table_privileges() {
     expect_success(free_handle(SQL_HANDLE_DBC, fail_dbc), "free DBC");
     expect_success(free_handle(SQL_HANDLE_ENV, fail_env), "free ENV");
 }
+
+fn set_metadata_id(stmt: SQLHSTMT, value: isize) -> SQLRETURN {
+    set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, value as SQLPOINTER, 0)
+}
+
+fn fresh_table_privileges_statement() -> (SidecarConfig, SQLHENV, SQLHDBC, SQLHSTMT) {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+    (config, env, dbc, stmt)
+}
+
+fn free_table_privileges_statement(
+    _config: SidecarConfig,
+    env: SQLHENV,
+    dbc: SQLHDBC,
+    stmt: SQLHSTMT,
+) {
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+#[test]
+fn table_privileges_metadata_id_true_identifier_semantics() {
+    let (config, env, dbc, stmt) = fresh_table_privileges_statement();
+    assert_eq!(set_metadata_id(stmt, 1), SQL_SUCCESS);
+
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::nts(b"FLEX_ODBC_TEST  "),
+            FilterArg::nts(b"DBO  "),
+            FilterArg::nts(b"CUSTOMERS  "),
+        ),
+        SQL_SUCCESS
+    );
+    let rows = read_rows(stmt);
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0][1].as_deref(), Some("dbo"));
+    assert_eq!(rows[0][2].as_deref(), Some("customers"));
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::nts(b"  \"flex_odbc_test\"  "),
+            FilterArg::nts(b"\"dbo\""),
+            FilterArg::nts(b"\"orders\""),
+        ),
+        SQL_SUCCESS
+    );
+    let rows = read_rows(stmt);
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0][2].as_deref(), Some("orders"));
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // A delimited identifier is case-sensitive; wildcards are literal.
+    for (schema, table) in [
+        (b"\"DBO\"" as &[u8], b"\"customers\"" as &[u8]),
+        (b"\"dbo\"", b"\"CUSTOMERS\""),
+        (b"dbo", b"customer_"),
+        (b"dbo", b"custom%"),
+    ] {
+        assert_eq!(
+            call(
+                stmt,
+                FilterArg::nts(b"flex_odbc_test"),
+                FilterArg::nts(schema),
+                FilterArg::nts(table),
+            ),
+            SQL_SUCCESS
+        );
+        assert!(
+            read_rows(stmt).is_empty(),
+            "SQL_TRUE must treat schema and table literally"
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    }
+
+    // SQL_FALSE keeps search-pattern semantics.
+    assert_eq!(set_metadata_id(stmt, 0), SQL_SUCCESS);
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            filter(Some("d%")),
+            filter(Some("customer_")),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt).len(), 5);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_table_privileges_statement(config, env, dbc, stmt);
+}
+
+#[test]
+fn table_privileges_metadata_id_true_null_identifiers() {
+    let (config, env, dbc, stmt) = fresh_table_privileges_statement();
+    assert_eq!(set_metadata_id(stmt, 1), SQL_SUCCESS);
+    for missing in 0..3 {
+        let mut args = vec![
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"customers"),
+        ];
+        args[missing] = FilterArg::null();
+        let [catalog, schema, table]: [FilterArg; 3] = args.try_into().expect("three filters");
+        assert_eq!(
+            call(stmt, catalog, schema, table),
+            SQL_ERROR,
+            "null identifier {missing}"
+        );
+        expect_state(stmt, "HY009", "SQL_TRUE null SQLTablePrivileges identifier");
+    }
+
+    // Under SQL_FALSE all three names are unconstrained.
+    assert_eq!(set_metadata_id(stmt, 0), SQL_SUCCESS);
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::null(),
+            FilterArg::null(),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt).len(), 10);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_table_privileges_statement(config, env, dbc, stmt);
+}

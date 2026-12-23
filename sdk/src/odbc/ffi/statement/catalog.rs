@@ -1411,8 +1411,10 @@ pub unsafe extern "system" fn SQLProceduresW(
 /// search patterns, but the host does not interpret any of them. A null filter
 /// pointer is unconstrained; a non-null filter carries its text (including a
 /// zero-length string), and a negative length other than `SQL_NTS` is
-/// `SQL_ERROR`/`HY090`. `SQL_ATTR_METADATA_ID` is not implemented and defaults
-/// to `SQL_FALSE`, so all three names may be null and `HY009` does not apply.
+/// `SQL_ERROR`/`HY090`. `SQL_ATTR_METADATA_ID` is forwarded to the sidecar;
+/// under its effective `SQL_TRUE` all three names are identifiers and a null
+/// pointer is `SQL_ERROR`/`HY009` from the sidecar, while under `SQL_FALSE`
+/// (the default) all three may be null and `HY009` does not apply.
 /// An open cursor is `SQL_ERROR`/`24000` before any state change, and a
 /// successful call clears the statement's prepared state. A stale handle or
 /// disconnected connection is `SQL_INVALID_HANDLE`; a sidecar rejection is
@@ -1563,8 +1565,10 @@ pub unsafe extern "system" fn SQLTablePrivilegesW(
 /// of them. `TableName` is required: a null pointer is `SQL_ERROR`/`HY009`. A
 /// null catalog, schema, or column pointer is unconstrained; a non-null filter
 /// carries its text (including a zero-length string), and a negative length
-/// other than `SQL_NTS` is `SQL_ERROR`/`HY090`. `SQL_ATTR_METADATA_ID` is not
-/// implemented and defaults to `SQL_FALSE`. An open cursor is
+/// other than `SQL_NTS` is `SQL_ERROR`/`HY090`. `SQL_ATTR_METADATA_ID` is
+/// forwarded to the sidecar; under its effective `SQL_TRUE` all four names are
+/// identifiers and a null pointer is `SQL_ERROR`/`HY009` from the sidecar,
+/// while `TableName` stays `HY009` in both modes. An open cursor is
 /// `SQL_ERROR`/`24000` before any state change, and a successful call clears
 /// the statement's prepared state. A stale handle or disconnected connection is
 /// `SQL_INVALID_HANDLE`; a sidecar rejection is mapped from the operation
@@ -1723,8 +1727,10 @@ pub unsafe extern "system" fn SQLColumnPrivilegesW(
 /// patterns, but the host does not interpret any of them. A null filter pointer
 /// is unconstrained; a non-null filter carries its text (including a zero-length
 /// string), and a negative length other than `SQL_NTS` is `SQL_ERROR`/`HY090`.
-/// `SQL_ATTR_METADATA_ID` is not implemented and defaults to `SQL_FALSE`, so all
-/// four names may be null and `HY009` does not apply. An open cursor is
+/// `SQL_ATTR_METADATA_ID` is forwarded to the sidecar; under its effective
+/// `SQL_TRUE` all four names are identifiers and a null pointer is
+/// `SQL_ERROR`/`HY009` from the sidecar, while under `SQL_FALSE` (the default)
+/// all four names may be null and `HY009` does not apply. An open cursor is
 /// `SQL_ERROR`/`24000` before any state change, and a successful call clears the
 /// statement's prepared state. A stale handle or disconnected connection is
 /// `SQL_INVALID_HANDLE`; a sidecar rejection is mapped from the operation reply;

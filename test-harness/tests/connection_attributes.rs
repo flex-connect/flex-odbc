@@ -139,6 +139,7 @@ fn connection_attributes() {
         (SQL_SUCCESS, SQL_DRIVER_NOPROMPT as SQLUINTEGER)
     );
     assert_eq!(get_uinteger(dbc, SQL_ATTR_AUTO_IPD), (SQL_SUCCESS, 0));
+    assert_eq!(get_uinteger(dbc, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
     assert_eq!(
         get_uinteger(dbc, SQL_ATTR_CONNECTION_DEAD),
         (SQL_SUCCESS, SQL_CD_FALSE as SQLUINTEGER)
@@ -306,13 +307,6 @@ fn connection_attributes() {
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
 
-    // SQL_ATTR_METADATA_ID is a defined connection attribute without an
-    // implementation.
-    assert_eq!(set_attribute(dbc, SQL_ATTR_METADATA_ID, 1), SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "metadata id");
-    assert_eq!(get_uinteger(dbc, SQL_ATTR_METADATA_ID).0, SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "metadata id on get");
-
     // --- Disconnect flips SQL_ATTR_CONNECTION_DEAD ---
     assert_eq!(disconnect(dbc), SQL_SUCCESS);
     assert_eq!(
@@ -460,9 +454,36 @@ fn connection_attributes_forwarded_policy() {
     expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY092", "read-only auto IPD");
     assert_eq!(get_uinteger(dbc, SQL_ATTR_AUTO_IPD), (SQL_SUCCESS, 0));
 
+    // METADATA_ID is a forwarded connection attribute: default 0, 1/0
+    // round-trip through the sidecar, HY024 on any other value leaving the
+    // stored value unchanged.
+    assert_eq!(get_uinteger(dbc, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
+    let set_before = report_count(&sidecar.reported(), "request set_attribute");
+    let get_before = report_count(&sidecar.reported(), "request get_attribute");
+    assert_eq!(set_attribute(dbc, SQL_ATTR_METADATA_ID, 1), SQL_SUCCESS);
+    assert_eq!(
+        report_count(&sidecar.reported(), "request set_attribute"),
+        set_before + 1
+    );
+    assert_eq!(get_uinteger(dbc, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 1));
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_attribute"),
+        get_before + 1
+    );
+    for invalid in [2, -1] {
+        assert_eq!(
+            set_attribute(dbc, SQL_ATTR_METADATA_ID, invalid),
+            SQL_ERROR,
+            "metadata id value {invalid}"
+        );
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY024", "invalid metadata id value");
+        assert_eq!(get_uinteger(dbc, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 1));
+    }
+    assert_eq!(set_attribute(dbc, SQL_ATTR_METADATA_ID, 0), SQL_SUCCESS);
+    assert_eq!(get_uinteger(dbc, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
+
     // The Driver Manager's attributes are HYC00 on set and get.
     for attribute in [
-        SQL_ATTR_METADATA_ID,
         SQL_ATTR_TRACE,
         SQL_ATTR_TRACEFILE,
         SQL_ATTR_TRANSLATE_LIB,
@@ -519,23 +540,29 @@ fn connection_attributes_before_connect_and_after_disconnect() {
         get_uinteger(first, SQL_ATTR_ACCESS_MODE),
         (SQL_SUCCESS, SQL_MODE_READ_ONLY as SQLUINTEGER)
     );
+    assert_eq!(get_uinteger(first, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
+    assert_eq!(set_attribute(first, SQL_ATTR_METADATA_ID, 1), SQL_SUCCESS);
+    assert_eq!(get_uinteger(first, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 1));
     // The second, never-connected connection has an independent store.
     assert_eq!(
         get_uinteger(second, SQL_ATTR_ACCESS_MODE),
         (SQL_SUCCESS, SQL_MODE_READ_WRITE as SQLUINTEGER)
     );
+    assert_eq!(get_uinteger(second, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
 
     connect_dbc(first);
     assert_eq!(disconnect(first), SQL_SUCCESS);
-    // The stored value persists across connect and disconnect.
+    // The stored values persist across connect and disconnect.
     assert_eq!(
         get_uinteger(first, SQL_ATTR_ACCESS_MODE),
         (SQL_SUCCESS, SQL_MODE_READ_ONLY as SQLUINTEGER)
     );
+    assert_eq!(get_uinteger(first, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 1));
     assert_eq!(
         get_uinteger(second, SQL_ATTR_ACCESS_MODE),
         (SQL_SUCCESS, SQL_MODE_READ_WRITE as SQLUINTEGER)
     );
+    assert_eq!(get_uinteger(second, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
 
     assert_eq!(free_handle(SQL_HANDLE_DBC, first), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_DBC, second), SQL_SUCCESS);

@@ -36,10 +36,17 @@ public final class TableCatalog {
 
     /** Apply the filters to the sample catalog. */
     public static List<DataRow> rows(TableFilters filters) {
+        return rows(filters, false);
+    }
+
+    /** Apply the filters under the effective {@code SQL_ATTR_METADATA_ID}. */
+    public static List<DataRow> rows(TableFilters filters, boolean metadataId) {
         // SQL_ALL_CATALOGS: a "%" catalog with empty-string schema and table
         // names enumerates the catalogs; every column except TABLE_CAT is NULL
-        // and TableType is not part of the condition.
-        if ("%".equals(filters.catalog())
+        // and TableType is not part of the condition. SQL_TRUE treats "%" as a
+        // literal identifier, so enumeration is FALSE-only.
+        if (!metadataId
+            && "%".equals(filters.catalog())
             && "".equals(filters.schema())
             && "".equals(filters.table())) {
             return List.of(DataRow.of(
@@ -54,8 +61,9 @@ public final class TableCatalog {
         // table name under a concrete (or unconstrained) catalog enumerates
         // the matched catalog's schemas. Every column except TABLE_CAT and
         // TABLE_SCHEM is NULL. An empty schema with a null table keeps the
-        // reference's literal rule.
-        if ("".equals(filters.schema())
+        // reference's literal rule. This enumeration is FALSE-only.
+        if (!metadataId
+            && "".equals(filters.schema())
             && "".equals(filters.table())
             && (filters.catalog() == null || CATALOG.equals(filters.catalog()))) {
             return List.of(DataRow.of(
@@ -66,15 +74,22 @@ public final class TableCatalog {
                 DataCell.NULL));
         }
 
-        if (!patternMatches(filters.catalog(), CATALOG)
-            || !patternMatches(filters.schema(), SCHEMA)) {
+        boolean catalogMatches = metadataId
+                ? identifierMatches(filters.catalog(), CATALOG)
+                : patternMatches(filters.catalog(), CATALOG);
+        boolean schemaMatches = metadataId
+                ? identifierMatches(filters.schema(), SCHEMA)
+                : patternMatches(filters.schema(), SCHEMA);
+        if (!catalogMatches || !schemaMatches) {
             return List.of();
         }
 
         List<DataRow> rows = new ArrayList<>();
         for (String name : SAMPLE_TABLES) {
-            if (patternMatches(filters.table(), name)
-                && tableTypeMatches(filters.tableType(), TABLE_TYPE)) {
+            boolean tableMatches = metadataId
+                    ? identifierMatches(filters.table(), name)
+                    : patternMatches(filters.table(), name);
+            if (tableMatches && tableTypeMatches(filters.tableType(), TABLE_TYPE)) {
                 rows.add(DataRow.of(
                     DataCell.text(CATALOG),
                     DataCell.text(SCHEMA),
@@ -84,6 +99,46 @@ public final class TableCatalog {
             }
         }
         return rows;
+    }
+
+    /**
+     * Whether one apparent {@code SQL_TRUE} identifier matches a non-empty
+     * name. A {@code "}-delimited value is literal between the delimiters
+     * (case-sensitive); a nondelimited value drops trailing spaces and folds
+     * case-insensitively. Wildcards are literal.
+     */
+    static boolean identifierMatches(String filter, String name) {
+        if (filter == null) {
+            return false;
+        }
+        String trimmed = filter.trim();
+        if (trimmed.length() >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+            return trimmed.substring(1, trimmed.length() - 1).equals(name);
+        }
+        return trimTrailingSpaces(filter).equalsIgnoreCase(name);
+    }
+
+    /**
+     * Whether one {@code SQL_TRUE} identifier matches a catalog or schema the
+     * sample rows report as absent: only the empty identifier does.
+     */
+    static boolean identifierMatchesAbsent(String filter) {
+        if (filter == null) {
+            return false;
+        }
+        String trimmed = filter.trim();
+        if (trimmed.length() >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+            return trimmed.length() == 2;
+        }
+        return trimTrailingSpaces(filter).isEmpty();
+    }
+
+    private static String trimTrailingSpaces(String value) {
+        int end = value.length();
+        while (end > 0 && value.charAt(end - 1) == ' ') {
+            end--;
+        }
+        return value.substring(0, end);
     }
 
     private static boolean patternMatches(String pattern, String name) {
@@ -116,9 +171,10 @@ public final class TableCatalog {
     }
 
     /** Whether a table type is selected by the value-list filter. A null
-     * filter is unconstrained and an empty list applies no restriction. */
+     * filter is unconstrained, an empty list applies no restriction, and
+     * SQL_ALL_TABLE_TYPES ("%") selects all table types. */
     private static boolean tableTypeMatches(String list, String tableType) {
-        if (list == null || list.isEmpty()) {
+        if (list == null || list.isEmpty() || list.trim().equals("%")) {
             return true;
         }
         for (String item : list.split(",")) {

@@ -193,17 +193,18 @@ Functions](../develop-app/data-returned-by-catalog-functions).
   search patterns.** "*CatalogName* cannot contain a string search pattern."
   The Comments add: "The *SchemaName* and *ProcName* arguments accept search
   patterns."
-- **All three names may be null.** Nothing in the Arguments section requires a
-  name pointer. The `HY009` row applies only when `SQL_ATTR_METADATA_ID` is
-  `SQL_TRUE`.
+- **All three names may be null under effective `SQL_FALSE`.** Nothing in the
+  Arguments section requires a name pointer; the `HY009` row applies only when
+  effective `SQL_ATTR_METADATA_ID` is `SQL_TRUE`.
 - **Empty string.** "an empty string ("") denotes those tables that do not have
   catalogs" (`CatalogName`); "an empty string ("") denotes those procedures
   that do not have schemas" (`SchemaName`). For the pattern arguments, `""`
   matches only the empty name.
-- **`SQL_ATTR_METADATA_ID` is not implemented.** "If it is SQL\_FALSE,
-  *CatalogName* is an ordinary argument; it is treated literally, and its case
-  is significant" (the same for `SchemaName`/`ProcName`). The default is
-  `SQL_FALSE`.
+- **`SQL_ATTR_METADATA_ID` is implemented** at statement and connection scope
+  (phase 5; `docs/test-specs/phase-5/sql-attributes.md`), default `SQL_FALSE`.
+  "If it is SQL\_FALSE, *CatalogName* is an ordinary argument; it is treated
+  literally, and its case is significant" (the same for
+  `SchemaName`/`ProcName`); under `SQL_TRUE` all three are identifiers.
 - **Result-set order.** "ordered by PROCEDURE\_CAT, PROCEDURE\_SCHEMA, and
   PROCEDURE\_NAME."
 - **Result columns.** "Additional columns beyond column 8 (PROCEDURE\_TYPE) can
@@ -332,12 +333,16 @@ post the same `HY090`, so the relative order among the three length checks is
 - A null argument suppresses its own length error; a bad length on a non-null
   argument still yields `HY090`.
 
-### 5. `HY009` does not apply
+### 5. `HY009` under `SQL_ATTR_METADATA_ID = SQL_TRUE`
 
-The reference's `HY009` row requires `SQL_ATTR_METADATA_ID` to be `SQL_TRUE`.
-This host's `SQLSetStmtAttr` answers a non-default `SQL_ATTR_METADATA_ID` with
-`HYC00`, so the attribute is always `SQL_FALSE` and all three names may be
-null. `SQLProceduresW` posts no `HY009` and adds no null-pointer rejection.
+The reference's `HY009` row requires effective `SQL_ATTR_METADATA_ID` to be
+`SQL_TRUE`. The attribute is implemented at statement and connection scope
+(phase 5; the sidecar resolves statement setting, else connection setting, else
+`SQL_FALSE`), so this wide fixture's captured `SQL_FALSE` default leaves all
+three names nullable; under effective `SQL_TRUE` all three are identifiers and
+a null pointer is `HY009` (`CatalogName` included because `SQL_CATALOG_NAME`
+returns `"Y"`). Those paths are reference-derived phase-5 scenarios
+(`procedures_metadata_id_true_*`, `wide_metadata_id_true_identifier_semantics`).
 The wide form mirrors ANSI.
 
 ### 6. Cursor state: an open cursor is `24000`, before any state change
@@ -444,10 +449,12 @@ backend's literal-catalog/pattern-value semantics and the mock's
   mapping.
 - **Not produced:** `01000`, `01004`, `40001`, `40003`, `HY001`, `HY008`,
   `HY009`, `HY010`, `HY013`, `HY117`, `HYC00`, `HYT01`, `IM001`, `IM017`, and
-  `IM018` — no async, cancel, suspended-transaction, metadata-id,
-  catalog-unsupported, or pattern-unsupported path exists in this
-  host-local/sidecar-backed slice. `SQL_STILL_EXECUTING` (a return code, not a
-  SQLSTATE) is likewise never returned.
+  `IM018` — no async, cancel, suspended-transaction, catalog-unsupported, or
+  pattern-unsupported path exists in this host-local/sidecar-backed slice, and
+  the fixture never sets `SQL_ATTR_METADATA_ID`, so `HY009` and the identifier
+  path belong to the `SQL_TRUE` phase-5 scenarios rather than a wide row here.
+  `SQL_STILL_EXECUTING` (a return code, not a SQLSTATE) is likewise never
+  returned.
 
 ## Scenarios
 
@@ -746,8 +753,9 @@ brief.
   (line 1); remove "ANSI only" from the `SQLProcedures` row (line 84) and add a
   `SQLProceduresW` row after it with UTF-16LE filters, `SQLWCHAR`-counted
   `NameLength1..3`, a literal catalog and pattern schema/procedure forwarded
-  verbatim, all three names nullable (`HY009` does not apply because
-  `SQL_ATTR_METADATA_ID` is not implemented), a negative length other than
+  verbatim, all three names nullable under the `SQL_FALSE` default (`SQL_TRUE`
+  identifiers and null `HY009` per the phase-5 attribute spec), a negative
+  length other than
   `SQL_NTS` on a non-null pointer as `HY090`, the open-cursor `24000` gate
   before the filter reads, the identical eight-column result set, and the
   inherited `HYT00`/`HY000`/`08S01` mapping; reference-derived, ABI
@@ -808,10 +816,10 @@ brief.
   metadata-id rules; the landed ANSI host (`read_filter`) defines a null
   pointer as the unconstrained filter. The wide form mirrors ANSI; this is a
   documented reference gap, not a capture conflict.
-- **`HY009` does not apply.** The reference's `HY009` rows require
-  `SQL_ATTR_METADATA_ID` to be `SQL_TRUE`; this host rejects that attribute
-  with `HYC00`, so the default `SQL_FALSE` is always in force and all three
-  names may be null. No `HY009` path is staged.
+- **`HY009` is not staged in this wide fixture.** The reference's `HY009` rows
+  require effective `SQL_ATTR_METADATA_ID = SQL_TRUE`; the fixture leaves the
+  implemented attribute at its `SQL_FALSE` default, so all three names may be
+  null here. The `SQL_TRUE` paths are reference-derived phase-5 scenarios.
 - **`HY090` is DM-produced but the host produces it in the direct-FFI test.**
   The reference marks "(DM)"; the direct-FFI wide test calls the DLL, so the
   host returns the same `SQL_ERROR`/`HY090` (the same producer difference the

@@ -311,12 +311,19 @@ four failures post the same `HY090`, so the relative order among the four is
 - A null pointer suppresses its own length error per argument (item 3), while
   a bad length on any non-null argument still yields `HY090`.
 
-### 5. `HY009` is not reachable
+### 5. `HY009` under `SQL_ATTR_METADATA_ID = SQL_TRUE`
 
-`HY009` requires `SQL_ATTR_METADATA_ID == SQL_TRUE`. This host's
-`SQLSetStmtAttr` answers non-default `SQL_ATTR_METADATA_ID` with `HYC00`, so the
-attribute can never be `TRUE`; null name pointers are the unconstrained filter
-and never `HY009`. The wide form mirrors ANSI.
+`SQL_ATTR_METADATA_ID` is implemented at statement and connection scope (phase
+5; `docs/test-specs/phase-5/sql-attributes.md`). Under effective `SQL_FALSE`
+(the capture's state) null name pointers are the unconstrained filter and never
+`HY009`. Under effective `SQL_TRUE` (resolved by the sidecar: statement
+setting, else connection setting, else `SQL_FALSE`) all four names are
+identifiers: a null pointer is `HY009` (`CatalogName` included because
+`SQL_CATALOG_NAME` returns `"Y"`), nondelimited text is folded uppercase with
+trailing spaces removed and case-insensitive matching, `%`/`_` are literal, and
+a `"`-delimited string is literal between the delimiters (phase-5 scenario
+`wide_metadata_id_true_identifier_semantics`). The wide form mirrors ANSI; no
+capture is needed.
 
 ### 6. Cursor state: an open cursor is `24000`, before any state change
 
@@ -413,8 +420,10 @@ UTF-16.
 - **Not produced:** `01000`, `01004`, `40001`, `40003`, `HY001`, `HY008`,
   `HY009` (resolved decision 5), `HY010`, `HY013`, `HY117`, `HYC00`,
   `HYT01`, `IM001`, `IM017`, and `IM018` — no async, cancel,
-  suspended-transaction, metadata-id, or catalog-unsupported path exists in
-  this host-local/sidecar-backed slice. `SQL_STILL_EXECUTING` (a return code,
+  suspended-transaction, or catalog-unsupported path exists in this
+  host-local/sidecar-backed slice, and the fixture never sets
+  `SQL_ATTR_METADATA_ID`, so the `SQL_TRUE` identifier path is the phase-5
+  scenario rather than a wide row here. `SQL_STILL_EXECUTING` (a return code,
   not a SQLSTATE) is likewise never returned.
 
 ## Scenarios
@@ -716,9 +725,10 @@ through the architect.
   captures and the landed ANSI host (`read_filter`) define null as the
   unconstrained filter. The wide form mirrors ANSI; this is a documented
   reference gap, not a capture conflict.
-- **`HY009` is marked reachable only under `SQL_ATTR_METADATA_ID = SQL_TRUE`.**
-  This host rejects that attribute with `HYC00`, so `HY009` is unreachable and
-  untested; the wide form mirrors ANSI.
+- **`HY009` applies only under effective `SQL_ATTR_METADATA_ID = SQL_TRUE`.**
+  The attribute is now supported (phase 5, reference-derived no-capture
+  scenarios); the capture and this wide fixture keep the `SQL_FALSE` default,
+  where null is the unconstrained filter.
 - **`CatalogName` pattern semantics are backend-owned.** The reference says
   `CatalogName` "cannot contain a string search pattern"; the mock has no
   catalog, so a non-null catalog filter (pattern or literal) matches nothing.

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const STATEMENT_TEST_COUNT: usize = 87;
-const CATALOG_TEST_COUNT: usize = 23;
+const CATALOG_TEST_COUNT: usize = 27;
 
 const PARAMETER_PUBLIC_ITEMS: [&str; 14] = [
     "is_character_sql_type",

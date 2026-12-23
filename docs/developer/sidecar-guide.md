@@ -998,6 +998,24 @@ search patterns; `SQLPrimaryKeys`, `SQLForeignKeys`, `SQLStatistics`, and
 `SQLSpecialColumns` treat every name as a literal; and the procedure and
 privilege requests mix literal and pattern fields as their comments describe.
 
+`SQL_ATTR_METADATA_ID` (10014) is forwarded raw at statement and connection
+scope like every other attribute (ADR 0012). The sidecar owns its policy:
+store `SQL_FALSE` (0) or `SQL_TRUE` (1), reject any other value with `HY024`,
+and keep the connection value across connect/disconnect until `free_connect`;
+a statement get reports the effective value (`statement setting ?? connection
+setting ?? SQL_FALSE`) and a connection get reports the stored connection
+value. Every catalog request resolves that effective value: under `SQL_FALSE`
+the per-request literal and pattern rules above apply, while under `SQL_TRUE`
+every identifier argument follows identifier matching (nondelimited text drops
+trailing spaces and folds case-insensitively; a `"`-delimited string matches
+literally between the delimiters, case-sensitively; `%`/`_` are literal; an
+empty identifier denotes an absent catalog or schema), a null identifier is
+`HY009` (including `CatalogName`), `TableType` stays a value list, and the
+`SQL_ALL_CATALOGS`/schema enumeration special cases apply only under
+`SQL_FALSE`. Required table names are `HY009` under both modes, and under
+`SQL_TRUE` `SQLForeignKeys` requires all six names (no single-null table mode
+selector).
+
 `ExecuteRequest` and `ExecDirectRequest` carry `repeated Parameter`. Each
 `Parameter` has a 1-based `number`, the application's `sql_type`, and a typed
 `Cell` whose variant must belong to that SQL type family. The host snapshots

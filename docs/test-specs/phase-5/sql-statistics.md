@@ -7,7 +7,7 @@
   `TableName` `HY009`, the literal-name rule, and the 13-column result set.
 - [Arguments in Catalog Functions](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/arguments-in-catalog-functions?view=sql-server-ver17)
   — `SQL_ATTR_METADATA_ID` `SQL_FALSE` (the default) makes these ordinary
-  argument values rather than identifiers.
+  argument values; `SQL_TRUE` makes all three identifier arguments.
 - `um/sql.h` and `um/sqlext.h` (Windows SDK 10.0.26100.0) — `SQL_NTS` (-3),
   `SQL_INDEX_UNIQUE` (0), `SQL_INDEX_ALL` (1), `SQL_QUICK` (0), `SQL_ENSURE`
   (1), and the ANSI entrypoint signature.
@@ -173,9 +173,16 @@ pages) are **backend-specific and reference-only**; no scenario matches
   `CatalogName` or `SchemaName` leaves that filter unconstrained; a
   zero-length name denotes tables with no catalog/schema or the literal empty
   table name.
-- All three names are **literal value arguments**, not search patterns, because
-  `SQL_ATTR_METADATA_ID` is not implemented and its default `SQL_FALSE` makes
-  them ordinary arguments. `%` and `_` match themselves.
+- Under the effective `SQL_FALSE` default (the baseline never sets
+  `SQL_ATTR_METADATA_ID`, which is implemented at both scopes in phase 5), all
+  three names are **literal value arguments**, not search patterns, and `%`/`_`
+  match themselves. Under effective `SQL_TRUE` they are identifiers: a null
+  `CatalogName`/`SchemaName` is `HY009` (`CatalogName` included because
+  `SQL_CATALOG_NAME` returns `"Y"`), nondelimited text is folded uppercase with
+  trailing spaces removed and case-insensitive matching, a `"`-delimited
+  string is literal between the delimiters, and `%`/`_` are literal (phase-5
+  scenarios `statistics_metadata_id_true_*`, no capture). `TableName` is
+  required and null is `HY009` in both modes.
 - `Unique` is `SQL_INDEX_UNIQUE` (0) or `SQL_INDEX_ALL` (1); any other value is
   `HY100` (DM). `Reserved` is `SQL_QUICK` (0) or `SQL_ENSURE` (1); any other
   value is `HY101` (DM).

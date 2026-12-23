@@ -142,6 +142,8 @@ abstract class WireBackend implements SessionBackend {
     private static final long SQL_UB_OFF = 0;
     private static final long SQL_UB_ON = 1;
     private static final long SQL_UB_VARIABLE = 2;
+    private static final long SQL_METADATA_ID_OFF = 0;
+    private static final long SQL_METADATA_ID_ON = 1;
 
     // The token the current request observes between scanned rows.
     private CancelToken cancel = CancelToken.never();
@@ -588,7 +590,27 @@ abstract class WireBackend implements SessionBackend {
         }
         Map<Integer, Long> store = statementAttributes.getOrDefault(
                 new Key(connectionId, statementId), Map.of());
-        return getAttributePolicy(store, attribute);
+        ConnectionAttributeStore connectionStore = connectionAttributes.get(connectionId);
+        Map<Integer, Long> connectionIntegers = connectionStore == null
+                ? Map.of() : connectionStore.integers;
+        return getAttributePolicy(store, connectionIntegers, attribute);
+    }
+
+    /** The effective {@code SQL_ATTR_METADATA_ID}: statement override, else connection. */
+    private boolean effectiveMetadataId(long connectionId, long statementId) {
+        Map<Integer, Long> statementStore =
+                statementAttributes.get(new Key(connectionId, statementId));
+        if (statementStore != null && statementStore.containsKey(SQL_ATTR_METADATA_ID)) {
+            return statementStore.get(SQL_ATTR_METADATA_ID) == SQL_METADATA_ID_ON;
+        }
+        ConnectionAttributeStore connectionStore = connectionAttributes.get(connectionId);
+        return connectionStore != null
+                && connectionStore.integers.getOrDefault(
+                    SQL_ATTR_METADATA_ID, SQL_METADATA_ID_OFF) == SQL_METADATA_ID_ON;
+    }
+
+    private static OperationResponse metadataNullFailure() {
+        return ResponseFactory.failure("HY009", "Invalid use of null pointer");
     }
 
     @Override
@@ -1707,8 +1729,13 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        boolean metadataId = effectiveMetadataId(connectionId, statementId);
+        if (metadataId && (catalog == null || schema == null || table == null)) {
+            return metadataNullFailure();
+        }
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
-            () -> TableCatalog.rows(new TableFilters(catalog, schema, table, tableType))));
+            () -> TableCatalog.rows(
+                new TableFilters(catalog, schema, table, tableType), metadataId)));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
             cursor.close();
@@ -1739,8 +1766,14 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        boolean metadataId = effectiveMetadataId(connectionId, statementId);
+        if (metadataId
+                && (catalog == null || schema == null || table == null || column == null)) {
+            return metadataNullFailure();
+        }
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
-            () -> ColumnCatalog.rows(new ColumnFilters(catalog, schema, table, column))));
+            () -> ColumnCatalog.rows(
+                new ColumnFilters(catalog, schema, table, column), metadataId)));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
             cursor.close();
@@ -1770,8 +1803,13 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        boolean metadataId = effectiveMetadataId(connectionId, statementId);
+        if (metadataId && (catalog == null || schema == null || table == null)) {
+            return metadataNullFailure();
+        }
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
-            () -> PrimaryKeyCatalog.rows(new PrimaryKeyFilters(catalog, schema, table))));
+            () -> PrimaryKeyCatalog.rows(
+                new PrimaryKeyFilters(catalog, schema, table), metadataId)));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
             cursor.close();
@@ -1803,9 +1841,13 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        boolean metadataId = effectiveMetadataId(connectionId, statementId);
+        if (metadataId && (catalog == null || schema == null || table == null)) {
+            return metadataNullFailure();
+        }
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> StatisticsCatalog.rows(
-                new StatisticsFilters(catalog, schema, table, unique, reserved))));
+                new StatisticsFilters(catalog, schema, table, unique, reserved), metadataId)));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
             cursor.close();
@@ -1838,9 +1880,13 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        boolean metadataId = effectiveMetadataId(connectionId, statementId);
+        if (metadataId && (catalog == null || schema == null || table == null)) {
+            return metadataNullFailure();
+        }
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> SpecialColumnsCatalog.rows(new SpecialColumnFilters(
-                catalog, schema, table, identifierType, scope, nullable))));
+                catalog, schema, table, identifierType, scope, nullable), metadataId)));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
             cursor.close();
@@ -1870,8 +1916,13 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        boolean metadataId = effectiveMetadataId(connectionId, statementId);
+        if (metadataId && (catalog == null || schema == null || proc == null)) {
+            return metadataNullFailure();
+        }
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
-            () -> ProceduresCatalog.rows(new ProceduresFilters(catalog, schema, proc))));
+            () -> ProceduresCatalog.rows(
+                new ProceduresFilters(catalog, schema, proc), metadataId)));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
             cursor.close();
@@ -1901,9 +1952,13 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        boolean metadataId = effectiveMetadataId(connectionId, statementId);
+        if (metadataId && (catalog == null || schema == null || table == null)) {
+            return metadataNullFailure();
+        }
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> TablePrivilegesCatalog.rows(
-                new TablePrivilegeFilters(catalog, schema, table))));
+                new TablePrivilegeFilters(catalog, schema, table), metadataId)));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
             cursor.close();
@@ -1934,9 +1989,14 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        boolean metadataId = effectiveMetadataId(connectionId, statementId);
+        if (metadataId
+                && (catalog == null || schema == null || table == null || column == null)) {
+            return metadataNullFailure();
+        }
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> ColumnPrivilegesCatalog.rows(
-                new ColumnPrivilegeFilters(catalog, schema, table, column))));
+                new ColumnPrivilegeFilters(catalog, schema, table, column), metadataId)));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
             cursor.close();
@@ -1967,9 +2027,14 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        boolean metadataId = effectiveMetadataId(connectionId, statementId);
+        if (metadataId
+                && (catalog == null || schema == null || proc == null || column == null)) {
+            return metadataNullFailure();
+        }
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> ProcedureColumnsCatalog.rows(
-                new ProcedureColumnsFilters(catalog, schema, proc, column))));
+                new ProcedureColumnsFilters(catalog, schema, proc, column), metadataId)));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
             cursor.close();
@@ -2002,9 +2067,19 @@ abstract class WireBackend implements SessionBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        boolean metadataId = effectiveMetadataId(connectionId, statementId);
+        if (metadataId
+                && (pkCatalog == null
+                    || pkSchema == null
+                    || pkTable == null
+                    || fkCatalog == null
+                    || fkSchema == null
+                    || fkTable == null)) {
+            return metadataNullFailure();
+        }
         RowCursor cursor = new RowCursor(new CatalogPageProvider(
             () -> ForeignKeyCatalog.rows(new ForeignKeyFilters(
-                pkCatalog, pkSchema, pkTable, fkCatalog, fkSchema, fkTable))));
+                pkCatalog, pkSchema, pkTable, fkCatalog, fkSchema, fkTable), metadataId)));
         DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
         if (page == null) {
             cursor.close();
@@ -2459,8 +2534,12 @@ abstract class WireBackend implements SessionBackend {
                         : ResponseFactory.attributeFailure(
                             "HY024", "invalid SQL_ATTR_ENABLE_AUTO_IPD value");
             case SQL_ATTR_METADATA_ID:
+                if (value == SQL_METADATA_ID_OFF || value == SQL_METADATA_ID_ON) {
+                    store.put(attribute, value);
+                    return ResponseFactory.attributeSuccess(null);
+                }
                 return ResponseFactory.attributeFailure(
-                        "HYC00", "metadata identifiers are not implemented");
+                        "HY024", "invalid SQL_ATTR_METADATA_ID value");
             case SQL_ATTR_MAX_LENGTH:
                 return ResponseFactory.attributeFailure(
                         "HYC00", "SQL_ATTR_MAX_LENGTH is not implemented");
@@ -2486,7 +2565,7 @@ abstract class WireBackend implements SessionBackend {
 
     /** Apply the forwarded get policy to one stored attribute. */
     private static AttributeResponse getAttributePolicy(
-            Map<Integer, Long> store, int attribute) {
+            Map<Integer, Long> store, Map<Integer, Long> connectionStore, int attribute) {
         switch (attribute) {
             case SQL_ATTR_NOSCAN:
                 return ResponseFactory.attributeSuccess(
@@ -2499,8 +2578,9 @@ abstract class WireBackend implements SessionBackend {
             case SQL_ATTR_ENABLE_AUTO_IPD:
                 return ResponseFactory.attributeSuccess(0L);
             case SQL_ATTR_METADATA_ID:
-                return ResponseFactory.attributeFailure(
-                        "HYC00", "metadata identifiers are not implemented");
+                return ResponseFactory.attributeSuccess(store.containsKey(attribute)
+                        ? store.get(attribute)
+                        : connectionStore.getOrDefault(attribute, SQL_METADATA_ID_OFF));
             case SQL_ATTR_MAX_LENGTH:
                 return ResponseFactory.attributeFailure(
                         "HYC00", "SQL_ATTR_MAX_LENGTH is not implemented");
@@ -2609,8 +2689,12 @@ abstract class WireBackend implements SessionBackend {
                         "HY092",
                         "invalid attribute/option identifier: the attribute is read-only");
             case SQL_ATTR_METADATA_ID:
+                if (value == SQL_METADATA_ID_OFF || value == SQL_METADATA_ID_ON) {
+                    store.integers.put(attribute, value);
+                    return ResponseFactory.attributeSuccess(null);
+                }
                 return ResponseFactory.attributeFailure(
-                        "HYC00", "metadata identifiers are not implemented");
+                        "HY024", "invalid SQL_ATTR_METADATA_ID value");
             case SQL_ATTR_TRACE:
             case SQL_ATTR_TRACEFILE:
             case SQL_ATTR_TRANSLATE_LIB:
@@ -2655,8 +2739,8 @@ abstract class WireBackend implements SessionBackend {
             case SQL_ATTR_AUTO_IPD:
                 return ResponseFactory.attributeSuccess(0L);
             case SQL_ATTR_METADATA_ID:
-                return ResponseFactory.attributeFailure(
-                        "HYC00", "metadata identifiers are not implemented");
+                return ResponseFactory.attributeSuccess(
+                        store.integers.getOrDefault(attribute, SQL_METADATA_ID_OFF));
             case SQL_ATTR_TRACE:
             case SQL_ATTR_TRACEFILE:
             case SQL_ATTR_TRANSLATE_LIB:

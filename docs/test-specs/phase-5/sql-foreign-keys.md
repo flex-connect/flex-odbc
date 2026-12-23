@@ -8,7 +8,7 @@
   per-mode ordering rule.
 - [Arguments in Catalog Functions](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/arguments-in-catalog-functions?view=sql-server-ver17)
   — `SQL_ATTR_METADATA_ID` `SQL_FALSE` (the default) makes these ordinary
-  argument values rather than identifiers.
+  argument values; `SQL_TRUE` makes all six identifier arguments.
 - `um/sql.h` and `um/sqlext.h` (Windows SDK 10.0.26100.0) — `SQL_NTS` (-3) and
   the ANSI entrypoint signature.
 
@@ -224,11 +224,18 @@ be null, and **both may not be null at once** (`SQL_ERROR`/`HY009`, DM):
 - **Both specified** — the foreign keys in `FKTableName` that refer to the
   primary key of `PKTableName` ("one key at most").
 
-A null catalog/schema leaves that side unconstrained. A valid zero-length
-string denotes tables with no catalog/schema; a zero-length table name is a
-literal empty name. All six names are literal values, not search patterns
-(`%`/`_` match themselves), because `SQL_ATTR_METADATA_ID` is not implemented
-and its default `SQL_FALSE` makes them ordinary arguments.
+Under the effective `SQL_FALSE` default (the baseline never sets
+`SQL_ATTR_METADATA_ID`, which is implemented at both scopes in phase 5), a null
+catalog/schema leaves that side unconstrained and a null table name is the mode
+selector or the both-null `HY009`. A valid zero-length string denotes tables
+with no catalog/schema; a zero-length table name is a literal empty name. All
+six names are literal values, not search patterns (`%`/`_` match themselves).
+Under effective `SQL_TRUE` all six are identifiers: any null pointer is `HY009`
+(including a single null table name, which no longer selects a mode),
+nondelimited text is folded uppercase with trailing spaces removed and
+case-insensitive matching, a `"`-delimited string is literal between the
+delimiters, and `%`/`_` are literal (phase-5 scenarios
+`foreign_keys_metadata_id_true_*`, no capture).
 
 ### Result-set columns (reference)
 

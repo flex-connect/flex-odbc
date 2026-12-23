@@ -8,7 +8,7 @@
   eight-column result set ordered by `SCOPE`.
 - [Arguments in Catalog Functions](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/arguments-in-catalog-functions?view=sql-server-ver17)
   — `SQL_ATTR_METADATA_ID` `SQL_FALSE` (the default) makes these ordinary
-  argument values rather than identifiers.
+  argument values; `SQL_TRUE` makes all three identifier arguments.
 - `um/sql.h` and `um/sqlext.h` (Windows SDK 10.0.26100.0) — `SQL_NTS` (-3),
   `SQL_BEST_ROWID` (1), `SQL_ROWVER` (2), `SQL_SCOPE_CURROW` (0),
   `SQL_SCOPE_TRANSACTION` (1), `SQL_SCOPE_SESSION` (2), `SQL_NO_NULLS` (0),
@@ -180,9 +180,16 @@ value.
 - `TableName` is required: a null pointer is `SQL_ERROR`/`HY009`. A single null
   `CatalogName` or `SchemaName` leaves that filter unconstrained; a zero-length
   name denotes tables with no catalog/schema or the literal empty table name.
-- All three names are **literal value arguments**, not search patterns, because
-  `SQL_ATTR_METADATA_ID` is not implemented and its default `SQL_FALSE` makes
-  them ordinary arguments. `%` and `_` match themselves.
+- Under the effective `SQL_FALSE` default (the baseline never sets
+  `SQL_ATTR_METADATA_ID`, which is implemented at both scopes in phase 5), all
+  three names are **literal value arguments**, not search patterns, and `%`/`_`
+  match themselves. Under effective `SQL_TRUE` they are identifiers: a null
+  `CatalogName`/`SchemaName` is `HY009` (`CatalogName` included because
+  `SQL_CATALOG_NAME` returns `"Y"`), nondelimited text is folded uppercase with
+  trailing spaces removed and case-insensitive matching, a `"`-delimited
+  string is literal between the delimiters, and `%`/`_` are literal (phase-5
+  scenarios `special_columns_metadata_id_true_*`, no capture). `TableName` is
+  required and null is `HY009` in both modes.
 - `IdentifierType` is `SQL_BEST_ROWID` (1) or `SQL_ROWVER` (2); any other value
   is `HY097` (reference DM). The host validates this before the request and
   returns the same `HY097` directly, a deliberate direct-FFI behavior.

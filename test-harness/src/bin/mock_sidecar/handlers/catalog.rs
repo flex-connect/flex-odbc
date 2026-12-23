@@ -106,6 +106,54 @@ pub(crate) fn catalog_or_schema_matches(filter: &Option<String>) -> bool {
     filter.is_none()
 }
 
+/// The error returned for a null identifier argument under effective
+/// `SQL_TRUE` (no host pre-check).
+pub(crate) const NULL_IDENTIFIER: (&str, &str) = ("HY009", "Invalid use of null pointer");
+
+fn require_identifiers(filters: &[&Option<String>]) -> Result<(), (&'static str, &'static str)> {
+    if filters.iter().all(|filter| filter.is_some()) {
+        Ok(())
+    } else {
+        Err(NULL_IDENTIFIER)
+    }
+}
+
+/// Whether a `SQL_TRUE` identifier value matches a catalog/schema/table/column
+/// name. A `"`-delimited value is taken literally between the delimiters
+/// (case-sensitive); a nondelimited value has trailing spaces removed and is
+/// folded uppercase, with case-insensitive comparison. `%` and `_` are literal.
+fn identifier_value_matches(value: &str, name: &str) -> bool {
+    let trimmed = value.trim_matches(' ');
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        &trimmed[1..trimmed.len() - 1] == name
+    } else {
+        value.trim_end_matches(' ').to_uppercase() == name.to_uppercase()
+    }
+}
+
+/// Whether a `SQL_TRUE` identifier filter matches a non-empty name.
+pub(crate) fn identifier_matches(filter: &Option<String>, name: &str) -> bool {
+    filter
+        .as_deref()
+        .is_some_and(|value| identifier_value_matches(value, name))
+}
+
+/// Whether a `SQL_TRUE` identifier argument matches a catalog or schema the
+/// sample rows report as absent: only the empty identifier does.
+fn identifier_matches_absent(filter: &Option<String>) -> bool {
+    match filter {
+        None => false,
+        Some(value) => {
+            let trimmed = value.trim_matches(' ');
+            if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+                trimmed.len() == 2
+            } else {
+                value.trim_end_matches(' ').is_empty()
+            }
+        }
+    }
+}
+
 /// Whether a catalog filter selects the sample catalog. A null filter is
 /// unconstrained; the captured catalog name matches the sample catalog; the
 /// empty literal keeps its meaning (the sample has no empty-named catalog).
@@ -137,13 +185,15 @@ pub(crate) fn procedure_catalog_matches(filter: &Option<String>) -> bool {
 }
 
 /// Whether a table type is selected by the value-list filter. A null filter is
-/// unconstrained and an empty list applies no restriction; otherwise the list
-/// is comma-separated and each item may be single-quoted.
+/// unconstrained, an empty list applies no restriction, and `SQL_ALL_TABLE_TYPES`
+/// (`"%"`) selects all table types; otherwise the list is comma-separated and
+/// each item may be single-quoted.
 pub(crate) fn table_type_matches(filter: &Option<String>, table_type: &str) -> bool {
     match filter {
         None => true,
         Some(list) => {
             list.is_empty()
+                || list.trim() == "%"
                 || list
                     .split(',')
                     .map(|item| item.trim().trim_matches('\''))
@@ -182,23 +232,54 @@ pub(crate) fn schema_row(schema: &str) -> Row {
     }
 }
 
-/// Apply the four `SQLTables` filters to the sample catalog.
-///
-/// Precedence: the `SQL_ALL_CATALOGS` enumeration, then the Power BI
-/// schema-level enumeration, then ordinary pattern/value-list filtering.
+/// Apply the four `SQLTables` filters under the default `SQL_FALSE`.
+#[cfg(test)]
 pub(crate) fn filtered_tables(
     catalog: &Option<String>,
     schema: &Option<String>,
     table: &Option<String>,
     table_type: &Option<String>,
 ) -> Vec<Row> {
+    filtered_tables_mode(catalog, schema, table, table_type, false).unwrap_or_default()
+}
+
+/// Apply the four `SQLTables` filters to the sample catalog.
+///
+/// Precedence under `SQL_FALSE`: the `SQL_ALL_CATALOGS` enumeration, then the
+/// Power BI schema-level enumeration, then ordinary pattern/value-list
+/// filtering. Under `SQL_TRUE` all three names are identifiers (null pointers
+/// are `HY009`), the enumerations do not apply, and `TableType` is unaffected.
+pub(crate) fn filtered_tables_mode(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &Option<String>,
+    table_type: &Option<String>,
+    metadata_id: bool,
+) -> Result<Vec<Row>, (&'static str, &'static str)> {
+    if metadata_id {
+        require_identifiers(&[catalog, schema, table])?;
+        // `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS` and the schema enumeration are
+        // `SQL_FALSE` values: under `SQL_TRUE` `%` is literal identifier text
+        // and empty names are empty identifiers.
+        if !identifier_matches(catalog, SAMPLE_CATALOG)
+            || !identifier_matches(schema, SAMPLE_SCHEMA)
+        {
+            return Ok(Vec::new());
+        }
+        return Ok(SAMPLE_TABLES
+            .iter()
+            .filter(|name| identifier_matches(table, name))
+            .filter(|_| table_type_matches(table_type, TABLE_TYPE))
+            .map(|name| table_row(name))
+            .collect());
+    }
     // `SQLTables("%", "", "")` is the SQL_ALL_CATALOGS enumeration.
     // `TableType` is not part of the reference's condition.
     if catalog.as_deref() == Some("%")
         && schema.as_deref() == Some("")
         && table.as_deref() == Some("")
     {
-        return vec![catalog_row()];
+        return Ok(vec![catalog_row()]);
     }
     // The Power BI schema level: an empty schema together with an empty table
     // name under a concrete (or unconstrained) catalog lists the matched
@@ -207,17 +288,17 @@ pub(crate) fn filtered_tables(
         && table.as_deref() == Some("")
         && (catalog.is_none() || catalog.as_deref() == Some(SAMPLE_CATALOG))
     {
-        return vec![schema_row(SAMPLE_SCHEMA)];
+        return Ok(vec![schema_row(SAMPLE_SCHEMA)]);
     }
     if !pattern_matches(catalog, SAMPLE_CATALOG) || !pattern_matches(schema, SAMPLE_SCHEMA) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    SAMPLE_TABLES
+    Ok(SAMPLE_TABLES
         .iter()
         .filter(|name| table_name_matches(table, name))
         .filter(|_| table_type_matches(table_type, TABLE_TYPE))
         .map(|name| table_row(name))
-        .collect()
+        .collect())
 }
 
 /// The eighteen reference columns of a `SQLColumns` result set.
@@ -386,17 +467,37 @@ pub(crate) fn column_row(column: &SampleColumn, ordinal: i64) -> Row {
     }
 }
 
-/// Apply the four `SQLColumns` filters to the sample catalog. Rows are ordered
-/// by catalog, schema, table, and ordinal position; the first two are always
-/// NULL, so table order then column order is the reference order.
+/// Apply the four `SQLColumns` filters under the default `SQL_FALSE`.
+#[cfg(test)]
 pub(crate) fn filtered_columns(
     catalog: &Option<String>,
     schema: &Option<String>,
     table: &Option<String>,
     column: &Option<String>,
 ) -> Vec<Row> {
-    if !catalog_matches(catalog) || !schema_matches(schema) {
-        return Vec::new();
+    filtered_columns_mode(catalog, schema, table, column, false).unwrap_or_default()
+}
+
+/// Apply the four `SQLColumns` filters to the sample catalog. Rows are ordered
+/// by catalog, schema, table, and ordinal position; the first two are always
+/// NULL, so table order then column order is the reference order. Under
+/// `SQL_TRUE` all four names are identifiers and null pointers are `HY009`.
+pub(crate) fn filtered_columns_mode(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &Option<String>,
+    column: &Option<String>,
+    metadata_id: bool,
+) -> Result<Vec<Row>, (&'static str, &'static str)> {
+    if metadata_id {
+        require_identifiers(&[catalog, schema, table, column])?;
+        if !identifier_matches(catalog, SAMPLE_CATALOG)
+            || !identifier_matches(schema, SAMPLE_SCHEMA)
+        {
+            return Ok(Vec::new());
+        }
+    } else if !catalog_matches(catalog) || !schema_matches(schema) {
+        return Ok(Vec::new());
     }
     let mut rows = Vec::new();
     let mut current_table = "";
@@ -407,12 +508,17 @@ pub(crate) fn filtered_columns(
             ordinal = 0;
         }
         ordinal += 1;
-        if !table_name_matches(table, sample.table) || !table_name_matches(column, sample.name) {
+        let matches = if metadata_id {
+            identifier_matches(table, sample.table) && identifier_matches(column, sample.name)
+        } else {
+            table_name_matches(table, sample.table) && table_name_matches(column, sample.name)
+        };
+        if !matches {
             continue;
         }
         rows.push(column_row(sample, ordinal));
     }
-    rows
+    Ok(rows)
 }
 
 /// The six reference columns of a `SQLPrimaryKeys` result set. The character
@@ -455,24 +561,50 @@ pub(crate) fn primary_key_row(table: &str, column: &str, pk_name: &str) -> Row {
     }
 }
 
-/// Apply the literal `SQLPrimaryKeys` filters to the sample catalog.
-///
-/// All three names are literal values, not search patterns. The sample has no
-/// catalog or schema, so only a null filter matches there; a null table is
-/// never forwarded (the host rejects it) and an empty name matches no table.
+/// Apply the literal `SQLPrimaryKeys` filters under the default `SQL_FALSE`.
+#[cfg(test)]
 pub(crate) fn filtered_primary_keys(
     catalog: &Option<String>,
     schema: &Option<String>,
     table: &str,
 ) -> Vec<Row> {
-    if !catalog_matches(catalog) || !schema_matches(schema) {
-        return Vec::new();
+    filtered_primary_keys_mode(catalog, schema, table, false).unwrap_or_default()
+}
+
+/// Apply the literal `SQLPrimaryKeys` filters to the sample catalog.
+///
+/// All three names are literal values, not search patterns. The sample has no
+/// catalog or schema, so only a null filter matches there; a null table is
+/// never forwarded (the host rejects it) and an empty name matches no table.
+/// Under `SQL_TRUE` all three are identifiers and null catalog/schema pointers
+/// are `HY009`.
+pub(crate) fn filtered_primary_keys_mode(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &str,
+    metadata_id: bool,
+) -> Result<Vec<Row>, (&'static str, &'static str)> {
+    if metadata_id {
+        require_identifiers(&[catalog, schema])?;
+        if !identifier_matches(catalog, SAMPLE_CATALOG)
+            || !identifier_matches(schema, SAMPLE_SCHEMA)
+        {
+            return Ok(Vec::new());
+        }
+        return Ok(SAMPLE_PRIMARY_KEYS
+            .iter()
+            .filter(|key| identifier_value_matches(table, key.table))
+            .map(|key| primary_key_row(key.table, key.column, key.pk_name))
+            .collect());
     }
-    SAMPLE_PRIMARY_KEYS
+    if !catalog_matches(catalog) || !schema_matches(schema) {
+        return Ok(Vec::new());
+    }
+    Ok(SAMPLE_PRIMARY_KEYS
         .iter()
         .filter(|key| key.table == table)
         .map(|key| primary_key_row(key.table, key.column, key.pk_name))
-        .collect()
+        .collect())
 }
 
 /// The thirteen reference columns of a `SQLStatistics` result set. The name
@@ -553,6 +685,17 @@ pub(crate) fn statistics_index_row(statistics: &SampleStatistics) -> Row {
     }
 }
 
+/// Apply the literal `SQLStatistics` filters under the default `SQL_FALSE`.
+#[cfg(test)]
+pub(crate) fn filtered_statistics(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &str,
+    unique: u32,
+) -> Vec<Row> {
+    filtered_statistics_mode(catalog, schema, table, unique, false).unwrap_or_default()
+}
+
 /// Apply the literal `SQLStatistics` filters to the sample catalog.
 ///
 /// All three names are literal values, not search patterns. A null catalog or
@@ -560,19 +703,35 @@ pub(crate) fn statistics_index_row(statistics: &SampleStatistics) -> Row {
 /// the sample catalog, and any other literal selects nothing; a null table is
 /// never forwarded (the host rejects it) and an empty name matches no table.
 /// The table statistic is returned for either `Unique` value; `SQL_INDEX_UNIQUE`
-/// restricts the index rows to unique indexes.
-pub(crate) fn filtered_statistics(
+/// restricts the index rows to unique indexes. Under `SQL_TRUE` all three names
+/// are identifiers and null catalog/schema pointers are `HY009`.
+pub(crate) fn filtered_statistics_mode(
     catalog: &Option<String>,
     schema: &Option<String>,
     table: &str,
     unique: u32,
-) -> Vec<Row> {
-    if !catalog_matches(catalog) || !schema_matches(schema) {
-        return Vec::new();
+    metadata_id: bool,
+) -> Result<Vec<Row>, (&'static str, &'static str)> {
+    if metadata_id {
+        require_identifiers(&[catalog, schema])?;
+        if !identifier_matches(catalog, SAMPLE_CATALOG)
+            || !identifier_matches(schema, SAMPLE_SCHEMA)
+        {
+            return Ok(Vec::new());
+        }
+    } else if !catalog_matches(catalog) || !schema_matches(schema) {
+        return Ok(Vec::new());
     }
-    SAMPLE_STATISTICS
+    let matches = |statistics: &SampleStatistics| {
+        if metadata_id {
+            identifier_value_matches(table, statistics.table)
+        } else {
+            statistics.table == table
+        }
+    };
+    Ok(SAMPLE_STATISTICS
         .iter()
-        .filter(|statistics| statistics.table == table)
+        .filter(|statistics| matches(statistics))
         .flat_map(|statistics| {
             let mut rows = vec![statistics_table_row(statistics)];
             // Every sample index is unique, so both `SQL_INDEX_ALL` and
@@ -582,7 +741,7 @@ pub(crate) fn filtered_statistics(
             }
             rows
         })
-        .collect()
+        .collect())
 }
 
 /// The eight reference columns of a `SQLSpecialColumns` result set. `SCOPE`,
@@ -631,6 +790,19 @@ pub(crate) fn special_column_row(column: &str) -> Row {
     }
 }
 
+/// Apply the `SQLSpecialColumns` arguments under the default `SQL_FALSE`.
+#[cfg(test)]
+pub(crate) fn filtered_special_columns(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &str,
+    identifier_type: u32,
+    scope: u32,
+) -> Vec<Row> {
+    filtered_special_columns_mode(catalog, schema, table, identifier_type, scope, false)
+        .unwrap_or_default()
+}
+
 /// Apply the `SQLSpecialColumns` arguments to the sample catalog.
 ///
 /// All three names are literal values, not search patterns. A null catalog or
@@ -639,25 +811,42 @@ pub(crate) fn special_column_row(column: &str) -> Row {
 /// `SQL_BEST_ROWID` with `SQL_SCOPE_CURROW` returns rows; `SQL_ROWVER`, any
 /// other scope, and a non-matching table are a successful, empty result set.
 /// The sample's primary-key columns are non-null, so `SQL_NO_NULLS` does not
-/// exclude them.
-pub(crate) fn filtered_special_columns(
+/// exclude them. Under `SQL_TRUE` all three names are identifiers and null
+/// catalog/schema pointers are `HY009`.
+pub(crate) fn filtered_special_columns_mode(
     catalog: &Option<String>,
     schema: &Option<String>,
     table: &str,
     identifier_type: u32,
     scope: u32,
-) -> Vec<Row> {
+    metadata_id: bool,
+) -> Result<Vec<Row>, (&'static str, &'static str)> {
+    if metadata_id {
+        require_identifiers(&[catalog, schema])?;
+    }
     if identifier_type != SQL_BEST_ROWID || scope != SQL_SCOPE_CURROW {
-        return Vec::new();
+        return Ok(Vec::new());
+    }
+    if metadata_id {
+        if !identifier_matches(catalog, SAMPLE_CATALOG)
+            || !identifier_matches(schema, SAMPLE_SCHEMA)
+        {
+            return Ok(Vec::new());
+        }
+        return Ok(SAMPLE_PRIMARY_KEYS
+            .iter()
+            .filter(|key| identifier_value_matches(table, key.table))
+            .map(|key| special_column_row(key.column))
+            .collect());
     }
     if !catalog_matches(catalog) || !schema_matches(schema) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    SAMPLE_PRIMARY_KEYS
+    Ok(SAMPLE_PRIMARY_KEYS
         .iter()
         .filter(|key| key.table == table)
         .map(|key| special_column_row(key.column))
-        .collect()
+        .collect())
 }
 
 /// The eight reference columns of a `SQLProcedures` result set. The three name
@@ -705,25 +894,50 @@ pub(crate) fn procedure_row(procedure: &SampleProcedure) -> Row {
     }
 }
 
-/// Apply the `SQLProcedures` filters to the sample catalog.
-///
-/// The catalog is a literal value; the sample has no catalog, so only a null
-/// filter matches. The schema and procedure names are search patterns: a null
-/// filter is unconstrained and an empty pattern matches only the empty name.
+/// Apply the `SQLProcedures` filters under the default `SQL_FALSE`.
+#[cfg(test)]
 pub(crate) fn filtered_procedures(
     catalog: &Option<String>,
     schema: &Option<String>,
     proc: &Option<String>,
 ) -> Vec<Row> {
-    if !catalog_or_schema_matches(catalog) {
-        return Vec::new();
+    filtered_procedures_mode(catalog, schema, proc, false).unwrap_or_default()
+}
+
+/// Apply the `SQLProcedures` filters to the sample catalog.
+///
+/// The catalog is a literal value; the sample has no catalog, so only a null
+/// filter matches. The schema and procedure names are search patterns: a null
+/// filter is unconstrained and an empty pattern matches only the empty name.
+/// Under `SQL_TRUE` all three names are identifiers and null pointers are
+/// `HY009`; only the empty catalog identifier selects the catalog-less rows.
+pub(crate) fn filtered_procedures_mode(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    proc: &Option<String>,
+    metadata_id: bool,
+) -> Result<Vec<Row>, (&'static str, &'static str)> {
+    if metadata_id {
+        require_identifiers(&[catalog, schema, proc])?;
+        if !identifier_matches_absent(catalog) {
+            return Ok(Vec::new());
+        }
+        return Ok(SAMPLE_PROCEDURES
+            .iter()
+            .filter(|procedure| identifier_matches(schema, procedure.schema))
+            .filter(|procedure| identifier_matches(proc, procedure.name))
+            .map(procedure_row)
+            .collect());
     }
-    SAMPLE_PROCEDURES
+    if !catalog_or_schema_matches(catalog) {
+        return Ok(Vec::new());
+    }
+    Ok(SAMPLE_PROCEDURES
         .iter()
         .filter(|procedure| table_name_matches(schema, procedure.schema))
         .filter(|procedure| table_name_matches(proc, procedure.name))
         .map(procedure_row)
-        .collect()
+        .collect())
 }
 
 /// The seven reference columns of a `SQLTablePrivileges` result set. The five
@@ -815,22 +1029,49 @@ pub(crate) fn column_privilege_row(table: &str, column: &str, privilege: &str) -
     }
 }
 
+/// Apply the `SQLTablePrivileges` filters under the default `SQL_FALSE`.
+#[cfg(test)]
+pub(crate) fn filtered_table_privileges(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &Option<String>,
+) -> Vec<Row> {
+    filtered_table_privileges_mode(catalog, schema, table, false).unwrap_or_default()
+}
+
 /// Apply the `SQLTablePrivileges` filters to the sample catalog.
 ///
 /// The catalog is a literal value: a null filter is unconstrained, the captured
 /// catalog name selects the sample catalog, and any other literal selects
 /// nothing. The schema and table names are search patterns: a null filter is
 /// unconstrained and an empty pattern matches only the empty name. Rows are
-/// ordered by table, then privilege.
-pub(crate) fn filtered_table_privileges(
+/// ordered by table, then privilege. Under `SQL_TRUE` all three names are
+/// identifiers and null pointers are `HY009`.
+pub(crate) fn filtered_table_privileges_mode(
     catalog: &Option<String>,
     schema: &Option<String>,
     table: &Option<String>,
-) -> Vec<Row> {
-    if !catalog_matches(catalog) || !table_name_matches(schema, "dbo") {
-        return Vec::new();
+    metadata_id: bool,
+) -> Result<Vec<Row>, (&'static str, &'static str)> {
+    if metadata_id {
+        require_identifiers(&[catalog, schema, table])?;
+        if !identifier_matches(catalog, SAMPLE_CATALOG) || !identifier_matches(schema, "dbo") {
+            return Ok(Vec::new());
+        }
+        return Ok(SAMPLE_TABLE_PRIVILEGES
+            .iter()
+            .filter(|name| identifier_matches(table, name))
+            .flat_map(|name| {
+                SAMPLE_PRIVILEGES
+                    .iter()
+                    .map(move |privilege| table_privilege_row(name, privilege))
+            })
+            .collect());
     }
-    SAMPLE_TABLE_PRIVILEGES
+    if !catalog_matches(catalog) || !table_name_matches(schema, "dbo") {
+        return Ok(Vec::new());
+    }
+    Ok(SAMPLE_TABLE_PRIVILEGES
         .iter()
         .filter(|name| table_name_matches(table, name))
         .flat_map(|name| {
@@ -838,7 +1079,18 @@ pub(crate) fn filtered_table_privileges(
                 .iter()
                 .map(move |privilege| table_privilege_row(name, privilege))
         })
-        .collect()
+        .collect())
+}
+
+/// Apply the `SQLColumnPrivileges` filters under the default `SQL_FALSE`.
+#[cfg(test)]
+pub(crate) fn filtered_column_privileges(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &Option<String>,
+    column: &Option<String>,
+) -> Vec<Row> {
+    filtered_column_privileges_mode(catalog, schema, table, column, false).unwrap_or_default()
 }
 
 /// Apply the `SQLColumnPrivileges` filters to the sample catalog.
@@ -848,15 +1100,22 @@ pub(crate) fn filtered_table_privileges(
 /// nothing. The schema and table names are literal values, while the column
 /// name is a search pattern: a null filter is unconstrained and an empty
 /// pattern matches only the empty name. Rows are ordered by table, column, then
-/// privilege.
-pub(crate) fn filtered_column_privileges(
+/// privilege. Under `SQL_TRUE` all four names are identifiers and null
+/// pointers are `HY009`.
+pub(crate) fn filtered_column_privileges_mode(
     catalog: &Option<String>,
     schema: &Option<String>,
     table: &Option<String>,
     column: &Option<String>,
-) -> Vec<Row> {
-    if !catalog_matches(catalog) || !literal_matches(schema, "dbo") {
-        return Vec::new();
+    metadata_id: bool,
+) -> Result<Vec<Row>, (&'static str, &'static str)> {
+    if metadata_id {
+        require_identifiers(&[catalog, schema, table, column])?;
+        if !identifier_matches(catalog, SAMPLE_CATALOG) || !identifier_matches(schema, "dbo") {
+            return Ok(Vec::new());
+        }
+    } else if !catalog_matches(catalog) || !literal_matches(schema, "dbo") {
+        return Ok(Vec::new());
     }
     // The reference orders the rows by TABLE_CAT, TABLE_SCHEM, TABLE_NAME,
     // COLUMN_NAME, PRIVILEGE. `TABLE_CAT` is NULL and `TABLE_SCHEM` is the
@@ -866,22 +1125,34 @@ pub(crate) fn filtered_column_privileges(
     // order.
     let mut selected: Vec<&SampleColumn> = SAMPLE_COLUMNS
         .iter()
-        .filter(|sample| literal_matches(table, sample.table))
-        .filter(|sample| pattern_matches(column, sample.name))
+        .filter(|sample| {
+            if metadata_id {
+                identifier_matches(table, sample.table)
+            } else {
+                literal_matches(table, sample.table)
+            }
+        })
+        .filter(|sample| {
+            if metadata_id {
+                identifier_matches(column, sample.name)
+            } else {
+                pattern_matches(column, sample.name)
+            }
+        })
         .collect();
     selected.sort_by(|left, right| {
         left.table
             .cmp(right.table)
             .then_with(|| left.name.cmp(right.name))
     });
-    selected
+    Ok(selected
         .into_iter()
         .flat_map(|sample| {
             SAMPLE_COLUMN_PRIVILEGES
                 .iter()
                 .map(move |privilege| column_privilege_row(sample.table, sample.name, privilege))
         })
-        .collect()
+        .collect())
 }
 
 /// The nineteen reference columns of a `SQLProcedureColumns` result set. The six
@@ -953,6 +1224,17 @@ pub(crate) fn procedure_column_row(procedure: &SampleProcedure) -> Row {
     }
 }
 
+/// Apply the `SQLProcedureColumns` filters under the default `SQL_FALSE`.
+#[cfg(test)]
+pub(crate) fn filtered_procedure_columns(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    proc: &Option<String>,
+    column: &Option<String>,
+) -> Vec<Row> {
+    filtered_procedure_columns_mode(catalog, schema, proc, column, false).unwrap_or_default()
+}
+
 /// Apply the `SQLProcedureColumns` filters to the sample catalog.
 ///
 /// The catalog is a literal value; the sample has no catalog, so a null filter
@@ -960,23 +1242,39 @@ pub(crate) fn procedure_column_row(procedure: &SampleProcedure) -> Row {
 /// catalog) also matches, while any other literal does not. The schema,
 /// procedure, and column names are search patterns: a null filter is
 /// unconstrained and an empty pattern matches only the empty name. Each sample
-/// procedure contributes one `@RETURN_VALUE` column.
-pub(crate) fn filtered_procedure_columns(
+/// procedure contributes one `@RETURN_VALUE` column. Under `SQL_TRUE` all four
+/// names are identifiers and null pointers are `HY009`; only the empty catalog
+/// identifier selects the catalog-less rows.
+pub(crate) fn filtered_procedure_columns_mode(
     catalog: &Option<String>,
     schema: &Option<String>,
     proc: &Option<String>,
     column: &Option<String>,
-) -> Vec<Row> {
-    if !procedure_catalog_matches(catalog) {
-        return Vec::new();
+    metadata_id: bool,
+) -> Result<Vec<Row>, (&'static str, &'static str)> {
+    if metadata_id {
+        require_identifiers(&[catalog, schema, proc, column])?;
+        if !identifier_matches_absent(catalog) {
+            return Ok(Vec::new());
+        }
+        return Ok(SAMPLE_PROCEDURES
+            .iter()
+            .filter(|procedure| identifier_matches(schema, procedure.schema))
+            .filter(|procedure| identifier_matches(proc, procedure.name))
+            .filter(|_| identifier_matches(column, "@RETURN_VALUE"))
+            .map(procedure_column_row)
+            .collect());
     }
-    SAMPLE_PROCEDURES
+    if !procedure_catalog_matches(catalog) {
+        return Ok(Vec::new());
+    }
+    Ok(SAMPLE_PROCEDURES
         .iter()
         .filter(|procedure| table_name_matches(schema, procedure.schema))
         .filter(|procedure| table_name_matches(proc, procedure.name))
         .filter(|_| table_name_matches(column, "@RETURN_VALUE"))
         .map(procedure_column_row)
-        .collect()
+        .collect())
 }
 
 /// The fourteen reference columns of a `SQLForeignKeys` result set. The ten
@@ -1037,13 +1335,8 @@ pub(crate) fn foreign_key_row() -> Row {
     }
 }
 
-/// Apply the literal `SQLForeignKeys` filters to the sample catalog.
-///
-/// All six names are literal values, not search patterns. A null catalog or
-/// schema filter is unconstrained, the captured catalog and schema names select
-/// the sample catalog, and any other literal selects nothing. A null table
-/// selects the mode; the host rejects both table names being null, so at least
-/// one table name is present. The sample pair is the only relationship.
+/// Apply the literal `SQLForeignKeys` filters under the default `SQL_FALSE`.
+#[cfg(test)]
 pub(crate) fn filtered_foreign_keys(
     pk_catalog: &Option<String>,
     pk_schema: &Option<String>,
@@ -1052,12 +1345,56 @@ pub(crate) fn filtered_foreign_keys(
     fk_schema: &Option<String>,
     fk_table: &Option<String>,
 ) -> Vec<Row> {
+    filtered_foreign_keys_mode(
+        pk_catalog, pk_schema, pk_table, fk_catalog, fk_schema, fk_table, false,
+    )
+    .unwrap_or_default()
+}
+
+/// Apply the literal `SQLForeignKeys` filters to the sample catalog.
+///
+/// All six names are literal values, not search patterns. A null catalog or
+/// schema filter is unconstrained, the captured catalog and schema names select
+/// the sample catalog, and any other literal selects nothing. A null table
+/// selects the mode; the host rejects both table names being null, so at least
+/// one table name is present. The sample pair is the only relationship. Under
+/// `SQL_TRUE` all six names are identifiers and any null pointer is `HY009`;
+/// a null table no longer selects a mode.
+pub(crate) fn filtered_foreign_keys_mode(
+    pk_catalog: &Option<String>,
+    pk_schema: &Option<String>,
+    pk_table: &Option<String>,
+    fk_catalog: &Option<String>,
+    fk_schema: &Option<String>,
+    fk_table: &Option<String>,
+    metadata_id: bool,
+) -> Result<Vec<Row>, (&'static str, &'static str)> {
+    if metadata_id {
+        require_identifiers(&[
+            pk_catalog, pk_schema, pk_table, fk_catalog, fk_schema, fk_table,
+        ])?;
+        let matches = identifier_matches(pk_catalog, SAMPLE_CATALOG)
+            && identifier_matches(pk_schema, SAMPLE_SCHEMA)
+            && identifier_matches(fk_catalog, SAMPLE_CATALOG)
+            && identifier_matches(fk_schema, SAMPLE_SCHEMA)
+            && pk_table
+                .as_deref()
+                .is_some_and(|table| identifier_value_matches(table, "customers"))
+            && fk_table
+                .as_deref()
+                .is_some_and(|table| identifier_value_matches(table, "orders"));
+        return Ok(if matches {
+            vec![foreign_key_row()]
+        } else {
+            Vec::new()
+        });
+    }
     if !catalog_matches(pk_catalog)
         || !schema_matches(pk_schema)
         || !catalog_matches(fk_catalog)
         || !schema_matches(fk_schema)
     {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let matches = match (pk_table.as_deref(), fk_table.as_deref()) {
         (Some(pk), Some(fk)) => pk == "customers" && fk == "orders",
@@ -1065,11 +1402,11 @@ pub(crate) fn filtered_foreign_keys(
         (None, Some(fk)) => fk == "orders",
         (None, None) => false,
     };
-    if matches {
+    Ok(if matches {
         vec![foreign_key_row()]
     } else {
         Vec::new()
-    }
+    })
 }
 pub(crate) fn batched_columns(rows: Vec<Row>) -> Vec<Row> {
     let total = DEFAULT_PAGE_ROWS as usize + 2;
@@ -1086,4 +1423,1016 @@ pub(crate) fn batched_columns(rows: Vec<Row>) -> Vec<Row> {
         rows.push(row);
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn some(value: &str) -> Option<String> {
+        Some(value.to_owned())
+    }
+
+    #[allow(clippy::needless_pass_by_value)] // mirrors the handler's filter types
+    fn tables(
+        catalog: Option<String>,
+        schema: Option<String>,
+        table: Option<String>,
+        table_type: Option<String>,
+        metadata_id: bool,
+    ) -> Result<Vec<Row>, (&'static str, &'static str)> {
+        filtered_tables_mode(&catalog, &schema, &table, &table_type, metadata_id)
+    }
+
+    #[test]
+    fn identifier_normalization_and_literal_special_characters() {
+        assert!(identifier_value_matches("Customers  ", "customers"));
+        assert!(identifier_value_matches("  \"customers\"  ", "customers"));
+        assert!(!identifier_value_matches("\"CUSTOMERS\"", "customers"));
+        assert!(identifier_value_matches("flex_odbc_test", SAMPLE_CATALOG));
+        assert!(identifier_value_matches("FLEX_ODBC_TEST ", SAMPLE_CATALOG));
+        assert!(!identifier_value_matches(
+            "\"FLEX_ODBC_TEST\"",
+            SAMPLE_CATALOG
+        ));
+        assert!(!identifier_value_matches("%", "customers"));
+        assert!(!identifier_value_matches("customer_", "customer_s"));
+        assert!(!identifier_value_matches("order%", "orders"));
+        assert!(!identifier_value_matches("", "customers"));
+        assert!(!identifier_matches(&None, "customers"));
+
+        assert!(identifier_matches_absent(&some("")));
+        assert!(identifier_matches_absent(&some("   ")));
+        assert!(identifier_matches_absent(&some("\"\"")));
+        assert!(identifier_matches_absent(&some("  \"\"  ")));
+        assert!(!identifier_matches_absent(&some("%")));
+        assert!(!identifier_matches_absent(&some("flex_odbc_test")));
+        assert!(!identifier_matches_absent(&None));
+    }
+
+    #[test]
+    fn tables_metadata_id_true_identifier_semantics() {
+        let canonical = tables(
+            some("flex_odbc_test"),
+            some("dbo"),
+            some("customers"),
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(canonical.len(), 1);
+        assert_eq!(
+            tables(
+                some("FLEX_ODBC_TEST  "),
+                some("DBO  "),
+                some("CUSTOMERS  "),
+                None,
+                true,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(
+            tables(
+                some("  \"flex_odbc_test\"  "),
+                some("\"dbo\""),
+                some("\"customers\""),
+                None,
+                true,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert!(
+            tables(
+                some("\"FLEX_ODBC_TEST\""),
+                some("dbo"),
+                some("customers"),
+                None,
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            tables(
+                some("flex_odbc_test"),
+                some("dbo"),
+                some("order_"),
+                None,
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            tables(some("flex_odbc_test"), some("dbo"), some("%"), None, true,)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            tables(
+                some("flex_odbc_test"),
+                some("dbo"),
+                some("orders"),
+                some("VIEW"),
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+
+        // SQL_FALSE keeps case-sensitive pattern matching and wildcards.
+        assert_eq!(
+            tables(
+                some("flex_odbc_test"),
+                some("dbo"),
+                some("order_"),
+                None,
+                false,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert!(
+            tables(
+                some("flex_odbc_test"),
+                some("dbo"),
+                some("CUSTOMERS"),
+                None,
+                false,
+            )
+            .unwrap()
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn tables_metadata_id_true_null_identifiers_and_table_type() {
+        for (catalog, schema, table) in [
+            (None, some("dbo"), some("customers")),
+            (some("flex_odbc_test"), None, some("customers")),
+            (some("flex_odbc_test"), some("dbo"), None),
+        ] {
+            assert_eq!(
+                tables(catalog, schema, table, None, true).unwrap_err(),
+                NULL_IDENTIFIER
+            );
+        }
+        assert_eq!(
+            tables(
+                some("flex_odbc_test"),
+                some("dbo"),
+                some("customers"),
+                None,
+                true,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(tables(None, None, None, None, false).unwrap().len(), 2);
+
+        for table_type in [
+            None,
+            some("TABLE"),
+            some("'TABLE'"),
+            some(""),
+            some("%"),
+            some("'TABLE','VIEW'"),
+        ] {
+            assert_eq!(
+                tables(
+                    some("flex_odbc_test"),
+                    some("dbo"),
+                    some("customers"),
+                    table_type,
+                    true,
+                )
+                .unwrap()
+                .len(),
+                1
+            );
+        }
+        // `SQL_ALL_TABLE_TYPES` (`%`) selects all table types in both modes.
+        assert_eq!(
+            tables(
+                some("flex_odbc_test"),
+                some("dbo"),
+                some("customers"),
+                some("%"),
+                false,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(tables(None, None, None, some("%"), false).unwrap().len(), 2);
+        assert!(
+            tables(
+                some("flex_odbc_test"),
+                some("dbo"),
+                some("customers"),
+                some("VIEW"),
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(
+            tables(None, None, None, some("TABLE"), false)
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn tables_metadata_id_true_disables_special_enumerations() {
+        let all_catalogs = tables(some("%"), some(""), some(""), None, false).unwrap();
+        assert_eq!(all_catalogs.len(), 1);
+        assert!(
+            tables(some("%"), some(""), some(""), None, true)
+                .unwrap()
+                .is_empty()
+        );
+        let schemas = tables(some("flex_odbc_test"), some(""), some(""), None, false).unwrap();
+        assert_eq!(schemas.len(), 1);
+        assert!(
+            tables(some("flex_odbc_test"), some(""), some(""), None, true,)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn columns_metadata_id_true_identifier_semantics_and_nulls() {
+        let canonical = filtered_columns_mode(
+            &some("flex_odbc_test"),
+            &some("dbo"),
+            &some("customers"),
+            &some("name"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(canonical.len(), 1);
+        assert_eq!(
+            filtered_columns_mode(
+                &some("FLEX_ODBC_TEST "),
+                &some("DBO "),
+                &some("CUSTOMERS "),
+                &some("NAME "),
+                true,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(
+            filtered_columns_mode(
+                &some("\"flex_odbc_test\""),
+                &some("\"dbo\""),
+                &some("\"customers\""),
+                &some("\"name\""),
+                true,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert!(
+            filtered_columns_mode(
+                &some("\"CUSTOMERS\""),
+                &some("dbo"),
+                &some("customers"),
+                &some("name"),
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            filtered_columns_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("customers"),
+                &some("%"),
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            filtered_columns_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("customer_"),
+                &some("name"),
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+
+        assert!(
+            filtered_columns_mode(&None, &None, &None, &None, false)
+                .unwrap()
+                .len()
+                > 1
+        );
+        assert_eq!(
+            filtered_columns_mode(
+                &Some("flex_odbc_test".to_owned()),
+                &some("dbo"),
+                &some("customers"),
+                &some("na%"),
+                false,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        for (catalog, schema, table, column) in [
+            (None, some("dbo"), some("customers"), some("name")),
+            (
+                some("flex_odbc_test"),
+                None,
+                some("customers"),
+                some("name"),
+            ),
+            (some("flex_odbc_test"), some("dbo"), None, some("name")),
+            (some("flex_odbc_test"), some("dbo"), some("customers"), None),
+        ] {
+            assert_eq!(
+                filtered_columns_mode(&catalog, &schema, &table, &column, true).unwrap_err(),
+                NULL_IDENTIFIER
+            );
+        }
+    }
+
+    #[test]
+    fn primary_keys_metadata_id_true_identifier_semantics_and_nulls() {
+        assert_eq!(
+            filtered_primary_keys_mode(&some("flex_odbc_test"), &some("dbo"), "customers", true)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            filtered_primary_keys_mode(
+                &some("FLEX_ODBC_TEST "),
+                &some("DBO "),
+                "CUSTOMERS ",
+                true,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(
+            filtered_primary_keys_mode(
+                &some("  \"flex_odbc_test\"  "),
+                &some("\"dbo\""),
+                "\"customers\"",
+                true,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert!(
+            filtered_primary_keys_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                "\"CUSTOMERS\"",
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            filtered_primary_keys_mode(&some("flex_odbc_test"), &some("dbo"), "custom%", true)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            filtered_primary_keys_mode(&None, &None, "customers", false)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            filtered_primary_keys_mode(&None, &None, "CUSTOMERS", false)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            filtered_primary_keys_mode(&None, &Some("dbo".to_owned()), "customers", true)
+                .unwrap_err(),
+            NULL_IDENTIFIER
+        );
+        assert_eq!(
+            filtered_primary_keys_mode(
+                &Some("flex_odbc_test".to_owned()),
+                &None,
+                "customers",
+                true
+            )
+            .unwrap_err(),
+            NULL_IDENTIFIER
+        );
+    }
+
+    #[test]
+    fn statistics_metadata_id_true_identifier_semantics_and_nulls() {
+        assert_eq!(
+            filtered_statistics_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                "customers",
+                SQL_INDEX_ALL,
+                true,
+            )
+            .unwrap()
+            .len(),
+            2
+        );
+        assert_eq!(
+            filtered_statistics_mode(
+                &some("FLEX_ODBC_TEST "),
+                &some("DBO "),
+                "CUSTOMERS ",
+                SQL_INDEX_ALL,
+                true,
+            )
+            .unwrap()
+            .len(),
+            2
+        );
+        assert_eq!(
+            filtered_statistics_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                "\"customers\"",
+                SQL_INDEX_UNIQUE,
+                true,
+            )
+            .unwrap()
+            .len(),
+            2
+        );
+        assert!(
+            filtered_statistics_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                "\"CUSTOMERS\"",
+                SQL_INDEX_ALL,
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            filtered_statistics_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                "order_",
+                SQL_INDEX_ALL,
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(
+            filtered_statistics_mode(&None, &None, "customers", SQL_INDEX_ALL, false)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(
+            filtered_statistics_mode(&None, &None, "customers%", SQL_INDEX_ALL, false)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            filtered_statistics_mode(&None, &some("dbo"), "customers", SQL_INDEX_ALL, true)
+                .unwrap_err(),
+            NULL_IDENTIFIER
+        );
+        assert_eq!(
+            filtered_statistics_mode(
+                &Some("flex_odbc_test".to_owned()),
+                &None,
+                "customers",
+                SQL_INDEX_ALL,
+                true,
+            )
+            .unwrap_err(),
+            NULL_IDENTIFIER
+        );
+    }
+
+    #[test]
+    fn special_columns_metadata_id_true_identifier_semantics_and_nulls() {
+        assert_eq!(
+            filtered_special_columns_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                "customers",
+                SQL_BEST_ROWID,
+                SQL_SCOPE_CURROW,
+                true,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(
+            filtered_special_columns_mode(
+                &some("FLEX_ODBC_TEST "),
+                &some("DBO "),
+                "CUSTOMERS ",
+                SQL_BEST_ROWID,
+                SQL_SCOPE_CURROW,
+                true,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(
+            filtered_special_columns_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                "\"customers\"",
+                SQL_BEST_ROWID,
+                SQL_SCOPE_CURROW,
+                true,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert!(
+            filtered_special_columns_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                "\"CUSTOMERS\"",
+                SQL_BEST_ROWID,
+                SQL_SCOPE_CURROW,
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            filtered_special_columns_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                "custom%",
+                SQL_BEST_ROWID,
+                SQL_SCOPE_CURROW,
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            filtered_special_columns_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                "customers",
+                2,
+                SQL_SCOPE_CURROW,
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(
+            filtered_special_columns_mode(
+                &None,
+                &None,
+                "customers",
+                SQL_BEST_ROWID,
+                SQL_SCOPE_CURROW,
+                false,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(
+            filtered_special_columns_mode(
+                &None,
+                &some("dbo"),
+                "customers",
+                SQL_BEST_ROWID,
+                SQL_SCOPE_CURROW,
+                true,
+            )
+            .unwrap_err(),
+            NULL_IDENTIFIER
+        );
+        assert_eq!(
+            filtered_special_columns_mode(
+                &Some("flex_odbc_test".to_owned()),
+                &None,
+                "customers",
+                SQL_BEST_ROWID,
+                SQL_SCOPE_CURROW,
+                true,
+            )
+            .unwrap_err(),
+            NULL_IDENTIFIER
+        );
+    }
+
+    #[test]
+    fn procedures_metadata_id_true_identifier_semantics_and_nulls() {
+        assert_eq!(
+            filtered_procedures_mode(&some(""), &some("dbo"), &some("usp_customers"), true,)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            filtered_procedures_mode(&some("\"\""), &some("DBO "), &some("USP_CUSTOMERS "), true,)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            filtered_procedures_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("usp_customers"),
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            filtered_procedures_mode(&some(""), &some("dbo"), &some("usp_%"), true,)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            filtered_procedures_mode(&None, &None, &None, false)
+                .unwrap()
+                .len(),
+            2
+        );
+        for (catalog, schema, proc) in [
+            (None, some("dbo"), some("usp_customers")),
+            (some(""), None, some("usp_customers")),
+            (some(""), some("dbo"), None),
+        ] {
+            assert_eq!(
+                filtered_procedures_mode(&catalog, &schema, &proc, true).unwrap_err(),
+                NULL_IDENTIFIER
+            );
+        }
+    }
+
+    #[test]
+    fn procedure_columns_metadata_id_true_identifier_semantics_and_nulls() {
+        assert_eq!(
+            filtered_procedure_columns_mode(
+                &some(""),
+                &some("dbo"),
+                &some("usp_customers"),
+                &some("@RETURN_VALUE"),
+                true,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(
+            filtered_procedure_columns_mode(
+                &some("\"\""),
+                &some("DBO "),
+                &some("USP_CUSTOMERS "),
+                &some("@return_value "),
+                true,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert!(
+            filtered_procedure_columns_mode(
+                &some(""),
+                &some("dbo"),
+                &some("usp_customers"),
+                &some("@%"),
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            filtered_procedure_columns_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("usp_customers"),
+                &some("@RETURN_VALUE"),
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(
+            filtered_procedure_columns_mode(&None, &None, &None, &None, false)
+                .unwrap()
+                .len(),
+            2
+        );
+        for (catalog, schema, proc, column) in [
+            (
+                None,
+                some("dbo"),
+                some("usp_customers"),
+                some("@RETURN_VALUE"),
+            ),
+            (some(""), None, some("usp_customers"), some("@RETURN_VALUE")),
+            (some(""), some("dbo"), None, some("@RETURN_VALUE")),
+            (some(""), some("dbo"), some("usp_customers"), None),
+        ] {
+            assert_eq!(
+                filtered_procedure_columns_mode(&catalog, &schema, &proc, &column, true)
+                    .unwrap_err(),
+                NULL_IDENTIFIER
+            );
+        }
+    }
+
+    #[test]
+    fn table_privileges_metadata_id_true_identifier_semantics_and_nulls() {
+        assert_eq!(
+            filtered_table_privileges_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("customers"),
+                true,
+            )
+            .unwrap()
+            .len(),
+            5
+        );
+        assert_eq!(
+            filtered_table_privileges_mode(
+                &some("FLEX_ODBC_TEST "),
+                &some("DBO "),
+                &some("CUSTOMERS "),
+                true,
+            )
+            .unwrap()
+            .len(),
+            5
+        );
+        assert_eq!(
+            filtered_table_privileges_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("\"customers\""),
+                true,
+            )
+            .unwrap()
+            .len(),
+            5
+        );
+        assert!(
+            filtered_table_privileges_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("\"CUSTOMERS\""),
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            filtered_table_privileges_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("customer_"),
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(
+            filtered_table_privileges_mode(&None, &None, &None, false)
+                .unwrap()
+                .len(),
+            10
+        );
+        for (catalog, schema, table) in [
+            (None, some("dbo"), some("customers")),
+            (some("flex_odbc_test"), None, some("customers")),
+            (some("flex_odbc_test"), some("dbo"), None),
+        ] {
+            assert_eq!(
+                filtered_table_privileges_mode(&catalog, &schema, &table, true).unwrap_err(),
+                NULL_IDENTIFIER
+            );
+        }
+    }
+
+    #[test]
+    fn column_privileges_metadata_id_true_identifier_semantics_and_nulls() {
+        assert_eq!(
+            filtered_column_privileges_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("customers"),
+                &some("name"),
+                true,
+            )
+            .unwrap()
+            .len(),
+            4
+        );
+        assert_eq!(
+            filtered_column_privileges_mode(
+                &some("FLEX_ODBC_TEST "),
+                &some("DBO "),
+                &some("CUSTOMERS "),
+                &some("NAME "),
+                true,
+            )
+            .unwrap()
+            .len(),
+            4
+        );
+        assert_eq!(
+            filtered_column_privileges_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("\"customers\""),
+                &some("\"name\""),
+                true,
+            )
+            .unwrap()
+            .len(),
+            4
+        );
+        assert!(
+            filtered_column_privileges_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("\"CUSTOMERS\""),
+                &some("name"),
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            filtered_column_privileges_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("customers"),
+                &some("na%"),
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            filtered_column_privileges_mode(&None, &None, &None, &None, false)
+                .unwrap()
+                .len()
+                > 1
+        );
+        for (catalog, schema, table, column) in [
+            (None, some("dbo"), some("customers"), some("name")),
+            (
+                some("flex_odbc_test"),
+                None,
+                some("customers"),
+                some("name"),
+            ),
+            (some("flex_odbc_test"), some("dbo"), None, some("name")),
+            (some("flex_odbc_test"), some("dbo"), some("customers"), None),
+        ] {
+            assert_eq!(
+                filtered_column_privileges_mode(&catalog, &schema, &table, &column, true)
+                    .unwrap_err(),
+                NULL_IDENTIFIER
+            );
+        }
+    }
+
+    #[test]
+    fn foreign_keys_metadata_id_true_identifier_semantics_and_nulls() {
+        let canonical = filtered_foreign_keys_mode(
+            &some("flex_odbc_test"),
+            &some("dbo"),
+            &some("customers"),
+            &some("flex_odbc_test"),
+            &some("dbo"),
+            &some("orders"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(canonical.len(), 1);
+        assert_eq!(
+            filtered_foreign_keys_mode(
+                &some("FLEX_ODBC_TEST "),
+                &some("DBO "),
+                &some("CUSTOMERS "),
+                &some("FLEX_ODBC_TEST "),
+                &some("DBO "),
+                &some("ORDERS "),
+                true,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(
+            filtered_foreign_keys_mode(
+                &some("  \"flex_odbc_test\"  "),
+                &some("\"dbo\""),
+                &some("\"customers\""),
+                &some("\"flex_odbc_test\""),
+                &some("\"dbo\""),
+                &some("\"orders\""),
+                true,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert!(
+            filtered_foreign_keys_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("\"CUSTOMERS\""),
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("orders"),
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            filtered_foreign_keys_mode(
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("custom%"),
+                &some("flex_odbc_test"),
+                &some("dbo"),
+                &some("orders"),
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(
+            filtered_foreign_keys_mode(
+                &None,
+                &None,
+                &some("customers"),
+                &None,
+                &None,
+                &None,
+                false,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        for index in 0..6 {
+            let mut filters = [
+                some("flex_odbc_test"),
+                some("dbo"),
+                some("customers"),
+                some("flex_odbc_test"),
+                some("dbo"),
+                some("orders"),
+            ];
+            filters[index] = None;
+            assert_eq!(
+                filtered_foreign_keys_mode(
+                    &filters[0],
+                    &filters[1],
+                    &filters[2],
+                    &filters[3],
+                    &filters[4],
+                    &filters[5],
+                    true,
+                )
+                .unwrap_err(),
+                NULL_IDENTIFIER
+            );
+        }
+    }
 }

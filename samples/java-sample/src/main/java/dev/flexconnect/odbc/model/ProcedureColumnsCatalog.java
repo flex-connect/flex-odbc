@@ -56,6 +56,31 @@ public final class ProcedureColumnsCatalog {
 
     /** Apply the literal and pattern filters to the sample catalog. */
     public static List<DataRow> rows(ProcedureColumnsFilters filters) {
+        return rows(filters, false);
+    }
+
+    /** Apply the filters under the effective {@code SQL_ATTR_METADATA_ID}. */
+    public static List<DataRow> rows(ProcedureColumnsFilters filters, boolean metadataId) {
+        if (metadataId) {
+            if (filters.catalog() == null
+                    || filters.schema() == null
+                    || filters.proc() == null
+                    || filters.column() == null) {
+                return List.of();
+            }
+            if (!TableCatalog.identifierMatchesAbsent(filters.catalog())
+                    || !TableCatalog.identifierMatches(
+                        filters.column(), RETURN_VALUE_COLUMN)) {
+                return List.of();
+            }
+            return SAMPLE_PROCEDURES.stream()
+                .filter(procedure -> TableCatalog.identifierMatches(
+                    filters.schema(), procedure.schema()))
+                .filter(procedure -> TableCatalog.identifierMatches(
+                    filters.proc(), procedure.name()))
+                .map(ProcedureColumnsCatalog::row)
+                .toList();
+        }
         // The sample has no catalog: a null catalog is unconstrained and the
         // empty literal denotes procedures without a catalog, so both match.
         // Any other literal names a catalog the sample does not have.

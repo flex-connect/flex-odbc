@@ -59,6 +59,29 @@ fn get_uinteger(stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLUINTEGE
     (return_code, value)
 }
 
+fn set_connection_attribute(dbc: SQLHDBC, attribute: SQLINTEGER, value: isize) -> SQLRETURN {
+    // SAFETY: the connection handle is live and integer attributes are passed
+    // by value in ValuePtr.
+    unsafe { SQLSetConnectAttr(dbc, attribute, value as SQLPOINTER, 0) }
+}
+
+fn get_connection_uinteger(dbc: SQLHDBC, attribute: SQLINTEGER) -> (SQLRETURN, SQLUINTEGER) {
+    let mut value: SQLUINTEGER = 0;
+    let mut length: SQLINTEGER = 0;
+    // SAFETY: the connection handle is live and the output buffer is a
+    // SQLUINTEGER.
+    let return_code = unsafe {
+        SQLGetConnectAttr(
+            dbc,
+            attribute,
+            std::ptr::addr_of_mut!(value).cast(),
+            std::mem::size_of::<SQLUINTEGER>() as SQLINTEGER,
+            &mut length,
+        )
+    };
+    (return_code, value)
+}
+
 fn get_pointer(stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLPOINTER) {
     let mut value: SQLPOINTER = std::ptr::null_mut();
     let mut length: SQLINTEGER = 0;
@@ -584,14 +607,10 @@ fn statement_attributes() {
         (SQL_SUCCESS, SQL_UB_ON as SQLULEN)
     );
 
-    assert_eq!(set_attribute(stmt, SQL_ATTR_METADATA_ID, 1), SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "metadata id");
-    assert_eq!(
-        get_uinteger(stmt, SQL_ATTR_METADATA_ID).0,
-        SQL_ERROR,
-        "SQL_ATTR_METADATA_ID is an error on get too"
-    );
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "metadata id on get");
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
+    assert_eq!(set_attribute(stmt, SQL_ATTR_METADATA_ID, 1), SQL_SUCCESS);
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 1));
+    assert_eq!(set_attribute(stmt, SQL_ATTR_METADATA_ID, 0), SQL_SUCCESS);
 
     assert_eq!(set_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 30), SQL_SUCCESS);
     assert_eq!(
@@ -803,7 +822,7 @@ fn statement_attributes() {
 /// (ADR 0012 decision 3).
 #[test]
 fn statement_attributes_forwarded() {
-    let _config = SidecarConfig::new(std::path::Path::new(env!(
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
     let env = alloc_env();
@@ -858,12 +877,56 @@ fn statement_attributes_forwarded() {
         (SQL_SUCCESS, 0)
     );
 
+    // METADATA_ID is a forwarded attribute: default 0, 0/1 round-trip,
+    // HY024 on any other value without changing the stored value, and a
+    // 4-byte (SQLUINTEGER) output at the statement scope.
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
+    let set_before = report_count(&sidecar.reported(), "request set_attribute");
+    let get_before = report_count(&sidecar.reported(), "request get_attribute");
+    assert_eq!(set_attribute(stmt, SQL_ATTR_METADATA_ID, 1), SQL_SUCCESS);
+    assert_eq!(
+        report_count(&sidecar.reported(), "request set_attribute"),
+        set_before + 1
+    );
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 1));
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_attribute"),
+        get_before + 1
+    );
+    assert_eq!(set_attribute(stmt, SQL_ATTR_METADATA_ID, 0), SQL_SUCCESS);
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
+    for invalid in [2, -1] {
+        assert_eq!(
+            set_attribute(stmt, SQL_ATTR_METADATA_ID, invalid),
+            SQL_ERROR,
+            "metadata id value {invalid}"
+        );
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "invalid metadata id value");
+        assert_eq!(get_uinteger(stmt, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
+    }
+    assert_eq!(set_attribute(stmt, SQL_ATTR_METADATA_ID, 1), SQL_SUCCESS);
+    let mut width = [0xAAu8; 8];
+    let mut width_length: SQLINTEGER = 0;
+    // SAFETY: the statement handle is live and the buffer is 8 writable bytes;
+    // METADATA_ID writes only the lower 4 bytes.
+    let width_code = unsafe {
+        SQLGetStmtAttr(
+            stmt,
+            SQL_ATTR_METADATA_ID,
+            width.as_mut_ptr().cast(),
+            width.len() as SQLINTEGER,
+            &mut width_length,
+        )
+    };
+    assert_eq!(width_code, SQL_SUCCESS);
+    assert_eq!(
+        u32::from_ne_bytes(width[..4].try_into().expect("four bytes")),
+        1
+    );
+    assert_eq!(&width[4..], &[0xAA; 4]);
+
     // The unimplemented attributes reject both set and get.
-    for attribute in [
-        SQL_ATTR_METADATA_ID,
-        SQL_ATTR_MAX_LENGTH,
-        SQL_ATTR_SIMULATE_CURSOR,
-    ] {
+    for attribute in [SQL_ATTR_MAX_LENGTH, SQL_ATTR_SIMULATE_CURSOR] {
         assert_eq!(
             set_attribute(stmt, attribute, 0),
             SQL_ERROR,
@@ -972,6 +1035,82 @@ fn statement_attributes_forwarded() {
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "unknown attribute get");
 
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// `SQL_ATTR_METADATA_ID` statement/connection inheritance and override: a
+/// statement with no override tracks the connection value; a statement-level
+/// set overrides it in either direction even after the connection changes.
+#[test]
+fn statement_attributes_metadata_id_scope() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let first = new_statement(dbc);
+    let second = new_statement(dbc);
+
+    assert_eq!(get_uinteger(first, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
+    assert_eq!(get_uinteger(second, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
+    assert_eq!(
+        get_connection_uinteger(dbc, SQL_ATTR_METADATA_ID),
+        (SQL_SUCCESS, 0)
+    );
+
+    // Connection TRUE is inherited by statements with no override.
+    assert_eq!(
+        set_connection_attribute(dbc, SQL_ATTR_METADATA_ID, 1),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_connection_uinteger(dbc, SQL_ATTR_METADATA_ID),
+        (SQL_SUCCESS, 1)
+    );
+    assert_eq!(get_uinteger(first, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 1));
+    assert_eq!(get_uinteger(second, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 1));
+
+    // Statement FALSE overrides connection TRUE and survives a connection
+    // change to FALSE and back to TRUE.
+    assert_eq!(set_attribute(first, SQL_ATTR_METADATA_ID, 0), SQL_SUCCESS);
+    assert_eq!(get_uinteger(first, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
+    assert_eq!(
+        set_connection_attribute(dbc, SQL_ATTR_METADATA_ID, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_uinteger(first, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
+    assert_eq!(get_uinteger(second, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
+    assert_eq!(
+        set_connection_attribute(dbc, SQL_ATTR_METADATA_ID, 1),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_uinteger(first, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
+    assert_eq!(get_uinteger(second, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 1));
+
+    // Statement TRUE overrides connection FALSE and survives a connection
+    // change.
+    assert_eq!(
+        set_connection_attribute(dbc, SQL_ATTR_METADATA_ID, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(set_attribute(second, SQL_ATTR_METADATA_ID, 1), SQL_SUCCESS);
+    assert_eq!(get_uinteger(second, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 1));
+    assert_eq!(get_uinteger(first, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 0));
+    assert_eq!(
+        set_connection_attribute(dbc, SQL_ATTR_METADATA_ID, 1),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_connection_attribute(dbc, SQL_ATTR_METADATA_ID, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_uinteger(second, SQL_ATTR_METADATA_ID), (SQL_SUCCESS, 1));
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, first), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_STMT, second), SQL_SUCCESS);
     assert_eq!(disconnect(dbc), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);

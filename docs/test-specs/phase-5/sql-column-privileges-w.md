@@ -228,9 +228,11 @@ Functions](../develop-app/data-returned-by-catalog-functions).
   have names" (`CatalogName`); "an empty string ("") denotes those tables that
   do not have schemas" (`SchemaName`). For `TableName` (literal) and
   `ColumnName` (pattern), `""` matches only the empty name.
-- **`SQL_ATTR_METADATA_ID` is not implemented.** "If it is SQL\_FALSE,
-  *CatalogName* is an ordinary argument; it is treated literally, and its case
-  is significant" (the same for the other three). The default is `SQL_FALSE`.
+- **`SQL_ATTR_METADATA_ID` is implemented** at statement and connection scope
+  (phase 5; `docs/test-specs/phase-5/sql-attributes.md`), default `SQL_FALSE`.
+  "If it is SQL\_FALSE, *CatalogName* is an ordinary argument; it is treated
+  literally, and its case is significant" (the same for the other three); under
+  `SQL_TRUE` all four are identifiers.
 - **Result-set order.** "ordered by TABLE\_CAT, TABLE\_SCHEM, TABLE\_NAME,
   COLUMN\_NAME, and PRIVILEGE."
 - **Result columns.** "Additional columns beyond column 8 (IS\_GRANTABLE) can be
@@ -362,16 +364,21 @@ length, column, environment, request. The relative order among the same
 - The filter reads precede the `get_env` lookup (`08001`) and the request, so a
   bad length or a null `TableName` sends no `get_column_privileges` frame.
 
-### 5. `HY009` applies only to the required `TableName`
+### 5. `HY009`: the required `TableName`, plus `SQL_TRUE` identifiers
 
 The reference's `HY009` row has one driver clause and two `(DM)` clauses:
 
-- **Produced:** the unsuffixed "The *TableName* argument was a null pointer."
-  This host enforces it (the ANSI capture agrees).
-- **Not produced:** the `SQL_ATTR_METADATA_ID == SQL_TRUE` clauses for a null
-  `CatalogName`/`SchemaName`/`ColumnName`. This host's `SQLSetStmtAttr` answers a
-  non-default `SQL_ATTR_METADATA_ID` with `HYC00`, so the attribute is always
-  `SQL_FALSE` and those three names may be null. The wide form mirrors ANSI.
+- **Always produced:** the unsuffixed "The *TableName* argument was a null
+  pointer." This host enforces it (the ANSI capture agrees).
+- **Produced under effective `SQL_ATTR_METADATA_ID = SQL_TRUE`:** the clauses
+  for a null `CatalogName`/`SchemaName`/`ColumnName` (`CatalogName` included
+  because `SQL_CATALOG_NAME` returns `"Y"`). `SQL_ATTR_METADATA_ID` is
+  implemented at statement and connection scope (phase 5; the sidecar resolves
+  statement setting, else connection setting, else `SQL_FALSE`), so this wide
+  fixture keeps the captured `SQL_FALSE` default where those three names may be
+  null; the `SQL_TRUE` identifier and `HY009` paths are the reference-derived
+  phase-5 scenarios (`column_privileges_metadata_id_true_*`,
+  `wide_metadata_id_true_identifier_semantics`). The wide form mirrors ANSI.
 
 ### 6. Cursor state: an open cursor is `24000`, before any state change
 
@@ -505,11 +512,14 @@ present), so the backend's literal/pattern semantics and the mock's
   mapping.
 - **Not produced:** `01000`, `01004`, `40001`, `40003`, `HY001`, `HY008`,
   `HY010`, `HY013`, `HY117`, `HYC00`, `HYT01`, `IM001`, `IM017`, and `IM018` —
-  no async, cancel, suspended-transaction, metadata-id, catalog-unsupported, or
-  pattern-unsupported path exists in this host-local/sidecar-backed slice.
+  no async, cancel, suspended-transaction, catalog-unsupported, or
+  pattern-unsupported path exists in this host-local/sidecar-backed slice, and
+  the fixture never sets `SQL_ATTR_METADATA_ID` (the `SQL_TRUE` identifier path
+  is the phase-5 scenario, not a wide row here).
   `SQL_STILL_EXECUTING` (a return code, not a SQLSTATE) is likewise never
-  returned. `HY009`'s `SQL_ATTR_METADATA_ID` clauses are not produced (resolved
-  decision 5) even though the required-`TableName` clause is.
+  returned. `HY009`'s `SQL_ATTR_METADATA_ID` clauses are not produced in this
+  `SQL_FALSE` wide fixture (resolved decision 5); they belong to the phase-5
+  `SQL_TRUE` identifier scenarios.
 
 ## Scenarios
 
@@ -922,9 +932,10 @@ brief.
   and metadata-id rules; the landed ANSI host (`read_filter`) defines a null
   pointer as the unconstrained filter. The wide form mirrors ANSI; this is a
   documented reference gap, not a capture conflict.
-- **`HY009` is produced for the required `TableName` only.** The metadata-id
-  clauses are not produced because this host rejects `SQL_ATTR_METADATA_ID` with
-  `HYC00`, so `SQL_FALSE` is always in force.
+- **`HY009` in this wide fixture is the required `TableName` only.** The
+  fixture never sets `SQL_ATTR_METADATA_ID`, so the effective default
+  `SQL_FALSE` applies; the metadata-id clauses are reference-derived phase-5
+  scenarios with no capture (the attribute is implemented, not rejected).
 - **`HY090` is DM-produced but the host produces it in the direct-FFI test.**
   The reference marks "(DM)"; the direct-FFI wide test calls the DLL, so the
   host returns the same `SQL_ERROR`/`HY090` (the same producer difference the

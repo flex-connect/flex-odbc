@@ -9,7 +9,7 @@
   `KEY_SEQ` ordering rule.
 - [Arguments in Catalog Functions](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/arguments-in-catalog-functions?view=sql-server-ver17)
   — `SQL_ATTR_METADATA_ID` `SQL_FALSE` (the default) makes these ordinary
-  argument values rather than identifiers.
+  argument values; `SQL_TRUE` makes all three identifier arguments.
 - [Pattern Value Arguments](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/pattern-value-arguments?view=sql-server-ver17)
   — general catalog pattern rules; `SQLPrimaryKeys` is different: all three
   names cannot contain a string search pattern.
@@ -176,9 +176,18 @@ columns; the character columns are `SQL_WVARCHAR` where the reference says
 - A **valid pointer to a zero-length string** for `CatalogName`/`SchemaName`
   denotes tables that have no catalog/schema; for `TableName` it matches only
   the empty table name and normally returns no rows.
-- `SQL_ATTR_METADATA_ID` is not implemented; its default `SQL_FALSE` makes the
-  names ordinary value arguments, so the `SQL_TRUE` null-pointer `HY009` paths
-  are unreachable in this slice.
+- `SQL_ATTR_METADATA_ID` is implemented at statement and connection scope
+  (phase 5; `docs/test-specs/phase-5/sql-attributes.md`). The baseline never
+  sets it, so the captured scenarios run with the effective `SQL_FALSE` default
+  above. Under effective `SQL_TRUE` (statement setting, else connection
+  setting, else `SQL_FALSE`), `CatalogName`, `SchemaName`, and `TableName` are
+  identifier arguments: a null pointer is `HY009` (`CatalogName` included
+  because `SQL_CATALOG_NAME` returns `"Y"`; `TableName` is already `HY009`
+  under either mode), nondelimited text is folded to uppercase with
+  case-insensitive matching and trailing spaces removed, a `"`-delimited
+  string is literal between the delimiters, and `%`/`_` are literal. The
+  identifier scenarios are the phase-5 catalog table
+  (`primary_keys_metadata_id_true_*`) — no new capture.
 
 ### Implementation approach (the coder's contract)
 
@@ -197,7 +206,11 @@ columns; the character columns are `SQL_WVARCHAR` where the reference says
   `TableName` with `HY009` and a negative name length (other than `SQL_NTS`)
   with `HY090`, forward the three filters verbatim (no host-side matching),
   install the returned `Result`/`Page` on the statement and open a cursor, and
-  **clear any prepared state**.
+  **clear any prepared state**. Under `SQL_ATTR_METADATA_ID = SQL_TRUE` the
+  null-`CatalogName`/`SchemaName` `HY009` check is the sidecar's (forwarded
+  attribute policy; the host does not pre-check forwarded values, ADR 0012),
+  while the required `TableName` check stays host-side because it applies in
+  both modes.
 - **Errors.** A transport failure is `08S01` with the sidecar shut down. An
   already-open cursor is `SQL_ERROR`/`24000` and the open cursor is not
   replaced or closed. A stale/disconnected statement is

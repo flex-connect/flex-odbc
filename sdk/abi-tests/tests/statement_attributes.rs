@@ -54,6 +54,10 @@ fn attributes_through_the_dll() {
         unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
     let get_stmt_attr: Symbol<'_, GetAttrFn> =
         unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
+    let set_connect_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetConnectAttr\0") }.expect("SQLSetConnectAttr");
+    let get_connect_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetConnectAttr\0") }.expect("SQLGetConnectAttr");
 
     let attribute_frames = |line: &str| -> usize {
         std::fs::read_to_string(&report)
@@ -617,21 +621,180 @@ fn attributes_through_the_dll() {
             attribute_frames("request get_attribute"),
             attribute_gets_before
         );
-        // An unimplemented forwarded attribute is HYC00 on get too.
+        // SQL_ATTR_METADATA_ID is forwarded at both scopes: default 0, 0/1
+        // round-trip, HY024 on invalid values, a 4-byte output width, and
+        // statement inheritance/override against the connection value.
+        let mut metadata: u32 = u32::MAX;
         assert_eq!(
             get_stmt_attr(
                 stmt,
                 SQL_ATTR_METADATA_ID,
-                std::ptr::addr_of_mut!(noscan).cast(),
+                std::ptr::addr_of_mut!(metadata).cast(),
                 4,
                 &mut length,
             ),
+            SQL_SUCCESS
+        );
+        assert_eq!(metadata, 0);
+        let set_before = attribute_frames("request set_attribute");
+        let get_before = attribute_frames("request get_attribute");
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(attribute_frames("request set_attribute"), set_before + 1);
+        let mut metadata_width = [0xAAu8; 8];
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                metadata_width.as_mut_ptr().cast(),
+                8,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(attribute_frames("request get_attribute"), get_before + 1);
+        assert_eq!(&metadata_width[..4], &1u32.to_le_bytes());
+        assert!(metadata_width[4..].iter().all(|byte| *byte == 0xAA));
+        for invalid in [2usize, usize::MAX] {
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, invalid as *mut c_void, 0,),
+                SQL_ERROR
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                *b"HY024"
+            );
+            metadata = 0;
+            assert_eq!(
+                get_stmt_attr(
+                    stmt,
+                    SQL_ATTR_METADATA_ID,
+                    std::ptr::addr_of_mut!(metadata).cast(),
+                    4,
+                    &mut length,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(metadata, 1, "a rejected value leaves the stored one");
+        }
+
+        let mut connection_metadata: u32 = u32::MAX;
+        assert_eq!(
+            get_connect_attr(
+                dbc,
+                SQL_ATTR_METADATA_ID,
+                std::ptr::addr_of_mut!(connection_metadata).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(connection_metadata, 0);
+        let set_before = attribute_frames("request set_attribute");
+        assert_eq!(
+            set_connect_attr(
+                dbc,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(attribute_frames("request set_attribute"), set_before + 1);
+        let mut connection_width = [0xAAu8; 8];
+        assert_eq!(
+            get_connect_attr(
+                dbc,
+                SQL_ATTR_METADATA_ID,
+                connection_width.as_mut_ptr().cast(),
+                8,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&connection_width[..4], &1u32.to_le_bytes());
+        assert!(connection_width[4..].iter().all(|byte| *byte == 0xAA));
+        assert_eq!(
+            set_connect_attr(dbc, SQL_ATTR_METADATA_ID, 2usize as *mut c_void, 0),
             SQL_ERROR
         );
         assert_eq!(
-            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
-            *b"HYC00"
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY024"
         );
+        connection_metadata = 0;
+        assert_eq!(
+            get_connect_attr(
+                dbc,
+                SQL_ATTR_METADATA_ID,
+                std::ptr::addr_of_mut!(connection_metadata).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(connection_metadata, 1);
+        // A statement-level override survives a later connection change.
+        assert_eq!(
+            set_connect_attr(dbc, SQL_ATTR_METADATA_ID, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
+        metadata = 0;
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                std::ptr::addr_of_mut!(metadata).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(metadata, 1);
+        // A statement without an override inherits and tracks the connection.
+        let mut second: SqlHandle = std::ptr::null_mut();
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut second), SQL_SUCCESS);
+        metadata = u32::MAX;
+        assert_eq!(
+            get_stmt_attr(
+                second,
+                SQL_ATTR_METADATA_ID,
+                std::ptr::addr_of_mut!(metadata).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(metadata, 0);
+        assert_eq!(
+            set_connect_attr(
+                dbc,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        metadata = 0;
+        assert_eq!(
+            get_stmt_attr(
+                second,
+                SQL_ATTR_METADATA_ID,
+                std::ptr::addr_of_mut!(metadata).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(metadata, 1);
+        assert_eq!(free(SQL_HANDLE_STMT, second), SQL_SUCCESS);
         // An unknown identifier is HY092.
         assert_eq!(
             set_stmt_attr(stmt, 0x7FFF, std::ptr::null_mut(), 0),
@@ -2212,12 +2375,20 @@ fn wide_attributes_through_the_dll() {
                 SQL_METADATA_ID_ON as *mut c_void,
                 0,
             ),
-            SQL_ERROR
+            SQL_SUCCESS
         );
+        let mut metadata: u32 = u32::MAX;
         assert_eq!(
-            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
-            *b"HYC00"
+            get_connect_attr_w(
+                dbc,
+                SQL_ATTR_METADATA_ID,
+                std::ptr::addr_of_mut!(metadata).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
         );
+        assert_eq!(metadata, 1);
         assert_eq!(
             set_connect_attr_w(dbc, 0x7FFF, std::ptr::null_mut(), 0),
             SQL_ERROR
@@ -2346,19 +2517,41 @@ fn wide_attributes_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(bookmarks, 2);
+        metadata = 0;
         assert_eq!(
             get_stmt_attr_w(
                 stmt,
                 SQL_ATTR_METADATA_ID,
-                std::ptr::addr_of_mut!(noscan).cast(),
+                std::ptr::addr_of_mut!(metadata).cast(),
                 4,
                 &mut length,
             ),
+            SQL_SUCCESS
+        );
+        assert_eq!(metadata, 1, "the statement inherits the connection value");
+        assert_eq!(
+            set_stmt_attr_w(stmt, SQL_ATTR_METADATA_ID, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
+        metadata = 1;
+        assert_eq!(
+            get_stmt_attr_w(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                std::ptr::addr_of_mut!(metadata).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(metadata, 0);
+        assert_eq!(
+            set_stmt_attr_w(stmt, SQL_ATTR_METADATA_ID, 2usize as *mut c_void, 0),
             SQL_ERROR
         );
         assert_eq!(
             diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
-            *b"HYC00"
+            *b"HY024"
         );
         assert_eq!(
             set_stmt_attr_w(stmt, 0x7FFF, std::ptr::null_mut(), 0),

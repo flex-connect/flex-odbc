@@ -57,6 +57,8 @@ fn statistics_through_the_dll() {
         unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
     let close_cursor: Symbol<'_, CloseCursorFn> =
         unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut dbc: SqlHandle = std::ptr::null_mut();
@@ -331,6 +333,93 @@ fn statistics_through_the_dll() {
             *b"HY010"
         );
 
+        // 6b. SQL_TRUE treats all three names as identifiers: folding with
+        // trailing spaces, quoted literal, literal `%`, and null HY009.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        let mut metadata_catalog = b"FLEX_ODBC_TEST  \0".to_vec();
+        let mut metadata_schema = b"DBO  \0".to_vec();
+        let mut metadata_table = b"CUSTOMERS  \0".to_vec();
+        assert_eq!(
+            (statistics)(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_table.as_mut_ptr(),
+                -3,
+                SQL_INDEX_ALL,
+                SQL_QUICK,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut quoted = b"\"CUSTOMERS\"\0".to_vec();
+        assert_eq!(
+            (statistics)(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                quoted.as_mut_ptr(),
+                -3,
+                SQL_INDEX_ALL,
+                SQL_QUICK,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut wildcard = b"%\0".to_vec();
+        assert_eq!(
+            (statistics)(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                wildcard.as_mut_ptr(),
+                -3,
+                SQL_INDEX_ALL,
+                SQL_QUICK,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            (statistics)(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                customers.as_mut_ptr(),
+                -3,
+                SQL_INDEX_ALL,
+                SQL_QUICK,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY009"
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
+
         // 7. Invalid handles: null, a DBC, a freed token, and a disconnected
         // connection.
         assert_eq!(
@@ -437,6 +526,8 @@ fn special_columns_through_the_dll() {
         unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
     let special_columns: Symbol<'_, SpecialColumnsFn> =
         unsafe { library.get(b"SQLSpecialColumns\0") }.expect("SQLSpecialColumns");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
     let num_result_cols: Symbol<'_, NumResultColsFn> =
         unsafe { library.get(b"SQLNumResultCols\0") }.expect("SQLNumResultCols");
     let describe_col: Symbol<'_, DescribeColFn> =
@@ -791,6 +882,117 @@ fn special_columns_through_the_dll() {
         assert_eq!(
             diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             *b"HY010"
+        );
+
+        // 8b. SQL_TRUE treats all three names as identifiers: folding with
+        // trailing spaces, quoted literal, literal `%`, and null HY009; an
+        // invalid IdentifierType is still HY097 before any request.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        let mut metadata_catalog = b"FLEX_ODBC_TEST  \0".to_vec();
+        let mut metadata_schema = b"DBO  \0".to_vec();
+        let mut metadata_table = b"CUSTOMERS  \0".to_vec();
+        assert_eq!(
+            (special_columns)(
+                stmt,
+                SQL_BEST_ROWID,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_table.as_mut_ptr(),
+                -3,
+                SQL_SCOPE_CURROW,
+                SQL_NULLABLE,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut quoted = b"\"CUSTOMERS\"\0".to_vec();
+        assert_eq!(
+            (special_columns)(
+                stmt,
+                SQL_BEST_ROWID,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                quoted.as_mut_ptr(),
+                -3,
+                SQL_SCOPE_CURROW,
+                SQL_NULLABLE,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut wildcard = b"%\0".to_vec();
+        assert_eq!(
+            (special_columns)(
+                stmt,
+                SQL_BEST_ROWID,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                wildcard.as_mut_ptr(),
+                -3,
+                SQL_SCOPE_CURROW,
+                SQL_NULLABLE,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            (special_columns)(
+                stmt,
+                SQL_BEST_ROWID,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                SQL_SCOPE_CURROW,
+                SQL_NULLABLE,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY009"
+        );
+        assert_eq!(
+            (special_columns)(
+                stmt,
+                99,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_table.as_mut_ptr(),
+                -3,
+                SQL_SCOPE_CURROW,
+                SQL_NULLABLE,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY097"
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
         );
 
         // 9. Invalid handles: null, a DBC, a freed token, and a disconnected
@@ -2093,6 +2295,8 @@ fn procedures_through_the_dll() {
         unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
     let procedures: Symbol<'_, ProceduresFn> =
         unsafe { library.get(b"SQLProcedures\0") }.expect("SQLProcedures");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
     let num_result_cols: Symbol<'_, NumResultColsFn> =
         unsafe { library.get(b"SQLNumResultCols\0") }.expect("SQLNumResultCols");
     let describe_col: Symbol<'_, DescribeColFn> =
@@ -2358,6 +2562,88 @@ fn procedures_through_the_dll() {
             *b"HY010"
         );
 
+        // 7b. SQL_TRUE treats all three names as identifiers: empty catalog
+        // matches the absent sample catalog, folding with trailing spaces,
+        // quoted literals, literal `%`, and null HY009.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        let mut metadata_schema = b"DBO  \0".to_vec();
+        let mut metadata_procedure = b"USP_CUSTOMERS  \0".to_vec();
+        let mut empty_catalog = [0u8; 1];
+        assert_eq!(
+            (procedures)(
+                stmt,
+                empty_catalog.as_mut_ptr(),
+                0,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_procedure.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut quoted_schema = b"\"dbo\"\0".to_vec();
+        let mut quoted_procedure = b"\"usp_orders\"\0".to_vec();
+        assert_eq!(
+            (procedures)(
+                stmt,
+                empty_catalog.as_mut_ptr(),
+                0,
+                quoted_schema.as_mut_ptr(),
+                -3,
+                quoted_procedure.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut wildcard = b"usp_%\0".to_vec();
+        let mut lower_schema = b"dbo\0".to_vec();
+        assert_eq!(
+            (procedures)(
+                stmt,
+                empty_catalog.as_mut_ptr(),
+                0,
+                lower_schema.as_mut_ptr(),
+                -3,
+                wildcard.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            (procedures)(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                lower_schema.as_mut_ptr(),
+                -3,
+                metadata_procedure.as_mut_ptr(),
+                -3,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY009"
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
+
         // 8. Invalid handles: null, a DBC, a freed token, and a disconnected
         // connection.
         assert_eq!(
@@ -2456,6 +2742,8 @@ fn table_privileges_through_the_dll() {
         unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
     let table_privileges: Symbol<'_, TablePrivilegesFn> =
         unsafe { library.get(b"SQLTablePrivileges\0") }.expect("SQLTablePrivileges");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
     let num_result_cols: Symbol<'_, NumResultColsFn> =
         unsafe { library.get(b"SQLNumResultCols\0") }.expect("SQLNumResultCols");
     let describe_col: Symbol<'_, DescribeColFn> =
@@ -2663,6 +2951,88 @@ fn table_privileges_through_the_dll() {
             *b"HY010"
         );
 
+        // 6b. SQL_TRUE treats all three names as identifiers: folding with
+        // trailing spaces, quoted literals, literal `%`, and null HY009.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        let mut metadata_catalog = b"FLEX_ODBC_TEST  \0".to_vec();
+        let mut metadata_schema = b"DBO  \0".to_vec();
+        let mut metadata_table = b"CUSTOMERS  \0".to_vec();
+        assert_eq!(
+            (table_privileges)(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_table.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut quoted_catalog = b"  \"flex_odbc_test\"  \0".to_vec();
+        let mut quoted_schema = b"\"dbo\"\0".to_vec();
+        let mut quoted_table = b"\"orders\"\0".to_vec();
+        assert_eq!(
+            (table_privileges)(
+                stmt,
+                quoted_catalog.as_mut_ptr(),
+                -3,
+                quoted_schema.as_mut_ptr(),
+                -3,
+                quoted_table.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut lower_schema = b"dbo\0".to_vec();
+        let mut wildcard_table = b"custom%\0".to_vec();
+        assert_eq!(
+            (table_privileges)(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                lower_schema.as_mut_ptr(),
+                -3,
+                wildcard_table.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            (table_privileges)(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                lower_schema.as_mut_ptr(),
+                -3,
+                metadata_table.as_mut_ptr(),
+                -3,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY009"
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
+
         // 7. Invalid handles: null, a DBC, a freed token, and a disconnected
         // connection.
         assert_eq!(
@@ -2761,6 +3131,8 @@ fn column_privileges_through_the_dll() {
         unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
     let column_privileges: Symbol<'_, ColumnPrivilegesFn> =
         unsafe { library.get(b"SQLColumnPrivileges\0") }.expect("SQLColumnPrivileges");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
     let num_result_cols: Symbol<'_, NumResultColsFn> =
         unsafe { library.get(b"SQLNumResultCols\0") }.expect("SQLNumResultCols");
     let describe_col: Symbol<'_, DescribeColFn> =
@@ -3033,6 +3405,99 @@ fn column_privileges_through_the_dll() {
         assert_eq!(
             diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             *b"HY010"
+        );
+
+        // 7b. SQL_TRUE treats all four names as identifiers: folding with
+        // trailing spaces, quoted literals, literal `%`, and null HY009.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        let mut metadata_catalog = b"FLEX_ODBC_TEST  \0".to_vec();
+        let mut metadata_schema = b"DBO  \0".to_vec();
+        let mut metadata_table = b"CUSTOMERS  \0".to_vec();
+        let mut metadata_column = b"CUSTOMER_ID  \0".to_vec();
+        assert_eq!(
+            (column_privileges)(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_table.as_mut_ptr(),
+                -3,
+                metadata_column.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut quoted_catalog = b"  \"flex_odbc_test\"  \0".to_vec();
+        let mut quoted_schema = b"\"dbo\"\0".to_vec();
+        let mut quoted_table = b"\"customers\"\0".to_vec();
+        let mut quoted_column = b"\"active\"\0".to_vec();
+        assert_eq!(
+            (column_privileges)(
+                stmt,
+                quoted_catalog.as_mut_ptr(),
+                -3,
+                quoted_schema.as_mut_ptr(),
+                -3,
+                quoted_table.as_mut_ptr(),
+                -3,
+                quoted_column.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut lower_schema = b"dbo\0".to_vec();
+        let mut lower_table = b"customers\0".to_vec();
+        let mut wildcard_column = b"%\0".to_vec();
+        assert_eq!(
+            (column_privileges)(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                lower_schema.as_mut_ptr(),
+                -3,
+                lower_table.as_mut_ptr(),
+                -3,
+                wildcard_column.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            (column_privileges)(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                lower_schema.as_mut_ptr(),
+                -3,
+                lower_table.as_mut_ptr(),
+                -3,
+                metadata_column.as_mut_ptr(),
+                -3,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY009"
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
         );
 
         // 8. Invalid handles: null, a DBC, a freed token, and a disconnected
@@ -5148,6 +5613,8 @@ fn procedure_columns_through_the_dll() {
         unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
     let procedure_columns: Symbol<'_, ProcedureColumnsFn> =
         unsafe { library.get(b"SQLProcedureColumns\0") }.expect("SQLProcedureColumns");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
     let get_functions: Symbol<'_, GetFunctionsFn> =
         unsafe { library.get(b"SQLGetFunctions\0") }.expect("SQLGetFunctions");
     let num_result_cols: Symbol<'_, NumResultColsFn> =
@@ -5449,6 +5916,98 @@ fn procedure_columns_through_the_dll() {
         assert_eq!(
             diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             *b"HY010"
+        );
+
+        // 6b. SQL_TRUE treats all four names as identifiers: empty catalog
+        // matches the absent sample catalog, folding with trailing spaces,
+        // quoted literals, literal `%`, and null HY009.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        let mut empty_catalog = [0u8; 1];
+        let mut metadata_schema = b"DBO  \0".to_vec();
+        let mut metadata_procedure = b"USP_CUSTOMERS  \0".to_vec();
+        let mut metadata_column = b"@return_value  \0".to_vec();
+        assert_eq!(
+            (procedure_columns)(
+                stmt,
+                empty_catalog.as_mut_ptr(),
+                0,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_procedure.as_mut_ptr(),
+                -3,
+                metadata_column.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut quoted_schema = b"\"dbo\"\0".to_vec();
+        let mut quoted_procedure = b"\"usp_orders\"\0".to_vec();
+        let mut quoted_column = b"\"@RETURN_VALUE\"\0".to_vec();
+        assert_eq!(
+            (procedure_columns)(
+                stmt,
+                empty_catalog.as_mut_ptr(),
+                0,
+                quoted_schema.as_mut_ptr(),
+                -3,
+                quoted_procedure.as_mut_ptr(),
+                -3,
+                quoted_column.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut lower_schema = b"dbo\0".to_vec();
+        let mut wildcard_procedure = b"usp_%\0".to_vec();
+        assert_eq!(
+            (procedure_columns)(
+                stmt,
+                empty_catalog.as_mut_ptr(),
+                0,
+                lower_schema.as_mut_ptr(),
+                -3,
+                wildcard_procedure.as_mut_ptr(),
+                -3,
+                quoted_column.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            (procedure_columns)(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                lower_schema.as_mut_ptr(),
+                -3,
+                metadata_procedure.as_mut_ptr(),
+                -3,
+                metadata_column.as_mut_ptr(),
+                -3,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY009"
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
         );
 
         // 7. Invalid handles: null, a DBC, a freed token, and a disconnected
