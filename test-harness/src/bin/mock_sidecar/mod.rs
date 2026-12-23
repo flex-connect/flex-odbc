@@ -2100,6 +2100,9 @@ struct Session {
     /// (ADR 0036). Transaction mode is active only when this and
     /// `MOCK_SIDECAR_TRANSACTIONS` are both set.
     host_supports_transactions: bool,
+    /// `MOCK_SIDECAR_MODE=connect-fail-once`: whether this process lifetime has
+    /// already returned its one failure reply.
+    connect_fail_once_used: bool,
 }
 
 /// The per-connection forwarded attribute store: integer/pointer values plus
@@ -2426,6 +2429,7 @@ impl Session {
             odbc_version: 3,
             host_supports_parameter_arrays: false,
             host_supports_transactions: false,
+            connect_fail_once_used: false,
         }
     }
 

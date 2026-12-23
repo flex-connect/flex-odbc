@@ -91,6 +91,7 @@ fn model() -> DialogModel {
         values: values(&[("Server", "db"), ("UID", "user"), ("PWD", "hunter2")]),
         secret_keys: vec!["PWD".to_owned()],
         required_only: false,
+        editable_keys: Vec::new(),
     };
     DialogModel::new(&plan)
 }

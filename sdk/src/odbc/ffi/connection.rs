@@ -7,13 +7,11 @@ use flex_odbc_proto::{
     attribute_response, request, response, set_attribute_request,
 };
 
-use crate::connstr::ConnectionString;
 use crate::error::IpcError;
 use crate::odbc::attributes::{AttributeValue, AutocommitMirror};
-use crate::odbc::auth;
 use crate::odbc::connect::{
-    ConnectPlan, connect, connect_forwarded, plan_connect, record_connection_identity,
-    report_config_failure_for_location, resolve_connection_location, update_server_name,
+    DriverConnectOutcome, connect, driver_connect, record_connection_identity,
+    report_config_failure_for_location, resolve_connection_location,
 };
 use crate::odbc::diag::{DiagRecord, SqlState};
 use crate::odbc::error::SqlOk;
@@ -328,35 +326,25 @@ pub unsafe extern "system" fn SQLDriverConnect(
                 crate::trace::note_connection_string("in_connection_string", &connection_string);
                 record_connection_identity(&dbc, &connection_string);
 
-                let plan = match plan_connect(
+                let (return_code, echo) = match driver_connect(
                     &dbc,
                     &connection_string,
                     driver_completion,
                     window_handle,
                 ) {
-                    Ok(plan) => plan,
-                    Err(error) => return finish_connection_error(&dbc, error),
-                };
-                let allow_interactive =
-                    crate::oauth::interactive::interactive_allowed(driver_completion);
-
-                let (return_code, completed) = match plan {
-                    ConnectPlan::Cancel => return SQL_NO_DATA,
-                    ConnectPlan::Raw => connect(&dbc, &connection_string, allow_interactive),
-                    ConnectPlan::Completed(completed) => {
-                        update_server_name(&dbc, &completed);
-                        let return_code = connect_forwarded(&dbc, &completed, allow_interactive);
-                        (return_code, Some(completed))
+                    DriverConnectOutcome::Cancelled => return SQL_NO_DATA,
+                    DriverConnectOutcome::Failed(error) => {
+                        return finish_connection_error(&dbc, error);
                     }
+                    DriverConnectOutcome::Connection {
+                        return_code,
+                        echo: None,
+                    } => return return_code,
+                    DriverConnectOutcome::Connection {
+                        return_code,
+                        echo: Some(echo),
+                    } => (return_code, echo),
                 };
-                // A warning connect still echoes the connection string; only a failure
-                // skips the output buffer.
-                if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
-                    return return_code;
-                }
-                let echo_source = completed.as_deref().unwrap_or(&connection_string);
-                let echo =
-                    auth::echo_connection_string(&ConnectionString::parse_lenient(echo_source));
 
                 // A negative `BufferLength` (any negative value, not only `SQL_NTS`)
                 // is treated as no output buffer: no text is written, `StringLength2Ptr`
@@ -474,35 +462,25 @@ pub unsafe extern "system" fn SQLDriverConnectW(
                 crate::trace::note_connection_string("in_connection_string", &connection_string);
                 record_connection_identity(&dbc, &connection_string);
 
-                let plan = match plan_connect(
+                let (return_code, echo) = match driver_connect(
                     &dbc,
                     &connection_string,
                     driver_completion,
                     window_handle,
                 ) {
-                    Ok(plan) => plan,
-                    Err(error) => return finish_connection_error(&dbc, error),
-                };
-                let allow_interactive =
-                    crate::oauth::interactive::interactive_allowed(driver_completion);
-
-                let (return_code, completed) = match plan {
-                    ConnectPlan::Cancel => return SQL_NO_DATA,
-                    ConnectPlan::Raw => connect(&dbc, &connection_string, allow_interactive),
-                    ConnectPlan::Completed(completed) => {
-                        update_server_name(&dbc, &completed);
-                        let return_code = connect_forwarded(&dbc, &completed, allow_interactive);
-                        (return_code, Some(completed))
+                    DriverConnectOutcome::Cancelled => return SQL_NO_DATA,
+                    DriverConnectOutcome::Failed(error) => {
+                        return finish_connection_error(&dbc, error);
                     }
+                    DriverConnectOutcome::Connection {
+                        return_code,
+                        echo: None,
+                    } => return return_code,
+                    DriverConnectOutcome::Connection {
+                        return_code,
+                        echo: Some(echo),
+                    } => (return_code, echo),
                 };
-                // A warning connect still echoes the connection string; only a failure
-                // skips the output buffer.
-                if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
-                    return return_code;
-                }
-                let echo_source = completed.as_deref().unwrap_or(&connection_string);
-                let echo =
-                    auth::echo_connection_string(&ConnectionString::parse_lenient(echo_source));
 
                 // A negative `BufferLength` (any negative value, not only `SQL_NTS`)
                 // is treated as no output buffer: no text is written, `StringLength2Ptr`

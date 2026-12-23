@@ -2178,6 +2178,7 @@ fn connection_uinteger(dbc: SQLHDBC, attribute: SQLINTEGER) -> (SQLRETURN, SQLUI
 
 /// Run COMPLETE expecting no dialog. The scripted dialog is left armed with
 /// Cancel, so an unexpected prompt returns SQL_NO_DATA and fails the test.
+#[allow(clippy::needless_pass_by_value)]
 fn complete_no_prompt(fixture: Fixture, input: &str, expected: Result<(), &str>, label: &str) {
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -2251,7 +2252,7 @@ impl Drop for OAuthSeams {
         let _ = take_scripted_device_code_presenter();
         let _ = take_scripted_device_code_clock();
         clear_token_cache();
-        let _ = std::fs::remove_dir_all(&self.cache_dir);
+        drop(std::fs::remove_dir_all(&self.cache_dir));
     }
 }
 
@@ -2536,7 +2537,7 @@ fn driver_connect_complete_28000_retry_rejection_no_reprompt() {
         2,
         "the initial attempt and one prompted retry"
     );
-    let _ = std::fs::remove_file(&log);
+    drop(std::fs::remove_file(&log));
     free_pair(env, dbc);
 }
 
@@ -3211,7 +3212,7 @@ fn driver_connect_complete_28000_retry_savefile_omits_secrets() {
     assert!(!echoed.contains("PWD="), "SAVEFILE echo kept PWD: {echoed}");
     assert!(!echoed.contains("right"), "{echoed}");
     assert!(!echoed.contains("wrong"), "{echoed}");
-    let _ = std::fs::remove_file(&save_path);
+    drop(std::fs::remove_file(&save_path));
     free_pair(env, dbc);
 }
 
@@ -3363,8 +3364,8 @@ fn driver_connect_complete_28000_retry_provider_request_editable_keys() {
     assert!(flags.required_only);
     assert!(flags.editable_keys.is_empty());
 
-    let _ = std::fs::remove_file(&recorded);
-    let _ = std::fs::remove_file(&log);
+    drop(std::fs::remove_file(&recorded));
+    drop(std::fs::remove_file(&log));
     free_pair(env, dbc);
 }
 

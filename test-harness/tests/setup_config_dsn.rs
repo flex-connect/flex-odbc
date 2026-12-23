@@ -1205,6 +1205,7 @@ fn provider_requests_carry_the_test_flag_for_every_dialog_mode() {
                 &BTreeMap::new(),
                 None,
                 required_only,
+                &[],
             )
             .expect("a dialog-mode request");
         assert!(request.flags.test, "{mode:?}");
@@ -1221,6 +1222,7 @@ fn provider_requests_carry_the_test_flag_for_every_dialog_mode() {
                 &BTreeMap::new(),
                 None,
                 false,
+                &[],
             )
             .is_none(),
         "remove is host-owned and sends no provider request"

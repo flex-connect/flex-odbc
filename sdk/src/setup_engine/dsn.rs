@@ -7,6 +7,8 @@
 
 pub use crate::connstr::{ConnectionString, DsnError, quote_value};
 
+use crate::setup_engine::schema;
+
 #[cfg(test)]
 use crate::connstr::SQL_NTS;
 
@@ -71,13 +73,27 @@ pub fn complete_connection_string<'a>(
 /// appended in the schema's document order. Rendering uses the same
 /// [`write_attribute`] rule as [`complete_connection_string`], so reserved keys
 /// are upper-cased and values are brace-quoted. `PWD` appears only when it is
-/// in `explicit`/`stored` or in `prompted`.
+/// non-blank in `explicit`/`stored` or in `prompted`; a blank password is
+/// omitted.
 pub fn complete_prompted_connection_string<'a>(
     explicit: &ConnectionString,
     stored: impl IntoIterator<Item = (&'a str, &'a str)>,
     prompted: &[(String, String)],
 ) -> String {
+    complete_prompted_connection_string_cleared(explicit, stored, prompted, &[])
+}
+
+/// As [`complete_prompted_connection_string`], but keywords named in `cleared`
+/// are omitted from the explicit and stored base before the prompted values are
+/// overlaid.
+pub fn complete_prompted_connection_string_cleared<'a>(
+    explicit: &ConnectionString,
+    stored: impl IntoIterator<Item = (&'a str, &'a str)>,
+    prompted: &[(String, String)],
+    cleared: &[&str],
+) -> String {
     let stored: Vec<(&str, &str)> = stored.into_iter().collect();
+    let is_cleared = |name: &str| cleared.iter().any(|key| key.eq_ignore_ascii_case(name));
     let mut entries: Vec<(String, String)> = Vec::new();
 
     if let Some(name) = explicit.dsn_name() {
@@ -95,13 +111,16 @@ pub fn complete_prompted_connection_string<'a>(
         entries.push(("DRIVER".to_owned(), value.to_owned()));
     }
     for (name, value) in explicit.iter() {
-        if name.eq_ignore_ascii_case("DSN") || name.eq_ignore_ascii_case("DRIVER") {
+        if name.eq_ignore_ascii_case("DSN")
+            || name.eq_ignore_ascii_case("DRIVER")
+            || is_cleared(name)
+        {
             continue;
         }
         entries.push((name.to_owned(), value.to_owned()));
     }
     for (name, value) in &stored {
-        if name.eq_ignore_ascii_case("Driver") || explicit.get(name).is_some() {
+        if name.eq_ignore_ascii_case("Driver") || explicit.get(name).is_some() || is_cleared(name) {
             continue;
         }
         entries.push(((*name).to_owned(), (*value).to_owned()));
@@ -120,9 +139,18 @@ pub fn complete_prompted_connection_string<'a>(
 
     let mut out = String::new();
     for (name, value) in &entries {
+        if schema::is_password_key(name) && is_blank_value(value) {
+            continue;
+        }
         write_attribute(&mut out, name, value);
     }
     out
+}
+
+fn is_blank_value(value: &str) -> bool {
+    value
+        .chars()
+        .all(|character| matches!(character, ' ' | '\t'))
 }
 
 fn write_attribute(out: &mut String, name: &str, value: &str) {

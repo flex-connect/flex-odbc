@@ -70,6 +70,9 @@ pub struct SetupFlags {
     /// `SQL_DRIVER_COMPLETE_REQUIRED`: only required controls are editable.
     #[serde(default)]
     pub required_only: bool,
+    /// Schema property keys that stay editable under `required_only`.
+    #[serde(default)]
+    pub editable_keys: Vec<String>,
 }
 
 /// A re-invocation request after the host rejected a returned `ok`.
@@ -539,20 +542,28 @@ mod tests {
     fn setup_flags_serialize_test_and_required_only() {
         assert!(!SetupFlags::default().test);
         assert!(!SetupFlags::default().required_only);
+        assert!(SetupFlags::default().editable_keys.is_empty());
 
         let flags = SetupFlags {
             test: true,
             required_only: true,
+            editable_keys: vec!["PWD".to_owned()],
         };
         assert_eq!(
             serde_json::to_value(&flags).expect("serialize flags"),
-            serde_json::json!({"test": true, "required_only": true})
+            serde_json::json!({
+                "test": true,
+                "required_only": true,
+                "editable_keys": ["PWD"],
+            })
         );
 
         let parsed: SetupFlags =
-            serde_json::from_str(r#"{"test": true, "required_only": false}"#).expect("parse flags");
+            serde_json::from_str(r#"{"test": true, "required_only": false, "future_flag": 1}"#)
+                .expect("parse flags");
         assert!(parsed.test);
         assert!(!parsed.required_only);
+        assert!(parsed.editable_keys.is_empty());
         assert_eq!(
             serde_json::from_str::<SetupFlags>("{}").expect("parse defaults"),
             SetupFlags::default()

@@ -8,6 +8,28 @@ pub use crate::connstr::{
     Group, MAX_SCHEMA_BYTES, Property, PropertyType, PropertyValue, Schema, SchemaError,
 };
 
+/// The password keyword; always secret and never persisted, declared or not.
+pub const PASSWORD_KEY: &str = "PWD";
+
+/// Whether `key` names the password keyword (ASCII case-insensitive).
+pub fn is_password_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case(PASSWORD_KEY)
+}
+
+/// Whether `property` is the schema's password property.
+pub fn is_password_property(property: &Property) -> bool {
+    is_password_key(&property.key)
+}
+
+/// The schema's password property. Its key is `PWD` case-insensitively.
+pub fn password_property(schema: &Schema) -> Option<&Property> {
+    schema
+        .groups
+        .iter()
+        .flat_map(|group| &group.properties)
+        .find(|property| is_password_property(property))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

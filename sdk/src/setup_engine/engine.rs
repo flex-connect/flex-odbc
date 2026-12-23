@@ -26,7 +26,7 @@ use crate::setup_engine::enumerate::{EnumerateOutcome, EnumerateScope};
 use crate::setup_engine::{dsn, provider, registry, schema};
 
 /// The password key; always secret and never persisted, declared or not.
-pub const PWD_KEY: &str = "PWD";
+pub const PWD_KEY: &str = schema::PASSWORD_KEY;
 
 /// The most `enumerate` actions the engine services for one invocation. The
 /// action past the limit is a provider failure.
@@ -174,6 +174,8 @@ pub struct DialogPlan {
     pub secret_keys: Vec<String>,
     /// `SQL_DRIVER_COMPLETE_REQUIRED`: non-required controls are disabled.
     pub required_only: bool,
+    /// Schema property keys that stay editable under `required_only`.
+    pub editable_keys: Vec<String>,
 }
 
 /// The only UI seam; the generic dialog and the headless script implement it.
@@ -281,6 +283,10 @@ pub struct RunOptions {
     pub hwnd: Option<String>,
     /// `SQL_DRIVER_COMPLETE_REQUIRED`: only required controls are editable.
     pub required_only: bool,
+    /// Schema property keys that stay editable under `required_only`.
+    pub editable_keys: Vec<String>,
+    /// Values removed from the prefill before the dialog opens.
+    pub clear_keys: Vec<String>,
 }
 
 impl RunOptions {
@@ -292,6 +298,8 @@ impl RunOptions {
             explicit: BTreeMap::new(),
             hwnd: None,
             required_only: false,
+            editable_keys: Vec::new(),
+            clear_keys: Vec::new(),
         }
     }
 }
@@ -452,8 +460,23 @@ impl SetupEngine {
 
     /// Insert every missing default and report required keys still unset.
     pub fn complete(&self, values: &BTreeMap<String, String>) -> Completion {
+        self.complete_with_cleared(values, &[])
+    }
+
+    /// As [`Self::complete`], but defaults for `clear_keys` are never restored.
+    fn complete_with_cleared(
+        &self,
+        values: &BTreeMap<String, String>,
+        clear_keys: &[String],
+    ) -> Completion {
         let mut completed = values.clone();
         for property in self.properties() {
+            if clear_keys
+                .iter()
+                .any(|key| key.eq_ignore_ascii_case(&property.key))
+            {
+                continue;
+            }
             if lookup(&completed, &property.key).is_none()
                 && let Some(default) = &property.default
             {
@@ -490,7 +513,7 @@ impl SetupEngine {
             .filter(|property| property.is_secret())
             .map(|property| property.key.clone())
             .collect();
-        if !keys.iter().any(|key| key.eq_ignore_ascii_case(PWD_KEY)) {
+        if !keys.iter().any(|key| schema::is_password_key(key)) {
             keys.push(PWD_KEY.to_owned());
         }
         keys
@@ -503,7 +526,7 @@ impl SetupEngine {
     ) -> BTreeMap<String, String> {
         let mut persisted = BTreeMap::new();
         for property in self.properties() {
-            if property.is_secret() || property.key.eq_ignore_ascii_case(PWD_KEY) {
+            if property.is_secret() || schema::is_password_property(property) {
                 continue;
             }
             if let Some(value) = lookup(values, &property.key)
@@ -526,6 +549,7 @@ impl SetupEngine {
         values: &BTreeMap<String, String>,
         retry: Option<provider::SetupRetry>,
         required_only: bool,
+        editable_keys: &[String],
     ) -> Option<provider::SetupRequest> {
         let provider_mode = mode.provider_mode()?;
         let mut request = provider::SetupRequest::new(
@@ -542,6 +566,7 @@ impl SetupEngine {
         // host would offer Test in the generic dialog.
         request.flags.test = true;
         request.flags.required_only = required_only;
+        request.flags.editable_keys = editable_keys.to_vec();
         request.retry = retry;
         Some(request)
     }
@@ -557,6 +582,7 @@ impl SetupEngine {
         scope: registry::Scope,
         values: &BTreeMap<String, String>,
         required_only: bool,
+        editable_keys: &[String],
     ) -> Option<DialogPlan> {
         let mut policy = mode.policy();
         if !policy.dialog {
@@ -581,6 +607,7 @@ impl SetupEngine {
             values: values.clone(),
             secret_keys: self.secret_keys(),
             required_only,
+            editable_keys: editable_keys.to_vec(),
         })
     }
 
@@ -662,29 +689,38 @@ impl SetupEngine {
             });
         }
 
-        let registry_values = match mode {
-            Mode::Add => BTreeMap::new(),
-            Mode::Configure => {
-                let Some(entry) = ini.read_dsn_in(options.scope, requested)? else {
-                    return Ok(Outcome::DsnNotFound {
-                        dsn: requested.to_owned(),
-                    });
-                };
-                entry_values(&entry)
-            }
-            Mode::ConnectPrompt => {
-                if requested.is_empty() {
-                    BTreeMap::new()
-                } else {
-                    ini.read_dsn(requested)?
-                        .map(|entry| entry_values(&entry))
-                        .unwrap_or_default()
+        let registry_values = clear_values(
+            match mode {
+                Mode::Add => BTreeMap::new(),
+                Mode::Configure => {
+                    let Some(entry) = ini.read_dsn_in(options.scope, requested)? else {
+                        return Ok(Outcome::DsnNotFound {
+                            dsn: requested.to_owned(),
+                        });
+                    };
+                    entry_values(&entry)
                 }
-            }
-            Mode::Remove => unreachable!("remove returns before the registry prefill"),
-        };
+                Mode::ConnectPrompt => {
+                    if requested.is_empty() {
+                        BTreeMap::new()
+                    } else {
+                        ini.read_dsn(requested)?
+                            .map(|entry| entry_values(&entry))
+                            .unwrap_or_default()
+                    }
+                }
+                Mode::Remove => unreachable!("remove returns before the registry prefill"),
+            },
+            &options.clear_keys,
+        );
+        let explicit = clear_values(options.explicit.clone(), &options.clear_keys);
 
-        let prefilled = self.prefill(mode, &registry_values, &options.explicit);
+        let mut prefilled = self.prefill(mode, &registry_values, &explicit);
+        for key in &options.clear_keys {
+            if let Some(property) = self.schema.property(key) {
+                prefilled.insert(property.key.clone(), String::new());
+            }
+        }
 
         let mut final_name = requested.to_owned();
         let candidate;
@@ -704,6 +740,7 @@ impl SetupEngine {
                     &values,
                     retry.clone(),
                     options.required_only,
+                    &options.editable_keys,
                 ) else {
                     unreachable!("a dialog mode always builds a provider request");
                 };
@@ -740,7 +777,7 @@ impl SetupEngine {
                     provider::SetupAction::Ok => enumeration = None,
                 }
 
-                let completed = self.complete(&response.values);
+                let completed = self.complete_with_cleared(&response.values, &options.clear_keys);
                 let problems = self.validate(&completed.values);
                 if problems.is_empty() {
                     if mode == Mode::Add
@@ -766,6 +803,7 @@ impl SetupEngine {
                 options.scope,
                 &prefilled,
                 options.required_only,
+                &options.editable_keys,
             ) else {
                 unreachable!("a dialog mode always builds a dialog plan");
             };
@@ -799,7 +837,7 @@ impl SetupEngine {
             });
         }
 
-        let completed = self.complete(&candidate);
+        let completed = self.complete_with_cleared(&candidate, &options.clear_keys);
         let problems = self.validate(&completed.values);
         if !problems.is_empty() {
             return Ok(Outcome::Invalid { problems });
@@ -1049,6 +1087,18 @@ fn entry_values(entry: &registry::DsnEntry) -> BTreeMap<String, String> {
         .values()
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
         .collect()
+}
+
+fn clear_values(
+    mut values: BTreeMap<String, String>,
+    clear_keys: &[String],
+) -> BTreeMap<String, String> {
+    values.retain(|key, _| {
+        !clear_keys
+            .iter()
+            .any(|cleared| cleared.eq_ignore_ascii_case(key))
+    });
+    values
 }
 
 fn lookup<'a>(values: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
@@ -1542,6 +1592,7 @@ mod tests {
                 &values(&[("Server", "db")]),
                 Some(retry.clone()),
                 false,
+                &[],
             )
             .expect("request");
 
@@ -1559,6 +1610,7 @@ mod tests {
             provider::SetupFlags {
                 test: true,
                 required_only: false,
+                editable_keys: Vec::new(),
             }
         );
         assert_eq!(request.retry, Some(retry));
@@ -1573,6 +1625,7 @@ mod tests {
                     &BTreeMap::new(),
                     None,
                     false,
+                    &[],
                 )
                 .is_none()
         );
@@ -1672,6 +1725,7 @@ mod tests {
                 Scope::User,
                 &prefilled,
                 false,
+                &[],
             )
             .expect("plan");
 
@@ -1686,7 +1740,14 @@ mod tests {
 
         assert!(
             engine
-                .dialog_plan(Mode::Remove, Some("Sales"), Scope::User, &prefilled, false,)
+                .dialog_plan(
+                    Mode::Remove,
+                    Some("Sales"),
+                    Scope::User,
+                    &prefilled,
+                    false,
+                    &[]
+                )
                 .is_none()
         );
     }
@@ -1697,13 +1758,20 @@ mod tests {
         let prefilled = values(&[("Server", "db")]);
 
         let supplied = engine
-            .dialog_plan(Mode::Add, Some("Sales"), Scope::User, &prefilled, false)
+            .dialog_plan(
+                Mode::Add,
+                Some("Sales"),
+                Scope::User,
+                &prefilled,
+                false,
+                &[],
+            )
             .expect("plan");
         assert_eq!(supplied.policy.name_field, NameField::ReadOnly);
 
         for dsn in [Some(""), None] {
             let editable = engine
-                .dialog_plan(Mode::Add, dsn, Scope::User, &prefilled, false)
+                .dialog_plan(Mode::Add, dsn, Scope::User, &prefilled, false, &[])
                 .expect("plan");
             assert_eq!(editable.policy.name_field, NameField::Editable);
         }
@@ -1715,6 +1783,7 @@ mod tests {
                 Scope::User,
                 &prefilled,
                 false,
+                &[],
             )
             .expect("plan");
         assert_eq!(configured.policy, Mode::Configure.policy());
@@ -1727,13 +1796,21 @@ mod tests {
                 Scope::User,
                 &prefilled,
                 false,
+                &[],
             )
             .expect("plan");
         assert_eq!(prompted.policy.name_field, NameField::ReadOnly);
 
         for dsn in [Some(""), None] {
             let absent = engine
-                .dialog_plan(Mode::ConnectPrompt, dsn, Scope::User, &prefilled, false)
+                .dialog_plan(
+                    Mode::ConnectPrompt,
+                    dsn,
+                    Scope::User,
+                    &prefilled,
+                    false,
+                    &[],
+                )
                 .expect("plan");
             assert_eq!(absent.policy.name_field, NameField::Absent);
         }
@@ -1749,6 +1826,7 @@ mod tests {
                 Scope::User,
                 &values(&[("Server", "db")]),
                 false,
+                &[],
             )
             .expect("plan");
         let submit = DialogOutcome::Submit {
