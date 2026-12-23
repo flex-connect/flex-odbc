@@ -93,7 +93,14 @@ function Invoke-BundleTestChild {
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
         $timedOut = $true
         try { $process.Kill($true) } catch { }
-        $process.WaitForExit()
+        if (-not $process.WaitForExit(5000)) {
+            $process.Dispose()
+            return [pscustomobject]@{
+                TimedOut = $true
+                ExitCode = -1
+                Output   = ''
+            }
+        }
     }
     $stdout = $stdoutTask.GetAwaiter().GetResult()
     $stderr = $stderrTask.GetAwaiter().GetResult()
