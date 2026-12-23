@@ -100,6 +100,25 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
   --sidecar "path\to\your-sidecar.exe --your-flag"
 ```
 
+Or use the prebuilt developer bundle (`flex-odbc-<version>-dev-x64.zip`): it
+ships `flex-odbc-test-harness.exe`, `flex-odbc-mock-sidecar.exe`,
+`flex_odbc_debug.dll` (the `test-trust-roots` host DLL),
+`flex_odbc_setup_debug.dll` with `config/setup-schema.json`,
+`flex_odbc_dm_proxy.dll`, `test-data/`, `proto/`, the sidecar guide, and
+Java/C#/Rust sample reference source (no crates or workspace manifest).
+Extract it and run from the extracted directory:
+
+```powershell
+flex-odbc-test-harness.exe --dll flex_odbc_debug.dll --sidecar '<command>'
+```
+
+The release `flex_odbc.dll` fails on the `--dll` + `--sidecar` path with
+`test trust seam absent`, so harness runs use the bundled debug host DLL. For
+direct ODBC tests with no MSI install, set `FLEX_ODBC_ODBCINST_ROOT` to an
+isolated HKCU driver key and use host-launched mode
+(`SidecarLaunchExecutable` / `SidecarLaunchArgs`). See
+[docs/developer/sidecar-guide.md](./docs/developer/sidecar-guide.md#11-testing-a-sidecar).
+
 `--sidecar` is a gRPC server command line: the harness starts each command once
 with freshly minted PKI and a bearer token, then drives it over TLS. It is
 repeatable; without it, the harness reads newline-separated commands from

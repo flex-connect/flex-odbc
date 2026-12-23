@@ -681,8 +681,9 @@ every `-SelfTest*` switch declared in `scripts/queue-runner.ps1`'s param block
 then runs
 `scripts/test.ps1 -SelfTestJobTimeout`, `scripts/queue-proposer.ps1 -SelfTest`,
 `scripts/queue-control.ps1 -SelfTest`, `scripts/check-fixture-freeze.ps1
--SelfTest`, `scripts/pr-state.ps1 -SelfTest`, and
-`scripts/build-dev-bundle.ps1 -SelfTest`. It installs PSScriptAnalyzer
+-SelfTest`, `scripts/pr-state.ps1 -SelfTest`,
+`scripts/build-dev-bundle.ps1 -SelfTest`, and
+`scripts/test-dev-bundle.ps1 -SelfTest`. It installs PSScriptAnalyzer
 when absent and runs `Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity
 Error,Warning -Settings scripts/PSScriptAnalyzerSettings.psd1`; the settings
 file sets `Severity = @('Error','Warning')` and lists each excluded rule with

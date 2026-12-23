@@ -42,6 +42,14 @@ connection. There is no `driver.properties` and no `FLEX_ODBC_CONFIG`; the
 process CWD is never searched. The test tiers use `FLEX_ODBC_ODBCINST_ROOT` (a
 path relative to `HKCU`) instead of `HKLM`; production never sets it.
 
+For a no-install test path, set `FLEX_ODBC_ODBCINST_ROOT` to a registry path
+relative to `HKCU`: the host resolves the driver key under it instead of
+`HKLM\SOFTWARE\ODBC\ODBCINST.INI`. Host-launched mode with
+`SidecarLaunchExecutable = java.exe`, `SidecarLaunchArgs = -jar '<jar>'`,
+`ProtocolType=protobuf`, and `SqlDialect=ansi` needs no MSI install or HKLM
+write. Per-driver key resolution (`DRIVER={name}` in the connection string or
+the DSN's `Driver=` value) is current behavior (ADR 0034, landed in #904).
+
 ### Per-connection driver key
 
 A connection resolves its driver key in this order:
@@ -54,7 +62,8 @@ A connection resolves its driver key in this order:
 The driver key is the canonical registry subkey name: matching is
 case-insensitive and the host uses the subkey's actual casing. If the
 identifier is a DLL path, it matches the ODBCINST.INI entry whose `Driver` value
-is that path. An unregistered identifier falls back to `flex-odbc`.
+is that path. An unregistered identifier falls back to `flex-odbc`. This
+per-driver key resolution is current behavior (ADR 0034, landed in #904).
 
 Each driver key has its own transport configuration: endpoint or launch mode,
 TLS and authentication material, `SqlGetInfo.*` overrides, sidecar hello
@@ -679,16 +688,17 @@ retry and no reconnect after any of these failures.
   once with minted PKI and a token.
 - A prebuilt developer bundle is available for sidecar implementers without a
   Rust toolchain: download and extract `flex-odbc-<version>-dev-x64.zip`, then
-  run `flex-odbc-test-harness.exe --dll flex_odbc_test.dll --sidecar "<command>"`
+  run `flex-odbc-test-harness.exe --dll flex_odbc_debug.dll --sidecar "<command>"`
   from the extracted directory. Fixtures resolve beside the executable
   (`test-data/`), and the harness sets `FLEX_ODBC_SAMPLE_DATA` for every
-  sidecar it starts. The bundled `flex_odbc_test.dll` carries the
+  sidecar it starts. The bundled `flex_odbc_debug.dll` carries the
   `test-trust-roots` seam; the release `flex_odbc.dll` is for Driver Manager
-  (`--dm`) runs and real ODBC applications. The bundle also ships the release
-  driver and setup DLLs, `config/setup-schema.json`, `register.ps1` and
-  `unregister.ps1` for a no-MSI running environment (launch mode by default),
-  `flex_odbc_dm_proxy.dll` for Driver Manager call tracing, and `samples/`
-  source files and READMEs as seed code (project/build files are not shipped).
+  (`--dm`) runs and real ODBC applications and is not bundled. The bundle also
+  ships `flex_odbc_setup_debug.dll` with `config/setup-schema.json`,
+  `flex_odbc_dm_proxy.dll` for Driver Manager call tracing, and Java/C#/Rust
+  `samples/` reference source. No release DLLs, no registration scripts, and
+  no crates or workspace manifest are shipped; project/build files are not
+  included.
 - The sample data comes from `FLEX_ODBC_SAMPLE_DATA`; the harness sets it for
   every sidecar it starts.
 - Troubleshoot from the sidecar's stderr. In launch mode the host drains and
@@ -721,10 +731,12 @@ line `<lowercase sha256>  <filename>`; check with
 `Get-FileHash -Algorithm SHA256` or `certutil -hashfile`.
 
 The MSI installs the release driver (`flex_odbc.dll`, `flex_odbc_setup.dll`);
-the developer bundle ships the release driver and setup DLLs plus
-`flex_odbc_test.dll` for `--dll` + `--sidecar` runs and `register.ps1` /
-`unregister.ps1` for a no-MSI environment; the release driver is for `--dm`
-runs (see [Operations and verification](#operations-and-verification)).
+the developer bundle ships `flex_odbc_debug.dll` for `--dll` + `--sidecar`
+runs, `flex_odbc_setup_debug.dll` with `config/setup-schema.json`,
+`flex_odbc_dm_proxy.dll`, and sample reference source (no release DLLs, no
+registration scripts, and no crates or workspace manifest); the release driver
+is for `--dm` runs (see
+[Operations and verification](#operations-and-verification)).
 
 Signing is optional and operator-owned: the workflow signs the MSI when
 `SIGNING_PFX_BASE64` (and optionally `SIGNING_PFX_PASSWORD`) is configured;

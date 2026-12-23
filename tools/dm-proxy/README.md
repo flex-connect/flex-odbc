@@ -29,24 +29,31 @@ cargo build --release --manifest-path tools/dm-proxy/Cargo.toml
 
 ## Use
 
-In the developer bundle, `flex_odbc_dm_proxy.dll` is at the extracted root and
-the sample DSN is `flex-odbc-dev`; set
-`FLEX_ODBC_DM_PROXY_TARGET_DLL` to the bundle's `flex_odbc.dll` (the default
-target is the MSI-installed driver).
+In the developer bundle, `flex_odbc_dm_proxy.dll` is at the extracted root.
+From the repository, it is at `tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll`.
+Set `FLEX_ODBC_DM_PROXY_TARGET_DLL` to the bundle's `flex_odbc_debug.dll`
+(or a locally built or installed release `flex_odbc.dll`); the default target
+is the MSI-installed driver.
 
-1. Register a scratch driver key and DSN in HKCU (never modify the installed
-   HKLM driver or the real DSN):
+1. Register a scratch driver key and DSN in an isolated HKCU root (never
+   modify the installed HKLM driver or the real DSN). Point
+   `FLEX_ODBC_ODBCINST_ROOT` at an isolated HKCU driver root so the host
+   reads its configuration there instead of `HKLM\SOFTWARE\ODBC\ODBCINST.INI`:
 
    ```powershell
-   $proxy = (Resolve-Path .\tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll).Path
+   $proxy = (Resolve-Path .\flex_odbc_dm_proxy.dll).Path
+   $root = 'SOFTWARE\FlexOdbcProxy'
+   New-Item "HKCU:\$root\flex-odbc" -Force | Out-Null
+   Set-ItemProperty "HKCU:\$root\flex-odbc" ProtocolType 'protobuf'
+   Set-ItemProperty "HKCU:\$root\flex-odbc" SidecarLaunchExecutable 'C:\path\to\your-sidecar.exe'
+   $env:FLEX_ODBC_ODBCINST_ROOT = $root
+
    New-Item 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc-proxy' -Force | Out-Null
-   Copy-ItemProperty 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc' 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc-proxy'
    Set-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc-proxy' Driver $proxy
    Set-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc-proxy' Setup $proxy
    New-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers' -Name 'flex-odbc-proxy' -Value 'Installed' -Force | Out-Null
 
    New-Item 'HKCU:\SOFTWARE\ODBC\ODBC.INI\testproxy' -Force | Out-Null
-   Copy-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBC.INI\test' 'HKCU:\SOFTWARE\ODBC\ODBC.INI\testproxy'
    Set-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBC.INI\testproxy' DSN 'testproxy'
    Set-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBC.INI\testproxy' Driver $proxy
    New-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBC.INI\ODBC Data Sources' -Name 'testproxy' -Value 'flex-odbc-proxy' -Force | Out-Null
@@ -54,7 +61,9 @@ target is the MSI-installed driver).
 
    The DM loads the driver from the DSN's `Driver` value, so it must be the
    full proxy DLL path. (Registering the driver name alone is not enough:
-   the DM resolves the name to the HKLM `Driver` path.)
+   the DM resolves the name to the HKLM `Driver` path.) An unregistered
+   driver identifier falls back to the `flex-odbc` key under
+   `FLEX_ODBC_ODBCINST_ROOT`.
 
 2. Run the app (ODBC Test, ODBC Data Sources, your own harness) against
    `testproxy` and read `%TEMP%\flex_odbc_dm_proxy.log`.
@@ -66,13 +75,16 @@ target is the MSI-installed driver).
    Remove-Item 'HKCU:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc-proxy' -Recurse
    Remove-ItemProperty 'HKCU:\SOFTWARE\ODBC\ODBC.INI\ODBC Data Sources' 'testproxy'
    Remove-Item 'HKCU:\SOFTWARE\ODBC\ODBC.INI\testproxy' -Recurse
+   Remove-Item "HKCU:\$root" -Recurse
+   Remove-Item Env:FLEX_ODBC_ODBCINST_ROOT
    ```
 
 ## Environment variables
 
 - `FLEX_ODBC_DM_PROXY_TARGET_DLL` — real driver DLL (default:
-  `C:\Program Files\flex-odbc\flex_odbc.dll`). Point it at a locally built
-  `flex_odbc.dll` to test a fix without installing.
+  `C:\Program Files\flex-odbc\flex_odbc.dll`). Point it at the bundle's
+  `flex_odbc_debug.dll` or a locally built `flex_odbc.dll` to test a fix
+  without installing.
 - `FLEX_ODBC_DM_PROXY_LOG` — log path (default:
   `%TEMP%\flex_odbc_dm_proxy.log`).
 - `FLEX_ODBC_DM_PROXY_SHIM_DIAG_FIELDS=1` — experiment only: answer

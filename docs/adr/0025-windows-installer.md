@@ -277,6 +277,25 @@ files and READMEs as seed code, but no `Cargo.toml`, `crates/`, `pom.xml`,
 `*.csproj`, `checkstyle.xml`, `.editorconfig`, or build outputs. The decision
 to keep the developer bundle separate from the MSI is unchanged.
 
+**Amendment (2026-12-23).** The bundle contents are
+`flex-odbc-test-harness.exe`, `flex-odbc-mock-sidecar.exe`,
+`flex_odbc_debug.dll` (the `test-trust-roots` build, renamed from
+`flex_odbc_test.dll`), `flex_odbc_setup_debug.dll` (the debug setup build),
+`config/setup-schema.json`, `flex_odbc_dm_proxy.dll`, `README.md`,
+`test-data/`, `proto/`, `docs/developer/sidecar-guide.md`,
+`docs/developer/dm-proxy.md`, and `samples/` reference source. Dropped from
+the bundle: release `flex_odbc.dll`, release `flex_odbc_setup.dll`, root
+`setup-schema.json`, `flex_odbc_test.dll`, and `register.ps1` /
+`unregister.ps1` (the repository scripts remain but are not bundled). No
+`crates/` and no bundle-root/workspace `Cargo.toml` ship (the 2026-12-21
+amendment is superseded on those points), and no project/build files or build
+outputs ship. The no-install test path is `FLEX_ODBC_ODBCINST_ROOT` (a
+registry path relative to `HKCU`) with host-launched mode
+(`SidecarLaunchExecutable` / `SidecarLaunchArgs`); no MSI install or HKLM
+write is needed. The release MSI still installs `flex_odbc.dll` and
+`flex_odbc_setup.dll`. The decision to keep the developer bundle separate
+from the MSI is unchanged.
+
 **Amendment (2026-12-20).** The release workflow
 `.github/workflows/release.yml` builds the MSI and the developer bundle from
 the same `v<version>` tag and attaches both artifacts and their `.sha256`

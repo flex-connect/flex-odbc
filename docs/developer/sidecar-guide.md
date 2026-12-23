@@ -1548,32 +1548,34 @@ sidecar command once as a gRPC server.
 
 For an implementer without a Rust toolchain, the developer bundle
 (`flex-odbc-<version>-dev-x64.zip`) ships the prebuilt harness, the mock
-sidecar, the release driver and setup DLLs, `flex_odbc_test.dll`, the Driver
-Manager call tracer, the setup schema, registration scripts, `test-data/`,
-`proto/`, `samples/` source files and READMEs as seed code, and this guide.
-Project/build files are not shipped. Extract it and run from the extracted
-directory:
+sidecar, `flex_odbc_debug.dll` (the `test-trust-roots` host build),
+`flex_odbc_setup_debug.dll` with `config/setup-schema.json`,
+`flex_odbc_dm_proxy.dll`, `proto/`, `test-data/`, this guide,
+`docs/developer/dm-proxy.md`, and Java/C#/Rust sample sources as reference
+source. No Rust crates or workspace manifest are shipped, and project/build
+files are not included. Extract it and run from the extracted directory:
 
 ```text
-flex-odbc-test-harness.exe --dll flex_odbc_test.dll --sidecar "<command>"
+flex-odbc-test-harness.exe --dll flex_odbc_debug.dll --sidecar "<command>"
 ```
 
 `test-data/` resolves beside the executable, so no `FLEX_ODBC_TEST_DATA` is
-needed. Use the bundled `flex_odbc_test.dll` for `--dll` + `--sidecar` runs:
+needed. Use the bundled `flex_odbc_debug.dll` for `--dll` + `--sidecar` runs:
 the release `flex_odbc.dll` fails with `test trust seam absent` because the
 harness injects the minted CA through the `test-trust-roots` seam. The release
 `flex_odbc.dll` is for Driver Manager (`--dm`) runs and real ODBC
-applications.
+applications; it is not bundled.
 
-For a no-MSI running environment, run `.\register.ps1` from an elevated
-PowerShell in the extracted directory. It writes the `flex-odbc` driver key
-under `HKLM\SOFTWARE\ODBC\ODBCINST.INI` and creates the sample user DSN
-`flex-odbc-dev` under `HKCU\SOFTWARE\ODBC\ODBC.INI`. The default transport is
-launch mode pointing at the bundled `flex-odbc-mock-sidecar.exe`; the host
-mints a per-child certificate and token, so no system-store certificate is
-needed. Endpoint mode (`-TransportEndpoint` and `-TokenFile`) uses the release
-`flex_odbc.dll`, which trusts only the Windows system store. `.\unregister.ps1`
-removes the driver key and sample DSN.
+Direct ODBC tests without an MSI install load the bundled
+`flex_odbc_debug.dll` and use host-launched mode (`SidecarLaunchExecutable` /
+`SidecarLaunchArgs`) with an isolated HKCU driver key via
+`FLEX_ODBC_ODBCINST_ROOT`; no MSI install or HKLM write is needed.
+
+Sidecar-specific `SQLGetTypeInfo` rows can differ from the host's 18-row
+fallback (19 columns; capability-gated by `supports_type_info`, ADR 0026).
+Implementers should capture `SQLGetTypeInfo`, `SQLDescribeCol`,
+`SQLColAttribute`, and `SQLGetData` with an ODBC-level test rather than
+assuming the harness's type-info expectations.
 
 ```text
 flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries]

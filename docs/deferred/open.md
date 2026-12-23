@@ -45,11 +45,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: owner approval of ADR 0035 (`docs/adr/0035-sql-diag-class-origin.md`, currently Proposed), then a follow-up task to change `default_class_origin` in `sdk/src/odbc/ffi/diagnostics.rs`, its unit test, and the specs so class `HY` (including `HYT00`/`HYT01`) derives `"ISO 9075"` and only class `IM` derives `"ODBC 3.0"`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-sql-diag-class-origin-implementation`
 
-### DEF-2026-12-21-queue-runner-hardening-spec-freeze-prefix — `docs/test-specs/phase-11/queue-runner-hardening.md` still describes the doubled `fixture freeze:` prefix — open
-- Function: tooling
-- Needed: a tester fixture revision to the frozen spec so `Reason` is defined as the unprefixed reason (or the spec states the single `fixture freeze: ` prefix) and `last_error`/`Message`/event detail match `Test-DeliveryGuard`; this task's scope forbids `docs/test-specs/` changes.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-21-queue-runner-hardening-spec-freeze-prefix`
-
 ### DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type — 200 KB LONGVARCHAR query case captures SQL Server `text`/`varchar(max)` spellings — open
 - Function: cross-cutting
 - Needed: none while every sidecar backend accepts `varchar(max)`/`text`; if a backend rejects them, capture from a fixture table with a `text` column or drop the case to `SQL_VARCHAR` and revisit the cross-impl row.
@@ -69,12 +64,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: docs
 - Needed: an operator edit to `.claude/rules/wire-protocol.md` for the ADR 0022 stage-1 contract (field 17 `supports_raw_sql`, default normalized, raw opt-out keeps encoding validation, `SqlDialect` profiles/key/override, profile-aware `SQLNumParams`); the lane cannot write `.claude/`. Draft: `docs/agent-changes/sql-normalization-seam-wire-rule.md`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-21-sql-normalization-seam-wire-rule`
-
-### DEF-2026-12-20-dev-bundle-test-script-no-selftest — `scripts/test-dev-bundle.ps1` has no self-test for its summary and missing-zip failure paths — open
-- Function: tooling
-- Task: dev-bundle-test-script-selftest
-- Needed: decide whether to add a pure-output self-test for `Assert-BundleSummary` and the missing-zip `-RequireRun` path (requires a spec revision to the `test-dev-bundle.ps1` contract); the script is exercised end-to-end by the `Developer bundle build` CI job.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-dev-bundle-test-script-no-selftest`
 
 ### DEF-2026-12-18-sql-normalization-seam-adr — SQL normalization extension seam and si… — open
 - Function: cross-cutting
@@ -231,11 +220,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: a later ADR per remaining grant if a target data source requires it.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-oauth2-grants-beyond-code-pkce-client-cr`
 
-### DEF-2026-12-07-keyset-driven-dynamic-and-mixed-cursors — Keyset-driven, dynamic, and mixed curso… — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: a later ADR that adds row identity/version and change detection to the wire.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-keyset-driven-dynamic-and-mixed-cursors`
-
 ### DEF-2026-12-07-static-cursors-do-not-detect-their-own-c — Static cursors do not detect their own … — open
 - Function: SQLFetchScroll, SQLExtendedFetch
 - Needed: revisit with positioned updates.
@@ -245,11 +229,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLFetchScroll, SQLExtendedFetch
 - Needed: only if a direct-FFI 2.x caller needs the literal entrypoints; the mapped path …
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-the-literal-sqlsetstmtoption-sqlsetscrol`
-
-### DEF-2026-12-07-sensitive-updatable-cursors-and-sql-attr — Sensitive/updatable cursors and `SQL_AT… — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: an updatable-cursor design (concurrency, row identity, simulation) before any o…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-sensitive-updatable-cursors-and-sql-attr`
 
 ### DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01 — Per-row diagnostic ordering beyond `01S… — open
 - Function: SQLFetchScroll, SQLExtendedFetch

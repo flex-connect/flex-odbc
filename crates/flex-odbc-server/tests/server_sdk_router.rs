@@ -2961,6 +2961,7 @@ fn check_docs(root: &Path, failures: &mut Vec<String>) {
 
 fn check_deferred(root: &Path, failures: &mut Vec<String>) {
     let open_path = root.join("docs/deferred/open.md");
+    let mut open_count: Option<usize> = None;
     match read_normalized(&open_path) {
         Ok(text) => {
             if text.contains("DEF-2026-12-18-server-sdk-router-adr") {
@@ -2969,6 +2970,11 @@ fn check_deferred(root: &Path, failures: &mut Vec<String>) {
                         .to_string(),
                 );
             }
+            open_count = Some(
+                text.lines()
+                    .filter(|line| line.starts_with("### DEF-"))
+                    .count(),
+            );
         }
         Err(error) => failures.push(error),
     }
@@ -3014,14 +3020,25 @@ fn check_deferred(root: &Path, failures: &mut Vec<String>) {
     let deferred_path = root.join("docs/deferred.md");
     match read_normalized(&deferred_path) {
         Ok(text) => {
-            if !text.contains("Open items: 59 in `docs/deferred/open.md`.") {
-                failures.push(
-                    "docs/deferred.md: open count must be 59 (`Open items: 59 in `docs/deferred/open.md`.` )"
+            let count_line = text.lines().find_map(|line| {
+                let rest = line.strip_prefix("Open items: ")?;
+                let value = rest.strip_suffix(" in `docs/deferred/open.md`.")?;
+                Some(value.trim().to_string())
+            });
+            match count_line {
+                Some(value) => {
+                    if let Some(expected) = open_count
+                        && value.parse::<usize>().ok() != Some(expected)
+                    {
+                        failures.push(format!(
+                            "docs/deferred.md says {value} open items; open.md has {expected}"
+                        ));
+                    }
+                }
+                None => failures.push(
+                    "docs/deferred.md: missing `Open items: <n> in `docs/deferred/open.md`.` line"
                         .to_string(),
-                );
-            }
-            if text.contains("Open items: 60 in `docs/deferred/open.md`.") {
-                failures.push("docs/deferred.md: stale open count 60".to_string());
+                ),
             }
             let archive_row = text.lines().any(|line| {
                 line.contains("2026-12")
