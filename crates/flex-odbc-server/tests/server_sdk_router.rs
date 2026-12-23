@@ -64,7 +64,7 @@ const RESPONSE_PROTO_BODY_VARIANTS: [&str; 9] = [
     "cancel",
 ];
 
-const REQUEST_BODY_VARIANTS: [&str; 36] = [
+const REQUEST_BODY_VARIANTS: [&str; 37] = [
     "hello",
     "alloc_env",
     "free_env",
@@ -101,6 +101,7 @@ const REQUEST_BODY_VARIANTS: [&str; 36] = [
     "enumerate",
     "get_type_info",
     "end_tran",
+    "bulk",
 ];
 
 const CAPABILITIES_FIELDS: [&str; 16] = [
@@ -175,20 +176,21 @@ const SAMPLE_TESTS: [&str; 19] = [
     "router_advertises_type_info_and_dispatches_it",
 ];
 
-const SAMPLE_REQUIRED_TRAITS: [&str; 9] = [
+const SAMPLE_REQUIRED_TRAITS: [&str; 11] = [
     "EnvironmentBackend",
     "ConnectionBackend",
     "StatementBackend",
     "CatalogBackend",
     "AttributeBackend",
     "InfoBackend",
+    "SetPosBackend",
     "AuthRefreshBackend",
     "AuthConfigBackend",
     "TypeInfoBackend",
+    "BulkBackend",
 ];
 
-const SAMPLE_FORBIDDEN_TRAITS: [&str; 3] =
-    ["SetPosBackend", "EnumerationBackend", "EndTranBackend"];
+const SAMPLE_FORBIDDEN_TRAITS: [&str; 2] = ["EnumerationBackend", "EndTranBackend"];
 
 const LIB_REEXPORTS: [&str; 18] = [
     "EnvironmentBackend",
@@ -2749,9 +2751,11 @@ fn check_sample_migration(sources: &[Source], failures: &mut Vec<String>) {
                 "get_connection_attribute",
             ],
             "InfoBackend" => vec!["get_info"],
+            "SetPosBackend" => vec!["set_pos"],
             "AuthRefreshBackend" => vec!["refresh_auth"],
             "AuthConfigBackend" => vec!["auth_config"],
             "TypeInfoBackend" => vec!["get_type_info"],
+            "BulkBackend" => vec!["bulk"],
             _ => vec![],
         };
         for method in expected {
@@ -2824,14 +2828,12 @@ fn check_sample_migration(sources: &[Source], failures: &mut Vec<String>) {
                 .to_string(),
         );
     }
-    if !sources
-        .iter()
-        .any(|source| source.raw.contains("\"SQLSetPos\""))
-    {
-        failures.push(
-            "rust sample: the updated hello test must expect the derived `SQLSetPos` gap"
-                .to_string(),
-        );
+    for advertised in ["supports_set_pos", "supports_bulk_operations"] {
+        if !sources.iter().any(|source| source.raw.contains(advertised)) {
+            failures.push(format!(
+                "rust sample: the hello test must assert the advertised `{advertised}` capability"
+            ));
+        }
     }
     if !full_tokens.iter().any(|token| token == "EnumerateResponse") {
         failures.push(
@@ -3043,11 +3045,11 @@ fn check_deferred(root: &Path, failures: &mut Vec<String>) {
             let archive_row = text.lines().any(|line| {
                 line.contains("2026-12")
                     && line.contains("docs/deferred/archive/2026-12.md")
-                    && line.contains("381")
+                    && line.contains("383")
             });
             if !archive_row {
                 failures.push(
-                    "docs/deferred.md: the 2026-12 archive index row must stay 381".to_string(),
+                    "docs/deferred.md: the 2026-12 archive index row must stay 383".to_string(),
                 );
             }
         }
@@ -3082,9 +3084,9 @@ fn check_wire_and_stage_two(root: &Path, server_sources: &[Source], failures: &m
                 ));
             }
             let hello_fields = parse_message_field_names(&text, "HelloResponse");
-            if hello_fields.len() != 23 {
+            if hello_fields.len() != 24 {
                 failures.push(format!(
-                    "proto/driver.proto: HelloResponse must keep 23 fields, found {}",
+                    "proto/driver.proto: HelloResponse must keep 24 fields, found {}",
                     hello_fields.len()
                 ));
             }
@@ -3096,6 +3098,7 @@ fn check_wire_and_stage_two(root: &Path, server_sources: &[Source], failures: &m
                 "supports_parameter_arrays",
                 "supports_transactions",
                 "supports_user_name",
+                "supports_bulk_operations",
             ] {
                 if !hello_fields.iter().any(|actual| actual == field) {
                     failures.push(format!(
