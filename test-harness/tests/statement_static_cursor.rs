@@ -764,3 +764,52 @@ fn retrieve_data_off_fetch_scroll() {
 
     free_all(env, dbc, stmt);
 }
+
+#[test]
+fn get_info_static_cursor_bulk_bits() {
+    const POSITIONED_BITS: SQLUINTEGER = SQL_CA1_LOCK_NO_CHANGE
+        | SQL_CA1_POS_POSITION
+        | SQL_CA1_POS_UPDATE
+        | SQL_CA1_POS_DELETE
+        | SQL_CA1_POS_REFRESH;
+    const BULK_WRITE_BITS: SQLUINTEGER =
+        SQL_CA1_BULK_ADD | SQL_CA1_BULK_UPDATE_BY_BOOKMARK | SQL_CA1_BULK_DELETE_BY_BOOKMARK;
+    const BULK_ALL: SQLUINTEGER = BULK_WRITE_BITS | SQL_CA1_BULK_FETCH_BY_BOOKMARK;
+
+    let cases: [(&str, Option<&str>, SQLUINTEGER); 6] = [
+        ("bulk", None, 0x000F | POSITIONED_BITS | BULK_ALL),
+        (
+            "bulk",
+            Some("MOCK_SIDECAR_BULK_NO_SET_POS"),
+            0x000F | SQL_CA1_BULK_FETCH_BY_BOOKMARK,
+        ),
+        (
+            "no-bookmarks",
+            None,
+            SQL_CA1_NEXT | SQL_CA1_ABSOLUTE | SQL_CA1_RELATIVE,
+        ),
+        ("set-pos", None, 0x000F | POSITIONED_BITS),
+        ("default", None, 0x000F),
+        ("no-static-cursor", None, 0),
+    ];
+
+    for (mode, flag, expected) in cases {
+        let config = SidecarConfig::new(std::path::Path::new(env!(
+            "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+        )));
+        config.set_mode(mode);
+        if let Some(flag) = flag {
+            config.set_env(flag, "1");
+        }
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        connect(dbc);
+        assert_eq!(
+            info_u32(dbc, SQL_STATIC_CURSOR_ATTRIBUTES1),
+            (SQL_SUCCESS, expected, 4),
+            "mode {mode} flag {flag:?}"
+        );
+        assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}

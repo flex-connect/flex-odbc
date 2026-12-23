@@ -1771,7 +1771,7 @@ fn end_tran_through_the_dll() {
         );
         assert!(sql_func_exists(&bitmap, SQL_API_SQLENDTRAN));
         let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
-        assert_eq!(set_bits, 64, "the supported-function surface drifted");
+        assert_eq!(set_bits, 65, "the supported-function surface drifted");
 
         let mut array = vec![0u16; SQL_API_ALL_FUNCTIONS_SIZE];
         assert_eq!(
@@ -1780,7 +1780,7 @@ fn end_tran_through_the_dll() {
         );
         assert_eq!(array[23], SQL_FALSE, "SQL_API_SQLTRANSACT (23)");
         let represented = array.iter().filter(|value| **value == SQL_TRUE).count();
-        assert_eq!(represented, 45, "the ODBC2 array surface drifted");
+        assert_eq!(represented, 46, "the ODBC2 array surface drifted");
 
         // --- 6. An environment with no connections succeeds ---
         assert_eq!(
@@ -2879,7 +2879,7 @@ fn get_functions_through_the_dll() {
         );
 
         // Individual selector: SQLFetch, SQLCancel, and SQLCancelHandle are
-        // exported; SQLBulkOperations is not.
+        // exported; SQLBulkOperations is exported too.
         assert_eq!(
             get_functions(dbc, SQL_API_SQLFETCH, &mut supported),
             SQL_SUCCESS
@@ -2911,7 +2911,7 @@ fn get_functions_through_the_dll() {
         );
         assert_eq!(supported, SQL_TRUE);
         assert_eq!(get_functions(dbc, 24, &mut supported), SQL_SUCCESS);
-        assert_eq!(supported, SQL_FALSE);
+        assert_eq!(supported, SQL_TRUE);
 
         // An undefined id is HY095.
         assert_eq!(get_functions(dbc, 9999, &mut supported), SQL_ERROR);
@@ -2941,7 +2941,7 @@ fn get_functions_through_the_dll() {
         assert_eq!(array[usize::from(SQL_API_SQLFETCH)], SQL_TRUE);
         assert_eq!(array[usize::from(SQL_API_SQLGETFUNCTIONS)], SQL_TRUE);
         assert_eq!(array[usize::from(SQL_API_SQLDRIVERS)], SQL_TRUE);
-        assert_eq!(array[24], SQL_FALSE); // SQL_API_SQLBULKOPERATIONS
+        assert_eq!(array[24], SQL_TRUE); // SQL_API_SQLBULKOPERATIONS
 
         // A null handle is invalid; a null output pointer is guarded.
         assert_eq!(
@@ -2975,7 +2975,7 @@ fn get_functions_sidecar_unimplemented_override_through_the_dll() {
     let env_guard = EnvGuard::new();
     env_guard.set(
         "MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS",
-        "SQLColumns,SQLGetTypeInfo,SQLGetConnectAttr,SQLFetch,SQLNotAFunction",
+        "SQLColumns,SQLGetTypeInfo,SQLGetConnectAttr,SQLBulkOperations,SQLFetch,SQLNotAFunction",
     );
 
     let _config = DriverConfigFixture::with_sidecar(mock.as_path());
@@ -3032,6 +3032,7 @@ fn get_functions_sidecar_unimplemented_override_through_the_dll() {
             SQL_API_SQLCOLUMNS,
             SQL_API_SQLGETTYPEINFO,
             SQL_API_SQLGETCONNECTATTR,
+            24, // SQL_API_SQLBULKOPERATIONS
         ] {
             assert_eq!(get_functions(dbc, function_id, &mut supported), SQL_SUCCESS);
             assert_eq!(supported, SQL_FALSE, "function {function_id}");
@@ -3059,6 +3060,7 @@ fn get_functions_sidecar_unimplemented_override_through_the_dll() {
             SQL_API_SQLCOLUMNS,
             SQL_API_SQLGETTYPEINFO,
             SQL_API_SQLGETCONNECTATTR,
+            24, // SQL_API_SQLBULKOPERATIONS
         ] {
             assert!(
                 !sql_func_exists(&bitmap, function_id),
@@ -3085,6 +3087,7 @@ fn get_functions_sidecar_unimplemented_override_through_the_dll() {
         );
         assert_eq!(array[usize::from(SQL_API_SQLCOLUMNS)], SQL_FALSE);
         assert_eq!(array[usize::from(SQL_API_SQLGETTYPEINFO)], SQL_FALSE);
+        assert_eq!(array[24], SQL_FALSE); // SQL_API_SQLBULKOPERATIONS
         assert_eq!(array[usize::from(SQL_API_SQLFETCH)], SQL_TRUE);
         assert_eq!(array[usize::from(SQL_API_SQLGETFUNCTIONS)], SQL_TRUE);
         assert_eq!(array[usize::from(SQL_API_SQLTABLES)], SQL_TRUE);

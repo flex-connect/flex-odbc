@@ -235,6 +235,7 @@ pub(crate) fn result_operation(
             output_parameters: Vec::new(),
             diagnostics: Vec::new(),
             parameter_rows: Vec::new(),
+            bulk_rows: Vec::new(),
         }),
     )
 }
@@ -435,6 +436,7 @@ pub(crate) fn exec_direct_response(
                 output_parameters: Vec::new(),
                 diagnostics: Vec::new(),
                 parameter_rows: Vec::new(),
+                bulk_rows: Vec::new(),
             }),
         )
     } else if mode == "exec-affected-rows-overflow" {
@@ -726,6 +728,7 @@ pub(crate) fn count_operation(
             output_parameters: Vec::new(),
             diagnostics: Vec::new(),
             parameter_rows: Vec::new(),
+            bulk_rows: Vec::new(),
         }),
     )
 }
@@ -1262,6 +1265,7 @@ pub(crate) fn prepared_operation(
             output_parameters: Vec::new(),
             diagnostics: Vec::new(),
             parameter_rows: Vec::new(),
+            bulk_rows: Vec::new(),
         }),
     )
 }
@@ -1837,6 +1841,7 @@ fn build_array_operation(
         output_parameters: top.output_parameters.clone(),
         diagnostics: top.diagnostics.clone(),
         parameter_rows: records.to_vec(),
+        bulk_rows: Vec::new(),
     }
 }
 
@@ -2154,6 +2159,7 @@ pub(crate) fn error_operation(
             output_parameters: Vec::new(),
             diagnostics,
             parameter_rows: Vec::new(),
+            bulk_rows: Vec::new(),
         }),
     )
 }

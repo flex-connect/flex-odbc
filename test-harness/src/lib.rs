@@ -526,6 +526,12 @@ impl SidecarConfig {
             "MOCK_SIDECAR_USER_NAME_FAIL_MESSAGE",
             "MOCK_SIDECAR_USER_NAME_MALFORMED",
             "MOCK_SIDECAR_CALL_TIMEOUT_MS",
+            "MOCK_SIDECAR_BULK_FAIL_ROW",
+            "MOCK_SIDECAR_BULK_FAIL_SQLSTATE",
+            "MOCK_SIDECAR_BULK_WARN_ROW",
+            "MOCK_SIDECAR_BULK_WARN_SQLSTATE",
+            "MOCK_SIDECAR_BULK_WHOLE_FAIL",
+            "MOCK_SIDECAR_BULK_NO_SET_POS",
         ] {
             env.remove(name);
         }

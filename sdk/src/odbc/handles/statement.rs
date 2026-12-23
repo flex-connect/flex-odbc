@@ -1,7 +1,7 @@
 //! Statement handle.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
@@ -644,6 +644,12 @@ pub struct Statement {
     diag_row_count: AtomicIsize,
     /// The parameter-array sets remaining for `SQLMoreResults` (ADR 0029).
     array_batch: Mutex<Option<ArrayBatch>>,
+    /// Set after a wire-reaching `SQLBulkOperations` until the next fetch,
+    /// cursor close, execute, or prepare (ADR 0040).
+    bulk_position_undefined: AtomicBool,
+    /// Whether an executed statement's cursor was closed, so a later
+    /// `SQLBulkOperations` reports `24000` instead of `HY010` (ADR 0040 step 3).
+    closed_after_execute: AtomicBool,
     diags: DiagSink,
 }
 
@@ -666,6 +672,8 @@ impl Statement {
             fetch_scratch: Mutex::new(FetchScratch::default()),
             diag_row_count: AtomicIsize::new(0),
             array_batch: Mutex::new(None),
+            bulk_position_undefined: AtomicBool::new(false),
+            closed_after_execute: AtomicBool::new(false),
             diags: DiagSink::new(),
         }
     }
@@ -968,6 +976,30 @@ impl Statement {
         let mut state = lock(&self.state);
         *state = reset_state(std::mem::replace(&mut *state, StmtState::Allocated));
         *lock(&self.array_batch) = None;
+        self.bulk_position_undefined.store(false, Ordering::Release);
+        self.closed_after_execute.store(false, Ordering::Release);
+    }
+
+    /// Whether an executed statement's cursor was closed and no new execution
+    /// or prepare has reset it (ADR 0040 step 3).
+    pub fn closed_after_execute(&self) -> bool {
+        self.closed_after_execute.load(Ordering::Acquire)
+    }
+
+    /// Whether a wire-reaching bulk operation left the block position
+    /// undefined (ADR 0040).
+    pub fn bulk_position_undefined(&self) -> bool {
+        self.bulk_position_undefined.load(Ordering::Acquire)
+    }
+
+    /// Record that a wire-reaching bulk operation left the position undefined.
+    pub fn set_bulk_position_undefined(&self) {
+        self.bulk_position_undefined.store(true, Ordering::Release);
+    }
+
+    /// Clear the undefined-position marker (a fetch or cursor close).
+    pub fn clear_bulk_position_undefined(&self) {
+        self.bulk_position_undefined.store(false, Ordering::Release);
     }
 
     /// Record the proceeded sets of a successful parameter-array execute so
@@ -1222,6 +1254,8 @@ impl Statement {
     pub fn mark_prepared(&self, query: String, columns: Vec<Column>) {
         *lock(&self.state) = StmtState::Prepared { query, columns };
         *lock(&self.array_batch) = None;
+        self.bulk_position_undefined.store(false, Ordering::Release);
+        self.closed_after_execute.store(false, Ordering::Release);
     }
 
     /// Discard the prepared query, returning the statement to the idle state.
@@ -1254,7 +1288,11 @@ impl Statement {
     /// IRD restored, so it can be executed again; a directly executed
     /// statement becomes idle with no IRD.
     pub fn close_cursor(&self) {
+        let was_executed = self.is_executed();
         self.reset_execution();
+        if was_executed {
+            self.closed_after_execute.store(true, Ordering::Release);
+        }
         // A `01S02` cursor substitute is valid only until the cursor closes;
         // restore the application's requested value (ADR 0010 decision 2).
         self.attributes.restore_requested();
@@ -1605,6 +1643,44 @@ impl Statement {
         } = state.effective_mut()
         {
             result_set.cursor.mark_row_deleted(absolute);
+        }
+    }
+
+    /// Tombstone `absolute` after a bulk delete without moving the current row
+    /// (ADR 0040).
+    pub fn mark_cursor_row_deleted_in_place(&self, absolute: usize) {
+        let mut state = lock(&self.state);
+        if let StmtState::Executed {
+            cursor: Some(result_set),
+            ..
+        } = state.effective_mut()
+        {
+            result_set.cursor.mark_row_deleted_in_place(absolute);
+        }
+    }
+
+    /// Merge updated cells into the buffered row at `absolute` without moving
+    /// the current row (ADR 0040).
+    pub fn merge_cursor_row_in_place(&self, row: Row, absolute: usize) {
+        let mut state = lock(&self.state);
+        if let StmtState::Executed {
+            cursor: Some(result_set),
+            ..
+        } = state.effective_mut()
+        {
+            result_set.cursor.merge_rowset_row_in_place(row, absolute);
+        }
+    }
+
+    /// The buffered row at `absolute`, when the page or current row covers it.
+    pub fn cursor_row_at(&self, absolute: usize) -> Option<Row> {
+        let state = lock(&self.state);
+        match state.effective() {
+            StmtState::Executed {
+                cursor: Some(result_set),
+                ..
+            } => result_set.cursor.row_at(absolute),
+            _ => None,
         }
     }
 

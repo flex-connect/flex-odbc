@@ -458,6 +458,7 @@ mod tests {
                     supports_output_parameters: false,
                     supports_bookmarks: false,
                     supports_set_pos: false,
+                    supports_bulk_operations: false,
                     supports_enumeration: false,
                     supports_wide_decimal: false,
                     supports_raw_sql: false,

@@ -53,9 +53,9 @@ mod session;
 
 pub use authorization::{AuthMethod, AuthorizationPolicy, Decision, RequestContext};
 pub use capability::{
-    AttributeBackend, AuthConfigBackend, AuthRefreshBackend, CatalogBackend, ConnectionBackend,
-    EndTranBackend, EnumerationBackend, EnvironmentBackend, InfoBackend, SetPosBackend,
-    StatementBackend, TypeInfoBackend,
+    AttributeBackend, AuthConfigBackend, AuthRefreshBackend, BulkBackend, CatalogBackend,
+    ConnectionBackend, EndTranBackend, EnumerationBackend, EnvironmentBackend, InfoBackend,
+    SetPosBackend, StatementBackend, TypeInfoBackend,
 };
 pub use config::{
     AuthToken, DEFAULT_CALL_TIMEOUT, DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,

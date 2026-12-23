@@ -188,6 +188,7 @@ impl SessionHandler for TestSession {
                         supports_parameter_arrays: false,
                         supports_transactions: false,
                         supports_user_name: false,
+                        supports_bulk_operations: false,
                         get_info_values: Vec::new(),
                         unimplemented_functions: Vec::new(),
                     }),
@@ -290,6 +291,7 @@ fn operation_success(request_id: u64) -> Response {
             output_parameters: Vec::new(),
             diagnostics: Vec::new(),
             parameter_rows: Vec::new(),
+            bulk_rows: Vec::new(),
         }),
     )
 }
@@ -323,6 +325,7 @@ fn hello(request_id: u64) -> Request {
             supports_get_info_advertisement: true,
             supports_parameter_arrays: true,
             supports_transactions: true,
+            supports_bulk_operations: false,
         }),
     )
 }

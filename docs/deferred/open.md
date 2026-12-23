@@ -131,12 +131,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: no host change is implied. The scenario is `flex/dm`: the Driver Manager owns o…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-sqlparamdata-with-a-null-valueptrptr-pag`
 
-### DEF-2026-12-12-bulk-operations-are-out-of-v1 — Bulk operations are out of v1 — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Task: bulk-operations
-- Needed: a row-operation-array design and a multirow wire shape; data-at-execution colum…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-bulk-operations-are-out-of-v1`
-
 ### DEF-2026-12-12-sqlsetpos-on-an-unpositioned-forward-onl — SQLSetPos on an unpositioned forward-on… — accepted deviation
 - Function: SQLFetchScroll, SQLExtendedFetch
 - Needed: no code change. `docs/developer/conformance-matrix.md` notes the observed precedence in t…

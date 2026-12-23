@@ -126,6 +126,7 @@ pub fn value_width(attribute: SQLINTEGER) -> usize {
         | SQL_ATTR_PARAMSET_SIZE => std::mem::size_of::<SQLULEN>(),
         SQL_ATTR_QUIET_MODE
         | SQL_ATTR_ROW_BIND_OFFSET_PTR
+        | SQL_ATTR_ROW_OPERATION_PTR
         | SQL_ATTR_ROW_STATUS_PTR
         | SQL_ATTR_ROWS_FETCHED_PTR
         | SQL_ATTR_FETCH_BOOKMARK_PTR
@@ -199,6 +200,13 @@ pub(crate) fn set_row_array_size(
 /// `SQL_DESC_ARRAY_STATUS_PTR`; any address, including null, is accepted.
 pub(crate) fn set_row_status_ptr(ird: &Descriptor, pointer: usize) {
     ird.set_array_status_ptr(pointer);
+}
+
+/// Store `SQL_ATTR_ROW_OPERATION_PTR` in the statement's effective ARD header
+/// `SQL_DESC_ARRAY_STATUS_PTR` (ADR 0040); any address, including null, is
+/// accepted.
+pub(crate) fn set_row_operation_ptr(ard: &Descriptor, pointer: usize) {
+    ard.set_array_status_ptr(pointer);
 }
 
 /// Store `SQL_ATTR_ROWS_FETCHED_PTR` in the statement's IRD header
@@ -364,6 +372,7 @@ impl StatementAttributes {
                 | SQL_ATTR_ROW_ARRAY_SIZE
                 | SQL_ROWSET_SIZE
                 | SQL_ATTR_ROW_STATUS_PTR
+                | SQL_ATTR_ROW_OPERATION_PTR
                 | SQL_ATTR_ROWS_FETCHED_PTR
                 | SQL_ATTR_APP_ROW_DESC
                 | SQL_ATTR_APP_PARAM_DESC

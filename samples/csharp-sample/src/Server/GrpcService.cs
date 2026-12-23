@@ -306,6 +306,8 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
                 return "refresh_auth";
             case Request.BodyOneofCase.SetPos:
                 return "set_pos";
+            case Request.BodyOneofCase.Bulk:
+                return "bulk";
             case Request.BodyOneofCase.MoreResults:
                 return "more_results";
             case Request.BodyOneofCase.Enumerate:
@@ -370,6 +372,10 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
             case Request.BodyOneofCase.SetPos:
                 connectionId = Id(request.SetPos.ConnectionId);
                 statementId = Id(request.SetPos.StatementId);
+                break;
+            case Request.BodyOneofCase.Bulk:
+                connectionId = Id(request.Bulk.ConnectionId);
+                statementId = Id(request.Bulk.StatementId);
                 break;
             case Request.BodyOneofCase.GetInfo:
                 connectionId = Id(request.GetInfo.ConnectionId);

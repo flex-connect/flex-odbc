@@ -446,6 +446,7 @@ fn operation_response_result_and_page_bytes_are_pinned() {
         output_parameters: Vec::new(),
         diagnostics: Vec::new(),
         parameter_rows: Vec::new(),
+        bulk_rows: Vec::new(),
     };
     assert_eq!(
         operation.encode_to_vec(),
@@ -673,6 +674,7 @@ fn operation_response_carries_result_and_page() {
         output_parameters: Vec::new(),
         diagnostics: Vec::new(),
         parameter_rows: Vec::new(),
+        bulk_rows: Vec::new(),
     };
     let encoded = operation.encode_to_vec();
     let decoded = OperationResponse::decode(encoded.as_slice()).expect("decode");

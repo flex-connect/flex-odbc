@@ -99,7 +99,6 @@ fn hello_declares_the_starter_gaps() {
                     "SQLStatistics",
                     "SQLTablePrivileges",
                     "SQLTables",
-                    "SQLSetPos",
                 ]
             );
             assert!(hello.supports_cancel);
@@ -110,7 +109,8 @@ fn hello_declares_the_starter_gaps() {
             assert!(hello.supports_auth_refresh);
             assert!(hello.supports_output_parameters);
             assert!(hello.supports_integrated_auth);
-            assert!(!hello.supports_set_pos);
+            assert!(hello.supports_set_pos);
+            assert!(hello.supports_bulk_operations);
         }
         _ => panic!("expected a hello reply, got another body"),
     }

@@ -170,17 +170,17 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 use serde::Deserialize;
 
 use flex_odbc_proto::{
-    AttributeResponse, AttributeScope, AuthConfigResponse, AuthMaterial, AuthMethod,
-    CancelResponse, Cell, CertificateStore, Column, ConnectRequest, DateValue, DecimalValue,
-    DescribeParamResponse, Diagnostic, EndTranOperation, EndTranRequest, EnumerateRequest,
-    EnumerateResponse, EnumerateScope, ExecDirectRequest, GetAttributeRequest, GetInfoResponse,
-    GetInfoValue, HelloResponse, OAuth2ClientAuth, OAuth2ExpiryMode, OAuth2Flow, OAuth2Provider,
-    OAuth2TokenResponseFields, OperationResponse, OperationStatus, OutputParameter, Page,
-    Parameter, ParameterMetadata, ParameterRowResult, RefreshAuthRequest, RefreshAuthResponse,
-    Request, Response, Result as ResultMeta, Row, SetAttributeRequest, SetPosOperation,
-    SetPosRequest, TimeValue, TimestampValue, Value, attribute_response, auth_material,
-    certificate_auth, get_info_response, get_info_value, request, response, set_attribute_request,
-    value,
+    AttributeResponse, AttributeScope, AuthConfigResponse, AuthMaterial, AuthMethod, BulkOperation,
+    BulkRequest, BulkRowResult, CancelResponse, Cell, CertificateStore, Column, ConnectRequest,
+    DateValue, DecimalValue, DescribeParamResponse, Diagnostic, EndTranOperation, EndTranRequest,
+    EnumerateRequest, EnumerateResponse, EnumerateScope, ExecDirectRequest, GetAttributeRequest,
+    GetInfoResponse, GetInfoValue, HelloResponse, OAuth2ClientAuth, OAuth2ExpiryMode, OAuth2Flow,
+    OAuth2Provider, OAuth2TokenResponseFields, OperationResponse, OperationStatus, OutputParameter,
+    Page, Parameter, ParameterMetadata, ParameterRowResult, RefreshAuthRequest,
+    RefreshAuthResponse, Request, Response, Result as ResultMeta, Row, SetAttributeRequest,
+    SetPosOperation, SetPosRequest, SetPosValue, TimeValue, TimestampValue, Value,
+    attribute_response, auth_material, certificate_auth, get_info_response, get_info_value,
+    request, response, set_attribute_request, value,
 };
 use flex_odbc_server::MAX_MESSAGE_SIZE;
 use prost::Message as _;
@@ -214,7 +214,6 @@ const SQL_ATTR_PARAM_OPERATION_PTR: i32 = 19;
 const SQL_ATTR_PARAM_STATUS_PTR: i32 = 20;
 const SQL_ATTR_PARAMS_PROCESSED_PTR: i32 = 21;
 const SQL_ATTR_PARAMSET_SIZE: i32 = 22;
-const SQL_ATTR_ROW_OPERATION_PTR: i32 = 24;
 const SQL_ATTR_METADATA_ID: i32 = 10014;
 
 /// The forwarded connection attribute identifiers and the discrete values the
@@ -1932,6 +1931,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::FreeCursor(_) => "free_cursor",
         request::Body::MoreResults(_) => "more_results",
         request::Body::SetPos(_) => "set_pos",
+        request::Body::Bulk(_) => "bulk",
         request::Body::Enumerate(_) => "enumerate",
         request::Body::EndTran(_) => "end_tran",
         request::Body::Cancel(_) => "cancel",
@@ -2137,11 +2137,23 @@ impl ConnectionAttributeStore {
     }
 }
 
-/// One static cursor's full materialized rows. A positioned delete tombstones
-/// a row without removing it from the insensitive snapshot.
+/// One inserted row in a static snapshot, addressable only by bookmark.
+struct StaticInsertedRow {
+    bookmark: u64,
+    row: Row,
+    deleted: bool,
+}
+
+/// One static cursor's full materialized rows. A positioned or by-bookmark
+/// delete tombstones a row without removing it from the insensitive snapshot.
+/// Inserted rows sit beyond the static fetch-order range and do not join a
+/// page; `next_bookmark` assigns each new inserted row its bookmark.
 struct StaticSnapshot {
     rows: Vec<Row>,
     deleted: Vec<bool>,
+    columns: Vec<Column>,
+    inserted: Vec<StaticInsertedRow>,
+    next_bookmark: u64,
 }
 
 /// One statement's filtered catalog rows and the index of the next page.
@@ -2283,7 +2295,384 @@ fn static_snapshot(
     }
     let page = static_page_from_rows(&rows, 0, max_rows, max_bytes);
     let deleted = vec![false; rows.len()];
-    (StaticSnapshot { rows, deleted }, page)
+    let next_bookmark = rows.len() as u64 + 1;
+    let columns = demo_result(query).columns;
+    (
+        StaticSnapshot {
+            rows,
+            deleted,
+            columns,
+            inserted: Vec::new(),
+            next_bookmark,
+        },
+        page,
+    )
+}
+
+/// A static-row bookmark target: a fetch-order row or an inserted row.
+#[derive(Clone, Copy)]
+enum BulkTarget {
+    Static(usize),
+    Inserted(usize),
+}
+
+fn null_cell() -> Cell {
+    Cell {
+        null: true,
+        value: None,
+    }
+}
+
+/// The width of a snapshot's rows: its result columns, or the first static
+/// row's cells when the metadata is empty.
+fn snapshot_column_count(snapshot: &StaticSnapshot) -> usize {
+    snapshot
+        .columns
+        .len()
+        .max(snapshot.rows.first().map_or(0, |row| row.cells.len()))
+}
+
+/// Locate a 1-based bookmark in the snapshot: a fetch-order row or an inserted
+/// row. Zero, missing, and out-of-range bookmarks are `HY111`; a tombstoned
+/// row, static or inserted, is `HY109`.
+fn locate_bookmark(
+    snapshot: &StaticSnapshot,
+    bookmark: u64,
+) -> Result<BulkTarget, (&'static str, &'static str)> {
+    if bookmark == 0 {
+        return Err(("HY111", "invalid bookmark value"));
+    }
+    if bookmark <= snapshot.rows.len() as u64 {
+        let index = usize::try_from(bookmark - 1).unwrap_or(usize::MAX);
+        if snapshot.deleted[index] {
+            Err(("HY109", "the target row was deleted"))
+        } else {
+            Ok(BulkTarget::Static(index))
+        }
+    } else if let Some(index) = snapshot
+        .inserted
+        .iter()
+        .position(|row| row.bookmark == bookmark)
+    {
+        if snapshot.inserted[index].deleted {
+            Err(("HY109", "the target row was deleted"))
+        } else {
+            Ok(BulkTarget::Inserted(index))
+        }
+    } else {
+        Err(("HY111", "invalid bookmark value"))
+    }
+}
+
+/// Locate a 1-based absolute static row for multirow `SQLSetPos`.
+fn locate_absolute_row(
+    snapshot: &StaticSnapshot,
+    row_number: u64,
+) -> Result<usize, (&'static str, &'static str)> {
+    let index = usize::try_from(row_number.saturating_sub(1)).unwrap_or(usize::MAX);
+    if row_number == 0 || index >= snapshot.rows.len() {
+        return Err(("HY109", "row number is beyond the snapshot"));
+    }
+    if snapshot.deleted[index] {
+        return Err(("HY109", "the target row was deleted"));
+    }
+    Ok(index)
+}
+
+/// Validate and apply bulk column values to one row, validating every column
+/// before mutating so a rejected row keeps its previous cells.
+fn apply_bulk_values(
+    row: &mut Row,
+    values: &[SetPosValue],
+) -> Result<(), (&'static str, &'static str)> {
+    let mut updates = Vec::with_capacity(values.len());
+    for value in values {
+        let column = usize::try_from(value.column).unwrap_or(usize::MAX);
+        if column == 0 || column > row.cells.len() {
+            return Err(("HY090", "invalid column number"));
+        }
+        updates.push((column - 1, value.value.clone().unwrap_or_else(null_cell)));
+    }
+    for (index, cell) in updates {
+        row.cells[index] = cell;
+    }
+    Ok(())
+}
+
+/// Whether a 1-based request row matches a `MOCK_SIDECAR_BULK_*_ROW` knob.
+/// The value is a comma/semicolon-separated row list; `0` or `all` matches
+/// every row.
+fn bulk_knob_matches(name: &str, row_number: usize) -> bool {
+    let Some(value) = env_var(name) else {
+        return false;
+    };
+    value
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .any(|part| {
+            part.eq_ignore_ascii_case("all")
+                || part
+                    .parse::<usize>()
+                    .is_ok_and(|number| number == 0 || number == row_number)
+        })
+}
+
+fn bulk_row_success(bookmark: u64, row: Option<Row>) -> BulkRowResult {
+    BulkRowResult {
+        success: true,
+        sql_state: String::new(),
+        error_message: String::new(),
+        diagnostics: Vec::new(),
+        row,
+        bookmark,
+    }
+}
+
+fn bulk_row_failure(state: &str, message: &str) -> BulkRowResult {
+    BulkRowResult {
+        success: false,
+        sql_state: state.to_owned(),
+        error_message: message.to_owned(),
+        diagnostics: Vec::new(),
+        row: None,
+        bookmark: 0,
+    }
+}
+
+fn bulk_row_warning(result: &mut BulkRowResult) {
+    let state = env_var("MOCK_SIDECAR_BULK_WARN_SQLSTATE").unwrap_or_else(|| "01004".to_owned());
+    result.diagnostics.push(Diagnostic {
+        sql_state: state,
+        native_error: 0,
+        message: "mock bulk row warning".to_owned(),
+        row_number: 0,
+        column_number: 0,
+        class_origin: String::new(),
+    });
+}
+
+/// Serve one `bulk` request against the statement's static snapshot (ADR
+/// 0040). The handler mutates the snapshot rows and inserted-row set; there is
+/// no separate base table. A whole-request failure is the top-level
+/// `OperationResponse`; per-row outcomes fill `bulk_rows` in request order.
+fn bulk_reply(request_id: u64, session: &mut Session, bulk: BulkRequest) -> Response {
+    let connection_id = bulk.connection_id;
+    match session.connections.get(&connection_id) {
+        None => {
+            return operation(
+                request_id,
+                false,
+                "HY000",
+                "unknown connection id",
+                connection_id,
+                None,
+            );
+        }
+        Some(false) => {
+            return operation(
+                request_id,
+                false,
+                "08003",
+                "connection not open",
+                connection_id,
+                None,
+            );
+        }
+        Some(true) => {}
+    }
+    if env_flag("MOCK_SIDECAR_BULK_WHOLE_FAIL") {
+        let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+        let message =
+            env_var("MOCK_SIDECAR_MESSAGE").unwrap_or_else(|| "mock bulk failure".to_owned());
+        return operation(request_id, false, &state, &message, connection_id, None);
+    }
+    let bulk_operation = match BulkOperation::try_from(bulk.operation) {
+        Ok(
+            operation @ (BulkOperation::Add
+            | BulkOperation::UpdateByBookmark
+            | BulkOperation::DeleteByBookmark
+            | BulkOperation::FetchByBookmark
+            | BulkOperation::RefreshRows
+            | BulkOperation::UpdateRows
+            | BulkOperation::DeleteRows),
+        ) => operation,
+        Ok(BulkOperation::Unspecified) | Err(_) => {
+            return operation(
+                request_id,
+                false,
+                "HY092",
+                "invalid bulk operation",
+                connection_id,
+                None,
+            );
+        }
+    };
+    let is_write = matches!(
+        bulk_operation,
+        BulkOperation::Add
+            | BulkOperation::UpdateByBookmark
+            | BulkOperation::DeleteByBookmark
+            | BulkOperation::UpdateRows
+            | BulkOperation::DeleteRows
+    );
+    if is_write && env_flag("MOCK_SIDECAR_BULK_NO_SET_POS") {
+        return operation(
+            request_id,
+            false,
+            "HYC00",
+            "bulk writes require positioned-update support",
+            connection_id,
+            None,
+        );
+    }
+    let Some(snapshot) = session
+        .static_snapshots
+        .get_mut(&(connection_id, bulk.statement_id))
+    else {
+        return operation(
+            request_id,
+            false,
+            "HY010",
+            "statement has no static snapshot",
+            connection_id,
+            None,
+        );
+    };
+    let mut results = Vec::with_capacity(bulk.rows.len());
+    for (index, row) in bulk.rows.into_iter().enumerate() {
+        let row_number = index + 1;
+        if bulk_knob_matches("MOCK_SIDECAR_BULK_FAIL_ROW", row_number) {
+            let state =
+                env_var("MOCK_SIDECAR_BULK_FAIL_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+            results.push(bulk_row_failure(&state, "mock bulk row failure"));
+            continue;
+        }
+        let warn = bulk_knob_matches("MOCK_SIDECAR_BULK_WARN_ROW", row_number);
+        let mut result = match bulk_operation {
+            BulkOperation::Add => {
+                let mut inserted = Row {
+                    bookmark: 0,
+                    cells: (0..snapshot_column_count(snapshot))
+                        .map(|_| null_cell())
+                        .collect(),
+                };
+                match apply_bulk_values(&mut inserted, &row.values) {
+                    Err((state, message)) => bulk_row_failure(state, message),
+                    Ok(()) => {
+                        let bookmark = snapshot.next_bookmark;
+                        snapshot.next_bookmark += 1;
+                        inserted.bookmark = bookmark;
+                        snapshot.inserted.push(StaticInsertedRow {
+                            bookmark,
+                            row: inserted,
+                            deleted: false,
+                        });
+                        bulk_row_success(bookmark, None)
+                    }
+                }
+            }
+            BulkOperation::UpdateByBookmark => match locate_bookmark(snapshot, row.bookmark) {
+                Err((state, message)) => bulk_row_failure(state, message),
+                Ok(BulkTarget::Static(index)) => {
+                    match apply_bulk_values(&mut snapshot.rows[index], &row.values) {
+                        Err((state, message)) => bulk_row_failure(state, message),
+                        Ok(()) => bulk_row_success(row.bookmark, None),
+                    }
+                }
+                Ok(BulkTarget::Inserted(index)) => {
+                    match apply_bulk_values(&mut snapshot.inserted[index].row, &row.values) {
+                        Err((state, message)) => bulk_row_failure(state, message),
+                        Ok(()) => bulk_row_success(row.bookmark, None),
+                    }
+                }
+            },
+            BulkOperation::DeleteByBookmark => match locate_bookmark(snapshot, row.bookmark) {
+                Err((state, message)) => bulk_row_failure(state, message),
+                Ok(BulkTarget::Static(index)) => {
+                    snapshot.deleted[index] = true;
+                    bulk_row_success(row.bookmark, None)
+                }
+                Ok(BulkTarget::Inserted(index)) => {
+                    snapshot.inserted[index].deleted = true;
+                    bulk_row_success(row.bookmark, None)
+                }
+            },
+            BulkOperation::FetchByBookmark => match locate_bookmark(snapshot, row.bookmark) {
+                Err((state, message)) => bulk_row_failure(state, message),
+                Ok(BulkTarget::Static(index)) => {
+                    let mut fetched = snapshot.rows[index].clone();
+                    fetched.bookmark = row.bookmark;
+                    bulk_row_success(row.bookmark, Some(fetched))
+                }
+                Ok(BulkTarget::Inserted(index)) => {
+                    let mut fetched = snapshot.inserted[index].row.clone();
+                    fetched.bookmark = row.bookmark;
+                    bulk_row_success(row.bookmark, Some(fetched))
+                }
+            },
+            BulkOperation::RefreshRows => match locate_absolute_row(snapshot, row.row_number) {
+                Err((state, message)) => bulk_row_failure(state, message),
+                Ok(index) => {
+                    let mut refreshed = snapshot.rows[index].clone();
+                    refreshed.bookmark = row.row_number;
+                    bulk_row_success(row.row_number, Some(refreshed))
+                }
+            },
+            BulkOperation::UpdateRows => match locate_absolute_row(snapshot, row.row_number) {
+                Err((state, message)) => bulk_row_failure(state, message),
+                Ok(index) => match apply_bulk_values(&mut snapshot.rows[index], &row.values) {
+                    Err((state, message)) => bulk_row_failure(state, message),
+                    Ok(()) => bulk_row_success(row.row_number, None),
+                },
+            },
+            BulkOperation::DeleteRows => match locate_absolute_row(snapshot, row.row_number) {
+                Err((state, message)) => bulk_row_failure(state, message),
+                Ok(index) => {
+                    snapshot.deleted[index] = true;
+                    bulk_row_success(row.row_number, None)
+                }
+            },
+            BulkOperation::Unspecified => unreachable!("unspecified bulk operation rejected above"),
+        };
+        if warn && result.success {
+            bulk_row_warning(&mut result);
+        }
+        results.push(result);
+    }
+    let reply = response(
+        request_id,
+        response::Body::Operation(OperationResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            connection_id,
+            result: None,
+            page: None,
+            status: OperationStatus::Success as i32,
+            affected_rows: None,
+            affected_rows_unavailable: None,
+            output_parameters: Vec::new(),
+            diagnostics: Vec::new(),
+            parameter_rows: Vec::new(),
+            bulk_rows: results,
+        }),
+    );
+    let reply_limit = env_var("MOCK_SIDECAR_BULK_REPLY_LIMIT")
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|limit| *limit > 0)
+        .unwrap_or(MAX_MESSAGE_SIZE);
+    if reply.encoded_len() > reply_limit {
+        return operation(
+            request_id,
+            false,
+            "HY000",
+            "the bulk reply exceeds the 64 MiB message bound",
+            connection_id,
+            None,
+        );
+    }
+    reply
 }
 
 /// Serve one `set_pos` against the statement's static snapshot (ADR 0010
@@ -3528,6 +3917,7 @@ fn operation_with_status(
             output_parameters: Vec::new(),
             diagnostics: mode_diagnostics(status),
             parameter_rows: Vec::new(),
+            bulk_rows: Vec::new(),
         }),
     )
 }
@@ -3596,6 +3986,7 @@ fn affected_rows_operation(request_id: u64, connection_id: u64, affected_rows: u
             output_parameters: Vec::new(),
             diagnostics: Vec::new(),
             parameter_rows: Vec::new(),
+            bulk_rows: Vec::new(),
         }),
     )
 }
@@ -3618,6 +4009,7 @@ fn affected_rows_unavailable_operation(request_id: u64, connection_id: u64) -> R
             output_parameters: Vec::new(),
             diagnostics: Vec::new(),
             parameter_rows: Vec::new(),
+            bulk_rows: Vec::new(),
         }),
     )
 }
@@ -3876,8 +4268,12 @@ impl MockState {
                         // `no-output-parameters` omits the capability so the
                         // unsupported write-back path is testable.
                         supports_output_parameters: mode != "no-output-parameters",
-                        // Only the `set-pos` mode mutates its static snapshot.
-                        supports_set_pos: mode == "set-pos",
+                        // Both `set-pos` and `bulk` mutate the static snapshot;
+                        // `bulk` can withhold set-pos to test the read-only
+                        // effective-bulk-write path (ADR 0040).
+                        supports_set_pos: mode == "set-pos"
+                            || (mode == "bulk" && !env_flag("MOCK_SIDECAR_BULK_NO_SET_POS")),
+                        supports_bulk_operations: mode == "bulk",
                         // Advertised only when a fixture variable opts in.
                         supports_enumeration: enumeration_advertised(),
                         supports_wide_decimal: wide_decimal_advertised(),
@@ -5502,7 +5898,7 @@ impl MockState {
                 }
             },
             request::Body::SetPos(set) => {
-                if mode == "set-pos" {
+                if mode == "set-pos" || mode == "bulk" {
                     set_pos_reply(request_id, &mut session, set)
                 } else {
                     operation(
@@ -5511,6 +5907,20 @@ impl MockState {
                         "HYC00",
                         "SQLSetPos is not supported in this mode",
                         set.connection_id,
+                        None,
+                    )
+                }
+            }
+            request::Body::Bulk(bulk) => {
+                if mode == "bulk" {
+                    bulk_reply(request_id, &mut session, bulk)
+                } else {
+                    operation(
+                        request_id,
+                        false,
+                        "HYC00",
+                        "SQLBulkOperations is not supported in this mode",
+                        bulk.connection_id,
                         None,
                     )
                 }
@@ -5880,7 +6290,7 @@ mod grpc_mode {
     };
 
     /// Every governed operation name the authorization policy can deny.
-    const GOVERNED_OPERATIONS: [&str; 25] = [
+    const GOVERNED_OPERATIONS: [&str; 26] = [
         "connect",
         "prepare",
         "execute",
@@ -5906,6 +6316,7 @@ mod grpc_mode {
         "more_results",
         "enumerate",
         "end_tran",
+        "bulk",
     ];
 
     /// A test policy denying exactly the named governed operations.

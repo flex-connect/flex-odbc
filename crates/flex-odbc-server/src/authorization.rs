@@ -231,6 +231,7 @@ pub(crate) fn request_context<'a>(
         ),
         Some(request::Body::Enumerate(enumerate)) => (id(enumerate.connection_id), None, None),
         Some(request::Body::EndTran(end_tran)) => (id(end_tran.connection_id), None, None),
+        Some(request::Body::Bulk(bulk)) => (id(bulk.connection_id), id(bulk.statement_id), None),
         Some(request::Body::Hello(_))
         | Some(request::Body::AllocEnv(_))
         | Some(request::Body::FreeEnv(_))

@@ -1,6 +1,6 @@
 use flex_odbc_proto::{
-    AttributeResponse, AuthConfigResponse, AuthMethod, DescribeParamResponse, Diagnostic,
-    GetInfoResponse, OperationResponse, OperationStatus, Page, ParameterMetadata,
+    AttributeResponse, AuthConfigResponse, AuthMethod, BulkRowResult, DescribeParamResponse,
+    Diagnostic, GetInfoResponse, OperationResponse, OperationStatus, Page, ParameterMetadata,
     RefreshAuthResponse, Result as ResultMeta, get_info_response,
 };
 
@@ -62,7 +62,15 @@ impl ResponseFactory {
             output_parameters: Vec::new(),
             diagnostics: Vec::new(),
             parameter_rows: Vec::new(),
+            bulk_rows: Vec::new(),
         }
+    }
+
+    /// A successful bulk reply carrying one result per request row.
+    pub fn bulk_success(connection_id: u64, rows: Vec<BulkRowResult>) -> OperationResponse {
+        let mut response = Self::success(connection_id);
+        response.bulk_rows = rows;
+        response
     }
 
     /// A searched DML that matched no rows: no diagnostic and no payload.
@@ -80,6 +88,7 @@ impl ResponseFactory {
             output_parameters: Vec::new(),
             diagnostics: Vec::new(),
             parameter_rows: Vec::new(),
+            bulk_rows: Vec::new(),
         }
     }
 
@@ -97,6 +106,7 @@ impl ResponseFactory {
             output_parameters: Vec::new(),
             diagnostics: Vec::new(),
             parameter_rows: Vec::new(),
+            bulk_rows: Vec::new(),
         }
     }
 

@@ -11,8 +11,9 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use flex_odbc_proto::{
-    AttributeResponse, AttributeScope, AuthConfigRequest, AuthConfigResponse, CancelResponse,
-    ConnectRequest, DescribeParamRequest, DescribeParamResponse, DisconnectRequest, EndTranRequest,
+    AttributeResponse, AttributeScope, AuthConfigRequest, AuthConfigResponse, BulkRequest,
+    CancelResponse, ConnectRequest, DescribeParamRequest, DescribeParamResponse, DisconnectRequest,
+    EndTranRequest,
     EnumerateRequest, EnumerateResponse, ExecDirectRequest, ExecuteRequest, FetchRequest,
     FreeConnectRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
     GetColumnPrivilegesRequest, GetColumnsRequest, GetForeignKeysRequest, GetInfoRequest,
@@ -25,9 +26,9 @@ use flex_odbc_proto::{
 };
 
 use crate::capability::{
-    AttributeBackend, AuthConfigBackend, AuthRefreshBackend, CatalogBackend, ConnectionBackend,
-    EndTranBackend, EnumerationBackend, EnvironmentBackend, InfoBackend, SetPosBackend,
-    StatementBackend, TypeInfoBackend,
+    AttributeBackend, AuthConfigBackend, AuthRefreshBackend, BulkBackend, CatalogBackend,
+    ConnectionBackend, EndTranBackend, EnumerationBackend, EnvironmentBackend, InfoBackend,
+    SetPosBackend, StatementBackend, TypeInfoBackend,
 };
 use crate::service::PROTOCOL_VERSION;
 use crate::session::{CancelToken, SessionFactory, SessionHandler, SessionReply};
@@ -127,6 +128,7 @@ pub struct RouterBuilder {
     attributes: Option<Box<dyn AttributeBackend>>,
     info: Option<Box<dyn InfoBackend>>,
     set_pos: Option<Box<dyn SetPosBackend>>,
+    bulk: Option<Box<dyn BulkBackend>>,
     auth_refresh: Option<Box<dyn AuthRefreshBackend>>,
     enumeration: Option<Box<dyn EnumerationBackend>>,
     auth_config: Option<Box<dyn AuthConfigBackend>>,
@@ -196,6 +198,12 @@ impl RouterBuilder {
         self
     }
 
+    /// Registers the optional bulk-operation backend.
+    pub fn bulk(mut self, backend: impl BulkBackend) -> Self {
+        self.bulk = Some(Box::new(backend));
+        self
+    }
+
     /// Registers the optional authentication refresh backend.
     pub fn auth_refresh(mut self, backend: impl AuthRefreshBackend) -> Self {
         self.auth_refresh = Some(Box::new(backend));
@@ -247,6 +255,7 @@ impl RouterBuilder {
             attributes: self.attributes,
             info: self.info,
             set_pos: self.set_pos,
+            bulk: self.bulk,
             auth_refresh: self.auth_refresh,
             enumeration: self.enumeration,
             auth_config: self.auth_config,
@@ -267,6 +276,7 @@ pub struct Router {
     attributes: Option<Box<dyn AttributeBackend>>,
     info: Option<Box<dyn InfoBackend>>,
     set_pos: Option<Box<dyn SetPosBackend>>,
+    bulk: Option<Box<dyn BulkBackend>>,
     auth_refresh: Option<Box<dyn AuthRefreshBackend>>,
     enumeration: Option<Box<dyn EnumerationBackend>>,
     auth_config: Option<Box<dyn AuthConfigBackend>>,
@@ -290,6 +300,7 @@ impl Router {
             supports_integrated_auth: self.capabilities.supports_integrated_auth,
             supports_bookmarks: self.capabilities.supports_bookmarks,
             supports_set_pos: self.set_pos.is_some(),
+            supports_bulk_operations: self.bulk.is_some(),
             supports_certificate_auth: self.capabilities.supports_certificate_auth,
             supports_enumeration: self.enumeration.is_some(),
             supports_wide_decimal: self.capabilities.supports_wide_decimal,
@@ -327,6 +338,9 @@ impl Router {
         }
         if self.set_pos.is_none() {
             push_unique(&mut names, "SQLSetPos");
+        }
+        if self.bulk.is_none() {
+            push_unique(&mut names, "SQLBulkOperations");
         }
         names
     }
@@ -581,6 +595,13 @@ impl SessionHandler for Router {
                 let reply = match &mut self.set_pos {
                     Some(backend) => backend.set_pos(set_pos),
                     None => unsupported_operation("set_pos"),
+                };
+                (response::Body::Operation(reply), false)
+            }
+            request::Body::Bulk(bulk) => {
+                let reply = match &mut self.bulk {
+                    Some(backend) => backend.bulk(bulk),
+                    None => unsupported_operation("bulk"),
                 };
                 (response::Body::Operation(reply), false)
             }
@@ -899,6 +920,12 @@ impl<B: InfoBackend> InfoBackend for Shared<B> {
 impl<B: SetPosBackend> SetPosBackend for Shared<B> {
     fn set_pos(&mut self, request: SetPosRequest) -> OperationResponse {
         self.lock().set_pos(request)
+    }
+}
+
+impl<B: BulkBackend> BulkBackend for Shared<B> {
+    fn bulk(&mut self, request: BulkRequest) -> OperationResponse {
+        self.lock().bulk(request)
     }
 }
 
