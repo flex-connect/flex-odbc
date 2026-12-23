@@ -386,9 +386,8 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
         return switch (jdbcType) {
             case Types.DECIMAL, Types.NUMERIC -> new WireShape(3, size, fraction);
             case Types.INTEGER -> new WireShape(4, 10, 0);
-            // H2 TINYINT is signed; SQL_TINYINT (-6) is unsigned and the host
-            // validates it as 0..=255, so the signed value keeps SMALLINT.
-            case Types.SMALLINT, Types.TINYINT -> new WireShape(5, 5, 0);
+            case Types.TINYINT -> new WireShape(-6, 3, 0);
+            case Types.SMALLINT -> new WireShape(5, 5, 0);
             case Types.BIGINT -> new WireShape(-5, 19, 0);
             case Types.REAL -> new WireShape(7, 24, 0);
             case Types.FLOAT, Types.DOUBLE -> new WireShape(6, 53, 0);

@@ -205,7 +205,7 @@ impl SqlValue {
 
 pub(super) fn integer_in_range(type_code: i16, value: i64) -> bool {
     match type_code {
-        SQL_TINYINT => (0..=255).contains(&value),
+        SQL_TINYINT => (-128..=255).contains(&value),
         SQL_SMALLINT => i16::try_from(value).is_ok(),
         SQL_INTEGER => i32::try_from(value).is_ok(),
         SQL_BIGINT => true,
@@ -297,8 +297,23 @@ mod tests {
     #[test]
     fn rejects_an_integer_out_of_range_for_its_type() {
         assert!(value_from_cell(&column(4, 0), &cell(value::Kind::Integer(i64::MAX))).is_err());
-        assert!(value_from_cell(&column(-6, 0), &cell(value::Kind::Integer(-1))).is_err());
         assert!(value_from_cell(&column(5, 0), &cell(value::Kind::Integer(40_000))).is_err());
+    }
+
+    #[test]
+    fn tinyint_cell_accepts_the_reference_range() {
+        for integer in [-128_i64, -1, 0, 127, 200, 255] {
+            assert_eq!(
+                value_from_cell(&column(-6, 0), &cell(value::Kind::Integer(integer))),
+                Ok(SqlValue::Integer(integer)),
+                "integer {integer}"
+            );
+        }
+        for integer in [-129_i64, 256] {
+            let error = value_from_cell(&column(-6, 0), &cell(value::Kind::Integer(integer)))
+                .expect_err("out of range");
+            assert_eq!(error.sql_state, "HY000", "integer {integer}");
+        }
     }
 
     #[test]

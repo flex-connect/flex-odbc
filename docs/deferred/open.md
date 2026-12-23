@@ -95,12 +95,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: the GH-runner-only real-TLS tier already recorded (2026-12-07, 2026-12-08) adds…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-end-to-end-30x-no-resend-over-a-real-htt`
 
-### DEF-2026-12-15-java-h2-signed-tinyint-keeps-the-sql-sma — Java H2 signed TINYINT keeps the SQL_SM… — open
-- Function: docs
-- Task: java-signed-tinyint
-- Needed: if an H2 signed `TINYINT` should describe as `SQL_TINYINT` (-6, size 3), the ho…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-java-h2-signed-tinyint-keeps-the-sql-sma`
-
 ### DEF-2026-12-15-sidecar-hello-capability-advertisement-f — Sidecar hello capability advertisement … — open
 - Function: SQLGetInfo
 - Needed: ADR 0028 (`docs/adr/0028-hello-capability-advertisement.md`) is Proposed (PR #869, commit `c5d73bf4`): `HelloRequest.supports_get_info_advertisement = 15`, `HelloResponse.supports_get_info_advertisement = 20`, and `repeated GetInfoValue get_info_values = 21`, keeping the ODBCINST > hello > built-in > connector precedence; owner approval, then the follow-up Slice 1 implementation task.
