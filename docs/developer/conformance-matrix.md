@@ -1,4 +1,4 @@
-# Conformance matrix: the 95 exports
+# Conformance matrix: the 96 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -66,7 +66,7 @@ and this slice's `SQLSetPos` wire operations, `SQLBulkOperations`, and
 `SQLParamData` stay synchronous. `SQLCancel`/`SQLCancelHandle` remain
 out-of-band and complete the worker `HY008`; other statement/connection calls
 not in the reference allowed list are `HY010` while an async operation is in
-flight. `SQLCompleteAsync` is the ANSI-only export (94 exports total); its
+flight. `SQLCompleteAsync` is the ANSI-only export (96 exports total); its
 behavior is in its own row below.
 
 | Export | Host-verified behavior | Test of record |

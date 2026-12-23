@@ -309,13 +309,13 @@ fn connection_get_info() {
         assert_eq!(text_bytes(&bytes), expected);
     }
 
-    // SQL_ASYNC_MODE is a plain SQLUINTEGER (not in the reference's fallback
-    // table); the architect decision returns 0 at 4 bytes.
+    // SQL_ASYNC_MODE is a host-local SQLUINTEGER: statement-level async is
+    // supported (`SQL_AM_STATEMENT` = 2) at 4 bytes.
     let (code, bytes, length) = get_info(dbc, SQL_ASYNC_MODE, 4, false);
     assert_eq!((code, length), (SQL_SUCCESS, 4));
     assert_eq!(
         u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-        0
+        SQL_AM_STATEMENT
     );
 
     // SQL_DRIVER_HDBC is SQLULEN: 0 at 8 bytes on x64 (direct FFI; the DM

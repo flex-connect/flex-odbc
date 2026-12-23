@@ -35,6 +35,7 @@ pub use registry::{
     to_handle,
 };
 pub(crate) use registry::{alloc_env_object, env_object, free_environment_object, is_live};
+pub(crate) use statement::AsyncPoll;
 pub use statement::{
     ColumnFilters, ColumnPrivilegeFilters, DataAtExecutionParameter, DataAtExecutionState,
     DataAtExecutionTarget, ForeignKeyFilters, ParamDataOutcome, ParamDataStep, PrimaryKeyFilters,

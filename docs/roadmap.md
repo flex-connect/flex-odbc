@@ -8,7 +8,7 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 95 entrypoints: environment/connection lifecycle
+- The DLL exports 96 entrypoints: environment/connection lifecycle
   (`SQLSetEnvAttr`/`SQLGetEnvAttr`), connect
   (ANSI/wide), `SQLPrepare(W)`, `SQLExecDirect(W)`, `SQLExecute`,
   `SQLFreeStmt`, `SQLCloseCursor`, `SQLMoreResults`, `SQLFetch`, `SQLGetData`, `SQLNumResultCols`,

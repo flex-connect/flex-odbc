@@ -47,6 +47,13 @@ pub(super) fn guard_with_handle(
     handle: SQLHANDLE,
     body: impl FnOnce() -> SQLRETURN,
 ) -> SQLRETURN {
+    let gate = {
+        let object = handles::from_handle(handle).and_then(handles::get);
+        crate::odbc::async_exec::gate_and_poll(handle_type, object.as_ref())
+    };
+    if let Some(return_code) = gate {
+        return return_code;
+    }
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(return_code) => return_code,
         Err(_) => {

@@ -13,7 +13,8 @@ use crate::odbc::convert::parameter::ParameterArray;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind, ParameterBinding};
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::result_set::{
-    BookmarkMode, CursorType, FetchMode, FetchScratch, ReadState, ResultSet, RowsetPosition,
+    BookmarkMode, CursorType, FetchMode, FetchOrientation, FetchScratch, ReadState, ResultSet,
+    RowsetPosition,
 };
 use crate::odbc::{
     SQL_ATTR_APP_PARAM_DESC, SQL_ATTR_APP_ROW_DESC, SQL_ATTR_IMP_PARAM_DESC, SQL_ATTR_IMP_ROW_DESC,
@@ -654,6 +655,30 @@ pub enum StreamedOrdinal {
     NotIssued,
 }
 
+/// The state of a statement's asynchronous operation, as observed by a poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AsyncPoll {
+    /// No asynchronous operation is in progress.
+    None,
+    /// The worker is still running.
+    Running,
+    /// The worker finished with this return code; the record was cleared.
+    Done(SQLRETURN),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AsyncStatus {
+    running: bool,
+    return_code: SQLRETURN,
+}
+
+/// One statement-level asynchronous operation.
+#[derive(Debug, Clone, Copy)]
+struct AsyncOperation {
+    tag: &'static str,
+    status: AsyncStatus,
+}
+
 pub struct Statement {
     connection: Arc<Connection>,
     /// This statement's registry token.
@@ -706,6 +731,8 @@ pub struct Statement {
     /// Whether an executed statement's cursor was closed, so a later
     /// `SQLBulkOperations` reports `24000` instead of `HY010` (ADR 0040 step 3).
     closed_after_execute: AtomicBool,
+    /// The statement-level asynchronous operation in flight, if any.
+    async_op: Mutex<Option<AsyncOperation>>,
     diags: DiagSink,
 }
 
@@ -731,8 +758,66 @@ impl Statement {
             streamed: Mutex::new(None),
             bulk_position_undefined: AtomicBool::new(false),
             closed_after_execute: AtomicBool::new(false),
+            async_op: Mutex::new(None),
             diags: DiagSink::new(),
         }
+    }
+
+    /// Whether this statement has an asynchronous operation in flight.
+    pub(crate) fn has_async_in_flight(&self) -> bool {
+        lock(&self.async_op).is_some()
+    }
+
+    /// The original function name of the in-flight asynchronous operation.
+    pub(crate) fn async_tag(&self) -> Option<&'static str> {
+        lock(&self.async_op).map(|operation| operation.tag)
+    }
+
+    /// Record the start of an asynchronous operation. Returns false when one
+    /// is already in flight.
+    pub(crate) fn begin_async(&self, tag: &'static str) -> bool {
+        let mut slot = lock(&self.async_op);
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(AsyncOperation {
+            tag,
+            status: AsyncStatus {
+                running: true,
+                return_code: 0,
+            },
+        });
+        true
+    }
+
+    /// Undo [`Self::begin_async`] when the worker could not be started.
+    pub(crate) fn clear_async(&self) {
+        *lock(&self.async_op) = None;
+    }
+
+    /// Record the worker's final return code.
+    pub(crate) fn finish_async(&self, return_code: SQLRETURN) {
+        if let Some(operation) = lock(&self.async_op).as_mut() {
+            operation.status = AsyncStatus {
+                running: false,
+                return_code,
+            };
+        }
+    }
+
+    /// Poll the in-flight asynchronous operation. A completed operation is
+    /// removed on first delivery.
+    pub(crate) fn poll_async(&self) -> AsyncPoll {
+        let mut slot = lock(&self.async_op);
+        let Some(operation) = slot.as_ref() else {
+            return AsyncPoll::None;
+        };
+        if operation.status.running {
+            return AsyncPoll::Running;
+        }
+        let code = operation.status.return_code;
+        *slot = None;
+        AsyncPoll::Done(code)
     }
 
     /// The connection this statement belongs to.
@@ -1984,6 +2069,63 @@ impl Statement {
         {
             result_set.fetch_mode = mode;
         }
+    }
+
+    /// Whether a forward-only fetch of `rowset_size` rows will need a sidecar
+    /// page request after consuming the buffered rows.
+    pub fn forward_fetch_needs_page(&self, rowset_size: usize) -> bool {
+        let state = lock(&self.state);
+        let StmtState::Executed {
+            cursor: Some(result_set),
+            ..
+        } = state.effective()
+        else {
+            return false;
+        };
+        let cursor = &result_set.cursor;
+        if cursor.exhausted || !cursor.page.has_more {
+            return false;
+        }
+        let available = cursor.page.rows.len().saturating_sub(cursor.next_row);
+        if available >= rowset_size {
+            return false;
+        }
+        let remaining_limit = cursor
+            .limit
+            .map(|limit| limit.saturating_sub(cursor.delivered));
+        !remaining_limit.is_some_and(|remaining| remaining <= available)
+    }
+
+    /// Whether a static-cursor fetch in `orientation` will need a sidecar page
+    /// request (rather than a host-local NO_DATA result or a host-built page).
+    pub fn static_fetch_needs_page(
+        &self,
+        orientation: FetchOrientation,
+        rowset_size: usize,
+    ) -> bool {
+        let state = lock(&self.state);
+        let StmtState::Executed {
+            cursor: Some(result_set),
+            ..
+        } = state.effective()
+        else {
+            return false;
+        };
+        if result_set.host_local {
+            return false;
+        }
+        let outcome = crate::odbc::result_set::resolve_orientation(
+            orientation,
+            result_set.cursor.position(),
+            result_set.cursor.previous_rowset_size(),
+            rowset_size,
+            result_set.cursor.last_result_row(),
+        );
+        matches!(
+            outcome,
+            crate::odbc::result_set::OrientationOutcome::Start { start, .. }
+                if result_set.cursor.contains_row(start)
+        )
     }
 }
 

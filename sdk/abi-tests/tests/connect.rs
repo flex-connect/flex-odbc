@@ -2901,6 +2901,11 @@ fn get_functions_through_the_dll() {
         );
         assert_eq!(supported, SQL_TRUE);
         assert_eq!(
+            get_functions(dbc, SQL_API_SQLCOMPLETEASYNC, &mut supported),
+            SQL_SUCCESS
+        );
+        assert_eq!(supported, SQL_TRUE);
+        assert_eq!(
             get_functions(dbc, SQL_API_SQLSETCURSORNAME, &mut supported),
             SQL_SUCCESS
         );
@@ -2931,6 +2936,7 @@ fn get_functions_through_the_dll() {
         assert!(sql_func_exists(&bitmap, SQL_API_SQLDRIVERS));
         assert!(sql_func_exists(&bitmap, SQL_API_SQLCANCEL));
         assert!(sql_func_exists(&bitmap, SQL_API_SQLCANCELHANDLE));
+        assert!(sql_func_exists(&bitmap, SQL_API_SQLCOMPLETEASYNC));
 
         // The ODBC2 array is indexed directly by the function id.
         let mut array = vec![0u16; SQL_API_ALL_FUNCTIONS_SIZE];
@@ -5443,6 +5449,54 @@ fn connection_attributes_through_the_dll() {
             assert_eq!(metadata, 1, "a rejected value leaves the stored one");
         }
 
+        // Connection-scope ASYNC_ENABLE works before connect and sends no
+        // attribute frame.
+        let set_before = frames("request set_attribute");
+        let get_before = frames("request get_attribute");
+        let mut pre_connect_async: u32 = u32::MAX;
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_ASYNC_ENABLE,
+                std::ptr::addr_of_mut!(pre_connect_async).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(pre_connect_async, SQL_ASYNC_ENABLE_OFF as u32);
+        assert_eq!(
+            set_attr(
+                dbc,
+                SQL_ATTR_ASYNC_ENABLE,
+                SQL_ASYNC_ENABLE_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_ASYNC_ENABLE,
+                std::ptr::addr_of_mut!(pre_connect_async).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(pre_connect_async, SQL_ASYNC_ENABLE_ON as u32);
+        assert_eq!(
+            set_attr(
+                dbc,
+                SQL_ATTR_ASYNC_ENABLE,
+                SQL_ASYNC_ENABLE_OFF as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(frames("request set_attribute"), set_before);
+        assert_eq!(frames("request get_attribute"), get_before);
+
         assert_eq!(
             set_attr(dbc, SQL_ATTR_LOGIN_TIMEOUT, 30usize as *mut c_void, 0),
             SQL_SUCCESS
@@ -5736,7 +5790,23 @@ fn connection_attributes_through_the_dll() {
             diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
             *b"HYC00"
         );
-        // A defined but unimplemented attribute is HYC00, not unknown.
+        // SQL_ATTR_ASYNC_ENABLE is host-owned at connection scope: OFF/ON
+        // round-trip at 4 bytes with no attribute frames, and HY024 on any
+        // other value.
+        let mut async_enable: u32 = u32::MAX;
+        let set_before = frames("request set_attribute");
+        let get_before = frames("request get_attribute");
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_ASYNC_ENABLE,
+                std::ptr::addr_of_mut!(async_enable).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(async_enable, SQL_ASYNC_ENABLE_OFF as u32);
         assert_eq!(
             set_attr(
                 dbc,
@@ -5744,11 +5814,70 @@ fn connection_attributes_through_the_dll() {
                 SQL_ASYNC_ENABLE_ON as *mut c_void,
                 0,
             ),
+            SQL_SUCCESS
+        );
+        async_enable = 0;
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_ASYNC_ENABLE,
+                std::ptr::addr_of_mut!(async_enable).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(async_enable, SQL_ASYNC_ENABLE_ON as u32);
+        for invalid in [2usize, usize::MAX] {
+            assert_eq!(
+                set_attr(dbc, SQL_ATTR_ASYNC_ENABLE, invalid as *mut c_void, 0),
+                SQL_ERROR
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HY024"
+            );
+        }
+        assert_eq!(
+            set_attr(
+                dbc,
+                SQL_ATTR_ASYNC_ENABLE,
+                SQL_ASYNC_ENABLE_OFF as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            frames("request set_attribute"),
+            set_before,
+            "host-owned ASYNC_ENABLE set sends no frame"
+        );
+        assert_eq!(
+            frames("request get_attribute"),
+            get_before,
+            "host-owned ASYNC_ENABLE get sends no frame"
+        );
+        // SQL_ATTR_MAX_LENGTH is statement-scoped only (HY092 on connection).
+        for value_ptr in [std::ptr::null_mut(), 3usize as *mut c_void] {
+            assert_eq!(set_attr(dbc, SQL_ATTR_MAX_LENGTH, value_ptr, 0), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HY092"
+            );
+        }
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_MAX_LENGTH,
+                std::ptr::addr_of_mut!(value).cast(),
+                4,
+                &mut length,
+            ),
             SQL_ERROR
         );
         assert_eq!(
             diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
-            *b"HYC00"
+            *b"HY092"
         );
         // An unknown identifier and a statement-only id are HY092.
         for attribute in [9999, SQL_ATTR_QUERY_TIMEOUT] {
@@ -5807,7 +5936,37 @@ fn connection_attributes_through_the_dll() {
         );
 
         // --- Forwarded values survive disconnect; dead flips back ---
+        assert_eq!(
+            set_attr(
+                dbc,
+                SQL_ATTR_ASYNC_ENABLE,
+                SQL_ASYNC_ENABLE_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
         assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        let mut post_disconnect_async: u32 = u32::MAX;
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_ASYNC_ENABLE,
+                std::ptr::addr_of_mut!(post_disconnect_async).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(post_disconnect_async, SQL_ASYNC_ENABLE_ON as u32);
+        assert_eq!(
+            set_attr(
+                dbc,
+                SQL_ATTR_ASYNC_ENABLE,
+                SQL_ASYNC_ENABLE_OFF as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
         assert_eq!(
             get_attr(
                 dbc,

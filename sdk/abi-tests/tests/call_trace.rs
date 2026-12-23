@@ -3956,6 +3956,12 @@ fn call_symbol(
         "SQLBulkOperations" => {
             let _ = bulk_operations(library, stmt, SQL_ADD);
         }
+        "SQLCompleteAsync" => {
+            let complete: Symbol<CompleteAsyncFn> =
+                unsafe { library.get(b"SQLCompleteAsync\0") }.expect("SQLCompleteAsync");
+            let mut async_code: i16 = 0;
+            let _ = unsafe { complete(SQL_HANDLE_STMT, stmt, &mut async_code) };
+        }
         other => panic!("unhandled exported symbol: {other}"),
     }
     cleanup
@@ -3988,7 +3994,7 @@ fn trace_every_exported_entrypoint_writes_one_line_under_its_own_name() {
     fixture.set("TraceFile", &trace_path.display().to_string());
     let library = library();
     let symbols = read_exported_symbols();
-    assert_eq!(symbols.len(), 95, "exported symbol count");
+    assert_eq!(symbols.len(), 96, "exported symbol count");
 
     let main_env = alloc_env(&library);
     assert_eq!(

@@ -5,7 +5,7 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|raw-sql|bench|bench-floor|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|execute-malformed-static-page|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|type-info-fail|type-info-no-result|type-info-no-page|type-info-malformed-page|type-info-malformed-static-page|type-info-wrong-body|type-info-distinct|type-info-static|type-info-extra-column|type-info-warn|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|free-connect-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|disconnect-fail|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//! - `MOCK_SIDECAR_MODE=ok|raw-sql|bench|bench-floor|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|execute-malformed-static-page|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|type-info-fail|type-info-no-result|type-info-no-page|type-info-malformed-page|type-info-malformed-static-page|type-info-wrong-body|type-info-distinct|type-info-static|type-info-extra-column|type-info-warn|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|free-connect-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|disconnect-fail|hang|hang-<operation>|slow|async-hold|async-hold-<operation>|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
 //!
 //! The default is `ok`. `bench` clones a prebuilt `Result` and first `Page`
 //! (and the multi-page remainder) from a process cache keyed by the exact raw
@@ -33,6 +33,17 @@
 //! matching `cancel` is acknowledged with `success` and the held connect then
 //! fails with `HY008`, while a non-matching cancel is rejected with `HY010`.
 //! A second connect while one is held is `HY010` rather than queued.
+//! `async-hold` holds every async-capable operation (`exec_direct`, `prepare`,
+//! `execute`, `more_results`, `fetch`, `describe_param`, and the ten catalog
+//! requests) and `async-hold-<operation>` (for example
+//! `async-hold-exec-direct` or `async-hold-get-tables`) holds only that
+//! operation. A held operation appends `async-hold entered <request-name>` and
+//! `async-hold released <request-name>` to the report; it waits for the path
+//! named by `MOCK_SIDECAR_ASYNC_RELEASE` to exist (5 ms poll) or, when no
+//! release path is set, for `MOCK_SIDECAR_ASYNC_DELAY_MS` (default 500 ms),
+//! with a 10 s safety cap, and a cancel trips the per-call token so the slot
+//! releases promptly. The mode advertises `supports_cancel` like every other
+//! mode.
 //! `cancel-exec-direct`, `cancel-execute`, and `cancel-fetch` advertise
 //! `supports_cancel` and hold the named operation (a direct execute, an execute
 //! of a prepared statement, or a `fetch` after a `has_more` first page). The
@@ -197,7 +208,7 @@ use flex_odbc_proto::{
     auth_material, certificate_auth, get_info_response, get_info_value, request, response,
     set_attribute_request, value,
 };
-use flex_odbc_server::MAX_MESSAGE_SIZE;
+use flex_odbc_server::{CancelToken, MAX_MESSAGE_SIZE};
 use prost::Message as _;
 
 mod handlers;
@@ -4284,15 +4295,111 @@ fn main() {
     grpc_mode::run(&args);
 }
 
+/// The request names an `async-hold` mode may hold: the async-capable
+/// operations from the host specification, using wire names.
+const ASYNC_HOLD_OPERATIONS: [&str; 16] = [
+    "exec_direct",
+    "prepare",
+    "execute",
+    "more_results",
+    "fetch",
+    "describe_param",
+    "get_tables",
+    "get_columns",
+    "get_primary_keys",
+    "get_foreign_keys",
+    "get_statistics",
+    "get_special_columns",
+    "get_procedures",
+    "get_procedure_columns",
+    "get_table_privileges",
+    "get_column_privileges",
+];
+
+/// How often `async-hold` polls for the release file or cancellation.
+const ASYNC_HOLD_POLL: std::time::Duration = std::time::Duration::from_millis(5);
+/// The longest an `async-hold` operation is withheld so teardown cannot hang.
+const ASYNC_HOLD_CAP: std::time::Duration = std::time::Duration::from_secs(10);
+/// The default `async-hold` hold when no release path is configured.
+const ASYNC_HOLD_DEFAULT_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Whether `mode` is `async-hold` or `async-hold-<operation>`. A malformed
+/// suffix still names a mode, but matches no operation.
+fn is_async_hold_mode(mode: &str) -> bool {
+    mode == "async-hold" || mode.starts_with("async-hold-")
+}
+
+/// Whether an `async-hold` mode holds the named wire operation. The mode uses
+/// hyphens (`async-hold-exec-direct`); requests use underscores
+/// (`exec_direct`). Non-async-capable requests are never held.
+fn async_hold_matches(mode: &str, operation: &str) -> bool {
+    if !ASYNC_HOLD_OPERATIONS.contains(&operation) {
+        return false;
+    }
+    if mode == "async-hold" {
+        return true;
+    }
+    mode.strip_prefix("async-hold-")
+        .is_some_and(|named| named.replace('-', "_") == operation)
+}
+
+/// The report line appended when an `async-hold` operation is entered.
+fn async_hold_entered_line(operation: &str) -> String {
+    format!("async-hold entered {operation}")
+}
+
+/// The report line appended when an `async-hold` operation is released.
+fn async_hold_released_line(operation: &str) -> String {
+    format!("async-hold released {operation}")
+}
+
+/// Parse `MOCK_SIDECAR_ASYNC_DELAY_MS`; absent, empty, or invalid uses the
+/// 500 ms default.
+fn async_hold_delay(configured: Option<&str>) -> std::time::Duration {
+    configured
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(std::time::Duration::from_millis)
+        .unwrap_or(ASYNC_HOLD_DEFAULT_DELAY)
+}
+
+/// Wait for an `async-hold` release: the release file when one is configured
+/// (the delay is then ignored), otherwise the delay, bounded by `cap` and
+/// stopped as soon as `cancelled` reports true.
+fn wait_async_hold(
+    release_path: Option<&std::path::Path>,
+    delay: std::time::Duration,
+    cap: std::time::Duration,
+    cancelled: &dyn Fn() -> bool,
+) {
+    let started = std::time::Instant::now();
+    loop {
+        if cancelled() {
+            return;
+        }
+        let released = match release_path {
+            Some(path) => path.exists(),
+            None => started.elapsed() >= delay,
+        };
+        if released || started.elapsed() >= cap {
+            return;
+        }
+        std::thread::sleep(ASYNC_HOLD_POLL);
+    }
+}
+
 /// The per-session mock state.
 struct MockState {
     mode: String,
     session: Session,
     env_live: bool,
     held_connect: Option<(u64, u64)>,
-    /// The request id a `cancel-*` mode last held, so a direct-frame cancel can
-    /// be matched. The gRPC server SDK intercepts cancels first.
+    /// The request id a `cancel-*` or `async-hold*` mode last held, so a
+    /// direct-frame cancel can be matched. The gRPC server SDK intercepts
+    /// cancels first.
     held_operation: Option<u64>,
+    /// The in-flight call's cancellation token, set by the gRPC session while
+    /// dispatching so `async-hold` can release promptly on cancel.
+    cancel_token: Option<CancelToken>,
     hang: HangMode,
     get_info_values: Vec<GetInfoValue>,
 }
@@ -4342,6 +4449,7 @@ impl MockState {
             env_live: false,
             held_connect: None,
             held_operation: None,
+            cancel_token: None,
             hang,
             get_info_values,
         }
@@ -4430,6 +4538,27 @@ impl MockState {
             };
             if hang_here {
                 hold(self.hang);
+            } else if is_async_hold_mode(&mode) {
+                // Hold an async-capable operation until the release file
+                // appears or the bounded fallback elapses, observing the
+                // call's cancellation token so a cancelled hold frees the
+                // session promptly.
+                let operation = request_name(&body);
+                if async_hold_matches(&mode, operation) {
+                    held_operation = Some(request_id);
+                    report_line(&async_hold_entered_line(operation));
+                    let release_path =
+                        env_var("MOCK_SIDECAR_ASYNC_RELEASE").map(std::path::PathBuf::from);
+                    let configured_delay = env_var("MOCK_SIDECAR_ASYNC_DELAY_MS");
+                    let delay = async_hold_delay(configured_delay.as_deref());
+                    let cancelled = || {
+                        self.cancel_token
+                            .as_ref()
+                            .is_some_and(CancelToken::is_cancelled)
+                    };
+                    wait_async_hold(release_path.as_deref(), delay, ASYNC_HOLD_CAP, &cancelled);
+                    report_line(&async_hold_released_line(operation));
+                }
             } else if let Some(operation) = mode.strip_prefix("cancel-") {
                 // Hold the named operation so its cancel can arrive while it is
                 // in flight. The server SDK acknowledges the cancel and answers
@@ -6670,7 +6799,7 @@ impl MockState {
                             }),
                         ),
                     }
-                } else if mode.starts_with("cancel-") {
+                } else if mode.starts_with("cancel-") || is_async_hold_mode(&mode) {
                     if held_operation == Some(cancel.target_request_id) {
                         response(
                             request_id,
@@ -7236,10 +7365,12 @@ mod grpc_mode {
             if self.die_after {
                 std::process::exit(0);
             }
+            self.state.cancel_token = Some(token);
             let dispatch = self.state.dispatch(request);
             if dispatch.die_now {
                 std::process::exit(0);
             }
+            self.state.cancel_token = None;
             if dispatch.skip_reply {
                 // `cancel-hang` holds the connect. The server SDK intercepts
                 // the cancel, so bound the hold and let teardown proceed.
@@ -7301,6 +7432,252 @@ mod tests {
         assert!(raw_sql_advertised("raw-sql"));
         assert!(!raw_sql_advertised("bench"));
         assert!(!raw_sql_advertised(""));
+    }
+
+    #[test]
+    fn async_hold_mode_parser_selects_only_async_capable_operations() {
+        for operation in ASYNC_HOLD_OPERATIONS {
+            assert!(async_hold_matches("async-hold", operation));
+        }
+        assert!(!async_hold_matches("async-hold", "get_info"));
+        assert!(!async_hold_matches("async-hold", "set_attribute"));
+        assert!(!async_hold_matches("async-hold", "connect"));
+        assert!(!async_hold_matches("async-hold", "get_type_info"));
+        for operation in ASYNC_HOLD_OPERATIONS {
+            let mode = format!("async-hold-{}", operation.replace('_', "-"));
+            assert!(async_hold_matches(&mode, operation));
+            assert!(is_async_hold_mode(&mode));
+            for other in ASYNC_HOLD_OPERATIONS {
+                if other != operation {
+                    assert!(!async_hold_matches(&mode, other));
+                }
+            }
+        }
+        assert!(is_async_hold_mode("async-hold"));
+        assert!(!is_async_hold_mode("ok"));
+        assert!(!is_async_hold_mode("async"));
+        assert!(!async_hold_matches("async-hold-bogus", "exec_direct"));
+        assert_eq!(
+            async_hold_entered_line("exec_direct"),
+            "async-hold entered exec_direct"
+        );
+        assert_eq!(
+            async_hold_released_line("get_tables"),
+            "async-hold released get_tables"
+        );
+    }
+
+    #[test]
+    fn async_hold_delay_defaults_to_500_ms() {
+        assert_eq!(
+            async_hold_delay(None),
+            std::time::Duration::from_millis(500)
+        );
+        assert_eq!(
+            async_hold_delay(Some("")),
+            std::time::Duration::from_millis(500)
+        );
+        assert_eq!(
+            async_hold_delay(Some("bogus")),
+            std::time::Duration::from_millis(500)
+        );
+        assert_eq!(
+            async_hold_delay(Some("25")),
+            std::time::Duration::from_millis(25)
+        );
+        assert_eq!(ASYNC_HOLD_CAP, std::time::Duration::from_secs(10));
+        assert_eq!(
+            ASYNC_HOLD_DEFAULT_DELAY,
+            std::time::Duration::from_millis(500)
+        );
+    }
+
+    #[test]
+    fn async_hold_waits_for_delay_fallback_and_cap() {
+        let started = std::time::Instant::now();
+        wait_async_hold(
+            None,
+            std::time::Duration::from_millis(30),
+            std::time::Duration::from_secs(10),
+            &|| false,
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= std::time::Duration::from_millis(20),
+            "{elapsed:?}"
+        );
+        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+
+        let started = std::time::Instant::now();
+        let missing = std::env::temp_dir().join(format!(
+            "flex-odbc-missing-release-{}.marker",
+            std::process::id()
+        ));
+        drop(std::fs::remove_file(&missing));
+        wait_async_hold(
+            Some(&missing),
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_millis(30),
+            &|| false,
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= std::time::Duration::from_millis(20),
+            "{elapsed:?}"
+        );
+        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+    }
+
+    #[test]
+    fn async_hold_release_file_releases_before_delay() {
+        let marker = std::env::temp_dir().join(format!(
+            "flex-odbc-async-release-{}-{}.marker",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |value| value.as_nanos())
+        ));
+        drop(std::fs::remove_file(&marker));
+        let writer_marker = marker.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            std::fs::write(&writer_marker, b"release").expect("write release marker");
+        });
+        let started = std::time::Instant::now();
+        wait_async_hold(
+            Some(&marker),
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_secs(10),
+            &|| false,
+        );
+        let elapsed = started.elapsed();
+        writer.join().expect("release writer");
+        drop(std::fs::remove_file(&marker));
+        assert!(
+            elapsed >= std::time::Duration::from_millis(15),
+            "{elapsed:?}"
+        );
+        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+    }
+
+    #[test]
+    fn async_hold_wait_stops_promptly_on_cancel() {
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let tripper = std::sync::Arc::clone(&cancelled);
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            tripper.store(true, Ordering::SeqCst);
+        });
+        let started = std::time::Instant::now();
+        wait_async_hold(
+            None,
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_secs(10),
+            &|| cancelled.load(Ordering::SeqCst),
+        );
+        thread.join().expect("cancel tripper");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= std::time::Duration::from_millis(10),
+            "{elapsed:?}"
+        );
+        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+    }
+
+    #[test]
+    fn async_hold_dispatch_reports_and_matches_cancel() {
+        let guard = flex_odbc_test_support::EnvGuard::new();
+        let report = std::env::temp_dir().join(format!(
+            "flex-odbc-async-report-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |value| value.as_nanos())
+        ));
+        drop(std::fs::remove_file(&report));
+        guard.set("MOCK_SIDECAR_REPORT", &report);
+        guard.set("MOCK_SIDECAR_ASYNC_DELAY_MS", "0");
+        guard.remove("MOCK_SIDECAR_ASYNC_RELEASE");
+        guard.remove("MOCK_SIDECAR_WITHHOLD_CANCEL");
+
+        let mut state = MockState::new(
+            "async-hold-exec-direct".to_owned(),
+            HangMode::Bounded,
+            Vec::new(),
+        );
+        let hello = transaction_hello(&mut state, false);
+        assert!(hello.supports_cancel);
+        let alloc_env = state.dispatch(transaction_request(
+            1,
+            request::Body::AllocEnv(Default::default()),
+        ));
+        assert!(operation_of(&alloc_env.reply).success);
+        let connection_id = transaction_alloc_connect(&mut state, 2);
+        transaction_connect(&mut state, 3, connection_id);
+
+        let exec = state.dispatch(transaction_request(
+            10,
+            request::Body::ExecDirect(ExecDirectRequest {
+                connection_id,
+                statement_id: 2,
+                query: "select 1".to_owned(),
+                parameters: Vec::new(),
+                static_cursor: false,
+                row_limit: 0,
+                max_rows: 0,
+                max_bytes: 0,
+            }),
+        ));
+        assert!(operation_of(&exec.reply).success);
+        assert_eq!(state.held_operation, Some(10));
+
+        let matching = state.dispatch(transaction_request(
+            11,
+            request::Body::Cancel(flex_odbc_proto::CancelRequest {
+                target_request_id: 10,
+            }),
+        ));
+        let Some(response::Body::Cancel(cancel)) = matching.reply.body else {
+            panic!("expected a cancel reply");
+        };
+        assert!(cancel.accepted);
+        assert!(cancel.success);
+
+        let non_matching = state.dispatch(transaction_request(
+            12,
+            request::Body::Cancel(flex_odbc_proto::CancelRequest {
+                target_request_id: 99,
+            }),
+        ));
+        let Some(response::Body::Cancel(cancel)) = non_matching.reply.body else {
+            panic!("expected a cancel reply");
+        };
+        assert!(!cancel.accepted);
+        assert!(!cancel.success);
+        assert_eq!(cancel.sql_state, "HY010");
+
+        let text = std::fs::read_to_string(&report).expect("read report");
+        drop(std::fs::remove_file(&report));
+        assert!(text.contains("request exec_direct"), "{text}");
+        assert!(text.contains("async-hold entered exec_direct"), "{text}");
+        assert!(text.contains("async-hold released exec_direct"), "{text}");
+
+        // The default `ok` mode still refuses a direct cancel and advertises
+        // `supports_cancel` through hello as before.
+        state.mode = "ok".to_owned();
+        let hello = transaction_hello(&mut state, false);
+        assert!(hello.supports_cancel);
+        let cancel = state.dispatch(transaction_request(
+            13,
+            request::Body::Cancel(flex_odbc_proto::CancelRequest {
+                target_request_id: 99,
+            }),
+        ));
+        let Some(response::Body::Cancel(cancel)) = cancel.reply.body else {
+            panic!("expected a cancel reply");
+        };
+        assert_eq!(cancel.sql_state, "HYC00");
+        guard.remove("MOCK_SIDECAR_ASYNC_DELAY_MS");
     }
 
     #[test]

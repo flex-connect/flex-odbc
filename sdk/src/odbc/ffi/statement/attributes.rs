@@ -1052,6 +1052,11 @@ unsafe fn get_stmt_attr(
                 return SQL_ERROR;
             }
         }
+    } else if attribute == SQL_ATTR_ASYNC_ENABLE {
+        AttributeValue::Integer(
+            stmt.attributes()
+                .effective_async_enable(dbc.attributes().async_enable()),
+        )
     } else if attributes::StatementAttributes::owns(attribute) {
         match stmt.attributes().get(attribute) {
             Ok(value) => value,

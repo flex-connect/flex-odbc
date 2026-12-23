@@ -142,7 +142,14 @@ pub(super) unsafe fn write_row(
     row_diags.set_record_cap(bound_columns.saturating_mul(2).saturating_add(1));
     // SAFETY: forwarded from the caller.
     let outcome = unsafe {
-        result_set.write_bound_row(&row_diags, row, bindings, layout.bookmark, bound_layout)
+        result_set.write_bound_row(
+            &row_diags,
+            row,
+            bindings,
+            layout.bookmark,
+            bound_layout,
+            stmt.attributes().max_length(),
+        )
     };
     let records = row_diags.records();
     let is_row = matches!(outcome, BoundRow::Row(_));
@@ -1938,6 +1945,21 @@ unsafe fn fetch_rowset(
     // A fetch that reaches the cursor clears the undefined-position marker
     // even when it returns SQL_NO_DATA (ADR 0040).
     stmt.clear_bulk_position_undefined();
+    if !contract.is_extended()
+        && crate::odbc::async_exec::should_start(&stmt, &dbc)
+        && match cursor_type {
+            CursorType::ForwardOnly => stmt.forward_fetch_needs_page(plan.rowset_size),
+            CursorType::Static => stmt.static_fetch_needs_page(orientation, plan.rowset_size),
+        }
+    {
+        let handle_bits = statement_handle as usize;
+        let function = crate::odbc::async_exec::current_function().unwrap_or("SQLFetch");
+        return crate::odbc::async_exec::start_worker(&stmt, function, move || {
+            // SAFETY: the handle and arguments forwarded from the caller are
+            // unchanged for the duration of the call.
+            unsafe { fetch_rowset(handle_bits as SQLHSTMT, orientation_code, offset, contract) }
+        });
+    }
     if cursor_type == CursorType::Static {
         // SAFETY: the statement, connection, and environment are live.
         unsafe { fetch_static(&stmt, &dbc, stmt_id, orientation, &plan) }
@@ -2607,30 +2629,18 @@ pub unsafe extern "system" fn SQLGetData(
                 // target the driver selects and `length_or_indicator` is null or
                 // writable, as documented on the export.
                 unsafe {
-                    if interval_precision
-                        == crate::odbc::convert::interval::IntervalPrecision::default()
-                    {
-                        result_set.get_data(
-                            stmt.diags(),
-                            column_number,
+                    result_set.get_data(
+                        stmt.diags(),
+                        column_number,
+                        ParameterReadTarget {
                             target_type,
                             target_value,
                             buffer_length,
                             length_or_indicator,
-                        )
-                    } else {
-                        result_set.get_data_with_interval_precision(
-                            stmt.diags(),
-                            column_number,
-                            ParameterReadTarget {
-                                target_type,
-                                target_value,
-                                buffer_length,
-                                length_or_indicator,
-                            },
-                            interval_precision,
-                        )
-                    }
+                        },
+                        interval_precision,
+                        stmt.attributes().max_length(),
+                    )
                 }
             })
         },

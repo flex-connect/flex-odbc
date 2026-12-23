@@ -13,7 +13,7 @@
 //! unimplemented behavior is `HYC00`, an illegal value is `HY024`, and a stale
 //! or disconnected statement is `SQL_INVALID_HANDLE`.
 
-use flex_odbc::odbc::convert::types::SQL_C_LONG;
+use flex_odbc::odbc::convert::types::{SQL_C_BINARY, SQL_C_LONG, SQL_C_WCHAR};
 use flex_odbc_test_harness::*;
 
 /// The ODBC 2.x bookmark values the SDK constant set does not export.
@@ -842,8 +842,7 @@ fn statement_attributes_forwarded() {
     );
     assert_eq!(get_uinteger(stmt, SQL_ATTR_NOSCAN), (SQL_SUCCESS, 1));
 
-    // USE_BOOKMARKS is host-owned and capability-gated; ASYNC_ENABLE accepts
-    // only the off value.
+    // USE_BOOKMARKS is host-owned and capability-gated.
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
         SQL_SUCCESS
@@ -854,16 +853,6 @@ fn statement_attributes_forwarded() {
         SQL_SUCCESS
     );
     assert_eq!(get_ulen(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
-    assert_eq!(
-        set_attribute(stmt, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON),
-        SQL_ERROR
-    );
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "async on");
-    assert_eq!(
-        set_attribute(stmt, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_OFF),
-        SQL_SUCCESS
-    );
-    assert_eq!(get_uinteger(stmt, SQL_ATTR_ASYNC_ENABLE), (SQL_SUCCESS, 0));
 
     // ENABLE_AUTO_IPD stores 0 and rejects 1.
     assert_eq!(set_attribute(stmt, SQL_ATTR_ENABLE_AUTO_IPD, 1), SQL_ERROR);
@@ -925,21 +914,20 @@ fn statement_attributes_forwarded() {
     );
     assert_eq!(&width[4..], &[0xAA; 4]);
 
-    // The unimplemented attributes reject both set and get.
-    for attribute in [SQL_ATTR_MAX_LENGTH, SQL_ATTR_SIMULATE_CURSOR] {
-        assert_eq!(
-            set_attribute(stmt, attribute, 0),
-            SQL_ERROR,
-            "set {attribute}"
-        );
-        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "unsupported attribute");
-        assert_eq!(
-            get_uinteger(stmt, attribute).0,
-            SQL_ERROR,
-            "get {attribute}"
-        );
-        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "unsupported attribute get");
-    }
+    // The unimplemented attribute rejects both set and get.
+    let attribute = SQL_ATTR_SIMULATE_CURSOR;
+    assert_eq!(
+        set_attribute(stmt, attribute, 0),
+        SQL_ERROR,
+        "set {attribute}"
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "unsupported attribute");
+    assert_eq!(
+        get_uinteger(stmt, attribute).0,
+        SQL_ERROR,
+        "get {attribute}"
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "unsupported attribute get");
 
     // FETCH_BOOKMARK_PTR is host-owned (ADR 0010 decision 12): always
     // settable and read back as the raw pointer value.
@@ -1017,7 +1005,6 @@ fn statement_attributes_forwarded() {
     for (attribute, value) in [
         (SQL_ATTR_NOSCAN, 2),
         (SQL_ATTR_USE_BOOKMARKS, 99),
-        (SQL_ATTR_ASYNC_ENABLE, 2),
         (SQL_ATTR_ENABLE_AUTO_IPD, 2),
     ] {
         assert_eq!(
@@ -1038,6 +1025,581 @@ fn statement_attributes_forwarded() {
     assert_eq!(disconnect(dbc), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// `SQL_ATTR_MAX_LENGTH` is host-owned: round-trip width, the pre-conversion
+/// source-byte cap on `SQLGetData`, continuations, target changes, rows, bind
+/// targets, and the unaffected families.
+#[test]
+fn statement_attributes_max_length() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+
+    // Default 0, any-value round-trip at SQLULEN width, connection scope HY092.
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_LENGTH), (SQL_SUCCESS, 0));
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 5_000_000_000),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_ulen(stmt, SQL_ATTR_MAX_LENGTH),
+        (SQL_SUCCESS, 5_000_000_000)
+    );
+    let mut width = [0xAAu8; 8];
+    let mut width_length: SQLINTEGER = 0;
+    // SAFETY: the statement handle is live and the buffer is 8 writable bytes.
+    let width_code = unsafe {
+        SQLGetStmtAttr(
+            stmt,
+            SQL_ATTR_MAX_LENGTH,
+            width.as_mut_ptr().cast(),
+            width.len() as SQLINTEGER,
+            &mut width_length,
+        )
+    };
+    assert_eq!(width_code, SQL_SUCCESS);
+    assert_eq!(u64::from_ne_bytes(width), 5_000_000_000u64);
+    assert_eq!(
+        set_connection_attribute(dbc, SQL_ATTR_MAX_LENGTH, 3),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY092", "max length connection set");
+    assert_eq!(
+        get_connection_uinteger(dbc, SQL_ATTR_MAX_LENGTH).0,
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY092", "max length connection get");
+
+    let set_before = report_count(&sidecar.reported(), "request set_attribute");
+    let get_before = report_count(&sidecar.reported(), "request get_attribute");
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 3), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_LENGTH), (SQL_SUCCESS, 3));
+    assert_eq!(
+        report_count(&sidecar.reported(), "request set_attribute"),
+        set_before
+    );
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_attribute"),
+        get_before
+    );
+
+    const NAME_QUERY: &[u8] = b"select name from customers order by customer_id\0";
+    let exec_query = |stmt: SQLHSTMT, query: &[u8]| {
+        let mut text = query.to_vec();
+        assert_eq!(
+            exec_direct(stmt, Some(text.as_mut_slice()), NTS),
+            SQL_SUCCESS,
+            "execute: {}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+    };
+
+    // A cursor-open set succeeds without a substitution; the value persists
+    // across cursor close and SQL_UNBIND and applies to the next result.
+    exec_query(stmt, NAME_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 3),
+        SQL_SUCCESS,
+        "a cursor-open set is not a substituted option"
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_LENGTH), (SQL_SUCCESS, 3));
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!((code, indicator), (SQL_SUCCESS, 3));
+    assert_eq!(&bytes[..4], b"Ali\0");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(free_stmt(stmt, SQL_UNBIND), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_LENGTH), (SQL_SUCCESS, 3));
+
+    // C_WCHAR target on a character source: truncation happens in source
+    // UTF-8 bytes before conversion; the indicator is the attribute value.
+    exec_query(stmt, NAME_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_WCHAR, 32);
+    assert_eq!((code, indicator), (SQL_SUCCESS, 3));
+    let units: Vec<u16> = bytes[..6]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    assert_eq!(String::from_utf16_lossy(&units), "Ali");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // C_BINARY target on a character source gets the truncated source value's
+    // canonical UTF-16LE image (the column is SQL_WVARCHAR).
+    exec_query(stmt, NAME_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_BINARY, 16);
+    assert_eq!((code, indicator), (SQL_SUCCESS, 3));
+    assert_eq!(&bytes[..6], &[b'A', 0, b'l', 0, b'i', 0]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // Continuation uses the cached truncated value; a later attribute change
+    // must not re-truncate it. The continuation indicator is the remaining length.
+    exec_query(stmt, NAME_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_CHAR, 2);
+    assert_eq!((code, indicator), (SQL_SUCCESS_WITH_INFO, 3));
+    assert_eq!(&bytes[..2], b"A\0");
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "partial max length");
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 1), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_CHAR, 16);
+    assert_eq!((code, indicator), (SQL_SUCCESS, 2));
+    assert_eq!(&bytes[..3], b"li\0");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // A target change keeps the first call's cap and does not re-truncate with
+    // the changed attribute.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 3), SQL_SUCCESS);
+    exec_query(stmt, NAME_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_CHAR, 2);
+    assert_eq!((code, indicator), (SQL_SUCCESS_WITH_INFO, 3));
+    assert_eq!(&bytes[..2], b"A\0");
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "01004",
+        "partial before target change",
+    );
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 1), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_WCHAR, 32);
+    assert_eq!((code, indicator), (SQL_SUCCESS, 3));
+    let units: Vec<u16> = bytes[..6]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    assert_eq!(String::from_utf16_lossy(&units), "Ali");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // A new row resets the read and reads the current attribute; each row is
+    // truncated independently.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 2), SQL_SUCCESS);
+    exec_query(stmt, NAME_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!((code, indicator), (SQL_SUCCESS, 2));
+    assert_eq!(&bytes[..3], b"Al\0");
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 3), SQL_SUCCESS);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!((code, indicator), (SQL_SUCCESS, 3));
+    assert_eq!(&bytes[..4], b"Bob\0");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // Both a max-length cut and a too-small buffer warn 01004 with the
+    // attribute indicator; no cut warns with the normal converted length.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 3), SQL_SUCCESS);
+    exec_query(stmt, NAME_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_CHAR, 2);
+    assert_eq!((code, indicator), (SQL_SUCCESS_WITH_INFO, 3));
+    assert_eq!(&bytes[..2], b"A\0");
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "max cut and small buffer");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 5), SQL_SUCCESS);
+    exec_query(stmt, NAME_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_CHAR, 2);
+    assert_eq!((code, indicator), (SQL_SUCCESS_WITH_INFO, 5));
+    assert_eq!(&bytes[..2], b"A\0");
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "small buffer only");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // 0 is unlimited.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 0), SQL_SUCCESS);
+    exec_query(stmt, NAME_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!((code, indicator), (SQL_SUCCESS, 5));
+    assert_eq!(&bytes[..6], b"Alice\0");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // UTF-8 boundary: truncation keeps the longest valid prefix within N bytes.
+    const EMOJI_QUERY: &str = "select 'ab😀cd' as pair_text";
+    let wide: Vec<u16> = EMOJI_QUERY.encode_utf16().collect();
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 5), SQL_SUCCESS);
+    assert_eq!(
+        exec_direct_w(stmt, &wide, NTS),
+        SQL_SUCCESS,
+        "execute emoji query: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_WCHAR, 32);
+    assert_eq!((code, indicator), (SQL_SUCCESS, 5));
+    let units: Vec<u16> = bytes[..4]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    assert_eq!(String::from_utf16_lossy(&units), "ab");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 6), SQL_SUCCESS);
+    assert_eq!(exec_direct_w(stmt, &wide, NTS), SQL_SUCCESS);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_WCHAR, 32);
+    assert_eq!((code, indicator), (SQL_SUCCESS, 6));
+    let units: Vec<u16> = bytes[..8]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    assert_eq!(String::from_utf16_lossy(&units), "ab😀");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // Binary source: first N raw bytes; short source unaffected.
+    const BINARY_QUERY: &[u8] = b"select cast(0x0001ff as varbinary(3)) as bin_value\0";
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 2), SQL_SUCCESS);
+    exec_query(stmt, BINARY_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_BINARY, 16);
+    assert_eq!((code, indicator), (SQL_SUCCESS, 2));
+    assert_eq!(&bytes[..2], &[0x00, 0x01]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 5), SQL_SUCCESS);
+    exec_query(stmt, BINARY_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_BINARY, 16);
+    assert_eq!((code, indicator), (SQL_SUCCESS, 3));
+    assert_eq!(&bytes[..3], &[0x00, 0x01, 0xff]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // Numeric and date sources are unaffected by a tiny cap.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 2), SQL_SUCCESS);
+    const DECIMAL_QUERY: &[u8] = b"select credit_limit from customers order by customer_id\0";
+    exec_query(stmt, DECIMAL_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_CHAR, 32);
+    assert_eq!((code, indicator), (SQL_SUCCESS, 7));
+    assert_eq!(&bytes[..7], b"5000.00");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    const DATE_QUERY: &[u8] = b"select created_at from customers order by customer_id\0";
+    exec_query(stmt, DATE_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(code, SQL_SUCCESS);
+    assert!(indicator > 2, "the timestamp is not capped: {indicator}");
+    assert!(bytes.starts_with(b"2023-01-15"), "{:?}", &bytes[..10]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // SQLBindCol / SQLFetch applies the cap per row, indicator-only bindings
+    // report the truncated length, a too-small bound buffer warns 01004, and a
+    // fixed C target ignores BufferLength and the cap.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 3), SQL_SUCCESS);
+    let mut buffer = [0xAAu8; 16];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        unsafe {
+            SQLBindCol(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as SQLLEN,
+                &mut indicator,
+            )
+        },
+        SQL_SUCCESS
+    );
+    exec_query(stmt, NAME_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 3);
+    assert_eq!(&buffer[..4], b"Ali\0");
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 3);
+    assert_eq!(&buffer[..4], b"Bob\0");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    let mut small = [0xAAu8; 2];
+    let mut small_indicator: SQLLEN = 0;
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 4), SQL_SUCCESS);
+    assert_eq!(
+        unsafe {
+            SQLBindCol(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                small.as_mut_ptr().cast(),
+                small.len() as SQLLEN,
+                &mut small_indicator,
+            )
+        },
+        SQL_SUCCESS
+    );
+    exec_query(stmt, NAME_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS_WITH_INFO);
+    assert_eq!(small_indicator, 4);
+    assert_eq!(&small, b"A\0");
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "bound small buffer");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    let mut indicator_only: SQLLEN = 0;
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 3), SQL_SUCCESS);
+    assert_eq!(
+        unsafe {
+            SQLBindCol(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                std::ptr::null_mut(),
+                16,
+                &mut indicator_only,
+            )
+        },
+        SQL_SUCCESS
+    );
+    exec_query(stmt, NAME_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator_only, 3);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    let mut fixed: i32 = 0;
+    let mut fixed_indicator: SQLLEN = 0;
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 1), SQL_SUCCESS);
+    const ID_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
+    assert_eq!(
+        unsafe {
+            SQLBindCol(
+                stmt,
+                1,
+                SQL_C_LONG,
+                std::ptr::addr_of_mut!(fixed).cast(),
+                1,
+                &mut fixed_indicator,
+            )
+        },
+        SQL_SUCCESS
+    );
+    exec_query(stmt, ID_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(fixed, 1);
+    assert_eq!(fixed_indicator, 4);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // SQLFetchScroll also truncates each row.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 3), SQL_SUCCESS);
+    let mut scroll = [0xAAu8; 16];
+    let mut scroll_indicator: SQLLEN = 0;
+    assert_eq!(
+        unsafe {
+            SQLBindCol(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                scroll.as_mut_ptr().cast(),
+                scroll.len() as SQLLEN,
+                &mut scroll_indicator,
+            )
+        },
+        SQL_SUCCESS
+    );
+    exec_query(stmt, NAME_QUERY);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+    assert_eq!(scroll_indicator, 3);
+    assert_eq!(&scroll[..4], b"Ali\0");
+
+    free_statement_connection(env, dbc, stmt);
+}
+
+/// `SQL_ATTR_ASYNC_ENABLE` is host-owned at statement and connection scope:
+/// OFF/ON only, 4-byte output, effective inheritance and override, and no
+/// sidecar frame.
+#[test]
+fn statement_attributes_async_enable() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+    let other = new_statement(dbc);
+
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_OFF as SQLUINTEGER)
+    );
+    assert_eq!(
+        get_connection_uinteger(dbc, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_OFF as SQLUINTEGER)
+    );
+    let set_before = report_count(&sidecar.reported(), "request set_attribute");
+    let get_before = report_count(&sidecar.reported(), "request get_attribute");
+
+    // Statement override inherits from the connection and overrides both ways.
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_ON as SQLUINTEGER)
+    );
+    assert_eq!(
+        get_uinteger(other, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_OFF as SQLUINTEGER)
+    );
+    assert_eq!(
+        set_connection_attribute(dbc, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_connection_uinteger(dbc, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_ON as SQLUINTEGER)
+    );
+    assert_eq!(
+        get_uinteger(other, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_ON as SQLUINTEGER)
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_OFF),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_OFF as SQLUINTEGER)
+    );
+    assert_eq!(
+        set_connection_attribute(dbc, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_OFF),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_uinteger(other, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_OFF as SQLUINTEGER)
+    );
+
+    // Invalid values are HY024 and leave the stored value unchanged.
+    for invalid in [2, -1] {
+        assert_eq!(
+            set_attribute(stmt, SQL_ATTR_ASYNC_ENABLE, invalid),
+            SQL_ERROR,
+            "statement async enable {invalid}"
+        );
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "invalid statement async");
+        assert_eq!(
+            get_uinteger(stmt, SQL_ATTR_ASYNC_ENABLE),
+            (SQL_SUCCESS, SQL_ASYNC_ENABLE_OFF as SQLUINTEGER)
+        );
+        assert_eq!(
+            set_connection_attribute(dbc, SQL_ATTR_ASYNC_ENABLE, invalid),
+            SQL_ERROR,
+            "connection async enable {invalid}"
+        );
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY024", "invalid connection async");
+        assert_eq!(
+            get_connection_uinteger(dbc, SQL_ATTR_ASYNC_ENABLE),
+            (SQL_SUCCESS, SQL_ASYNC_ENABLE_OFF as SQLUINTEGER)
+        );
+    }
+
+    // 4-byte SQLUINTEGER output at both scopes: the upper sentinel survives.
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_connection_attribute(dbc, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON),
+        SQL_SUCCESS
+    );
+    let mut stmt_width = [0xAAu8; 8];
+    let mut stmt_length: SQLINTEGER = 0;
+    assert_eq!(
+        unsafe {
+            SQLGetStmtAttr(
+                stmt,
+                SQL_ATTR_ASYNC_ENABLE,
+                stmt_width.as_mut_ptr().cast(),
+                stmt_width.len() as SQLINTEGER,
+                &mut stmt_length,
+            )
+        },
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        u32::from_ne_bytes(stmt_width[..4].try_into().expect("four bytes")),
+        SQL_ASYNC_ENABLE_ON as u32
+    );
+    assert_eq!(&stmt_width[4..], &[0xAA; 4]);
+    let mut dbc_width = [0xAAu8; 8];
+    let mut dbc_length: SQLINTEGER = 0;
+    assert_eq!(
+        unsafe {
+            SQLGetConnectAttr(
+                dbc,
+                SQL_ATTR_ASYNC_ENABLE,
+                dbc_width.as_mut_ptr().cast(),
+                dbc_width.len() as SQLINTEGER,
+                &mut dbc_length,
+            )
+        },
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        u32::from_ne_bytes(dbc_width[..4].try_into().expect("four bytes")),
+        SQL_ASYNC_ENABLE_ON as u32
+    );
+    assert_eq!(&dbc_width[4..], &[0xAA; 4]);
+
+    assert_eq!(
+        report_count(&sidecar.reported(), "request set_attribute"),
+        set_before
+    );
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_attribute"),
+        get_before
+    );
+
+    // Connection storage works before connect and after disconnect.
+    assert_eq!(free_handle(SQL_HANDLE_STMT, other), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(
+        get_connection_uinteger(dbc, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_ON as SQLUINTEGER)
+    );
+    assert_eq!(
+        set_connection_attribute(dbc, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_OFF),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_connection_uinteger(dbc, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_OFF as SQLUINTEGER)
+    );
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        set_connection_attribute(dbc, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_connection_uinteger(dbc, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_ON as SQLUINTEGER)
+    );
+    connect_dbc(dbc);
+    assert_eq!(
+        get_connection_uinteger(dbc, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_ON as SQLUINTEGER)
+    );
+    let inherited = new_statement(dbc);
+    assert_eq!(
+        get_uinteger(inherited, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_ON as SQLUINTEGER)
+    );
+    free_statement_connection(env, dbc, inherited);
 }
 
 /// `SQL_ATTR_METADATA_ID` statement/connection inheritance and override: a
@@ -1266,6 +1828,20 @@ fn statement_attributes_forwarded_are_reported() {
         SQL_SUCCESS_WITH_INFO
     );
     assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 0));
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_LENGTH, 4), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_LENGTH), (SQL_SUCCESS, 4));
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_ON as SQLUINTEGER)
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_OFF),
+        SQL_SUCCESS
+    );
     assert_eq!(
         report_count(&sidecar.reported(), "request set_attribute"),
         set_before
@@ -1273,6 +1849,18 @@ fn statement_attributes_forwarded_are_reported() {
     assert_eq!(
         report_count(&sidecar.reported(), "request get_attribute"),
         get_before
+    );
+    // SQL_ASYNC_MODE is host-local: no get_info frame.
+    let get_info_before = report_count(&sidecar.reported(), "request get_info");
+    let (info_code, info_buffer, _) = get_info(dbc, SQL_ASYNC_MODE, 4, false);
+    assert_eq!(info_code, SQL_SUCCESS);
+    assert_eq!(
+        u32::from_ne_bytes(info_buffer[..4].try_into().expect("four bytes")),
+        SQL_AM_STATEMENT
+    );
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_info"),
+        get_info_before
     );
 
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
