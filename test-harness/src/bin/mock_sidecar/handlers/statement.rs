@@ -347,6 +347,7 @@ pub(crate) fn modeled_query(query: &str) -> bool {
         || normalized
             .contains("select name from customers where cast(customer_id as varchar(10)) = cast(")
         || normalized == "select n from many_rows"
+        || normalized == WIDE_ROW_QUERY
         || normalized == UNKNOWN_NULLABILITY_QUERY
 }
 

@@ -20,6 +20,8 @@ const NAME_QUERY: &[u8] = b"select name from customers order by customer_id\0";
 const NULL_QUERY: &[u8] =
     b"select cast(null as int) as nullable_value from customers order by customer_id\0";
 const MANY_QUERY: &[u8] = b"select n from many_rows\0";
+const WIDE_ROW_QUERY: &[u8] = b"select c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20 from wide_row\0";
+const CUSTOMER_ID_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 
 const SQL_DIAG_COLUMN_NUMBER: SQLSMALLINT = -1247;
 const SQL_DIAG_ROW_NUMBER: SQLSMALLINT = -1248;
@@ -514,6 +516,185 @@ fn fetch_scroll_large_rowset_mixed_outcomes() {
         (10..=20).collect::<Vec<SQLLEN>>()
     );
     assert_all_columns_are_unassociated(stmt, 11);
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// The per-row scratch sink holds every bound column's record plus `01S01`
+/// for one row (`bound_columns = 20`, cap 41 = `2 * 20 + 1`). Nineteen columns
+/// truncate fractionally (`01S07`) and the last rejects the date target
+/// (`07006`), so the row has 20 records before the copy; under the default
+/// 16-record cap the warnings would have been evicted before the copy.
+#[test]
+fn extended_fetch_twenty_bound_columns_keep_the_row_group() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    execute(stmt, WIDE_ROW_QUERY);
+    let mut longs = [0i32; 19];
+    let mut date = [0u8; 6];
+    let mut indicators = [0isize; 20];
+    let (warning_indicators, date_indicator) = indicators.split_at_mut(19);
+    for (offset, (long, indicator)) in longs.iter_mut().zip(warning_indicators).enumerate() {
+        assert_eq!(
+            bind(
+                stmt,
+                (offset + 1) as SQLUSMALLINT,
+                SQL_C_SLONG,
+                std::ptr::from_mut(long).cast(),
+                0,
+                std::ptr::from_mut(indicator),
+            ),
+            SQL_SUCCESS
+        );
+    }
+    assert_eq!(
+        bind(
+            stmt,
+            20,
+            SQL_C_TYPE_DATE,
+            date.as_mut_ptr().cast(),
+            0,
+            std::ptr::from_mut(&mut date_indicator[0]),
+        ),
+        SQL_SUCCESS
+    );
+
+    let mut row_count: SQLULEN = 0;
+    let mut status = [SQL_ROW_NOROW; 1];
+    assert_eq!(
+        extended_fetch(stmt, &mut row_count, &mut status),
+        SQL_SUCCESS_WITH_INFO,
+        "diagnostics: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(row_count, 1);
+    assert_eq!(status, [SQL_ROW_ERROR]);
+    assert_eq!(get_diag_field(SQL_HANDLE_STMT, stmt).1, 21);
+    let mut expected_states = vec!["07006".to_owned(), "01S01".to_owned()];
+    expected_states.extend((0..19).map(|_| "01S07".to_owned()));
+    assert_eq!(sql_states(SQL_HANDLE_STMT, stmt), expected_states);
+    assert_eq!(diag_row_numbers(stmt, 21), vec![1; 21]);
+    assert_all_columns_are_unassociated(stmt, 21);
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// A whole-function bound-row failure (`BoundRow::FunctionError`) is not a
+/// row group: `SQLFetchScroll` leaves `SQL_DIAG_ROW_NUMBER` and
+/// `SQL_DIAG_COLUMN_NUMBER` at `-1`.
+#[test]
+fn fetch_scroll_function_error_keeps_no_row_number() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_mode("exec-malformed-cell");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    execute(stmt, CUSTOMER_ID_QUERY);
+    let mut data = [0i32; 1];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            data.as_mut_ptr().cast(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_NEXT, 0),
+        SQL_ERROR,
+        "diagnostics: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        diagnostics(SQL_HANDLE_STMT, stmt),
+        "HY000: [Flex Connect][flex-odbc]column \"customer_id\": SQL type 4 does not accept the cell carries text"
+    );
+    assert_eq!(get_diag_field(SQL_HANDLE_STMT, stmt).1, 1);
+    let (row_return, row) = diag_integer::<SQLLEN>(stmt, 1, SQL_DIAG_ROW_NUMBER);
+    assert_eq!(row_return, SQL_SUCCESS);
+    assert_eq!(row, -1);
+    let (column_return, column) = diag_integer::<SQLINTEGER>(stmt, 1, SQL_DIAG_COLUMN_NUMBER);
+    assert_eq!(column_return, SQL_SUCCESS);
+    assert_eq!(column, -1);
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// The same whole-function failure through `SQLExtendedFetch` posts no
+/// `01S01` row group and keeps both row and column numbers at `-1`.
+#[test]
+fn extended_fetch_function_error_keeps_no_row_number() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_mode("exec-malformed-cell");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    execute(stmt, CUSTOMER_ID_QUERY);
+    let mut data = [0i32; 1];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            data.as_mut_ptr().cast(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+
+    let mut row_count: SQLULEN = 0;
+    let mut status = [SQL_ROW_NOROW; 1];
+    assert_eq!(
+        extended_fetch(stmt, &mut row_count, &mut status),
+        SQL_ERROR,
+        "diagnostics: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        diagnostics(SQL_HANDLE_STMT, stmt),
+        "HY000: [Flex Connect][flex-odbc]column \"customer_id\": SQL type 4 does not accept the cell carries text"
+    );
+    assert_eq!(get_diag_field(SQL_HANDLE_STMT, stmt).1, 1);
+    assert_eq!(sql_states(SQL_HANDLE_STMT, stmt), ["HY000"]);
+    let (row_return, row) = diag_integer::<SQLLEN>(stmt, 1, SQL_DIAG_ROW_NUMBER);
+    assert_eq!(row_return, SQL_SUCCESS);
+    assert_eq!(row, -1);
+    let (column_return, column) = diag_integer::<SQLINTEGER>(stmt, 1, SQL_DIAG_COLUMN_NUMBER);
+    assert_eq!(column_return, SQL_SUCCESS);
+    assert_eq!(column, -1);
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
