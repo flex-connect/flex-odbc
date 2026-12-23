@@ -17,6 +17,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+# build-dev-bundle.ps1 has its own -SelfTest switch; dot-sourcing it binds its
+# parameters into this scope and would overwrite $SelfTest with $false.
+$selfTestRequested = [bool]$SelfTest
+
 . (Join-Path $PSScriptRoot 'build-dev-bundle.ps1')
 . (Join-Path $PSScriptRoot 'harness-invocation.ps1')
 
@@ -252,7 +256,7 @@ function Invoke-TestDevBundleSelfTest {
     return @($results)
 }
 
-if ($SelfTest) {
+if ($selfTestRequested) {
     $selfTestResults = @(Invoke-TestDevBundleSelfTest -RepoRoot $RepoRoot `
             -ScriptPath (Join-Path $PSScriptRoot 'test-dev-bundle.ps1'))
     $selfTestFailed = 0
