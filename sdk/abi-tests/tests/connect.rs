@@ -70,7 +70,7 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
 
         let mut state = [0u8; 6];
         let mut native_error: i32 = 0;
-        let mut message = [0u8; 64];
+        let mut message = [0u8; 128];
         let mut length: i16 = 0;
         assert_eq!(
             get_diag_rec(

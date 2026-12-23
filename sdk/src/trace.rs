@@ -659,8 +659,18 @@ mod tests {
         // text is never logged.
         let sink = crate::odbc::diag::DiagSink::new();
         assert_eq!(crate::odbc::ffi::trace::first_sqlstate(&sink), None);
-        sink.push("01004", 0, "SENTINEL_MESSAGE_TEXT");
-        sink.push("HY000", 0, "second record");
+        sink.push(
+            crate::odbc::diag::Severity::Warning,
+            "01004",
+            0,
+            "SENTINEL_MESSAGE_TEXT",
+        );
+        sink.push(
+            crate::odbc::diag::Severity::Warning,
+            "01000",
+            0,
+            "second record",
+        );
         let state = crate::odbc::ffi::trace::first_sqlstate(&sink);
         assert_eq!(state.as_deref(), Some("01004"));
         let line = format_call_line(

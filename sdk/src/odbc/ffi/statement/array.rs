@@ -12,7 +12,7 @@ use crate::odbc::convert::parameter::{
     ArrayConvertError, ArrayParameterValues, AssembledArrayValues, ParameterArray,
 };
 use crate::odbc::descriptor::Descriptor;
-use crate::odbc::diag::DiagRecord;
+use crate::odbc::diag::{DiagOrigin, DiagRecord, Severity};
 use crate::odbc::handles::{DataAtExecutionParameter, DataAtExecutionState, DataAtExecutionTarget};
 
 /// The parameter-array context of one execute.
@@ -374,17 +374,21 @@ pub(super) fn handle_array_reply(
     {
         return_code = SQL_SUCCESS_WITH_INFO;
     }
-    if let Some(state) = output_warning {
-        stmt.diags()
-            .push(state, 0, conversion_warning_message(state));
-        return SQL_SUCCESS_WITH_INFO;
-    }
-    if let Some(state) = parameter_warning {
-        stmt.diags()
-            .push(state, 0, conversion_warning_message(state));
-        return SQL_SUCCESS_WITH_INFO;
+    if let Some(state) = output_warning.or(parameter_warning) {
+        return push_array_warning(stmt, state);
     }
     return_code
+}
+
+/// Post an array output-parameter warning and return `SQL_SUCCESS_WITH_INFO`.
+fn push_array_warning(stmt: &handles::Statement, state: &'static str) -> SQLRETURN {
+    stmt.diags().push(
+        Severity::Warning,
+        state,
+        0,
+        conversion_warning_message(state),
+    );
+    SQL_SUCCESS_WITH_INFO
 }
 
 /// Post a per-set output-parameter conversion error and return `SQL_ERROR`.
@@ -463,10 +467,16 @@ fn post_row_diagnostics(stmt: &handles::Statement, validated: &[ValidatedRow]) {
                 } else {
                     row.row.sql_state.as_str()
                 };
+                let severity = if state.starts_with("01") || is_warning {
+                    Severity::Warning
+                } else {
+                    Severity::Error
+                };
                 let mut record = DiagRecord::new(state, 0, row.row.error_message.clone());
                 record.row_number = row_number;
                 record.column_number = SQL_COLUMN_NUMBER_UNKNOWN;
-                stmt.diags().push_record(record);
+                record.origin = DiagOrigin::Sidecar;
+                stmt.diags().push_record(severity, record);
             }
             continue;
         }
@@ -489,6 +499,12 @@ fn post_row_diagnostics(stmt: &handles::Statement, validated: &[ValidatedRow]) {
             } else {
                 diagnostic.message.clone()
             };
+            let severity =
+                if state.starts_with("01") || row.status == OperationStatus::SuccessWithInfo {
+                    Severity::Warning
+                } else {
+                    Severity::Error
+                };
             let mut record = DiagRecord::new(state, diagnostic.native_error, message);
             record.row_number = row_number;
             record.column_number = if diagnostic.column_number > 0 {
@@ -501,7 +517,8 @@ fn post_row_diagnostics(stmt: &handles::Statement, validated: &[ValidatedRow]) {
             } else {
                 Some(diagnostic.class_origin.clone())
             };
-            stmt.diags().push_record(record);
+            record.origin = DiagOrigin::Sidecar;
+            stmt.diags().push_record(severity, record);
         }
     }
 }

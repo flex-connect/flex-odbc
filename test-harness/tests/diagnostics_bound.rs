@@ -44,8 +44,8 @@ fn diagnostics_bound() {
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "the oversized message");
 
     // Read the stored message with a buffer larger than the bound. The stored
-    // message is bounded to 4 KiB, so this returns SQL_SUCCESS and reports
-    // 4,096.
+    // message is bounded to 4 KiB and the read-time prefix adds 25 bytes, so
+    // this returns SQL_SUCCESS and reports 4,121.
     let mut state = [0u8; 6];
     let mut native_error: SQLINTEGER = 0;
     let mut message = vec![0u8; 8192];
@@ -63,11 +63,19 @@ fn diagnostics_bound() {
             &mut length,
         )
     };
-    assert_eq!(code, SQL_SUCCESS, "the stored message fits the 4 KiB bound");
-    assert_eq!(length, 4096, "the message is truncated to 4 KiB");
+    let prefix = b"[Flex Connect][flex-odbc]";
+    assert_eq!(
+        code, SQL_SUCCESS,
+        "the stored message plus the prefix fits the 4 KiB bound"
+    );
+    assert_eq!(
+        length, 4121,
+        "the message is truncated to 4 KiB plus prefix"
+    );
     assert_eq!(&state[..5], b"HY000");
-    assert!(message[..4096].iter().all(|byte| *byte == b'x'));
-    assert_eq!(message[4096], 0);
+    assert_eq!(&message[..prefix.len()], prefix);
+    assert!(message[prefix.len()..4121].iter().all(|byte| *byte == b'x'));
+    assert_eq!(message[4121], 0);
 
     // The failed call is per-request; the statement and session stay usable.
     let mut ok = b"select customer_id from customers order by customer_id\0".to_vec();

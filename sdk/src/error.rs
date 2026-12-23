@@ -527,8 +527,9 @@ pub(crate) fn bound_diagnostic_message(message: &str) -> String {
 impl IpcError {
     /// Whether the peer rejected the client's authentication material.
     ///
-    /// Call sites that post `08001` for a transport failure after
-    /// establishment use `08S01` instead when this is true.
+    /// The connect functions report an auth rejection as `08001`
+    /// (`SqlState::UnableToConnect`); the remaining established-handle caller
+    /// (`SQLSetEnvAttr`) reports `08S01` (`SqlState::CommunicationLinkFailure`).
     pub fn is_auth_failure(&self) -> bool {
         matches!(self, Self::Unauthenticated)
     }

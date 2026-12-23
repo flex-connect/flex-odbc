@@ -1,10 +1,11 @@
 //! SDK conformance: `SQLExtendedFetch` row diagnostics (ADR 0010 decision 7).
 //!
 //! The golden replay covers the captured outcomes, but a SQL Server capture
-//! cannot express the diagnostic ordering this entrypoint defines: each
-//! warning or failed row starts its diagnostic group with `01S01` (Error in
-//! row), and a per-row warning is `SQL_ROW_SUCCESS` in the status array while
-//! an all-error rowset is `SQL_SUCCESS_WITH_INFO`.
+//! cannot express the diagnostic ordering this entrypoint defines: a warning
+//! row opens its diagnostic group with `01S01` (Error in row), a failed row
+//! puts its error record before `01S01`, and a per-row warning is
+//! `SQL_ROW_SUCCESS` in the status array while an all-error rowset is
+//! `SQL_SUCCESS_WITH_INFO`.
 
 #![allow(clippy::too_many_lines)]
 
@@ -96,7 +97,7 @@ fn sql_states(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> Vec<String> {
 }
 
 #[test]
-fn statement_extended_fetch_warning_row_is_status_success() {
+fn extended_fetch_warning_group_starts_with_01s01() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
@@ -147,7 +148,7 @@ fn statement_extended_fetch_warning_row_is_status_success() {
 }
 
 #[test]
-fn statement_extended_fetch_all_error_rows_warn_with_row_groups() {
+fn extended_fetch_row_error_record_precedes_01s01() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
@@ -186,9 +187,11 @@ fn statement_extended_fetch_all_error_rows_warn_with_row_groups() {
     );
     assert_eq!(row_count, 2);
     assert_eq!(status, [SQL_ROW_ERROR, SQL_ROW_ERROR]);
+    // Each failed row's error record precedes its `01S01` group marker, and
+    // the sink's rank insertion keeps every error before every warning.
     assert_eq!(
         sql_states(SQL_HANDLE_STMT, stmt),
-        ["01S01", "22002", "01S01", "22002"]
+        ["22002", "22002", "01S01", "01S01"]
     );
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");

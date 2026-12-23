@@ -803,7 +803,8 @@ unsafe fn set_stmt_attr(
             return match attributes::set_row_bind_type(&ard, value_pointer as isize) {
                 Ok(AttributeSet::Applied) => SQL_SUCCESS,
                 Ok(AttributeSet::Substituted(message)) => {
-                    stmt.diags().push(SqlState::OptionValueChanged, 0, message);
+                    stmt.diags()
+                        .push(Severity::Warning, SqlState::OptionValueChanged, 0, message);
                     SQL_SUCCESS_WITH_INFO
                 }
                 Err(error) => set_attribute_error(stmt.diags(), &error),
@@ -874,7 +875,8 @@ unsafe fn set_stmt_attr(
     ) {
         Ok(AttributeSet::Applied) => SQL_SUCCESS,
         Ok(AttributeSet::Substituted(message)) => {
-            stmt.diags().push(SqlState::OptionValueChanged, 0, message);
+            stmt.diags()
+                .push(Severity::Warning, SqlState::OptionValueChanged, 0, message);
             SQL_SUCCESS_WITH_INFO
         }
         Err(error) => set_attribute_error(stmt.diags(), &error),

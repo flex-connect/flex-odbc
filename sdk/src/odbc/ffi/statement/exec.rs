@@ -270,13 +270,21 @@ fn install_execute_success(
             }
         };
     if let Some(state) = output_warning {
-        stmt.diags()
-            .push(state, 0, conversion_warning_message(state));
+        stmt.diags().push(
+            Severity::Warning,
+            state,
+            0,
+            conversion_warning_message(state),
+        );
         return SQL_SUCCESS_WITH_INFO;
     }
     if let Some(state) = parameter_warning {
-        stmt.diags()
-            .push(state, 0, conversion_warning_message(state));
+        stmt.diags().push(
+            Severity::Warning,
+            state,
+            0,
+            conversion_warning_message(state),
+        );
         return SQL_SUCCESS_WITH_INFO;
     }
     return_code

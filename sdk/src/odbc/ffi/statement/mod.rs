@@ -25,7 +25,7 @@ use crate::odbc::descriptor::{
     DescriptorSetError, NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding, ParameterMetadata,
     is_header_field, set_field_value_kind,
 };
-use crate::odbc::diag::{STRING_TRUNCATED_MESSAGE, SqlState};
+use crate::odbc::diag::{STRING_TRUNCATED_MESSAGE, Severity, SqlState};
 use crate::odbc::error::{OdbcError, SqlOk};
 use crate::odbc::handles::{self, WireStmtId};
 use crate::odbc::parameters;

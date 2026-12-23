@@ -441,8 +441,15 @@ Pinned bytes (`wire.rs`; coder adds):
   `class_origin: Option<String>` (or equivalent; empty = absent).
 - Reply mapping: when `diagnostics` is non-empty it replaces the single
   fallback record and is appended in list order; when empty, the existing
-  `sql_state`/`error_message` fallback is used. The host caps the retained
-  records at `MAX_RECORDS = 16`, evicting the oldest.
+  `sql_state`/`error_message` fallback is used. Superseded by D4 in
+  `docs/test-specs/phase-10/diagnostic-completeness.md`: the host caps the
+  retained records at `MAX_RECORDS = 16`, inserts by rank (error, class 02,
+  warning, stable within a rank), evicts the newest warning before any error,
+  and never downgrades `SQL_ERROR`. Diagnostic message text is prefixed per D6
+  (`[Flex Connect][flex-odbc]` for host records,
+  `[Flex Connect][flex-odbc][<SQL_DBMS_NAME>]` for sidecar records when
+  `SQL_DBMS_NAME` is cached), and ANSI diagnostic text truncates on whole
+  characters.
 - Return-code precedence: `push` must not downgrade an existing `SQL_ERROR` to
   `SQL_SUCCESS_WITH_INFO`. A reply with `status = ERROR` (or `success = false`)
   plus diagnostics returns `SQL_ERROR`; a `SUCCESS_WITH_INFO` reply returns
@@ -481,7 +488,7 @@ Pinned bytes (`wire.rs`; coder adds):
 | --- | --- | --- |
 | pinned bytes | three tests above | exact bytes |
 | unit | `push` after `set(error)` keeps `SQL_ERROR` | last return code unchanged |
-| unit | multi-record order oldest-first; 17th evicts the oldest | order, length 16 |
+| unit | multi-record order within a rank oldest-first; 17th evicts the newest warning before any error (all-error FIFO keeps the newest 16); rank order error/class 02/warning; `SQL_ERROR` preserved | order, length 16 (D4 in `diagnostic-completeness.md`) |
 | unit | `SQL_DIAG_ROW_NUMBER`/`COLUMN_NUMBER` zero → -1 | -1 |
 | unit | class origin derivation `IM001`→`ODBC 3.0`; `HY000`/`HYT00`→`ISO 9075` (ADR 0035; the host currently returns `ODBC 3.0` pending the implementation follow-up); `01S02`/`42S02`/`22003`→`ISO 9075`; explicit passthrough | exact strings |
 | SDK conformance | `MOCK_SIDECAR_DIAGNOSTIC_MULTI=1`: warning reply with `01004`, `01S07`, `01S02` | `SQLGetDiagRec` 1..=3 in order; native/row/column via `SQLGetDiagField`; class origin `ISO 9075` for all three (class `01`) |
