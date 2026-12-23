@@ -530,6 +530,20 @@ pub(crate) fn legacy_connect(
     mode: &str,
     session: &mut Session,
 ) -> Response {
+    if mode == "connect-fail-once" && !session.connect_fail_once_used {
+        session.connect_fail_once_used = true;
+        let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "28000".to_owned());
+        let message =
+            env_var("MOCK_SIDECAR_MESSAGE").unwrap_or_else(|| "mock connection failure".to_owned());
+        return operation(
+            request_id,
+            false,
+            &state,
+            &message,
+            connect.connection_id,
+            None,
+        );
+    }
     let should_fail = mode == "fail" || connect.connection_string.contains("FAIL");
     if should_fail {
         let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());

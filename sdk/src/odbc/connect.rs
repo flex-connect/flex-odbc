@@ -40,6 +40,8 @@ pub(in crate::odbc) use super::setup_glue::plan_connect;
 #[cfg(windows)]
 pub use super::setup_glue::{HostConnectionTester, HostEnumerator};
 
+use super::setup_glue::{RetryPromptOutcome, retry_prompt};
+
 /// What the completion mode decided before the connection is opened.
 pub(in crate::odbc) enum ConnectPlan {
     /// Forward the application string and echo the phase-3a completion.
@@ -48,6 +50,121 @@ pub(in crate::odbc) enum ConnectPlan {
     Completed(String),
     /// The user cancelled a prompt.
     Cancel,
+}
+
+/// The shared `SQLDriverConnect` flow outcome, used by ANSI and wide.
+pub(in crate::odbc) enum DriverConnectOutcome {
+    /// The user cancelled a prompt (`SQL_NO_DATA`, no diagnostic, no output).
+    Cancelled,
+    /// A prompt/host failure that posts its own diagnostic.
+    Failed(OdbcError),
+    /// The connect attempt finished; `echo` is `Some` only on success, when the
+    /// entrypoint writes the `OutConnectionString`.
+    Connection {
+        return_code: SQLRETURN,
+        echo: Option<String>,
+    },
+}
+
+/// The structured result of the initial raw connect attempt.
+struct DriverConnectAttempt {
+    return_code: SQLRETURN,
+    completed: Option<String>,
+    reply_state: Option<String>,
+    password_capable: bool,
+}
+
+impl DriverConnectAttempt {
+    fn failed(return_code: SQLRETURN) -> Self {
+        Self {
+            return_code,
+            completed: None,
+            reply_state: None,
+            password_capable: false,
+        }
+    }
+}
+
+/// Run the completion-mode plan, the connect attempt, the optional `28000`
+/// retry prompt, and the echo computation used by both `SQLDriverConnect`
+/// entrypoints.
+pub(in crate::odbc) fn driver_connect(
+    dbc: &Connection,
+    connection_string: &str,
+    driver_completion: SQLUSMALLINT,
+    window_handle: SQLHWND,
+) -> DriverConnectOutcome {
+    let plan = match plan_connect(dbc, connection_string, driver_completion, window_handle) {
+        Ok(plan) => plan,
+        Err(error) => return DriverConnectOutcome::Failed(error),
+    };
+    let allow_interactive = crate::oauth::interactive::interactive_allowed(driver_completion);
+    let prompted = matches!(plan, ConnectPlan::Completed(_));
+    let (return_code, completed, reply_state, password_capable) = match plan {
+        ConnectPlan::Cancel => return DriverConnectOutcome::Cancelled,
+        ConnectPlan::Raw => {
+            let attempt = connect_attempt(dbc, connection_string, allow_interactive);
+            (
+                attempt.return_code,
+                attempt.completed,
+                attempt.reply_state,
+                attempt.password_capable,
+            )
+        }
+        ConnectPlan::Completed(completed) => {
+            update_server_name(dbc, &completed);
+            let return_code = connect_forwarded(dbc, &completed, allow_interactive);
+            (return_code, Some(completed), None, false)
+        }
+    };
+    if is_connect_success(return_code) {
+        let echo_source = completed.as_deref().unwrap_or(connection_string);
+        let echo = auth::echo_connection_string(&ConnectionString::parse_lenient(echo_source));
+        return DriverConnectOutcome::Connection {
+            return_code,
+            echo: Some(echo),
+        };
+    }
+
+    if !prompted
+        && matches!(
+            driver_completion,
+            SQL_DRIVER_COMPLETE | SQL_DRIVER_COMPLETE_REQUIRED
+        )
+        && reply_state.as_deref() == Some(auth::STATE_AUTHORIZATION)
+        && password_capable
+    {
+        match retry_prompt(dbc, connection_string, driver_completion, window_handle) {
+            Ok(RetryPromptOutcome::NotApplicable) => {}
+            Ok(RetryPromptOutcome::Cancelled) => return DriverConnectOutcome::Cancelled,
+            Ok(RetryPromptOutcome::Completed(retry_string)) => {
+                update_server_name(dbc, &retry_string);
+                let retry_code = connect_forwarded_rebinding(dbc, &retry_string, allow_interactive);
+                if !is_connect_success(retry_code) {
+                    return DriverConnectOutcome::Connection {
+                        return_code: retry_code,
+                        echo: None,
+                    };
+                }
+                let echo =
+                    auth::echo_connection_string(&ConnectionString::parse_lenient(&retry_string));
+                return DriverConnectOutcome::Connection {
+                    return_code: retry_code,
+                    echo: Some(echo),
+                };
+            }
+            Err(error) => return DriverConnectOutcome::Failed(error),
+        }
+    }
+
+    DriverConnectOutcome::Connection {
+        return_code,
+        echo: None,
+    }
+}
+
+fn is_connect_success(return_code: SQLRETURN) -> bool {
+    matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO)
 }
 
 /// Open the data source on an allocated connection object.
@@ -61,10 +178,21 @@ pub(in crate::odbc) fn connect(
     connection_string: &str,
     allow_interactive: bool,
 ) -> (SQLRETURN, Option<String>) {
+    let attempt = connect_attempt(dbc, connection_string, allow_interactive);
+    (attempt.return_code, attempt.completed)
+}
+
+/// As [`connect`], keeping the connect reply SQLSTATE and password capability
+/// for the `28000` retry decision.
+fn connect_attempt(
+    dbc: &Connection,
+    connection_string: &str,
+    allow_interactive: bool,
+) -> DriverConnectAttempt {
     record_connection_identity(dbc, connection_string);
     let location = resolve_connection_location(connection_string);
     if let Some(return_code) = connect_precheck_for_location(dbc, &location) {
-        return (return_code, None);
+        return DriverConnectAttempt::failed(return_code);
     }
 
     if connection_string.trim().is_empty() {
@@ -73,7 +201,7 @@ pub(in crate::odbc) fn connect(
             0,
             "The connection string is empty",
         );
-        return (SQL_ERROR, None);
+        return DriverConnectAttempt::failed(SQL_ERROR);
     }
 
     let completed = super::setup_glue::resolved_connection_string(connection_string);
@@ -81,8 +209,15 @@ pub(in crate::odbc) fn connect(
     if completed.is_some() {
         update_server_name(dbc, forwarded);
     }
-    let return_code = connect_forwarded(dbc, forwarded, allow_interactive);
-    (return_code, completed)
+    let login_deadline = dbc.attributes().login_timeout();
+    let attempt =
+        connect_forwarded_attempt(dbc, forwarded, allow_interactive, login_deadline, false);
+    DriverConnectAttempt {
+        return_code: attempt.return_code,
+        completed,
+        reply_state: attempt.reply_state,
+        password_capable: attempt.password_capable,
+    }
 }
 
 /// Resolve a connection string's driver key to a registry location.
@@ -371,6 +506,23 @@ pub(crate) fn alloc_connect_with_deadline(
     }
 }
 
+/// The structured result of one `connect` exchange.
+struct ConnectAttemptState {
+    return_code: SQLRETURN,
+    reply_state: Option<String>,
+    password_capable: bool,
+}
+
+impl ConnectAttemptState {
+    fn failed(return_code: SQLRETURN) -> Self {
+        Self {
+            return_code,
+            reply_state: None,
+            password_capable: false,
+        }
+    }
+}
+
 /// Send a `connect` request with the final connection string.
 ///
 /// The credential family is inferred from the completed string. When the
@@ -388,6 +540,17 @@ pub(in crate::odbc) fn connect_forwarded(
     connect_forwarded_with_deadline(dbc, forwarded, allow_interactive, login_deadline)
 }
 
+/// Retry after a prompted `28000`: force a fresh sidecar binding so
+/// `bind_connection` and `replay_pre_connect_attributes` run again.
+fn connect_forwarded_rebinding(
+    dbc: &Connection,
+    forwarded: &str,
+    allow_interactive: bool,
+) -> SQLRETURN {
+    let login_deadline = dbc.attributes().login_timeout();
+    connect_forwarded_attempt(dbc, forwarded, allow_interactive, login_deadline, true).return_code
+}
+
 /// The `connect` exchange bounded by `login_deadline` instead of the DBC's
 /// `SQL_ATTR_LOGIN_TIMEOUT`.
 ///
@@ -400,17 +563,33 @@ fn connect_forwarded_with_deadline(
     allow_interactive: bool,
     login_deadline: Option<Duration>,
 ) -> SQLRETURN {
+    connect_forwarded_attempt(dbc, forwarded, allow_interactive, login_deadline, false).return_code
+}
+
+fn connect_forwarded_attempt(
+    dbc: &Connection,
+    forwarded: &str,
+    allow_interactive: bool,
+    login_deadline: Option<Duration>,
+    force_rebind: bool,
+) -> ConnectAttemptState {
     // A connect attempt starts from the autocommit-ON mirror; only a
     // successful replay can move it, and a failed connect resets it to On
     // unless the replay outcome was unknown (ADR 0036).
     dbc.attributes().reset_autocommit();
-    let return_code = connect_forwarded_inner(dbc, forwarded, allow_interactive, login_deadline);
-    if !matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO)
+    let result = connect_forwarded_inner(
+        dbc,
+        forwarded,
+        allow_interactive,
+        login_deadline,
+        force_rebind,
+    );
+    if !matches!(result.return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO)
         && dbc.attributes().autocommit() != AutocommitMirror::Unknown
     {
         dbc.attributes().reset_autocommit();
     }
-    return_code
+    result
 }
 
 fn connect_forwarded_inner(
@@ -418,26 +597,40 @@ fn connect_forwarded_inner(
     forwarded: &str,
     allow_interactive: bool,
     login_deadline: Option<Duration>,
-) -> SQLRETURN {
+    force_rebind: bool,
+) -> ConnectAttemptState {
+    match connect_forwarded_inner_result(
+        dbc,
+        forwarded,
+        allow_interactive,
+        login_deadline,
+        force_rebind,
+    ) {
+        Ok(result) => result,
+        Err(return_code) => ConnectAttemptState::failed(return_code),
+    }
+}
+
+fn connect_forwarded_inner_result(
+    dbc: &Connection,
+    forwarded: &str,
+    allow_interactive: bool,
+    login_deadline: Option<Duration>,
+    force_rebind: bool,
+) -> Result<ConnectAttemptState, SQLRETURN> {
     let env = dbc.env().clone();
     let location = resolve_connection_location(forwarded);
-    let target_session = match session_for_connect(dbc, &env, &location) {
-        Ok(session) => session,
-        Err(return_code) => return return_code,
-    };
+    let target_session = session_for_connect(dbc, &env, &location)?;
     // An idle-closed channel is reopened before its capability bits are read
     // and before the connect frames are sent. A failed reopen is the
     // establish-time classification on this entrypoint.
-    if let Err(return_code) = ensure_connect_sidecar(dbc, &env, &target_session, login_deadline) {
-        return return_code;
-    }
+    ensure_connect_sidecar(dbc, &env, &target_session, login_deadline)?;
     let current_session = env.session_for_dbc(dbc);
-    let reusing_binding =
-        Arc::ptr_eq(&current_session, &target_session) && dbc.connection_id().get() != 0;
-    if !reusing_binding
-        && let Err(return_code) = bind_connection(dbc, &env, &target_session, login_deadline)
-    {
-        return return_code;
+    let reusing_binding = !force_rebind
+        && Arc::ptr_eq(&current_session, &target_session)
+        && dbc.connection_id().get() != 0;
+    if !reusing_binding {
+        bind_connection(dbc, &env, &target_session, login_deadline)?;
     }
     let capabilities = target_session.auth_capabilities();
     dbc.clear_oauth2_cache_key();
@@ -455,7 +648,7 @@ fn connect_forwarded_inner(
         Err(error) => {
             dbc.diags()
                 .set(SqlState::DriverDoesNotSupportFunction, 0, error.to_string());
-            return SQL_ERROR;
+            return Err(SQL_ERROR);
         }
     };
     let wire_connection = ConnectionString::parse_lenient(forwarded);
@@ -464,7 +657,7 @@ fn connect_forwarded_inner(
             Ok(family) => family,
             Err(error) => {
                 dbc.diags().set(error.sql_state, 0, error.message);
-                return SQL_ERROR;
+                return Err(SQL_ERROR);
             }
         },
         None => auth::Family::Anonymous,
@@ -476,37 +669,48 @@ fn connect_forwarded_inner(
         inferred,
     };
     let selection =
-        match resolve_auth_selection(dbc, &env, capabilities, &input, login_deadline, cancel) {
-            Ok(selection) => selection,
-            Err(return_code) => return return_code,
-        };
-    let connect_auth = match build_connect_auth(
+        resolve_auth_selection(dbc, &env, capabilities, &input, login_deadline, cancel)?;
+    let password_capable = is_password_capable_family(inferred)
+        && matches!(
+            &selection,
+            auth::Selection::Family(family) if is_password_capable_family(*family)
+        );
+    let connect_auth = build_connect_auth(
         dbc,
         &env,
         capabilities,
         selection,
         parsed.as_ref(),
         allow_interactive,
-    ) {
-        Ok(auth) => auth,
-        Err(return_code) => return return_code,
-    };
+    )?;
 
     // A cancel during the host-side consent or token wait abandons the connect
     // here: no `connect` request is sent (ADR 0009 decision 11).
     if cancel.is_cancelled() {
         dbc.diags()
             .set(SqlState::OperationCanceled, 0, "Operation canceled");
-        return SQL_ERROR;
+        return Err(SQL_ERROR);
     }
 
-    send_connect(
+    let sent = send_connect(
         dbc,
         &env,
         &wire_connection,
         connect_auth,
         login_deadline,
         dialect_override,
+    );
+    Ok(ConnectAttemptState {
+        return_code: sent.return_code,
+        reply_state: sent.reply_state,
+        password_capable,
+    })
+}
+
+fn is_password_capable_family(family: auth::Family) -> bool {
+    matches!(
+        family,
+        auth::Family::Basic | auth::Family::UidOnly | auth::Family::Anonymous
     )
 }
 
@@ -965,6 +1169,11 @@ fn build_connect_auth(
     Ok((auth, cache_key, refresh_context))
 }
 
+struct SendConnectResult {
+    return_code: SQLRETURN,
+    reply_state: Option<String>,
+}
+
 /// Send the `connect` request and record the connected and auth state.
 fn send_connect(
     dbc: &Connection,
@@ -973,7 +1182,7 @@ fn send_connect(
     connect_auth: ConnectAuth,
     login_deadline: Option<Duration>,
     dialect_override: Option<SqlDialect>,
-) -> SQLRETURN {
+) -> SendConnectResult {
     let (auth, cache_key, refresh_context) = connect_auth;
     let wire_string = auth::wire_connection_string(wire_connection, auth.is_some());
     let session = env.session_for_dbc(dbc);
@@ -1016,7 +1225,10 @@ fn send_connect(
             } else {
                 SqlOk::Success
             };
-            finish_dbc(dbc.diags(), env, dbc, Ok(outcome))
+            SendConnectResult {
+                return_code: finish_dbc(dbc.diags(), env, dbc, Ok(outcome)),
+                reply_state: None,
+            }
         }
         Ok(response::Body::Operation(operation)) => {
             // A token the sidecar rejected must not be served from the cache
@@ -1026,12 +1238,21 @@ fn send_connect(
             {
                 crate::oauth::cache::TokenCache::global().evict(&key);
             }
-            handle_operation(dbc.diags(), &operation)
+            let reply_state =
+                (!operation.sql_state.is_empty()).then(|| operation.sql_state.clone());
+            let return_code = handle_operation(dbc.diags(), &operation);
+            SendConnectResult {
+                return_code,
+                reply_state,
+            }
         }
         Ok(_) => {
             dbc.diags()
                 .unexpected_reply(SqlState::UnableToConnect, "connect");
-            SQL_ERROR
+            SendConnectResult {
+                return_code: SQL_ERROR,
+                reply_state: None,
+            }
         }
         Err(error) => {
             let transport_state = if error.is_auth_failure() {
@@ -1039,17 +1260,20 @@ fn send_connect(
             } else {
                 SqlState::UnableToConnect
             };
-            finish_dbc(
-                dbc.diags(),
-                env,
-                dbc,
-                Err(request_failure(
-                    error,
-                    SqlState::TimeoutExpired,
-                    transport_state,
-                    "",
-                )),
-            )
+            SendConnectResult {
+                return_code: finish_dbc(
+                    dbc.diags(),
+                    env,
+                    dbc,
+                    Err(request_failure(
+                        error,
+                        SqlState::TimeoutExpired,
+                        transport_state,
+                        "",
+                    )),
+                ),
+                reply_state: None,
+            }
         }
     }
 }

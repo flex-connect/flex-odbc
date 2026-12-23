@@ -5773,3 +5773,130 @@ fn connection_attributes_through_the_dll() {
     env_guard.remove("MOCK_SIDECAR_MODE");
     env_guard.remove("MOCK_SIDECAR_SQLSTATE");
 }
+
+// -------------------------------------------------------------------------
+// ADR 0039 headless credential-prompt coverage
+//
+// The ABI DLL is built without `test-seams`, so none of these calls may open
+// a dialog. They pin NOPROMPT passthrough, COMPLETE with a complete string,
+// the unconditional null-window IM008, and COMPLETE's no-schema 28000 path.
+// -------------------------------------------------------------------------
+
+const SQL_DRIVER_COMPLETE: u16 = 1;
+
+fn driver_connect_complete(
+    library: &Library,
+    dbc: SqlHandle,
+    window: SqlHandle,
+    text: &str,
+) -> (SqlReturn, [u8; 512]) {
+    let connect: Symbol<DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let mut input = text.as_bytes().to_vec();
+    input.push(0);
+    let mut output = [0u8; 512];
+    let mut length: i16 = 0;
+    let return_code = unsafe {
+        connect(
+            dbc,
+            window,
+            input.as_mut_ptr(),
+            SQL_NTS_LEN,
+            output.as_mut_ptr(),
+            output.len() as i16,
+            &mut length,
+            SQL_DRIVER_COMPLETE,
+        )
+    };
+    (return_code, output)
+}
+
+#[test]
+fn driver_connect_noprompt_uid_without_pwd_28000_no_prompt() {
+    with_mock_env("fail", &[("MOCK_SIDECAR_SQLSTATE", "28000")], |library| {
+        let handles = alloc_pair(library);
+        let return_code = driver_connect(library, handles.dbc, "Server=db;UID=user;");
+        assert_eq!(return_code, SQL_ERROR);
+        let get_diag_rec: Symbol<GetDiagRecFn> =
+            unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, handles.dbc),
+            *b"28000"
+        );
+        free_pair(library, &handles);
+    });
+}
+
+#[test]
+fn driver_connect_complete_complete_string_connects_no_dialog() {
+    with_mock(|library| {
+        let handles = alloc_pair(library);
+        let (return_code, _) = driver_connect_complete(
+            library,
+            handles.dbc,
+            1234usize as SqlHandle,
+            "Server=db;UID=user;PWD=secret;",
+        );
+        assert_eq!(
+            return_code, SQL_SUCCESS,
+            "a complete string must connect without a dialog"
+        );
+        let get_diag_rec: Symbol<GetDiagRecFn> =
+            unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+        assert_eq!(
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_DBC, handles.dbc),
+            SQL_NO_DATA
+        );
+        free_pair(library, &handles);
+    });
+}
+
+#[test]
+fn driver_connect_complete_null_window_im008() {
+    with_mock(|library| {
+        let handles = alloc_pair(library);
+        let (return_code, output) = driver_connect_complete(
+            library,
+            handles.dbc,
+            std::ptr::null_mut(),
+            "Server=db;UID=user;PWD=secret;",
+        );
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(
+            output.iter().all(|byte| *byte == 0),
+            "the null-window failure wrote an output string"
+        );
+        let get_diag_rec: Symbol<GetDiagRecFn> =
+            unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, handles.dbc),
+            *b"IM008"
+        );
+        free_pair(library, &handles);
+    });
+}
+
+#[test]
+fn driver_connect_complete_28000_no_schema_returns_28000() {
+    with_mock_env("fail", &[("MOCK_SIDECAR_SQLSTATE", "28000")], |library| {
+        let handles = alloc_pair(library);
+        let (return_code, output) = driver_connect_complete(
+            library,
+            handles.dbc,
+            1234usize as SqlHandle,
+            "Server=db;UID=user;PWD=wrong;",
+        );
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(
+            output.iter().all(|byte| *byte == 0),
+            "the 28000 failure wrote an output string"
+        );
+        let get_diag_rec: Symbol<GetDiagRecFn> =
+            unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, handles.dbc),
+            *b"28000"
+        );
+        free_pair(library, &handles);
+    });
+}

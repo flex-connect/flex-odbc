@@ -19,15 +19,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flex_odbc::config::DriverConfig;
 use flex_odbc::odbc::auth::{
-    ScriptedBrowser, ScriptedTransport, install_scripted_browser, install_scripted_transport,
-    take_scripted_browser, take_scripted_transport,
+    ScriptedBrowser, ScriptedDeviceCodeClock, ScriptedDeviceCodePresenter, ScriptedTransport,
+    clear_token_cache, install_scripted_browser, install_scripted_device_code_clock,
+    install_scripted_device_code_presenter, install_scripted_transport, take_scripted_browser,
+    take_scripted_device_code_clock, take_scripted_device_code_presenter, take_scripted_transport,
 };
 use flex_odbc::platform::registry as platform_registry;
 use flex_odbc::setup_engine::dialog::DialogModel;
 use flex_odbc::setup_engine::engine::{
     DialogOutcome, Mode, ScriptedDialog, SetupEngine, install_scripted_dialog, take_scripted_dialog,
 };
-use flex_odbc::setup_engine::provider::set_provider_timeout_override;
+use flex_odbc::setup_engine::provider::{SetupFlags, set_provider_timeout_override};
 use flex_odbc::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 use flex_odbc_test_harness::*;
 use flex_odbc_test_support::EnvGuard;
@@ -64,6 +66,54 @@ const REQUIRED_SCHEMA: &str = r#"{
     ]
   }]
 }"#;
+
+/// ADR 0039 password-capable schema: required Server, optional UID and PWD,
+/// plus unrelated defaults that must stay disabled under COMPLETE_REQUIRED.
+const PASSWORD_SCHEMA: &str = r#"{
+  "version": 1,
+  "groups": [{
+    "name": "Connection",
+    "properties": [
+      {"key": "Server", "label": "Server", "type": "string", "required": true},
+      {"key": "UID", "label": "User", "type": "string"},
+      {"key": "PWD", "label": "Password", "type": "password"}
+    ]
+  }, {
+    "name": "Advanced",
+    "properties": [
+      {"key": "Port", "label": "Port", "type": "int", "default": 1433},
+      {"key": "Encrypt", "label": "Encrypt", "type": "bool", "default": true},
+      {"key": "Timeout", "label": "Timeout", "type": "int", "default": 30}
+    ]
+  }]
+}"#;
+
+/// Valid schema with no `PWD` property: a `28000` retry never prompts.
+const NO_PWD_SCHEMA: &str = r#"{
+  "version": 1,
+  "groups": [{
+    "name": "Connection",
+    "properties": [
+      {"key": "Server", "label": "Server", "type": "string", "required": true},
+      {"key": "UID", "label": "User", "type": "string"}
+    ]
+  }]
+}"#;
+
+/// Schema whose password is required: NOPROMPT with UID and no PWD is 08001.
+const REQUIRED_PWD_SCHEMA: &str = r#"{
+  "version": 1,
+  "groups": [{
+    "name": "Connection",
+    "properties": [
+      {"key": "Server", "label": "Server", "type": "string", "required": true},
+      {"key": "UID", "label": "User", "type": "string"},
+      {"key": "PWD", "label": "Password", "type": "password", "required": true}
+    ]
+  }]
+}"#;
+
+const THUMBPRINT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// A unique `HKCU\SOFTWARE\FlexOdbcTests\driver-connect-prompt-...` tree.
 struct TestRoot(String);
@@ -558,6 +608,7 @@ fn driver_connect_complete_required_prompts_with_non_required_disabled() {
             &BTreeMap::new(),
             None,
             true,
+            &[],
         )
         .expect("request");
     assert!(request.flags.required_only);
@@ -2083,6 +2134,1401 @@ fn provider_enumerate_without_scope_is_im008() {
     assert!(
         !fixture.sent_connect(),
         "a malformed action must not connect"
+    );
+    free_pair(env, dbc);
+}
+
+// -------------------------------------------------------------------------
+// ADR 0039 credential prompting, retry-once, editable keys, provider request
+// -------------------------------------------------------------------------
+
+fn password_is_blank(values: &BTreeMap<String, String>) -> bool {
+    match values.get("PWD") {
+        None => true,
+        Some(value) => value.is_empty(),
+    }
+}
+
+fn report_count(report: &str, line: &str) -> usize {
+    report.lines().filter(|entry| *entry == line).count()
+}
+
+fn set_connection_attribute(dbc: SQLHDBC, attribute: SQLINTEGER, value: isize) -> SQLRETURN {
+    // SAFETY: the connection handle is live and integer attributes are passed
+    // by value in ValuePtr.
+    unsafe { SQLSetConnectAttr(dbc, attribute, value as SQLPOINTER, 0) }
+}
+
+fn connection_uinteger(dbc: SQLHDBC, attribute: SQLINTEGER) -> (SQLRETURN, SQLUINTEGER) {
+    let mut value: SQLUINTEGER = 0;
+    let mut length: SQLINTEGER = 0;
+    // SAFETY: the connection handle is live and the output buffer is a
+    // SQLUINTEGER, the width these attributes use.
+    let return_code = unsafe {
+        SQLGetConnectAttr(
+            dbc,
+            attribute,
+            std::ptr::addr_of_mut!(value).cast(),
+            std::mem::size_of::<SQLUINTEGER>() as SQLINTEGER,
+            &mut length,
+        )
+    };
+    (return_code, value)
+}
+
+/// Run COMPLETE expecting no dialog. The scripted dialog is left armed with
+/// Cancel, so an unexpected prompt returns SQL_NO_DATA and fails the test.
+#[allow(clippy::needless_pass_by_value)]
+fn complete_no_prompt(fixture: Fixture, input: &str, expected: Result<(), &str>, label: &str) {
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0xAAu8; 512];
+
+    let (return_code, _) = connect_ansi(dbc, window(1234), input, &mut out, SQL_DRIVER_COMPLETE);
+
+    match expected {
+        Ok(()) => assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "{label}: {}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        ),
+        Err(state) => {
+            assert_eq!(
+                return_code,
+                SQL_ERROR,
+                "{label}: expected {state}: {}",
+                diagnostics(SQL_HANDLE_DBC, dbc)
+            );
+            expect_state(dbc, state);
+            assert!(
+                out.iter().all(|byte| *byte == 0xAA),
+                "{label}: a failed connect wrote an output string"
+            );
+        }
+    }
+    assert!(
+        take_dialog().observed().is_empty(),
+        "{label}: COMPLETE prompted when it must not"
+    );
+    let report = fixture.report();
+    assert_eq!(
+        report_count(&report, "request connect"),
+        1,
+        "{label}: expected exactly one connect request: {report}"
+    );
+    free_pair(env, dbc);
+}
+
+/// OAuth2 process-global seams and cache root for one test; Drop restores them.
+struct OAuthSeams {
+    _cache_root: EnvGuard,
+    cache_dir: std::path::PathBuf,
+}
+
+impl OAuthSeams {
+    fn begin(tag: &str) -> Self {
+        let _ = take_scripted_transport();
+        let _ = take_scripted_browser();
+        let _ = take_scripted_device_code_presenter();
+        let _ = take_scripted_device_code_clock();
+        clear_token_cache();
+        let cache_dir = temp_path(tag);
+        std::fs::create_dir_all(&cache_dir).expect("create the OAuth cache root");
+        let cache_root = EnvGuard::new();
+        cache_root.set("FLEX_ODBC_OAUTH_CACHE_ROOT", cache_dir.as_os_str());
+        Self {
+            _cache_root: cache_root,
+            cache_dir,
+        }
+    }
+}
+
+impl Drop for OAuthSeams {
+    fn drop(&mut self) {
+        let _ = take_scripted_transport();
+        let _ = take_scripted_browser();
+        let _ = take_scripted_device_code_presenter();
+        let _ = take_scripted_device_code_clock();
+        clear_token_cache();
+        drop(std::fs::remove_dir_all(&self.cache_dir));
+    }
+}
+
+/// A complete OAuth2 provider environment for the mock sidecar.
+fn install_oauth2_provider(sidecar: &SidecarConfig, suffix: &str, flow: &str) {
+    sidecar.set_env("MOCK_SIDECAR_AUTH_OAUTH2_FLOW", flow);
+    sidecar.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_ISSUER",
+        &format!("https://issuer-{suffix}.invalid"),
+    );
+    sidecar.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_AUTHORIZATION_ENDPOINT",
+        &format!("https://authorize-{suffix}.invalid/authorize"),
+    );
+    sidecar.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_ENDPOINT",
+        &format!("https://token-{suffix}.invalid/token"),
+    );
+    sidecar.set_env("MOCK_SIDECAR_AUTH_OAUTH2_SCOPE", &format!("scope-{suffix}"));
+    sidecar.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_CLIENT_ID",
+        &format!("client-{suffix}"),
+    );
+    sidecar.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_DEVICE_AUTHORIZATION_ENDPOINT",
+        &format!("https://device-{suffix}.invalid/device"),
+    );
+    sidecar.set_env("MOCK_SIDECAR_AUTH_OAUTH2_HTTP_TIMEOUT_MS", "2000");
+}
+
+#[test]
+fn driver_connect_complete_dsn_uid_without_pwd_prompts() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    seed(
+        &fixture.ini(),
+        "Sales",
+        &[("Server", "dsn-server"), ("UID", "dsn-user")],
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "dsn-server"),
+        ("UID", "dsn-user"),
+        ("PWD", "secret"),
+    ])]);
+    let mut out = [0u8; 512];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "DSN=Sales;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let dialog = take_dialog();
+    assert_eq!(dialog.observed().len(), 1);
+    let plan = &dialog.observed()[0];
+    assert_eq!(
+        plan.values.get("Server").map(String::as_str),
+        Some("dsn-server")
+    );
+    assert_eq!(plan.values.get("UID").map(String::as_str), Some("dsn-user"));
+    assert!(
+        password_is_blank(&plan.values),
+        "the missing password was prefilled"
+    );
+    assert_eq!(plan.editable_keys, vec!["PWD".to_owned()]);
+    let echoed = text(&out);
+    assert!(echoed.contains("UID=dsn-user;"), "{echoed}");
+    assert!(echoed.contains("PWD=secret;"), "{echoed}");
+    assert!(!echoed.contains("wrong"), "{echoed}");
+    assert_eq!(report_count(&fixture.report(), "request connect"), 1);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_empty_pwd_prompts() {
+    let _fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "db"),
+        ("UID", "user"),
+        ("PWD", "secret"),
+    ])]);
+    let mut out = [0u8; 512];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "Server=db;UID=user;PWD=;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let dialog = take_dialog();
+    assert_eq!(dialog.observed().len(), 1);
+    let plan = &dialog.observed()[0];
+    assert!(password_is_blank(&plan.values));
+    let echoed = text(&out);
+    assert!(echoed.contains("UID=user;"), "{echoed}");
+    assert!(echoed.contains("PWD=secret;"), "{echoed}");
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_prompt_password_entered_echo() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "db"),
+        ("UID", "user"),
+        ("PWD", "secret-pw"),
+    ])]);
+    let mut out = [0u8; 512];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "Server=db;UID=user;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let dialog = take_dialog();
+    assert_eq!(dialog.observed().len(), 1);
+    let plan = &dialog.observed()[0];
+    assert_eq!(plan.values.get("UID").map(String::as_str), Some("user"));
+    assert!(password_is_blank(&plan.values));
+    assert_eq!(plan.editable_keys, vec!["PWD".to_owned()]);
+    let echoed = text(&out);
+    assert!(echoed.contains("Server=db;"), "{echoed}");
+    assert!(echoed.contains("UID=user;"), "{echoed}");
+    assert!(echoed.contains("PWD=secret-pw;"), "{echoed}");
+    assert_eq!(report_count(&fixture.report(), "request connect"), 1);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_prompt_cancel_no_data() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+
+    let return_code = unsafe {
+        let mut text = b"Server=db;UID=user;\0".to_vec();
+        SQLDriverConnect(
+            dbc,
+            window(1234),
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+            SQL_DRIVER_COMPLETE,
+        )
+    };
+
+    assert_eq!(return_code, SQL_NO_DATA);
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert_eq!(diag_count(dbc), 0);
+    assert!(!fixture.sent_connect());
+    let dialog = take_dialog();
+    assert_eq!(dialog.observed().len(), 1);
+    assert_eq!(dialog.observed()[0].editable_keys, vec!["PWD".to_owned()]);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_28000_prompts_and_retries_once() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    fixture.sidecar.set_mode("connect-fail-once");
+    fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "db"),
+        ("UID", "user"),
+        ("PWD", "right"),
+    ])]);
+    let mut out = [0u8; 512];
+
+    let (return_code, length) = connect_ansi(
+        dbc,
+        window(1234),
+        "Server=db;UID=user;PWD=wrong;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let dialog = take_dialog();
+    assert_eq!(dialog.observed().len(), 1);
+    assert_eq!(
+        dialog.observed()[0].editable_keys,
+        vec!["PWD".to_owned(), "UID".to_owned()]
+    );
+    let echoed = text(&out);
+    assert_eq!(length, echoed.len() as SQLSMALLINT);
+    assert!(echoed.contains("UID=user;"), "{echoed}");
+    assert!(echoed.contains("PWD=right;"), "{echoed}");
+    assert!(!echoed.contains("wrong"), "{echoed}");
+    assert_eq!(
+        report_count(&fixture.report(), "request connect"),
+        2,
+        "the retry must connect exactly once"
+    );
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_28000_retry_rejection_no_reprompt() {
+    let log = temp_path("retry-reject-provider");
+    let provider = format!("--mode ok --invocation-log \"{}\"", log.display());
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), Some(provider.as_str()));
+    fixture.sidecar.set_mode("fail");
+    fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+
+    let return_code = unsafe {
+        let mut text = b"Server=db;UID=user;PWD=wrong;\0".to_vec();
+        SQLDriverConnect(
+            dbc,
+            window(1234),
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+            SQL_DRIVER_COMPLETE,
+        )
+    };
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "28000");
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert_eq!(
+        invocations(&log),
+        1,
+        "the provider was invoked again after the retry failed"
+    );
+    assert!(
+        take_dialog().observed().is_empty(),
+        "the built-in dialog ran"
+    );
+    assert_eq!(
+        report_count(&fixture.report(), "request connect"),
+        2,
+        "the initial attempt and one prompted retry"
+    );
+    drop(std::fs::remove_file(&log));
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_28000_retry_cancel_no_data() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    fixture.sidecar.set_mode("fail");
+    fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+
+    let return_code = unsafe {
+        let mut text = b"Server=db;UID=user;PWD=wrong;\0".to_vec();
+        SQLDriverConnect(
+            dbc,
+            window(1234),
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+            SQL_DRIVER_COMPLETE,
+        )
+    };
+
+    assert_eq!(return_code, SQL_NO_DATA);
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert_eq!(diag_count(dbc), 0);
+    assert_eq!(take_dialog().observed().len(), 1);
+    assert_eq!(
+        report_count(&fixture.report(), "request connect"),
+        1,
+        "cancel must not send the retry connect"
+    );
+    // SAFETY: the DBC handle is live; it was never opened by the cancelled retry.
+    assert_eq!(unsafe { SQLDisconnect(dbc) }, SQL_ERROR);
+    expect_state(dbc, "08003");
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_required_password_editable() {
+    // Missing-password prompt: only PWD stays editable among non-required controls.
+    {
+        let _fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        install([submit(&[
+            ("Server", "db"),
+            ("UID", "user"),
+            ("PWD", "secret"),
+        ])]);
+        let mut out = [0u8; 512];
+
+        let (return_code, _) = connect_ansi(
+            dbc,
+            window(1234),
+            "Server=db;UID=user;",
+            &mut out,
+            SQL_DRIVER_COMPLETE_REQUIRED,
+        );
+
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        let dialog = take_dialog();
+        assert_eq!(dialog.observed().len(), 1);
+        let plan = &dialog.observed()[0];
+        assert!(plan.required_only);
+        assert_eq!(plan.editable_keys, vec!["PWD".to_owned()]);
+        let fields: Vec<_> = DialogModel::new(plan)
+            .tabs()
+            .into_iter()
+            .flat_map(|tab| tab.fields)
+            .collect();
+        let field = |key: &str| {
+            fields
+                .iter()
+                .find(|field| field.key == key)
+                .unwrap_or_else(|| panic!("missing field {key}"))
+        };
+        assert!(!field("Server").disabled);
+        assert!(field("UID").disabled);
+        assert!(!field("PWD").disabled);
+        assert!(field("Port").disabled);
+        assert!(field("Encrypt").disabled);
+        assert!(field("Timeout").disabled);
+        free_pair(env, dbc);
+    }
+
+    // 28000 retry prompt: PWD and the schema's user property stay editable.
+    {
+        let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+        fixture.sidecar.set_mode("connect-fail-once");
+        fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        install([submit(&[
+            ("Server", "db"),
+            ("UID", "user"),
+            ("PWD", "right"),
+        ])]);
+        let mut out = [0u8; 512];
+
+        let (return_code, _) = connect_ansi(
+            dbc,
+            window(1234),
+            "Server=db;UID=user;PWD=wrong;",
+            &mut out,
+            SQL_DRIVER_COMPLETE_REQUIRED,
+        );
+
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        let dialog = take_dialog();
+        assert_eq!(dialog.observed().len(), 1);
+        let plan = &dialog.observed()[0];
+        assert!(plan.required_only);
+        assert_eq!(plan.editable_keys, vec!["PWD".to_owned(), "UID".to_owned()]);
+        let fields: Vec<_> = DialogModel::new(plan)
+            .tabs()
+            .into_iter()
+            .flat_map(|tab| tab.fields)
+            .collect();
+        let field = |key: &str| {
+            fields
+                .iter()
+                .find(|field| field.key == key)
+                .unwrap_or_else(|| panic!("missing field {key}"))
+        };
+        assert!(!field("Server").disabled);
+        assert!(!field("UID").disabled);
+        assert!(!field("PWD").disabled);
+        assert!(field("Port").disabled);
+        assert!(field("Encrypt").disabled);
+        assert!(field("Timeout").disabled);
+        assert_eq!(
+            report_count(&fixture.report(), "request connect"),
+            2,
+            "the retry must connect once"
+        );
+        free_pair(env, dbc);
+    }
+}
+
+#[test]
+fn driver_connect_noprompt_uid_without_pwd_28000_no_prompt() {
+    {
+        let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+        fixture.sidecar.set_mode("fail");
+        fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        install([DialogOutcome::Cancel]);
+        let mut out = [0xAAu8; 128];
+
+        let (return_code, _) = connect_ansi(
+            dbc,
+            std::ptr::null_mut(),
+            "Server=db;UID=user;",
+            &mut out,
+            SQL_DRIVER_NOPROMPT,
+        );
+
+        assert_eq!(return_code, SQL_ERROR);
+        expect_state(dbc, "28000");
+        assert!(
+            out.iter().all(|byte| *byte == 0xAA),
+            "a failed connect wrote an output string"
+        );
+        assert!(take_dialog().observed().is_empty());
+        assert_eq!(
+            report_count(&fixture.report(), "request connect"),
+            1,
+            "NOPROMPT must not retry the 28000"
+        );
+        free_pair(env, dbc);
+    }
+
+    {
+        let fixture = Fixture::new(SchemaSpec::Valid(REQUIRED_PWD_SCHEMA), None);
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        install([DialogOutcome::Cancel]);
+        let mut out = [0xAAu8; 128];
+
+        let (return_code, _) = connect_ansi(
+            dbc,
+            std::ptr::null_mut(),
+            "Server=db;UID=user;",
+            &mut out,
+            SQL_DRIVER_NOPROMPT,
+        );
+
+        assert_eq!(return_code, SQL_ERROR);
+        expect_state(dbc, "08001");
+        assert!(out.iter().all(|byte| *byte == 0xAA));
+        assert!(take_dialog().observed().is_empty());
+        assert!(
+            !fixture.sent_connect(),
+            "required PWD must fail before connect"
+        );
+        free_pair(env, dbc);
+    }
+}
+
+#[test]
+fn driver_connect_prompt_unchanged() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "db"),
+        ("UID", "user"),
+        ("PWD", "secret"),
+    ])]);
+    let mut out = [0u8; 512];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "Server=db;UID=user;PWD=secret;",
+        &mut out,
+        SQL_DRIVER_PROMPT,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let dialog = take_dialog();
+    assert_eq!(dialog.observed().len(), 1, "PROMPT must always prompt");
+    let plan = &dialog.observed()[0];
+    assert_eq!(plan.mode, Mode::ConnectPrompt);
+    assert_eq!(plan.values.get("Server").map(String::as_str), Some("db"));
+    assert_eq!(plan.values.get("UID").map(String::as_str), Some("user"));
+    assert_eq!(plan.values.get("PWD").map(String::as_str), Some("secret"));
+    assert!(text(&out).contains("PWD=secret;"), "{}", text(&out));
+    assert_eq!(report_count(&fixture.report(), "request connect"), 1);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_anonymous_no_prompt() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0u8; 512];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "Server=db;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert!(
+        take_dialog().observed().is_empty(),
+        "an anonymous connection must not prompt"
+    );
+    assert_eq!(report_count(&fixture.report(), "request connect"), 1);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_integrated_oauth2_certificate_no_prompt() {
+    // Integrated accepted.
+    {
+        let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+        fixture.sidecar.set_mode("auth-both");
+        complete_no_prompt(
+            fixture,
+            "Server=db;UID=user;Trusted_Connection=yes;",
+            Ok(()),
+            "integrated accepted",
+        );
+    }
+    // Integrated rejected 28000: non-password family never prompts or retries.
+    {
+        let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+        fixture.sidecar.set_mode("auth-reject");
+        fixture
+            .sidecar
+            .set_env("MOCK_SIDECAR_AUTH_REJECT_FAMILY", "integrated");
+        complete_no_prompt(
+            fixture,
+            "Server=db;UID=user;Trusted_Connection=yes;",
+            Err("28000"),
+            "integrated rejected",
+        );
+    }
+    // Certificate accepted.
+    {
+        let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+        fixture.sidecar.set_mode("auth-both");
+        let input = format!("Server=db;UID=user;CertificateThumbprint={THUMBPRINT};");
+        complete_no_prompt(fixture, &input, Ok(()), "certificate accepted");
+    }
+    // Certificate rejected 28000.
+    {
+        let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+        fixture.sidecar.set_mode("auth-reject");
+        fixture
+            .sidecar
+            .set_env("MOCK_SIDECAR_AUTH_REJECT_FAMILY", "certificate");
+        let input = format!("Server=db;UID=user;CertificateThumbprint={THUMBPRINT};");
+        complete_no_prompt(fixture, &input, Err("28000"), "certificate rejected");
+    }
+    // OAuth2 accepted.
+    {
+        let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+        fixture.sidecar.set_mode("auth-both");
+        install_oauth2_provider(&fixture.sidecar, "alt-oauth2-ok", "client_credentials");
+        complete_no_prompt(
+            fixture,
+            "Server=db;UID=user;OAuth2AccessToken=literal;",
+            Ok(()),
+            "oauth2 accepted",
+        );
+    }
+    // OAuth2 rejected 28000.
+    {
+        let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+        fixture.sidecar.set_mode("auth-reject");
+        fixture
+            .sidecar
+            .set_env("MOCK_SIDECAR_AUTH_REJECT_FAMILY", "oauth2");
+        install_oauth2_provider(&fixture.sidecar, "alt-oauth2-reject", "client_credentials");
+        complete_no_prompt(
+            fixture,
+            "Server=db;UID=user;OAuth2AccessToken=literal;",
+            Err("28000"),
+            "oauth2 rejected",
+        );
+    }
+}
+
+#[test]
+fn driver_connect_complete_28000_no_schema_or_no_pwd_property_returns_28000() {
+    {
+        let fixture = Fixture::new(SchemaSpec::None, None);
+        fixture.sidecar.set_mode("fail");
+        fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+        complete_no_prompt(
+            fixture,
+            "Server=db;UID=user;PWD=wrong;",
+            Err("28000"),
+            "no schema",
+        );
+    }
+    {
+        let fixture = Fixture::new(SchemaSpec::Valid(NO_PWD_SCHEMA), None);
+        fixture.sidecar.set_mode("fail");
+        fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+        complete_no_prompt(
+            fixture,
+            "Server=db;UID=user;PWD=wrong;",
+            Err("28000"),
+            "schema without PWD",
+        );
+    }
+}
+
+#[test]
+fn driver_connect_complete_28000_retry_prefill_blanks_password() {
+    // Stored and explicit wrong passwords are removed from the retry prefill,
+    // the forwarded string, and the echo.
+    {
+        let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+        fixture.sidecar.set_mode("connect-fail-once");
+        fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+        seed(
+            &fixture.ini(),
+            "Sales",
+            &[
+                ("Server", "dsn-server"),
+                ("UID", "dsn-user"),
+                ("PWD", "stored-wrong"),
+            ],
+        );
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        install([submit(&[("Server", "dsn-server"), ("UID", "dsn-user")])]);
+        let mut out = [0u8; 512];
+
+        let (return_code, length) = connect_ansi(
+            dbc,
+            window(1234),
+            "DSN=Sales;PWD=explicit-wrong;",
+            &mut out,
+            SQL_DRIVER_COMPLETE,
+        );
+
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        let dialog = take_dialog();
+        assert_eq!(dialog.observed().len(), 1);
+        let plan = &dialog.observed()[0];
+        assert_eq!(
+            plan.values.get("Server").map(String::as_str),
+            Some("dsn-server")
+        );
+        assert_eq!(plan.values.get("UID").map(String::as_str), Some("dsn-user"));
+        assert!(
+            password_is_blank(&plan.values),
+            "a wrong password was prefilled"
+        );
+        assert!(
+            !plan
+                .values
+                .values()
+                .any(|value| value == "explicit-wrong" || value == "stored-wrong"),
+            "a wrong password survived the retry prefill"
+        );
+        assert_eq!(plan.editable_keys, vec!["PWD".to_owned(), "UID".to_owned()]);
+        let echoed = text(&out);
+        assert_eq!(length, echoed.len() as SQLSMALLINT);
+        assert!(echoed.contains("Server=dsn-server;"), "{echoed}");
+        assert!(echoed.contains("UID=dsn-user;"), "{echoed}");
+        assert!(!echoed.contains("PWD="), "{echoed}");
+        assert!(!echoed.contains("explicit-wrong"), "{echoed}");
+        assert!(!echoed.contains("stored-wrong"), "{echoed}");
+        let report = fixture.report();
+        assert_eq!(report_count(&report, "request connect"), 2, "{report}");
+        assert_eq!(
+            report.lines().filter(|line| line.contains("PWD=")).count(),
+            1,
+            "the retry forwarded or re-sent a cleared password: {report}"
+        );
+        free_pair(env, dbc);
+    }
+
+    // An entered blank password is omitted from the completed string.
+    {
+        let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+        fixture.sidecar.set_mode("connect-fail-once");
+        fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        install([submit(&[("Server", "db"), ("UID", "user"), ("PWD", "")])]);
+        let mut out = [0u8; 512];
+
+        let (return_code, length) = connect_ansi(
+            dbc,
+            window(1234),
+            "Server=db;UID=user;PWD=wrong;",
+            &mut out,
+            SQL_DRIVER_COMPLETE,
+        );
+
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        let dialog = take_dialog();
+        assert_eq!(dialog.observed().len(), 1);
+        assert!(password_is_blank(&dialog.observed()[0].values));
+        let echoed = text(&out);
+        assert_eq!(length, echoed.len() as SQLSMALLINT);
+        assert!(
+            !echoed.contains("PWD="),
+            "a blank password was echoed: {echoed}"
+        );
+        assert!(!echoed.contains("wrong"), "{echoed}");
+        let report = fixture.report();
+        assert_eq!(report_count(&report, "request connect"), 2, "{report}");
+        assert_eq!(
+            report.lines().filter(|line| line.contains("PWD=")).count(),
+            1,
+            "a blank retry password was forwarded: {report}"
+        );
+        free_pair(env, dbc);
+    }
+}
+
+#[test]
+fn driver_connect_complete_28000_retry_replays_pre_connect_attributes() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    fixture.sidecar.set_mode("connect-fail-once");
+    fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+    fixture.sidecar.set_env("MOCK_SIDECAR_TRANSACTIONS", "1");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        set_connection_attribute(dbc, SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF),
+        SQL_SUCCESS
+    );
+    install([submit(&[
+        ("Server", "db"),
+        ("UID", "user"),
+        ("PWD", "right"),
+    ])]);
+    let mut out = [0u8; 512];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "Server=db;UID=user;PWD=wrong;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(take_dialog().observed().len(), 1);
+    assert_eq!(
+        connection_uinteger(dbc, SQL_ATTR_AUTOCOMMIT),
+        (SQL_SUCCESS, SQL_AUTOCOMMIT_OFF as SQLUINTEGER)
+    );
+    let report = fixture.report();
+    let connects: Vec<usize> = report
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| (line == "request connect").then_some(index))
+        .collect();
+    assert_eq!(connects.len(), 2, "{report}");
+    let between: Vec<&str> = report
+        .lines()
+        .skip(connects[0] + 1)
+        .take(connects[1] - connects[0] - 1)
+        .collect();
+    assert!(
+        between.contains(&"request free_connect"),
+        "the retry did not release the failed connection: {report}"
+    );
+    assert!(
+        between.contains(&"request set_attribute"),
+        "the retry did not replay the pre-connect attribute: {report}"
+    );
+    assert!(
+        report_count(&report, "request set_attribute") >= 2,
+        "the pre-connect attribute was not set and replayed: {report}"
+    );
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_28000_retry_wide_mirrors_ansi() {
+    let (ansi, ansi_length) = {
+        let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+        fixture.sidecar.set_mode("connect-fail-once");
+        fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        install([submit(&[
+            ("Server", "db"),
+            ("UID", "user"),
+            ("PWD", "secret"),
+        ])]);
+        let mut out = [0u8; 512];
+
+        let (return_code, length) = connect_ansi(
+            dbc,
+            window(1234),
+            "Server=db;UID=user;PWD=wrong;",
+            &mut out,
+            SQL_DRIVER_COMPLETE,
+        );
+
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        assert_eq!(take_dialog().observed().len(), 1);
+        assert_eq!(report_count(&fixture.report(), "request connect"), 2);
+        free_pair(env, dbc);
+        (text(&out), length)
+    };
+    let (wide, wide_length) = {
+        let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+        fixture.sidecar.set_mode("connect-fail-once");
+        fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        install([submit(&[
+            ("Server", "db"),
+            ("UID", "user"),
+            ("PWD", "secret"),
+        ])]);
+        let mut out = [0u16; 512];
+
+        let (return_code, length) = connect_wide(
+            dbc,
+            window(1234),
+            "Server=db;UID=user;PWD=wrong;",
+            &mut out,
+            SQL_DRIVER_COMPLETE,
+        );
+
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        assert_eq!(take_dialog().observed().len(), 1);
+        assert_eq!(report_count(&fixture.report(), "request connect"), 2);
+        free_pair(env, dbc);
+        (wide_text(&out), length)
+    };
+
+    assert_eq!(wide, ansi);
+    assert_eq!(ansi_length, ansi.len() as SQLSMALLINT);
+    assert_eq!(wide_length, wide.encode_utf16().count() as SQLSMALLINT);
+    assert!(ansi.contains("UID=user;"), "{ansi}");
+    assert!(ansi.contains("PWD=secret;"), "{ansi}");
+    assert!(!ansi.contains("wrong"), "{ansi}");
+}
+
+#[test]
+fn driver_connect_complete_28000_retry_savefile_omits_secrets() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    fixture.sidecar.set_mode("connect-fail-once");
+    fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+    let save_path = temp_path("retry-savefile.dsn");
+    let save_text = save_path.to_string_lossy().replace('\\', "/");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "db"),
+        ("UID", "user"),
+        ("PWD", "right"),
+    ])]);
+    let mut out = [0u8; 512];
+
+    let input = format!("Server=db;UID=user;PWD=wrong;SAVEFILE={save_text};");
+    let (return_code, _) = connect_ansi(dbc, window(1234), &input, &mut out, SQL_DRIVER_COMPLETE);
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(take_dialog().observed().len(), 1);
+    let echoed = text(&out);
+    assert!(echoed.contains("UID=user;"), "{echoed}");
+    assert!(echoed.contains("SAVEFILE="), "{echoed}");
+    assert!(!echoed.contains("PWD="), "SAVEFILE echo kept PWD: {echoed}");
+    assert!(!echoed.contains("right"), "{echoed}");
+    assert!(!echoed.contains("wrong"), "{echoed}");
+    drop(std::fs::remove_file(&save_path));
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_28000_retry_does_not_persist() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    fixture.sidecar.set_mode("connect-fail-once");
+    fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+    seed(
+        &fixture.ini(),
+        "Sales",
+        &[("Server", "dsn-server"), ("UID", "dsn-user")],
+    );
+    let before: Vec<(String, String)> = fixture
+        .ini()
+        .read_dsn_in(Scope::User, "Sales")
+        .expect("read")
+        .expect("present")
+        .values()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+    let sources_before = fixture.ini().data_sources(Scope::User).expect("sources");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "dsn-server"),
+        ("UID", "dsn-user"),
+        ("PWD", "right"),
+    ])]);
+    let mut out = [0u8; 512];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "DSN=Sales;PWD=wrong;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(take_dialog().observed().len(), 1);
+    let entry = fixture
+        .ini()
+        .read_dsn_in(Scope::User, "Sales")
+        .expect("read")
+        .expect("present");
+    let after: Vec<(String, String)> = entry
+        .values()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+    assert_eq!(before, after, "the retry prompt changed the registry entry");
+    assert_eq!(
+        fixture.ini().data_sources(Scope::User).expect("sources"),
+        sources_before
+    );
+    assert_eq!(entry.get("PWD"), None);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_28000_retry_provider_request_editable_keys() {
+    let recorded = temp_path("retry-provider-request");
+    let log = temp_path("retry-provider-invocations");
+    let provider = format!(
+        "--mode ok --record-request \"{}\" --invocation-log \"{}\"",
+        recorded.display(),
+        log.display()
+    );
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), Some(provider.as_str()));
+    fixture.sidecar.set_mode("connect-fail-once");
+    fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0xAAu8; 512];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "Server=db;UID=user;PWD=wrong;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert!(
+        take_dialog().observed().is_empty(),
+        "the built-in dialog ran with a provider configured"
+    );
+    assert_eq!(
+        invocations(&log),
+        1,
+        "the provider was invoked more than once"
+    );
+    let recorded_text = std::fs::read_to_string(&recorded).expect("read the recorded request");
+    let request: serde_json::Value =
+        serde_json::from_str(&recorded_text).expect("parse the recorded request");
+    assert_eq!(request["contract"].as_str(), Some("flex-odbc-setup/1"));
+    assert_eq!(request["mode"].as_str(), Some("connect_prompt"));
+    assert_eq!(request["flags"]["required_only"].as_bool(), Some(false));
+    assert_eq!(
+        request["flags"]["editable_keys"],
+        serde_json::json!(["PWD", "UID"])
+    );
+    let values = &request["values"];
+    assert_eq!(values["Server"].as_str(), Some("db"));
+    assert_eq!(values["UID"].as_str(), Some("user"));
+    let pwd_blank = match values.get("PWD") {
+        None => true,
+        Some(value) => value.is_null() || value.as_str() == Some(""),
+    };
+    assert!(
+        pwd_blank,
+        "PWD prefill was not blank: {:?}",
+        values.get("PWD")
+    );
+
+    let config = DriverConfig::load().expect("config").config;
+    let engine = SetupEngine::from_config("flex-odbc", &config).expect("engine");
+    let editable = vec!["PWD".to_owned(), "UID".to_owned()];
+    let request = engine
+        .provider_request(
+            Mode::ConnectPrompt,
+            None,
+            Scope::User,
+            Some("1234"),
+            &BTreeMap::new(),
+            None,
+            false,
+            &editable,
+        )
+        .expect("request");
+    assert_eq!(request.flags.editable_keys, editable);
+    assert!(!request.flags.required_only);
+
+    let flags: SetupFlags =
+        serde_json::from_str(r#"{"test":false,"required_only":true,"future_flag":{"nested":1}}"#)
+            .expect("unknown provider flag fields are ignored");
+    assert!(flags.required_only);
+    assert!(flags.editable_keys.is_empty());
+
+    drop(std::fs::remove_file(&recorded));
+    drop(std::fs::remove_file(&log));
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_28000_retry_auth_config_28000_no_prompt() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    fixture.sidecar.set_mode("auth-config-fail");
+    fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0xAAu8; 128];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "Server=db;UID=user;PWD=wrong;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "28000");
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert!(
+        take_dialog().observed().is_empty(),
+        "an auth_config failure must not prompt"
+    );
+    let report = fixture.report();
+    assert_eq!(report_count(&report, "request auth_config"), 1, "{report}");
+    assert_eq!(report_count(&report, "request connect"), 0, "{report}");
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_28000_retry_sidecar_selected_oauth2_no_prompt() {
+    let _seams = OAuthSeams::begin("sidecar-oauth2");
+    let _browser = install_scripted_browser(ScriptedBrowser::new());
+    let _transport = install_scripted_transport(ScriptedTransport::new());
+    let _presenter = install_scripted_device_code_presenter(ScriptedDeviceCodePresenter::new());
+    let _clock = install_scripted_device_code_clock(ScriptedDeviceCodeClock::new());
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    fixture.sidecar.set_mode("auth-reject");
+    fixture
+        .sidecar
+        .set_env("MOCK_SIDECAR_AUTH_REQUIRED", "oauth2");
+    fixture
+        .sidecar
+        .set_env("MOCK_SIDECAR_AUTH_REJECT_FAMILY", "oauth2");
+    install_oauth2_provider(&fixture.sidecar, "sidecar-selected", "device_code");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0xAAu8; 128];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "Server=db;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "28000");
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert!(
+        take_dialog().observed().is_empty(),
+        "a sidecar-selected OAuth2 family must not prompt"
+    );
+    let report = fixture.report();
+    assert_eq!(report_count(&report, "request auth_config"), 1, "{report}");
+    assert_eq!(report_count(&report, "request connect"), 1, "{report}");
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_28000_retry_anonymous_prompts() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    fixture.sidecar.set_mode("connect-fail-once");
+    fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "db"),
+        ("UID", "user"),
+        ("PWD", "secret"),
+    ])]);
+    let mut out = [0u8; 512];
+
+    let (return_code, length) = connect_ansi(
+        dbc,
+        window(1234),
+        "Server=db;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let dialog = take_dialog();
+    assert_eq!(dialog.observed().len(), 1);
+    let plan = &dialog.observed()[0];
+    assert_eq!(plan.editable_keys, vec!["PWD".to_owned(), "UID".to_owned()]);
+    assert!(password_is_blank(&plan.values));
+    let echoed = text(&out);
+    assert_eq!(length, echoed.len() as SQLSMALLINT);
+    assert!(echoed.contains("UID=user;"), "{echoed}");
+    assert!(echoed.contains("PWD=secret;"), "{echoed}");
+    assert_eq!(
+        report_count(&fixture.report(), "request connect"),
+        2,
+        "the anonymous attempt and one prompted retry"
+    );
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_28000_retry_second_28000_returns_error() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    fixture.sidecar.set_mode("fail");
+    fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "db"),
+        ("UID", "user"),
+        ("PWD", "right"),
+    ])]);
+    let mut out = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+
+    let return_code = unsafe {
+        let mut text = b"Server=db;UID=user;PWD=wrong;\0".to_vec();
+        SQLDriverConnect(
+            dbc,
+            window(1234),
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+            SQL_DRIVER_COMPLETE,
+        )
+    };
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "28000");
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert_eq!(
+        take_dialog().observed().len(),
+        1,
+        "the second 28000 must not prompt again"
+    );
+    assert_eq!(
+        report_count(&fixture.report(), "request connect"),
+        2,
+        "the retry must not loop"
     );
     free_pair(env, dbc);
 }

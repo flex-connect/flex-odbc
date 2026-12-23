@@ -37,6 +37,18 @@ use crate::setup_engine::engine::{install_scripted_dialog, take_scripted_dialog}
 use crate::setup_engine::enumerate::{EnumerateLimits, EnumerateOutcome};
 #[cfg(windows)]
 use crate::setup_engine::registry::{OdbcIni, Scope};
+#[cfg(windows)]
+use crate::setup_engine::schema;
+
+/// The result of the post-`28000` retry prompt attempt.
+pub(in crate::odbc) enum RetryPromptOutcome {
+    /// No schema or no `PWD` property: keep the sidecar's `28000` unchanged.
+    NotApplicable,
+    /// The user confirmed; connect with this prompted string once.
+    Completed(String),
+    /// The user cancelled the retry prompt.
+    Cancelled,
+}
 
 /// The `Driver=` value of the named DSN, if the DSN exists.
 #[cfg(windows)]
@@ -146,6 +158,13 @@ pub(in crate::odbc) fn plan_connect(
         .collect();
     let prefilled = engine.prefill(Mode::ConnectPrompt, &registry_values, &explicit_values);
     let completed = engine.complete(&prefilled);
+    let missing_password = needs_missing_password_prompt(
+        &engine,
+        &explicit,
+        &stored_values,
+        &explicit_values,
+        driver_completion,
+    );
 
     let needs_prompt = match driver_completion {
         SQL_DRIVER_NOPROMPT => {
@@ -158,7 +177,9 @@ pub(in crate::odbc) fn plan_connect(
             }
             false
         }
-        SQL_DRIVER_COMPLETE | SQL_DRIVER_COMPLETE_REQUIRED => !completed.is_complete(),
+        SQL_DRIVER_COMPLETE | SQL_DRIVER_COMPLETE_REQUIRED => {
+            !completed.is_complete() || missing_password
+        }
         SQL_DRIVER_PROMPT => true,
         _ => unreachable!("the completion value was validated by the caller"),
     };
@@ -167,6 +188,11 @@ pub(in crate::odbc) fn plan_connect(
     }
 
     let required_only = driver_completion == SQL_DRIVER_COMPLETE_REQUIRED;
+    let editable_keys = if missing_password {
+        vec!["PWD".to_owned()]
+    } else {
+        Vec::new()
+    };
     let outcome = run_prompt(
         &engine,
         &ini,
@@ -174,6 +200,8 @@ pub(in crate::odbc) fn plan_connect(
         &explicit_values,
         window_handle,
         required_only,
+        &editable_keys,
+        &[],
     )
     .map_err(|error| {
         let (state, message) = prompt_error(&error);
@@ -216,6 +244,217 @@ pub(in crate::odbc) fn plan_connect(
     Ok(ConnectPlan::Raw)
 }
 
+/// Decide whether the COMPLETE/COMPLETE_REQUIRED missing-password rule prompts.
+#[cfg(windows)]
+fn needs_missing_password_prompt(
+    engine: &SetupEngine,
+    explicit: &ConnectionString,
+    stored_values: &[(String, String)],
+    explicit_values: &BTreeMap<String, String>,
+    driver_completion: SQLUSMALLINT,
+) -> bool {
+    if !matches!(
+        driver_completion,
+        SQL_DRIVER_COMPLETE | SQL_DRIVER_COMPLETE_REQUIRED
+    ) {
+        return false;
+    }
+    if schema::password_property(engine.schema()).is_none() {
+        return false;
+    }
+
+    // Raw merged values: defaults, stored DSN values, then explicit keywords,
+    // including undeclared keywords.
+    let mut merged = engine.prefill(Mode::ConnectPrompt, &BTreeMap::new(), &BTreeMap::new());
+    for (key, value) in stored_values {
+        overlay_raw_value(&mut merged, key, value);
+    }
+    for (key, value) in explicit_values {
+        overlay_raw_value(&mut merged, key, value);
+    }
+    let user_supplied = raw_lookup(&merged, "UID").is_some_and(|value| !blank_value(value));
+    let password_missing = raw_lookup(&merged, "PWD").is_none_or(blank_value);
+    if !user_supplied || !password_missing {
+        return false;
+    }
+
+    // The family is inferred from the merged connection string the connect
+    // path forwards: resolved DSN + explicit (explicit-only when an explicit
+    // DRIVER suppresses the DSN), never schema defaults.
+    let forwarded = dsn::complete_connection_string(
+        explicit,
+        stored_values
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+    );
+    let Ok(parsed) = ConnectionString::parse(&forwarded) else {
+        return false;
+    };
+    matches!(
+        crate::odbc::auth::infer_family(&parsed),
+        Ok(crate::odbc::auth::Family::Basic
+            | crate::odbc::auth::Family::UidOnly
+            | crate::odbc::auth::Family::Anonymous)
+    )
+}
+
+#[cfg(windows)]
+fn overlay_raw_value(values: &mut BTreeMap<String, String>, key: &str, value: &str) {
+    values.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
+    values.insert(key.to_owned(), value.to_owned());
+}
+
+#[cfg(windows)]
+fn raw_lookup<'a>(values: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    values
+        .iter()
+        .find(|(existing, _)| existing.eq_ignore_ascii_case(key))
+        .map(|(_, value)| value.as_str())
+}
+
+#[cfg(windows)]
+fn blank_value(value: &str) -> bool {
+    value
+        .chars()
+        .all(|character| matches!(character, ' ' | '\t'))
+}
+
+/// Re-prompt once after a sidecar `28000` connect rejection.
+///
+/// The schema is checked before the failed attempt's diagnostics are cleared:
+/// with no configured schema or no `PWD` property the original `28000` stays
+/// and the outcome is [`RetryPromptOutcome::NotApplicable`].
+#[cfg(windows)]
+pub(in crate::odbc) fn retry_prompt(
+    dbc: &Connection,
+    input: &str,
+    driver_completion: SQLUSMALLINT,
+    window_handle: SQLHWND,
+) -> Result<RetryPromptOutcome, OdbcError> {
+    let explicit = ConnectionString::parse(input).map_err(|_| {
+        OdbcError::new(
+            SqlState::UnableToConnect,
+            0,
+            "The connection string could not be parsed",
+        )
+    })?;
+    let ini = OdbcIni::from_env();
+    let dsn_name = if explicit.get("DRIVER").is_some() {
+        None
+    } else {
+        explicit
+            .dsn_name()
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_owned)
+    };
+    let stored = match dsn_name.as_deref() {
+        Some(name) => match ini.read_dsn(name) {
+            Ok(entry) => entry,
+            Err(error) => {
+                return Err(OdbcError::new(
+                    SqlState::UnableToConnect,
+                    0,
+                    format!("Could not read the data source: {error}"),
+                ));
+            }
+        },
+        None => None,
+    };
+    let identity = select_driver_identifier(
+        explicit.get("DRIVER"),
+        stored.as_ref().and_then(|entry| entry.driver()),
+    )
+    .unwrap_or("flex-odbc");
+    let engine = match load_setup_engine(identity) {
+        Ok(engine) => engine,
+        Err(EngineError::MissingSchema) => return Ok(RetryPromptOutcome::NotApplicable),
+        Err(error) => {
+            let (state, message) = prompt_error(&error);
+            return Err(OdbcError::new(state, 0, message));
+        }
+    };
+    if schema::password_property(engine.schema()).is_none() {
+        return Ok(RetryPromptOutcome::NotApplicable);
+    }
+
+    let stored_values: Vec<(String, String)> = stored
+        .as_ref()
+        .map(|entry| {
+            entry
+                .values()
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let explicit_values: BTreeMap<String, String> = explicit
+        .iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+    let user_key = engine
+        .schema()
+        .groups
+        .iter()
+        .flat_map(|group| &group.properties)
+        .find(|property| property.key.eq_ignore_ascii_case("UID"))
+        .map(|property| property.key.clone())
+        .unwrap_or_else(|| "UID".to_owned());
+    let editable_keys = vec!["PWD".to_owned(), user_key];
+    let clear_keys = vec!["PWD".to_owned()];
+    let required_only = driver_completion == SQL_DRIVER_COMPLETE_REQUIRED;
+
+    dbc.diags().clear();
+    let outcome = run_prompt(
+        &engine,
+        &ini,
+        dsn_name.as_deref(),
+        &explicit_values,
+        window_handle,
+        required_only,
+        &editable_keys,
+        &clear_keys,
+    )
+    .map_err(|error| {
+        let (state, message) = prompt_error(&error);
+        OdbcError::new(state, 0, message)
+    })?;
+
+    match outcome {
+        Outcome::Connected { values, .. } => {
+            let prompted = ordered_values(&engine, &values);
+            let completed_string = dsn::complete_prompted_connection_string_cleared(
+                &explicit,
+                stored_values
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str())),
+                &prompted,
+                &["PWD"],
+            );
+            Ok(RetryPromptOutcome::Completed(completed_string))
+        }
+        Outcome::Cancelled => Ok(RetryPromptOutcome::Cancelled),
+        Outcome::Invalid { .. } | Outcome::InvalidDsn { .. } | Outcome::DsnNotFound { .. } => {
+            Err(OdbcError::new(
+                SqlState::UnableToConnect,
+                0,
+                "The connection values are invalid",
+            ))
+        }
+        Outcome::Saved { .. } | Outcome::Removed { .. } => {
+            unreachable!("connect prompt never persists")
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(in crate::odbc) fn retry_prompt(
+    _dbc: &Connection,
+    _input: &str,
+    _driver_completion: SQLUSMALLINT,
+    _window_handle: SQLHWND,
+) -> Result<RetryPromptOutcome, OdbcError> {
+    Ok(RetryPromptOutcome::NotApplicable)
+}
+
 /// Resolve the application's `DSN` keyword against ODBC.INI.
 ///
 /// Returns the canonical completed connection string when a data source
@@ -240,6 +479,7 @@ pub(super) fn resolved_connection_string(_connection_string: &str) -> Option<Str
 /// installed scripted dialog (a test seam) or the built-in Win32 dialog
 /// parented to `window_handle` runs.
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 fn run_prompt(
     engine: &SetupEngine,
     ini: &OdbcIni,
@@ -247,12 +487,16 @@ fn run_prompt(
     explicit: &BTreeMap<String, String>,
     window_handle: SQLHWND,
     required_only: bool,
+    editable_keys: &[String],
+    clear_keys: &[String],
 ) -> Result<Outcome, EngineError> {
     let mut options = RunOptions::new(Mode::ConnectPrompt, Scope::User);
     options.dsn = dsn.map(str::to_owned);
     options.explicit = explicit.clone();
     options.hwnd = Some((window_handle as usize).to_string());
     options.required_only = required_only;
+    options.editable_keys = editable_keys.to_vec();
+    options.clear_keys = clear_keys.to_vec();
 
     #[cfg(any(test, feature = "test-seams"))]
     {

@@ -17,8 +17,8 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::setup_engine::engine::{
-    self, DialogOutcome, DialogPlan, Mode, ModePolicy, NameField, PWD_KEY, ProblemKind,
-    PropertyProblem, SetupDialog, TerminalAction,
+    self, DialogOutcome, DialogPlan, Mode, ModePolicy, NameField, ProblemKind, PropertyProblem,
+    SetupDialog, TerminalAction,
 };
 use crate::setup_engine::enumerate::{EnumerateOutcome, EnumerateScope};
 use crate::setup_engine::{dsn, schema};
@@ -296,6 +296,7 @@ pub struct DialogModel {
     active_tab: usize,
     scroll: i32,
     required_only: bool,
+    editable_keys: Vec<String>,
     internal_error: bool,
 }
 
@@ -328,6 +329,7 @@ impl DialogModel {
             active_tab: 0,
             scroll: 0,
             required_only: plan.required_only,
+            editable_keys: plan.editable_keys.clone(),
             internal_error: false,
         }
     }
@@ -370,8 +372,13 @@ impl DialogModel {
             },
             kind: property.kind,
             required: property.required,
-            disabled: self.required_only && !property.required,
-            secret: property.is_secret() || property.key.eq_ignore_ascii_case(PWD_KEY),
+            disabled: self.required_only
+                && !property.required
+                && !self
+                    .editable_keys
+                    .iter()
+                    .any(|key| key.eq_ignore_ascii_case(&property.key)),
+            secret: property.is_secret() || schema::is_password_property(property),
             choices: if property.kind == schema::PropertyType::Enum {
                 property.choices.clone()
             } else {
@@ -5245,6 +5252,7 @@ mod tests {
             values,
             secret_keys: vec!["ApiKey".to_owned(), "PWD".to_owned()],
             required_only: false,
+            editable_keys: Vec::new(),
         }
     }
 
