@@ -295,7 +295,7 @@ values below (`um/sqlext.h`):
 ## Scenarios
 
 Names follow the entrypoint without the `SQL` prefix. All are host-only SDK
-conformance tests in `test-harness/tests/statement_set_pos.rs`, except the two
+conformance tests in `test-harness/tests/statement_set_pos.rs`, except the four
 bulk self-change tests in `test-harness/tests/statement_bulk_operations.rs`,
 with ABI counterparts in `sdk/abi-tests/tests/statement_execution.rs` and
 existing-test updates in `test-harness/tests/statement_static_cursor.rs` and
@@ -351,6 +351,27 @@ existing-test updates in `test-harness/tests/statement_static_cursor.rs` and
   cells; fetch again -> `[SUCCESS, SUCCESS]`; update then multirow
   `SQLSetPos(0, SQL_REFRESH, NO_CHANGE)` without an intervening fetch ->
   status `[SUCCESS, SUCCESS]`, later fetch `[SUCCESS, SUCCESS]`.
+- `bulk_operations_fetch_and_refresh_conversion_error_clears_updated_mark` (in
+  `statement_bulk_operations.rs`) - bulk mode, static, variable bookmarks,
+  rowset 2: update row 2 to `Yuri`, bind column 1 as `SQL_C_SLONG`, rowset 1;
+  `SQL_FETCH_BY_BOOKMARK` row 2 -> `SQL_ERROR`/`22018`, status
+  `SQL_ROW_ERROR`; rebind text, rowset 2, fetch ABSOLUTE 1 ->
+  `[SUCCESS, SUCCESS]`, data `[Alice, Yuri]` (updated mark consumed);
+  multirow `SQLSetPos(0, SQL_UPDATE, NO_CHANGE)` -> `[UPDATED, UPDATED]`;
+  bind `SQL_C_SLONG`; multirow `SQLSetPos(0, SQL_REFRESH, NO_CHANGE)` ->
+  `SQL_ERROR`/`22018`, statuses `[ERROR, ERROR]`; rebind text and fetch ->
+  `[SUCCESS, SUCCESS]`, data `[Alice, Yuri]` (updated marks consumed).
+- `bulk_operations_fetch_and_refresh_truncation_warning_clears_updated_mark`
+  (in `statement_bulk_operations.rs`) - bulk mode, static, variable bookmarks,
+  rowset 2: update row 2 to `Yuri`, bind column 1 as 4-byte `SQL_C_CHAR`,
+  rowset 1; `SQL_FETCH_BY_BOOKMARK` row 2 -> `SQL_SUCCESS_WITH_INFO`/`01004`,
+  status `SQL_ROW_SUCCESS_WITH_INFO`; rebind text, rowset 2, fetch ABSOLUTE 1
+  -> `[SUCCESS, SUCCESS]`, data `[Alice, Yuri]`; multirow
+  `SQLSetPos(0, SQL_UPDATE)` with row 1 `Alice`, row 2 `Bob` -> `[UPDATED,
+  UPDATED]`; bind 4-byte `SQL_C_CHAR` for rowset 2; multirow
+  `SQLSetPos(0, SQL_REFRESH)` -> `SQL_SUCCESS_WITH_INFO`/`01004`, statuses
+  `[SUCCESS_WITH_INFO, SUCCESS]`; rebind text and fetch -> `[SUCCESS, SUCCESS]`,
+  data `[Alice, Bob]` (updated marks consumed on warning and success rows).
 - `get_info_static_cursor_bulk_bits` (updated) - pins A1, A2,
   `SQL_STATIC_SENSITIVITY`, `SQL_SCROLL_CONCURRENCY`, and `SQL_ROW_UPDATES`
   for bulk, bulk-without-set-pos, no-bookmarks, set-pos, default, and
@@ -484,6 +505,8 @@ transport survives.
 | `static_extended_fetch_reports_own_updated_and_deleted_rows` | `SQLExtendedFetch` `SQL_SUCCESS`; row count 2; statuses `[SUCCESS, UPDATED]` then `[DELETED, SUCCESS]`; data `[1, 42]` then `[777, 42]` |
 | `bulk_operations_update_refresh_and_delete_set_fetch_marks` | bulk update marks UPDATED; fetch `[SUCCESS, UPDATED]` then `[SUCCESS, SUCCESS]`; bulk refresh clears without fetch (`SUCCESS`, later fetch `SUCCESS`); bulk delete -> fetch `[DELETED, SUCCESS]`, row 1 buffer untouched, mark persists |
 | `set_pos_multirow_update_and_refresh_set_fetch_marks` | multirow UPDATE `[UPDATED, UPDATED]`; fetch `[UPDATED, UPDATED]` then `[SUCCESS, SUCCESS]`; multirow REFRESH (no fetch) clears -> `[SUCCESS, SUCCESS]`, later fetch `SUCCESS` |
+| `bulk_operations_fetch_and_refresh_conversion_error_clears_updated_mark` | bulk fetch/refresh conversion error -> `SQL_ERROR`/`22018`, status `ERROR`; next fetch `[SUCCESS, SUCCESS]` with current cells (updated marks consumed) |
+| `bulk_operations_fetch_and_refresh_truncation_warning_clears_updated_mark` | bulk fetch/refresh truncation `SQL_SUCCESS_WITH_INFO`/`01004`, status `SUCCESS_WITH_INFO` then `SUCCESS`; next fetch `[SUCCESS, SUCCESS]` (updated marks consumed) |
 | `get_info_static_cursor_bulk_bits` | exact A1/A2/sensitivity/concurrency/`ROW_UPDATES` per mode: bulk `0xF1FCF`/`0x28E3`/6/3/"Y"; bulk-no-pos `0x8020F`/`0x2881`/0/1/"N"; no-bookmarks `0x207`/`0x2881`/0/1/"N"; set-pos `0x1FCF`/`0x28E3`/6/3/"Y"; default `0x20F`/`0x2881`/0/1/"N"; no-static 0/0/0/1/"N" |
 | `statement_static_cursor` (default masks) | A1 `0x20F`, A2 `0x2881`, sensitivity 0, `ROW_UPDATES` `"N"` |
 | `info_crc_bits_follow_the_static_capability` | `SQL_CA2_CRC_EXACT` `0x2000`, `SQL_CA2_CRC_APPROXIMATE` `0x4000` |
@@ -530,7 +553,7 @@ transport survives.
   `test-harness/src/bin/mock_sidecar/mod.rs`.
 - **`PENDING_REPLAY` entries added or removed:** none.
 - **Assertions:** direct conformance assertions; `step_matches` does not apply.
-- **Per-scenario outcome (round 1 revision):** the updated-mark-consumed
+- **Per-scenario outcome (round 3 revision):** the updated-mark-consumed
   assertions in `static_fetch_reports_own_updated_row_with_current_cells`,
   `static_extended_fetch_reports_own_updated_and_deleted_rows`, the two bulk
   self-change tests' second fetch, and the final fetch in
@@ -553,7 +576,12 @@ transport survives.
   capabilities/lock tests are **red until this task's host implementation
   lands**, then expected green. The existing updated expectations in
   `statement_static_cursor.rs` and `statement_diag_cursor_row_count.rs` are
-  red until the standard constants land. No scenario is `PENDING_REPLAY`.
+  red until the standard constants land. The round 3 tests
+  `bulk_operations_fetch_and_refresh_conversion_error_clears_updated_mark` and
+  `bulk_operations_fetch_and_refresh_truncation_warning_clears_updated_mark`
+  (the bulk FetchByBookmark/RefreshRows conversion error and warning branches
+  clearing the updated mark) are **green now**; the round 2 host fix clears
+  the mark on both outcomes. No scenario is `PENDING_REPLAY`.
 
 ## Deferred entries closed by this task
 
