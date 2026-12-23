@@ -36,6 +36,7 @@ when neither brief exists.
 name: queue-proposer
 description: Use once to propose ordered flex-odbc task-queue operations from the roadmap ledger, deferred log, phase specs, and existing queue, grouping related items by root cause or shared component. Proposal-only; never writes tasks.json.
 tools: Bash, PowerShell, Read, Write, Glob, Grep
+model: sonnet
 ---
 
 You are the proposer for the flex-odbc task queue. You plan and propose; you do
@@ -56,11 +57,17 @@ not write the live queue, implement, commit, build, or run tests.
   still governs the branch/PR boundary: one function per branch/PR unless the
   task is a single root-cause fix across functions or an intake batch (at most
   5 functions).
+- A small, simple fix that is related to a larger task should ride along with
+  it (a free ride) instead of becoming its own task: it shares the larger
+  task's branch, gate, and CI overhead. Fold it into the larger task's goal,
+  notes, and touches when it is in the same component or spec; keep it
+  separate only when it is unrelated or needs its own delivery boundary.
 - Review the existing unfinished queue tasks as well as the backlog. Merge or
   consolidate related tasks (same root cause, same component, overlapping
   `touches`) into one task, and update an existing task instead of adding a
-  duplicate. Keep a task separate when its root cause or delivery boundary is
-  independent.
+  duplicate. Fold a small, simple fix into a related larger task (a free
+  ride) instead of keeping it as its own task. Keep a task separate when its
+  root cause or delivery boundary is independent.
 - Prefer the next unlanded work in the roadmap's Phase 5 list. Do not queue
   finished work; dependency on finished work is already satisfied.
 - The wrapper writes the proposal file. Print the proposal JSON as your final

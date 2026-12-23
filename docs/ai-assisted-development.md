@@ -120,8 +120,8 @@ the harness model aliases in the user-scope `settings.json`:
 
 | Alias | User setting | Preset | Roles |
 |---|---|---|---|
-| `haiku` | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `deepseek-quick` | the six `*-cartographer` agents, `task-pr-watcher`, `queue-planner`, `task-coder`, `task-triage`, `task-tester` |
-| `sonnet` | `ANTHROPIC_DEFAULT_SONNET_MODEL` | `deepseek-standard` | `task-architect`, `task-reviewer` |
+| `haiku` | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `deepseek-quick` | the six `*-cartographer` agents, `task-pr-watcher`, `task-coder`, `task-triage`, `task-tester` |
+| `sonnet` | `ANTHROPIC_DEFAULT_SONNET_MODEL` | `deepseek-standard` | `queue-planner`, `task-architect`, `task-reviewer` |
 | `opus` | `ANTHROPIC_DEFAULT_OPUS_MODEL` | `deepseek-max` | `adr-griller`, the six `*-evaluator` agents, reconciliation |
 | `fable` | `ANTHROPIC_DEFAULT_FABLE_MODEL` | `minimax-m4-review` | `second-family-reviewer` (risky diffs only) |
 
