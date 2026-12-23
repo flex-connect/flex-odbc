@@ -213,11 +213,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: only if a direct-FFI 2.x caller needs the literal entrypoints; the mapped path …
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-the-literal-sqlsetstmtoption-sqlsetscrol`
 
-### DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01 — Per-row diagnostic ordering beyond `01S… — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: raise or redesign the record cap if a real application needs every per-row detail; `extended_fetch_all_rows_error` is a PENDING_REPLAY capture deviation… (follow-up to the done task `phase-10-part-6-diagnostics`; no open task covers it)
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-per-row-diagnostic-ordering-beyond-01s01`
-
 ### DEF-2026-12-06-sqlsetdescrec-subtype-bookmark-records-a — SQLSetDescRec SubType, bookmark records… — captured 2026-12-08; models deferred
 - Function: SQLSetDescRec
 - Needed: a SubType/verbose datetime/interval record model (the `SQL_DESC_DATETIME_INTERV…

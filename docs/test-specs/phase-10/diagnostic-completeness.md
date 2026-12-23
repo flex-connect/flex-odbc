@@ -329,20 +329,29 @@ Rules, in order:
 
 ### 2. D4 — ranking, eviction, return-code precedence, and `01S01`
 
-- **Rank.** Every record has a rank from its sanitized SQLSTATE class:
-  rank 0 = error class (neither `01` nor `02` nor `00`), rank 1 = class `02`,
-  rank 2 = class `01` (warning). Insertion is a **stable** rank insertion:
-  the new record goes after all existing records of higher rank and after
-  existing records of the same rank, so records of one rank keep their
-  insertion order. The first record is the highest rank. This applies to every
-  insertion path: `push`, `push_record`, `set_records`, `set_reply`, and
-  `push_reply`.
-- **Eviction when full.** `MAX_RECORDS` stays **16**. To make room before
-  inserting a record when the sink already holds 16:
+- **Row number first, then rank.** Every record has a row key first: records
+  with `SQL_ROW_NUMBER_UNKNOWN` (-2) sort first, then records not associated
+  with a row (unset `0` or `SQL_NO_ROW_NUMBER` -1), then specific row numbers
+  ascending. Within one row (and within the no-row and unknown groups) every
+  record has a rank from its sanitized SQLSTATE class: rank 0 = error class
+  (neither `01` nor `02` nor `00`), rank 1 = class `02`, rank 2 = class `01`
+  (warning). Insertion is a **stable** row-number-then-rank insertion: the new
+  record goes after all existing records with a smaller key and after existing
+  records with the same key, so records of one row and rank keep their
+  insertion order; the first record of a specific row is its highest rank. This
+  applies to every insertion path: `push`, `push_record`, `set_records`,
+  `set_reply`, and `push_reply`, so parameter-array, bulk, and `SQLSetPos`
+  records that carry row/set numbers sort the same way. The full contract and
+  scenarios are in the "Per-row diagnostic ordering, row numbers, and the fetch
+  record cap" section of `docs/test-specs/phase-9/sql-fetch-scroll.md`.
+- **Eviction when full.** The default cap is `MAX_RECORDS = 16` for non-fetch
+  operations (the fetch path raises it per operation; the contract is in the
+  phase-9 section above). To make room before inserting a record when the sink
+  already holds its cap:
   1. If any stored record is class `01` (warning rank), remove the **last
-     (newest) stored warning**.
+     (newest) stored warning in the current record order**.
   2. Otherwise remove the **first (oldest) stored record**.
-  Then insert the new record at its rank position. Consequences:
+  Then insert the new record at its row-number/rank position. Consequences:
   - An error displaces the newest warning before it displaces any error.
   - A sink of 16 errors evicts the oldest error (existing FIFO behavior
     unchanged).
@@ -364,18 +373,33 @@ Rules, in order:
   - push `01S01` "Error in row" with `Severity::Warning` (when the row had at
     least one record);
   - push the row's `Warning`-severity records (in their collected order).
-  Thus a failed row's error record precedes `01S01` (the row's first record is
-  the highest rank), while a warning-only row still opens its group with
-  `01S01` followed by its warning detail. The 3.x `SQLFetch`/`SQLFetchScroll`
-  path keeps writing directly to the statement sink, whose rank insertion
-  already puts error records before warnings. A whole-function error (not
-  `BoundRow::Row(_)`) still posts no `01S01`.
-- **Deferred row ordering.** Ordering across rows beyond this rule (the
-  reference's full row-number sort and the 16-record cap) stays deferred:
-  `DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01` stays **open** in
-  `docs/deferred/open.md` and its archive entry remains open, with its wording
-  updated so it no longer says `01S01` must be first when a row has an error
-  record (the cap and cross-row ordering remain the open part).
+  Every per-row record (including `01S01`) carries the 1-based rowset element
+  in `row_number` (`row_index + 1`), so the statement sink's row-number order
+  keeps each row's group together (`[row 1 error, 01S01, row 1 warnings]`,
+  then row 2, and so on). A failed row's error record precedes `01S01` (the
+  row's first record is the highest rank), while a warning-only row still opens
+  its group with `01S01` followed by its warning detail. The 3.x
+  `SQLFetch`/`SQLFetchScroll` path writes directly to the statement sink with
+  the same per-row `row_number`; row-number-first insertion keeps each row's
+  error records before its warnings and never returns `01S01`. A whole-function
+  error (not `BoundRow::Row(_)`) still posts no `01S01` and keeps row number -1.
+- **Row-number ordering and the fetch cap (resolved 2026-12-23).** The
+  reference's cross-row ordering and a fetch-scoped record cap are implemented
+  by task `per-row-diagnostic-ordering-beyond-01s01`:
+  `DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01` is **resolved** in
+  `docs/deferred/archive/2026-12.md` and removed from `docs/deferred/open.md`.
+  Fetch per-row records carry the 1-based rowset element in
+  `SQL_DIAG_ROW_NUMBER` (including `01S01`; `SQL_DIAG_COLUMN_NUMBER` stays -1,
+  deferred), and the fetch path raises its sink cap after the last diagnostics
+  clear to `min(rowset_size * (2 * bound_columns + 2), MAX_FETCH_RECORDS)`
+  clamped to at least 16, with `bound_columns = bindings.len() +
+  bookmark_binding.is_some()` and `MAX_FETCH_RECORDS = 65_535 * 4 = 262_140`;
+  `clear()` resets the cap to 16. The extended-fetch per-row scratch sink holds
+  at least `2 * bound_columns + 1` records. The within-row rank rule, the
+  status array, and the eviction rule are unchanged.
+  `extended_fetch_all_rows_error` stays a documented `PENDING_REPLAY` capture
+  deviation (SQLSRV32 returns `01S01` first per failed row; flex returns
+  `[22002, 01S01]` per row).
 
 ### 3. D5 — SQLSTATE classes
 
@@ -574,15 +598,26 @@ test scenario, classified for replay.
 | `sanitize_state_keeps_the_raw_state_in_the_message` | A rejected raw value is appended as ` (raw SQLSTATE: <excerpt>)` (empty message: `raw SQLSTATE: <excerpt>`), excerpt cut at 32 bytes on a char boundary, control characters stripped, result still bounded to 4 KiB; accepted raw states leave the message untouched. | none / portable | Unit `sanitize_state_appends_the_raw_state_to_the_message` |
 | `sanitize_state_applies_on_every_sink_entry` | `set`, `set_warning`, `push`, `push_record`, `set_reply`, `push_reply`, and `set_records` all sanitize; a reply fallback uses `01000` for SWI and `HY000` for error, reply list records by raw class (`01` warning, else error). | none / portable | Unit `sanitize_applies_on_every_sink_entry` |
 | `diag_rec_returns_five_valid_bytes_ansi_and_w` | After an invalid sidecar state (`"bad"`, then `"01004"` on an error), `SQLGetDiagRec` returns SQLSTATE `HY000` (all five bytes + NUL) and `SQLGetDiagRecW` widens the same five bytes; native is kept; message has the prefix and the raw value. | none / portable | Unit `get_diag_rec_returns_all_five_state_bytes`; ABI `diag_rec_sanitizes_invalid_sidecar_sqlstates` |
-| `diag_push_orders_errors_before_warnings` | Pushing a warning then an error yields `[error, warning]`; pushing two errors and a warning keeps error insertion order and places the warning last. | none / portable | Unit `push_inserts_errors_before_warnings` |
-| `diag_push_orders_class_02_between_error_and_warning` | Pushing `01004`, `02000`, `22003` yields `[22003, 02000, 01004]` (rank 0, 1, 2), stable within each rank. | none / portable | Unit `push_orders_class_02_between_error_and_warning` |
+| `diag_push_orders_errors_before_warnings` | Same row (or unset): pushing a warning then an error yields `[error, warning]`; pushing two errors and a warning keeps error insertion order and places the warning last. | none / portable | Unit `push_inserts_errors_before_warnings` |
+| `diag_push_orders_class_02_between_error_and_warning` | Same row: pushing `01004`, `02000`, `22003` yields `[22003, 02000, 01004]` (rank 0, 1, 2), stable within each rank. | none / portable | Unit `push_orders_class_02_between_error_and_warning` |
+| `diag_orders_records_by_row_number_first` | Cross-row ordering: `SQL_ROW_NUMBER_UNKNOWN` (-2) first, then no-row (`SQL_NO_ROW_NUMBER` -1/unset 0), then specific rows ascending; within a row rank and insertion order are stable. | none / portable | Unit `sdk/src/odbc/diag.rs` (`insert_orders_by_row_number_then_rank`) |
+| `diag_sink_cap_configurable_and_clear_resets` | Default cap is 16; a raised cap retains up to that cap; `clear()` resets the cap to 16. | none / portable | Unit `sdk/src/odbc/diag.rs` (`record_cap_is_configurable_and_clear_resets_it`) |
+| `diag_sink_raised_cap_eviction_unchanged` | At a raised cap, a new error evicts the newest warning first and all-error sinks evict the oldest (FIFO). | none / portable | Unit `sdk/src/odbc/diag.rs` (`raised_cap_evicts_newest_warning_before_errors`) |
+| `fetch_record_cap_formula_and_ceiling` | Fetch cap is `min(rowset_size * (2 * bound_columns + 2), MAX_FETCH_RECORDS)` clamped to at least 16; `MAX_FETCH_RECORDS = 65_535 * 4 = 262_140`. | none / portable | Unit `fetch_record_cap_clamps_to_16_and_262140` |
+| `extended_fetch_large_rowset_groups_retained` | `SQLExtendedFetch` rowset 20 over `many_rows` with `SQL_C_TYPE_DATE` (`07006` per row) retains all 40 records: per row `[07006, 01S01]`, row numbers 1..20, all statuses `SQL_ROW_ERROR`. | none / portable | SDK conformance `test-harness/tests/statement_extended_fetch.rs` |
+| `extended_fetch_second_rowset_restarts_row_numbers` | A second `SQLExtendedFetch` rowset reports row numbers 1..20 again (rowset element, not absolute row). | none / portable | SDK conformance `test-harness/tests/statement_extended_fetch.rs` |
+| `fetch_scroll_large_rowset_retains_row_error_records` | `SQLFetchScroll` rowset 20 over `many_rows` with `SQL_C_TYPE_DATE` returns `SQL_ERROR`, all statuses `SQL_ROW_ERROR`, 20 `07006` records with row numbers 1..20 and no `01S01`. | none / portable | SDK conformance `test-harness/tests/statement_extended_fetch.rs` |
+| `fetch_scroll_large_rowset_mixed_outcomes` | `SQLFetchScroll` rowset 20 over `many_rows` with `SQL_C_CHAR` BufferLength 2: rows 1-9 succeed, rows 10-20 are `22003`; returns `SQL_SUCCESS_WITH_INFO` with 11 records at row numbers 10..20. | none / portable | SDK conformance `test-harness/tests/statement_extended_fetch.rs` |
+| `diag_fetch_scroll_row_numbers_through_the_dll` | ABI: rowset 20 `SQLFetchScroll` over `many_rows` with `SQL_C_TYPE_DATE`: `SQL_DIAG_NUMBER` 20, `SQLGetDiagRec` loop 1..=20 (`07006`, then `SQL_NO_DATA`), `SQL_DIAG_ROW_NUMBER` 1..20, status array 20 × `SQL_ROW_ERROR`. | none / portable | ABI `sdk/abi-tests/tests/diagnostics.rs` |
+| `diag_extended_fetch_row_numbers_through_the_dll` | ABI: rowset 20 `SQLExtendedFetch`: `SQL_DIAG_NUMBER` 40, 40 records alternating `07006`/`01S01` with row numbers 1,1..20,20, status array 20 × `SQL_ROW_ERROR`. | none / portable | ABI `sdk/abi-tests/tests/diagnostics.rs` |
+| `parameter_array_no_row_warning_precedes_row_error` | Existing `FAIL_CONTINUE` parameter-array test reflects row-number ordering: the no-row top-level warning precedes the row-2 error. | none / portable | SDK conformance `test-harness/tests/statement_parameter_arrays.rs` (`parameter_array_continue_after_error_reports_success_with_info`, updated) |
 | `diag_sink_full_evicts_newest_warning_before_errors` | With 16 records including warnings and errors, a new error evicts the newest warning, not the oldest record and not an error; filling a 16-record mix with errors ends with all errors. | none / portable | Unit `full_sink_evicts_the_newest_warning_before_errors` |
 | `diag_sink_full_all_errors_evicts_oldest` | 21 error pushes keep messages 5-20 (existing FIFO behavior). | none / portable | Unit `sink_is_bounded` (unchanged) |
 | `diag_sink_full_all_warnings_rolls_the_newest` | 18 warning pushes keep warnings 1-15 plus 18 (warning 16 and 17 are evicted as the newest each time); `set_reply` with 18 class-01 diagnostics yields record 1 first and record 18 last. | none / portable | Unit `full_sink_of_warnings_keeps_the_latest_records`; updated `set_reply_uses_the_diagnostics_in_order_and_caps_them` |
 | `diag_push_keeps_existing_sql_error_return_code` | `push`, `push_record`, and `push_reply` after `set`/`set_reply(SQL_ERROR)` leave `last_return_code == SQL_ERROR`; they set SWI from `SQL_SUCCESS`. | none / portable | Unit `push_does_not_downgrade_an_error` (extended) |
-| `extended_fetch_row_error_record_precedes_01s01` | An `SQLExtendedFetch` row with a bound-row error (e.g. NULL data with no indicator → `22002`) records `22002` first and `01S01` after it. | none / portable | SDK conformance `test-harness/tests/statement_extended_fetch.rs` (`extended_fetch_row_error_record_precedes_01s01`) |
-| `extended_fetch_warning_group_starts_with_01s01` | A warning-only row (e.g. `01004`) records `01S01` first, then `01004`. | none / portable | SDK conformance `test-harness/tests/statement_extended_fetch.rs` (`extended_fetch_warning_group_starts_with_01s01`) |
-| `diag_sink_cap_stays_16` | `MAX_RECORDS` is 16; 17 insertions leave 16 records. | none / portable | Unit `sink_is_bounded` |
+| `extended_fetch_row_error_record_precedes_01s01` | An `SQLExtendedFetch` row with a bound-row error (e.g. NULL data with no indicator → `22002`) records `22002` first and `01S01` after it; two failed rows are now grouped by row number (`[22002, 01S01, 22002, 01S01]`, row numbers 1,1,2,2). | none / portable | SDK conformance `test-harness/tests/statement_extended_fetch.rs` (`extended_fetch_row_error_record_precedes_01s01`, updated) |
+| `extended_fetch_warning_group_starts_with_01s01` | A warning-only row (e.g. `01004` on row 1) records `01S01` first, then `01004`, both with row number 1. | none / portable | SDK conformance `test-harness/tests/statement_extended_fetch.rs` (`extended_fetch_warning_group_starts_with_01s01`) |
+| `diag_sink_cap_stays_16` | The default (non-fetch) cap is `MAX_RECORDS = 16`; 17 insertions leave 16 records, and `parameter_array_diagnostics_cap_at_sixteen_records` keeps its 16-record result. | none / portable | Unit `sink_is_bounded`; SDK conformance `parameter_array_diagnostics_cap_at_sixteen_records` |
 | `connect_auth_failure_reports_08001` | A sidecar `Unauthenticated` rejection on `SQLConnect` (and the shared connect helpers `alloc_connect_with_deadline`, `connect`, `auth_config`, `send_connect`) posts `08001`, not `08S01` or `28000`; returns `SQL_ERROR`. | none / portable | Unit `connect_auth_failure_reports_08001`; updated `mid_session_authentication_rejection_reports_08001` |
 | `sql_get_info_no_environment_reports_08s01` | Mapping `InfoError::NoEnvironment` in `SQLGetInfo` posts `08S01` `"The environment is not available"` (message prefixed at read time), returns `SQL_ERROR`. | none / portable | Unit `sql_get_info_no_environment_reports_08s01` |
 | `set_env_attr_auth_failure_stays_08s01` | A sidecar auth rejection on `SQLSetEnvAttr` stays `08S01` (not a connect function per Appendix A). | none / portable | Unit `set_env_attr_auth_failure_stays_08s01` |
@@ -622,15 +657,24 @@ bytes); `SIDE(n) = HOST + "[" + n + "]"`.
 | `set_reply(&[d1(01004), d2(22003)], fallback, SQL_ERROR)` | mixed reply list | n/a | d1 `01004`, d2 `22003` | order `[22003, 01004]`; return code `SQL_ERROR` |
 | `set_reply(&[], bad_fallback, SQL_ERROR)` | empty list, fallback raw `42S02` | n/a | `42S02` | fallback record; origin Sidecar |
 | `set_reply(&[], "01004", SQL_SUCCESS_WITH_INFO)` | warning fallback with error-class raw | n/a | `01000` | raw suffix; return code SWI |
-| `push(Error, "22003")` then `push(Warning, "01004")` | ordering | n/a | — | records `[22003, 01004]` |
+| `push(Error, "22003")` then `push(Warning, "01004")` | ordering (same/unset row) | n/a | — | records `[22003, 01004]` |
+| `push` records with rows `2` (`22003`), unset (`01004`), `1` (`22002`), `-2` (`01004`), `2` (`01004`), `1` (`02000`) | row-number-first ordering | n/a | — | records `[01004@-2, 01004@no-row, 22002@1, 02000@1, 22003@2, 01004@2]` |
+| Fetch cap, rowset 20 with 1 bound column | cap formula | n/a | — | cap 80; `clear()` resets to 16; `MAX_FETCH_RECORDS` 262_140 |
+| `SQLFetchScroll` rowset 20, `many_rows`, column `SQL_C_TYPE_DATE` | per-row errors beyond 16 | `SQL_ERROR` | `07006` first | statuses 20 × `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 20; records `07006@1`..`07006@20`, column -1 |
+| `SQLExtendedFetch` rowset 20, `many_rows`, column `SQL_C_TYPE_DATE` | per-row groups beyond 16 | `SQL_SUCCESS_WITH_INFO` | `07006` first | statuses 20 × `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 40; `[07006@i, 01S01@i]` for i = 1..20 |
+| `SQLExtendedFetch` second rowset (rows 21-40) | rowset-element numbering | `SQL_SUCCESS_WITH_INFO` | `07006` first | row numbers 1..20 again |
+| `SQLFetchScroll` rowset 20, `many_rows`, `SQL_C_CHAR` BufferLength 2 | mixed outcomes | `SQL_SUCCESS_WITH_INFO` | `22003` first | statuses 9 × `SQL_ROW_SUCCESS` then 11 × `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 11; records `22003@10`..`22003@20` |
 | `push(Warning, "01004")`, `push(Error, "02000")`, `push(Error, "22003")` | class 02 between | n/a | — | records `[22003, 02000, 01004]` |
 | 16 records incl. warnings, then `push(Error, "22003")` | eviction | n/a | — | newest warning removed; error appended at its rank; length 16 |
 | 16 errors, then `push(Error, ...)` | eviction | n/a | — | oldest removed; FIFO |
 | 16 warnings, then `push(Warning, ...)` | eviction | n/a | — | record 16 removed, new warning appended; first stays record 1 |
 | 18 class-01 diagnostics via `set_reply` | cap | n/a | — | records 1-15 then 18 (length 16) |
 | `set("HY000")`, then `push(Warning, "01000")` | precedence | n/a | `HY000` | `last_return_code` stays `SQL_ERROR`; 2 records |
-| `SQLExtendedFetch` row with `22002` error | extended row group | `SQL_SUCCESS_WITH_INFO`/`SQL_ERROR` per existing | `22002` | records `[22002, 01S01]` |
-| `SQLExtendedFetch` row with `01004` warning | extended row group | `SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO` per existing | `01S01` | records `[01S01, 01004]` |
+| `SQLExtendedFetch` row with `22002` error | extended row group | `SQL_SUCCESS_WITH_INFO`/`SQL_ERROR` per existing | `22002` | records `[22002@row, 01S01@row]` |
+| `SQLExtendedFetch` row with `01004` warning | extended row group | `SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO` per existing | `01S01` | records `[01S01@row, 01004@row]` |
+| `SQLExtendedFetch` two failed rows (`22002`) | cross-row grouping | `SQL_SUCCESS_WITH_INFO` | `22002` | records `[22002@1, 01S01@1, 22002@2, 01S01@2]` |
+| `parameter_array_continue_after_error` (`FAIL_CONTINUE`) | no-row warning before row-2 error | `SQL_SUCCESS_WITH_INFO` | `01000` first | records `[01000@-1 (raw HY000 suffix, col -1), HY000@2 (col 1)]` |
+| `parameter_array_diagnostics_cap_at_sixteen_records` | non-fetch cap 16 | `SQL_SUCCESS_WITH_INFO` | `01S02` first | record 1 `01S02@-1`; records 2-15 `(1)`..`(14)` @2; record 16 `(16)` @2 |
 | `SQLConnect` | sidecar returns `Unauthenticated` | `SQL_ERROR` | `08001` | not `08S01`, not `28000` |
 | `SQLSetEnvAttr` | sidecar returns `Unauthenticated` | `SQL_ERROR` | `08S01` | unchanged |
 | `SQLGetInfo` with `InfoError::NoEnvironment` | defensive mapping | `SQL_ERROR` | `08S01` | message `HOST` + `"The environment is not available"` |
@@ -743,7 +787,20 @@ Add/update the existing `mod tests`:
   `extended_fetch_warning_group_starts_with_01s01`
   (`ffi/statement/fetch.rs` unit or SDK conformance
   `test-harness/tests/statement_extended_fetch.rs`): row-group order on
-  `SQLExtendedFetch`.
+  `SQLExtendedFetch`; the two-row `22002` test now expects
+  `["22002", "01S01", "22002", "01S01"]` with row numbers `[1, 1, 2, 2]` under
+  task `per-row-diagnostic-ordering-beyond-01s01`.
+- For task `per-row-diagnostic-ordering-beyond-01s01`: add unit tests in
+  `diag.rs` for row-number-first ordering, configurable cap/`clear` reset, and
+  raised-cap eviction; a fetch-cap formula unit test; SDK conformance tests in
+  `test-harness/tests/statement_extended_fetch.rs` for a 20-row rowset over
+  `select n from many_rows` with `SQL_C_TYPE_DATE`/`SQL_C_CHAR` bindings and
+  second-rowset row numbers; update
+  `test-harness/tests/statement_parameter_arrays.rs::parameter_array_continue_after_error_reports_success_with_info`
+  (no-row warning first, then row-2 error; `parameter_array_diagnostics_cap_at_sixteen_records`
+  is unchanged); and add the two ABI tests in
+  `sdk/abi-tests/tests/diagnostics.rs`. The full scenario rows are in
+  `docs/test-specs/phase-9/sql-fetch-scroll.md`.
 - Update `sdk/src/odbc/ffi/statement/array.rs` so per-row records built from
   row replies set `origin = DiagOrigin::Sidecar` and pass the explicit
   severity (`Warning` for class `01`/status SWI, `Error` otherwise); the
@@ -803,6 +860,12 @@ No DM change is required. The message prefix is visible through `odbc32.dll`
   `extended_fetch_all_rows_error` (capture deviation: SQLSRV32 reports `01S01`
   first for each failed row; flex per D4 ranks the row error `22002` before
   `01S01`). No entry is removed.
+- Task `per-row-diagnostic-ordering-beyond-01s01` adds or removes no
+  `PENDING_REPLAY` entry and does not change the golden list: its scenarios are
+  host-only (unit, SDK conformance, ABI) and `extended_fetch_all_rows_error`
+  stays pending with the same reason. The first-record assertions of golden
+  scenarios are unchanged (the only conflicting first record is that pending
+  capture deviation).
 - Every scenario in this spec is host-local (`none / portable`) and has no
   `ScenarioDefinition`: `REQUIRED_SCENARIOS` and `test-data/expected/*` are
   unchanged. The direct-FFI ABI tests and unit tests are the oracle.
@@ -870,12 +933,13 @@ No DM change is required. The message prefix is visible through `odbc32.dll`
   `DEF-2026-12-16-phase-10-part-6-diagnostic-completeness` to record that D3
   landed in `sql-get-diag-field-record-fields` and D2/D4/D5/D6 are now
   resolved by this spec (B1 already resolved by `10-statement-text-cap`/#817);
-  update `DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01` to stay
-  **open** (cap unchanged) with its `01S01`-first wording corrected to the
-  within-row rank rule (error record before `01S01`).
-- `docs/deferred/open.md`: keep
-  `DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01` open with its
-  task note; no Part 6 completeness entry is open.
+  `DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01` was later resolved
+  by task `per-row-diagnostic-ordering-beyond-01s01` (cross-row row-number
+  ordering, fetch row numbers, configurable fetch cap; see the phase-9 spec
+  section above).
+- `docs/deferred/open.md`: no Part 6 completeness entry is open;
+  `DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01` was removed when
+  task `per-row-diagnostic-ordering-beyond-01s01` resolved it.
 - `docs/developer/conformance-matrix.md`: update rows 111-114
   (`SQLGetDiagRec`, `SQLGetDiagRecW`, `SQLGetDiagField`, `SQLGetDiagFieldW`)
   with SQLSTATE sanitization and raw-state suffix, rank ordering/eviction and
@@ -928,10 +992,12 @@ No DM change is required. The message prefix is visible through `odbc32.dll`
   while SQLGetDiagField "Sequence of Status Records" ranks a row's error
   record above class 01. Agreed finding C4-10 adjudicates this: push the row
   error record before `01S01`. A warning-only row still opens with `01S01`.
-  The deferred cross-row cap/ordering item stays open; the SQLSRV32 capture
-  scenario `extended_fetch_all_rows_error` is an explicit `PENDING_REPLAY`
-  capture deviation because the capture returns `01S01` first for each failed
-  row while D4 returns the row error `22002` first.
+  The cross-row ordering and fetch cap were resolved on 2026-12-23 by task
+  `per-row-diagnostic-ordering-beyond-01s01` (see the phase-9 spec section);
+  the SQLSRV32 capture scenario `extended_fetch_all_rows_error` remains an
+  explicit `PENDING_REPLAY` capture deviation because the capture returns
+  `01S01` first for each failed row while flex returns each row as
+  `[22002, 01S01]`, grouped by row number.
 - **Prefix when `SQL_DBMS_NAME` is unknown.** The reference requires the
   brackets and defines the data-source element but leaves the source of the
   identifier driver-defined. The host uses `[<SQL_DBMS_NAME>]` only when the
@@ -976,8 +1042,14 @@ No DM change is required. The message prefix is visible through `odbc32.dll`
 4. **New baseline scenarios** are out of scope; no SQL Server capture exists.
 5. **`cancel.rs` `08001`** stays by ADR 0002.
 6. **`auth.rs` OAuth `STATE_TRANSPORT` `08S01`** stays.
-7. **Raising `MAX_RECORDS` or cross-row diagnostic ordering** stays deferred
-   (`DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01`).
+7. **Raising `MAX_RECORDS` or cross-row diagnostic ordering** is no longer
+   deferred: task `per-row-diagnostic-ordering-beyond-01s01` resolved
+   `DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01` on 2026-12-23 with
+   row-number-first ordering in `insert_record`, per-row fetch
+   `SQL_DIAG_ROW_NUMBER`, and the fetch-scoped cap (see the phase-9 spec
+   section). The `extended_fetch_all_rows_error` capture remains the documented
+   `PENDING_REPLAY` deviation. `SQL_DIAG_COLUMN_NUMBER` for fetch records
+   remains -1 (deferred).
 8. **Lowercasing/upper-casing or repairing malformed sidecar SQLSTATEs** is out
    of scope; a rejected raw value is replaced by the severity fallback and
    recorded in the message text.

@@ -3,8 +3,9 @@
 - Targets: `.claude/rules/odbc-behavior.md` (diagnostics bullet, the last
   bullet of the file) and `.claude/rules/wire-protocol.md` (the multi-record
   diagnostics bullet).
-- Status: proposed 2026-12-22 (task `phase-10-part-6-diagnostics`); pending
-  operator apply.
+- Status: proposed 2026-12-22 (task `phase-10-part-6-diagnostics`), updated
+  2026-12-23 for `per-row-diagnostic-ordering-beyond-01s01`; pending operator
+  apply.
 - Scope: the two bullets only. The rest of each file is unchanged. Do not
   reflow or renumber anything else.
 
@@ -52,12 +53,21 @@ it can replace the bullet standalone (or after that draft was applied).
   a rejected raw value is appended to the message as `(raw SQLSTATE: <excerpt>)`),
   truncation returns `SQL_SUCCESS_WITH_INFO` (with `01004` where a diagnostic
   is expected), and negative buffer lengths are `SQL_ERROR`. Records are
-  ranked error, class `02`, warning (stable within a rank), capped at
-  `MAX_RECORDS = 16`; a full sink evicts the newest warning before any error,
-  and `push` never downgrades an existing `SQL_ERROR` to
-  `SQL_SUCCESS_WITH_INFO`. `SQLExtendedFetch` puts a failed row's error record
-  before `01S01` and `01S01` before warning detail (a warning-only row starts
-  with `01S01`). `SQLConnect`/`SQLDriverConnect` auth rejection is `08001`,
+  ordered first by row number (`SQL_ROW_NUMBER_UNKNOWN` -2, then
+  `SQL_NO_ROW_NUMBER` -1/unset, then specific rows ascending by
+  `SQL_DIAG_ROW_NUMBER`), then within a row by rank error, class `02`,
+  warning (stable within a rank). The default cap is `MAX_RECORDS = 16` for
+  non-fetch operations; a fetch raises it after the last clear to
+  `min(rowset_size * (2 * bound_columns + 2), MAX_FETCH_RECORDS = 262140)`
+  clamped to at least 16 (where `bound_columns` counts bound column bindings
+  plus a bookmark binding), and `clear` resets it to 16. A full sink evicts
+  the newest warning before any error, and `push` never downgrades an existing
+  `SQL_ERROR` to `SQL_SUCCESS_WITH_INFO`. Fetch records carry the 1-based
+  rowset element in `SQL_DIAG_ROW_NUMBER` (including `01S01`);
+  `SQLExtendedFetch` puts a failed row's error record before `01S01` and
+  `01S01` before warning detail (a warning-only row starts with `01S01`), and
+  row-number ordering keeps each row's records together.
+  `SQLConnect`/`SQLDriverConnect` auth rejection is `08001`,
   `SQLGetInfo` no-environment is `08S01`, `SQLSetEnvAttr` stays `08S01`, and
   cancel transport stays `08001` (ADR 0002). `SQL_DIAG_MESSAGE_TEXT` is
   prefixed `[Flex Connect][flex-odbc]` for host records and
@@ -86,7 +96,8 @@ it can replace the bullet standalone (or after that draft was applied).
   returns `SQL_SUCCESS` with its value or the undefined value; only an invalid
   identifier is `SQL_ERROR`. `SQL_DIAG_ROW_NUMBER` (`SQLLEN`) and
   `SQL_DIAG_COLUMN_NUMBER` (`SQLINTEGER`) report the record's row/column or
-  `SQL_NO_ROW_NUMBER`/`SQL_NO_COLUMN_NUMBER` (-1) when unset.
+  `SQL_NO_ROW_NUMBER`/`SQL_NO_COLUMN_NUMBER` (-1) when unset; fetch records
+  use the 1-based rowset element (`SQL_DIAG_COLUMN_NUMBER` stays -1).
   `SQLGetDiagFieldW` mirrors the ANSI form for all fields: `SQLSTATE`,
   `MESSAGE_TEXT`, `SQL_DIAG_CLASS_ORIGIN`, `SQL_DIAG_SUBCLASS_ORIGIN`,
   `SQL_DIAG_CONNECTION_NAME`, `SQL_DIAG_SERVER_NAME`, and
@@ -139,9 +150,14 @@ format is unchanged.
   `sql_state`/`error_message` stay the single-record fallback: when
   `diagnostics` is non-empty it replaces that fallback and is appended in list
   order; when empty the fallback is used. `class_origin` empty means derive
-  host-side; `row_number`/`column_number` 0 mean not associated. The host caps
-  the retained records at `MAX_RECORDS = 16`, inserts by rank (error, class
-  02, warning, stable within a rank), evicts the newest warning before any
+  host-side; `row_number`/`column_number` 0 mean not associated. The host
+  orders retained records by row number first (`SQL_ROW_NUMBER_UNKNOWN` -2,
+  then `SQL_NO_ROW_NUMBER` -1/unset, then specific rows ascending), then within
+  a row by rank (error, class 02, warning, stable within a rank). The default
+  sink cap is `MAX_RECORDS = 16`; a fetch raises it after the last clear to
+  `min(rowset_size * (2 * bound_columns + 2), MAX_FETCH_RECORDS = 262140)`
+  clamped to at least 16 (bound columns include a bookmark binding), and
+  `clear` resets it to 16. Eviction is unchanged: the newest warning before any
   error (all-error FIFO), and a `push` never downgrades an existing
   `SQL_ERROR` to `SQL_SUCCESS_WITH_INFO`.
 ```
@@ -161,7 +177,16 @@ format is unchanged.
   `sdk/src/odbc/ffi/env.rs`, plus ABI tests
   `diag_rec_sanitizes_invalid_sidecar_sqlstates`,
   `diag_message_prefix_through_the_dll`, and
-  `get_diag_rec_message_truncation_keeps_whole_characters`.
+  `get_diag_rec_message_truncation_keeps_whole_characters`. The row-number
+  ordering and fetch cap added by `per-row-diagnostic-ordering-beyond-01s01`
+  are pinned by the unit tests in `sdk/src/odbc/diag.rs` and
+  `sdk/src/odbc/ffi/statement/fetch.rs`, the SDK conformance tests in
+  `test-harness/tests/statement_extended_fetch.rs` (plus the updated
+  `parameter_array_continue_after_error_reports_success_with_info`), and the
+  ABI tests `diag_fetch_scroll_row_numbers_through_the_dll` and
+  `diag_extended_fetch_row_numbers_through_the_dll` in
+  `sdk/abi-tests/tests/diagnostics.rs`; the full contract is in
+  `docs/test-specs/phase-9/sql-fetch-scroll.md`.
 - `docs/test-specs/phase-10/diagnostic-completeness.md` carries the full
   contract; no protocol, baseline, or scenario change is part of this
   proposal.

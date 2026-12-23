@@ -2846,3 +2846,631 @@ code pass.
   "Frozen record shape" above; only `SQL_DESC_TYPE`/`SQL_DESC_OCTET_LENGTH`,
   the empty/unnamed name state, and `SQL_DESC_COUNT` ignoring `ColumnNumber` are
   reference-backed.
+
+## Per-row diagnostic ordering, row numbers, and the fetch record cap
+
+Task `per-row-diagnostic-ordering-beyond-01s01` (Phase 9). This section
+operationalizes the reference's cross-row diagnostic ordering, the per-row
+`SQL_DIAG_ROW_NUMBER` a fetch reports, and a fetch-scoped raise of the
+diagnostic record cap. It resolves
+`DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01` (the archive entry
+becomes resolved and the item leaves `docs/deferred/open.md`).
+
+This is a **reference-derived, host-local** change: no protocol field, no
+`ScenarioDefinition`, no SQL Server capture, and no change to
+`REQUIRED_SCENARIOS`, `test-data/expected/*`, or the replay golden set. The
+tests of record are the unit tests in `sdk/src/odbc/diag.rs` (and
+`sdk/src/odbc/ffi/statement/fetch.rs`), the SDK conformance tests in
+`test-harness/tests/statement_extended_fetch.rs` (and
+`statement_parameter_arrays.rs`), and the direct-FFI ABI tests in
+`sdk/abi-tests/tests/diagnostics.rs`.
+
+### Reference
+
+- [SQLFetchScroll function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetchscroll-function?view=sql-server-ver17)
+- [SQLExtendedFetch function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlextendedfetch-function?view=sql-server-ver17)
+- [SQLGetDiagField function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdiagfield-function?view=sql-server-ver17)
+- [SQLGetDiagRec function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdiagrec-function?view=sql-server-ver17)
+- [SQLFetch function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetch-function?view=sql-server-ver17)
+
+All five pages were fetched once on 2026-12-23 for this section.
+
+### Reference digest (verbatim)
+
+#### SQLFetchScroll
+
+Signature:
+
+```c
+SQLRETURN SQLFetchScroll(
+    SQLHSTMT      StatementHandle,
+    SQLSMALLINT   FetchOrientation,
+    SQLLEN        FetchOffset);
+```
+
+Argument rules:
+
+> *FetchOrientation* [Input] Type of fetch: SQL_FETCH_NEXT,
+> SQL_FETCH_PRIOR, SQL_FETCH_FIRST, SQL_FETCH_LAST, SQL_FETCH_ABSOLUTE,
+> SQL_FETCH_RELATIVE, SQL_FETCH_BOOKMARK.
+>
+> *FetchOffset* [Input] Number of the row to fetch. The interpretation of this
+> argument depends on the value of the *FetchOrientation* argument.
+
+Returns:
+
+> SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NO_DATA, SQL_STILL_EXECUTING,
+> SQL_ERROR, or SQL_INVALID_HANDLE.
+
+Diagnostics intro (verbatim):
+
+> If an error occurs on a single column, SQLGetDiagField can be called with a
+> DiagIdentifier of SQL_DIAG_COLUMN_NUMBER to determine the column the error
+> occurred on; and SQLGetDiagField can be called with a DiagIdentifier of
+> SQL_DIAG_ROW_NUMBER to determine the row containing that column.
+
+Error Handling (verbatim):
+
+> For all those SQLSTATEs that can return SQL_SUCCESS_WITH_INFO or SQL_ERROR
+> (except 01xxx SQLSTATEs), SQL_SUCCESS_WITH_INFO is returned if an error
+> occurs on one or more, but not all, rows of a multirow operation, and
+> SQL_ERROR is returned if an error occurs on a single-row operation.
+
+> If errors occur in every row in the rowset, SQLFetchScroll returns SQL_ERROR.
+
+> In each group of status records that applies to an individual row, the first
+> status record returned by SQLExtendedFetch must contain SQLSTATE 01S01 (Error
+> in row); SQLFetchScroll does not return this SQLSTATE. If SQLExtendedFetch
+> is unable to return additional SQLSTATEs, it still must return this
+> SQLSTATE.
+
+SQLSTATE table: the full verbatim table is in "SQLFetchScroll reference
+digest (verbatim)" above. The rows this section relies on are `01004`, `01S01`,
+`07006`, `07009`, `22001`, `22002`, `22003`, `24000`, `HY010`, `HY090`, `HY106`,
+`HY111`, `HYC00`, `HYT00`, and `HYT01`.
+
+#### SQLExtendedFetch
+
+Signature:
+
+```c
+SQLRETURN SQLExtendedFetch(
+    SQLHSTMT         StatementHandle,
+    SQLUSMALLINT     FetchOrientation,
+    SQLLEN           FetchOffset,
+    SQLULEN *        RowCountPtr,
+    SQLUSMALLINT *   RowStatusArray);
+```
+
+Argument rules (verbatim excerpts):
+
+> *FetchOrientation* [Input] Type of fetch. This is the same as
+> *FetchOrientation* in **SQLFetchScroll**.
+>
+> *FetchOffset* [Input] Number of the row to fetch. This is the same as
+> *FetchOffset* in **SQLFetchScroll**, with one exception. When
+> *FetchOrientation* is SQL_FETCH_BOOKMARK, *FetchOffset* is a fixed-length
+> bookmark, not an offset from a bookmark. In other words, **SQLExtendedFetch**
+> retrieves the bookmark from this argument, not the
+> SQL_ATTR_FETCH_BOOKMARK_PTR statement attribute. It does not support
+> variable-length bookmarks and does not support fetching a rowset at an offset
+> (other than 0) from a bookmark.
+>
+> *RowCountPtr* [Output] Pointer to a buffer in which to return the number of
+> rows actually fetched. This buffer is used in the same manner as the buffer
+> specified by the SQL_ATTR_ROWS_FETCHED_PTR statement attribute. This buffer
+> is used only by **SQLExtendedFetch**. It is not used by **SQLFetch** or
+> **SQLFetchScroll**.
+>
+> *RowStatusArray* [Output] Pointer to an array in which to return the status
+> of each row. This array is used in the same manner as the array specified by
+> the SQL_ATTR_ROW_STATUS_PTR statement attribute.
+
+Returns:
+
+> SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NO_DATA, SQL_STILL_EXECUTING,
+> SQL_ERROR, or SQL_INVALID_HANDLE.
+
+Error Handling (verbatim, from the SQLFetchScroll page's Error Handling
+section):
+
+> When a warning occurs that applies to a particular row in the rowset,
+> SQLExtendedFetch sets the corresponding entry in the row status array to
+> SQL_ROW_SUCCESS, not SQL_ROW_SUCCESS_WITH_INFO.
+>
+> If errors occur in every row in the rowset, SQLExtendedFetch returns
+> SQL_SUCCESS_WITH_INFO, not SQL_ERROR.
+>
+> In each group of status records that applies to an individual row, the first
+> status record returned by SQLExtendedFetch must contain SQLSTATE 01S01 (Error
+> in row); **SQLFetchScroll** does not return this SQLSTATE. If
+> SQLExtendedFetch is unable to return additional SQLSTATEs, it still must
+> return this SQLSTATE.
+
+SQLSTATE table: the full verbatim table is in
+`docs/test-specs/phase-9/sql-extended-fetch.md`; the rows this section relies on
+are `01004`, `01S01`, `07006`, `22002`, `22003`, `24000`, `HY010`, `HY106`, and
+`HY111`.
+
+#### SQLFetch
+
+Returns:
+
+> SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NO_DATA, SQL_STILL_EXECUTING,
+> SQL_ERROR, or SQL_INVALID_HANDLE.
+
+Positioning (verbatim):
+
+> When the result set is created, the cursor is positioned before the start of
+> the result set. **SQLFetch** fetches the next rowset. It is equivalent to
+> calling **SQLFetchScroll** with *FetchOrientation* set to SQL_FETCH_NEXT.
+
+Error Handling (verbatim):
+
+> **SQLFetch** continues fetching rows until it has fetched all the rows in the
+> rowset. It returns SQL_SUCCESS_WITH_INFO unless an error occurs in every row
+> of the rowset (not including rows with status SQL_ROW_NOROW), in which case
+> it returns SQL_ERROR. In particular, if the rowset size is 1 and an error
+> occurs in that row, **SQLFetch** returns SQL_ERROR.
+
+Errors and Warnings in Individual Rows (verbatim):
+
+> Sets the row and column number fields in the status records. If **SQLFetch**
+> cannot determine a row or column number, it sets that number to
+> SQL_ROW_NUMBER_UNKNOWN or SQL_COLUMN_NUMBER_UNKNOWN, respectively. If the
+> status record does not apply to a particular column, **SQLFetch** sets the
+> column number to SQL_NO_COLUMN_NUMBER.
+
+> **SQLFetch** returns the status records in row number order. That is, it
+> returns all status records for unknown rows (if any); next it returns all
+> status records for the first row (if any), and then it returns all status
+> records for the second row (if any), and so on. The status records for each
+> row are ordered according to the normal rules for ordering status records; for
+> more information, see "Sequence of Status Records" in SQLGetDiagField.
+
+> status records for warnings that apply to the entire function are returned
+> before the status records that apply to individual rows
+
+SQLSTATE table: the SQLFetch page's table carries the same rows as
+SQLFetchScroll's for `01004`, `01S01`, `07006`, `22002`, `22003`, `24000`, and
+`HY010` (its `01S01` row returns `SQL_SUCCESS_WITH_INFO`); the full verbatim
+shared table is in the SQLFetchScroll digest above.
+
+#### SQLGetDiagRec
+
+Signature:
+
+```c
+SQLRETURN SQLGetDiagRec(
+     SQLSMALLINT     HandleType,
+     SQLHANDLE       Handle,
+     SQLSMALLINT     RecNumber,
+     SQLCHAR *       SQLState,
+     SQLINTEGER *    NativeErrorPtr,
+     SQLCHAR *       MessageText,
+     SQLSMALLINT     BufferLength,
+     SQLSMALLINT *   TextLengthPtr);
+```
+
+Returns:
+
+> SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, SQL_NO_DATA, or
+> SQL_INVALID_HANDLE.
+
+Diagnostics (verbatim):
+
+**SQLGetDiagRec** does not post diagnostic records for itself. It uses the
+following return values to report the outcome of its own execution:
+
+- SQL_SUCCESS: The function successfully returned diagnostic information.
+- SQL_SUCCESS_WITH_INFO: The \**MessageText* buffer was too small to hold the
+  requested diagnostic message. No diagnostic records were generated. To
+  determine that a truncation occurred, the application must compare
+  *BufferLength* to the actual number of bytes available, which is written to
+  \**TextLengthPtr*.
+- SQL_INVALID_HANDLE: The handle indicated by *HandleType* and *Handle* was not
+  a valid handle.
+- SQL_ERROR: One of the following occurred:
+  - *RecNumber* was negative or 0.
+  - *BufferLength* was less than zero.
+  - When using asynchronous notification, the asynchronous operation on the
+    handle was not complete.
+- SQL_NO_DATA: *RecNumber* was greater than the number of diagnostic records
+  that existed for the handle specified in *Handle.* The function also returns
+  SQL_NO_DATA for any positive *RecNumber* if there are no diagnostic records
+  for *Handle*.
+
+There is no SQLSTATE table on the SQLGetDiagRec page.
+
+Argument rules (verbatim):
+
+> *RecNumber* [Input] Indicates the status record from which the application
+> seeks information. Status records are numbered from 1.
+>
+> *SQLState* [Output] Pointer to a buffer in which to return a five-character
+> SQLSTATE code (and terminating NULL) for the diagnostic record *RecNumber*.
+> The first two characters indicate the class; the next three indicate the
+> subclass. This information is contained in the SQL_DIAG_SQLSTATE diagnostic
+> field.
+>
+> *NativeErrorPtr* [Output] Pointer to a buffer in which to return the native
+> error code, specific to the data source. The SQLSTATE code is in the
+> *SQLState* argument; the native error code and the SQLSTATE are not the same.
+>
+> *MessageText* [Output] Pointer to a buffer in which to return the diagnostic
+> message text string. This information is contained in the
+> SQL_DIAG_MESSAGE_TEXT diagnostic field. For the format of the string, see
+> [Diagnostic Messages](../develop-app/diagnostic-messages).
+>
+> If *MessageText* is NULL, *TextLengthPtr* will still return the total number
+> of characters (excluding the null-termination character for character data)
+> available to return in the buffer pointed to by *MessageText*.
+>
+> *BufferLength* [Input] Length of the \**MessageText* buffer in characters.
+> There is no maximum length of the diagnostic message text.
+>
+> *TextLengthPtr* [Output] Pointer to a buffer in which to return the total
+> number of characters (excluding the number of characters required for the
+> null-termination character) available to return in *\*MessageText*. If the
+> number of characters available to return is greater than *BufferLength*, the
+> diagnostic message text in *\*MessageText* is truncated to *BufferLength*
+> minus the length of a null-termination character.
+
+#### SQLGetDiagField
+
+Signature:
+
+```c
+SQLRETURN SQLGetDiagField(
+     SQLSMALLINT     HandleType,
+     SQLHANDLE       Handle,
+     SQLSMALLINT     RecNumber,
+     SQLSMALLINT     DiagIdentifier,
+     SQLPOINTER      DiagInfoPtr,
+     SQLSMALLINT     BufferLength,
+     SQLSMALLINT *   StringLengthPtr);
+```
+
+Argument rules (verbatim):
+
+> *RecNumber* [Input] Indicates the status record from which the application
+> seeks information. Status records are numbered from 1. If the
+> *DiagIdentifier* argument indicates any field of the diagnostics header,
+> *RecNumber* is ignored. If not, it should be more than 0.
+>
+> *DiagIdentifier* [Input] Indicates the field of the diagnostic whose value is
+> to be returned. For more information, see the "*DiagIdentifier* Argument"
+> section in "Comments."
+>
+> *DiagInfoPtr* [Output] Pointer to a buffer in which to return the diagnostic
+> information. The data type depends on the value of *DiagIdentifier*. If
+> *DiagInfoPtr* is an integer type, applications should use a buffer of SQLULEN
+> and initialize the value to 0 before calling this function, as some drivers
+> may only write the lower 32-bit or 16-bit of a buffer and leave the
+> higher-order bit unchanged.
+>
+> If *DiagInfoPtr* is NULL, *StringLengthPtr* will still return the total number
+> of bytes (excluding the null-termination character for character data)
+> available to return in the buffer pointed to by *DiagInfoPtr*.
+>
+> *BufferLength* [Input] If *DiagIdentifier* is an ODBC-defined diagnostic and
+> *DiagInfoPtr* points to a character string or a binary buffer, this argument
+> should be the length of \**DiagInfoPtr*. If *DiagIdentifier* is an ODBC-defined
+> field and \**DiagInfoPtr* is an integer, *BufferLength* is ignored. If the
+> value in *\*DiagInfoPtr* is a Unicode string (when calling
+> **SQLGetDiagFieldW**), the *BufferLength* argument must be an even number.
+>
+> *StringLengthPtr* [Output] Pointer to a buffer in which to return the total
+> number of bytes (excluding the number of bytes required for the
+> null-termination character) available to return in \**DiagInfoPtr*, for
+> character data. ...
+
+Returns:
+
+> SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, SQL_INVALID_HANDLE, or
+> SQL_NO_DATA.
+
+Diagnostics (verbatim):
+
+**SQLGetDiagField** does not post diagnostic records for itself. It uses the
+following return values to report the outcome of its own execution:
+
+- SQL_SUCCESS: The function successfully returned diagnostic information.
+- SQL_SUCCESS_WITH_INFO: \**DiagInfoPtr* was too small to hold the requested
+  diagnostic field. Therefore, the data in the diagnostic field was truncated.
+  To determine that a truncation occurred, the application must compare
+  *BufferLength* to the actual number of bytes available, which is written to
+  \**StringLengthPtr*.
+- SQL_INVALID_HANDLE: The handle indicated by *HandleType* and *Handle* was
+  not a valid handle.
+- SQL_ERROR: One of the following occurred:
+  - *The DiagIdentifier* argument was not one of the valid values.
+  - *The DiagIdentifier* argument was SQL_DIAG_CURSOR_ROW_COUNT,
+    SQL_DIAG_DYNAMIC_FUNCTION, SQL_DIAG_DYNAMIC_FUNCTION_CODE, or
+    SQL_DIAG_ROW_COUNT, but *Handle* was not a statement handle. (The Driver
+    Manager returns this diagnostic.)
+  - *The RecNumber* argument was negative or 0 when *DiagIdentifier* indicated
+    a field from a diagnostic record. *RecNumber* is ignored for header fields.
+  - The value requested was a character string and *BufferLength* was less than
+    zero.
+  - When using asynchronous notification, the asynchronous operation on the
+    handle was not complete.
+- SQL_NO_DATA: *RecNumber* was greater than the number of diagnostic records
+  that existed for the handle specified in *Handle.* The function also returns
+  SQL_NO_DATA for any positive *RecNumber* if there are no diagnostic records
+  for *Handle*.
+
+There is no SQLSTATE table on the SQLGetDiagField page.
+
+Record Fields (verbatim rows this section relies on):
+
+| DiagIdentifier | Return type | Returns |
+| --- | --- | --- |
+| SQL\_DIAG\_COLUMN\_NUMBER | SQLINTEGER | This field contains the column number in the result set, or the parameter number in the set of parameters, with which the status record is associated. Column numbers start with 1. A bookmark column is 0. Parameter numbers start with 1. This field has the value SQL\_NO\_COLUMN\_NUMBER if this status record is not associated with a column or parameter number. If the driver cannot determine the column number or parameter number that this record is associated with, this field has the value SQL\_COLUMN\_NUMBER\_UNKNOWN. The contents of this field are defined only for statement handles. |
+| SQL\_DIAG\_ROW\_NUMBER | SQLLEN | This field contains the row number in the rowset, or the parameter number in the set of parameters, with which the status record is associated. Row numbers and parameter numbers start with 1. This field has the value SQL\_NO\_ROW\_NUMBER if this status record is not associated with a row number or parameter number. If the driver cannot determine the row number or parameter number that this record is associated with, this field has the value SQL\_ROW\_NUMBER\_UNKNOWN. The contents of this field are defined only for statement handles. |
+
+Sequence of Status Records (verbatim):
+
+> Status records are positioned in a sequence based on row number and the type
+> of the diagnostic. The Driver Manager determines the final order in which to
+> return status records that it generates. The driver determines the final
+> order in which to return status records that it generates.
+>
+> If diagnostic records are posted by both the Driver Manager and the driver,
+> the Driver Manager is responsible for ordering them.
+>
+> If there are two or more status records, the sequence of the records is
+> determined first by row number. The following rules apply to determining the
+> sequence of diagnostic records by row:
+>
+> - Records that do not correspond to any row appear in front of records that
+>   correspond to a particular row, because SQL_NO_ROW_NUMBER is defined to be
+>   -1.
+> - Records for which the row number is unknown appear in front of all other
+>   records, because SQL_ROW_NUMBER_UNKNOWN is defined to be -2.
+> - For all records that pertain to specific rows, records are sorted by the
+>   value in the SQL_DIAG_ROW_NUMBER field. All errors and warnings of the first
+>   row affected are listed, and then all errors and warnings of the next row
+>   affected, and so on.
+
+The page adds that the Driver Manager does not order the `01S01` (Error in row)
+records for ODBC 2.x drivers, `SQLExtendedFetch`, and `SQLSetPos`; the driver
+orders them.
+
+Within a row, the page ranks records **errors first, class 02 second,
+warnings last**, with the first record the highest rank (the authority cited by
+agreed finding C4-10). Verbatim excerpts:
+
+> Every error record has a higher rank than every warning record.
+
+> SQLSTATEs defined by the Open Group CLI specification (classes 03 through HZ)
+> outrank ODBC- and driver-defined SQLSTATEs.
+
+> After the first record, the order of the other records affecting a row is
+> undefined. An application cannot assume that errors precede warnings after
+> the first record.
+
+### Decisions
+
+1. **Cross-row ordering is global in `DiagSink::insert_record`.** The relative
+   order of two records is their **row key** first, then their within-row rank
+   (unchanged: error rank 0, class `02` rank 1, warning rank 2), stable within
+   equal keys. The row key orders:
+   - `SQL_ROW_NUMBER_UNKNOWN` (-2): first;
+   - unset (`0`) or `SQL_NO_ROW_NUMBER` (-1): next (a record not associated
+     with a row; key order treats stored `0` and `-1` as the same no-row
+     group);
+   - specific rows: positive row numbers ascending.
+   Concretely, insertion finds the first existing record whose
+   `(row_group, row_number_value, rank)` is greater than the new record's and
+   inserts before it (after all existing records with an equal or smaller key),
+   so same-row errors, class `02`, and warnings keep their relative insertion
+   order and the first record of a row is its highest rank. Because the rule
+   lives in `insert_record`, parameter-array, bulk, and `SQLSetPos` records that
+   already carry row/set numbers sort the same way, with no per-caller sort.
+   `SQL_DIAG_ROW_NUMBER` reads stored `0` as `SQL_NO_ROW_NUMBER` (-1) as today;
+   a stored `-2` reads back as `SQL_ROW_NUMBER_UNKNOWN` (-2).
+2. **Fetch records carry the 1-based rowset element.** `write_row`
+   (`sdk/src/odbc/ffi/statement/fetch.rs`) sets `row_number = (row_index + 1)
+   as i64` on every **per-row** record of the row, including the synthesized
+   `01S01` "Error in row" record of `SQLExtendedFetch`. The row number must be
+   stamped **before** the record reaches `insert_record` (insertion order is
+   fixed at insert): collect the row's records in a per-row scratch sink,
+   stamp each record and push it into the statement sink (as `bulk.rs` already
+   does), or pass the row number into `write_bound_row`/the conversion path;
+   stamping records after they were inserted into the statement sink is not
+   sufficient. `row_index` is the 0-based element in the fetched rowset, so a
+   fetch returning rows from the middle of a result set still reports rowset
+   elements 1..=rowset_size on each call (the reference's "row number in the
+   rowset"), and a later rowset starts at 1 again. Whole-function errors,
+   page-level records, and records not associated with a row keep
+   `SQL_NO_ROW_NUMBER` (-1) (stored `0`). This is the same 1-based rowset
+   element `SQLSetPos` REFRESH receives through `set_pos_refresh_row` (which
+   shares `write_row`); `bulk.rs` and `array.rs` keep their existing row/set
+   numbering. `SQL_DIAG_COLUMN_NUMBER` stays `SQL_NO_COLUMN_NUMBER` (-1) for
+   fetch per-column records; mapping it to the bound column is deferred and not
+   changed by this task.
+3. **Configurable cap, default 16, raised for a fetch.** The diagnostic sink
+   keeps `MAX_RECORDS = 16` as its default cap for non-fetch operations
+   (preserving the ADR 0029/0040 contracts and the existing 16-record
+   parameter-array tests). Add a per-sink/per-operation cap that `clear()`
+   resets to `MAX_RECORDS = 16` (along with the records and return code). The
+   fetch path raises the cap **after the last diagnostics clear** to:
+   `min(rowset_size * (2 * bound_columns + 2), MAX_FETCH_RECORDS)` clamped to at
+   least 16, where
+   - `rowset_size` is the fetch's effective rowset size (`FetchPlan.rowset_size`,
+     the ARD `SQL_ATTR_ROW_ARRAY_SIZE`/`SQL_ROWSET_SIZE` value, at least 1),
+   - `bound_columns = plan.bindings.len() + usize::from(plan.bookmark_binding.is_some())`,
+   - `MAX_FETCH_RECORDS = MAX_ROW_ARRAY_SIZE * 4 = 65_535 * 4 = 262_140` (hard
+     ceiling; beyond it the existing eviction rule applies).
+   The eviction rule is unchanged at every cap: when full, remove the **last
+   (newest) class `01` warning in the current record order**, else remove the
+   **first (oldest) record**; then insert at the row-number/rank position.
+   `fetch_rowset` clears diagnostics before dispatch and `fetch_forward_only`
+   currently clears them a second time; the coder removes the duplicate clear
+   (or otherwise ensures the cap is set after the last clear — the former is
+   preferred because `fetch_rowset` is the only caller of
+   `fetch_forward_only`).
+4. **Per-row scratch sink holds a row's records.** The per-row scratch
+   `DiagSink` in `write_row` (used by both the extended and 3.x paths so the
+   row number can be stamped before insertion) must hold at least
+   `2 * bound_columns + 1` records (at least
+   `max(MAX_RECORDS, 2 * bound_columns + 1)`), set before `write_bound_row`,
+   so a row's conversion records are not evicted before they are copied into
+   the statement sink (which then adds `01S01` for the extended path). The
+   extended path copies the row's error records, then `01S01`, then its warning
+   records, all with the same row number; the 3.x path copies the row's records
+   in their collected order with that row number. The statement sink's
+   row-number ordering keeps each row's group together and orders its error
+   records before its warnings.
+5. **Unchanged behavior.** The row status array and its values (`SQL_ROW_SUCCESS`
+   for a 2.x per-row warning, `SQL_ROW_ERROR` per failed row, `SQL_ROW_NOROW`),
+   the return-code rules (`SQLExtendedFetch` returns `SQL_SUCCESS_WITH_INFO`
+   when every row errors; 3.x `SQLFetch`/`SQLFetchScroll` return `SQL_ERROR`
+   per the reference), the within-row rank rule, and the `01S01` row-group rule
+   are unchanged. `extended_fetch_all_rows_error` stays in `PENDING_REPLAY`: it
+   is a capture deviation (SQLSRV32 returns `01S01` first for each failed row;
+   flex groups each row as `[22002, 01S01]`), never the host expectation.
+   `DiagSink::associate_row` (`SQLMoreResults`) is unchanged: its current
+   callers associate only the freshly cleared sink's unassociated records with
+   one row number, so their insertion order already matches the row order.
+6. **Existing tests updated with reference basis.** The reference's row-number
+   ordering and the rowset-element row numbers change these existing host tests:
+   - `test-harness/tests/statement_extended_fetch.rs::extended_fetch_row_error_record_precedes_01s01`:
+     two failed rows now yield `["22002", "01S01", "22002", "01S01"]` (row 1
+     error then row 1 `01S01`, then row 2 error then row 2 `01S01`), with
+     `SQL_DIAG_ROW_NUMBER` `[1, 1, 2, 2]`, instead of
+     `["22002", "22002", "01S01", "01S01"]` (the old global rank order).
+   - `test-harness/tests/statement_parameter_arrays.rs::parameter_array_continue_after_error_reports_success_with_info`:
+     record 1 is the no-row top-level SWI fallback warning (`01000` with the
+     rejected raw `HY000` suffix, `SQL_DIAG_ROW_NUMBER` -1,
+     `SQL_DIAG_COLUMN_NUMBER` -1) and record 2 is the row-2 error (`HY000`,
+     `SQL_DIAG_ROW_NUMBER` 2, `SQL_DIAG_COLUMN_NUMBER` 1); the old order put
+     the row-2 error first by rank.
+   - `parameter_array_diagnostics_cap_at_sixteen_records` stays unchanged in
+     value: the no-row `01S02` top-level warning is still record 1 (no-row group
+     precedes row 2), row-2 warnings 1-14 and 16 follow, and the cap is 16 for a
+     non-fetch operation.
+   - `extended_fetch_warning_group_starts_with_01s01` keeps
+     `["01S01", "01004"]` (only row 1 truncates) now with row numbers `[1, 1]`.
+   - `parameter_array_per_row_diagnostics_report_the_original_set_number` stays
+     unchanged (no-row error first, then row-2 error).
+   - `test-harness/src/lib.rs`/`function_baseline_replay.rs`: no scenario added
+     or removed; `extended_fetch_all_rows_error` remains the only related
+     `PENDING_REPLAY` entry.
+
+### Scenarios
+
+All are host-only (no `ScenarioDefinition`, no capture). One line per scenario:
+
+| Scenario | What it proves | Expected outcome | Test |
+| --- | --- | --- | --- |
+| `diag_orders_records_by_row_number_first` | Cross-row ordering: `SQL_ROW_NUMBER_UNKNOWN` (-2) first, then no-row (`SQL_NO_ROW_NUMBER` -1/unset 0), then specific rows ascending; equal row numbers keep within-row rank and stable insertion order. | Push `(row 2, 22003 error)`, `(row 0, 01004 warning)`, `(row 1, 22002 error)`, `(row -2, 01004 warning)`, `(row 2, 01004 warning)`, `(row 1, 02000)`: records in order `[-2:01004, no-row:01004, 1:22002, 1:02000, 2:22003, 2:01004]`. | Unit `sdk/src/odbc/diag.rs` (`insert_orders_by_row_number_then_rank`) |
+| `diag_orders_within_row_by_rank_stable` | Same-row ranking is unchanged: error, class `02`, warning, stable within each rank. | Same-row records pushed warning, class 02, error → `[error, 02000, warning]`; two same-rank records keep insertion order. | Unit `sdk/src/odbc/diag.rs` (`push_inserts_errors_before_warnings`, `push_orders_class_02_between_error_and_warning` extended with row numbers) |
+| `diag_sink_cap_configurable_and_clear_resets` | Default cap 16 for non-fetch; a raised cap retains up to that cap; `clear()` resets cap to 16 and empties the sink. | Set cap 40, push 20 → 20 retained; push 21 more → 40 retained; `clear()`; push 17 → 16 retained. Default sink: 17 pushes → 16 retained. | Unit `sdk/src/odbc/diag.rs` (`record_cap_is_configurable_and_clear_resets_it`; `sink_is_bounded` unchanged) |
+| `diag_sink_raised_cap_eviction_unchanged` | Eviction at a raised cap keeps the rule: newest warning first, else oldest error (FIFO). | Cap 32 with 31 warnings + 1 error, push error → newest warning removed, 32 records; cap 32 all errors + push → oldest removed. | Unit `sdk/src/odbc/diag.rs` (`raised_cap_evicts_newest_warning_before_errors`) |
+| `fetch_record_cap_formula_and_ceiling` | Fetch cap formula, minimum 16, and hard ceiling `MAX_FETCH_RECORDS = 262_140`. | Rowset 20, 1 bound column → 80; rowset 1, 0 bound columns → 16; rowset 10, 3 bound columns (2 + bookmark) → 10 * 8 = 80; rowset 65_535, 1 bound column → `min(262_140, 262_140)` = 262_140; rowset 65_535, 3 bound columns → capped at 262_140. | Unit `fetch_record_cap_clamps_to_16_and_262140` (helper in `fetch.rs` or `diag.rs`) |
+| `extended_fetch_large_rowset_groups_retained` | `SQLExtendedFetch` rowset 20 over 1250 rows with `SQL_C_TYPE_DATE` on integer column `n` (`07006` per row) retains all 40 records with row numbers and order. | `SQL_SUCCESS_WITH_INFO`; RowCount 20; statuses 20 × `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 40; records `[07006@i, 01S01@i]` for i = 1..20 in ascending row order; `SQL_DIAG_COLUMN_NUMBER` -1. | SDK conformance `test-harness/tests/statement_extended_fetch.rs` (`extended_fetch_large_rowset_groups_retained`) |
+| `extended_fetch_second_rowset_restarts_row_numbers` | `SQL_DIAG_ROW_NUMBER` is the rowset element, not the absolute result row: a second `SQLExtendedFetch` over rows 21-40 reports row numbers 1..20 again. | Second call: `SQL_SUCCESS_WITH_INFO`; RowCount 20; statuses 20 × `SQL_ROW_ERROR`; 40 records with row numbers `[1,1,2,2,...,20,20]`; columns -1. | SDK conformance `test-harness/tests/statement_extended_fetch.rs` (`extended_fetch_second_rowset_restarts_row_numbers`) |
+| `fetch_scroll_large_rowset_retains_row_error_records` | 3.x `SQLFetchScroll` rowset 20 with per-row `07006` errors retains all 20 records beyond the old 16 cap, with no `01S01`. | `SQL_ERROR` (every row errors); rows fetched 20; statuses 20 × `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 20; records `07006` for rows 1..20 ascending, each row number i, column -1. | SDK conformance `test-harness/tests/statement_extended_fetch.rs` (or `statement_fetch_scroll.rs`) (`fetch_scroll_large_rowset_retains_row_error_records`) |
+| `fetch_scroll_large_rowset_mixed_outcomes` | Mixed row outcomes over `many_rows` with `SQL_C_CHAR` BufferLength 2 (rows 1-9 fit, rows 10-20 are `22003` whole-part loss): return code `SQL_SUCCESS_WITH_INFO`, only failed rows have records, row numbers start at 10. | `SQL_SUCCESS_WITH_INFO`; rows fetched 20; statuses `[SQL_ROW_SUCCESS × 9, SQL_ROW_ERROR × 11]`; `SQL_DIAG_NUMBER` 11; records `22003` rows 10..20 ascending, row numbers 10..20, columns -1. | SDK conformance `test-harness/tests/statement_extended_fetch.rs` (`fetch_scroll_large_rowset_mixed_outcomes`) |
+| `diag_fetch_scroll_row_numbers_through_the_dll` | ABI: `SQL_DIAG_NUMBER`, `SQLGetDiagRec` loop to `SQL_NO_DATA`, `SQL_DIAG_ROW_NUMBER`, and status array through `flex_odbc.dll`. | Rowset 20 `SQLFetchScroll` over `many_rows` with `SQL_C_TYPE_DATE`: `SQL_ERROR`; status array 20 × `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 20; `SQLGetDiagRec` 1..=20 returns `SQL_SUCCESS`/`07006` with row number 1..20; record 21 is `SQL_NO_DATA`; `SQL_DIAG_COLUMN_NUMBER` -1. | ABI `sdk/abi-tests/tests/diagnostics.rs` (`diag_fetch_scroll_row_numbers_through_the_dll`) |
+| `diag_extended_fetch_row_numbers_through_the_dll` | ABI: 2.x entrypoint exposes the grouped records and row numbers through the DLL. | Rowset 20 `SQLExtendedFetch`: `SQL_SUCCESS_WITH_INFO`; status array 20 × `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 40; records 1..=40 alternate `07006`/`01S01` with row numbers 1,1,2,2,...,20,20; isolated `[i: 07006, 01S01]` per row. | ABI `sdk/abi-tests/tests/diagnostics.rs` (`diag_extended_fetch_row_numbers_through_the_dll`) |
+| `parameter_array_no_row_warning_precedes_row_error` | Existing parameter-array `FAIL_CONTINUE` test reflects the cross-row rule: the top-level no-row warning precedes the row-2 error. | `SQL_SUCCESS_WITH_INFO`; statuses `[SUCCESS, ERROR, SUCCESS]`; processed 3; 2 records: record 1 `01000` (raw `HY000` suffix) row -1 column -1, record 2 `HY000` row 2 column 1. | SDK conformance `test-harness/tests/statement_parameter_arrays.rs` (`parameter_array_continue_after_error_reports_success_with_info`, updated) |
+| `diag_sink_cap_stays_16` | Non-fetch cap remains 16 (`parameter_array_diagnostics_cap_at_sixteen_records` unchanged). | 16 records retained; record 1 `01S02` no-row; record 2 row 2 "(1)"; record 16 row 2 "(16)". | Unit `sink_is_bounded`; SDK conformance `parameter_array_diagnostics_cap_at_sixteen_records` |
+
+### Expected outcomes
+
+| Case | Return | Statuses / outputs | Records (state @ row, column) |
+| --- | --- | --- | --- |
+| Ordering unit example above | n/a | — | `[01004@-2, 01004@no-row, 22002@1, 02000@1, 22003@2, 01004@2]` |
+| Row 2 warning then row 1 error (same/no row) | n/a | — | no-row warning first, then row 1 error |
+| Row -2 unknown vs no-row vs positive rows | n/a | — | `-2` group, then no-row group, then increasing positive row numbers |
+| `SQLFetchScroll` rowset 20, `many_rows`, column 1 `SQL_C_TYPE_DATE` | `SQL_ERROR` | rows fetched 20; 20 × `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 20 | `07006` @ row i = 1..20, column -1; no `01S01` |
+| `SQLExtendedFetch` rowset 20, same binding | `SQL_SUCCESS_WITH_INFO` | RowCount 20; 20 × `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 40 | per row i = 1..20: `07006@i, 01S01@i`; column -1; order row 1 group, row 2 group, ..., row 20 group |
+| `SQLExtendedFetch` second rowset (rows 21-40) | `SQL_SUCCESS_WITH_INFO` | RowCount 20; 20 × `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 40 | same row numbers 1..20, not 21..40 |
+| `SQLFetchScroll` rowset 20, `many_rows`, column 1 `SQL_C_CHAR` BufferLength 2 | `SQL_SUCCESS_WITH_INFO` | rows fetched 20; statuses 1-9 `SQL_ROW_SUCCESS`, 10-20 `SQL_ROW_ERROR`; `SQL_DIAG_NUMBER` 11 | `22003@10` .. `22003@20` ascending, column -1 |
+| Fetch cap: rowset 20, 1 bound column | n/a | — | 80 (`20 * (2*1 + 2)`) |
+| Fetch cap: rowset 1, 0 bound columns / after `clear()` | n/a | — | 16 (minimum/default) |
+| Fetch cap: rowset 65_535, >= 1 bound column | n/a | — | 262_140 (`MAX_FETCH_RECORDS = 65_535 * 4`) |
+| Fetch cap: raised cap 32, mixed warnings/errors, push error | n/a | — | newest warning evicted; length 32; errors preserved |
+| Fetch cap: raised cap 32, all errors, push error | n/a | — | oldest error evicted; length 32 |
+| Extended scratch: `bound_columns = 20` | n/a | — | scratch cap at least 41 (`2*20 + 1`); one row's 20 records plus `01S01` copied without pre-copy eviction |
+| `parameter_array_continue_after_error` (updated) | `SQL_SUCCESS_WITH_INFO` | statuses `[SUCCESS, ERROR, SUCCESS]`; processed 3 | record 1 `01000` (raw `HY000`) row -1 col -1; record 2 `HY000` row 2 col 1 |
+| `parameter_array_diagnostics_cap_at_sixteen_records` | `SQL_SUCCESS_WITH_INFO` | processed 2; statuses `[SUCCESS, SUCCESS_WITH_INFO]` | record 1 `01S02` row -1 col -1; records 2-15 `(1)`..`(14)` row 2 col 1; record 16 `(16)` row 2 col 1 |
+| `extended_fetch_row_error_record_precedes_01s01` (updated) | `SQL_SUCCESS_WITH_INFO` | RowCount 2; `[ERROR, ERROR]` | `[22002@1, 01S01@1, 22002@2, 01S01@2]` |
+| `extended_fetch_warning_group_starts_with_01s01` | `SQL_SUCCESS_WITH_INFO` | RowCount 2; `[SUCCESS, SUCCESS]` | `[01S01@1, 01004@1]` (only row 1 truncates) |
+| `extended_fetch_all_rows_error` | `SQL_SUCCESS_WITH_INFO` (capture agrees) | `[ERROR, ERROR]` | host `[22002@1, 01S01@1, 22002@2, 01S01@2]`; SQLSRV32 capture returns `01S01` first per row (`PENDING_REPLAY`) |
+
+### Replay plan
+
+- No `DriverApi` method, `SUPPORTED_CALLS`, `KNOWN_CALLS`, `REQUIRED_SCENARIOS`,
+  or baseline JSON changes. The host unit/conformance tests and direct-FFI ABI
+  tests are the oracle; no SQL Server capture exists for row-number ordering or
+  the fetch cap and CI has no SQL Server.
+- Golden list and `PENDING_REPLAY` table are unchanged. No scenario is added or
+  removed by this task. `extended_fetch_all_rows_error` stays an explicit
+  `PENDING_REPLAY` capture deviation (SQLSRV32 returns `01S01` first for each
+  failed row; flex's row-number order is `[22002, 01S01]` per failed row); its
+  reason string in `test-harness/src/function_baseline_replay.rs` already states
+  the within-row `22002` vs `01S01` rank rule and remains valid.
+- All scenarios in this section are host-local (`none / portable`) and have no
+  `ScenarioDefinition`. Outcomes once the coder implements this contract:
+  - `diag_orders_records_by_row_number_first`, `diag_orders_within_row_by_rank_stable`,
+    `diag_sink_cap_configurable_and_clear_resets`,
+    `diag_sink_raised_cap_eviction_unchanged`,
+    `fetch_record_cap_formula_and_ceiling`: green in the named unit tests in
+    `sdk/src/odbc/diag.rs` / `fetch.rs`.
+  - `extended_fetch_large_rowset_groups_retained`,
+    `extended_fetch_second_rowset_restarts_row_numbers`,
+    `fetch_scroll_large_rowset_retains_row_error_records`,
+    `fetch_scroll_large_rowset_mixed_outcomes`: green in the named SDK
+    conformance tests (mock sidecar; `select n from many_rows` is already served
+    with 1250 rows and `MANY_ROW_COUNT` is unchanged).
+  - `diag_fetch_scroll_row_numbers_through_the_dll` and
+    `diag_extended_fetch_row_numbers_through_the_dll`: green in the named ABI
+    tests through `flex_odbc.dll`.
+  - `parameter_array_no_row_warning_precedes_row_error`: the updated existing
+    SDK conformance test goes green; `diag_sink_cap_stays_16` and
+    `parameter_array_diagnostics_cap_at_sixteen_records` stay green unchanged.
+  - `extended_fetch_row_error_record_precedes_01s01` is updated to the new
+    order and goes green with the implementation commit; the other affected
+    test names above are updated in that commit.
+- Existing replay scenarios whose first-record assertion could change: none in
+  the golden set. The only capture scenario with a conflicting first-record
+  expectation is `extended_fetch_all_rows_error`, already pending; the other
+  extended-fetch captures use the first record `01S01` for a warning-only row
+  (still first in its row group) or a single record.
+
+### Conflicts and pending
+
+- **`01S01` first vs error-first within a row.** The SQLFetchScroll/
+  SQLExtendedFetch Error Handling text says the first status record of a row's
+  group must be `01S01`, while SQLGetDiagField "Sequence of Status Records"
+  ranks an error record above a class `01` warning. Agreed finding C4-10
+  resolves this: within a row push the row error record before `01S01` (a
+  warning-only row still opens with `01S01`). This task adds the reference's
+  row-number order across rows; the `extended_fetch_all_rows_error` capture
+  (SQLSRV32 returns `01S01` first per failed row) remains the documented
+  `PENDING_REPLAY` deviation.
+- **No capture for row numbers or the fetch cap.** The reference defines the
+  rowset-element row number and the SQLFetch/SQLFetchScroll row order; the
+  record cap is a host bound, not a reference constant. `MAX_RECORDS = 16`
+  remains the default contract outside fetch, and the fetch formula/ceiling is
+  the settled host choice above. No baseline scenario is fabricated.
+- **`SQL_DIAG_COLUMN_NUMBER` stays -1 for fetch records.** The reference's
+  `SQL_DIAG_COLUMN_NUMBER` associates a status record with the result-set
+  column; mapping fetch conversion records to the bound column is deferred and
+  is not part of this task. `SQL_DIAG_ROW_NUMBER` is implemented now.
+- **`SQL_C_CHAR` on the integer `many_rows` column yields `22003`, not
+  `01004`.** A short character buffer truncating the whole digits of an integer
+  is numeric whole-part loss (`22003`, row error), while `01004` needs a
+  character source truncated at its tail. The large-rowset tests therefore use
+  `SQL_C_TYPE_DATE` for plain per-row `07006` errors, `SQL_C_CHAR` BufferLength
+  2 for the mixed 1-9 success / 10-20 `22003` rowset, and the existing 6-row
+  `select name from customers` text query for `01004` (`extended_fetch_warning_group_starts_with_01s01`,
+  now with row number 1).
+- **Rowset element, not absolute row.** `SQL_DIAG_ROW_NUMBER` for fetch is the
+  1-based element in the rowset, so the second rowset restarts at 1. The
+  reference's SQL_DIAG_ROW_NUMBER definition says "row number in the rowset";
+  this is not `SQL_ATTR_ROW_NUMBER` (the absolute positioned row).
