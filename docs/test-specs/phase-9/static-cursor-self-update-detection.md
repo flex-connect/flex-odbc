@@ -248,8 +248,9 @@ values below (`um/sqlext.h`):
   `SQLSetPos`); `SQL_LOCK_NO_CHANGE` is unchanged. `SQLSetPos(SQL_ADD)`
   requires `SQL_LOCK_NO_CHANGE`: in bulk/set-pos mode (which advertises
   `supports_set_pos`) a non-`SQL_LOCK_NO_CHANGE` lock is `HY092` before the
-  concurrency check with no `bulk` request; without `supports_set_pos` it stays
-  `HYC00` from the lock gate; an unknown lock is `HY092`. The lock applies
+  concurrency check with no `bulk` request, and an unknown lock is `HY092`;
+  without `supports_set_pos` it stays `HYC00` from the bulk-write capability
+  check (effective bulk write capability requires `supports_set_pos`). The lock applies
   after the operation: `SQL_LOCK_EXCLUSIVE` locks the row (idempotent on an
   already-locked row); `SQL_LOCK_UNLOCK` unlocks it (idempotent on an unlocked
   row); a delete clears the row's lock. Locking a deleted/out-of-range target

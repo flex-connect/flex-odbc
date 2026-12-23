@@ -682,13 +682,14 @@ same cursor is `HY010`.
 present. `RowNumber = 0` inserts all `N` elements; `RowNumber = n` (1-based)
 inserts only element `n`; `n = rowset_size + 1` is allowed (the reference's
 extra-row convention, element at index `rowset_size`); `n > rowset_size + 1`
-is `HY107`. `LockType` must be `SQL_LOCK_NO_CHANGE`; the lock gate runs before
-the concurrency check: an unknown lock (e.g. 99) is `HY092` and a valid
-non-`NO_CHANGE` lock (`SQL_LOCK_EXCLUSIVE`/`SQL_LOCK_UNLOCK`) is `HY092` in
-bulk/set-pos mode (where `supports_set_pos` makes those locks valid and
-`SQL_CONCUR_LOCK` is accepted) before any `SQL_CONCUR_READ_ONLY` check, and
-stays `HYC00` from the existing lock gate when the sidecar does not advertise
-`supports_set_pos`. Validation, status, rows-fetched, and cursor-position rules
+is `HY107`. `LockType` must be `SQL_LOCK_NO_CHANGE`; in bulk/set-pos mode
+(where `supports_set_pos` makes `SQL_LOCK_EXCLUSIVE`/`SQL_LOCK_UNLOCK` valid
+locks and `SQL_CONCUR_LOCK` is accepted) the lock gate runs before the
+concurrency check: an unknown lock (e.g. 99) is `HY092` and a valid
+non-`NO_CHANGE` lock is `HY092` before any `SQL_CONCUR_READ_ONLY` check; when
+the sidecar does not advertise `supports_set_pos` the call stays `HYC00` from
+the bulk-write capability check (effective bulk write capability requires
+`supports_set_pos`). Validation, status, rows-fetched, and cursor-position rules
 are `SQLBulkOperations(SQL_ADD)`'s. Without effective bulk write capability it
 stays `HYC00` (existing behavior). Routed before the `SQLSetPos` cursor checks,
 so a forward-only cursor is `HYC00`, not `HY109`; the
@@ -972,7 +973,7 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 - `set_pos_multirow_whole_rowset_error` — mock whole-request failure, timeout, or transport failure returns `SQL_ERROR`, buffers undefined, cursor position/current row unchanged.
 - `set_pos_sql_add_alias_inserts_all_rows` — bulk mode `SQLSetPos(0, SQL_ADD, SQL_LOCK_NO_CHANGE)` inserts all `N` rows like `SQLBulkOperations(SQL_ADD)`, statuses `ADDED`, bookmark write-back, rows fetched `N`, sets `bulk_position_undefined`.
 - `set_pos_sql_add_alias_honors_row_number` — rowset size 2 (extra buffers for 3): `RowNumber = 2` inserts element 2 only; `RowNumber = 3` inserts the extra element at index 2 (reference example); `RowNumber = 4` is `HY107`; statuses/rows fetched/flag match.
-- `set_pos_sql_add_alias_capability_and_validation_order` — without bulk write capability `SQL_ADD` stays `HYC00` (existing `set_pos_add_is_hyc00` stays green); with capability a forward-only cursor is `HYC00` not `HY109`; a non-`SQL_LOCK_NO_CHANGE` lock is `HY092` in bulk/set-pos mode (bulk advertises `supports_set_pos`, so EXCLUSIVE/UNLOCK are valid locks; `SQL_ADD` requires `SQL_LOCK_NO_CHANGE`) before the `SQL_CONCUR_READ_ONLY` check; without `supports_set_pos` it stays `HYC00` from the lock gate; unknown lock `HY092`; value/result-column rules match `SQLBulkOperations(SQL_ADD)`.
+- `set_pos_sql_add_alias_capability_and_validation_order` — without bulk write capability `SQL_ADD` stays `HYC00` (existing `set_pos_add_is_hyc00` stays green); with capability a forward-only cursor is `HYC00` not `HY109`; a non-`SQL_LOCK_NO_CHANGE` lock is `HY092` in bulk/set-pos mode (bulk advertises `supports_set_pos`, so EXCLUSIVE/UNLOCK are valid locks; `SQL_ADD` requires `SQL_LOCK_NO_CHANGE`) before the `SQL_CONCUR_READ_ONLY` check; without `supports_set_pos` it stays `HYC00` from the bulk-write capability check; unknown lock `HY092` in bulk/set-pos mode; value/result-column rules match `SQLBulkOperations(SQL_ADD)`.
 - `set_pos_sql_add_alias_rejected_after_bulk_operations` — after a wire-reaching `SQLBulkOperations`, `SQLSetPos(SQL_ADD)` returns `HY109` (flag check first).
 - `set_pos_single_row_unchanged_in_bulk_mode` — existing single-row `SQL_POSITION`/`REFRESH`/`DELETE` behavior and validation are unchanged with bulk capability on, except that REFRESH with `SQL_LOCK_EXCLUSIVE` now succeeds (bulk advertises `supports_set_pos`, which enables the lock, per `static-cursor-self-update-detection`); `SQL_UPDATE` follows the reference value rules: `SQL_NTS` accepted for `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY`, any other negative length `HY090`, a null data pointer with length 0 is `HY009` (host-defined), and a null data pointer with any other non-NULL/non-ignore/non-data-at-execution length is `HY090`.
 - `set_pos_optimistic_concurrency_substitution_unchanged` — `SQL_CONCUR_VALUES`/`ROWVER` still substitute `LOCK` (bulk mode) with `01S02` and make no version/value comparison; without `supports_set_pos` they substitute `READ_ONLY`.
