@@ -40,6 +40,9 @@ pub(super) struct SnapshotRows {
     deleted: Vec<bool>,
     inserted: Vec<InsertedRow>,
     next_bookmark: u64,
+    /// The result schema's column count, used for inserted rows even when the
+    /// snapshot has no rows.
+    width: usize,
 }
 
 fn lock(shared: &Arc<Mutex<SnapshotRows>>) -> MutexGuard<'_, SnapshotRows> {
@@ -70,7 +73,11 @@ pub(super) fn base_rows(data: &SampleData) -> Vec<BaseRow> {
 }
 
 /// Build a statement snapshot from the live base rows.
-pub(super) fn new_snapshot(base_rows: &[BaseRow], row_limit: usize) -> Arc<Mutex<SnapshotRows>> {
+pub(super) fn new_snapshot(
+    base_rows: &[BaseRow],
+    row_limit: usize,
+    width: usize,
+) -> Arc<Mutex<SnapshotRows>> {
     let mut rows = Vec::new();
     let mut base_indices = Vec::new();
     for (base_index, base) in base_rows.iter().enumerate() {
@@ -91,6 +98,7 @@ pub(super) fn new_snapshot(base_rows: &[BaseRow], row_limit: usize) -> Arc<Mutex
         deleted,
         inserted: Vec::new(),
         next_bookmark,
+        width,
     }))
 }
 
@@ -394,7 +402,7 @@ pub(super) fn bulk(
         }
     };
     let mut snapshot = lock(shared);
-    let width = snapshot.rows.first().map_or(0, |row| row.cells.len());
+    let width = snapshot.width;
     let mut results = Vec::with_capacity(bulk.rows.len());
     for row in &bulk.rows {
         let result = match operation {

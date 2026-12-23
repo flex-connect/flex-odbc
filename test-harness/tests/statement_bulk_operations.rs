@@ -666,6 +666,80 @@ fn bulk_operations_value_rules_are_per_row() {
 }
 
 #[test]
+fn sql_column_ignore_uses_the_sqlext_value() {
+    // sqlext.h: SQL_IGNORE (-6), SQL_COLUMN_IGNORE SQL_IGNORE; SQL_NTS is -3.
+    assert_eq!(SQL_COLUMN_IGNORE, -6);
+    assert_eq!(SQL_NTS, -3);
+}
+
+#[test]
+fn bulk_operations_nts_reads_nul_terminated_text() {
+    let sidecar = mock();
+    sidecar.set_mode("bulk");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let mut cursor = Cursor::new(dbc, 1);
+    writable(cursor.stmt);
+    cursor.execute();
+    cursor.fetch_first();
+    cursor.set_bookmarks(&[1]);
+    cursor.ind[0] = NTS as SQLLEN;
+    cursor.rows[..4].copy_from_slice(b"Amy\0");
+    assert_eq!(bulk(cursor.stmt, SQL_UPDATE_BY_BOOKMARK), SQL_SUCCESS);
+    assert_eq!(cursor.status, [SQL_ROW_UPDATED]);
+    assert_eq!(cursor.fetched, 1);
+
+    cursor.set_bookmarks(&[1]);
+    cursor.rows.fill(0);
+    assert_eq!(bulk(cursor.stmt, SQL_FETCH_BY_BOOKMARK), SQL_SUCCESS);
+    assert_eq!(cursor.rows(), ["Amy"]);
+    cursor.teardown(env, dbc);
+}
+
+#[test]
+fn bulk_operations_null_data_pointer_is_hy009() {
+    let sidecar = mock();
+    sidecar.set_mode("bulk");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+    static_cursor(stmt);
+    writable(stmt);
+    variable_bookmarks(stmt);
+    rowset(stmt, 1);
+    let mut bookmarks = [0u64];
+    let mut bookmark_ind = [0 as SQLLEN];
+    assert_eq!(
+        bind_bookmark(stmt, bookmarks.as_mut_ptr(), bookmark_ind.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_column(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            NAME_WIDTH as SQLLEN,
+            &mut indicator
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_FIRST, 0), SQL_SUCCESS);
+    bookmarks[0] = 1;
+    bookmark_ind[0] = 8;
+    indicator = 4;
+    assert_eq!(bulk(stmt, SQL_UPDATE_BY_BOOKMARK), SQL_ERROR);
+    expect_state(stmt, "HY009", "null data pointer");
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
 fn bulk_operations_add_inserts_rows_and_assigns_bookmarks() {
     let sidecar = mock();
     sidecar.set_mode("bulk");

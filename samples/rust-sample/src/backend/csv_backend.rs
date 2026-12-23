@@ -687,7 +687,8 @@ impl CsvBackend {
         ) = if is_customer_types(&request.query) {
             if request.static_cursor {
                 let limit = usize::try_from(request.row_limit).unwrap_or(usize::MAX);
-                let shared = customer_snapshot::new_snapshot(&self.base_rows, limit);
+                let width = customer_types_schema().columns.len();
+                let shared = customer_snapshot::new_snapshot(&self.base_rows, limit, width);
                 (
                     customer_types_schema(),
                     Box::new(customer_snapshot::provider(Arc::clone(&shared))),
@@ -2442,5 +2443,62 @@ mod tests {
                 .any(|row| text_cell(&row.cells[1]) == "Bulk Two")
         );
         assert!(!rows.iter().any(|row| integer_cell(&row.cells[0]) == 2));
+    }
+
+    #[test]
+    fn bulk_add_on_empty_snapshot_uses_schema_width() {
+        let (mut backend, id) = connected();
+        let started = backend.exec_direct_with(id, 1, CUSTOMER_TYPES_SQL, &[], 0, true, 0);
+        assert!(started.success, "{}", started.error_message);
+        let initial_rows = started.page.expect("initial page").row_count;
+        let deletes = (1..=initial_rows)
+            .map(|row_number| flex_odbc_proto::BulkRow {
+                bookmark: 0,
+                row_number,
+                values: Vec::new(),
+            })
+            .collect();
+        let deleted = bulk(
+            &mut backend,
+            id,
+            flex_odbc_proto::BulkOperation::DeleteRows,
+            deletes,
+        );
+        assert!(deleted.success, "{}", deleted.error_message);
+        assert!(deleted.bulk_rows.iter().all(|row| row.success));
+
+        let added = bulk(
+            &mut backend,
+            id,
+            flex_odbc_proto::BulkOperation::Add,
+            vec![flex_odbc_proto::BulkRow {
+                bookmark: 0,
+                row_number: 0,
+                values: vec![
+                    value(1, proto_integer(901)),
+                    value(2, proto_text("Empty Snapshot")),
+                    value(3, proto_text("US")),
+                ],
+            }],
+        );
+        assert!(added.success, "{}", added.error_message);
+        assert!(
+            added.bulk_rows[0].success,
+            "{}",
+            added.bulk_rows[0].error_message
+        );
+        let bookmark = added.bulk_rows[0].bookmark;
+        assert_eq!(bookmark, initial_rows + 1);
+        let fetched = fetch_by_bookmark(&mut backend, id, bookmark);
+        let inserted = fetched.bulk_rows[0].row.as_ref().expect("inserted row");
+        assert_eq!(inserted.cells.len(), 7);
+
+        let reexecuted = backend.exec_direct_with(id, 1, CUSTOMER_TYPES_SQL, &[], 0, true, 0);
+        assert!(reexecuted.success, "{}", reexecuted.error_message);
+        let page = reexecuted.page.expect("reexecuted page");
+        assert_eq!(page.row_count, 1);
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].cells.len(), 7);
+        assert_eq!(integer_cell(&page.rows[0].cells[0]), 901);
     }
 }

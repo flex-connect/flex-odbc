@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_WCHAR};
+
 /// The output destinations and 2.x quirks of one fetch call.
 ///
 /// `SQLFetch` and `SQLFetchScroll` read their outputs from the statement's IRD
@@ -223,10 +225,12 @@ pub(super) unsafe fn write_row_status(
 ///
 /// Column-wise, row-wise, and `SQL_ATTR_ROW_BIND_OFFSET_PTR` placement follows
 /// the fetch path's `binding_element_size`/`bound_address` rules.
-/// `SQL_COLUMN_IGNORE` omits a column, `SQL_NULL_DATA` sends a NULL cell, and a
-/// non-negative length is converted through the parameter path. A
-/// data-at-execution marker is `HYC00`; any other negative length is `HY090`.
-/// No updatable column is `21S02`.
+/// `SQL_COLUMN_IGNORE` omits a column, `SQL_NULL_DATA` sends a NULL cell,
+/// `SQL_NTS` reads NUL-terminated character/binary data, and a non-negative
+/// length is converted through the parameter path. A data-at-execution marker
+/// is `HYC00`; a null data pointer with a non-zero length is `HY090` and with
+/// length 0 is `HY009`; any other negative length is `HY090`. No updatable
+/// column is `21S02`.
 fn collect_update_values(
     stmt: &handles::Statement,
     row_index: usize,
@@ -279,12 +283,6 @@ fn collect_update_values(
                 indicator_element,
                 row_index,
             ),
-            octet_length: result_set::bound_address(
-                binding.octet_length,
-                bind_offset,
-                indicator_element,
-                row_index,
-            ),
             ..binding
         };
         let indicator = if element.indicator == 0 {
@@ -315,19 +313,29 @@ fn collect_update_values(
                 );
                 return Err(SQL_ERROR);
             }
-            Some(length) if length < 0 => {
-                stmt.diags().invalid_length();
-                return Err(SQL_ERROR);
-            }
             _ => {}
         }
         if element.target_value == 0 {
-            stmt.diags().set(
-                SqlState::InvalidUseOfNullPointer,
-                0,
-                "Invalid use of null pointer",
-            );
+            if matches!(indicator, Some(length) if length != 0) {
+                stmt.diags().invalid_length();
+            } else {
+                stmt.diags().set(
+                    SqlState::InvalidUseOfNullPointer,
+                    0,
+                    "Invalid use of null pointer",
+                );
+            }
             return Err(SQL_ERROR);
+        }
+        if let Some(length) = indicator
+            && length < 0
+        {
+            let nts_allowed = length == SQLLEN::from(SQL_NTS)
+                && matches!(binding.target_type, SQL_C_CHAR | SQL_C_WCHAR | SQL_C_BINARY);
+            if !nts_allowed {
+                stmt.diags().invalid_length();
+                return Err(SQL_ERROR);
+            }
         }
         let column = &columns[number - 1];
         let column_size = SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX);

@@ -32,6 +32,16 @@ In the `- SQLSetPos is ANSI only...` bullet, replace the sentence saying
 - After any wire-reaching bulk call, positioned `SQLSetPos` returns `HY109`;
   the flag clears on `SQLFetch`/`SQLFetchScroll` (including `SQL_NO_DATA`),
   cursor close, a new execute, and `SQLPrepare`.
+- Replace the `SQL_UPDATE` value-rule sentence in the same bullet with the
+  reference HY090 row: `SQL_NULL_DATA` sends a null cell, `SQL_COLUMN_IGNORE`
+  omits the column, a data-at-execution length is `HYC00`, a null data pointer
+  with length 0 is `HY009` (host-defined: the reference is silent), a null
+  data pointer with any other non-NULL/non-ignore/non-data-at-execution length
+  (including `SQL_NTS`) is `HY090`, with a non-null data pointer `SQL_NTS`
+  reads NUL-terminated data for `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY` and
+  any other negative length is `HY090`, and no updatable column is `21S02`.
+  `SQL_COLUMN_IGNORE` is `-6` (`sqlext.h`: `SQL_IGNORE`, `SQL_COLUMN_IGNORE
+  SQL_IGNORE` for ODBC 3.x; the phase-9 constant was corrected from `-3`).
 
 ## Apply step 2 — new `SQLBulkOperations` bullet
 
@@ -49,9 +59,11 @@ Add before `- Bookmarks are supported...`:
   read-only write `HY092` (fetch allowed) -> by-bookmark with bookmarks off or
   column 0 unbound `HY092` -> `SQL_ADD` bound column past the result `07009` ->
   no updatable bound column `21S02` -> per-row bookmark/value rules (`HY111`
-  zero/null/out-of-range bookmark, `HY109` deleted bookmark, `HY090` negative
-  length, `HYC00` data-at-execution, `HY009` null pointer, per-row `21S02` all
-  ignored; `SQL_COLUMN_IGNORE` omits, `SQL_NULL_DATA` is null). One budgeted
+  zero/null/out-of-range bookmark, `HY109` deleted bookmark, `SQL_NTS` accepted
+  as NUL-terminated on `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY` with any
+  other negative length `HY090`, `HYC00` data-at-execution, `HY009` null data
+  pointer on a non-NULL/non-ignore column, per-row `21S02` all ignored;
+  `SQL_COLUMN_IGNORE` (-6) omits, `SQL_NULL_DATA` is null). One budgeted
   `BulkRequest` maps per-row `BulkRowResult`s to row status
   (`SQL_ROW_ADDED`/`UPDATED`/`DELETED`/`SUCCESS`/`SUCCESS_WITH_INFO`/`ERROR`),
   rows fetched (`N` including errors), row-numbered diagnostics retained up to

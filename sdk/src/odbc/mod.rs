@@ -410,8 +410,10 @@ pub const SQL_LOCK_NO_CHANGE: SQLUSMALLINT = 0;
 pub const SQL_LOCK_EXCLUSIVE: SQLUSMALLINT = 1;
 pub const SQL_LOCK_UNLOCK: SQLUSMALLINT = 2;
 
-/// The `SQLSetPos` UPDATE length/indicator value that omits a bound column.
-pub const SQL_COLUMN_IGNORE: SQLLEN = -3;
+/// The `SQLSetPos`/`SQLBulkOperations` length/indicator value that omits a
+/// bound column. `sqlext.h` defines `SQL_IGNORE (-6)` and
+/// `SQL_COLUMN_IGNORE SQL_IGNORE` (ODBCVER >= 0x0300).
+pub const SQL_COLUMN_IGNORE: SQLLEN = -6;
 
 /// `SQLGetInfo` information types implemented by the host and the sidecar.
 ///

@@ -1,6 +1,8 @@
 use super::fetch::{CursorGuard, read_row_status, set_pos_lock, write_row_status};
 use super::*;
 
+use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_WCHAR};
+
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
 use crate::odbc::diag::{DiagRecord, DiagSink};
 
@@ -439,13 +441,19 @@ fn collect_bulk_values(
                     "Data-at-execution values are not supported by SQLBulkOperations",
                 ));
             }
-            Some(length) if length < 0 => {
-                return Err(RowFailure::new("HY090", "Invalid string or buffer length"));
-            }
             _ => {}
         }
         if element.target_value == 0 {
             return Err(RowFailure::new("HY009", "Invalid use of null pointer"));
+        }
+        if let Some(length) = indicator
+            && length < 0
+        {
+            let nts_allowed = length == SQLLEN::from(SQL_NTS)
+                && matches!(binding.target_type, SQL_C_CHAR | SQL_C_WCHAR | SQL_C_BINARY);
+            if !nts_allowed {
+                return Err(RowFailure::new("HY090", "Invalid string or buffer length"));
+            }
         }
         let column_size = SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX);
         // SAFETY: the binding's target buffer and indicator are the

@@ -860,6 +860,122 @@ fn set_pos_update_negative_length_is_hy090() {
 }
 
 #[test]
+fn set_pos_update_nts_reads_nul_terminated_text() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    let mut data = [0u8; 8];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_char(
+            stmt,
+            data.as_mut_ptr(),
+            data.len() as SQLLEN,
+            &mut indicator
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 1);
+
+    data[..3].copy_from_slice(b"42\0");
+    indicator = NTS as SQLLEN;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_data_slong(stmt, 1).1, 42);
+
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_update_null_data_pointer_rules() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_char(stmt, std::ptr::null_mut(), 8, &mut indicator),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+
+    // A null data pointer with a non-zero length is HY090.
+    indicator = 5;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY090", "null pointer length 5");
+    indicator = NTS as SQLLEN;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY090", "null pointer SQL_NTS");
+
+    // A null data pointer with length 0 is HY009.
+    indicator = 0;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY009", "null pointer length 0");
+
+    teardown(env, dbc, stmt);
+}
+
+#[test]
 fn set_pos_update_data_at_execution_length_is_hyc00() {
     let sidecar = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
@@ -1869,6 +1985,59 @@ fn set_pos_multirow_update_rows_applies_row_operation_array() {
 
     // The buffered page reflects the updated rows; row 2 is untouched.
     for (row, expected) in [(1, 101), (2, 2), (3, 103)] {
+        assert_eq!(
+            set_pos(
+                stmt,
+                row,
+                SQL_POSITION as SQLUSMALLINT,
+                SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(get_data_slong(stmt, 1).1, expected);
+    }
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_multirow_update_nts_reads_nul_terminated_text() {
+    let _sidecar = bulk_mode();
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    set_rowset_size(stmt, 2);
+    let mut data = [0u8; 16];
+    let mut indicators = [0 as SQLLEN; 2];
+    assert_eq!(
+        bind_char(stmt, data.as_mut_ptr(), 8, indicators.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut status = [SQL_ROW_NOROW; 2];
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, status.as_mut_ptr().cast()),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_FIRST, 0), SQL_SUCCESS);
+    data[..3].copy_from_slice(b"21\0");
+    data[8..11].copy_from_slice(b"22\0");
+    indicators.fill(NTS as SQLLEN);
+    assert_eq!(
+        set_pos(
+            stmt,
+            0,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_UPDATED, SQL_ROW_UPDATED]);
+    for (row, expected) in [(1, 21), (2, 22)] {
         assert_eq!(
             set_pos(
                 stmt,
