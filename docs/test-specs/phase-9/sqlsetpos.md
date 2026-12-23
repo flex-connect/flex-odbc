@@ -2,19 +2,31 @@
 
 This spec covers the `SQLSetPos` entrypoint for the four single-row operations
 `SQL_POSITION`, `SQL_REFRESH`, `SQL_UPDATE`, and `SQL_DELETE` on an open static
-snapshot, as frozen by ADR 0010 decision 13. It is **reference-derived with no
-SQL Server capture**: every scenario is a host-only SDK conformance test and
-there is no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` name, and no
-`test-data/expected` entry. Do not add a `tools/sqlserver-baseline` scenario for
-anything below.
+snapshot, as frozen by ADR 0010 decision 13 **as amended by ADR 0041**
+(capability-gated live cursors, key/row-number addressing, optimistic
+concurrency via `SQL_CONCUR_ROWVER`/`SQL_CONCUR_VALUES`, the `01001` conflict,
+the one-row `Page` splice on live UPDATE/REFRESH, host-owned
+`SQL_ATTR_SIMULATE_CURSOR`, and the static+LOCK sensitivity correction). It is
+**reference-derived with no SQL Server capture**: every scenario is a host-only
+SDK conformance test and there is no `ScenarioDefinition`, no
+`REQUIRED_SCENARIOS` name, and no `test-data/expected` entry. Do not add a
+`tools/sqlserver-baseline` scenario for anything below.
 
 Scope: the validation order, the row status transitions, the capability gate
-(`supports_set_pos`), the concurrency rules that make update/delete reachable,
-the `HY090`/`21S02` update-value rules, and the export / `SQLGetFunctions`
-surface. Out of scope (ADR decision 13 "Deferred"): `SQL_ADD` and
-`SQLBulkOperations`, the multirow form (`RowNumber = 0`) with the row-operation
-array, data-at-execution columns (`SQLPutData` per column), optimistic
-concurrency, and positioning on a forward-only cursor.
+(`supports_set_pos`, and ADR 0041's `positioned_operations =
+supports_static_cursor && supports_set_pos` (6 && 11) and live gate
+`HelloResponse.supports_live_cursors = 26`), the concurrency rules that make
+update/delete reachable (including ADR 0041's optimistic concurrencies), the
+`HY090`/`21S02` update-value rules, and the export / `SQLGetFunctions`
+surface. Out of scope: `SQL_ADD` and `SQLBulkOperations`, the multirow form
+(`RowNumber = 0`) with the row-operation array, data-at-execution columns
+(`SQLPutData` per column), and positioning on a forward-only cursor (ADR 0040
+owns bulk/multirow; ADR 0010 decision 13's "Deferred" list). Optimistic
+concurrency is no longer out of scope: ADR 0041 specifies it in the
+capability-gated follow-up section below, which is **not yet implemented**.
+The existing scenarios for a no-live sidecar keep their expectations except
+the two Slice 1/3 corrections marked below; no behavior is implemented by this
+spec revision.
 
 ## Reference
 
@@ -175,7 +187,7 @@ SQLSTATE row used here:
 
 > | 01S02 | Option value changed | The driver did not support the value specified in *ValuePtr*, or the value specified in *ValuePtr* was invalid because of implementation working conditions, so the driver substituted a similar value. (**SQLGetStmtAttr** can be called to determine the temporarily substituted value.) The substitute value is valid for the *StatementHandle* until the cursor is closed, at which point the statement attribute reverts to its previous value. The statement attributes that can be changed are: SQL\_ATTR\_CONCURRENCY ... (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
 
-## Design in force (ADR 0010 decision 13)
+## Design in force (ADR 0010 decision 13, as amended by ADR 0041)
 
 Capability: the hello exchange gains `supports_set_pos` (field 11) on
 `HelloRequest` and `HelloResponse`. `SQLSetPos` is exported and reported by
@@ -231,6 +243,99 @@ carries a one-row `Page`; UPDATE/DELETE carry `affected_rows = 1`. The sidecar
 mutates its snapshot in place; a deleted row is tombstoned so a later REFRESH
 of it is `HY109`.
 
+### ADR 0041 amendments (capability-gated, NOT YET IMPLEMENTED)
+
+> **Status: NOT YET IMPLEMENTED — implementation follow-up (ADR 0041 section
+> 10, Slices 1-4).** The shipped design above remains the behavior for a
+> sidecar without `supports_live_cursors = 26` and without `positioned_operations`
+> (6 && 11), except the static+LOCK sensitivity and `SQL_CA1_POS_POSITION`
+> corrections marked below (applied in Slices 1/3). No behavior is implemented
+> by this spec revision.
+
+- **Capabilities.** `HelloRequest.supports_live_cursors = 19` /
+  `HelloResponse.supports_live_cursors = 26`; 26 requires
+  `supports_static_cursor = 6` (26 without 6 is ignored); `positioned_operations
+  = supports_static_cursor && supports_set_pos` (6 && 11). With 26 the live
+  cursor types are keyset-driven (mixed when `SQL_ATTR_KEYSET_SIZE > 0`) and
+  dynamic; static stays the snapshot. A 26-without-11 sidecar serves live
+  cursors read-only: `SQLSetPos` `REFRESH`/`UPDATE`/`DELETE` stays `HYC00` and
+  updatable concurrencies substitute `READ_ONLY` with `01S02`.
+- **Addressing.** `SQL_POSITION` stays host-local. `SQL_REFRESH`,
+  `SQL_UPDATE`, and `SQL_DELETE` send `SetPosRequest` when the sidecar
+  advertises 11 (static or live). Static sends `row_number` = absolute
+  snapshot row. Live sends `row_key` when the target row is in the host's one
+  buffered `Page`, else `row_number` = 1-based absolute position resolved by
+  the sidecar from its retained cursor state. Expected version/values come
+  from the buffered page row when present, else the sidecar's last-delivered
+  record for that row in the current rowset; the host keeps no rowset map.
+  Conditional `SetPosRequest` fields: `row_key = 7`, `concurrency = 8`,
+  `expected_version = 9`, `expected_values = 10`.
+- **Concurrency.** `SQL_CONCUR_READ_ONLY`: `UPDATE`/`DELETE` `HY092` (unchanged).
+  `SQL_CONCUR_LOCK`: accepted with 6 + 11 on any cursor type; request carries
+  `concurrency = UNSPECIFIED` and no expected fields; the sidecar applies the
+  operation unconditionally; gone row or keyset hole `HY109`; lock failure
+  `42000`; failure status `SQL_ROW_ERROR`. `SQL_CONCUR_ROWVER` (26 + 6 + 11):
+  `concurrency = ROWVER` and `expected_version` = the last-delivered
+  `Row.version`; the sidecar compares it atomically with the current row's
+  version. `SQL_CONCUR_VALUES` (26 + 6 + 11): `concurrency = VALUES` and
+  `expected_values` = every result column's last-delivered cell (not the
+  application's modified bound buffers); comparison rules: NULL equals NULL;
+  integer/bit by value; decimal numerically (`1.0` equals `1.00`); approximate
+  by IEEE-754 bit pattern; text, binary, and timestamp by exact bytes
+  (trailing spaces significant). Without 26 + 6 + 11 the ADR 0010 decision 13
+  fallback chain applies (no-live: `LOCK` with 6 + 11 else `READ_ONLY`, `01S02`;
+  26 without 11: `READ_ONLY`, `01S02`).
+- **`01001` conflict.** A version/value mismatch or a missing row performs no
+  change and the sidecar replies `OperationStatus::SUCCESS_WITH_INFO`,
+  `success = true`, `sql_state = "01001"`, `affected_rows = 0`. The host
+  returns `SQL_SUCCESS_WITH_INFO` with `01001`, sets the target row's status to
+  `SQL_ROW_ERROR`, sets `SQL_DIAG_ROW_NUMBER`, and leaves the buffered row and
+  the sidecar row unchanged. If the encoded request would exceed
+  `MAX_MESSAGE_SIZE`, the host returns `SQL_ERROR`/`HY000` without sending,
+  leaving the session usable.
+- **Live `SQL_UPDATE`.** The reply carries a one-row `Page` with the updated
+  row (new cells, key, and version); the host splices that row into the target
+  row's slot of the buffered page (`replace_rowset_row`) so a following
+  `ROWVER`/`VALUES` operation uses the fresh token, leaving the page metadata
+  (`first_row`/`row_count`/`has_more`) and the current position unchanged.
+  Installing the fresh token after `SQL_UPDATE` is driver-defined. A
+  static-only reply keeps `affected_rows = 1` and no page. On success the
+  status is `SQL_ROW_UPDATED`; on `SQL_DELETE` it is `SQL_ROW_DELETED` (a keyset
+  cursor keeps the key, so the next fetch shows the hole).
+- **`SQL_REFRESH`.** The sidecar returns the current row as a one-row `Page`
+  (cells, key, version, change); the host splices it into the target row's
+  slot, writes bound buffers, sets status `SQL_ROW_SUCCESS` (or
+  `SQL_ROW_SUCCESS_WITH_INFO` on a conversion warning), and updates its cached
+  version/values for optimistic concurrency. Deleted/missing row `HY109` and
+  status `SQL_ROW_ERROR`; a keyset hole is rejected with `HY109` before any
+  request; a dynamic row no longer in the result set is `HY109`. For a static
+  cursor the refresh replaces the snapshot row and its cached version/cells;
+  static snapshot rows carry key/version, and static `ROWVER`/`VALUES` compare
+  the snapshot version/cells with the underlying row.
+- **`SQL_ATTR_SIMULATE_CURSOR` is host-owned.** ADR 0012's pass-through list
+  loses it. State gates unchanged: open cursor `24000`, prepared `HY011`,
+  before the value check; invalid value `HY024`. With 6 + 11:
+  `SQL_SC_UNIQUE` `SQL_SUCCESS`; `SQL_SC_TRY_UNIQUE`/`SQL_SC_NON_UNIQUE`
+  `SQL_SUCCESS_WITH_INFO`/`01S02` substituting and reading back
+  `SQL_SC_UNIQUE`, restored on close. Without 6 + 11: `HYC00`.
+  `SQL_CA2_SIMULATE_*` bits stay clear.
+- **Static+LOCK sensitivity correction (Slice 1/3).** A static cursor with
+  `SQL_CONCUR_LOCK` reads back `SQL_SENSITIVITY_UNSPECIFIED`, not `INSENSITIVE`,
+  where LOCK is kept (static + 6 + 11 or live + 11); incapable sidecars keep
+  `INSENSITIVE` on the read-only substitute. `SQL_ATTR_CURSOR_SENSITIVITY =
+  INSENSITIVE` sets `SQL_CONCUR_READ_ONLY`.
+- **`SQLGetInfo` correction (Slice 1/3).** `SQL_STATIC_CURSOR_ATTRIBUTES1`
+  includes `SQL_CA1_POS_POSITION` whenever static is supported (6), even
+  without 11; `POS_UPDATE`/`POS_DELETE`/`POS_REFRESH`/`LOCK_NO_CHANGE` still
+  require 6 + 11. With 26 the cursor masks follow ADR 0041 section 7 (see
+  `sql-fetch-scroll.md`); no `SQL_CA2_SIMULATE_*` bits anywhere.
+- **Validation order.** The single-row validation order above is unchanged;
+  `SQL_UPDATE` with no updatable column is `21S02`, lock failure `42000`,
+  `RowNumber` past the rowset `HY107`, deleted/unfetched/forward-only target
+  `HY109`, read-only update/delete or invalid operation/lock `HY092`, and
+  no-capability/no-updatable support `HYC00`. Multirow `RowNumber = 0` and
+  `SQL_ADD` remain ADR 0040's scope.
+
 ## Required implementation (coder)
 
 Export / ABI:
@@ -258,15 +363,21 @@ Export / ABI:
   it was not readable in this environment). `SQL_ROW_SUCCESS`, `SQL_ROW_ERROR`,
   `SQL_ROW_NOROW`, and `SQL_CONCUR_LOCK` already exist.
 - `SQLGetInfo` cursor masks, with `supports_set_pos`: `SQL_STATIC_CURSOR_
-  ATTRIBUTES1` adds the SDK bits `SQL_CA1_POS_POSITION` (0x00000080),
-  `SQL_CA1_POS_UPDATE` (0x00000100), `SQL_CA1_POS_DELETE` (0x00000200),
-  `SQL_CA1_POS_REFRESH` (0x00000400), and `SQL_CA1_LOCK_NO_CHANGE`
-  (0x00000020, the one supported LockType); `SQL_STATIC_CURSOR_ATTRIBUTES2`
-  adds `SQL_CA2_LOCK_CONCURRENCY` (0x00000002); `SQL_SCROLL_CONCURRENCY` adds
-  `SQL_SCCO_LOCK` (0x00000002). Forward-only and capability-less static keep
-  today's bits. (`SQL_CA1_LOCK_EXCLUSIVE`/`SQL_CA1_LOCK_UNLOCK` stay clear.)
-  (Decision 13 spells the CA1 bits in the SDK's `SQL_CA1_POS_*` names. See
-  Conflicts.)
+  ATTRIBUTES1` adds the SDK bits `SQL_CA1_POS_UPDATE` (0x00000100),
+  `SQL_CA1_POS_DELETE` (0x00000200), `SQL_CA1_POS_REFRESH` (0x00000400), and
+  `SQL_CA1_LOCK_NO_CHANGE` (0x00000020, the one supported LockType);
+  `SQL_CA1_POS_POSITION` (0x00000080) is advertised whenever static is
+  supported (6), even without `supports_set_pos` (ADR 0041 section 11
+  correction, applied in Slice 1/3: `SQL_POSITION` is host-local and works
+  without 11); `SQL_STATIC_CURSOR_ATTRIBUTES2` adds
+  `SQL_CA2_LOCK_CONCURRENCY` (0x00000002); `SQL_SCROLL_CONCURRENCY` adds
+  `SQL_SCCO_LOCK` (0x00000002). Forward-only keeps today's bits; static
+  without 11 gets only the `SQL_CA1_POS_POSITION` correction. With
+  `supports_live_cursors = 26` the masks follow ADR 0041 section 7 (static
+  adds `OPT_ROWVER_CONCURRENCY`/`OPT_VALUES_CONCURRENCY` with 26 + 6 + 11;
+  keyset/dynamic masks per section 7; no `SQL_CA2_SIMULATE_*` bits anywhere).
+  (`SQL_CA1_LOCK_EXCLUSIVE`/`SQL_CA1_LOCK_UNLOCK` stay clear.) (Decision 13
+  spells the CA1 bits in the SDK's `SQL_CA1_POS_*` names. See Conflicts.)
 
 Mock sidecar (`test-harness/src/bin/mock_sidecar.rs`) — human oracle only, no
 baseline:
@@ -289,6 +400,14 @@ ADR decision 13's remaining coder-owned surfaces (named by the existing
 `docs/conformance-matrix.md` `SQLSetPos` row; not authored here): the ABI test
 `set_pos_through_the_dll`, the `set_pos` handler and `supports_set_pos` flag in
 the Rust, C#, and Java CSV backends, and the sample dispatchers.
+
+**ADR 0041 follow-up.** The live-cursor, optimistic-concurrency, and
+`SQL_ATTR_SIMULATE_CURSOR` work is a separate implementation follow-up (ADR
+0041 section 10, Slices 1-4: host + wire + mock, samples, existing-test
+corrections, docs/operator-applied rule drafts). This spec revision is the
+task's fixture commit and implements no behavior. Slice 1 updates the mock
+sidecar with live mode, and Slice 3 updates the existing expectations named
+above.
 
 ## Scenarios
 
@@ -382,6 +501,71 @@ scenario; all are host-only SDK conformance tests in
   `SQLGetData(1)` = 501. Covers the O(one page) consequence 4 (ADR 0010
   decision 9).
 
+### ADR 0041 follow-up scenarios (NOT YET IMPLEMENTED)
+
+These are capability-gated host-only SDK conformance scenarios for ADR 0041
+(Slices 1/3); none is implemented by this spec revision. Names follow the same
+`set_pos` prefix; one line per scenario. No capture, no `ScenarioDefinition`,
+no `REQUIRED_SCENARIOS` or baseline entry, no `PENDING_REPLAY` change.
+
+- `set_pos_live_lock_unconditional` - 26 + 6 + 11, static/keyset/dynamic,
+  `SQL_CONCUR_LOCK`, live row: UPDATE/DELETE -> `SQL_SUCCESS`, status
+  `SQL_ROW_UPDATED`/`SQL_ROW_DELETED`; the request carries `concurrency =
+  UNSPECIFIED` and no expected fields; gone row or keyset hole -> `HY109`;
+  lock failure -> `42000`; failure status `SQL_ROW_ERROR`.
+- `set_pos_live_rowver_compare` - 26 + 6 + 11, `SQL_CONCUR_ROWVER`:
+  `expected_version` = last-delivered `Row.version`; match applies the
+  UPDATE/DELETE; mismatch or missing row -> `SQL_SUCCESS_WITH_INFO`/`01001`,
+  no change.
+- `set_pos_live_values_compare` - 26 + 6 + 11, `SQL_CONCUR_VALUES`:
+  `expected_values` = every result column's last-delivered cell; match applies;
+  mismatch -> `01001`; comparison rules NULL = NULL, integer/bit by value,
+  decimal numerically (`1.0` = `1.00`), approximate IEEE-754 bits,
+  text/binary/timestamp exact bytes with trailing spaces significant.
+- `set_pos_live_conflict_01001` - conflict -> `SQL_SUCCESS_WITH_INFO`/`01001`,
+  target status `SQL_ROW_ERROR`, `SQL_DIAG_ROW_NUMBER` set, buffered row and
+  sidecar row unchanged.
+- `set_pos_live_update_splices_one_row_page` - live UPDATE reply one-row `Page`
+  spliced into the target slot of the buffered page (fresh key/version);
+  `first_row`/`row_count`/`has_more` and current position unchanged; status
+  `SQL_ROW_UPDATED`; a following `ROWVER`/`VALUES` operation uses the fresh
+  token; static-only reply keeps `affected_rows = 1` and no page.
+- `set_pos_live_refresh_updates_token` - REFRESH one-row `Page` spliced; cached
+  version/cells updated; status `SQL_ROW_SUCCESS` (or
+  `SQL_ROW_SUCCESS_WITH_INFO`); deleted/missing `HY109` and `SQL_ROW_ERROR`;
+  dynamic absent `HY109`; keyset hole rejected `HY109` before any request;
+  static replaces the snapshot row and its cached version/cells.
+- `set_pos_live_static_snapshot_rowver_values` - static snapshot `ROWVER`/
+  `VALUES` compare the snapshot version/cells with the underlying row; REFRESH
+  updates the snapshot's cached version/cells.
+- `set_pos_live_values_oversize_hy000` - encoded request over
+  `MAX_MESSAGE_SIZE` -> `SQL_ERROR`/`HY000` without sending; session usable.
+- `set_pos_live_key_addressing_in_and_outside_page` - live target in the
+  buffered page sends `row_key`; a target outside the page (block rowset
+  spanning pages) sends `row_number` resolved by the sidecar; expected
+  version/values from the buffered page or the sidecar's last-delivered
+  record; host keeps no rowset map.
+- `set_pos_live_validation_order_unchanged` - existing validation order kept:
+  `21S02` (no updatable column), `42000` (lock failure), `HY107` (`RowNumber`
+  past the rowset), `HY109` (deleted/unfetched/forward-only/hole), `HY092`
+  (read-only update/delete, invalid operation/lock), `HYC00` (no positioned
+  operations).
+- `set_pos_live_26_without_11_is_hyc00` - 26 + 6 without 11: REFRESH/UPDATE/
+  DELETE -> `SQL_ERROR`/`HYC00`; updatable concurrencies substitute `READ_ONLY`
+  with `01S02`.
+- `set_pos_static_lock_sensitivity_is_unspecified` - Slice 1/3 correction:
+  no-live sidecar with 6 + 11, static + `SQL_CONCUR_LOCK` -> `SQL_SUCCESS`,
+  read back `SQL_CONCUR_LOCK` and `SQL_SENSITIVITY_UNSPECIFIED`; an incapable
+  sidecar substitutes `READ_ONLY` with `01S02` and reads back `INSENSITIVE`.
+- `set_simulate_cursor_host_owned_with_6_11` - Slice 1/3 correction:
+  `SQL_ATTR_SIMULATE_CURSOR` is host-owned; with 6 + 11 `SQL_SC_UNIQUE` ->
+  `SQL_SUCCESS`, `SQL_SC_TRY_UNIQUE`/`SQL_SC_NON_UNIQUE` ->
+  `SQL_SUCCESS_WITH_INFO`/`01S02` reading back `SQL_SC_UNIQUE` (restored on
+  close); without 6 + 11 -> `HYC00`; open cursor `24000`, prepared `HY011`
+  before the value check; invalid `HY024`; `SQL_CA2_SIMULATE_*` bits clear.
+- `set_pos_live_26_without_6_ignored` - 26 without 6 is treated as no-live:
+  no live cursor, no live concurrency, no live `SQLGetInfo` values.
+
 ## Expected outcomes
 
 Result set: `select customer_id from customers order by customer_id` (six rows,
@@ -419,6 +603,30 @@ no SQL Server capture.
 | `set_pos_update_row_wise_with_bind_offset_reads_target_element` | UPDATE `SQL_SUCCESS`, status `[SUCCESS, UPDATED]`, `ROW_NUMBER` 2, `SQLGetData` 42; POSITION 1 then `SQLGetData` 1 |
 | `set_pos_update_across_page_boundary_positions_target_row` | UPDATE `SQL_SUCCESS`, status `[SUCCESS, UPDATED]`, `ROW_NUMBER` 2, `SQLGetData` 42; POSITION 501 then `SQLGetData` 501 |
 
+### ADR 0041 follow-up expected outcomes (NOT YET IMPLEMENTED)
+
+Every row below is host-only, no capture, and not yet implemented. Existing
+scenarios above keep their expectations for a no-live sidecar, except the
+`SQL_CA1_POS_POSITION` and static+LOCK sensitivity corrections applied in
+Slices 1/3 (`set_pos_static_lock_sensitivity_is_unspecified`).
+
+| Scenario | Expected outcome (flex) |
+| --- | --- |
+| `set_pos_live_lock_unconditional` | LOCK UPDATE/DELETE `SQL_SUCCESS`; unconditional; gone/hole `HY109`; lock failure `42000`; failure status `SQL_ROW_ERROR` |
+| `set_pos_live_rowver_compare` | match applies; mismatch/missing `SQL_SUCCESS_WITH_INFO`/`01001`, no change |
+| `set_pos_live_values_compare` | typed comparison rules; match applies; mismatch `SQL_SUCCESS_WITH_INFO`/`01001` |
+| `set_pos_live_conflict_01001` | `SQL_SUCCESS_WITH_INFO`/`01001`, status `SQL_ROW_ERROR`, `SQL_DIAG_ROW_NUMBER` set, buffered and sidecar rows unchanged |
+| `set_pos_live_update_splices_one_row_page` | one-row `Page` spliced, fresh key/version, page metadata/position unchanged, status `SQL_ROW_UPDATED`; static-only reply `affected_rows = 1`, no page |
+| `set_pos_live_refresh_updates_token` | one-row `Page` spliced, cached version/cells updated, status `SQL_ROW_SUCCESS` (or `_WITH_INFO`); deleted/missing `HY109`/`ERROR`; dynamic absent `HY109`; static replaces snapshot |
+| `set_pos_live_static_snapshot_rowver_values` | snapshot version/cells compared with underlying row; REFRESH updates cached version/cells |
+| `set_pos_live_values_oversize_hy000` | `SQL_ERROR`/`HY000` without sending; session usable |
+| `set_pos_live_key_addressing_in_and_outside_page` | `row_key` in the buffered page, `row_number` outside; sidecar resolves; no host rowset map |
+| `set_pos_live_validation_order_unchanged` | `21S02`, `42000`, `HY107`, `HY109`, `HY092`, `HYC00` in existing order |
+| `set_pos_live_26_without_11_is_hyc00` | REFRESH/UPDATE/DELETE `SQL_ERROR`/`HYC00`; updatable concurrency `01S02`/`READ_ONLY` |
+| `set_pos_static_lock_sensitivity_is_unspecified` | static + LOCK (6 + 11) `SQL_SUCCESS`, read back LOCK + `SQL_SENSITIVITY_UNSPECIFIED`; incapable sidecar `01S02`/`READ_ONLY` + `INSENSITIVE` |
+| `set_simulate_cursor_host_owned_with_6_11` | UNIQUE `SQL_SUCCESS`; TRY/NON_UNIQUE `01S02`/UNIQUE read-back (restored on close); no 6 + 11 `HYC00`; gates `24000`/`HY011`; invalid `HY024`; `SQL_CA2_SIMULATE_*` clear |
+| `set_pos_live_26_without_6_ignored` | no-live behavior throughout (26 ignored) |
+
 ## Replay plan
 
 - **Class**: every scenario is host-only, no capture. It is not a
@@ -440,7 +648,13 @@ no SQL Server capture.
   that. The cross-page scenario
   `set_pos_update_across_page_boundary_positions_target_row` is green against
   `26cb67de` and is expected to stay green when the host switches to the
-  REFRESH follow-up.
+  REFRESH follow-up. The ADR 0041 follow-up scenarios above are **not yet
+  implemented**: they run in the same host-only `statement_set_pos` target
+  (or a new live-cursor conformance target in Slice 1), add no capture, no
+  `REQUIRED_SCENARIOS`/baseline entry, and no `PENDING_REPLAY` change; they
+  are expected green once Slices 1/3 land. The two Slice 1/3 corrections
+  (`SQL_CA1_POS_POSITION` and static+LOCK sensitivity read-back) update
+  existing expectations when those slices land.
 
 ## Conflicts / pending
 
@@ -454,12 +668,17 @@ no SQL Server capture.
    contradiction of a required state; the brief specifies `HYC00`.
 3. **Concurrency substitution direction.** The reference's stated order
    (VALUES<->ROWVER; LOCK->ROWVER/VALUES) presumes a driver that supports
-   optimistic concurrency. Flex supports only READ_ONLY and LOCK, so the
-   reference does not say what to substitute when VALUES/ROWVER are unsupported.
-   ADR's VALUES/ROWVER->LOCK (capability on) and ->READ_ONLY (capability off) is
-   a driver-defined fallback the reference does not forbid. This supersedes the
-   older `docs/deferred.md`/`sql-fetch-scroll.md` note that flex substitutes
-   read-only because it supports neither.
+   optimistic concurrency. Flex supports only READ_ONLY and LOCK without live
+   cursors, so the reference does not say what to substitute when
+   VALUES/ROWVER are unsupported. ADR's VALUES/ROWVER->LOCK (capability on)
+   and ->READ_ONLY (capability off) is a driver-defined fallback the reference
+   does not forbid. ADR 0041 section 2 amends this for a no-live sidecar
+   (`LOCK` when 6 + 11 else `READ_ONLY`, `01S02`; 26 without 11 substitutes
+   `READ_ONLY` with `01S02`) and makes `ROWVER`/`VALUES` native with
+   26 + 6 + 11. This supersedes the older
+   `docs/deferred.md`/`sql-fetch-scroll.md` note that flex substitutes
+   read-only because it supports neither; the reference-order deviation
+   remains recorded.
 4. **Capability bit names.** Decision 13 writes `SQL_CA1_POSITION`/
    `SQL_CA1_REFRESH`/`SQL_CA1_UPDATE`/`SQL_CA1_DELETE` and
    `SQL_CA2_UPDATEABLE`/`SQL_CA2_DELETEABLE`. The ODBC 3.5 SDK spells the CA1
@@ -472,7 +691,18 @@ no SQL Server capture.
 5. **`SQL_COLUMN_IGNORE` value.** The exact macro value could not be read from
    the Windows SDK in this environment; the coder takes it from `sqlext.h`.
 6. **`SQL_DIAG_ROW_NUMBER`.** The reference and ADR require a failed row
-   operation to set it. These tests assert the SQLSTATE and the
+   operation to set it. These original tests assert the SQLSTATE and the
    `SQL_ROW_ERROR` status only; setting the diagnostic field is required
    behavior but is not asserted here (no new `SQLGetDiagField` surface is part
-   of this slice).
+   of this slice). The ADR 0041 follow-up `set_pos_live_conflict_01001`
+   asserts `SQL_DIAG_ROW_NUMBER` on the `01001` conflict.
+7. **ADR 0041 recorded reference conflicts and deviations.** The follow-up
+   section inherits the ADR 0041 section 11 list: read-only keyset/dynamic
+   read back `UNSPECIFIED`; a per-result-set live failure is `HY001`/`HY000`,
+   not a `01S02` substitution; `01S06` is not emitted for unknown
+   `row_count`; `SQL_ROW_ADDED` fetch status is deferred to ADR 0040;
+   `SQL_FETCH_BOOKMARK` on a live cursor is `HY106`; static own-change
+   statuses remain deferred; the post-`SQL_UPDATE` fresh-token splice, the
+   open-to-first-fetch `SQL_ROW_UPDATED` baseline, and the
+   `SQL_ATTR_SIMULATE_CURSOR` `SQL_SC_UNIQUE` read-back are driver-defined
+   choices. None is implemented by this spec revision.
