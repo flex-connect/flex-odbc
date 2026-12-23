@@ -251,7 +251,9 @@ unsafe fn get_desc_field(request: DescFieldRequest) -> SQLRETURN {
     let field = request.field_identifier as SQLUSMALLINT;
     let record_number = i32::from(request.rec_number);
 
-    if is_header_field(field) {
+    if is_header_field(field)
+        && !(field == SQL_DESC_DATETIME_INTERVAL_PRECISION && record_number > 0)
+    {
         // SAFETY: forwarded from the caller.
         return unsafe { get_desc_header_field(&desc, diags, field, record_number, &request) };
     }
@@ -1115,7 +1117,7 @@ unsafe fn set_desc_field(
     desc.diags.clear();
 
     let field = field_identifier as SQLUSMALLINT;
-    let Some(value_kind) = set_field_value_kind(field) else {
+    let Some(mut value_kind) = set_field_value_kind(field) else {
         desc.diags.set(
             SqlState::InvalidDescriptorFieldIdentifier,
             0,
@@ -1123,10 +1125,22 @@ unsafe fn set_desc_field(
         );
         return SQL_ERROR;
     };
+    if field == SQL_DESC_DATETIME_INTERVAL_PRECISION && rec_number > 0 {
+        value_kind = DescriptorFieldValueKind::Integer;
+    }
 
     let value = match value_kind {
-        // An integer field's value is the `ValuePtr` value itself.
-        DescriptorFieldValueKind::Integer => DescriptorFieldValue::Integer(value_pointer as isize),
+        // An integer field's value is the `ValuePtr` value itself, read at the
+        // field's documented width. A record `SQL_DESC_DATETIME_INTERVAL_PRECISION`
+        // is SQLINTEGER, not a pointer-sized integer.
+        DescriptorFieldValueKind::Integer => {
+            let value = if field == SQL_DESC_DATETIME_INTERVAL_PRECISION {
+                value_pointer as usize as i32 as isize
+            } else {
+                value_pointer as isize
+            };
+            DescriptorFieldValue::Integer(value)
+        }
         DescriptorFieldValueKind::Pointer => DescriptorFieldValue::Pointer(value_pointer as usize),
         DescriptorFieldValueKind::Text => {
             if buffer_length < 0 && buffer_length != SQLINTEGER::from(SQL_NTS) {
@@ -1196,6 +1210,7 @@ fn descriptor_field_width(field: SQLUSMALLINT) -> usize {
         | SQL_DESC_FIXED_PREC_SCALE
         | SQL_DESC_UNNAMED
         | SQL_DESC_PARAMETER_TYPE => std::mem::size_of::<SQLUSMALLINT>(),
+        SQL_DESC_DATETIME_INTERVAL_PRECISION => std::mem::size_of::<SQLINTEGER>(),
         SQL_DESC_BIND_TYPE
         | SQL_DESC_AUTO_UNIQUE_VALUE
         | SQL_DESC_CASE_SENSITIVE

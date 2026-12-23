@@ -4,15 +4,15 @@ This is a spec-only fixture: it freezes the reference contract for the
 `SQLBindParameter` input conversion from the character C sources `SQL_C_CHAR`
 (1) and `SQL_C_WCHAR` (-8) to the binary SQL targets `SQL_BINARY` (-2),
 `SQL_VARBINARY` (-3), and `SQL_LONGVARBINARY` (-4). It adds no capture,
-baseline, wire, mock, sample, export, or `.claude` change and no implementation;
-a separate follow-up implements the host input conversion against this file.
+baseline, wire, mock, sample, export, or `.claude` change; the separate
+follow-up (D9, PR #705) implemented the host input conversion against this
+file, and D10 implemented character-to-interval SQL.
 
-The existing host already treats both C types as known at bind time
+The existing host treats both C types as known at bind time
 (`sdk/src/odbc/convert/types.rs`, `is_known_c_type`) and classifies them as
-`SourceFamily::Character` (`sdk/src/odbc/convert/parameter.rs`). It defers every
-character-to-binary pair to `HYC00` (`pair_is_deferred` returns true for
-`Character` with `Binary` or `Interval`). This spec freezes the behavior that
-replaces the binary deferral; the character-to-interval pairs remain deferred.
+`SourceFamily::Character` (`sdk/src/odbc/convert/parameter.rs`). At the time
+of this fixture it deferred every character-to-binary and character-to-interval
+pair to `HYC00`; D9 and D10 replaced both deferrals.
 
 There is no SQL Server capture and none is wanted: the capture tool never
 executes parameterized statements, so the Microsoft reference is the sole
@@ -36,7 +36,7 @@ host-local unit tests, not execute-against-mock cases.
   `docs/test-specs/phase-3/sql-bind-parameter.md` (sections "C to SQL: Character
   — conversion table", "SQLSTATE precedence, keyed by the governing C source
   type", "Implemented versus deferred pairs mapped to the current host state",
-  and the row `bind_parameter_input_character_binary_deferred`).
+  and the row `bind_parameter_input_character_binary` (D9, implemented)).
 - Frozen phase-3 sibling for the structure and rigor of an input-conversion
   spec: `docs/test-specs/phase-3/sql-bind-parameter-guid-c-struct.md`.
 
@@ -251,10 +251,11 @@ spec and the GUID sibling.
   produced bytes in order, with no proto change. The target's SQL type is
   carried separately as the app's `ParameterType`. The result-cell family check
   is not involved (this is a request parameter, not a result).
-- **Current host state.** `pair_is_deferred` (`parameter.rs:300`) answers
-  `HYC00` today for `SourceFamily::Character` with `TargetFamily::Binary` (or
-  `Interval`). The follow-up removes `Binary` from that arm and adds the hex
-  conversion; the success value is `value::Kind::Binary`, which the wire already
+- **Host state.** At the time of this fixture `pair_is_deferred`
+  (`parameter.rs:300`) answered `HYC00` for `SourceFamily::Character` with
+  `TargetFamily::Binary` (or `Interval`). D9 removed `Binary` from that arm and
+  added the hex conversion, and D10 converted character-to-interval (`22015`/
+  `22018`); the success value is `value::Kind::Binary`, which the wire already
   carries. The mock and samples answer `HYC00` for a binary parameter value
   (`docs/deferred.md`), so success and truncation are host-local unit tests.
 
@@ -288,8 +289,9 @@ Precedence, in order:
 3. **Family check.** `Character -> Binary` is defined, so it is never `07006`.
    A target outside the character table is `07006`; the family check precedes
    the `SQL_NULL_DATA` value, so an undefined pair with `SQL_NULL_DATA` is
-   `07006`. A defined pair the host defers is `HYC00`; today that is the
-   character-to-binary pair itself and the character-to-interval pair.
+   `07006`. `HYC00` is only for a defined pair the host defers; D9 implemented
+   the character-to-binary pair and D10 the character-to-interval pair, so
+   neither is deferred.
 4. **Length test (`22001`).** With the pair defined and not deferred, compute
    `N = floor(D/2)` and compare it with `ColumnSize`. This test precedes the hex
    validity test: the reference table lists the two length outcomes before the
@@ -338,14 +340,16 @@ host-local). Every case is a direct Rust unit test in `mod tests` of
 | `bind_parameter_character_hex_null_data_is_a_null_parameter` | 1 | `SQL_VARBINARY` | 2/0 | indicator `SQL_NULL_DATA`; null `ParameterValuePtr` | a NULL `Cell`; no buffer read | host-local |
 | `bind_parameter_character_hex_default_param_is_07s01` | 1 | `SQL_BINARY` | 2/0 | indicator `SQL_DEFAULT_PARAM` | `Err` `07S01` | no |
 | `bind_parameter_character_to_guid_is_07006` | 1 | `SQL_GUID` (-11) | 16/0 | `"01FF"` | `Err` `07006` (undefined pair) | no |
-| `bind_parameter_character_to_interval_stays_deferred` | 1 | `SQL_INTERVAL_DAY` (103) | 10/0 | `"01FF"` | `Err` `HYC00` (defined, still deferred) | no |
+| `bind_parameter_character_to_interval_invalid_is_22018` | 1 | `SQL_INTERVAL_DAY` (103) | 10/0 | `"01FF"` | `Err` `22018` (invalid interval literal; character-to-interval SQL D10) | no |
 
-The bind-time `07006`, `07S01`, and character-to-interval `HYC00` rows are
-green today. Every character-to-binary conversion row is red today with
-`HYC00` because `pair_is_deferred` defers the pair; they go green in the
-follow-up. The non-ASCII ANSI case pins only that a non-ASCII unit is not a hex
-digit; it does not pin a byte-count-versus-decoded-character-count divergence,
-which is active-code-page dependent and out of scope.
+The bind-time `07006` and `07S01` rows are green today. D9 landed: every
+character-to-binary conversion row is green (`SQL_SUCCESS` hex bytes, or the
+reference length/validity SQLSTATE). D10 implements character-to-interval SQL:
+a valid character interval literal converts to the target literal text, and
+an invalid literal such as `"01FF"` is `22018`. The non-ASCII ANSI case pins
+only that a non-ASCII unit is not a hex digit; it does not pin a
+byte-count-versus-decoded-character-count divergence, which is active-code-page
+dependent and out of scope.
 
 ## Expected outcomes
 
@@ -367,7 +371,7 @@ which is active-code-page dependent and out of scope.
 | execute with `SQL_NULL_DATA` | `SQL_SUCCESS`; NULL parameter | — | `StrLen_or_IndPtr` bullet; a null value pointer is permitted |
 | execute with `SQL_DEFAULT_PARAM` | `SQL_ERROR` | `07S01` | existing frozen rule |
 | execute `SQL_C_CHAR`/`SQL_C_WCHAR -> SQL_GUID` | `SQL_ERROR` | `07006` | target not in the C to SQL: Character table |
-| execute `SQL_C_CHAR`/`SQL_C_WCHAR ->` an interval target | `SQL_ERROR` | `HYC00` | defined pair, still deferred by this slice |
+| execute `SQL_C_CHAR`/`SQL_C_WCHAR ->` an interval target | `SQL_SUCCESS` (or `SQL_ERROR` for `22015`/`22018`) | `22015`/`22018` on failure | D10: converts to the target literal text; closed outcome list n/a / `22015` / `22018` |
 | data-at-execution to a binary target | `SQL_NEED_DATA`; conversion at the final `SQLParamData` | same row outcomes | existing streaming path |
 
 ## Host-local unit-test contract
@@ -391,40 +395,37 @@ already builds that buffer, but it is not in `parameter.rs`.
 | Proposed test | Location | Input | Expected | State today |
 | --- | --- | --- | --- | --- |
 | `character_binary_is_a_known_pair` | `ffi/statement.rs` tests (bind gate) | bind `(SQL_C_CHAR, SQL_BINARY)`; then `(ValueType 3, SQL_BINARY)` | bind `SQL_SUCCESS`; `ValueType` 3 `HY003` | green (bind gate only) |
-| `character_hex_pairs_convert_to_binary` | `parameter.rs` tests | `"01FF"`, `SQL_BINARY`, CS 4 | `Ok`; `Binary([0x01, 0xFF])` | red `HYC00` |
-| `character_hex_varbinary_and_longvarbinary_share_the_row` | `parameter.rs` tests | `"01FF"`, `SQL_VARBINARY`/`SQL_LONGVARBINARY`, CS 2 | `Ok`; the same two bytes | red `HYC00` |
-| `character_hex_pairs_accept_lowercase` | `parameter.rs` tests | `"01ff"`, CS 2 | `Ok`; `Binary([0x01, 0xFF])` | red `HYC00` |
-| `character_hex_pairs_drop_an_odd_trailing_unit` | `parameter.rs` tests | `"01FFA"` and `"01FFG"`, CS 2 | `Ok`; two bytes each | red `HYC00` |
-| `character_hex_pairs_ignore_the_nts_terminator` | `parameter.rs` tests | `"01FF\0"`, indicator `SQL_NTS`, CS 2 | `Ok`; two bytes | red `HYC00` |
-| `character_hex_pairs_use_the_explicit_length` | `parameter.rs` tests | `"01FFGG"`, indicator 4, CS 2 | `Ok`; two bytes | red `HYC00` |
-| `character_hex_empty_and_one_unit_are_empty_binary` | `parameter.rs` tests | `""` (0) and `"A"` (1), CS 0 | `Ok`; `Binary([])` | red `HYC00` |
-| `character_hex_column_size_is_a_hard_limit` | `parameter.rs` tests | `"01FF"`, CS 2 then 1 then 0 | `Ok`; `22001`; `22001` | red `HYC00` |
-| `character_hex_non_hexadecimal_is_22018` | `parameter.rs` tests | `"0G"`, CS 2; `"0\0"`, indicator 2, CS 2 | `Err` `22018` | red `HYC00` |
-| `character_hex_non_ascii_byte_is_22018` | `parameter.rs` tests | bytes `[b'0', 0xFF]`, indicator 2, CS 2 | `Err` `22018`; pins the non-ASCII ANSI rule | red `HYC00` |
-| `character_hex_over_length_precedes_validity` | `parameter.rs` tests | `"0G"`, CS 0 then 1 | `22001`; `22018` | red `HYC00` |
-| `wide_character_hex_pairs_convert_like_ansi` | `parameter.rs` tests (wide helper) | wide `"01FF"`, indicator 8, `SQL_VARBINARY`, CS 2 | `Ok`; two bytes | red `HYC00` |
-| `wide_character_hex_non_ascii_unit_is_22018` | `parameter.rs` tests (wide helper) | wide `"0\u{0100}"`, indicator 4, CS 2 | `Err` `22018` | red `HYC00` |
-| `character_hex_null_data_is_a_null_parameter` | `parameter.rs` tests | indicator `SQL_NULL_DATA`, null value pointer | `parameter_values` yields a `Cell` with `null == true`; no `kind_of` | red `HYC00` |
+| `character_hex_pairs_convert_to_binary` | `parameter.rs` tests | `"01FF"`, `SQL_BINARY`, CS 4 | `Ok`; `Binary([0x01, 0xFF])` | green |
+| `character_hex_varbinary_and_longvarbinary_share_the_row` | `parameter.rs` tests | `"01FF"`, `SQL_VARBINARY`/`SQL_LONGVARBINARY`, CS 2 | `Ok`; the same two bytes | green |
+| `character_hex_pairs_accept_lowercase` | `parameter.rs` tests | `"01ff"`, CS 2 | `Ok`; `Binary([0x01, 0xFF])` | green |
+| `character_hex_pairs_drop_an_odd_trailing_unit` | `parameter.rs` tests | `"01FFA"` and `"01FFG"`, CS 2 | `Ok`; two bytes each | green |
+| `character_hex_pairs_ignore_the_nts_terminator` | `parameter.rs` tests | `"01FF\0"`, indicator `SQL_NTS`, CS 2 | `Ok`; two bytes | green |
+| `character_hex_pairs_use_the_explicit_length` | `parameter.rs` tests | `"01FFGG"`, indicator 4, CS 2 | `Ok`; two bytes | green |
+| `character_hex_empty_and_one_unit_are_empty_binary` | `parameter.rs` tests | `""` (0) and `"A"` (1), CS 0 | `Ok`; `Binary([])` | green |
+| `character_hex_column_size_is_a_hard_limit` | `parameter.rs` tests | `"01FF"`, CS 2 then 1 then 0 | `Ok`; `22001`; `22001` | green |
+| `character_hex_non_hexadecimal_is_22018` | `parameter.rs` tests | `"0G"`, CS 2; `"0\0"`, indicator 2, CS 2 | `Err` `22018` | green |
+| `character_hex_non_ascii_byte_is_22018` | `parameter.rs` tests | bytes `[b'0', 0xFF]`, indicator 2, CS 2 | `Err` `22018`; pins the non-ASCII ANSI rule | green |
+| `character_hex_over_length_precedes_validity` | `parameter.rs` tests | `"0G"`, CS 0 then 1 | `22001`; `22018` | green |
+| `wide_character_hex_pairs_convert_like_ansi` | `parameter.rs` tests (wide helper) | wide `"01FF"`, indicator 8, `SQL_VARBINARY`, CS 2 | `Ok`; two bytes | green |
+| `wide_character_hex_non_ascii_unit_is_22018` | `parameter.rs` tests (wide helper) | wide `"0\u{0100}"`, indicator 4, CS 2 | `Err` `22018` | green |
+| `character_hex_null_data_is_a_null_parameter` | `parameter.rs` tests | indicator `SQL_NULL_DATA`, null value pointer | `parameter_values` yields a `Cell` with `null == true`; no `kind_of` | green |
 | `character_hex_default_param_is_07s01` | `parameter.rs` tests | indicator `SQL_DEFAULT_PARAM` | `Err` `07S01` | green |
 | `character_hex_target_guid_is_07006` | `parameter.rs` tests | `SQL_GUID`, `"01FF"` | `Err` `07006` | green |
-| `character_interval_target_stays_deferred` | `parameter.rs` tests | `SQL_INTERVAL_DAY`, `"01FF"` | `Err` `HYC00` | green |
+| `character_interval_invalid_is_22018` | `parameter.rs` tests | `SQL_INTERVAL_DAY`, `"01FF"` | `Err` `22018` | green |
 
-The existing tests the follow-up must update:
+The existing tests the follow-up updated:
 
 - `undefined_and_deferred_pairs_follow_the_family_check` (`parameter.rs:3869`)
-  asserts `SQL_C_CHAR -> SQL_BINARY` is `HYC00` at lines 3886-3890; the
-  follow-up removes or changes that assertion. Its character-to-interval
-  assertion (lines 3892-3899) stays `HYC00`.
-- `bind_parameter_deferred_sources_are_hyc00`
-  (`test-harness/tests/statement_parameter_conversions.rs:1923`) asserts
-  `SQL_C_CHAR -> SQL_BINARY` is `HYC00` at lines 1952-1965; the follow-up
-  removes or changes that block. The numeric and GUID blocks in the same test
-  stay.
-- The parent-spec rows `bind_parameter_input_character_binary_deferred`
-  (`sql-bind-parameter.md:1167`) and the line "character sources to the binary
-  and interval SQL targets" (`:1087`) stay as written until the follow-up
-  lands; this spec is the contract for the binary half and does not edit the
-  parent.
+  originally asserted `SQL_C_CHAR -> SQL_BINARY` is `HYC00` at lines 3886-3890;
+  D9 changed that assertion to the hex-byte success behavior. Its
+  character-to-interval assertion (lines 3892-3899) was changed by D10 to the
+  success/`22015`/`22018` behavior.
+- D9 changed the former `bind_parameter_deferred_sources_are_hyc00` block that
+  asserted `SQL_C_CHAR -> SQL_BINARY` is `HYC00` to the hex-byte success
+  behavior.
+- D9 landed: the parent-spec row is now `bind_parameter_input_character_binary`
+  and expects `SQL_SUCCESS` (hex bytes); character-to-interval SQL landed under
+  D10.
 
 The bind-level gates are already covered by existing `ffi/statement.rs` tests
 (for example `bind_parameter_validates_column_size_only_for_mapped_types`,
@@ -449,10 +450,10 @@ new test.
   there is no `replay`/`portability` value to classify; every case is a
   host-local SDK case.
 - **Per-case outcome:** green today: the `character_binary_is_a_known_pair`
-  bind case, the `07006` case, the `07S01` case, and the
-  character-to-interval `HYC00` case. Red today with
-  `HYC00` and green in the follow-up: every character-to-binary conversion
-  case, including the wide, NULL, truncation, and validity rows.
+  bind case, the `07006` case, the `07S01` case, the
+  character-to-interval `22018` case (D10), and every character-to-binary
+  conversion case including the wide, NULL, truncation, and validity rows
+  (D9 landed).
 - **Assertions:** a successful conversion asserts `Ok` and the exact
   `value::Kind::Binary` bytes through `materialize_one`; a rejected
   conversion asserts `Err` and the expected `sql_state`; the NULL case asserts
@@ -515,16 +516,17 @@ new test.
   the family check.** `read_input` reads `SQL_NULL_DATA` (returning no C value)
   and `SQL_DEFAULT_PARAM`/data-at-execution before `check_pair`; `convert`
   still runs `check_pair` before returning a NULL `Cell`, so an undefined pair
-  with `SQL_NULL_DATA` is `07006` and a deferred pair with `SQL_NULL_DATA` is
-  `HYC00` today. A defined, non-deferred pair with `SQL_NULL_DATA` is a NULL
+  with `SQL_NULL_DATA` is `07006` and a D3-deferred pair with `SQL_NULL_DATA`
+  is `HYC00`. A defined, non-deferred pair with `SQL_NULL_DATA` is a NULL
   parameter with no buffer read. This is the existing host order and the
   parent spec's rule.
 - **(g) `SQL_DEFAULT_PARAM` and data-at-execution are unchanged.**
   `SQL_DEFAULT_PARAM` is `07S01` before the family check. A data-at-execution
   marker enters the streaming path; the assembled bytes are converted by the
   same hex rule, and the family check at the final `SQLParamData` still answers
-  `07006` for an undefined pair and `HYC00` for a defined pair the slice
-  defers. Character-to-binary is defined, so today that final check is `HYC00`.
+  `07006` for an undefined pair and `HYC00` only for a defined pair the slice
+  defers (D3). Character-to-binary is defined and implemented (D9), so the
+  final check is not `HYC00`.
 - **(h) Success is `value::Kind::Binary`; no proto change.** The produced bytes
   are the request parameter's value, and the target SQL type travels as the
   app's `ParameterType`. The result-cell family check is not involved. The mock
@@ -552,11 +554,9 @@ new test.
   The page's length term is written for SQL data; the wide source's pairing and
   width are resolved in decision (b). This is recorded so the reviewer sees the
   derivation, not left as an open question.
-- **The parent spec's deferred rows (recorded, not open).** The rows
-  `bind_parameter_input_character_binary_deferred` and "character sources to
-  the binary and interval SQL targets" stay as written until the follow-up
-  lands. This spec does not edit the parent; it freezes the binary half so the
-  follow-up can implement it.
+- **The parent spec's rows (recorded, not open).** D9 implemented
+  `bind_parameter_input_character_binary` (`SQL_SUCCESS`); character-to-interval
+  SQL is implemented under D10.
 - **The existing `HYC00` assertions (recorded, not open).** The two tests named
   in "Host-local unit-test contract" currently assert the deferral. The
   follow-up updates them; this fixture changes no test code.

@@ -14,15 +14,16 @@ There is no SQL Server capture and none is wanted: the capture tool never
 executes parameterized statements, so the Microsoft reference is the sole
 oracle.
 
-The existing host already treats all thirteen interval C types as known at bind
-time (`sdk/src/odbc/convert/types.rs`, `is_known_c_type` at 102) and classifies
-them as `SourceFamily::Interval` (`sdk/src/odbc/convert/parameter.rs`,
-`source_family` at 154). It defers every defined interval C-source pair to
-`HYC00` (`pair_is_deferred` at 300 returns true for `SourceFamily::Interval`).
-Its interval family predicate (`pair_is_defined` at 209) currently treats every
-interval target as defined for an interval source, so a cross-family pair
-(year-month C to day-time SQL, or the reverse) is `HYC00` today where the
-reference makes it `07006`; this spec freezes the split.
+D13 implements this contract. The host treats all thirteen interval C types as
+known at bind time (`sdk/src/odbc/convert/types.rs`, `is_known_c_type`) and
+classifies them as `SourceFamily::Interval`. A defined interval source converts
+to its target: character text, exact numeric, or same-class interval target
+(rendered as the target interval literal text in the wire text cell, the same
+text-cell representation as D10); `ExactNumeric`/`Numeric` interval targets stay
+deferred (`HYC00` single-field, `07006` multi-field), and a cross-class interval
+target (year-month C to day-time SQL, or the reverse) is `07006`. `SQL_C_DEFAULT`
+resolves to the bound SQL type's default C type before classification (parent
+spec D8): an interval SQL type resolves to the matching interval C type.
 
 ## Reference
 
@@ -417,12 +418,11 @@ This mirrors the frozen value-overlap precedent for `SQL_C_GUID`/`SQL_GUID`.
   `SQL_DEFAULT_PARAM` is the existing `07S01`; a data-at-execution marker enters
   the streaming path and its assembled buffer is 28 bytes
   (`c_type_size(SQL_C_INTERVAL_*) = Some(28)`).
-- **Current host state.** `check_pair` (`parameter.rs:316`) runs before
-  `read_input` reads the value (`read_input` at 649, the family check at 677),
-  and `pair_is_deferred` (`parameter.rs:300`) defers every interval source, so
-  today a defined pair is `HYC00` and an undefined pair is `07006`. The
-  follow-up adds an interval arm to `read_input`, an interval decode to
-  `input_from_bytes` (`parameter.rs:547`), and the target conversion. A
+- **Implemented behavior (D13).** The pair check runs before `read_input` reads
+  the value. A defined interval source converts to character text, exact
+  numeric, or same-class interval target literal text (sent in the wire text
+  cell with `sql_type` naming the target); an undefined pair is `07006`.
+  `ExactNumeric -> Interval` and `Numeric -> Interval` stay deferred per D3. A
   successful conversion sends one `Parameter` at execute; a rejected one sends
   none ("Data is sent to the data source only if SQL\_SUCCESS is returned").
 
@@ -457,13 +457,11 @@ Precedence, in order:
    `SQL_DEFAULT_PARAM` is `07S01`; a data-at-execution marker enters the
    streaming path; `SQL_NULL_DATA` produces no C value; another negative
    indicator other than `SQL_NTS` is the existing `HY090`.
-3. **Family check.** A target not in the governing table is `07006`. A defined
-   pair this slice defers is `HYC00` — today every defined interval C-source
-   pair. `07006` wins over `HYC00` for an undefined target even on the deferred
-   source, and the family check precedes the NULL value, so an undefined pair
-   with `SQL_NULL_DATA` is still `07006`. `HYC00` here is the host's frozen
-   deferral (the parent spec's rule), not the SQLBindParameter `HYC00` row's
-   ODBC-2.x/prior-to-3.50 clauses.
+3. **Family check.** A target not in the governing table is `07006`; for an
+   interval source every defined target is implemented by D13. The family check
+   precedes the NULL value, so an undefined pair with `SQL_NULL_DATA` is still
+   `07006`. The remaining deferred pairs (`ExactNumeric`/`Numeric` source to a
+   single-field interval target) are `HYC00` (D3).
 4. **Value and length states (follow-up behavior).**
    - Character target: `ColumnSize` is the tested column length. A
      `ColumnSize` below the interval type's character display length is
@@ -596,10 +594,10 @@ extend `FixedParam` in `test-harness/tests/statement_parameter_conversions.rs`.
 | `interval_single_field_whole_digit_truncation_is_22003` | `SQLExecDirect` | `SQL_C_INTERVAL_YEAR` | `SQL_DECIMAL` | 1/0 | struct 99 | `SQL_ERROR`/`22003` | no |
 | `interval_single_field_fraction_to_integer_succeeds` | `SQLExecDirect` | `SQL_C_INTERVAL_SECOND` | `SQL_INTEGER` | 2/0 | second 59, fraction 163000000 | `SQL_SUCCESS`; 59 (the table defines no fractional state) | yes |
 | `interval_multi_field_to_exact_numeric_is_07006` | `SQLExecDirect` | 107,108,109,110,111,112,113 | `SQL_INTEGER`/`SQL_DECIMAL` | 10/0 | 28-byte struct | `SQL_ERROR`/`07006` | no |
-| `interval_same_class_target_succeeds` | `SQLExecDirect` | `SQL_C_INTERVAL_YEAR`; `SQL_C_INTERVAL_DAY_TO_SECOND` | `SQL_INTERVAL_YEAR`; `SQL_INTERVAL_DAY_TO_SECOND` | 2/0; 18/6 | struct | `SQL_SUCCESS`; no field truncated | host-local only |
+| `interval_same_class_target_succeeds` | `SQLExecDirect` | `SQL_C_INTERVAL_YEAR`; `SQL_C_INTERVAL_DAY_TO_SECOND` | `SQL_INTERVAL_YEAR`; `SQL_INTERVAL_DAY_TO_SECOND` | 2/0; 18/6 | struct | `SQL_SUCCESS`; no field truncated | yes (target literal text cell) |
 | `interval_field_truncation_is_22015` | `SQLExecDirect` | `SQL_C_INTERVAL_DAY_TO_SECOND` | `SQL_INTERVAL_DAY_TO_MINUTE` (109) | 8/0 | struct with seconds | `SQL_ERROR`/`22015` | no |
 | `interval_leading_precision_overflow_is_22015` | `SQLExecDirect` | `SQL_C_INTERVAL_YEAR` | `SQL_INTERVAL_YEAR` | 2/0 | struct 123 | `SQL_ERROR`/`22015` | no |
-| `interval_seconds_precision_truncation_is_22015` | `SQLExecDirect` | `SQL_C_INTERVAL_SECOND` | `SQL_INTERVAL_SECOND` | 2/3 then 2/6 | fraction 123456000 | 3: `SQL_ERROR`/`22015`; 6: `SQL_SUCCESS` | 6: host-local only |
+| `interval_seconds_precision_truncation_is_22015` | `SQLExecDirect` | `SQL_C_INTERVAL_SECOND` | `SQL_INTERVAL_SECOND` | 2/3 then 2/6 | fraction 123456000 | 3: `SQL_ERROR`/`22015`; 6: `SQL_SUCCESS` | 6: yes (target literal text cell) |
 | `interval_cross_class_target_is_07006` | `SQLExecDirect` | `SQL_C_INTERVAL_YEAR`; `SQL_C_INTERVAL_DAY` | `SQL_INTERVAL_DAY`; `SQL_INTERVAL_YEAR` | 2/0 | struct | `SQL_ERROR`/`07006` | no |
 | `interval_approximate_target_is_07006` | `SQLExecDirect` | `SQL_C_INTERVAL_DAY` | `SQL_REAL`/`SQL_DOUBLE` | 2/0 | struct | `SQL_ERROR`/`07006` | no |
 | `interval_bit_binary_temporal_guid_targets_are_07006` | `SQLExecDirect` | `SQL_C_INTERVAL_DAY` | `SQL_BIT`, `SQL_BINARY`, `SQL_TYPE_DATE`, `SQL_TYPE_TIMESTAMP`, `SQL_GUID` | 2/0 | struct | `SQL_ERROR`/`07006` each | no |
@@ -608,14 +606,13 @@ extend `FixedParam` in `test-harness/tests/statement_parameter_conversions.rs`.
 | `interval_default_param_is_07s01` | `SQLExecDirect` | `SQL_C_INTERVAL_YEAR` | `SQL_VARCHAR` | 2/0 | `SQL_DEFAULT_PARAM` | `SQL_ERROR`/`07S01` | no |
 | `interval_data_at_execution_pair_check` | `SQLExecDirect`, `SQLParamData`, `SQLPutData` | `SQL_C_INTERVAL_YEAR` | `SQL_VARCHAR` (defined) then `SQL_REAL` (undefined) | 2/0 | `SQL_DATA_AT_EXEC`, then 28 bytes | defined: `SQL_NEED_DATA`, final `SQL_SUCCESS`; undefined: `SQL_ERROR`/`07006` at the final `SQLParamData`, no frame | defined at final; undefined no |
 
-Green today: every bind-gate row, every `07006` row
-(approximate/bit/binary/temporal/GUID target, multi-field to exact numeric,
-undefined pair with `SQL_NULL_DATA` or data-at-execution), and `07S01`. Red
-today with `HYC00`: every defined character, exact-numeric, and interval-target
-conversion row, the NULL-with-defined-pair row, and the defined data-at-
-execution row. Red today with `HYC00` where the reference says `07006`: the
-cross-class interval rows, because `pair_is_defined` (`parameter.rs:209`) treats
-every interval target as defined for an interval source.
+D13 makes every defined character, exact-numeric, and same-class interval
+conversion row green (the interval target renders to the target literal text
+cell), along with the NULL-with-defined-pair row and the defined
+data-at-execution row. Every `07006` row (cross-class interval, approximate,
+bit, binary, temporal, GUID target, multi-field to exact numeric, undefined
+pair with `SQL_NULL_DATA` or data-at-execution) and the bind gates and `07S01`
+are green.
 
 ## Expected outcomes
 
@@ -652,102 +649,97 @@ the real helpers: `binding` at 2492, `kind_of` at 2505, `struct_binding` at
 buffer), and `materialize_one` at 3347. `materialize_one` panics on a NULL cell,
 so the NULL cases call `parameter_values` and inspect the `Cell` directly.
 `read_input` is at 649, `input_from_bytes` at 547, `convert` at 919, `check_pair`
-at 316, `pair_is_defined` at 209, and `pair_is_deferred` at 300.
+at 316, `pair_is_defined` at 209, and `pair_is_deferred` at 300 (which no
+longer defers `SourceFamily::Interval`; the `ExactNumeric`/`Numeric` interval
+targets remain deferred).
 
 A `byte_binding(&mut [u8; 28], &mut indicator, SQL_C_INTERVAL_*, target)` is the
 interval helper; there is no existing `interval_binding`. Build the 28 bytes at
 the documented offsets (or expose a small `interval_struct(value_type, sign,
-slots)` test helper). The follow-up adds an interval arm to `read_input`, an
-interval decode to `input_from_bytes`, a `TargetFamily::Interval` arm to
-`convert` (today it falls into the `_ =>` unsupported arm at 948), and splits
-`pair_is_defined`/`pair_is_deferred` by interval class.
+slots)` test helper). D13 implements the interval arm in `read_input`, the
+interval decode in `input_from_bytes`, the `TargetFamily::Interval` output as
+the target literal text cell, and the `pair_is_defined`/`pair_is_deferred`
+split by interval class.
 
-| Proposed test | Location | Input | Expected | State today |
+| Proposed test | Location | Input | Expected | State |
 | --- | --- | --- | --- | --- |
 | `interval_is_a_known_pair` | `ffi/statement.rs` tests (bind gate) | bind `(101, 101)`; `ValueType` 3; bind `(101, 10)` | `SQL_SUCCESS`; `HY003`; `SQL_SUCCESS` (10 is `SQL_TIME`) | green |
 | `interval_bind_mapped_arguments` | `ffi/statement.rs` tests | oversized `ColumnSize`; negative `DecimalDigits` on 106/101; `BufferLength` -1 | `HY104`; `HY104`/success; `HY090` | green |
-| `interval_character_lengths_follow_the_type` | `parameter.rs` tests | each of 101..113 at CS = display length then -1, `SQL_VARCHAR` | `Ok` then `Err 22001` | red `HYC00` |
-| `interval_wide_character_counts_characters` | `parameter.rs` tests | 101, CS 2 then 1, `SQL_WVARCHAR` | `Ok` then `Err 22001` | red `HYC00` |
-| `interval_negative_character_reserves_the_sign` | `parameter.rs` tests | 101 sign 1 value 63, CS 3 then 2 | `Ok` text `-63`; `Err 22001` | red `HYC00` |
-| `interval_single_field_to_exact_numeric` | `parameter.rs` tests | 101 value 63 sign 0/1 to `SQL_INTEGER`/`SQL_TINYINT`/`SQL_DECIMAL` | `Ok` 63 / -63 / decimal 63 | red `HYC00` |
-| `interval_single_field_whole_digit_truncation_is_22003` | `parameter.rs` tests | 101 value 99, `SQL_DECIMAL` CS 1 DD 0 | `Err 22003` | red `HYC00` |
-| `interval_single_field_fraction_to_integer_succeeds` | `parameter.rs` tests | 106 second 59 fraction 163000000, `SQL_INTEGER` | `Ok` 59 | red `HYC00` |
+| `interval_character_lengths_follow_the_type` | `parameter.rs` tests | each of 101..113 at CS = display length then -1, `SQL_VARCHAR` | `Ok` then `Err 22001` | green |
+| `interval_wide_character_counts_characters` | `parameter.rs` tests | 101, CS 2 then 1, `SQL_WVARCHAR` | `Ok` then `Err 22001` | green |
+| `interval_negative_character_reserves_the_sign` | `parameter.rs` tests | 101 sign 1 value 63, CS 3 then 2 | `Ok` text `-63`; `Err 22001` | green |
+| `interval_single_field_to_exact_numeric` | `parameter.rs` tests | 101 value 63 sign 0/1 to `SQL_INTEGER`/`SQL_TINYINT`/`SQL_DECIMAL` | `Ok` 63 / -63 / decimal 63 | green |
+| `interval_single_field_whole_digit_truncation_is_22003` | `parameter.rs` tests | 101 value 99, `SQL_DECIMAL` CS 1 DD 0 | `Err 22003` | green |
+| `interval_single_field_fraction_to_integer_succeeds` | `parameter.rs` tests | 106 second 59 fraction 163000000, `SQL_INTEGER` | `Ok` 59 | green |
 | `interval_multi_field_to_exact_numeric_is_07006` | `parameter.rs` tests | 110 to `SQL_INTEGER`/`SQL_DECIMAL` | `Err 07006` | green |
-| `interval_same_class_target_succeeds` | `parameter.rs` tests | 101 -> `SQL_INTERVAL_YEAR`; 110 -> `SQL_INTERVAL_DAY_TO_SECOND` | `Ok` | red `HYC00` |
-| `interval_field_truncation_is_22015` | `parameter.rs` tests | 110 with seconds -> `SQL_INTERVAL_DAY_TO_MINUTE` | `Err 22015` | red `HYC00` |
-| `interval_leading_precision_overflow_is_22015` | `parameter.rs` tests | 101 value 123 -> `SQL_INTERVAL_YEAR` | `Err 22015` | red `HYC00` |
-| `interval_seconds_precision_truncation_is_22015` | `parameter.rs` tests | 106 fraction 123456000 -> `SQL_INTERVAL_SECOND` DD 3 then 6 | `Err 22015`; `Ok` | red `HYC00` |
-| `interval_cross_class_target_is_07006` | `parameter.rs` tests | 101 -> `SQL_INTERVAL_DAY`; 103 -> `SQL_INTERVAL_YEAR` | `Err 07006` | red `HYC00` (family defect) |
+| `interval_same_class_target_succeeds` | `parameter.rs` tests | 101 -> `SQL_INTERVAL_YEAR`; 110 -> `SQL_INTERVAL_DAY_TO_SECOND` | `Ok` (target literal text cell) | green |
+| `interval_field_truncation_is_22015` | `parameter.rs` tests | 110 with seconds -> `SQL_INTERVAL_DAY_TO_MINUTE` | `Err 22015` | green |
+| `interval_leading_precision_overflow_is_22015` | `parameter.rs` tests | 101 value 123 -> `SQL_INTERVAL_YEAR` | `Err 22015` | green |
+| `interval_seconds_precision_truncation_is_22015` | `parameter.rs` tests | 106 fraction 123456000 -> `SQL_INTERVAL_SECOND` DD 3 then 6 | `Err 22015`; `Ok` | green |
+| `interval_cross_class_target_is_07006` | `parameter.rs` tests | 101 -> `SQL_INTERVAL_DAY`; 103 -> `SQL_INTERVAL_YEAR` | `Err 07006` | green |
 | `interval_approximate_target_is_07006` | `parameter.rs` tests | 103 -> `SQL_REAL`/`SQL_DOUBLE` | `Err 07006` | green |
 | `interval_bit_binary_temporal_guid_targets_are_07006` | `parameter.rs` tests | 103 -> `SQL_BIT`, `SQL_BINARY`, `SQL_TYPE_DATE`, `SQL_TIMESTAMP`, `SQL_GUID` | `Err 07006` | green |
-| `interval_ignores_indicator_and_buffer_length` | `parameter.rs` tests | 101 to `SQL_VARCHAR`, indicator 0/99/`SQL_NTS`, `BufferLength` 0/1 | the same `Ok` text each time; 28 bytes read | red `HYC00` |
-| `interval_null_data_is_null` | `parameter.rs` tests | `SQL_NULL_DATA`, defined then undefined target | defined: NULL `Cell`; undefined: `Err 07006` | defined red `HYC00`; undefined green |
+| `interval_ignores_indicator_and_buffer_length` | `parameter.rs` tests | 101 to `SQL_VARCHAR`, indicator 0/99/`SQL_NTS`, `BufferLength` 0/1 | the same `Ok` text each time; 28 bytes read | green |
+| `interval_null_data_is_null` | `parameter.rs` tests | `SQL_NULL_DATA`, defined then undefined target | defined: NULL `Cell`; undefined: `Err 07006` | green |
 | `interval_default_param_is_07s01` | `parameter.rs` tests | `SQL_DEFAULT_PARAM` | `Err 07S01` | green |
-| `interval_data_at_execution_pair_check` | `parameter.rs` tests, `input_from_bytes` | 28 bytes assembled, defined then undefined target | defined: `Ok`; undefined: `Err 07006` | defined red `HYC00`; undefined green |
+| `interval_data_at_execution_pair_check` | `parameter.rs` tests, `input_from_bytes` | 28 bytes assembled, defined then undefined target | defined: `Ok`; undefined: `Err 07006` | green |
 
-The existing tests the follow-up must update:
+Existing tests updated by D13:
 
-- `interval_and_guid_family_boundaries_follow_the_tables`
-  (`parameter.rs:3903`). Its raw `[0u8; 28]` interval binding is at 3948. The
-  single-field assertion `SQL_C_INTERVAL_YEAR -> SQL_INTEGER` is `HYC00` at
-  3956; the follow-up changes it to the implemented success/`22003` behavior.
-  The multi-field assertion `SQL_C_INTERVAL_DAY_TO_SECOND -> SQL_INTEGER` is
-  `07006` at 3963 and stays. The GUID assertions at 3909-3919 are unchanged by
-  this spec. Add the cross-class `07006` and same-class success assertions here.
-- `undefined_and_deferred_pairs_follow_the_family_check`
-  (`parameter.rs:3869`): its character-to-interval assertion (3892-3899) is a
-  character *source* and stays `HYC00`; this spec adds no interval *source*
-  assertion there.
-- `bit_to_interval_is_undefined` (`parameter.rs:3975`): unchanged, and it
-  guards the exact-numeric-source side, not this spec.
+- `interval_and_guid_family_boundaries_follow_the_tables`: the single-field
+  assertion `SQL_C_INTERVAL_YEAR -> SQL_INTEGER` is updated from `HYC00` to the
+  implemented success/`22003` behavior. The multi-field
+  `SQL_C_INTERVAL_DAY_TO_SECOND -> SQL_INTEGER` assertion stays `07006`, the
+  GUID assertions are unchanged, and the cross-class `07006` / same-class
+  success assertions live here.
+- `undefined_and_deferred_pairs_follow_the_family_check`: its
+  character-to-interval assertion is D10's success/`22015`/`22018`; the
+  exact-numeric/Numeric interval-target deferral assertions stay.
+- `bit_to_interval_is_undefined`: unchanged; guards the exact-numeric source.
 - Integration tests
   `bind_parameter_interval_sources_reject_approximate_and_multi_field_exact_targets`
-  (`test-harness/tests/statement_parameter_conversions.rs:2061`) and
-  `bind_parameter_deferred_sources_still_reject_undefined_targets` (1969): both
-  stay `07006` and are green. `bind_parameter_deferred_sources_are_hyc00`
-  (1923) has no interval rows. Add interval character/exact-numeric success
-  cases beside `FixedParam` (`struct` at 927, `raw` at 977, `bind` at 1008).
+  and `bind_parameter_deferred_sources_still_reject_undefined_targets`: both
+  stay `07006` and are green. Only the remaining D3 exact-numeric-to-
+  single-field-interval deferral stays `HYC00` (for example
+  `bind_parameter_numeric_struct_single_field_interval_is_hyc00`).
+  Interval character/exact-numeric/same-class success cases are added beside
+  `FixedParam`.
 
 ## Replay plan
 
 - **DriverApi methods needed:** none new. `bind_parameter`, `exec_direct`,
-  `param_data`/`put_data`, and `expect_sqlstate` exist. The follow-up adds host
-  conversion logic and an interval `InputValue`/decode, not an entrypoint, a
-  wire message, a wide form, or a mock change.
+  `param_data`/`put_data`, and `expect_sqlstate` exist. D13 adds host
+  conversion logic and interval decode/output as text, not an entrypoint, wire
+  message, or wide form.
 - **Replay test location and scenario filter:** direct SDK tests in
   `sdk/src/odbc/convert/parameter.rs`, plus execute-against-mock cases in
   `test-harness/tests/statement_parameter_conversions.rs` for the character and
-  exact-numeric successes (the mock substitutes a text or numeric literal). The
-  interval-target successes are host-local because the wire has no interval
-  value variant (frozen scope, "Conflicts / pending"). There is no `--replay`
+  exact-numeric, and same-class interval successes (the same-class interval
+  target sends the target literal text in the text cell). There is no replay
   filter, no `ScenarioDefinition`, and no `REQUIRED_SCENARIOS` entry.
-- **`PENDING_REPLAY` entries this spec adds or removes:** none. This fixture
-  adds no function-baseline scenario, so it changes neither the golden list nor
-  the `PENDING_REPLAY` table and changes no baseline JSON.
+- **`PENDING_REPLAY` entries this spec adds or removes:** none. No function
+  baseline scenario is added; the golden list, `PENDING_REPLAY` table, and
+  baseline JSON are unchanged.
 - **Classification:** no `ScenarioDefinition` exists for this contract, so
   there is no `replay`/`portability` value to classify; every case is a
-  host-local SDK case or an execute-against-mock SDK case.
-- **Per-case outcome:** green today: all bind gates (including
+  host SDK case or an execute-against-mock SDK case.
+- **Per-case outcome:** green: all bind gates (including
   `bind_parameter_sql_time_10_is_an_undefined_target` at bind), every `07006`
-  row (including that case at execute), and `07S01`. Red today with `HYC00` and
-  green in the follow-up: the character, exact-numeric, and same-class interval
-  conversions, the NULL-with-defined-pair row, and the defined data-at-execution
-  row. Red today where the reference says `07006`: the cross-class interval
-  rows.
-- **Assertions:** a successful conversion asserts `Ok` and the exact
-  `value::Kind` through `materialize_one`; a rejected conversion asserts `Err`
-  and the expected `sql_state`; the NULL case asserts the `Cell` from
-  `parameter_values` has `null == true` with no value. An execute case asserts
-  `SQL_SUCCESS`, one row, and the mock's substituted literal.
-- **Mock observability:** a character success substitutes `'63'` (a valid
-  character parameter literal); an exact-numeric success substitutes `63`. A
-  same-class interval success has no mock representation today: the mock's
-  `parameter_literal` (`test-harness/src/bin/mock_sidecar.rs:4710`) quotes text
-  and rejects binary, so it cannot model an interval SQL literal.
-- **Validation:** after the follow-up,
-  `cargo test -q -p flex-odbc --lib -- --test-threads=1` and
+  row (including cross-class intervals and that case at execute), every
+  defined character/exact-numeric/same-class interval conversion, the
+  NULL-with-defined-pair row, the defined data-at-execution row, and `07S01`.
+- **Assertions:** a successful conversion asserts `Ok` and the expected value
+  (`value::Kind` for character/exact-numeric, target literal `Value.text` cell
+  for same-class interval); a rejected conversion asserts `Err` and the expected
+  `sql_state`; the NULL case asserts the `Cell` from `parameter_values` has
+  `null == true` with no value. An execute case asserts `SQL_SUCCESS`, one row,
+  and the mock's substituted literal.
+- **Mock observability:** a character success substitutes `'63'`; an
+  exact-numeric success substitutes `63`; a same-class interval success sends
+  the target literal text and the mock's `parameter_literal` quotes it as text.
+- **Validation:** `cargo test -q -p flex-odbc --lib -- --test-threads=1` and
   `cargo test -q -p flex-odbc-test-harness --test statement_parameter_conversions -- --test-threads=1`
-  (PowerShell). This fixture changes no code, so it runs no test.
+  (PowerShell).
 
 ## Resolved decisions
 
@@ -763,10 +755,12 @@ The existing tests the follow-up must update:
   only to a single-field C structure. The default-conversion sentence does not
   let the host infer a target, because `ParameterType` is explicit at
   `SQLBindParameter` and a bind sends no frame.
-- **(c) Every defined interval pair is deferred to `HYC00` in this slice, but
-  `07006` wins for an undefined target.** The family check precedes the value,
-  length, and NULL states. `HYC00` is the host's frozen deferral, not the
-  SQLBindParameter `HYC00` row's ODBC-2.x/prior-to-3.50 clauses.
+- **(c) Every defined interval pair is implemented by D13; `07006` is the
+  undefined-pair state.** The family check precedes the value, length, and NULL
+  states, so an undefined pair with `SQL_NULL_DATA` is still `07006`. The
+  remaining deferred pairs are `ExactNumeric`/`Numeric` source to a single-field
+  interval target (`HYC00`, D3); the family check gives `07006` on multi-field
+  targets.
 - **(d) The leading precision is the default 2; the trailing/seconds precision
   is 6 unless `DecimalDigits` sets it.** SQLBindParameter's *ValueType*
   paragraph and the Interval Data Type Precision page fix both defaults. The
@@ -831,18 +825,15 @@ The existing tests the follow-up must update:
   statements, so no capture exists or is wanted; the Microsoft reference is the
   sole oracle. This fixture adds no scenario, baseline, `REQUIRED_SCENARIOS`, or
   `PENDING_REPLAY` entry.
-- **The wire has no interval value variant (frozen scope).** This spec freezes
-  the conversion rules only. `proto/row.proto` defines
+- **The wire has no interval value variant; the target literal text rides the
+  text cell.** `proto/row.proto` defines
   integer/decimal/double/bit/text/timestamp/binary/date/time and no interval
-  payload, so a successful conversion to a concise interval SQL target has no
-  wire representation. Those interval-target success rows are host-local unit
-  tests for the follow-up; this fixture proposes no proto change, and no
-  protocol decision is required now.
-- **Cross-class interval target is `07006` (frozen, not open).** The current
-  `pair_is_defined` (`parameter.rs:209`) treats every interval target as defined
-  for an interval source, so today a cross-class pair is `HYC00`; the reference's
-  class-specific tables make it `07006`. This is a family-boundary defect the
-  follow-up fixes, not a question.
+  payload. D13 (and D10 for character sources) therefore carries a concise
+  interval-target value as the target interval literal text in `Value.text`
+  with `sql_type` naming the interval target; no proto change is needed.
+- **Cross-class interval target is `07006`.** The reference's class-specific
+  tables make a year-month C source to a day-time SQL target (and the reverse)
+  `07006`; `pair_is_defined` is split by interval class accordingly.
 - **Leading-field overflow source state (recorded derivation).** The two
   interval pages do not state a separate C-source "invalid value" state; the
   invalid interval literal examples fix a leading field beyond the declared
@@ -866,11 +857,10 @@ The existing tests the follow-up must update:
   `ParameterType = 10` is `SQL_SUCCESS` at bind and `07006` at execute. The
   verbose `SQL_INTERVAL` descriptor form is out of scope for SQLBindParameter
   and is not an open question.
-- **The parent spec's deferred rows (recorded, not open).** The parent's
-  "every defined interval C-source pair is deferred" text and the phase-2
-  output-side rules stay as written until the follow-up lands. This spec does
-  not edit the parent; it freezes the input half.
-- **The existing `HYC00` assertions (recorded, not open).** The two tests named
-  in "Host-local unit-test contract" currently assert the deferral. The
-  follow-up updates the single-field assertion; this fixture changes no test
-  code.
+- **The parent spec's deferred rows are updated for D13.** The parent's
+  deferred pairs list no longer lists the interval C sources; only the
+  exact-numeric/Numeric interval-target deferral remains. The phase-2
+  output-side rules are unchanged.
+- **The existing `HYC00` assertions are updated.** The two tests named in
+  "Host-local unit-test contract" asserted the deferral; D13 updates the
+  single-field assertion and leaves the exact-numeric-source deferral intact.

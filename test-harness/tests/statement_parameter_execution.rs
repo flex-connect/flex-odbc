@@ -20,6 +20,11 @@ const SQL_C_WCHAR: SQLSMALLINT = -8;
 const SQL_C_DOUBLE: SQLSMALLINT = 8;
 const SQL_C_SLONG: SQLSMALLINT = -16;
 const SQL_C_NUMERIC: SQLSMALLINT = 2;
+const SQL_C_DEFAULT: SQLSMALLINT = 99;
+const SQL_C_BINARY: SQLSMALLINT = -2;
+const SQL_C_GUID: SQLSMALLINT = -11;
+const SQL_C_INTERVAL_YEAR: SQLSMALLINT = 101;
+const SQL_VARBINARY: SQLSMALLINT = -3;
 const SQL_C_TYPE_DATE: SQLSMALLINT = 91;
 const SQL_C_TYPE_TIMESTAMP: SQLSMALLINT = 93;
 const SQL_TYPE_VARCHAR: SQLSMALLINT = 12;
@@ -770,26 +775,27 @@ fn output_character_truncation_is_01004_with_the_untruncated_indicator() {
 }
 
 #[test]
-fn output_parameter_conversion_failure_reports_the_conversion_sqlstate() {
+fn output_binary_truncation_is_01004_with_the_untruncated_indicator() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
     let stmt = statement();
 
-    // SQL_C_NUMERIC is a known-but-deferred C target: it binds, and the output
-    // write-back through the SQLGetData matrix is HYC00.
-    let mut output = [0u8; 16];
-    let mut indicator: SQLLEN = 0;
+    // The mock returns binary 0x0102 for SQL_VARBINARY. A one-byte buffer
+    // copies 0x01, leaves the rest untouched, warns 01004, and reports the
+    // untruncated length (2) in the indicator.
+    let mut output = [0xAAu8; 2];
+    let mut indicator: SQLLEN = -1;
     assert_eq!(
         bind_output(
             stmt,
             1,
             SQL_PARAM_OUTPUT,
-            SQL_C_NUMERIC,
-            SQL_INTEGER,
-            10,
+            SQL_C_BINARY,
+            SQL_VARBINARY,
+            16,
             output.as_mut_ptr().cast(),
-            0,
+            1,
             &mut indicator,
         ),
         SQL_SUCCESS,
@@ -800,9 +806,202 @@ fn output_parameter_conversion_failure_reports_the_conversion_sqlstate() {
     let mut query = b"select name from customers order by customer_id\0".to_vec();
     assert_eq!(
         exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS_WITH_INFO,
+        "exec_direct: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "binary output truncation");
+    assert_eq!(output, [0x01, 0xAA]);
+    assert_eq!(indicator, 2);
+}
+
+#[test]
+fn output_parameter_conversion_failure_reports_the_conversion_sqlstate() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The write-back gate defers to `to_c::convert`: SQL_C_GUID on a
+    // non-GUID SQL type is undefined (07006) and writes nothing.
+    let mut output = [0xAAu8; 16];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_GUID,
+            SQL_INTEGER,
+            10,
+            output.as_mut_ptr().cast(),
+            16,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let mut query = b"select name from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07006", "undefined output C target");
+    assert_eq!(output, [0xAAu8; 16], "07006 writes nothing");
+
+    // Exact numeric to a single-field interval C target is defined but
+    // deferred (D3): HYC00 and nothing written.
+    let mut interval = [0xBBu8; 28];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_INTERVAL_YEAR,
+            SQL_INTEGER,
+            10,
+            interval.as_mut_ptr().cast(),
+            28,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind interval output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "deferred output C target");
+    assert_eq!(interval, [0xBBu8; 28], "HYC00 writes nothing");
+}
+
+#[test]
+fn output_parameter_write_back_converts_binary_numeric_and_default() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+    let mut query = b"select name from customers order by customer_id\0".to_vec();
+
+    // SQL_C_BINARY target: the mock returns binary 0x0102 for SQL_VARBINARY.
+    let mut binary = [0u8; 16];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_BINARY,
+            SQL_VARBINARY,
+            16,
+            binary.as_mut_ptr().cast(),
+            16,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind binary output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "binary output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(&binary[..2], &[0x01, 0x02]);
+    assert_eq!(indicator, 2);
+
+    // SQL_C_NUMERIC target: the mock returns integer 41, written as a
+    // 19-byte SQL_NUMERIC_STRUCT (precision 2, scale 0, positive, magnitude 41).
+    let mut numeric = [0u8; 19];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_NUMERIC,
+            SQL_INTEGER,
+            10,
+            numeric.as_mut_ptr().cast(),
+            19,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind numeric output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "numeric output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(&numeric[..4], &[2, 0, 1, 41]);
+    assert_eq!(indicator, 19);
+
+    // SQL_C_DEFAULT resolves to the bound SQL type's default C type:
+    // SQL_C_SLONG for SQL_INTEGER and SQL_C_CHAR for SQL_VARCHAR.
+    let mut integer: i32 = 0;
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_DEFAULT,
+            SQL_INTEGER,
+            10,
+            std::ptr::addr_of_mut!(integer).cast(),
+            4,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind default integer output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "default integer output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(integer, 41);
+    assert_eq!(indicator, 4);
+
+    let mut text = [0u8; 16];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_DEFAULT,
+            SQL_TYPE_VARCHAR,
+            20,
+            text.as_mut_ptr().cast(),
+            16,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind default char output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "default char output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(&text[..9], b"output-1\0");
+    assert_eq!(indicator, 8);
+
+    // SQL_C_GUID on SQL_GUID and interval C targets are covered host-locally
+    // in `sdk/src/odbc/convert/parameter/mod.rs`; the mock has no GUID or
+    // interval output record.
 }
 
 #[test]

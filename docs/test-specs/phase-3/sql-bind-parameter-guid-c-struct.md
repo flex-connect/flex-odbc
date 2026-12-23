@@ -3,17 +3,17 @@
 This is a spec-only fixture: it freezes the reference contract for
 `SQL_C_GUID` (-11) as an *input* C type (`SQLBindParameter` `ValueType`), with
 the 16-byte `SQLGUID` buffer. It adds no capture, baseline, wire, mock, sample,
-export, or `.claude` change and no implementation; a separate follow-up
-implements the host input conversion against this file. No SQL Server capture
+export, or `.claude` change; the separate follow-up (D12, PR #703) implemented
+the host input conversion against this file. No SQL Server capture
 exists or is wanted: the capture tool never executes parameterized statements,
 so the Microsoft reference is the sole oracle.
 
-The existing host already treats `SQL_C_GUID` as a known C type at bind time
+The host treats `SQL_C_GUID` as a known C type at bind time
 (`sdk/src/odbc/convert/types.rs`, `is_known_c_type`) and classifies it as
-`SourceFamily::Guid` (`sdk/src/odbc/convert/parameter.rs`). It defers every
-defined pair to `HYC00` (`pair_is_deferred` returns true for `Guid`). This spec
-freezes the behavior that replaces that deferral: the six character SQL targets
-and `SQL_GUID`, with every other SQL target remaining `07006`.
+`SourceFamily::Guid` (`sdk/src/odbc/convert/parameter.rs`). At the time of
+this fixture it deferred every defined pair to `HYC00`; D12 replaced that
+deferral: the six character SQL targets and `SQL_GUID` convert, with every
+other SQL target remaining `07006`.
 
 ## Reference
 
@@ -296,8 +296,8 @@ Precedence, in order:
    `SQL_DEFAULT_PARAM` is `07S01` before the family check (the existing
    `read_input` order); every other value is ignored for this fixed-size type.
 2. **Family check.** An undefined pair is `07006`; a defined pair the host
-   defers is `HYC00`. `HYC00` is only the current frozen deferral for every
-   defined GUID pair, never a substitute for `07006`. This check also precedes
+   defers is `HYC00`. Every defined GUID pair converts (D12), so `HYC00` never
+   applies to a GUID source and is never a substitute for `07006`. This check also precedes
    the NULL value: `SQL_NULL_DATA` suppresses the buffer read, but an undefined
    pair is still `07006`.
 3. **NULL and length handling.** `SQL_NULL_DATA` is a NULL parameter; every
@@ -343,12 +343,12 @@ rejects binary parameter literals.
 | `bind_parameter_guid_data_at_execution_defined_pair` | `SQLExecDirect`, `SQLParamData`, `SQLPutData` | -11 | `SQL_VARCHAR` (12) | 36/0 | indicator `SQL_DATA_AT_EXEC`, then the 16 `g` bytes | `SQL_NEED_DATA`; final `SQLParamData` `SQL_SUCCESS`, one row | yes at the final `SQLParamData` |
 | `bind_parameter_guid_data_at_execution_undefined_pair` | `SQLExecDirect`, `SQLParamData`, `SQLPutData` | -11 | `SQL_INTEGER` (4) | 10/0 | indicator `SQL_DATA_AT_EXEC`, then the 16 `g` bytes | `SQL_ERROR`/`07006` at the final `SQLParamData`, no frame | no |
 
-The bind case, the `07006` cases, and the `07S01` case are green today. The
-`SQL_GUID` target case is a host-local conversion case (the mock's
-`parameter_literal` answers `HYC00` for every binary parameter literal). Every
-other case is red today with `HYC00` because `pair_is_deferred` defers every
-defined `SourceFamily::Guid` pair; they go green in the follow-up, except the
-data-at-execution defined pair, which needs the follow-up's `SQL_C_GUID` arm in
+The bind case, the `07006` cases, and the `07S01` case are green today. D12
+landed, so every defined `SQL_C_GUID` pair is green as well: the character
+targets, the `SQL_GUID` target, the indicator/`BufferLength` ignore cases, and
+the NULL case. The `SQL_GUID` target case is a host-local conversion case (the
+mock's `parameter_literal` answers `HYC00` for every binary parameter literal).
+The data-at-execution defined pair is green through the `SQL_C_GUID` arm in
 `input_from_bytes`.
 
 ## Expected outcomes
@@ -397,16 +397,15 @@ at 927; `raw` at 977; `bind` at 1008). `materialize_one` panics on a NULL cell
 | `guid_default_param_is_07s01` | `parameter.rs` tests | indicator `SQL_DEFAULT_PARAM` | `Err`; `07S01` |
 | `guid_undefined_target_is_07006` | `parameter.rs` tests | `g`, `SQL_INTEGER`, CS 10 | `Err`; `07006` |
 
-Today every conversion case above is red with `HYC00`: `check_pair` defers
-`SourceFamily::Guid`. The two existing tests
+At the time of this fixture every conversion case above was red with `HYC00`
+because `check_pair` deferred `SourceFamily::Guid`; D12 landed and every
+conversion case is now green. The two existing tests
 `undefined_and_deferred_pairs_follow_the_family_check` (`parameter.rs` around
 3869) and `interval_and_guid_family_boundaries_follow_the_tables` (around
-3903) currently assert `HYC00` for `SQL_C_GUID -> SQL_CHAR`/`SQL_VARCHAR` and
-`SQL_C_GUID -> SQL_GUID`; the follow-up must update those assertions and the
-integration tests `bind_parameter_deferred_sources_are_hyc00`
-(`statement_parameter_conversions.rs` at 1944) and
-`bind_parameter_guid_defined_targets_are_hyc00` (at 2005) to the new
-behavior. The
+3903) originally asserted `HYC00` for `SQL_C_GUID -> SQL_CHAR`/`SQL_VARCHAR`
+and `SQL_C_GUID -> SQL_GUID`; D12 updated those assertions and the integration
+tests to the new behavior (`bind_parameter_guid_character_target_success` and
+`bind_parameter_guid_data_at_execution_defined_pair`). The
 `07006` cases, the bind case, and the `07S01` case are green today.
 
 The follow-up also extends `FixedParam` with a buffer-length and indicator
@@ -433,11 +432,11 @@ both independently. No wire change is needed: the `SQL_GUID` target is
 - **Classification:** no `ScenarioDefinition` exists for this contract, so
   there is no `replay`/`portability` value to classify; every case is a
   host-local SDK case.
-- **Per-case outcome:** green today: the bind case, the `07006` cases, and the
-  `07S01` case. Red today with `HYC00` and green in the follow-up: the
-  character-target success and `22001` cases, the indicator/`BufferLength`
-  ignore cases, the NULL case, the `SQL_GUID` target conversion (host-unit
-  only), and the data-at-execution defined pair.
+- **Per-case outcome:** green today: the bind case, the `07006` cases, the
+  `07S01` case, the character-target success and `22001` cases, the
+  indicator/`BufferLength` ignore cases, the NULL case, the `SQL_GUID` target
+  conversion (host-unit only), and the data-at-execution defined pair (D12
+  landed).
 - **Assertions:** for a bind, `SQL_SUCCESS` plus `config.reported()` unchanged
   (the bind is host-local); for a rejected conversion, `SQL_ERROR`,
   `expect_sqlstate` of the expected state, and `config.reported()` unchanged
@@ -500,17 +499,18 @@ both independently. No wire change is needed: the `SQL_GUID` target is
   and the direct data-at-execution path is `HYC00` before the family check,
   while `SQL_NULL_DATA` returns a NULL C value that the family check still
   screens (an undefined pair is `07006`). Then an undefined pair is `07006`
-  and a defined pair the host defers is `HYC00` (today every defined GUID
-  pair); only then are the character length and value states applied.
-  The `HYC00` row is the host's frozen deferral, not the SQLBindParameter
-  `HYC00` row's ODBC-2.x/prior-to-3.50 clauses.
+  and a defined pair the host defers is `HYC00` (only the D3
+  exact-numeric-to-single-field-interval pair remains; every defined GUID pair
+  converts under D12); only then are the character length and value states
+  applied. The `HYC00` row is the host's frozen deferral, not the
+  SQLBindParameter `HYC00` row's ODBC-2.x/prior-to-3.50 clauses.
 - **(g) Data-at-execution follows the current host rule.** `read_input`
   classifies a data-at-execution indicator before the family check (its direct
   path answers `HYC00`), while the streaming path
   (`parameter_values_with_data_at_execution`) runs `check_pair` before
   `input_from_bytes`; an undefined pair is therefore `07006` at the final
-  `SQLParamData`. The follow-up adds a `SQL_C_GUID` arm to `input_from_bytes`
-  that reads the same 16 bytes; no wire change.
+  `SQLParamData`. D12 added the `SQL_C_GUID` arm to `input_from_bytes` that
+  reads the same 16 bytes; no wire change.
 - **(h) `BufferLength` is ignored by the conversion, not by bind validation.**
   The reference says the buffer length is assumed to be the C type's size. The
   existing bind gate still rejects a negative `BufferLength` with `HY090`, and

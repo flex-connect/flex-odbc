@@ -11,7 +11,9 @@ use flex_odbc_proto::{Cell, Column, Page, Result as ResultMeta, Row};
 
 use crate::odbc::SQLSMALLINT;
 use crate::odbc::convert::TargetData;
+use crate::odbc::convert::interval::IntervalPrecision;
 use crate::odbc::convert::text::ansi_part_boundary;
+use crate::odbc::convert::to_c::convert_with_interval_precision;
 use crate::odbc::convert::types::CType;
 use crate::odbc::convert::{
     Conversion, SQL_STATE_FRACTIONAL_TRUNCATION, SqlValue, convert, value_from_cell,
@@ -1039,6 +1041,40 @@ impl ResultSet {
         buffer_length: SQLLEN,
         length_or_indicator: *mut SQLLEN,
     ) -> SQLRETURN {
+        // SAFETY: forwarded from the caller with the same buffer contract.
+        unsafe {
+            self.get_data_with_interval_precision(
+                diags,
+                column_number,
+                ParameterReadTarget {
+                    target_type,
+                    target_value,
+                    buffer_length,
+                    length_or_indicator,
+                },
+                IntervalPrecision::default(),
+            )
+        }
+    }
+
+    /// `SQLGetData` with target interval precision overrides from the ARD.
+    ///
+    /// # Safety
+    ///
+    /// Same buffer contract as [`Self::get_data`].
+    pub(crate) unsafe fn get_data_with_interval_precision(
+        &mut self,
+        diags: &DiagSink,
+        column_number: SQLUSMALLINT,
+        target: ParameterReadTarget,
+        interval_precision: IntervalPrecision,
+    ) -> SQLRETURN {
+        let ParameterReadTarget {
+            target_type,
+            target_value,
+            buffer_length,
+            length_or_indicator,
+        } = target;
         let Some(row) = self.cursor.current_row() else {
             diags.set(
                 SqlState::InvalidCursorState,
@@ -1129,28 +1165,16 @@ impl ResultSet {
         };
 
         if value == SqlValue::Null {
-            if length_or_indicator.is_null() {
-                // The reference's step 2: NULL data requires an indicator, and
-                // the driver returns 22002 rather than success. The column is
-                // not consumed by the failed call.
-                diags.set(
-                    SqlState::IndicatorVariableRequired,
-                    0,
-                    "Indicator variable required but not supplied",
-                );
-                return SQL_ERROR;
-            }
-            // SAFETY: the caller supplies a writable SQLLEN when the pointer
-            // is non-null.
-            unsafe { *length_or_indicator = SQL_NULL_DATA };
-            self.cursor.read_state = Some(ReadState {
-                consumed: true,
-                ..ReadState::new(column - 1, target_type)
-            });
-            return SQL_SUCCESS;
+            return self.get_data_null(diags, column, target_type, length_or_indicator);
         }
 
-        let conversion = match convert(&value, column_metadata, target_type, buffer_length) {
+        let conversion = match convert_with_interval_precision(
+            &value,
+            column_metadata,
+            target_type,
+            buffer_length,
+            interval_precision,
+        ) {
             Ok(conversion) => conversion,
             Err(error) => {
                 diags.set(error.sql_state, 0, error.message);
@@ -1175,6 +1199,35 @@ impl ResultSet {
                 conversion,
             )
         }
+    }
+
+    /// Answer a `SQLGetData` read of a NULL cell, consuming the column.
+    fn get_data_null(
+        &mut self,
+        diags: &DiagSink,
+        column: usize,
+        target_type: SQLSMALLINT,
+        length_or_indicator: *mut SQLLEN,
+    ) -> SQLRETURN {
+        if length_or_indicator.is_null() {
+            // The reference's step 2: NULL data requires an indicator, and
+            // the driver returns 22002 rather than success. The column is
+            // not consumed by the failed call.
+            diags.set(
+                SqlState::IndicatorVariableRequired,
+                0,
+                "Indicator variable required but not supplied",
+            );
+            return SQL_ERROR;
+        }
+        // SAFETY: the caller supplies a writable SQLLEN when the pointer
+        // is non-null.
+        unsafe { *length_or_indicator = SQL_NULL_DATA };
+        self.cursor.read_state = Some(ReadState {
+            consumed: true,
+            ..ReadState::new(column - 1, target_type)
+        });
+        SQL_SUCCESS
     }
 
     /// Validate the column, C target, buffer length, and target pointer of one

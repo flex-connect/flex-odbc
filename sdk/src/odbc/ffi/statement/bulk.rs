@@ -456,10 +456,18 @@ fn collect_bulk_values(
             }
         }
         let column_size = SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX);
+        let target_decimal_digits = SQLLEN::try_from(column.decimal_digits).unwrap_or(0);
         // SAFETY: the binding's target buffer and indicator are the
         // application's live SQLBindCol contract.
         match unsafe {
-            parameter::bound_column_value(&element, column.type_code as SQLSMALLINT, column_size)
+            parameter::bound_column_value(
+                &element,
+                column.type_code as SQLSMALLINT,
+                column_size,
+                target_decimal_digits,
+                crate::odbc::descriptor::NUMERIC_SOURCE_PRECISION_DEFAULT,
+                0,
+            )
         } {
             Ok(cell) => values.push(SetPosValue {
                 column: *number as u32,

@@ -13,6 +13,21 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: the reference states the `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS`/`SQL_ALL_TABLE_TYPES` enumeration special semantics without saying whether `SQL_ATTR_METADATA_ID = SQL_TRUE` preserves them, while the identifier rule makes `%`/`_` literal. Flex resolves it as: under `SQL_TRUE`, `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS` (`"%"`) in an identifier argument are literal text (so `SQLTables("%", "", "")` does not enumerate and returns zero rows from the fixture catalog), and `TableType`/`SQL_ALL_TABLE_TYPES` is a value list and stays unaffected; the Power BI schema-level empty-string divergence applies only under `SQL_FALSE`. Documented in `docs/test-specs/phase-5/sql-attributes.md`; the architect may confirm or overturn the resolution.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sql-attr-metadata-id-all-special-values`
 
+### DEF-2026-12-23-sql-c-numeric-output-struct-precision — `SQL_C_NUMERIC` output write-back precision byte differs from SQLSRV32 — open (deviation)
+- Function: SQLBindParameter
+- Needed: decide whether to align the host output precision byte with SQLSRV32 (38) or keep the digit-count convention; `bind_parameter_execute_output_numeric` stays `PENDING_REPLAY` until then.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sql-c-numeric-output-struct-precision`
+
+### DEF-2026-12-23-sqlfetch-bound-interval-ard-precision — SQLFetch bound-column interval conversion ignores the ARD precision overrides — open
+- Function: SQLFetch, SQLBindCol
+- Needed: use the ARD `SQL_DESC_DATETIME_INTERVAL_PRECISION`/`SQL_DESC_PRECISION` overrides for bound-column interval conversion; `SQLFetch`/`SQLBindCol` currently uses the defaults 2/6, while the `SQLGetData` `SQL_ARD_TYPE`/`SQL_C_DEFAULT` path honors them.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sqlfetch-bound-interval-ard-precision`
+
+### DEF-2026-12-23-sqlbulkoperations-numeric-ard-precision — SQLBulkOperations bound-column `SQL_C_NUMERIC` input ignores the ARD precision and scale — open
+- Function: SQLBulkOperations
+- Needed: use the ARD `SQL_DESC_PRECISION`/`SQL_DESC_SCALE` for bound-column `SQL_C_NUMERIC` input instead of the default source precision 38 and scale 0; `SQLSetPos` UPDATE reads the ARD.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sqlbulkoperations-numeric-ard-precision`
+
 ### DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate — `SQLSetEnvAttr` is not gated while a streamed output parameter is available — open (deviation)
 - Function: SQLSetEnvAttr
 - Needed: gate `SQLSetEnvAttr` (and consider `SQL_NEED_DATA` parity) with `HY010` while any statement on the environment has a streamed output parameter available, per the `SQL_PARAM_DATA_AVAILABLE` function list; the host currently allows it — `SQL_ATTR_OUTPUT_NTS` succeeds, `SQL_ATTR_ODBC_VERSION` fails `HY010` only because connections exist, `SQL_ATTR_CP_MATCH` is `HYC00`
@@ -27,11 +42,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLDriverConnect
 - Needed: optional follow-up; prompting to collect a missing `UID` is out of scope for `driver-connect-complete-credential-prompt`. The existing ADR 0009 family inference rejects `PWD` without `UID` with `IM001` (and removed credential keys or contradictory selectors keep their inference errors); ADR 0039 decision 1 keeps that error as a non-prompt trigger, so a `COMPLETE`/`COMPLETE_REQUIRED` connection string with `PWD` and no `UID` returns `IM001` rather than opening the setup dialog. A follow-up could define how the dialog collects a missing user ID (or a schema user property) without changing the inference-error contract.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt`
-
-### DEF-2026-12-22-sql-user-name-empty-fallback — `SQL_USER_NAME` returns the empty string when the sidecar does not advertise `supports_user_name` — open
-- Function: SQLGetInfo
-- Needed: a sidecar that knows the connection's database user advertises `HelloResponse.supports_user_name = 24` and answers `get_info` InfoType 47 with `success = true` and `Text` (the database user, or the empty string when the connection has none); the host fallback is the reference's inapplicable-default empty string, not a truthful value for a connected data source. The originating flex-odbc-trino sidecar must advertise the bit and answer InfoType 47 before the host forwards the value.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-sql-user-name-empty-fallback`
 
 ### DEF-2026-12-22-describe-param-timeout-wire-rule — `.claude/rules/wire-protocol.md` still assigns `SQLDescribeParam` to `SQL_ATTR_QUERY_TIMEOUT` — open
 - Function: docs
@@ -73,16 +83,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: S2 is ADR-pending: ADR 0022 decides the seam, profiles, and opt-out.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-sql-normalization-seam-adr`
 
-### DEF-2026-12-17-sqlgettypeinfo-is-host-only-a-backend-s — `SQLGetTypeInfo` is host-only; a backen… — open
-- Function: cross-cutting
-- Needed: ADR 0026 (`docs/adr/0026-type-info-request.md`) is Proposed (PR #863, commit `3ab6e18b`): an additive capability-gated type-info request (`Request.get_type_info = 44`, `HelloRequest.supports_type_info = 13`, `HelloResponse.supports_type_info = 18`, `max_rows` plus `fetch` pages, host-local fallback when absent or false); owner approval, then the follow-up Slice 1 implementation task.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-sqlgettypeinfo-is-host-only-a-backend-s`
-
-### DEF-2026-12-17-sql-txn-capable-stays-at-the-reference-d — `SQL_TXN_CAPABLE` stays at the referenc… — open
-- Function: cross-cutting
-- Needed: ADR 0027 (`docs/adr/0027-sql-txn-capable-forwarding.md`) is Proposed (PR #865, commit `076937f1`): `HelloResponse.supports_txn_capable = 19` gates forwarding `SQL_TXN_CAPABLE` (InfoType 46) through the existing connection-scoped `get_info` request, keeping `SQL_TC_NONE` when absent or false; owner approval, then the follow-up Slice 1 implementation task.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-sql-txn-capable-stays-at-the-reference-d`
-
 ### DEF-2026-12-17-secrets-auth-hardening-accepted-limitati — Secrets/auth hardening accepted limitat… — accepted
 - Function: cross-cutting
 - Needed: accepted limitation: bearer metadata has no `Zeroize` in tonic; keys drop…
@@ -92,11 +92,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: cross-cutting
 - Needed: the GH-runner-only real-TLS tier already recorded (2026-12-07, 2026-12-08) adds…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-end-to-end-30x-no-resend-over-a-real-htt`
-
-### DEF-2026-12-15-sidecar-hello-capability-advertisement-f — Sidecar hello capability advertisement … — open
-- Function: SQLGetInfo
-- Needed: ADR 0028 (`docs/adr/0028-hello-capability-advertisement.md`) is Proposed (PR #869, commit `c5d73bf4`): `HelloRequest.supports_get_info_advertisement = 15`, `HelloResponse.supports_get_info_advertisement = 20`, and `repeated GetInfoValue get_info_values = 21`, keeping the ODBCINST > hello > built-in > connector precedence; owner approval, then the follow-up Slice 1 implementation task.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-sidecar-hello-capability-advertisement-f`
 
 ### DEF-2026-12-15-sqlsrv32-rejects-the-sql-type-date-sql-t — SQLSRV32 rejects the SQL_TYPE_DATE/SQL_… — open (capture limitation)
 - Function: SQLBindParameter
@@ -222,11 +217,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLFetchScroll, SQLExtendedFetch
 - Needed: only if a direct-FFI 2.x caller needs the literal entrypoints; the mapped path …
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-the-literal-sqlsetstmtoption-sqlsetscrol`
-
-### DEF-2026-12-06-sqlsetdescrec-subtype-bookmark-records-a — SQLSetDescRec SubType, bookmark records… — captured 2026-12-08; models deferred
-- Function: SQLSetDescRec
-- Needed: a SubType/verbose datetime/interval record model (the `SQL_DESC_DATETIME_INTERV…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-06-sqlsetdescrec-subtype-bookmark-records-a`
 
 ### DEF-2026-12-05-multibyte-ansi-cursor-name-truncation-is — Multibyte ANSI cursor-name truncation i… — open (capture blocked on a DBCS client)
 - Function: SQLGetCursorName

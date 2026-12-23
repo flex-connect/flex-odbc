@@ -146,15 +146,17 @@ impl SqlValue {
             }
             Self::Double(_) => matches!(type_code, SQL_REAL | SQL_FLOAT | SQL_DOUBLE),
             Self::Bit(_) => type_code == SQL_BIT,
-            Self::Text(_) => matches!(
-                type_code,
-                SQL_CHAR
-                    | SQL_VARCHAR
-                    | SQL_LONGVARCHAR
-                    | SQL_WCHAR
-                    | SQL_WVARCHAR
-                    | SQL_WLONGVARCHAR
-            ),
+            Self::Text(_) => {
+                matches!(
+                    type_code,
+                    SQL_CHAR
+                        | SQL_VARCHAR
+                        | SQL_LONGVARCHAR
+                        | SQL_WCHAR
+                        | SQL_WVARCHAR
+                        | SQL_WLONGVARCHAR
+                ) || (101..=113).contains(&type_code)
+            }
             Self::Timestamp(_) => type_code == SQL_TYPE_TIMESTAMP,
             Self::Date(_) => type_code == SQL_TYPE_DATE,
             Self::Time(_) => type_code == SQL_TYPE_TIME,

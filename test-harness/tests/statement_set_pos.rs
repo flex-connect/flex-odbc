@@ -17,7 +17,9 @@
 
 use std::ffi::c_void;
 
-use flex_odbc::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_SLONG, SQL_C_WCHAR};
+use flex_odbc::odbc::convert::types::{
+    SQL_C_BINARY, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_NUMERIC, SQL_C_SLONG, SQL_C_WCHAR,
+};
 use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
@@ -4892,6 +4894,190 @@ fn set_pos_concurrency_without_capability() {
             (SQL_SUCCESS, SQL_CONCUR_READ_ONLY as SQLUINTEGER)
         );
     }
+
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_update_bound_default_converts() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    let mut data: i32 = 0;
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: the buffers outlive the binding; SQL_C_DEFAULT resolves to
+    // SQL_C_SLONG for the INTEGER column.
+    let bound = unsafe {
+        SQLBindCol(
+            stmt,
+            1,
+            SQL_C_DEFAULT,
+            std::ptr::addr_of_mut!(data).cast(),
+            0,
+            &mut indicator,
+        )
+    };
+    assert_eq!(bound, SQL_SUCCESS);
+    assert_eq!(
+        exec_query(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        fetch(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(data, 1);
+
+    data = 42;
+    indicator = 0;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "update: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "refresh: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(data, 42);
+
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_update_bound_numeric_uses_ard_scale() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    let (return_code, ard) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS, "ARD handle");
+    assert_eq!(
+        set_desc_field_numeric(ard, 1, SQL_DESC_PRECISION as SQLSMALLINT, 5, 0),
+        SQL_SUCCESS,
+        "ARD precision"
+    );
+    assert_eq!(
+        set_desc_field_numeric(ard, 1, SQL_DESC_SCALE as SQLSMALLINT, 2, 0),
+        SQL_SUCCESS,
+        "ARD scale"
+    );
+    let mut numeric = [0u8; 19];
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: the fixed 19-byte SQL_NUMERIC_STRUCT buffer outlives the binding.
+    let bound = unsafe {
+        SQLBindCol(
+            stmt,
+            1,
+            SQL_C_NUMERIC,
+            numeric.as_mut_ptr().cast(),
+            19,
+            &mut indicator,
+        )
+    };
+    assert_eq!(bound, SQL_SUCCESS);
+    let mut query = b"select revenue from orders order by order_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let fetched = fetch(stmt);
+    assert!(
+        matches!(fetched, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO),
+        "fetch: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // Magnitude 12345 with deliberate struct precision 9 / scale 7 bytes; the
+    // ARD's scale 2 makes the value 123.45.
+    numeric.fill(0);
+    numeric[0] = 9;
+    numeric[1] = 7;
+    numeric[2] = 1;
+    numeric[3..5].copy_from_slice(&12_345u16.to_le_bytes());
+    indicator = 19;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "update: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // Unbind so the REFRESH does not rewrite the numeric struct, then read the
+    // updated cell back as a double.
+    // SAFETY: the statement handle is live.
+    expect_success(unsafe { SQLFreeStmt(stmt, SQL_UNBIND) }, "unbind");
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "refresh: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let mut value: f64 = 0.0;
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: the double and indicator are sized for SQL_C_DOUBLE.
+    let fetched = unsafe {
+        SQLGetData(
+            stmt,
+            1,
+            SQL_C_DOUBLE,
+            std::ptr::addr_of_mut!(value).cast(),
+            std::mem::size_of::<f64>() as SQLLEN,
+            &mut indicator,
+        )
+    };
+    assert_eq!(
+        fetched,
+        SQL_SUCCESS,
+        "getdata: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert!((value - 123.45).abs() < 1e-9, "updated value {value}");
+    assert_eq!(indicator, 8);
 
     teardown(env, dbc, stmt);
 }

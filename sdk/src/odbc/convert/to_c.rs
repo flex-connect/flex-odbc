@@ -82,6 +82,24 @@ pub fn convert(
     target_type: i16,
     buffer_length: isize,
 ) -> Result<Conversion, ConvertError> {
+    convert_with_interval_precision(
+        value,
+        column,
+        target_type,
+        buffer_length,
+        interval::IntervalPrecision::default(),
+    )
+}
+
+/// Convert a decoded SQL value with target interval precision overrides from
+/// the application row descriptor.
+pub fn convert_with_interval_precision(
+    value: &SqlValue,
+    column: &Column,
+    target_type: i16,
+    buffer_length: isize,
+    interval_precision: interval::IntervalPrecision,
+) -> Result<Conversion, ConvertError> {
     let requested =
         CType::try_from(target_type).map_err(|_| ConvertError::invalid_target(target_type))?;
     let target = if requested == CType::Default {
@@ -115,7 +133,7 @@ pub fn convert(
                     "Optional feature not implemented: exact numeric to a single-field interval C type is not supported",
                 ))
             }
-            _ => convert_interval(value, target as i16),
+            _ => convert_interval(value, target as i16, interval_precision),
         },
         _ => convert_fixed(value, target as i16),
     }
@@ -318,9 +336,13 @@ fn convert_guid(value: &SqlValue, column: &Column) -> Result<Conversion, Convert
 /// Interval targets: a character interval literal converts. Every other source
 /// family is `07006`; the dispatch declines an exact numeric source to a
 /// single-field target as `HYC00` before calling this.
-fn convert_interval(value: &SqlValue, target: i16) -> Result<Conversion, ConvertError> {
+fn convert_interval(
+    value: &SqlValue,
+    target: i16,
+    precision: interval::IntervalPrecision,
+) -> Result<Conversion, ConvertError> {
     match value {
-        SqlValue::Text(text) => interval::text_to_fixed(text, target),
+        SqlValue::Text(text) => interval::text_to_fixed_with_precision(text, target, precision),
         _ => Err(ConvertError::restricted(format!(
             "SQL data to an interval C type has no defined conversion from {}",
             source_name(value)

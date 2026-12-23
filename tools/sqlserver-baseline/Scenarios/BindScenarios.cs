@@ -723,6 +723,171 @@ internal static partial class Scenarios
             context.Execute(stmt, match: ["return", "result"], readOutputs: [2]);
             context.ExecDirect(stmt, DropEchoProcedure, role: "setup");
         }),
+        // SQL_C_DEFAULT resolves to the bound SQL type's default C type before
+        // classification (Phase 3 converter pass, D8), and the output write-back
+        // gate defers to the SQL-to-C matrix.
+        new("bind_parameter_execute_default_integer", 3, "flex", "portable", context =>
+        {
+            // SQL_C_DEFAULT bound to SQL_INTEGER resolves to SQL_C_SLONG; 3
+            // selects Carol.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_DEFAULT, Odbc.SQL_INTEGER, 10, 0,
+                typedIntegerValue: 3);
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+        }),
+        new("bind_parameter_execute_default_varchar", 3, "flex", "portable", context =>
+        {
+            // SQL_C_DEFAULT bound to SQL_VARCHAR resolves to SQL_C_CHAR;
+            // "Alice" selects Alice.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteNameLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_DEFAULT, Odbc.SQL_VARCHAR, 5, 0,
+                textValue: "Alice");
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+        }),
+        new("bind_parameter_execute_default_decimal", 3, "flex", "portable", context =>
+        {
+            // SQL_C_DEFAULT bound to SQL_DECIMAL resolves to SQL_C_CHAR; "3"
+            // at scale 0 selects Carol.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_DEFAULT, Odbc.SQL_DECIMAL, 10, 0,
+                textValue: "3");
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+        }),
+        new("bind_parameter_execute_default_double", 3, "flex", "portable", context =>
+        {
+            // SQL_C_DEFAULT bound to SQL_DOUBLE resolves to SQL_C_DOUBLE.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_DEFAULT, Odbc.SQL_DOUBLE, 15, 0,
+                doubleValue: 3.0);
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+        }),
+        new("bind_parameter_execute_default_float", 3, "flex", "portable", context =>
+        {
+            // SQL_C_DEFAULT bound to SQL_REAL resolves to SQL_C_FLOAT.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_DEFAULT, Odbc.SQL_REAL, 7, 0,
+                floatValue: 3.0f);
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+        }),
+        new("bind_parameter_execute_default_timestamp", 3, "flex", "portable", context =>
+        {
+            // SQL_C_DEFAULT bound to SQL_TYPE_TIMESTAMP resolves to
+            // SQL_C_TYPE_TIMESTAMP; the equal created_at selects Alice.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteTimestampLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_DEFAULT, Odbc.SQL_TYPE_TIMESTAMP, 23, 0,
+                timestampValue: (2023, 1, 15, 10, 30, 0, 0u));
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+        }),
+        new("bind_parameter_execute_default_input_output", 3, "flex", "portable", context =>
+        {
+            // SQL_C_DEFAULT on an SQL_PARAM_INPUT_OUTPUT SQL_INTEGER binding:
+            // the input 0 is sent, and the returned 4 is written back through
+            // the SQL_C_SLONG default.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, CreateEchoProcedure, role: "setup");
+            context.Prepare(stmt, ExecuteEchoProcedure);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                typedIntegerValue: 3);
+            context.BindParameter(
+                stmt, 2, Odbc.SQL_C_DEFAULT, Odbc.SQL_INTEGER, 10, 0,
+                typedIntegerValue: 0,
+                inputOutputType: Odbc.SQL_PARAM_INPUT_OUTPUT);
+            context.Execute(stmt, match: ["return", "result"], readOutputs: [2]);
+            context.ExecDirect(stmt, DropEchoProcedure, role: "setup");
+        }),
+        new("bind_parameter_execute_default_output", 3, "flex", "portable", context =>
+        {
+            // SQL_C_DEFAULT output binding: the procedure's 4 is written back
+            // into the SQL_C_SLONG default buffer.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, CreateEchoProcedure, role: "setup");
+            context.Prepare(stmt, ExecuteEchoProcedure);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                typedIntegerValue: 3);
+            context.BindParameter(
+                stmt, 2, Odbc.SQL_C_DEFAULT, Odbc.SQL_INTEGER, 10, 0,
+                typedIntegerValue: 0,
+                inputOutputType: Odbc.SQL_PARAM_OUTPUT);
+            context.Execute(stmt, match: ["return", "result"], readOutputs: [2]);
+            context.ExecDirect(stmt, DropEchoProcedure, role: "setup");
+        }),
+        new("bind_parameter_execute_output_binary", 3, "flex", "portable", context =>
+        {
+            // Output write-back to SQL_C_BINARY: the integer 4 converts to its
+            // 4-byte little-endian image.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, CreateEchoProcedure, role: "setup");
+            context.Prepare(stmt, ExecuteEchoProcedure);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                typedIntegerValue: 3);
+            context.BindParameter(
+                stmt, 2, Odbc.SQL_C_BINARY, Odbc.SQL_INTEGER, 10, 0,
+                typedIntegerValue: 0,
+                inputOutputType: Odbc.SQL_PARAM_OUTPUT);
+            context.Execute(stmt, match: ["return", "result"], readOutputs: [2]);
+            context.ExecDirect(stmt, DropEchoProcedure, role: "setup");
+        }),
+        new("bind_parameter_execute_output_numeric", 3, "flex", "portable", context =>
+        {
+            // Output write-back to SQL_C_NUMERIC: the integer 4 converts to
+            // the 19-byte SQL_NUMERIC_STRUCT.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, CreateEchoProcedure, role: "setup");
+            context.Prepare(stmt, ExecuteEchoProcedure);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                typedIntegerValue: 3);
+            context.BindParameter(
+                stmt, 2, Odbc.SQL_C_NUMERIC, Odbc.SQL_INTEGER, 10, 0,
+                typedIntegerValue: 0,
+                inputOutputType: Odbc.SQL_PARAM_OUTPUT);
+            context.Execute(stmt, match: ["return", "result"], readOutputs: [2]);
+            context.ExecDirect(stmt, DropEchoProcedure, role: "setup");
+        }),
+        new("bind_parameter_execute_output_guid", 3, "flex", "portable", context =>
+        {
+            // Output write-back to SQL_C_GUID from a real uniqueidentifier
+            // OUTPUT parameter: the 16-byte SQLGUID form.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, CreateGuidProcedure, role: "setup");
+            context.Prepare(stmt, ExecuteGuidProcedure);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                typedIntegerValue: 3);
+            context.BindParameter(
+                stmt, 2, Odbc.SQL_C_GUID, Odbc.SQL_GUID, 16, 0,
+                typedIntegerValue: 0,
+                inputOutputType: Odbc.SQL_PARAM_OUTPUT);
+            context.Execute(stmt, match: ["return", "result"], readOutputs: [2]);
+            context.ExecDirect(stmt, DropGuidProcedure, role: "setup");
+        }),
         // Bind before execute (Phase 2). The reference's binding is deferred:
         // SQLBindCol stores the buffers and the next SQLFetch reads them, so a
         // bind with no result set yet must succeed and the column-number check
@@ -795,4 +960,9 @@ internal static partial class Scenarios
         "create procedure dbo.usp_parameter_echo @in int, @out int output "
         + "as begin set nocount on; set @out = @in + 1; end";
     private const string DropEchoProcedure = "drop procedure dbo.usp_parameter_echo";
+    private const string ExecuteGuidProcedure = "{call usp_parameter_guid_echo(?, ?)}";
+    private const string CreateGuidProcedure =
+        "create procedure dbo.usp_parameter_guid_echo @in int, @out uniqueidentifier output "
+        + "as begin set nocount on; set @out = '6F9619FF-8B86-D011-B42D-00C04FC964FF'; end";
+    private const string DropGuidProcedure = "drop procedure dbo.usp_parameter_guid_echo";
 }

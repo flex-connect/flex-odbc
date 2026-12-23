@@ -349,6 +349,8 @@ pub(crate) fn modeled_query(query: &str) -> bool {
         || normalized == "select n from many_rows"
         || normalized == WIDE_ROW_QUERY
         || normalized == UNKNOWN_NULLABILITY_QUERY
+        || normalized == INTERVAL_SQL_YEAR_QUERY
+        || normalized == INTERVAL_SQL_SECOND_QUERY
 }
 
 /// Answer an `exec_direct` request after parameter substitution. Kept beside

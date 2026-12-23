@@ -1419,7 +1419,7 @@ slice adds the character (`SQL_C_CHAR`/`SQL_C_WCHAR`) to exact-numeric
 (`SQL_DECIMAL`/`SQL_NUMERIC`) and character to timestamp
 (`SQL_TIMESTAMP`/`SQL_TYPE_TIMESTAMP`) input conversions; the frozen matrix
 later widened this to the implemented pairs under "Frozen C-to-SQL
-input-conversion matrix", with the deferred pairs named there. A
+input-conversion matrix", with the remaining D3-deferred pair named there. A
 data-at-execution bind is accepted and executes through the exported
 `SQLParamData`/`SQLPutData` (`SQL_NEED_DATA`). The output-parameter
 write-back is described under "Output and input/output parameter write-back
@@ -1777,6 +1777,30 @@ returned." (Converting Data from C to SQL Data Types.)
   `SQL_C_TYPE_TIMESTAMP` uses C to SQL: Timestamp, `SQL_C_GUID` uses C to SQL:
   GUID, the year-month and day-time interval C types use their interval tables,
   and `SQL_C_CHAR`/`SQL_C_WCHAR` use C to SQL: Character (digested above).
+- `SQL_C_DEFAULT` is not a conversion source of its own: at bind/execute the
+  driver resolves it to the default C data type of the bound `ParameterType`
+  (`SqlType::default_c_type`) before classification, then follows that C
+  type's table and rows. The resolution is identical for `SQL_PARAM_INPUT`,
+  `SQL_PARAM_INPUT_OUTPUT`, and output write-back, and for a `SQLSetPos`
+  UPDATE bound column. The map is: `SQL_CHAR`/`SQL_VARCHAR`/`SQL_LONGVARCHAR`/
+  `SQL_NUMERIC`/`SQL_DECIMAL` -> `SQL_C_CHAR`; `SQL_WCHAR`/`SQL_WVARCHAR`/
+  `SQL_WLONGVARCHAR` -> `SQL_C_WCHAR`; `SQL_INTEGER` -> `SQL_C_SLONG`;
+  `SQL_SMALLINT` -> `SQL_C_SSHORT`; `SQL_TINYINT` -> `SQL_C_STINYINT`;
+  `SQL_BIGINT` -> `SQL_C_SBIGINT`; `SQL_REAL` -> `SQL_C_FLOAT`;
+  `SQL_FLOAT`/`SQL_DOUBLE` -> `SQL_C_DOUBLE`; `SQL_BIT` -> `SQL_C_BIT`;
+  `SQL_BINARY`/`SQL_VARBINARY`/`SQL_LONGVARBINARY` -> `SQL_C_BINARY`;
+  `SQL_TYPE_DATE`/`SQL_DATE` -> `SQL_C_TYPE_DATE`; `SQL_TYPE_TIME`/`SQL_TIME`
+  -> `SQL_C_TYPE_TIME`; `SQL_TYPE_TIMESTAMP`/`SQL_TIMESTAMP` ->
+  `SQL_C_TYPE_TIMESTAMP`; `SQL_GUID` -> `SQL_C_GUID`; and each interval SQL
+  type -> the matching `SQL_C_INTERVAL_*`. The resolved default C type follows
+  its implemented state: `SQL_GUID` resolves to `SQL_C_GUID`, which converts
+  (D12), and `SQL_INTERVAL_*` resolves to the matching `SQL_C_INTERVAL_*`,
+  which converts (D13). An SQL type with no default C type is `HYC00` at the
+  conversion layer (asserted by the unit test
+  `sql_c_default_resolves_to_the_bound_sql_type_default_c_type` in
+  `sdk/src/odbc/convert/parameter/mod.rs`); `SQLBindParameter` rejects an
+  invalid `ParameterType` (for example 1234) with `HY004` at bind before any
+  conversion.
 - Within a table the rows are the mutually exclusive outcomes of one test; exactly
   one row applies.
 - ODBC 2.x names share the same rows and behavior:
@@ -1842,11 +1866,17 @@ applied.
   source has character, interval, and single-field exact numeric targets). A
   pair that is defined is never `07006`.
 - **Deferred pair -> `HYC00`.** `HYC00` is used only for a defined pair this
-  slice defers: `SQL_C_NUMERIC`, `SQL_C_GUID` (its six character targets and
-  `SQL_GUID`), the interval C/SQL types, character-to-binary,
-  character-to-interval, and exact-numeric-to-single-field-interval. `HYC00`
-  must not stand in for `07006`; a deferred C source still answers `07006` for a
-  target outside its table. Data-at-execution is an input mode, not a deferred
+  slice defers: exact numeric sources to the single-field interval SQL targets
+  (D3, policy-declined). `SQL_C_DEFAULT` is resolved to the bound SQL type's
+  default C type before this check, so it is never deferred on its own; the
+  resolved C type's state decides. `SQL_C_NUMERIC` input (D11),
+  `SQL_C_GUID` input (D12), and character-to-binary (D9) convert to their
+  defined targets. The interval C source types convert to their defined targets
+  (D13): the six character targets, the single-field exact numeric target for a
+  single-field interval, and the interval target for the same interval class; a
+  cross-class interval target is `07006`. `HYC00` must not stand in for
+  `07006`; a deferred pair still answers `07006` for a target outside its
+  table. Data-at-execution is an input mode, not a deferred
   pair: the assembled value enters the same family check at the final
   `SQLParamData` and a rejected pair sends no frame. `SQLPutData` ignores the
   length for a fixed C type and reads its size (`sizeof(SQL_NUMERIC_STRUCT)` is
@@ -1907,8 +1937,12 @@ applied.
 - **Interval source (`SQL_C_INTERVAL_*`)** (C to SQL: Year-Month and Day-Time
   Intervals): character, single-field exact numeric, and interval targets only.
   An approximate target is `07006`, and a multi-field C interval has no exact
-  numeric target (`07006`); every defined interval-source pair is deferred to
-  `HYC00` in this slice.
+  numeric target (`07006`). Every defined interval-source pair converts (D13):
+  to a character target as the interval literal text, to the single-field
+  exact numeric target of a single-field interval, and to an interval target
+  of the same interval class; a cross-class interval target is `07006`. A
+  whole-field overflow or fractional-second truncation is `22015`/`01S07` per
+  the interval tables.
 
 ### Implemented versus deferred pairs mapped to the current host state
 
@@ -1918,17 +1952,26 @@ to a defined pair the slice defers.
 
 Implemented pairs:
 
+- `SQL_C_DEFAULT` to every SQL type with a default C type: resolved first to
+  that default C type and converted by its row (D8);
 - character sources (`SQL_C_CHAR`/`SQL_C_WCHAR`) to the character, exact
-  numeric, approximate numeric, bit, date, time, and timestamp targets (the
-  exact-numeric and timestamp rows resolve as in "Resolved input-conversion
-  rules");
+  numeric, approximate numeric, bit, date, time, timestamp, and interval SQL
+  targets (the exact-numeric and timestamp rows resolve as in "Resolved
+  input-conversion rules"; character-to-interval SQL D10 produces the target
+  literal text and its `22015`/`22018` states);
 - approximate (`SQL_C_FLOAT`/`SQL_C_DOUBLE`) to exact numeric;
 - binary (`SQL_C_BINARY`) to the binary, character, fixed numeric, bit, date,
   time, and timestamp targets;
 - temporal structures (`SQL_C_TYPE_DATE`/`SQL_C_TYPE_TIME`/
   `SQL_C_TYPE_TIMESTAMP`, and the ODBC 2.x C identifiers `SQL_C_DATE`/
   `SQL_C_TIME`/`SQL_C_TIMESTAMP`, which map by argument position) to the
-  date/time/timestamp and character targets.
+  date/time/timestamp and character targets;
+- `SQL_C_NUMERIC` input parameters to their defined C-to-SQL targets (D11);
+- `SQL_C_GUID` input to the six character targets and `SQL_GUID` (D12);
+- character sources to the binary SQL target as hex bytes (D9);
+- interval C structures (`SQL_C_INTERVAL_*`) to the character targets, the
+  single-field exact numeric target for a single-field interval, and the
+  same-class interval target (D13).
 
 The ODBC 2.x temporal C identifiers are already accepted by the production
 path: the `3-sql-bind-parameter-input-conversion` dependency landed
@@ -1940,20 +1983,19 @@ cases" and no behavior change is expected.
 
 Deferred to `HYC00` (defined pairs this slice does not implement):
 
-- every defined `SQL_C_NUMERIC` pair;
-- every defined `SQL_C_GUID` pair: the six character targets and `SQL_GUID`;
-- every defined interval C-source pair: the character targets, the exact
-  numeric targets for a single-field interval, and the interval targets;
-- character sources to the binary and interval SQL targets;
-- exact numeric sources to the single-field interval SQL targets.
+- exact numeric sources to the single-field interval SQL targets (D3,
+  policy-declined).
 
-Every undefined pair is `07006`, never `HYC00`, including for a deferred C
-source: a GUID target outside the six character types and `SQL_GUID`
-(`SQL_C_GUID -> SQL_INTEGER`), `SQL_C_NUMERIC -> SQL_TYPE_DATE`, an exact
-numeric source to a multi-field interval SQL target (`SQL_C_LONG ->
-SQL_INTERVAL_DAY_TO_SECOND`), and an interval C source to an approximate target
-or, when the C interval is multi-field, to an exact numeric target
-(`SQL_C_INTERVAL_DAY_TO_SECOND -> SQL_REAL`/`SQL_INTEGER`).
+A `SQL_C_DEFAULT` pair is not listed: it resolves to the bound SQL type's
+default C type and inherits that C type's state before the check.
+
+Every undefined pair is `07006`, never `HYC00`: a GUID target outside the six
+character types and `SQL_GUID` (`SQL_C_GUID -> SQL_INTEGER`),
+`SQL_C_NUMERIC -> SQL_TYPE_DATE`, an exact numeric source to a multi-field
+interval SQL target (`SQL_C_LONG -> SQL_INTERVAL_DAY_TO_SECOND`), and an
+interval C source to an approximate target or, when the C interval is
+multi-field, to an exact numeric target (`SQL_C_INTERVAL_DAY_TO_SECOND ->
+SQL_REAL`/`SQL_INTEGER`).
 
 Data-at-execution is an input mode, not a deferred pair: the assembled value
 enters the same family check at the final `SQLParamData`, so a DAE
@@ -2005,12 +2047,32 @@ The rows are covered by these grouped tests:
   `bind_parameter_binary_values_convert_to_fixed_targets`,
   `bind_parameter_binary_values_reject_overflow_and_length_mismatch`, and
   `bind_parameter_binary_to_guid_is_undefined` (binary);
-- `bind_parameter_deferred_sources_are_hyc00`,
-  `bind_parameter_guid_defined_targets_are_hyc00`,
+- `bind_parameter_default_c_type_resolves_before_classification`,
+  `bind_parameter_default_c_type_covers_every_default_target`, and
+  `sql_c_default_resolves_to_the_bound_sql_type_default_c_type` (`SQL_C_DEFAULT`
+  resolution, D8; the third is the unit test in
+  `sdk/src/odbc/convert/parameter/mod.rs`, which also pins the conversion-layer
+  `HYC00` fallback for an SQL type with no default C type, while an invalid
+  `ParameterType` is `HY004` at bind);
+- `bind_parameter_character_interval_literal_converts_to_the_target_literal`,
+  `bind_parameter_character_interval_overflow_is_22015`,
+  `bind_parameter_character_interval_invalid_is_22018`, and
+  `bind_parameter_interval_sources_convert_to_character_exact_and_same_class`
+  (character-to-interval SQL D10 and interval C source D13);
+- `bind_parameter_numeric_struct_single_field_interval_is_hyc00`,
+  `bind_parameter_odbc2_numeric_c_ids_single_field_interval_deferred`,
   `bind_parameter_deferred_sources_still_reject_undefined_targets`,
   `bind_parameter_data_at_execution_is_input_in_parts`, and
   `bind_parameter_data_at_execution_pair_check_precedes_the_deferred_c_type`
-  (deferred/undefined precedence and data-at-execution).
+  (D3 deferral, undefined precedence, and data-at-execution);
+- `output_parameter_write_back_converts_binary_numeric_and_default`
+  and `output_parameter_conversion_failure_reports_the_conversion_sqlstate`
+  (narrowed output write-back gate: `to_c::convert` decides; the first covers
+  `SQL_C_BINARY`, `SQL_C_NUMERIC`, and `SQL_C_DEFAULT` output write-back, while
+  GUID and interval output write-back are covered host-locally by the unit test
+  `output_write_back_gate_defers_to_the_sql_to_c_matrix` in
+  `sdk/src/odbc/convert/parameter/mod.rs`, because the mock has no GUID or
+  interval output record).
 
 The six ODBC 2.x success rows are asserted by
 `bind_parameter_odbc2_temporal_c_identifiers_share_the_temporal_rows` in
@@ -2055,7 +2117,7 @@ cell the mock substitutes) and the binary-to-fixed-target round trip.
 | `bind_parameter_input_character_date_invalid_text` | `SQL_C_CHAR` | `SQL_TYPE_DATE` | 10 / 0 | `"not-a-date"` | `SQL_ERROR` / `22018` | host-local (SDK) |
 | `bind_parameter_input_character_date_invalid_calendar` | `SQL_C_CHAR` | `SQL_TYPE_DATE` | 10 / 0 | `"2024-02-30"` | `SQL_ERROR` / `22018` | host-local (SDK) |
 | `bind_parameter_input_character_date_too_long` | `SQL_C_CHAR` | `SQL_TYPE_DATE` | 5 / 0 | `"2024-02-29"` | `SQL_ERROR` / `22001` (driver-defined, NOT reference-derived) | host-local (SDK) |
-| `bind_parameter_input_character_binary_deferred` | `SQL_C_CHAR` | `SQL_BINARY` | 4 / 0 | `"01FF"` | `SQL_ERROR` / `HYC00` | host-local (SDK) |
+| `bind_parameter_input_character_binary` | `SQL_C_CHAR` | `SQL_BINARY` | 4 / 0 | `"01FF"` | `SQL_SUCCESS`; converted to the hex bytes (D9) | host-local (SDK) |
 | `bind_parameter_input_date_structure_to_date` | `SQL_C_TYPE_DATE` | `SQL_TYPE_DATE` | 10 / 0 | 2024-02-29 | `SQL_SUCCESS` | host-local (SDK) |
 | `bind_parameter_input_date_structure_to_timestamp` | `SQL_C_TYPE_DATE` | `SQL_TYPE_TIMESTAMP` | 23 / 0 | 2024-02-29 | `SQL_SUCCESS` | host-local (SDK) |
 | `bind_parameter_input_time_structure_to_time` | `SQL_C_TYPE_TIME` | `SQL_TYPE_TIME` | 8 / 0 | 10:30:00 | `SQL_SUCCESS` | host-local (SDK) |
@@ -2109,10 +2171,22 @@ cell the mock substitutes) and the binary-to-fixed-target round trip.
 | `bind_parameter_input_binary_integer_length_mismatch` | `SQL_C_BINARY` | `SQL_INTEGER` | 4 / 0 | 3 bytes | `SQL_ERROR` / `22003` | host-local (SDK) |
 | `bind_parameter_input_binary_date_length_mismatch` | `SQL_C_BINARY` | `SQL_TYPE_DATE` | 10 / 0 | 4 bytes | `SQL_ERROR` / `22003` | host-local (SDK) |
 | `bind_parameter_input_binary_guid_undefined` | `SQL_C_BINARY` | `SQL_GUID` | 16 / 0 | 16 bytes | `SQL_ERROR` / `07006` | host-local (SDK) |
-| `bind_parameter_input_numeric_decimal_deferred` | `SQL_C_NUMERIC` | `SQL_DECIMAL` | 6 / 2 | 12.34 | `SQL_ERROR` / `HYC00` | host-local (SDK) |
-| `bind_parameter_input_guid_character_deferred` | `SQL_C_GUID` | `SQL_CHAR` | 36 / 0 | a GUID | `SQL_ERROR` / `HYC00` | host-local (SDK) |
-| `bind_parameter_input_guid_varchar_deferred` | `SQL_C_GUID` | `SQL_VARCHAR` | 36 / 0 | a GUID | `SQL_ERROR` / `HYC00` | host-local (SDK) |
-| `bind_parameter_input_guid_guid_deferred` | `SQL_C_GUID` | `SQL_GUID` | 16 / 0 | a GUID | `SQL_ERROR` / `HYC00` | host-local (SDK) |
+| `bind_parameter_input_default_varchar` | `SQL_C_DEFAULT` | `SQL_VARCHAR` | 20 / 0 | `"3"` | `SQL_SUCCESS` (resolves to `SQL_C_CHAR`; sent as text) | host-local (SDK) |
+| `bind_parameter_input_default_wvarchar` | `SQL_C_DEFAULT` | `SQL_WVARCHAR` | 20 / 0 | `"3"` (UTF-16LE) | `SQL_SUCCESS` (resolves to `SQL_C_WCHAR`) | host-local (SDK) |
+| `bind_parameter_input_default_integer_family` | `SQL_C_DEFAULT` | `SQL_INTEGER` / `SQL_SMALLINT` / `SQL_TINYINT` / `SQL_BIGINT` | 10 / 0 | 3 / 3 / 3 / 3 | `SQL_SUCCESS` (resolves to `SQL_C_SLONG` / `SQL_C_SSHORT` / `SQL_C_STINYINT` / `SQL_C_SBIGINT`) | host-local (SDK) |
+| `bind_parameter_input_default_decimal_numeric` | `SQL_C_DEFAULT` | `SQL_DECIMAL` / `SQL_NUMERIC` | 6 / 2 | `"12.34"` | `SQL_SUCCESS` (resolves to `SQL_C_CHAR`; exact numeric text) | host-local (SDK) |
+| `bind_parameter_input_default_approximate_and_bit` | `SQL_C_DEFAULT` | `SQL_DOUBLE` / `SQL_FLOAT` / `SQL_REAL` / `SQL_BIT` | 10 / 0 | 3.0 / 3.0 / 3.0 / true | `SQL_SUCCESS` (resolves to `SQL_C_DOUBLE` / `SQL_C_DOUBLE` / `SQL_C_FLOAT` / `SQL_C_BIT`) | host-local (SDK) |
+| `bind_parameter_input_default_binary` | `SQL_C_DEFAULT` | `SQL_BINARY` / `SQL_VARBINARY` | 4 / 0 | 0x01020304 | `SQL_SUCCESS` (resolves to `SQL_C_BINARY`) | host-local (SDK) |
+| `bind_parameter_input_default_datetime` | `SQL_C_DEFAULT` | `SQL_TYPE_DATE` / `SQL_TYPE_TIME` / `SQL_TYPE_TIMESTAMP` | 10 / 0, 8 / 0, 23 / 0 | 2024-02-29, 10:30:00, 2024-02-29 10:30:00 | `SQL_SUCCESS` (resolves to `SQL_C_TYPE_DATE` / `SQL_C_TYPE_TIME` / `SQL_C_TYPE_TIMESTAMP`) | host-local (SDK) |
+| `bind_parameter_input_default_guid_and_interval` | `SQL_C_DEFAULT` | `SQL_GUID` / `SQL_INTERVAL_YEAR` | 16 / 0, 32 / 0 | a GUID / `INTERVAL '1' YEAR` | `SQL_SUCCESS` for both: `SQL_GUID` resolves to `SQL_C_GUID` (D12) and `SQL_INTERVAL_YEAR` resolves to `SQL_C_INTERVAL_YEAR` (D13) | host-local (SDK) |
+| `bind_parameter_input_default_unknown_sql_type` | `SQL_C_DEFAULT` | 1234 | 10 / 0 | 1 | `SQL_ERROR` / `HY004` (invalid SQL type at bind) | host-local (SDK) |
+| `bind_parameter_input_character_interval_year` | `SQL_C_CHAR` | `SQL_INTERVAL_YEAR` | 32 / 0 | `INTERVAL '1' YEAR` | `SQL_SUCCESS` (target literal text sent) | host-local (SDK) / mock sidecar |
+| `bind_parameter_input_character_interval_overflow` | `SQL_C_CHAR` | `SQL_INTERVAL_YEAR` | 32 / 0 | `INTERVAL '123' YEAR(3)` | `SQL_ERROR` / `22015` | host-local (SDK) |
+| `bind_parameter_input_character_interval_invalid` | `SQL_C_CHAR` | `SQL_INTERVAL_YEAR` | 32 / 0 | `INTERVAL '1' MONTH` | `SQL_ERROR` / `22018` | host-local (SDK) |
+| `bind_parameter_input_numeric_decimal` | `SQL_C_NUMERIC` | `SQL_DECIMAL` | 6 / 2 | 12.34 | `SQL_SUCCESS` (D11) | host-local (SDK) |
+| `bind_parameter_input_guid_character` | `SQL_C_GUID` | `SQL_CHAR` | 36 / 0 | a GUID | `SQL_SUCCESS` (D12) | host-local (SDK) |
+| `bind_parameter_input_guid_varchar` | `SQL_C_GUID` | `SQL_VARCHAR` | 36 / 0 | a GUID | `SQL_SUCCESS` (D12) | host-local (SDK) |
+| `bind_parameter_input_guid_guid` | `SQL_C_GUID` | `SQL_GUID` | 16 / 0 | a GUID | `SQL_SUCCESS` (D12) | host-local (SDK) |
 | `bind_parameter_input_numeric_date_undefined` | `SQL_C_NUMERIC` | `SQL_TYPE_DATE` | 10 / 0 | 12.34 | `SQL_ERROR` / `07006` | host-local (SDK) |
 | `bind_parameter_input_guid_integer_undefined` | `SQL_C_GUID` | `SQL_INTEGER` | 10 / 0 | a GUID | `SQL_ERROR` / `07006` | host-local (SDK) |
 | `bind_parameter_input_data_at_execution_deferred` | `SQL_C_CHAR` | `SQL_VARCHAR` | 20 / 0 | indicator `SQL_DATA_AT_EXEC` | `SQL_NEED_DATA` (input in parts; then `SQLParamData`/`SQLPutData`) | host-local (SDK) |
@@ -2226,12 +2300,22 @@ host processes `output_parameters` in ascending `number` order:
   the indicator; truncation is `SQL_SUCCESS_WITH_INFO`/`01004`.
 - Fixed targets write exactly the C type's size (ignoring `BufferLength`) and
   report that size.
-- Conversion SQLSTATEs match `SQLGetData`: a known-but-deferred C target is
-  `HYC00`, a pair with no defined conversion is `07006`, whole-digit loss is
-  `22003`, fractional truncation is `01S07`, and right truncation is `01004`.
-  The execute return is `SQL_ERROR` for the error states and
-  `SQL_SUCCESS_WITH_INFO` for `01004`/`01S07`; the reply's result and page are
-  still installed for a warning.
+- The write-back gate does not reject a C target by class; `to_c::convert`
+  decides every target against the SQL-to-C matrix, including
+  `SQL_C_BINARY`, `SQL_C_NUMERIC`, `SQL_C_GUID`, the interval C types, and
+  `SQL_C_DEFAULT`. `SQL_C_DEFAULT` resolves to the default C type of the
+  binding's SQL type before classification (`HYC00` only when that SQL type has
+  no default C type).
+- Conversion SQLSTATEs match `SQLGetData`: a pair the SQL-to-C matrix does not
+  define is `07006`, a defined-but-deferred pair (for example exact numeric to
+  a single-field interval C target, the D3 policy decline) is `HYC00`,
+  whole-digit loss is `22003`, fractional truncation is `01S07`, and right
+  truncation is `01004`. The execute return is `SQL_ERROR` for the error states
+  and `SQL_SUCCESS_WITH_INFO` for `01004`/`01S07`; the reply's result and page
+  are still installed for a warning. An output conversion into a fixed target
+  writes exactly the C type's size; `SQL_C_NUMERIC` writes the 19-byte
+  `SQL_NUMERIC_STRUCT`, `SQL_C_GUID` the 16-byte `SQLGUID`, and an interval C
+  target the 28-byte `SQL_INTERVAL_STRUCT`.
 - A failed reply (`SQL_ERROR`) writes no output parameter: every bound data
   buffer and indicator is left untouched.
 - `SQL_PARAM_OUTPUT` with both pointers null discards the returned value.
@@ -2893,7 +2977,7 @@ literal selects the row):
 | `output_parameter_absent_record_with_a_null_indicator_is_22002` | mock sidecar | An `SQL_PARAM_OUTPUT` binding whose record the sidecar omits (an unmodeled SQL type) with a null `StrLen_or_IndPtr`: `SQL_ERROR`/`22002`, buffer untouched. |
 | `output_parameter_value_with_a_null_indicator_writes_the_value` | mock sidecar | A non-NULL returned value with a null `StrLen_or_IndPtr` still writes `output-1` and succeeds (green now and after; the guard against an over-broad `22002`). |
 | `output_character_truncation_is_01004_with_the_untruncated_indicator` | mock sidecar | A four-byte character buffer truncates `output-1` to three characters plus NUL, warns `01004`, and reports 8 in the indicator. |
-| `output_parameter_conversion_failure_reports_the_conversion_sqlstate` | mock sidecar | A known-but-deferred C target (`SQL_C_NUMERIC`) binds and the write-back is `HYC00`. |
+| `output_parameter_conversion_failure_reports_the_conversion_sqlstate` | mock sidecar | The write-back gate defers to `to_c::convert`: an output binding whose C/SQL pair is undefined is `07006` (for example `SQL_C_GUID` bound to a non-GUID SQL type), a defined-but-deferred pair (exact numeric to a single-field interval C target) is `HYC00`, and the pre-gate supported targets `SQL_C_BINARY`, `SQL_C_NUMERIC`, `SQL_C_GUID` (on `SQL_GUID`), interval C, and `SQL_C_DEFAULT` convert per the SQL-to-C matrix instead of failing the gate. |
 | `input_output_parameter_writes_back_after_input_substitution` | mock sidecar | An `SQL_PARAM_INPUT_OUTPUT` integer supplied 3 selects `Carol` and then receives the output 41 in the same buffer. |
 | `repeated_execute_rewrites_the_output_parameter` | mock sidecar | A second `SQLExecute` overwrites a cleared output buffer with the same value. |
 | `a_failed_reply_writes_no_output_parameter` | mock sidecar | A failed `SQLExecute` leaves the output buffer and indicator untouched. |
@@ -3081,7 +3165,7 @@ only on `return`.
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, 9999, ...)` | `SQL_ERROR` | `HY004` | any |
 | `SQLBindParameter(stmt, 1, ..., BufferLength = -1)` | `SQL_ERROR` | `HY090` | any |
 | `SQLBindParameter(stmt, 1, 99, ...)` | `SQL_ERROR` | `HY105` | any |
-| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_DEFAULT` / `SQL_C_BINARY` / `SQL_C_NUMERIC`, `SQL_VARCHAR` / `SQL_VARBINARY` / `SQL_NUMERIC`, ...)` | `SQL_SUCCESS` | — | known-but-deferred C targets bind; the conversion at execute is `HYC00` or implemented |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_DEFAULT` / `SQL_C_BINARY` / `SQL_C_NUMERIC`, `SQL_VARCHAR` / `SQL_VARBINARY` / `SQL_NUMERIC`, ...)` | `SQL_SUCCESS` | — | all bind; `SQL_C_DEFAULT` resolves to the bound SQL type's default C type and converts (D8); `SQL_C_BINARY` converts; `SQL_C_NUMERIC` input converts at execute (D11) |
 | `SQLBindParameter(stmt, 3, ...)` then parameter 1, or binding parameter 1 twice | `SQL_SUCCESS` | — | the APD `SQL_DESC_COUNT` grows to the highest number and a rebind replaces the earlier binding |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_OUTPUT` / `SQL_PARAM_INPUT_OUTPUT`, ...)` | `SQL_SUCCESS` | — | output/input-output bind is host-local; the capture's SQLSRV32 agrees |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_OUTPUT, ..., ParameterValuePtr = null, StrLen_or_IndPtr = null)` | `SQL_SUCCESS` | — | both null discards the output value |
@@ -3104,7 +3188,9 @@ only on `return`.
 | execute with a character `SQL_PARAM_OUTPUT` binding | `SQL_SUCCESS`, buffer `output-1`, indicator 8 | — | write-back through the SQL-to-C matrix |
 | execute with a NULL output record | `SQL_SUCCESS`, indicator `SQL_NULL_DATA`, buffer untouched | — | absent/NULL output |
 | execute with a short character output buffer | `SQL_SUCCESS_WITH_INFO`, truncated text, indicator = untruncated length | `01004` | right truncation |
-| execute with a deferred output C target (`SQL_C_NUMERIC`) | `SQL_ERROR` | `HYC00` | conversion matches SQLGetData |
+| execute with an output C target `SQL_C_BINARY` / `SQL_C_NUMERIC` / `SQL_C_GUID` / interval C / `SQL_C_DEFAULT` | `SQL_SUCCESS` when the SQL-to-C matrix defines the pair | — | the write-back gate defers to `to_c::convert`; `SQL_C_DEFAULT` resolves via the SQL type's default C type |
+| execute with an output pair the SQL-to-C matrix does not define | `SQL_ERROR` | `07006` | conversion matches SQLGetData |
+| execute with a defined-but-deferred output pair (exact numeric to single-field interval C) | `SQL_ERROR` | `HYC00` | D3 policy decline; conversion matches SQLGetData |
 | execute with an output binding against a non-supporting sidecar | `SQL_ERROR` | `HYC00` | checked before any execute frame |
 | execute with an output binding whose reply fails | `SQL_ERROR`, buffer and indicator untouched | reply state | no write-back on failure |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., StrLen_or_IndPtr = null)` | `SQL_SUCCESS` | — | accepted at implementation: the reference assumes a non-NULL value and NUL-terminated character/binary data; the capture's SQLSRV32 binds |
@@ -3246,13 +3332,13 @@ only on `return`.
 | `bind_parameter_null_value_data_at_exec` | flex / portable | green in the golden set |
 | `bind_parameter_negative_decimal_digits_numeric` | flex / portable | green in the golden set |
 | `bind_parameter_column_size_out_of_range_character` | flex / portable | green in the golden set |
-| `bind_parameter_output_kind` | flex / portable | golden; replays green once the host binds `SQL_PARAM_OUTPUT` |
-| `bind_parameter_input_output_kind` | flex / portable | golden; replays green once the host binds `SQL_PARAM_INPUT_OUTPUT` |
+| `bind_parameter_output_kind` | flex / portable | green in the golden set |
+| `bind_parameter_input_output_kind` | flex / portable | green in the golden set |
 | `bind_parameter_streamed_output_kinds` | flex / portable | `PENDING_REPLAY`: DM `HY105` at bind; host accepts the bind and implements the full streaming slice (`SQL_PARAM_DATA_AVAILABLE`, `SQLParamData`, `SQLGetData`, `SQLMoreResults`, deferred write-back); the DM capture remains invalid |
 | `bind_parameter_null_indicator` | flex / portable | green in the golden set |
 | `bind_parameter_null_value_ordinary_indicator` | flex / portable | `PENDING_REPLAY`: capture binds, host `HY009` |
-| `bind_parameter_negative_decimal_digits_ignored` | flex / portable | golden; replays green once validation is scoped to the mapped types (coder removes the `PENDING_REPLAY` entry) |
-| `bind_parameter_column_size_ignored_for_integer` | flex / portable | golden; replays green once validation is scoped to the mapped types (coder removes the `PENDING_REPLAY` entry) |
+| `bind_parameter_negative_decimal_digits_ignored` | flex / portable | green in the golden set |
+| `bind_parameter_column_size_ignored_for_integer` | flex / portable | green in the golden set |
 | `bind_parameter_parameter_number_zero` | flex / dm | not replayed |
 | `bind_parameter_invalid_kind` | flex / dm | not replayed |
 | `bind_parameter_unknown_value_type` | flex / dm | not replayed |
@@ -3264,13 +3350,46 @@ only on `return`.
 | `bind_parameter_execute_double_to_decimal` | flex / portable | green in the golden set |
 | `bind_parameter_execute_float` | flex / portable | green in the golden set |
 | `bind_parameter_execute_null` | flex / portable | green in the golden set |
-| `bind_parameter_execute_character_varchar` | flex / portable | golden; replays green once the mock and the Java sample model the `name = ?` predicate (coder removes the `PENDING_REPLAY` entry) |
-| `bind_parameter_execute_timestamp` | flex / portable | golden; replays green once the mock and the Java sample model the `created_at = ?` predicate (coder removes the `PENDING_REPLAY` entry) |
-| `bind_parameter_execute_date_to_timestamp` | flex / portable | golden; replays green once the mock and the Java sample model the date-cast predicate (coder removes the `PENDING_REPLAY` entry) |
+| `bind_parameter_execute_character_varchar` | flex / portable | green in the golden set |
+| `bind_parameter_execute_timestamp` | flex / portable | green in the golden set |
+| `bind_parameter_execute_date_to_timestamp` | flex / portable | green in the golden set |
 | `bind_parameter_execute_date` | flex / portable | `PENDING_REPLAY`: SQLSRV32 `HYC00` at bind, host `SQL_SUCCESS` (capture deviation) |
 | `bind_parameter_execute_time` | flex / portable | `PENDING_REPLAY`: SQLSRV32 `HYC00` at bind, host `SQL_SUCCESS` (capture deviation) |
-| `bind_parameter_execute_input_output_value` | flex / portable | golden; replays green once the mock and the Java sample model the `{call}` echo procedure (coder removes the `PENDING_REPLAY` entry) |
-| `bind_parameter_execute_output_value` | flex / portable | golden; replays green once the mock and the Java sample model the `{call}` echo procedure (coder removes the `PENDING_REPLAY` entry) |
+| `bind_parameter_execute_input_output_value` | flex / portable | green in the golden set |
+| `bind_parameter_execute_output_value` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_integer` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_varchar` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_decimal` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_double` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_float` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_timestamp` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_input_output` | flex / portable | green in the golden set |
+| `bind_parameter_execute_default_output` | flex / portable | green in the golden set |
+| `bind_parameter_execute_output_binary` | flex / portable | green in the golden set |
+| `bind_parameter_execute_output_numeric` | flex / portable | `PENDING_REPLAY`: capture deviation: SQLSRV32 writes `SQL_NUMERIC_STRUCT` precision 38 for an integer source while the host writes the digit count 1 (driver-defined precision field, `DEF-2026-12-23-sql-c-numeric-output-struct-precision` in `docs/deferred/open.md`) |
+| `bind_parameter_execute_output_guid` | flex / portable | `PENDING_REPLAY`: awaited replay data: the mock and Java sample need the `usp_parameter_guid_echo` procedure and a `SQL_GUID` output record before it can replay green |
+
+- **Converter component pass capture (2026-12-23).** Eleven new scenarios in
+  `Scenarios.Bind` (`bind_parameter_execute_default_*`,
+  `bind_parameter_execute_output_binary/numeric/guid`) are captured from
+  SQLSRV32 and merged into `test-data/expected/function-baselines.json`
+  (`--capture <name>` merge mode; the full `functions --no-load` run exits 116
+  on an unrelated pre-existing scenario in this environment). The output
+  scenarios use the echo procedure and a new `usp_parameter_guid_echo`
+  procedure; `Odbc32.cs` gains `SQL_GUID` and `ScenarioContext.cs` reads the
+  full output buffer length for `SQL_C_DEFAULT`/`SQL_C_BINARY` fixed targets.
+  All eleven are in `REQUIRED_SCENARIOS`; nine are green in the golden set and
+  two remain `PENDING_REPLAY`: `bind_parameter_execute_output_numeric` (capture
+  deviation: SQLSRV32 writes `SQL_NUMERIC_STRUCT` precision 38 for an integer
+  source while the host writes the digit count 1, recorded as
+  `DEF-2026-12-23-sql-c-numeric-output-struct-precision` in
+  `docs/deferred/open.md`) and `bind_parameter_execute_output_guid` (awaited
+  replay data: the mock and Java sample need the `usp_parameter_guid_echo`
+  procedure and a `SQL_GUID` output record). No
+  interval C scenario is captured: SQLSRV32 rejects interval SQL targets at
+  bind with `HYC00`. No `SQLSetPos` scenario is captured: the baseline tool has
+  no wrapper for it. The frozen matrix, expected outcomes, and output
+  write-back rules are updated to D8, the output gate, D10/D13, and D1/D2.
 
 - **Streamed parameter kinds and streaming slice (revised 2026-12-23, task
   `sql-bind-parameter-streamed-output`).** No new capture, `ScenarioDefinition`,
@@ -3342,21 +3461,20 @@ only on `return`.
   implements the full streaming slice (see
   `docs/test-specs/phase-3/sql-bind-parameter-streamed-kinds.md`).
   `REQUIRED_SCENARIOS` and both baseline files are
-  unchanged. The direct SDK tests listed under "Scenarios" are the red-first
-  contract: on the current tree they fail because the host still reports
-  `HYC00` at bind, the mock does not advertise or return output parameters, and
-  no write-back exists. They must pass once the proto fields, capability
-  negotiation, host write-back, and the mock convention land.
+  unchanged. The direct SDK tests listed under "Scenarios" were the red-first
+  contract for that slice: they failed before the proto fields, capability
+  negotiation, host write-back, and the mock convention landed. They are green
+  now, and the narrowed write-back gate defers to `to_c::convert`.
 - **Output NULL with a null indicator is `22002` (red-first revision,
   2026-12-15).** The three direct SDK tests
   `output_parameter_null_with_a_null_indicator_is_22002`,
   `input_output_parameter_null_with_a_null_indicator_is_22002`, and
-  `output_parameter_absent_record_with_a_null_indicator_is_22002` are the
-  red-first contract for the corrected write-back rule: on the current tree each
-  fails because the host returns `SQL_SUCCESS` when there is no indicator to
-  write; they must pass once the `22002` rule lands.
-  `output_parameter_value_with_a_null_indicator_writes_the_value` is green on
-  the current tree and must stay green (the rule is only for NULL data). The
+  `output_parameter_absent_record_with_a_null_indicator_is_22002` were the
+  red-first contract for the corrected write-back rule: each failed while the
+  host returned `SQL_SUCCESS` with no indicator to write. They are green now
+  with the `22002` rule landed.
+  `output_parameter_value_with_a_null_indicator_writes_the_value` stays green
+  (the rule is only for NULL data). The
   existing both-null discard and non-NULL output tests stay green. No capture, `ScenarioDefinition`,
   `REQUIRED_SCENARIOS` entry, golden-list entry, or `PENDING_REPLAY` entry is
   added: the rule is reference-derived. The 2026-12-15 bound-value capture now
@@ -3379,10 +3497,9 @@ only on `return`.
   `PENDING_REPLAY` change.
 - The three direct-execute describe scenarios are direct SDK conformance tests,
   not captures, so `REQUIRED_SCENARIOS` and the capture files stay unchanged.
-  They are the red-first contract for this slice: on the current tree each one
-  fails at its first assertion because a successful `SQLExecDirect` is still
-  `HY010`; they must pass once the direct execution state is retained, while
-  the prepared-statement describe tests stay green.
+  They were the red-first contract for that slice: each one failed at its first
+  assertion until the direct execution state was retained; they are green now,
+  while the prepared-statement describe tests stay green.
 - `DriverApi` surface: the harness gains free functions `bind_parameter`,
   `num_params`, and `describe_param`; the ABI tier resolves the three exports by
   name in `bind_parameter_through_the_dll`. The conversion tests reuse the
@@ -3392,9 +3509,8 @@ only on `return`.
   is observed through the caller's buffer and indicator.
 - Replay test location and scenario filter: the conversions are the direct
   conformance file `test-harness/tests/statement_parameter_conversions.rs`; no
-  replay filter applies. The shipped conversion cases are green; the round-2
-  corrections listed below are red-first until the coder changes the pair
-  classification.
+  replay filter applies. The shipped conversion cases and the round-2
+  corrections listed below are green.
 - **Frozen C-to-SQL matrix.** Until 2026-12-15 the capture tool never
   executed a parameterized statement; the bound-value execute capture now
   pins the character/numeric/approximate/NULL success paths and the temporal
@@ -3407,16 +3523,16 @@ only on `return`.
   `REQUIRED_SCENARIOS` entry, golden-list entry, or `PENDING_REPLAY` entry; the
   2026-12-15 bound-value execute capture adds the scenarios listed in
   "Captured SQL Server scenarios". The shipped matrix is
-  green on the current tree. The round-2 reference corrections add four
-  red-first tests: `bind_parameter_guid_defined_targets_are_hyc00`,
-  `bind_parameter_exact_numeric_to_multi_field_interval_is_undefined`,
+  green on the current tree. The round-2 reference corrections added four
+  red-first tests: `bind_parameter_guid_character_target_success` (D12, now
+  green), `bind_parameter_exact_numeric_to_multi_field_interval_is_undefined`,
   `bind_parameter_interval_sources_reject_approximate_and_multi_field_exact_targets`,
   and `bind_parameter_data_at_execution_pair_check_precedes_the_deferred_c_type`.
-  They fail until the pair classification changes (GUID character targets and
-  `SQL_GUID` are defined-but-deferred; an exact numeric source to a multi-field
-  interval is `07006`; an interval source to an approximate or multi-field
-  exact target is `07006`; and the DAE pair check runs before the deferred-C-type
-  decode). The timestamp-literal-to-`SQL_TYPE_TIME` `22008` boundary added to
+  They were red until the pair classification changed (GUID character targets
+  and `SQL_GUID` are defined pairs, implemented under D12; an exact numeric
+  source to a multi-field interval is `07006`; an interval source to an
+  approximate or multi-field exact target is `07006`; and the DAE pair check
+  runs before the deferred-C-type decode). The timestamp-literal-to-`SQL_TYPE_TIME` `22008` boundary added to
   `bind_parameter_character_timestamp_fractional_seconds_beyond_the_precision_is_22008`
   is green now. The binary-to-binary success rows are host-unit-tested in the
   conversion module because the mock and samples do not model binary parameter
@@ -3448,32 +3564,30 @@ only on `return`.
   `DEF-2026-12-15-the-apd-reports-the-concise-type-for-sql`. It is host-local
   descriptor reporting: no wire change, no SQL Server capture, no
   `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline change, no
-  golden-list entry, and no `PENDING_REPLAY` entry. The red-first contract is
+  golden-list entry, and no `PENDING_REPLAY` entry. The red-first contract was
   the three direct SDK tests in `test-harness/tests/statement_descriptor.rs`:
   `bind_parameter_apd_reports_datetime_descriptor_fields`,
   `bind_col_ard_reports_datetime_descriptor_fields`, and
-  `bind_parameter_ipd_reports_datetime_descriptor_fields`. On the current tree
-  each fails at its first assertion because `SQL_DESC_TYPE` reports the concise
-  type (91/92/93 or 9/10/11) instead of `SQL_DATETIME` (9), and
-  `SQL_DESC_DATETIME_INTERVAL_CODE` is `HY091` on the field path and 0 on the
-  record path for the 2.x identifiers; they must pass once
-  `ColumnFamily::of`, `derived_datetime_interval_code`, and
-  `descriptor_numeric` in `sdk/src/odbc/descriptor/` recognize both identifier
-  families. The coder extends the unit tests in
-  `sdk/src/odbc/ffi/statement/mod.rs` and adds the ABI/unit coverage in the
-  implementation commit, and closes the deferred entry there. The reference
-  decides every field; the capture is silent on descriptor fields.
+  `bind_parameter_ipd_reports_datetime_descriptor_fields`. Each failed at its
+  first assertion before `SQL_DESC_TYPE` reported `SQL_DATETIME` (9) and
+  `SQL_DESC_DATETIME_INTERVAL_CODE` reported 1/2/3 on both the field and record
+  paths for the 2.x identifiers, i.e. before `ColumnFamily::of`,
+  `derived_datetime_interval_code`, and `descriptor_numeric` in
+  `sdk/src/odbc/descriptor/` recognized both identifier families. They are green
+  now, the unit tests in `sdk/src/odbc/ffi/statement/mod.rs` are extended, and
+  the deferred entry is closed. The reference decides every field; the capture
+  is silent on descriptor fields.
 - **`ParameterNumber` host cap (memory-audit M3).** The bind rejects a number
   above `SQLSMALLINT::MAX` (32767) with `SQL_ERROR`/`07009` instead of growing
   the APD/IPD record lists to the application's index. It is a host cap, not a
   capture deviation (a capture cannot exercise a 65535-parameter bind and the
   reference is silent above the `SQL_DESC_COUNT` range). The red-first contract
-  is the unit
+  was the unit
   `descriptor.rs::bind_parameter_rejects_a_parameter_number_above_the_host_cap`
   and the SDK test
   `bind_parameter_rejects_a_parameter_number_above_the_host_cap` in
-  `test-harness/tests/statement_bind_parameter.rs`; both land in the
-  implementation commit. No `ScenarioDefinition`, `REQUIRED_SCENARIOS` entry,
+  `test-harness/tests/statement_bind_parameter.rs`; both have landed. No
+  `ScenarioDefinition`, `REQUIRED_SCENARIOS` entry,
   baseline change, mock change, golden-list entry, or `PENDING_REPLAY` entry is
   added.
 - **Parameter arrays and multi-row execute (ADR 0029, task
@@ -3488,8 +3602,8 @@ only on `return`.
   `HelloResponse.supports_parameter_arrays = 22` and handle `Parameter.values`;
   the Rust and C# CSV starters keep the bit false and return `HYC00` for every
   statement attribute. The phase-10 Part 4 4.7–4.10 gate disposition is revised
-  in this fixture commit to the capability-gated array path. The tests are
-  red-first until the slices land: Slice 1 (host-owned attributes, capability
+  in this fixture commit to the capability-gated array path. The tests were
+  red-first until the slices landed: Slice 1 (host-owned attributes, capability
   bits, wire shape, mock/samples/server-crate, attribute tests, operation
   array), Slice 2 (per-set results and row counts through the batch queue,
   `SQLGetInfo` values), Slice 3 (per-set output-parameter write-back and
@@ -3686,9 +3800,10 @@ only on `return`.
 - **The output write-back uses the SQL-to-C contract, not a new one.** The
   SQLExecute reference's `01004`, `01S07`, `07006`, `22003`, and `01004` rows
   describe the same outcomes as the SQL-to-C tables, so the host reuses the
-  existing SQLGetData matrix: a deferred C target is `HYC00`, no defined
-  conversion is `07006`, whole-digit loss is `22003`, fractional truncation is
-  `01S07`, and right truncation is `01004`. `22002` (NULL output with a null
+  existing SQLGetData matrix: the remaining D3-deferred pair (exact numeric to
+  a single-field interval C target) is `HYC00`, an undefined conversion is
+  `07006`, whole-digit loss is `22003`, fractional truncation is `01S07`, and
+  right truncation is `01004`. `22002` (NULL output with a null
   indicator) **is** reachable: a null `StrLen_or_IndPtr` with a non-null value
   is accepted at bind, so a NULL returned cell or an absent record leaves no
   indicator buffer to receive `SQL_NULL_DATA` and the write-back is
@@ -3732,9 +3847,8 @@ only on `return`.
   names all six character SQL types and `SQL_GUID`. The function-specific table
   governs (the same precedence the exact-numeric `22001` case uses), so
   `SQL_C_GUID` to `SQL_VARCHAR`/`SQL_WVARCHAR`/`SQL_LONGVARCHAR`/
-  `SQL_WLONGVARCHAR` and to `SQL_GUID` are defined pairs. This slice defers
-  every defined GUID pair, so each is `HYC00`; only a target outside the table
-  is `07006`.
+  `SQL_WLONGVARCHAR` and to `SQL_GUID` are defined pairs. They convert
+  (D12, implemented); only a target outside the table is `07006`.
 - **Exact numeric and interval multi-field boundaries (resolved).** Footnote [a]
   of C to SQL: Numeric limits exact-numeric interval targets to the six
   single-field types, so `SQL_C_LONG -> SQL_INTERVAL_DAY_TO_SECOND` is
@@ -3770,15 +3884,13 @@ only on `return`.
   footnote [d] says "The date portion of the timestamp is set to the current
   date"; that date is driver-defined, so the test asserts only the successful
   conversion, not the date.
-- **Remaining deferred conversions.** Date/time SQL targets (`SQL_TYPE_DATE`,
-  `SQL_TYPE_TIME`, and the ODBC 2.x concise forms), binary values, and
-  approximate-to-decimal are still `HYC00` in the host. This spec-only slice
-  freezes their reference contract under "Frozen C-to-SQL input-conversion
-  matrix"; the follow-up implementation slice implements the date/time,
-  approximate-to-decimal, and binary rows, while `SQL_C_NUMERIC`, `SQL_C_GUID`,
-  and interval types stay `HYC00` and every undefined pair is `07006`. The dated
-  `docs/deferred.md` entry for the conversion subset is addressed by the
-  follow-up implementation.
+- **Remaining deferred conversion.** Only one defined pair remains `HYC00`:
+  exact numeric sources to the single-field interval SQL targets (D3,
+  policy-declined). The previously deferred slices have landed: date/time SQL
+  targets and binary values (follow-up implementation), approximate-to-decimal,
+  character-to-binary (D9), `SQL_C_NUMERIC` input (D11), `SQL_C_GUID` input
+  (D12), interval C sources (D13), and `SQL_C_DEFAULT` resolution (D8, this
+  task). Every undefined pair is `07006`.
 - **Data-at-execution is implemented, not `HYC00` (frozen-row correction,
   2026-12-15).** `SQLParamData` and `SQLPutData` were exported and the
   data-at-execution input path landed in `feat/param-data-put-data`

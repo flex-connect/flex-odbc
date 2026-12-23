@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_WCHAR};
+use crate::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_WCHAR};
 use crate::odbc::result_set::ParameterReadTarget;
 
 /// The output destinations and 2.x quirks of one fetch call.
@@ -239,6 +239,43 @@ pub(super) unsafe fn write_row_status(
 /// length is converted through the parameter path. A data-at-execution marker
 /// is `HYC00`; a null data pointer with a non-zero length is `HY090` and with
 /// length 0 is `HY009`; any other negative length is `HY090`. No updatable
+/// Resolve the value and indicator addresses of one bound column at rowset
+/// element `row_index` (0-based).
+fn update_binding_element(
+    binding: ColumnBinding,
+    bind_type: SQLLEN,
+    bind_offset: isize,
+    row_index: usize,
+) -> ColumnBinding {
+    let data_element = result_set::binding_element_size(
+        bind_type,
+        binding.target_type,
+        binding.buffer_length,
+        false,
+    );
+    let indicator_element = result_set::binding_element_size(
+        bind_type,
+        binding.target_type,
+        binding.buffer_length,
+        true,
+    );
+    ColumnBinding {
+        target_value: result_set::bound_address(
+            binding.target_value,
+            bind_offset,
+            data_element,
+            row_index,
+        ),
+        indicator: result_set::bound_address(
+            binding.indicator,
+            bind_offset,
+            indicator_element,
+            row_index,
+        ),
+        ..binding
+    }
+}
+
 /// column is `21S02`.
 fn collect_update_values(
     stmt: &handles::Statement,
@@ -267,33 +304,7 @@ fn collect_update_values(
         }
         // Read the indicator and data from this row's rowset element, matching
         // `write_bound_column`'s address formula.
-        let data_element = result_set::binding_element_size(
-            bind_type,
-            binding.target_type,
-            binding.buffer_length,
-            false,
-        );
-        let indicator_element = result_set::binding_element_size(
-            bind_type,
-            binding.target_type,
-            binding.buffer_length,
-            true,
-        );
-        let element = ColumnBinding {
-            target_value: result_set::bound_address(
-                binding.target_value,
-                bind_offset,
-                data_element,
-                row_index,
-            ),
-            indicator: result_set::bound_address(
-                binding.indicator,
-                bind_offset,
-                indicator_element,
-                row_index,
-            ),
-            ..binding
-        };
+        let element = update_binding_element(binding, bind_type, bind_offset, row_index);
         let indicator = if element.indicator == 0 {
             None
         } else {
@@ -348,10 +359,25 @@ fn collect_update_values(
         }
         let column = &columns[number - 1];
         let column_size = SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX);
+        let target_decimal_digits = SQLLEN::try_from(column.decimal_digits).unwrap_or(0);
+        let (source_precision, source_scale) = u16::try_from(number)
+            .ok()
+            .and_then(|column| ard.record(column))
+            .map_or(
+                (crate::odbc::descriptor::NUMERIC_SOURCE_PRECISION_DEFAULT, 0),
+                |record| (record.source_precision(), record.source_scale()),
+            );
         // SAFETY: the binding's target buffer and indicator are the
         // application's live SQLBindCol contract.
         match unsafe {
-            parameter::bound_column_value(&element, column.type_code as SQLSMALLINT, column_size)
+            parameter::bound_column_value(
+                &element,
+                column.type_code as SQLSMALLINT,
+                column_size,
+                target_decimal_digits,
+                source_precision,
+                source_scale,
+            )
         } {
             Ok(cell) => values.push(SetPosValue {
                 column: number as u32,
@@ -2393,6 +2419,94 @@ unsafe fn streamed_parameter_get_data(
     }
 }
 
+/// Resolve `SQLGetData`'s descriptor pseudo C targets and the ARD interval
+/// precision overrides.
+fn resolve_get_data_target(
+    stmt: &handles::Statement,
+    column_number: SQLUSMALLINT,
+    requested_target_type: SQLSMALLINT,
+    column_type_code: Option<i32>,
+) -> Result<
+    (
+        SQLSMALLINT,
+        crate::odbc::convert::interval::IntervalPrecision,
+    ),
+    SQLRETURN,
+> {
+    use crate::odbc::convert::interval::{self, IntervalPrecision};
+    use crate::odbc::convert::types::SqlType;
+    // `SQL_ARD_TYPE` uses the ARD record's concise type for column data;
+    // `SQL_APD_TYPE` selects a parameter binding, so it is invalid here
+    // (HY003). An unset or zero concise type is HY003; a column past the ARD
+    // count is 07009.
+    let target_type = match requested_target_type {
+        SQL_APD_TYPE => {
+            stmt.diags().set(
+                SqlState::InvalidApplicationBufferType,
+                0,
+                "Invalid application buffer type: SQL_APD_TYPE is not a column target",
+            );
+            return Err(SQL_ERROR);
+        }
+        SQL_ARD_TYPE => {
+            let ard = stmt.effective_ard();
+            let resolved = if column_number == 0 {
+                ard.bookmark_numeric(stmt.attributes().bookmark_mode(), SQL_DESC_CONCISE_TYPE)
+            } else {
+                if usize::from(column_number) > ard.record_count() {
+                    stmt.diags().set(
+                        SqlState::InvalidDescriptorIndex,
+                        0,
+                        "Invalid descriptor index",
+                    );
+                    return Err(SQL_ERROR);
+                }
+                ard.record(column_number).and_then(|record| {
+                    record.descriptor_numeric(Some(DescriptorKind::Ard), SQL_DESC_CONCISE_TYPE)
+                })
+            };
+            match resolved.and_then(|value| SQLSMALLINT::try_from(value).ok()) {
+                Some(0) | None => {
+                    stmt.diags().set(
+                        SqlState::InvalidApplicationBufferType,
+                        0,
+                        "Invalid application buffer type: the ARD record has no concise type",
+                    );
+                    return Err(SQL_ERROR);
+                }
+                Some(resolved) => resolved,
+            }
+        }
+        other => other,
+    };
+    let default_is_interval = column_type_code
+        .and_then(|code| i16::try_from(code).ok())
+        .and_then(|code| SqlType::try_from(code).ok())
+        .is_some_and(|sql_type| {
+            interval::interval_type(sql_type.default_c_type() as i16).is_some()
+        });
+    let interval_precision = if column_number > 0
+        && (requested_target_type == SQL_ARD_TYPE
+            || (requested_target_type == SQL_C_DEFAULT && default_is_interval))
+    {
+        stmt.effective_ard()
+            .record(column_number)
+            .map(|record| IntervalPrecision {
+                leading: record
+                    .interval_leading_precision()
+                    .and_then(|value| usize::try_from(value).ok())
+                    .filter(|&precision| precision > 0),
+                seconds: record
+                    .interval_seconds_precision()
+                    .and_then(|value| usize::try_from(value).ok()),
+            })
+            .unwrap_or_default()
+    } else {
+        IntervalPrecision::default()
+    };
+    Ok((target_type, interval_precision))
+}
+
 /// Read one unbound column of the current row into the C target the
 /// application requested. `SQLBindCol` and wide entrypoints are not
 /// implemented; the ANSI entrypoint supports the character and fixed C
@@ -2473,69 +2587,50 @@ pub unsafe extern "system" fn SQLGetData(
                     return SQL_ERROR;
                 }
 
-                // Resolve the descriptor-driven pseudo C targets. `SQL_ARD_TYPE` uses
-                // the ARD record's concise type for column data; `SQL_APD_TYPE` selects
-                // a parameter binding, so it is invalid here (HY003). An unset or
-                // zero concise type is HY003; a column past the ARD count is 07009.
-                let target_type = match target_type {
-                    SQL_APD_TYPE => {
-                        stmt.diags().set(
-                            SqlState::InvalidApplicationBufferType,
-                            0,
-                            "Invalid application buffer type: SQL_APD_TYPE is not a column target",
-                        );
-                        return SQL_ERROR;
-                    }
-                    SQL_ARD_TYPE => {
-                        let ard = stmt.effective_ard();
-                        let resolved = if column_number == 0 {
-                            ard.bookmark_numeric(
-                                stmt.attributes().bookmark_mode(),
-                                SQL_DESC_CONCISE_TYPE,
-                            )
-                        } else {
-                            if usize::from(column_number) > ard.record_count() {
-                                stmt.diags().set(
-                                    SqlState::InvalidDescriptorIndex,
-                                    0,
-                                    "Invalid descriptor index",
-                                );
-                                return SQL_ERROR;
-                            }
-                            ard.record(column_number).and_then(|record| {
-                                record.descriptor_numeric(
-                                    Some(DescriptorKind::Ard),
-                                    SQL_DESC_CONCISE_TYPE,
-                                )
-                            })
-                        };
-                        match resolved.and_then(|value| SQLSMALLINT::try_from(value).ok()) {
-                            Some(0) | None => {
-                                stmt.diags().set(
-                            SqlState::InvalidApplicationBufferType,
-                            0,
-                            "Invalid application buffer type: the ARD record has no concise type",
-                        );
-                                return SQL_ERROR;
-                            }
-                            Some(resolved) => resolved,
-                        }
-                    }
-                    other => other,
+                // Resolve the descriptor-driven pseudo C targets and interval
+                // precision overrides.
+                let column_type_code = usize::from(column_number)
+                    .checked_sub(1)
+                    .and_then(|index| result_set.result.columns.get(index))
+                    .map(|column| column.type_code);
+                let (target_type, interval_precision) = match resolve_get_data_target(
+                    &stmt,
+                    column_number,
+                    target_type,
+                    column_type_code,
+                ) {
+                    Ok(resolved) => resolved,
+                    Err(return_code) => return return_code,
                 };
 
                 // SAFETY: the caller guarantees `target_value` is writable for the
                 // target the driver selects and `length_or_indicator` is null or
                 // writable, as documented on the export.
                 unsafe {
-                    result_set.get_data(
-                        stmt.diags(),
-                        column_number,
-                        target_type,
-                        target_value,
-                        buffer_length,
-                        length_or_indicator,
-                    )
+                    if interval_precision
+                        == crate::odbc::convert::interval::IntervalPrecision::default()
+                    {
+                        result_set.get_data(
+                            stmt.diags(),
+                            column_number,
+                            target_type,
+                            target_value,
+                            buffer_length,
+                            length_or_indicator,
+                        )
+                    } else {
+                        result_set.get_data_with_interval_precision(
+                            stmt.diags(),
+                            column_number,
+                            ParameterReadTarget {
+                                target_type,
+                                target_value,
+                                buffer_length,
+                                length_or_indicator,
+                            },
+                            interval_precision,
+                        )
+                    }
                 }
             })
         },
