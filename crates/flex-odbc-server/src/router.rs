@@ -13,9 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use flex_odbc_proto::{
     AttributeResponse, AttributeScope, AuthConfigRequest, AuthConfigResponse, BulkRequest,
     CancelResponse, ConnectRequest, DescribeParamRequest, DescribeParamResponse, DisconnectRequest,
-    EndTranRequest,
-    EnumerateRequest, EnumerateResponse, ExecDirectRequest, ExecuteRequest, FetchRequest,
-    FreeConnectRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
+    EndTranRequest, EnumerateRequest, EnumerateResponse, ExecDirectRequest, ExecuteRequest,
+    FetchRequest, FreeConnectRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
     GetColumnPrivilegesRequest, GetColumnsRequest, GetForeignKeysRequest, GetInfoRequest,
     GetInfoResponse, GetInfoValue, GetPrimaryKeysRequest, GetProcedureColumnsRequest,
     GetProceduresRequest, GetSpecialColumnsRequest, GetStatisticsRequest,
@@ -148,6 +147,7 @@ impl RouterBuilder {
             attributes: None,
             info: None,
             set_pos: None,
+            bulk: None,
             auth_refresh: None,
             enumeration: None,
             auth_config: None,
@@ -1350,6 +1350,13 @@ mod tests {
         }
     }
 
+    impl BulkBackend for RecordingBackend {
+        fn bulk(&mut self, request: BulkRequest) -> OperationResponse {
+            self.record(format!("bulk:{request:?}"));
+            recorded_operation()
+        }
+    }
+
     impl AuthRefreshBackend for RecordingBackend {
         fn refresh_auth(&mut self, request: RefreshAuthRequest) -> RefreshAuthResponse {
             self.record(format!("refresh_auth:{request:?}"));
@@ -1430,6 +1437,7 @@ mod tests {
             .attributes(shared.clone())
             .info(shared.clone())
             .set_pos(shared.clone())
+            .bulk(shared.clone())
             .auth_refresh(shared.clone())
             .enumeration(shared.clone())
             .auth_config(shared.clone())
@@ -2225,6 +2233,7 @@ mod tests {
         assert!(!hello.supports_integrated_auth);
         assert!(!hello.supports_bookmarks);
         assert!(hello.supports_set_pos);
+        assert!(hello.supports_bulk_operations);
         assert!(hello.supports_certificate_auth);
         assert!(hello.supports_enumeration);
         assert!(!hello.supports_wide_decimal);
@@ -2305,6 +2314,7 @@ mod tests {
         assert!(!hello.supports_auth_config);
         assert!(!hello.supports_auth_refresh);
         assert!(!hello.supports_set_pos);
+        assert!(!hello.supports_bulk_operations);
         assert!(!hello.supports_enumeration);
         assert!(!hello.supports_type_info);
         assert!(!hello.supports_transactions);
@@ -2329,6 +2339,7 @@ mod tests {
                 "SQLSetConnectAttr",
                 "SQLGetConnectAttr",
                 "SQLSetPos",
+                "SQLBulkOperations",
             ]
         );
     }
@@ -2379,6 +2390,7 @@ mod tests {
                 "get_special_columns",
             ),
             (request::Body::SetPos(SetPosRequest::default()), "set_pos"),
+            (request::Body::Bulk(BulkRequest::default()), "bulk"),
             (
                 request::Body::GetTypeInfo(GetTypeInfoRequest::default()),
                 "get_type_info",
@@ -3530,13 +3542,14 @@ mod tests {
             "FreeCursor",
             "MoreResults",
             "SetPos",
+            "Bulk",
             "Enumerate",
             "GetTypeInfo",
             "EndTran",
         ];
-        assert_eq!(variants.len(), 36);
+        assert_eq!(variants.len(), 37);
         let total = block.matches("request::Body::").count();
-        assert_eq!(total, 36, "expected exactly 36 request::Body arms");
+        assert_eq!(total, 37, "expected exactly 37 request::Body arms");
         for variant in variants {
             let needle = format!("request::Body::{variant}");
             assert_eq!(
@@ -3561,6 +3574,7 @@ mod tests {
         let hello = hello_response(&reply.response);
         assert!(hello.supports_type_info);
         assert!(hello.supports_set_pos);
+        assert!(hello.supports_bulk_operations);
         assert!(hello.supports_transactions);
 
         handle.clear();
@@ -3601,13 +3615,30 @@ mod tests {
         );
 
         handle.clear();
+        let bulk_request = BulkRequest {
+            connection_id: 10,
+            statement_id: 11,
+            ..BulkRequest::default()
+        };
+        let expected_entry = format!("bulk:{bulk_request:?}");
+        let reply = router.call(
+            request(4, request::Body::Bulk(bulk_request)),
+            CancelToken::default(),
+        );
+        assert_eq!(operation(&reply.response), &recorded_operation());
+        assert_eq!(
+            handle.entries().last().map(String::as_str),
+            Some(expected_entry.as_str())
+        );
+
+        handle.clear();
         let end_tran_request = EndTranRequest {
             connection_id: 9,
             operation: 1,
         };
         let expected_entry = format!("end_tran:{end_tran_request:?}");
         let reply = router.call(
-            request(4, request::Body::EndTran(end_tran_request)),
+            request(5, request::Body::EndTran(end_tran_request)),
             CancelToken::default(),
         );
         assert_eq!(operation(&reply.response), &recorded_operation());
@@ -3618,12 +3649,13 @@ mod tests {
 
         let (mut absent, _handle) = build_required_router(default_capabilities(), 0);
         let reply = absent.call(
-            request(5, request::Body::Hello(HelloRequest::default())),
+            request(6, request::Body::Hello(HelloRequest::default())),
             CancelToken::default(),
         );
         let hello = hello_response(&reply.response);
         assert!(!hello.supports_type_info);
         assert!(!hello.supports_set_pos);
+        assert!(!hello.supports_bulk_operations);
         assert!(!hello.supports_transactions);
         for (body, operation_name) in [
             (
@@ -3631,6 +3663,7 @@ mod tests {
                 "get_type_info",
             ),
             (request::Body::SetPos(SetPosRequest::default()), "set_pos"),
+            (request::Body::Bulk(BulkRequest::default()), "bulk"),
             (
                 request::Body::EndTran(EndTranRequest::default()),
                 "end_tran",

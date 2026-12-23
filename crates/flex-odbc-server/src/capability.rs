@@ -7,15 +7,14 @@
 
 use flex_odbc_proto::{
     AttributeResponse, AuthConfigRequest, AuthConfigResponse, BulkRequest, ConnectRequest,
-    DescribeParamRequest,
-    DescribeParamResponse, DisconnectRequest, EndTranRequest, EnumerateRequest, EnumerateResponse,
-    ExecDirectRequest, ExecuteRequest, FetchRequest, FreeConnectRequest, FreeCursorRequest,
-    FreeStmtRequest, GetAttributeRequest, GetColumnPrivilegesRequest, GetColumnsRequest,
-    GetForeignKeysRequest, GetInfoRequest, GetInfoResponse, GetPrimaryKeysRequest,
-    GetProcedureColumnsRequest, GetProceduresRequest, GetSpecialColumnsRequest,
-    GetStatisticsRequest, GetTablePrivilegesRequest, GetTablesRequest, GetTypeInfoRequest,
-    MoreResultsRequest, OperationResponse, PrepareRequest, RefreshAuthRequest, RefreshAuthResponse,
-    SetAttributeRequest, SetEnvAttrRequest, SetPosRequest,
+    DescribeParamRequest, DescribeParamResponse, DisconnectRequest, EndTranRequest,
+    EnumerateRequest, EnumerateResponse, ExecDirectRequest, ExecuteRequest, FetchRequest,
+    FreeConnectRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
+    GetColumnPrivilegesRequest, GetColumnsRequest, GetForeignKeysRequest, GetInfoRequest,
+    GetInfoResponse, GetPrimaryKeysRequest, GetProcedureColumnsRequest, GetProceduresRequest,
+    GetSpecialColumnsRequest, GetStatisticsRequest, GetTablePrivilegesRequest, GetTablesRequest,
+    GetTypeInfoRequest, MoreResultsRequest, OperationResponse, PrepareRequest, RefreshAuthRequest,
+    RefreshAuthResponse, SetAttributeRequest, SetEnvAttrRequest, SetPosRequest,
 };
 
 use crate::session::CancelToken;

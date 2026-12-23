@@ -15,8 +15,8 @@ use flex_odbc_proto::{
     GetPrimaryKeysRequest, GetProcedureColumnsRequest, GetProceduresRequest,
     GetSpecialColumnsRequest, GetStatisticsRequest, GetTablePrivilegesRequest, GetTablesRequest,
     GetTypeInfoRequest, MoreResultsRequest, OAuth2Auth, OperationResponse, PrepareRequest,
-    RefreshAuthRequest, RefreshAuthResponse, SetAttributeRequest, SetEnvAttrRequest,
-    SetPosRequest, auth_material, certificate_auth,
+    RefreshAuthRequest, RefreshAuthResponse, SetAttributeRequest, SetEnvAttrRequest, SetPosRequest,
+    auth_material, certificate_auth,
 };
 use flex_odbc_server::{
     AttributeBackend, AuthConfigBackend, AuthRefreshBackend, BulkBackend, CancelToken,
@@ -470,7 +470,8 @@ impl StatementBackend for CsvBackend {
         // No statement is a batch: an exhausted batch is SQL_NO_DATA and
         // releases the statement's cursor.
         self.cursors.remove(&(connection_id, request.statement_id));
-        self.snapshots.remove(&(connection_id, request.statement_id));
+        self.snapshots
+            .remove(&(connection_id, request.statement_id));
         ResponseFactory::no_data(connection_id)
     }
 
@@ -479,14 +480,16 @@ impl StatementBackend for CsvBackend {
         // A cursor close discards the cursor but is cleanup, not an optional
         // feature; the host's close path sends it.
         self.cursors.remove(&(connection_id, request.statement_id));
-        self.snapshots.remove(&(connection_id, request.statement_id));
+        self.snapshots
+            .remove(&(connection_id, request.statement_id));
         ResponseFactory::success(connection_id)
     }
 
     fn free_stmt(&mut self, request: FreeStmtRequest) -> OperationResponse {
         let connection_id = request.connection_id;
         self.cursors.remove(&(connection_id, request.statement_id));
-        self.snapshots.remove(&(connection_id, request.statement_id));
+        self.snapshots
+            .remove(&(connection_id, request.statement_id));
         self.prepared_markers
             .remove(&(connection_id, request.statement_id));
         ResponseFactory::success(connection_id)
@@ -2448,7 +2451,13 @@ mod tests {
     #[test]
     fn bulk_add_on_empty_snapshot_uses_schema_width() {
         let (mut backend, id) = connected();
-        let started = backend.exec_direct_with(id, 1, CUSTOMER_TYPES_SQL, &[], 0, true, 0);
+        let started = run_exec_direct(
+            &mut backend,
+            ExecDirectRequest {
+                static_cursor: true,
+                ..direct(id, 1, CUSTOMER_TYPES_SQL)
+            },
+        );
         assert!(started.success, "{}", started.error_message);
         let initial_rows = started.page.expect("initial page").row_count;
         let deletes = (1..=initial_rows)
@@ -2493,7 +2502,13 @@ mod tests {
         let inserted = fetched.bulk_rows[0].row.as_ref().expect("inserted row");
         assert_eq!(inserted.cells.len(), 7);
 
-        let reexecuted = backend.exec_direct_with(id, 1, CUSTOMER_TYPES_SQL, &[], 0, true, 0);
+        let reexecuted = run_exec_direct(
+            &mut backend,
+            ExecDirectRequest {
+                static_cursor: true,
+                ..direct(id, 1, CUSTOMER_TYPES_SQL)
+            },
+        );
         assert!(reexecuted.success, "{}", reexecuted.error_message);
         let page = reexecuted.page.expect("reexecuted page");
         assert_eq!(page.row_count, 1);
