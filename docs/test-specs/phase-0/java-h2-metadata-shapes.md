@@ -21,6 +21,11 @@ suite is the acceptance. No `sdk/`, `proto/`, `test-harness/`, wire, or export
 change. The test SQL is H2/ANSI (`cast`, `timestamp`, `time`, `x'..'`), never
 T-SQL, and no statement is captured.
 
+The `TINYINT` row is revised by Phase 10 `java-signed-tinyint`
+(`docs/test-specs/phase-10/java-signed-tinyint.md`): JDBC `TINYINT` now maps
+to `SQL_TINYINT` (-6), column size 3, decimal digits 0, and the host accepts
+the union range `-128..=255` for `SQL_TINYINT` cells and parameters.
+
 ## Reference
 
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolattribute-function?view=sql-server-ver17
@@ -196,7 +201,7 @@ catalog-miss arbitrary fallback produces 2; a recognised `QueryCatalog` entry
 |---|---|---|---|---|
 | `INTEGER` | 4 `SQL_INTEGER` | 10 | 0 | ODBC column size, not H2's 32 bits |
 | `SMALLINT` | 5 `SQL_SMALLINT` | 5 | 0 | not H2's 16 bits |
-| `TINYINT` | 5 `SQL_SMALLINT` | 5 | 0 | H2 `TINYINT` is signed; ODBC `SQL_TINYINT` (-6) is unsigned and the host validates -6 as 0..=255 (`sdk/src/odbc/convert/value.rs:196`), so signed values keep the SMALLINT shape |
+| `TINYINT` | -6 `SQL_TINYINT` | 3 | 0 | signed or unsigned per the reference; the host accepts the union range -128..=255 (`sdk/src/odbc/convert/value.rs` `integer_in_range`), so H2's signed `TINYINT` keeps the `SQL_TINYINT` shape (see `docs/test-specs/phase-10/java-signed-tinyint.md`) |
 | `BIGINT` | -5 `SQL_BIGINT` | 19 | 0 | signed; not H2's 64 bits |
 | `REAL` | 7 `SQL_REAL` | 24 | 0 | approximate `SQL_DESC_PRECISION` is binary precision; 24 bits |
 | `FLOAT` | 6 `SQL_FLOAT` | 53 | 0 | approximate `SQL_DESC_PRECISION` is binary precision; capture 53. H2 resolves `FLOAT` to JDBC `DOUBLE`, so this row is the contract for a backend that reports `Types.FLOAT` |
@@ -217,7 +222,7 @@ catalog-miss arbitrary fallback produces 2; a recognised `QueryCatalog` entry
 
 Display size is host-derived (`sdk/src/odbc/descriptor.rs` `display_size` /
 `datetime_length`), not a wire field: the tests assert the wire `ColumnSpec`
-above. Resulting host display sizes: INTEGER 11, SMALLINT 6, BIGINT 20,
+above. Resulting host display sizes: INTEGER 11, SMALLINT 6, TINYINT 4, BIGINT 20,
 REAL 14, FLOAT/DOUBLE 24, DECIMAL/NUMERIC `p + 2`, BIT 1, character
 `column_size`, binary `2 * column_size`, DATE 10, TIME `8 + (s > 0 ? s + 1 : 0)`,
 TIMESTAMP `20 + s`.
@@ -237,7 +242,7 @@ where `nullability` is 0 `SQL_NO_NULLS`, 1 `SQL_NULLABLE`, or 2
 | 3 | `arbitraryFallbackCarriesDecimalPrecisionAndScale` (new) | `H2MetadataShapeTest` | `DECIMAL(18,4)` and `NUMERIC(12,3)` keep `p`/`s` exactly |
 | 4 | `arbitraryFallbackCarriesTimeAndTimestampFractionalSeconds` (new) | `H2MetadataShapeTest` | TIME/TIMESTAMP `(0)` and `(7)`/`(3)` sizes and scales |
 | 5 | `arbitrarySelectMetadataComesFromJdbc` (revised) | `H2QueryPathTest` | INTEGER column size becomes 10 |
-| 6 | `arbitrarySelectMapsJdbcTypesToWireTypes` (revised) | `H2QueryPathTest` | BIGINT 19, SMALLINT 5, TINYINT SMALLINT 5, TIMESTAMP 23/3, others unchanged |
+| 6 | `arbitrarySelectMapsJdbcTypesToWireTypes` (revised) | `H2QueryPathTest` | BIGINT 19, SMALLINT 5, TINYINT SQL_TINYINT -6/3/0, TIMESTAMP 23/3, others unchanged |
 | 7 | `arbitrarySelectMapsDateAndTimeValues` (revised) | `H2QueryPathTest` | DATE 10/0, TIME(0) 8/0, TIME(7) 16/7 |
 | 8 | `arbitraryAggregatesReturnJdbcMetadataAndValues` (revised) | `H2QueryPathTest` | `count(*)` BIGINT column size 19; DECIMAL sums unchanged |
 | 9 | `arbitrarySelectReturnsJdbcDerivedMetadata` (revised) | `H2WireBackendTest` | wire `Column.column_size` for INTEGER is 10 |
@@ -256,12 +261,12 @@ not move; 12 is the new tri-state nullability coverage.
 
 | # | Expected |
 |---|---|
-| 1 | `integer _ (4,10,0,2)`, `smallint _ (5,5,0,2)`, `tinyint _ (5,5,0,2)`, `bigint _ (-5,19,0,2)`, `real _ (7,24,0,2)`, `float _ (6,53,0,2)`, `double _ (6,53,0,2)`, `decimal _ (3,10,2,2)`, `numeric _ (3,12,3,2)`, `flag _ (-7,1,0,2)`, `fixed_chars _ (1,2,0,2)`, `varying_chars _ (12,5,0,2)`, `fixed_bytes _ (-2,2,0,2)`, `varying_bytes _ (-3,4,0,2)`, `d _ (91,10,0,2)`, `t0 _ (92,8,0,2)`, `t7 _ (92,16,7,2)`, `ts0 _ (93,19,0,2)`, `ts3 _ (93,23,3,2)` |
+| 1 | `integer _ (4,10,0,2)`, `smallint _ (5,5,0,2)`, `tinyint _ (-6,3,0,2)`, `bigint _ (-5,19,0,2)`, `real _ (7,24,0,2)`, `float _ (6,53,0,2)`, `double _ (6,53,0,2)`, `decimal _ (3,10,2,2)`, `numeric _ (3,12,3,2)`, `flag _ (-7,1,0,2)`, `fixed_chars _ (1,2,0,2)`, `varying_chars _ (12,5,0,2)`, `fixed_bytes _ (-2,2,0,2)`, `varying_bytes _ (-3,4,0,2)`, `d _ (91,10,0,2)`, `t0 _ (92,8,0,2)`, `t7 _ (92,16,7,2)`, `ts0 _ (93,19,0,2)`, `ts3 _ (93,23,3,2)` |
 | 2 | `customer_id _ (4,10,0,0)`, `expr _ (-5,19,0,2)` for `select customer_id, cast(1 as bigint) as expr from customers` |
 | 3 | `d184 _ (3,18,4,2)`, `n123 _ (3,12,3,2)` |
 | 4 | `t0 _ (92,8,0,2)`, `t7 _ (92,16,7,2)`, `ts0 _ (93,19,0,2)`, `ts3 _ (93,23,3,2)` |
 | 5 | `(customer_ref 4/10/0/0, customer_name 12/64/0/0)`; paging and rows unchanged |
-| 6 | `(big -5/19/0, small 5/5/0, tiny 5/5/0, r 7/24/0, ch 1/2/0, num 3/10/2, vb -3/2/0, ts 93/23/3, b -7/1/0)`, all `SQL_NULLABLE_UNKNOWN` (2); cells unchanged |
+| 6 | `(big -5/19/0, small 5/5/0, tiny -6/3/0, r 7/24/0, ch 1/2/0, num 3/10/2, vb -3/2/0, ts 93/23/3, b -7/1/0)`, all `SQL_NULLABLE_UNKNOWN` (2); cells unchanged (negative `cast(-1 as tinyint)` delivers -1 under `SQL_TINYINT`) |
 | 7 | `d 91/10/0/1`, `t 92/8/0/2`, `t 92/16/7/2`; cells unchanged. The date probe matches the `QueryCatalog` entry and keeps the captured `SQL_NULLABLE` (1) instead of H2's unknown |
 | 8 | `n -5/19/0/2` row `6`; `total 3/20/2/2` row `19001.25`; grouped `(country 12/2/0/0, total 3/20/2/2)` |
 | 9 | `customer_ref 4/10/0/0`, `customer_name 12/64/0/0` |
@@ -286,11 +291,13 @@ not move; 12 is the new tri-state nullability coverage.
 - Assertions: exact `ResultSchema` equality (seam) and exact proto `Column`
   fields (wire); no `step_matches` (no baseline steps).
 - Red expectation (verified against the current `H2Backend`): scenario 1 fails
-  on INTEGER (`32` vs `10`), SMALLINT (`16` vs `5`), TINYINT (`8` vs `5`),
-  BIGINT (`64` vs `19`), FLOAT/DOUBLE (type `8/53` vs `6/53`), and TIMESTAMP
-  digits (`0` vs `3`; column size is already 23); scenario 2 fails on the same
-  sizes; scenario 4 fails on TIMESTAMP digits only; scenario 3 already passes
-  (DECIMAL precision/scale was correct); scenarios 5–10 fail on the old sizes.
+  on INTEGER (`32` vs `10`), SMALLINT (`16` vs `5`), TINYINT (`8/5` vs
+  `-6/3`), BIGINT (`64` vs `19`), FLOAT/DOUBLE (type `8/53` vs `6/53`), and
+  TIMESTAMP digits (`0` vs `3`; column size is already 23); scenario 2 fails on
+  the same sizes; scenario 4 fails on TIMESTAMP digits only; scenario 3 already
+  passes (DECIMAL precision/scale was correct); scenarios 5–10 fail on the old
+  sizes. TINYINT's `-6/3/0` also depends on the Phase 10 `java-signed-tinyint`
+  host range widening (`docs/test-specs/phase-10/java-signed-tinyint.md`).
   The full suite runs 256 tests with 8 failing test methods
   (`H2MetadataShapeTest` 3, `H2QueryPathTest` 3, `H2WireBackendTest` 2);
   everything else, including the catalog and query-fixture tiers, stays green.
@@ -314,11 +321,14 @@ not move; 12 is the new tri-state nullability coverage.
   driver-specific native type with no ANSI/ODBC spelling; the reference
   defines `SQL_TYPE_TIME` (92) and the sample emits 92. Already recorded in
   `docs/deferred.md` (2026-12-15, capture deviation); no new entry.
-- H2 `TINYINT` is signed while ODBC `SQL_TINYINT` (-6) is unsigned and the host
-  validates -6 cells as `0..=255` (`sdk/src/odbc/convert/value.rs:196`), so
-  scenario 1 keeps the `SQL_SMALLINT` (5) shape. Emitting -6 would reject a
-  negative H2 `TINYINT` with `HY000`; that needs a host change and is out of
-  this sample-only task.
+- H2 `TINYINT` is signed; ODBC `SQL_TINYINT` (-6) is signed (`-128..=127`) or
+  unsigned (`0..=255`) per the reference. Phase 10 `java-signed-tinyint`
+  (`docs/test-specs/phase-10/java-signed-tinyint.md`) widens the host cell and
+  parameter range check to the union `-128..=255` and maps JDBC `TINYINT` to
+  `SQL_TINYINT` (-6), size 3, decimal digits 0; scenarios 1 and 6 expect the
+  `-6/3/0` shape. The deferred entry
+  `DEF-2026-12-15-java-h2-signed-tinyint-keeps-the-sql-sma` is resolved by
+  that task; the architect updates `docs/deferred/`.
 - H2 has no wide character type, so the fallback cannot produce -8/-9/-10;
   the catalog still reports -9 for recognised fixture queries.
 - Display size is host-derived and not asserted. `datetime_length` gives

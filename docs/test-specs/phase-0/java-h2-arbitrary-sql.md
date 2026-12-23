@@ -178,11 +178,13 @@ H2 with zero `HYC00` — is the authority for the fallback.
    - `decimal_digits` = `getScale(i)` for a decimal type, otherwise `0`;
    - `nullable` = `isNullable(i) != ResultSetMetaData.columnNoNulls`.
    The map: `DECIMAL`/`NUMERIC` → 3, `INTEGER` → 4, `BIGINT` → -5,
-   `SMALLINT` → 5, `TINYINT` → 5, `REAL` → 7, `FLOAT` → 6, `DOUBLE` → 8,
+   `SMALLINT` → 5, `TINYINT` → -6, `REAL` → 7, `FLOAT` → 6, `DOUBLE` → 8,
    `BIT`/`BOOLEAN` → -7, `CHAR` → 1, `VARCHAR` → 12, `LONGVARCHAR` → -1,
-   `BINARY` → -2, `VARBINARY` → -3, `TIMESTAMP` → 93. H2 `TINYINT` is signed
-   while ODBC `SQL_TINYINT` (-6) is unsigned, so it maps to `SQL_SMALLINT` (5)
-   to deliver negative values instead of a host protocol rejection.
+   `BINARY` → -2, `VARBINARY` → -3, `TIMESTAMP` → 93. H2 `TINYINT` is signed;
+   ODBC `SQL_TINYINT` (-6) is signed or unsigned and the host accepts the union
+   range -128..=255, so it maps to `SQL_TINYINT` (column size 3, decimal digits
+   0) and delivers negative values under type -6 (see
+   `docs/test-specs/phase-10/java-signed-tinyint.md`).
    `DATE`/`TIME` and other wire types with no representable ODBC code are a
    residual for `java-power-bi-gaps`; no wire type is invented.
 5. **Arbitrary-path values.** Reuse the existing per-type cell conversion,
@@ -261,7 +263,7 @@ Unchanged and kept green: `resultMetadataComesFromTheCatalog`,
 | 1 | schema `(alias -9/64/0/false)`, zero rows; the raw `[...]` text throws `BackendException` with a five-character state that is not `HYC00` (H2 `42000`) and a non-empty message |
 | 2 | `BackendException("42S02", <non-empty>)` |
 | 3 | schema `(customer_ref 4/32/0/false, customer_name 12/64/0/false)`; pages 2/2/2 with `hasMore` `true,true,false`; rows `(1,Alice)..(6,Frank)`; exhausted fetch is `DataPage.EMPTY` |
-| 4 | schema `(big -5/64/0/true, small 5/16/0/true, tiny 5/8/0/true, r 7/24/0/true, ch 1/2/0/true, num 3/10/2/true, vb -3/2/0/true, ts 93/29/0/true, b -7/1/0/true)`; one row `(1,1,-1,1.5,"ab",1.00,0x0102,2024-01-02 03:04:05.123,true)` (the signed `TINYINT` proves the `SMALLINT` mapping delivers a negative value) |
+| 4 | schema `(big -5/64/0/true, small 5/16/0/true, tiny -6/3/0/true, r 7/24/0/true, ch 1/2/0/true, num 3/10/2/true, vb -3/2/0/true, ts 93/29/0/true, b -7/1/0/true)`; one row `(1,1,-1,1.5,"ab",1.00,0x0102,2024-01-02 03:04:05.123,true)` (the signed `TINYINT` delivers -1 under the `SQL_TINYINT` mapping; see `docs/test-specs/phase-10/java-signed-tinyint.md`) |
 | 5 | `n` = `(-5/64/0/true)`, one row `6`; `total` = `(3/20/2/true)`, one row `19001.25`; grouped = `(country 12/2/0/false, total 3/20/2/true)`, pages 2/2, rows `(CA,7500.00),(DE,1000.00),(FR,3000.75),(US,7500.50)` |
 | 6 | arbitrary schema type code 12; catalog key schema equals `QueryCatalog.lookup` and is `(name -9/64/0/false)` |
 | 7 | normalized alias `-9/64`; raw `[...]` failure (5-char, not `HYC00`); `TOP` success with `(name 12/64)` and one `Alice` row; raw `{fn convert}` failure (5-char, not `HYC00`) |
