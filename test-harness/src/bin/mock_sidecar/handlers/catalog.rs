@@ -185,13 +185,15 @@ pub(crate) fn procedure_catalog_matches(filter: &Option<String>) -> bool {
 }
 
 /// Whether a table type is selected by the value-list filter. A null filter is
-/// unconstrained and an empty list applies no restriction; otherwise the list
-/// is comma-separated and each item may be single-quoted.
+/// unconstrained, an empty list applies no restriction, and `SQL_ALL_TABLE_TYPES`
+/// (`"%"`) selects all table types; otherwise the list is comma-separated and
+/// each item may be single-quoted.
 pub(crate) fn table_type_matches(filter: &Option<String>, table_type: &str) -> bool {
     match filter {
         None => true,
         Some(list) => {
             list.is_empty()
+                || list.trim() == "%"
                 || list
                     .split(',')
                     .map(|item| item.trim().trim_matches('\''))
@@ -1595,9 +1597,11 @@ mod tests {
         assert_eq!(tables(None, None, None, None, false).unwrap().len(), 2);
 
         for table_type in [
+            None,
             some("TABLE"),
             some("'TABLE'"),
             some(""),
+            some("%"),
             some("'TABLE','VIEW'"),
         ] {
             assert_eq!(
@@ -1613,6 +1617,20 @@ mod tests {
                 1
             );
         }
+        // `SQL_ALL_TABLE_TYPES` (`%`) selects all table types in both modes.
+        assert_eq!(
+            tables(
+                some("flex_odbc_test"),
+                some("dbo"),
+                some("customers"),
+                some("%"),
+                false,
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(tables(None, None, None, some("%"), false).unwrap().len(), 2);
         assert!(
             tables(
                 some("flex_odbc_test"),

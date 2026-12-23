@@ -54,6 +54,18 @@ class CatalogMetadataIdTest {
         assertTrue(TableCatalog.rows(
             new TableFilters("flex_odbc_test", "dbo", "customers", "'VIEW'"), true).isEmpty());
 
+        // A null TableType and SQL_ALL_TABLE_TYPES ("%") select all table types.
+        assertEquals(1, TableCatalog.rows(
+            new TableFilters("flex_odbc_test", "dbo", "customers", "%"), true).size());
+        assertEquals(1, TableCatalog.rows(
+            new TableFilters("flex_odbc_test", "dbo", "customers", "%"), false).size());
+        assertEquals(2, TableCatalog.rows(
+            new TableFilters(null, null, null, "%"), false).size());
+        assertEquals(1, TableCatalog.rows(
+            new TableFilters("flex_odbc_test", "dbo", "customers", null), true).size());
+        assertEquals(1, TableCatalog.rows(
+            new TableFilters("flex_odbc_test", "dbo", "customers", null), false).size());
+
         // SQL_ALL_CATALOGS and schema enumeration are SQL_FALSE-only.
         assertTrue(TableCatalog.rows(new TableFilters("%", "", "", null), true).isEmpty());
         assertEquals(1, TableCatalog.rows(new TableFilters("%", "", "", null), false).size());

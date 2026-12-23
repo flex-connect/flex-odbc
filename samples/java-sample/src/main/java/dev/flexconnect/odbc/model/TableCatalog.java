@@ -171,9 +171,10 @@ public final class TableCatalog {
     }
 
     /** Whether a table type is selected by the value-list filter. A null
-     * filter is unconstrained and an empty list applies no restriction. */
+     * filter is unconstrained, an empty list applies no restriction, and
+     * SQL_ALL_TABLE_TYPES ("%") selects all table types. */
     private static boolean tableTypeMatches(String list, String tableType) {
-        if (list == null || list.isEmpty()) {
+        if (list == null || list.isEmpty() || list.trim().equals("%")) {
             return true;
         }
         for (String item : list.split(",")) {

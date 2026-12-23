@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-23-java-catalog-identity-statistics-privileges — Java sample statistics/special-columns/privileges catalogs keep a catalog-less identity under `SQL_TRUE` — open (deviation)
+- Function: SQLStatistics, SQLSpecialColumns, SQLTablePrivileges, SQLColumnPrivileges (Java sample)
+- Needed: reconcile the Java sample's four catalog identities with the mock: `StatisticsCatalog`, `SpecialColumnsCatalog`, `TablePrivilegesCatalog`, and `ColumnPrivilegesCatalog` use `identifierMatchesAbsent` for the catalog filter under `SQL_TRUE` (and for schema in statistics/special-columns), while the mock sidecar matches `flex_odbc_test`/`dbo`; the pre-existing catalog-less model is kept per `docs/test-specs/phase-0/java-catalog-identity.md`.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-java-catalog-identity-statistics-privileges`
+
 ### DEF-2026-12-23-sql-attr-metadata-id-all-special-values — `SQL_ATTR_METADATA_ID = SQL_TRUE` vs `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS`/`SQL_ALL_TABLE_TYPES` special values — open (reference ambiguity)
 - Function: SQLTables (with SQLSetStmtAttr/SQLSetConnectAttr SQL_ATTR_METADATA_ID)
 - Needed: the reference states the `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS`/`SQL_ALL_TABLE_TYPES` enumeration special semantics without saying whether `SQL_ATTR_METADATA_ID = SQL_TRUE` preserves them, while the identifier rule makes `%`/`_` literal. Flex resolves it as: under `SQL_TRUE`, `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS` (`"%"`) in an identifier argument are literal text (so `SQLTables("%", "", "")` does not enumerate and returns zero rows from the fixture catalog), and `TableType`/`SQL_ALL_TABLE_TYPES` is a value list and stays unaffected; the Power BI schema-level empty-string divergence applies only under `SQL_FALSE`. Documented in `docs/test-specs/phase-5/sql-attributes.md`; the architect may confirm or overturn the resolution.

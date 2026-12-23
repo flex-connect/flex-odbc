@@ -773,7 +773,7 @@ fn tables_metadata_id_true_table_type_unaffected() {
         (Some(&b""[..]), 1),
         (Some(&b"'TABLE','VIEW'"[..]), 1),
         (Some(&b"'VIEW'"[..]), 0),
-        (Some(&b"%"[..]), 0),
+        (Some(&b"%"[..]), 1),
     ] {
         let mut false_rows = Vec::new();
         let mut true_rows = Vec::new();
