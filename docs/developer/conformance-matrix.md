@@ -55,7 +55,7 @@ bytes. `SQL_ATTR_ASYNC_ENABLE` is host-owned at statement and connection scope
 effective get at 4 bytes). With an effective ON, the async-capable operations
 (`SQLExecDirect`/`W`, `SQLPrepare`/`W`, `SQLExecute`, wire `SQLMoreResults`, the
 ten catalog functions and `W` forms, page-request `SQLFetch`/`SQLFetchScroll`,
-and `SQLDescribeParam`) return `SQL_STILL_EXECUTING` (100) while a host worker
+and `SQLDescribeParam`) return `SQL_STILL_EXECUTING` (2) while a host worker
 runs the existing sidecar request through the single per-environment data
 round-trip slot (no wire change), and complete when polled via the original
 function (arguments ignored after handle check) or `SQLCompleteAsync`; the

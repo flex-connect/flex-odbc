@@ -1317,7 +1317,7 @@ and is resolved in favor of the polling page and the architect decision).
 
 When the statement's effective `SQL_ATTR_ASYNC_ENABLE` is ON, these
 wire-reaching statement operations run their sidecar request on a host worker
-thread and return **`SQL_STILL_EXECUTING` = 100** on the initial call:
+thread and return **`SQL_STILL_EXECUTING` = 2** on the initial call:
 
 - `SQLExecDirect`, `SQLExecDirectW` (`exec_direct`)
 - `SQLPrepare`, `SQLPrepareW` (`prepare`)
@@ -1420,7 +1420,7 @@ SQLRETURN SQLCompleteAsync(
 - With async enabled and an operation in progress, `SQLCompleteAsync` returns
   `SQL_SUCCESS`:
   - while the worker is still running, `*AsyncRetCodePtr = SQL_STILL_EXECUTING`
-    (100);
+    (2);
   - when the worker has finished, `*AsyncRetCodePtr` is the operation's final
     return code (including `SQL_SUCCESS_WITH_INFO`, `SQL_NO_DATA`, `SQL_NEED_DATA`,
     or `SQL_ERROR` with `HY008` after a cancel) and the in-flight record is
@@ -1705,7 +1705,7 @@ both modes); the sidecar returns `HY009`, not the host.
 | async `SQLExecDirect` / `SQLPrepare` / `SQLExecute` / `SQLMoreResults` / catalog / `SQLFetch` page / `SQLDescribeParam` initial call | `SQL_STILL_EXECUTING` | — | return; one request starts on the worker; pre-request validation returns synchronously |
 | async operation polled via original function while held | `SQL_STILL_EXECUTING` | — | repeated call returns `SQL_STILL_EXECUTING`; arguments ignored after handle check |
 | async operation polled via original function after release | operation code | operation state | final return (`SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO`, `SQL_NO_DATA`, `SQL_ERROR`/SQLSTATE, `SQL_NEED_DATA`, `HY008`); result installed |
-| async operation polled via `SQLCompleteAsync` while held | `SQL_SUCCESS` | — | `*AsyncRetCodePtr = SQL_STILL_EXECUTING` (100); no `SQLCompleteAsync` diagnostic |
+| async operation polled via `SQLCompleteAsync` while held | `SQL_SUCCESS` | — | `*AsyncRetCodePtr = SQL_STILL_EXECUTING` (2); no `SQLCompleteAsync` diagnostic |
 | async operation polled via `SQLCompleteAsync` after release | `SQL_SUCCESS` | — | `*AsyncRetCodePtr = operation's final return code`; operation diagnostics on stmt; in-flight record cleared; next `SQLCompleteAsync` is `SQL_NO_DATA` |
 | host-local functions with async ON (`SQLGetData`, `SQLDescribeCol`, `SQLColAttribute`, `SQLNumResultCols`, `SQLNumParams`, `SQLGetTypeInfo`, `SQLPutData`, `SQLSetPos(SQL_POSITION)`) | synchronous code | — | never `SQL_STILL_EXECUTING` |
 | `SQLSetPos` wire ops / `SQLBulkOperations` / `SQLParamData` with async ON | synchronous code | — | execute synchronously in this slice; never `SQL_STILL_EXECUTING` |
