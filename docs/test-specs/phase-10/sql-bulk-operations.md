@@ -498,9 +498,14 @@ sentence open. ADR 0040 fixes those choices as follows; tests assert them.
   `supports_bookmarks`; `SQL_CA1_BULK_FETCH_BY_BOOKMARK` (0x80000) with
   effective bulk read and `supports_bookmarks`. Forward-only and
   capability-less static cursors keep their current bits. No new bit is added
-  for multirow `SQLSetPos`. The pre-existing non-standard `SQL_CA1_POS_*`/
-  `SQL_CA1_LOCK_NO_CHANGE` constants (0x20/0x80/0x100/0x200/0x400) are
-  unchanged (`DEF-2026-12-22-sqlgetinfo-ca1-bit-values`).
+  for multirow `SQLSetPos`. The `SQL_CA1_POS_*`/`SQL_CA1_LOCK_*` constants now
+  use the standard `um/sqlext.h` values (POS_POSITION 0x200, POS_UPDATE 0x400,
+  POS_DELETE 0x800, POS_REFRESH 0x1000, LOCK_NO_CHANGE 0x40, LOCK_EXCLUSIVE
+  0x80, LOCK_UNLOCK 0x100) and `supports_set_pos` adds LOCK_EXCLUSIVE |
+  LOCK_UNLOCK, per `static-cursor-self-update-detection`
+  (`DEF-2026-12-22-sqlgetinfo-ca1-bit-values` resolved). With `bulk` mode
+  (which advertises `supports_set_pos`) the static CA1 mask is `0xF1FCF`,
+  read-only bulk `0x8020F`.
 
 ### 2. Wire shape (additive, no `PROTOCOL_VERSION` bump)
 
@@ -844,7 +849,10 @@ beyond the snapshot.
 - `SQL_ROW_SUCCESS_WITH_INFO` for `SQL_UPDATE` per-row warnings: host maps the
   warning; the mock update path produces none (the mapping is pinned).
 - Non-standard `SQL_CA1_POS_*`/`SQL_CA1_LOCK_NO_CHANGE` constants and
-  `SQL_CA2_CRC_EXACT` verification (`DEF-2026-12-22-sqlgetinfo-ca1-bit-values`).
+  `SQL_CA2_CRC_EXACT` verification (`DEF-2026-12-22-sqlgetinfo-ca1-bit-values`):
+  resolved by the merged task `static-cursor-self-update-detection`
+  (standard constants, `supports_set_pos` lock bits, exact mask tests; see its
+  spec and `get_info_static_cursor_bulk_bits` below).
 
 ## Required implementation (coder)
 
@@ -938,13 +946,13 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 - `set_pos_multirow_whole_rowset_error` — mock whole-request failure, timeout, or transport failure returns `SQL_ERROR`, buffers undefined, cursor position/current row unchanged.
 - `set_pos_sql_add_alias_inserts_all_rows` — bulk mode `SQLSetPos(0, SQL_ADD, SQL_LOCK_NO_CHANGE)` inserts all `N` rows like `SQLBulkOperations(SQL_ADD)`, statuses `ADDED`, bookmark write-back, rows fetched `N`, sets `bulk_position_undefined`.
 - `set_pos_sql_add_alias_honors_row_number` — rowset size 2 (extra buffers for 3): `RowNumber = 2` inserts element 2 only; `RowNumber = 3` inserts the extra element at index 2 (reference example); `RowNumber = 4` is `HY107`; statuses/rows fetched/flag match.
-- `set_pos_sql_add_alias_capability_and_validation_order` — without bulk write capability `SQL_ADD` stays `HYC00` (existing `set_pos_add_is_hyc00` stays green); with capability a forward-only cursor is `HYC00` not `HY109`; non-`SQL_LOCK_NO_CHANGE` lock stays `HYC00`/`HY092`; value/result-column rules match `SQLBulkOperations(SQL_ADD)`.
+- `set_pos_sql_add_alias_capability_and_validation_order` — without bulk write capability `SQL_ADD` stays `HYC00` (existing `set_pos_add_is_hyc00` stays green); with capability a forward-only cursor is `HYC00` not `HY109`; a non-`SQL_LOCK_NO_CHANGE` lock is `HY092` in bulk/set-pos mode (bulk advertises `supports_set_pos`, so EXCLUSIVE/UNLOCK are valid locks; `SQL_ADD` requires `SQL_LOCK_NO_CHANGE`); value/result-column rules match `SQLBulkOperations(SQL_ADD)`.
 - `set_pos_sql_add_alias_rejected_after_bulk_operations` — after a wire-reaching `SQLBulkOperations`, `SQLSetPos(SQL_ADD)` returns `HY109` (flag check first).
-- `set_pos_single_row_unchanged_in_bulk_mode` — existing single-row `SQL_POSITION`/`REFRESH`/`DELETE` behavior and validation are unchanged with bulk capability on; `SQL_UPDATE` follows the reference value rules: `SQL_NTS` accepted for `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY`, any other negative length `HY090`, a null data pointer with length 0 is `HY009` (host-defined), and a null data pointer with any other non-NULL/non-ignore/non-data-at-execution length is `HY090`.
+- `set_pos_single_row_unchanged_in_bulk_mode` — existing single-row `SQL_POSITION`/`REFRESH`/`DELETE` behavior and validation are unchanged with bulk capability on, except that REFRESH with `SQL_LOCK_EXCLUSIVE` now succeeds (bulk advertises `supports_set_pos`, which enables the lock, per `static-cursor-self-update-detection`); `SQL_UPDATE` follows the reference value rules: `SQL_NTS` accepted for `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY`, any other negative length `HY090`, a null data pointer with length 0 is `HY009` (host-defined), and a null data pointer with any other non-NULL/non-ignore/non-data-at-execution length is `HY090`.
 - `set_pos_optimistic_concurrency_substitution_unchanged` — `SQL_CONCUR_VALUES`/`ROWVER` still substitute `LOCK` (bulk mode) with `01S02` and make no version/value comparison; without `supports_set_pos` they substitute `READ_ONLY`.
 - `set_stmt_attr_row_operation_ptr_host_owned` — `SQLSetStmtAttr`/`SQLGetStmtAttr` round-trip any address including null; ARD header `SQL_DESC_ARRAY_STATUS_PTR` set/get shares the store; `value_width` treats it as pointer width; succeeds with no sidecar support and the mock no longer answers `HYC00`.
 - `set_stmt_attr_row_operation_ptr_read_at_call_time` — the array is read at the `SQLSetPos` call; changing the pointer between fetches changes targeting; `SQLBulkOperations` and `SQL_POSITION` ignore it.
-- `get_info_static_cursor_bulk_bits` — bulk mode adds `0x10000|0x20000|0x40000|0x80000` to `SQL_STATIC_CURSOR_ATTRIBUTES1`; bulk-without-set-pos adds only `0x80000`; without bookmarks only `0x10000`; default/set-pos/forward-only add none; existing POS/LOCK bits unchanged; no new multirow bit.
+- `get_info_static_cursor_bulk_bits` — standard masks per capability: bulk mode A1 `0xF1FCF` / A2 `0x28E3` / `SQL_ROW_UPDATES` `"Y"` / sensitivity `0x6` / scroll concurrency `3`; bulk-without-set-pos A1 `0x8020F` / A2 `0x2881` / `"N"` / 0 / 1; without bookmarks A1 `0x207`; set-pos A1 `0x1FCF` / A2 `0x28E3`; default A1 `0x20F` / A2 `0x2881` / `"N"` / 0 / 1; no-static A1 0 / A2 0; no new multirow bit.
 - `get_info_effective_bulk_capability_matrix` — host unit test over all `SidecarCapabilities` static/bulk/set_pos/bookmarks combinations: effective read = static && bulk; write = read && set_pos; by-bookmark gating; the CA1 bits follow.
 - `get_functions_bulk_operations_supported` — `SQLGetFunctions` id 24 is `SQL_TRUE` in every mode (individual, ODBC 3.x bitmap via `SQL_FUNC_EXISTS`, ODBC 2.x `array[24]`); `SQLBulkOperations` is in `exported-symbols.txt` (103 lines, 93 exports, 30 wide); `connect.rs` sidecar-unimplemented override case updated.
 - `bulk_operations_wire_shape_and_governed_classification` — red contract over proto sources and generated descriptors: `Request.bulk = 46`, `BulkRequest`/`BulkRow`/`BulkOperation`/`BulkRowResult` field numbers as §2, `OperationResponse.bulk_rows = 14`, hello fields 18/25, `GOVERNED` 26, operation list 37 (26/11), `authorization.rs` extraction, no version bump; mock `request_name` maps `Bulk` to `"bulk"`.
@@ -1002,19 +1010,19 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 | set_pos_multirow_whole_rowset_error | `SQL_ERROR`, buffers undefined, cursor unchanged |
 | set_pos_sql_add_alias_inserts_all_rows | `SQL_SUCCESS`, `[ADDED × N]`, bookmarks written, flag set |
 | set_pos_sql_add_alias_honors_row_number | 1-based element; `n = N+1` allowed; `n > N+1` `HY107` |
-| set_pos_sql_add_alias_capability_and_validation_order | no cap `HYC00`; forward-only `HYC00`; lock rules; bulk add rules |
+| set_pos_sql_add_alias_capability_and_validation_order | no cap `HYC00`; forward-only `HYC00`; EXCLUSIVE/UNLOCK lock valid in bulk mode so `SQL_ADD` rejects it `HY092`; bulk add rules |
 | set_pos_sql_add_alias_rejected_after_bulk_operations | `HY109` |
-| set_pos_single_row_unchanged_in_bulk_mode | single-row position/refresh/delete unchanged; UPDATE `SQL_NTS` ok, other negative length `HY090`, null pointer length 0 `HY009` / non-zero `HY090` |
+| set_pos_single_row_unchanged_in_bulk_mode | single-row position/refresh/delete unchanged, REFRESH+EXCLUSIVE now succeeds in bulk mode; UPDATE `SQL_NTS` ok, other negative length `HY090`, null pointer length 0 `HY009` / non-zero `HY090` |
 | set_pos_optimistic_concurrency_substitution_unchanged | `01S02` substitution unchanged, no version compare |
 | set_stmt_attr_row_operation_ptr_host_owned | round-trip + ARD header shared; no sidecar request; mock no `HYC00` |
 | set_stmt_attr_row_operation_ptr_read_at_call_time | read at call time; bulk/position ignore |
-| get_info_static_cursor_bulk_bits | exactly the §1 bits per capability; POS/LOCK unchanged |
+| get_info_static_cursor_bulk_bits | exact standard A1/A2/sensitivity/ROW_UPDATES/scroll-concurrency table per capability (see §1 and `static-cursor-self-update-detection.md`) |
 | get_info_effective_bulk_capability_matrix | read = static && bulk; write = read && set_pos |
 | get_functions_bulk_operations_supported | id 24 true in every mode; 103 symbols / 93 exports |
 | bulk_operations_wire_shape_and_governed_classification | field numbers, 26/11 lists, 37 names, no version bump |
 | bulk_operations_host_wire_gating | bit 18 on hello; `bulk` only with bit 25 + static |
 | bulk_operations_mock_bulk_mode_contract | `bulk` advertises four bits; seven ops; knobs behave |
-| bulk_operations_bulk_read_only_capability | FETCH ok; writes `HY092`; only `0x80000`; multirow `HYC00` |
+| bulk_operations_bulk_read_only_capability | FETCH ok; writes `HY092`; bulk-without-set-pos A1 `0x8020F` / A2 `0x2881` / `"N"` / sensitivity 0 / concurrency 1; multirow `HYC00` |
 | bulk_operations_rust_sample_bulk_support | advertises; seven ops; `set_pos` works; list unchanged |
 | bulk_operations_csharp_java_dispatcher_updates | `Bulk` → `"bulk"`; 37/26; no advertisement |
 | bulk_operations_guard_test_and_docs_updates | guards pass with new counts; docs/deferred/drafts updated |
@@ -1084,7 +1092,8 @@ builds.
   `HY090`.
 - **Deferred defects**: non-standard `SQL_CA1_POS_*`/`SQL_CA1_LOCK_NO_CHANGE`
   constants and `SQL_CA2_CRC_EXACT` verification
-  (`DEF-2026-12-22-sqlgetinfo-ca1-bit-values`); optimistic concurrency
+  (`DEF-2026-12-22-sqlgetinfo-ca1-bit-values`, resolved by the merged task
+  `static-cursor-self-update-detection`); optimistic concurrency
   substitution (no version/value compare); `HY011` for
   `SQL_ATTR_ROW_STATUS_PTR` between fetch and bulk not enforced (2.x DM rule);
   `SQL_ROW_SUCCESS_WITH_INFO` for `SQL_UPDATE` warnings mapped host-side though

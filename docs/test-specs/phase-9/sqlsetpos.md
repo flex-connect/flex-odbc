@@ -12,6 +12,15 @@ SDK conformance test and there is no `ScenarioDefinition`, no
 `REQUIRED_SCENARIOS` name, and no `test-data/expected` entry. Do not add a
 `tools/sqlserver-baseline` scenario for anything below.
 
+**Merged task `static-cursor-self-update-detection`.** The row-lock, static
+self-update detection, standard `SQLGetInfo` mask, and cross-page follow-up
+REFRESH failure-branch revisions are frozen in
+`docs/test-specs/phase-9/static-cursor-self-update-detection.md` (host-only,
+ABI tests, mock knob). That spec supersedes the old statements below that
+`SQL_LOCK_EXCLUSIVE`/`SQL_LOCK_UNLOCK` are always `HYC00`, that
+`SQL_POSITION` never crosses the wire, and that the non-standard CA1/CRC
+constants remain; the sections below are updated to match.
+
 Scope: the validation order, the row status transitions, the capability gate
 (`supports_set_pos`, and ADR 0041's `positioned_operations =
 supports_static_cursor && supports_set_pos` (6 && 11) and live gate
@@ -197,30 +206,43 @@ Validation order (the reference leaves precedence open; the host fixes it):
 
 1. statement not executed with an open cursor — `HY010`;
 2. invalid `Operation`, or unknown `LockType` — `HY092`; `SQL_ADD` — `HYC00`;
-   `SQL_LOCK_EXCLUSIVE` / `SQL_LOCK_UNLOCK` — `HYC00`;
 3. no rowset positioned (before the start or past the end) — `24000`;
 4. forward-only cursor — `HY109`;
 5. `RowNumber = 0`: `SQL_POSITION` — `HY109`; multirow
    `SQL_REFRESH`/`SQL_UPDATE`/`SQL_DELETE` — `HYC00`;
 6. `RowNumber` greater than the rowset size — `HY107`;
 7. the target row status is `SQL_ROW_NOROW`/`SQL_ROW_DELETED` for
-   REFRESH/UPDATE/DELETE — `HY109`, and the element becomes `SQL_ROW_ERROR`;
+   REFRESH/UPDATE/DELETE, and for `SQL_POSITION` with a non-`NO_CHANGE` lock —
+   `HY109`, and the element becomes `SQL_ROW_ERROR`;
 8. UPDATE/DELETE on effective `SQL_CONCUR_READ_ONLY` — `HY092`;
-9. REFRESH/UPDATE/DELETE without `supports_set_pos` — `HYC00`;
+9. REFRESH/UPDATE/DELETE, or any LockType other than `SQL_LOCK_NO_CHANGE`,
+   without `supports_set_pos` — `HYC00`;
 10. UPDATE value rules: `SQL_NULL_DATA` sends a null cell, `SQL_COLUMN_IGNORE`
     omits the column, an invalid negative length or a null data pointer with a
     nonzero length is `HY090`, a data-at-execution length is `HYC00`; no
     updatable column is `21S02`.
+
+`SQL_LOCK_EXCLUSIVE` and `SQL_LOCK_UNLOCK` are accepted with
+`supports_set_pos` (no separate hello bit); the lock applies after the
+operation, persists in the static snapshot until `SQL_LOCK_UNLOCK` or cursor
+close, and is cleared by a delete. `SQL_POSITION` + lock crosses the wire;
+`SQL_POSITION` + `SQL_LOCK_NO_CHANGE` stays host-local. Locking a deleted or
+out-of-range target is `HY109` before any request. A sidecar lock failure maps
+`42000`.
 
 Concurrency: READ_ONLY stays the default. With `supports_set_pos` a static
 cursor accepts `SQL_CONCUR_LOCK`; a requested VALUES/ROWVER substitutes LOCK
 with `01S02`; without the capability any non-READ_ONLY request substitutes
 READ_ONLY with `01S02`.
 
-Status array: POSITION leaves the element unchanged; REFRESH sets
-`SQL_ROW_SUCCESS`; UPDATE sets `SQL_ROW_UPDATED`; DELETE sets
-`SQL_ROW_DELETED`; a failed operation sets `SQL_ROW_ERROR`. A null status
-pointer is not an error. The reference's "successful refresh ... will not
+Status array: POSITION (including a lock-carrying POSITION) leaves the element
+unchanged; REFRESH sets `SQL_ROW_SUCCESS`; UPDATE sets `SQL_ROW_UPDATED`;
+DELETE sets `SQL_ROW_DELETED`; a failed operation sets `SQL_ROW_ERROR`. A null
+status pointer is not an error. Static fetch reports the cursor's own changes:
+`SQL_ROW_UPDATED` (current cells written) and `SQL_ROW_DELETED` (buffer
+untouched, `SQLGetData` `HY109`, counts toward rows fetched); REFRESH clears an
+updated mark and DELETE overrides it (see
+`static-cursor-self-update-detection.md`). The reference's "successful refresh ... will not
 change a row status of SQL_ROW_DELETED" is why REFRESH on a deleted row is a
 failure (`HY109`) rather than a preserved status.
 
@@ -238,10 +260,13 @@ current row). The fix scenarios below are frozen in
 Wire: `Request.set_pos = 42` carries `SetPosRequest { connection_id,
 statement_id, row_number (1-based absolute row), operation, lock_type,
 repeated SetPosValue }`; `SetPosValue { column, value: Cell }`. `SQL_POSITION`
-never crosses the wire. The reply is `OperationResponse`: a REFRESH reply
-carries a one-row `Page`; UPDATE/DELETE carry `affected_rows = 1`. The sidecar
-mutates its snapshot in place; a deleted row is tombstoned so a later REFRESH
-of it is `HY109`.
+crosses the wire only when its `LockType` is not `SQL_LOCK_NO_CHANGE` (then the
+request carries the operation and raw `lock_type` and no update values); a
+plain `SQL_POSITION` never crosses the wire. The reply is `OperationResponse`:
+a REFRESH reply carries a one-row `Page`; UPDATE/DELETE carry `affected_rows =
+1`; POSITION + lock carries no page and no data work. The sidecar mutates its
+snapshot in place (cells, delete tombstone, and per-row exclusive lock state); a
+deleted row is tombstoned so a later REFRESH or lock of it is `HY109`.
 
 ### ADR 0041 amendments (capability-gated, NOT YET IMPLEMENTED)
 
@@ -361,37 +386,61 @@ Export / ABI:
   `SQL_LOCK_UNLOCK` 2; `SQL_ROW_DELETED` 1, `SQL_ROW_UPDATED` 2,
   `SQL_ROW_ADDED` 4; `SQL_COLUMN_IGNORE` (use the `sqlext.h` value verbatim;
   it was not readable in this environment). `SQL_ROW_SUCCESS`, `SQL_ROW_ERROR`,
-  `SQL_ROW_NOROW`, and `SQL_CONCUR_LOCK` already exist.
-- `SQLGetInfo` cursor masks, with `supports_set_pos`: `SQL_STATIC_CURSOR_
-  ATTRIBUTES1` adds the SDK bits `SQL_CA1_POS_UPDATE` (0x00000100),
-  `SQL_CA1_POS_DELETE` (0x00000200), `SQL_CA1_POS_REFRESH` (0x00000400), and
-  `SQL_CA1_LOCK_NO_CHANGE` (0x00000020, the one supported LockType);
-  `SQL_CA1_POS_POSITION` (0x00000080) is advertised whenever static is
-  supported (6), even without `supports_set_pos` (ADR 0041 section 11
-  correction, applied in Slice 1/3: `SQL_POSITION` is host-local and works
-  without 11); `SQL_STATIC_CURSOR_ATTRIBUTES2` adds
-  `SQL_CA2_LOCK_CONCURRENCY` (0x00000002); `SQL_SCROLL_CONCURRENCY` adds
-  `SQL_SCCO_LOCK` (0x00000002). Forward-only keeps today's bits; static
-  without 11 gets only the `SQL_CA1_POS_POSITION` correction. With
+  `SQL_ROW_NOROW`, and `SQL_CONCUR_LOCK` already exist. The standard CA1/CA2
+  bit values are listed in `static-cursor-self-update-detection.md`: the old
+  non-standard `SQL_CA1_POS_*`/`SQL_CA1_LOCK_NO_CHANGE`/`SQL_CA2_CRC_EXACT`
+  host constants (`0x20/0x80/0x100/0x200/0x400`, `0x1000`) are corrected to
+  `0x40/0x200/0x400/0x800/0x1000`, `0x2000` (and
+  `SQL_CA2_CRC_APPROXIMATE` to `0x4000`); `SQL_CA1_LOCK_EXCLUSIVE` (`0x80`),
+  `SQL_CA1_LOCK_UNLOCK` (`0x100`), `SQL_CA2_SENSITIVITY_UPDATES` (`0x40`),
+  `SQL_CA2_SENSITIVITY_DELETIONS` (`0x20`), and `SQL_SS_UPDATES` (`0x4`)/
+  `SQL_SS_DELETIONS` (`0x2`)/`SQL_SS_ADDITIONS` (`0x1`) are added.
+- `SQLGetInfo` cursor masks, gated on static cursor + positioned updates
+  (`supports_static_cursor && supports_set_pos`, 6 && 11): with the gate,
+  `SQL_STATIC_CURSOR_ATTRIBUTES1` adds `SQL_CA1_LOCK_EXCLUSIVE` (`0x80`),
+  `SQL_CA1_LOCK_UNLOCK` (`0x100`), `SQL_CA1_POS_UPDATE` (`0x400`),
+  `SQL_CA1_POS_DELETE` (`0x800`), `SQL_CA1_POS_REFRESH` (`0x1000`), and
+  `SQL_CA1_LOCK_NO_CHANGE` (`0x40`); `SQL_CA1_POS_POSITION` (`0x200`) is
+  advertised whenever static is supported (6), even without
+  `supports_set_pos` (ADR 0041 section 11 correction: `SQL_POSITION` is
+  host-local and works without 11);
+  `SQL_STATIC_CURSOR_ATTRIBUTES2` adds `SQL_CA2_LOCK_CONCURRENCY` (`0x2`)
+  and `SQL_CA2_SENSITIVITY_UPDATES` (`0x40`) /
+  `SQL_CA2_SENSITIVITY_DELETIONS` (`0x20`); `SQL_SCROLL_CONCURRENCY` adds
+  `SQL_SCCO_LOCK` (`0x2`); `SQL_STATIC_SENSITIVITY` is
+  `SQL_SS_UPDATES | SQL_SS_DELETIONS` (`0x6`); `SQL_ROW_UPDATES` is `"Y"`.
+  Without the gate: `SQL_STATIC_SENSITIVITY` 0, `SQL_ROW_UPDATES` `"N"`, no
+  lock or sensitivity bits; default static + bookmarks A1 `0x20F`, A2
+  `0x2881`; set-pos A1 `0x1FCF`, A2 `0x28E3`; bulk A1 `0xF1FCF`, A2 `0x28E3`;
+  bulk without set-pos A1 `0x8020F`, A2 `0x2881`; no-bookmarks A1 `0x207`;
+  no-static 0/0. Forward-only keeps today's bits (A1 `0x1`, A2 `0x881`). With
   `supports_live_cursors = 26` the masks follow ADR 0041 section 7 (static
   adds `OPT_ROWVER_CONCURRENCY`/`OPT_VALUES_CONCURRENCY` with 26 + 6 + 11;
   keyset/dynamic masks per section 7; no `SQL_CA2_SIMULATE_*` bits anywhere).
-  (`SQL_CA1_LOCK_EXCLUSIVE`/`SQL_CA1_LOCK_UNLOCK` stay clear.) (Decision 13
-  spells the CA1 bits in the SDK's `SQL_CA1_POS_*` names. See Conflicts.)
+  (Decision 13 spells the CA1 bits in the SDK's `SQL_CA1_POS_*` names. See
+  Conflicts.)
 
 Mock sidecar (`test-harness/src/bin/mock_sidecar.rs`) — human oracle only, no
 baseline:
 
-- hello: advertise `supports_set_pos: mode == "set-pos"`. Every other mode
-  (including the default `ok`) leaves it false, so the existing
-  concurrency-substitution tests in `statement_attributes.rs` keep their
-  current expectations.
+- hello: advertise `supports_set_pos: mode == "set-pos"` and in `bulk` mode
+  (unless `MOCK_SIDECAR_BULK_NO_SET_POS`); every other mode (including the
+  default `ok`) leaves it false, so the existing concurrency-substitution tests
+  in `statement_attributes.rs` keep their current expectations.
 - serve `request::Body::SetPos`: mutate `static_snapshots` in place. REFRESH
   returns a one-row `Page` at the absolute row; UPDATE applies the
-  `SetPosValue` cells; DELETE tombstones the row so a later REFRESH/UPDATE of
-  it answers `HY109`. Add a tombstone/deleted marker to `StaticSnapshot`
-  (today it is only `rows: Vec<Row>`); a fetch may keep returning the row (an
-  insensitive static cursor) but a set-pos on a tombstoned row must fail.
+  `SetPosValue` cells; DELETE tombstones the row so a later REFRESH/UPDATE/lock
+  of it answers `HY109`; POSITION applies the lock only. The snapshot tracks a
+  per-row exclusive-lock state: EXCLUSIVE/UNLOCK (idempotent) apply after the
+  operation, DELETE clears the lock, and an unknown lock is `HY092`. Report
+  lines are `set_pos row=<n> operation=<wire op> lock_type=<n>` and
+  `set_pos_state row=<n> locked=<bool> deleted=<bool>`. The
+  `MOCK_SIDECAR_SET_POS_REFRESH_FAIL` knob fails a follow-up REFRESH:
+  `empty-page`, `no-data`, `error` (with `MOCK_SIDECAR_SQLSTATE`/
+  `MOCK_SIDECAR_MESSAGE`), `unexpected`, `cursor-closed`, `hang`, or
+  `transport` (first set-pos succeeds, mock exits before the next request).
+  Details and failure-branch tests:
+  `docs/test-specs/phase-9/static-cursor-self-update-detection.md`.
 - `proto/driver.proto`: add `supports_set_pos = 11` to both hello messages,
   `set_pos = 42` to `Request.body`, the `SetPosRequest`/`SetPosValue` messages,
   and the operation enum.
@@ -444,8 +493,10 @@ scenario; all are host-only SDK conformance tests in
   `SQL_NO_DATA` (after end): DELETE -> `SQL_ERROR`/`24000`.
 - `set_pos_invalid_operation_and_lock_are_hy092` - operation 99 -> `HY092`;
   valid operation with lock 99 -> `HY092` (before the positioned-row check).
-- `set_pos_unsupported_locks_are_hyc00` - `SQL_LOCK_EXCLUSIVE` and
-  `SQL_LOCK_UNLOCK` -> `SQL_ERROR`/`HYC00`.
+- `set_pos_unsupported_locks_are_hyc00` - default mode (no
+  `supports_set_pos`): `SQL_LOCK_EXCLUSIVE` and `SQL_LOCK_UNLOCK`, including
+  with `SQL_POSITION`, -> `SQL_ERROR`/`HYC00`; with the capability they are
+  accepted (new scenarios in `static-cursor-self-update-detection.md`).
 - `set_pos_add_is_hyc00` - `SQL_ADD` -> `SQL_ERROR`/`HYC00`.
 - `set_pos_update_delete_read_only_concurrency_is_hy092` - default READ_ONLY
   concurrency, static, fetch; UPDATE and DELETE -> `SQL_ERROR`/`HY092`.
@@ -585,7 +636,7 @@ no SQL Server capture.
 | `set_pos_no_cursor_is_hy010` | `SQL_ERROR`/`HY010` |
 | `set_pos_before_start_and_after_end_are_24000` | REFRESH before start and DELETE after end `SQL_ERROR`/`24000` |
 | `set_pos_invalid_operation_and_lock_are_hy092` | `SQL_ERROR`/`HY092` for each |
-| `set_pos_unsupported_locks_are_hyc00` | EXCLUSIVE and UNLOCK `SQL_ERROR`/`HYC00` |
+| `set_pos_unsupported_locks_are_hyc00` | default mode EXCLUSIVE and UNLOCK (including POSITION) `SQL_ERROR`/`HYC00` |
 | `set_pos_add_is_hyc00` | `SQL_ERROR`/`HYC00` |
 | `set_pos_update_delete_read_only_concurrency_is_hy092` | UPDATE and DELETE `SQL_ERROR`/`HY092` |
 | `set_pos_refresh_without_capability_is_hyc00` | `SQL_ERROR`/`HYC00` |
@@ -654,7 +705,14 @@ Slices 1/3 (`set_pos_static_lock_sensitivity_is_unspecified`).
   `REQUIRED_SCENARIOS`/baseline entry, and no `PENDING_REPLAY` change; they
   are expected green once Slices 1/3 land. The two Slice 1/3 corrections
   (`SQL_CA1_POS_POSITION` and static+LOCK sensitivity read-back) update
-  existing expectations when those slices land.
+  existing expectations when those slices land. The merged task
+  `static-cursor-self-update-detection` adds the host-only lock,
+  self-change, standard-mask, and follow-up-refresh failure scenarios (and ABI
+  counterparts) listed in
+  `docs/test-specs/phase-9/static-cursor-self-update-detection.md`; the seven
+  follow-up failure scenarios are green now, the lock/self-change/mask ones are
+  red until that implementation lands, and none adds a baseline or
+  `PENDING_REPLAY` entry.
 
 ## Conflicts / pending
 
@@ -686,8 +744,10 @@ Slices 1/3 (`set_pos_static_lock_sensitivity_is_unspecified`).
    `SQL_CA1_POS_REFRESH`, and has no `SQL_CA2_UPDATEABLE`/`SQL_CA2_DELETEABLE`
    bits (positioned update/delete support is the CA1 POS bits plus
    `SQL_CA2_LOCK_CONCURRENCY` and `SQL_SCCO_LOCK`). The spec uses the SDK names;
-   the architect should correct decision 13's wording. No test asserts the
-   `SQLGetInfo` masks in this slice, so the coder may land the bits separately.
+   the architect should correct decision 13's wording. The merged task
+   `static-cursor-self-update-detection` corrects the constants to the standard
+   `um/sqlext.h` values and pins the exact `SQLGetInfo` masks in the host-local
+   and ABI tests.
 5. **`SQL_COLUMN_IGNORE` value.** The exact macro value could not be read from
    the Windows SDK in this environment; the coder takes it from `sqlext.h`.
 6. **`SQL_DIAG_ROW_NUMBER`.** The reference and ADR require a failed row

@@ -2092,6 +2092,562 @@ fn set_pos_row_number_is_64_bit_and_out_of_range_is_hy107() {
     });
 }
 
+// ---- Static cursor self-update detection, SQLGetInfo, and locks ------------
+
+const SQL_ROW_UPDATES_INFO: u16 = 11;
+const SQL_SCROLL_CONCURRENCY_INFO: u16 = 43;
+const SQL_STATIC_SENSITIVITY_INFO: u16 = 83;
+const SQL_STATIC_CURSOR_ATTRIBUTES1_INFO: u16 = 167;
+const SQL_STATIC_CURSOR_ATTRIBUTES2_INFO: u16 = 168;
+
+/// Allocate an ODBC 3 environment, a connected DBC, and a statement through
+/// the real DLL.
+fn dll_open_statement(library: &Library) -> (SqlHandle, SqlHandle, SqlHandle) {
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    // SAFETY: the driver owns what it allocates; handles are freed by
+    // `dll_close_statement`.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+    }
+    (env, dbc, stmt)
+}
+
+fn dll_close_statement(library: &Library, env: SqlHandle, dbc: SqlHandle, stmt: SqlHandle) {
+    // SAFETY: the handles are live and are freed exactly once.
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    assert_eq!(unsafe { free(SQL_HANDLE_STMT, stmt) }, SQL_SUCCESS);
+    let disconnected = unsafe { disconnect(dbc) };
+    assert!(
+        disconnected == SQL_SUCCESS || disconnected == SQL_SUCCESS_WITH_INFO,
+        "SQLDisconnect returned {disconnected}"
+    );
+    assert_eq!(unsafe { free(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
+    assert_eq!(unsafe { free(SQL_HANDLE_ENV, env) }, SQL_SUCCESS);
+}
+
+fn dll_get_info_u32(library: &Library, dbc: SqlHandle, info_type: u16) -> u32 {
+    // SAFETY: symbol resolved with the driver's SQLGetInfo ABI.
+    let get_info: Symbol<'_, GetInfoFn> =
+        unsafe { library.get(b"SQLGetInfo\0") }.expect("SQLGetInfo");
+    let mut value: u32 = 0;
+    let mut length: i16 = 0;
+    // SAFETY: `value` is a writable 4-byte SQLUINTEGER and the handle is live.
+    let return_code = unsafe {
+        get_info(
+            dbc,
+            info_type,
+            std::ptr::from_mut(&mut value).cast(),
+            4,
+            &mut length,
+        )
+    };
+    assert_eq!(return_code, SQL_SUCCESS, "SQLGetInfo {info_type}");
+    value
+}
+
+fn dll_get_info_text(library: &Library, dbc: SqlHandle, info_type: u16) -> String {
+    // SAFETY: symbol resolved with the driver's SQLGetInfo ABI.
+    let get_info: Symbol<'_, GetInfoFn> =
+        unsafe { library.get(b"SQLGetInfo\0") }.expect("SQLGetInfo");
+    let mut buffer = [0u8; 8];
+    let mut length: i16 = 0;
+    // SAFETY: `buffer` is writable and the handle is live.
+    let return_code = unsafe {
+        get_info(
+            dbc,
+            info_type,
+            buffer.as_mut_ptr().cast(),
+            buffer.len() as i16,
+            &mut length,
+        )
+    };
+    assert_eq!(return_code, SQL_SUCCESS, "SQLGetInfo {info_type}");
+    assert!(length >= 0 && (length as usize) < buffer.len());
+    String::from_utf8(buffer[..length as usize].to_vec()).expect("ANSI text")
+}
+
+/// `SQLGetInfo` cursor capabilities through the real DLL: the standard masks,
+/// the static sensitivity, and `SQL_ROW_UPDATES` per sidecar capability.
+#[test]
+fn get_info_static_cursor_capabilities_through_the_dll() {
+    struct Case {
+        mode: &'static str,
+        attributes1: u32,
+        attributes2: u32,
+        row_updates: &'static str,
+        sensitivity: u32,
+        concurrency: u32,
+    }
+    let cases = [
+        Case {
+            mode: "",
+            attributes1: 0x020F,
+            attributes2: 0x2881,
+            row_updates: "N",
+            sensitivity: 0,
+            concurrency: 1,
+        },
+        Case {
+            mode: "set-pos",
+            attributes1: 0x1FCF,
+            attributes2: 0x28E3,
+            row_updates: "Y",
+            sensitivity: 0x6,
+            concurrency: 3,
+        },
+        Case {
+            mode: "bulk",
+            attributes1: 0xF1FCF,
+            attributes2: 0x28E3,
+            row_updates: "Y",
+            sensitivity: 0x6,
+            concurrency: 3,
+        },
+        Case {
+            mode: "no-static-cursor",
+            attributes1: 0,
+            attributes2: 0,
+            row_updates: "N",
+            sensitivity: 0,
+            concurrency: 1,
+        },
+    ];
+    for case in cases {
+        with_mock_env(case.mode, &[], |library| {
+            let (env, dbc, stmt) = dll_open_statement(library);
+            assert_eq!(
+                dll_get_info_u32(library, dbc, SQL_STATIC_CURSOR_ATTRIBUTES1_INFO),
+                case.attributes1,
+                "SQL_STATIC_CURSOR_ATTRIBUTES1 in mode {:?}",
+                case.mode
+            );
+            assert_eq!(
+                dll_get_info_u32(library, dbc, SQL_STATIC_CURSOR_ATTRIBUTES2_INFO),
+                case.attributes2,
+                "SQL_STATIC_CURSOR_ATTRIBUTES2 in mode {:?}",
+                case.mode
+            );
+            assert_eq!(
+                dll_get_info_text(library, dbc, SQL_ROW_UPDATES_INFO),
+                case.row_updates,
+                "SQL_ROW_UPDATES in mode {:?}",
+                case.mode
+            );
+            assert_eq!(
+                dll_get_info_u32(library, dbc, SQL_STATIC_SENSITIVITY_INFO),
+                case.sensitivity,
+                "SQL_STATIC_SENSITIVITY in mode {:?}",
+                case.mode
+            );
+            assert_eq!(
+                dll_get_info_u32(library, dbc, SQL_SCROLL_CONCURRENCY_INFO),
+                case.concurrency,
+                "SQL_SCROLL_CONCURRENCY in mode {:?}",
+                case.mode
+            );
+            dll_close_statement(library, env, dbc, stmt);
+        });
+    }
+}
+
+/// `SQLSetPos` row locks and static self-update detection through the real
+/// DLL: POSITION + lock crosses the wire, UPDATE/REFRESH/DELETE keep their
+/// lock semantics, and a fetch reports the cursor's own changes.
+#[test]
+fn set_pos_lock_and_static_self_update_through_the_dll() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+    with_mock_env(
+        "set-pos",
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        |library| {
+            // SAFETY: symbols resolved with the signatures the driver exports.
+            let set_attr: Symbol<'_, SetAttrFn> =
+                unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+            let bind_col: Symbol<'_, BindColFn> =
+                unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+            let exec_direct: Symbol<'_, ExecDirectFn> =
+                unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+            let fetch_scroll: Symbol<'_, FetchScrollFn> =
+                unsafe { library.get(b"SQLFetchScroll\0") }.expect("SQLFetchScroll");
+            let set_pos: Symbol<'_, SetPosFn> =
+                unsafe { library.get(b"SQLSetPos\0") }.expect("SQLSetPos");
+
+            let (env, dbc, stmt) = dll_open_statement(library);
+            let mut data = [0i32; 2];
+            let mut indicators = [0isize; 2];
+            let mut statuses = [SQL_ROW_NOROW; 2];
+            // SAFETY: every buffer outlives the calls that read and write it.
+            unsafe {
+                assert_eq!(
+                    set_attr(
+                        stmt,
+                        SQL_ATTR_CURSOR_TYPE,
+                        SQL_CURSOR_STATIC as *mut c_void,
+                        0
+                    ),
+                    SQL_SUCCESS
+                );
+                assert_eq!(
+                    set_attr(
+                        stmt,
+                        SQL_ATTR_CONCURRENCY,
+                        SQL_CONCUR_LOCK as *mut c_void,
+                        0
+                    ),
+                    SQL_SUCCESS
+                );
+                assert_eq!(
+                    set_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 2usize as *mut c_void, 0),
+                    SQL_SUCCESS
+                );
+                assert_eq!(
+                    set_attr(
+                        stmt,
+                        SQL_ATTR_ROW_STATUS_PTR,
+                        statuses.as_mut_ptr().cast(),
+                        0
+                    ),
+                    SQL_SUCCESS
+                );
+                assert_eq!(
+                    bind_col(
+                        stmt,
+                        1,
+                        SQL_C_SLONG,
+                        data.as_mut_ptr().cast(),
+                        0,
+                        indicators.as_mut_ptr(),
+                    ),
+                    SQL_SUCCESS
+                );
+                let mut query =
+                    b"select customer_id from customers order by customer_id\0".to_vec();
+                assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+                assert_eq!(fetch_scroll(stmt, SQL_FETCH_FIRST, 0), SQL_SUCCESS);
+                assert_eq!(data, [1, 2]);
+                assert_eq!(statuses, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+
+                // Own positioned UPDATE: the status array reports it, and a
+                // later fetch writes the current cells with SQL_ROW_UPDATED.
+                data[1] = 42;
+                indicators[1] = 4;
+                // The DLL reads the indicator through the bound pointer.
+                let _ = indicators[1];
+                assert_eq!(
+                    set_pos(stmt, 2, SQL_UPDATE, SQL_LOCK_NO_CHANGE),
+                    SQL_SUCCESS
+                );
+                assert_eq!(statuses, [SQL_ROW_SUCCESS, SQL_ROW_UPDATED]);
+                assert_eq!(fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1), SQL_SUCCESS);
+                assert_eq!(statuses, [SQL_ROW_SUCCESS, SQL_ROW_UPDATED]);
+                assert_eq!(data, [1, 42]);
+
+                // POSITION + EXCLUSIVE crosses the wire and leaves the status
+                // array untouched; UNLOCK clears it.
+                assert_eq!(
+                    set_pos(stmt, 2, SQL_POSITION, SQL_LOCK_EXCLUSIVE),
+                    SQL_SUCCESS
+                );
+                assert_eq!(statuses, [SQL_ROW_SUCCESS, SQL_ROW_UPDATED]);
+                assert!(
+                    std::fs::read_to_string(&report)
+                        .unwrap_or_default()
+                        .contains("set_pos_state row=2 locked=true deleted=false")
+                );
+                assert_eq!(set_pos(stmt, 2, SQL_POSITION, SQL_LOCK_UNLOCK), SQL_SUCCESS);
+                assert_eq!(statuses, [SQL_ROW_SUCCESS, SQL_ROW_UPDATED]);
+                assert!(
+                    std::fs::read_to_string(&report)
+                        .unwrap_or_default()
+                        .contains("set_pos_state row=2 locked=false deleted=false")
+                );
+
+                // DELETE row 1: a later fetch reports SQL_ROW_DELETED, leaves
+                // its bound buffer untouched, and still reports row 2 updated.
+                assert_eq!(
+                    set_pos(stmt, 1, SQL_DELETE, SQL_LOCK_NO_CHANGE),
+                    SQL_SUCCESS
+                );
+                assert_eq!(statuses, [SQL_ROW_DELETED, SQL_ROW_UPDATED]);
+                data = [777, 777];
+                assert_eq!(fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1), SQL_SUCCESS);
+                assert_eq!(statuses, [SQL_ROW_DELETED, SQL_ROW_UPDATED]);
+                assert_eq!(data, [777, 42]);
+
+                // An unknown LockType is HY092.
+                assert_eq!(set_pos(stmt, 2, SQL_POSITION, 99), SQL_ERROR);
+                assert_eq!(diag_state(library, SQL_HANDLE_STMT, stmt), "HY092");
+            }
+            dll_close_statement(library, env, dbc, stmt);
+        },
+    );
+}
+
+/// Without `supports_set_pos`, every non-NO_CHANGE LockType is HYC00 and no
+/// `set_pos` request is sent.
+#[test]
+fn set_pos_lock_without_capability_is_hyc00_through_the_dll() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+    with_mock_env(
+        "",
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        |library| {
+            // SAFETY: symbols resolved with the signatures the driver exports.
+            let set_attr: Symbol<'_, SetAttrFn> =
+                unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+            let exec_direct: Symbol<'_, ExecDirectFn> =
+                unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+            let fetch: Symbol<'_, FetchFn> =
+                unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+            let set_pos: Symbol<'_, SetPosFn> =
+                unsafe { library.get(b"SQLSetPos\0") }.expect("SQLSetPos");
+
+            let (env, dbc, stmt) = dll_open_statement(library);
+            // SAFETY: the handle is live and the query buffer outlives the call.
+            unsafe {
+                assert_eq!(
+                    set_attr(
+                        stmt,
+                        SQL_ATTR_CURSOR_TYPE,
+                        SQL_CURSOR_STATIC as *mut c_void,
+                        0
+                    ),
+                    SQL_SUCCESS
+                );
+                let mut query =
+                    b"select customer_id from customers order by customer_id\0".to_vec();
+                assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+                assert_eq!(fetch(stmt), SQL_SUCCESS);
+
+                assert_eq!(
+                    set_pos(stmt, 1, SQL_POSITION, SQL_LOCK_EXCLUSIVE),
+                    SQL_ERROR
+                );
+                assert_eq!(diag_state(library, SQL_HANDLE_STMT, stmt), "HYC00");
+                assert_eq!(set_pos(stmt, 1, SQL_POSITION, SQL_LOCK_UNLOCK), SQL_ERROR);
+                assert_eq!(diag_state(library, SQL_HANDLE_STMT, stmt), "HYC00");
+                // SQL_POSITION without a lock change stays host-local.
+                assert_eq!(
+                    set_pos(stmt, 1, SQL_POSITION, SQL_LOCK_NO_CHANGE),
+                    SQL_SUCCESS
+                );
+                assert_eq!(reported_lines(&report, "set_pos "), 0);
+            }
+            dll_close_statement(library, env, dbc, stmt);
+        },
+    );
+}
+
+/// Cross-page `SQLSetPos(SQL_UPDATE)` follow-up REFRESH failure through the
+/// real DLL: SQL_ERROR with status element `SQL_ROW_ERROR` and the branch's
+/// SQLSTATE.
+fn cross_page_failure_through_dll(extra: &[(&'static str, &str)], expected_state: &str) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+    let mut env_extra: Vec<(&'static str, &str)> =
+        vec![("MOCK_SIDECAR_REPORT", report_text.as_str())];
+    env_extra.extend_from_slice(extra);
+    with_mock_env("set-pos", &env_extra, |library| {
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let set_attr: Symbol<'_, SetAttrFn> =
+            unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+        let bind_col: Symbol<'_, BindColFn> =
+            unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+        let exec_direct: Symbol<'_, ExecDirectFn> =
+            unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+        let fetch_scroll: Symbol<'_, FetchScrollFn> =
+            unsafe { library.get(b"SQLFetchScroll\0") }.expect("SQLFetchScroll");
+        let set_pos: Symbol<'_, SetPosFn> =
+            unsafe { library.get(b"SQLSetPos\0") }.expect("SQLSetPos");
+
+        let (env, dbc, stmt) = dll_open_statement(library);
+        let mut data = vec![0i32; 600];
+        let mut indicators = vec![0isize; 600];
+        let mut statuses = vec![SQL_ROW_NOROW; 600];
+        // SAFETY: every buffer outlives the calls that read and write it.
+        unsafe {
+            assert_eq!(
+                set_attr(
+                    stmt,
+                    SQL_ATTR_CURSOR_TYPE,
+                    SQL_CURSOR_STATIC as *mut c_void,
+                    0
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_attr(
+                    stmt,
+                    SQL_ATTR_CONCURRENCY,
+                    SQL_CONCUR_LOCK as *mut c_void,
+                    0
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 600usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_attr(
+                    stmt,
+                    SQL_ATTR_ROW_STATUS_PTR,
+                    statuses.as_mut_ptr().cast(),
+                    0
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                bind_col(
+                    stmt,
+                    1,
+                    SQL_C_SLONG,
+                    data.as_mut_ptr().cast(),
+                    0,
+                    indicators.as_mut_ptr(),
+                ),
+                SQL_SUCCESS
+            );
+            let mut query = b"select n from many_rows\0".to_vec();
+            assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+            assert_eq!(data[0], 1);
+            assert_eq!(data[1], 2);
+            assert_eq!(data[599], 600);
+            if expected_state == "HYT00" {
+                assert_eq!(
+                    set_attr(
+                        stmt,
+                        SQL_ATTR_QUERY_TIMEOUT,
+                        std::ptr::dangling_mut::<c_void>(),
+                        0,
+                    ),
+                    SQL_SUCCESS
+                );
+            }
+            data[1] = 42;
+            indicators[1] = 4;
+            assert_eq!(set_pos(stmt, 2, SQL_UPDATE, SQL_LOCK_NO_CHANGE), SQL_ERROR);
+            assert_eq!(statuses[0], SQL_ROW_SUCCESS);
+            assert_eq!(statuses[1], SQL_ROW_ERROR);
+            assert_eq!(
+                diag_state(library, SQL_HANDLE_STMT, stmt),
+                expected_state,
+                "SQLSTATE for {expected_state}"
+            );
+        }
+        let report_text = std::fs::read_to_string(&report).unwrap_or_default();
+        assert!(
+            report_text.contains("set_pos row=2 operation=3 lock_type=0"),
+            "the UPDATE request was not sent: {report_text}"
+        );
+        if expected_state != "08S01" {
+            assert!(
+                report_text.contains("set_pos row=2 operation=2 lock_type=0"),
+                "the follow-up REFRESH request was not sent: {report_text}"
+            );
+        }
+        dll_close_statement(library, env, dbc, stmt);
+    });
+}
+
+#[test]
+fn set_pos_cross_page_follow_up_empty_page_is_hy000_through_the_dll() {
+    cross_page_failure_through_dll(
+        &[("MOCK_SIDECAR_SET_POS_REFRESH_FAIL", "empty-page")],
+        "HY000",
+    );
+}
+
+#[test]
+fn set_pos_cross_page_follow_up_no_data_is_hy109_through_the_dll() {
+    cross_page_failure_through_dll(&[("MOCK_SIDECAR_SET_POS_REFRESH_FAIL", "no-data")], "HY109");
+}
+
+#[test]
+fn set_pos_cross_page_follow_up_error_is_mapped_through_the_dll() {
+    cross_page_failure_through_dll(
+        &[
+            ("MOCK_SIDECAR_SET_POS_REFRESH_FAIL", "error"),
+            ("MOCK_SIDECAR_SQLSTATE", "40001"),
+            ("MOCK_SIDECAR_MESSAGE", "set_pos refresh failed"),
+        ],
+        "40001",
+    );
+}
+
+#[test]
+fn set_pos_cross_page_follow_up_unexpected_reply_is_hy000_through_the_dll() {
+    cross_page_failure_through_dll(
+        &[("MOCK_SIDECAR_SET_POS_REFRESH_FAIL", "unexpected")],
+        "HY000",
+    );
+}
+
+#[test]
+fn set_pos_cross_page_follow_up_cursor_closed_is_hy010_through_the_dll() {
+    cross_page_failure_through_dll(
+        &[("MOCK_SIDECAR_SET_POS_REFRESH_FAIL", "cursor-closed")],
+        "HY010",
+    );
+}
+
+#[test]
+fn set_pos_cross_page_follow_up_transport_is_08s01_through_the_dll() {
+    cross_page_failure_through_dll(
+        &[("MOCK_SIDECAR_SET_POS_REFRESH_FAIL", "transport")],
+        "08S01",
+    );
+}
+
+#[test]
+fn set_pos_cross_page_follow_up_timeout_is_hyt00_through_the_dll() {
+    cross_page_failure_through_dll(&[("MOCK_SIDECAR_SET_POS_REFRESH_FAIL", "hang")], "HYT00");
+}
+
 /// The number of report lines that start with `prefix`.
 fn reported_lines(report: &Path, prefix: &str) -> usize {
     std::fs::read_to_string(report)

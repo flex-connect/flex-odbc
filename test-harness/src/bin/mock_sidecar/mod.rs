@@ -108,8 +108,20 @@
 //!
 //! `set-pos` advertises `supports_set_pos` and mutates its static snapshot:
 //! an update rewrites the target row's cells, a refresh returns the one-row
-//! page at the target's absolute position, and a delete tombstones the row so
-//! a later row operation on it is `HY109`.
+//! page at the target's absolute position, a delete tombstones the row so a
+//! later row operation on it is `HY109`, and `SQL_POSITION` with a lock type
+//! crosses the wire and applies the lock. `SQL_LOCK_EXCLUSIVE`/`UNLOCK` set
+//! or clear a per-row lock in the snapshot (repeating either is idempotent;
+//! an invalid lock type is `HY092`); the report logs `set_pos row=<n>
+//! operation=<op> lock_type=<lock>` and, after a success, `set_pos_state
+//! row=<n> locked=<bool> deleted=<bool>`. Deletion clears a row's lock.
+//! `MOCK_SIDECAR_SET_POS_REFRESH_FAIL` fails the follow-up REFRESH after an
+//! earlier set_pos on the snapshot: `empty-page` (a successful empty page),
+//! `no-data` (`NO_DATA`), `error` (`MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE`,
+//! default `HY000`), `unexpected` (an unrelated response body),
+//! `cursor-closed` (`HY010` "statement has no static snapshot"), `hang`
+//! (holds past the query deadline, then answers normally), or `transport` (the
+//! first set_pos succeeds and the mock exits on the next request).
 //!
 //! `exec_direct` returns a `Result` and a `Page`. The three golden query cases
 //! carry the rows captured from SQL Server in
@@ -2151,6 +2163,12 @@ struct StaticInsertedRow {
 struct StaticSnapshot {
     rows: Vec<Row>,
     deleted: Vec<bool>,
+    /// Per fetch-order row exclusive-lock state set by `SQLSetPos` LockType.
+    locked: Vec<bool>,
+    /// How many `set_pos` requests this snapshot has received, so the
+    /// `MOCK_SIDECAR_SET_POS_REFRESH_FAIL` hook can fail the follow-up REFRESH
+    /// after an earlier positioned operation.
+    set_pos_calls: u64,
     columns: Vec<Column>,
     inserted: Vec<StaticInsertedRow>,
     next_bookmark: u64,
@@ -2295,12 +2313,15 @@ fn static_snapshot(
     }
     let page = static_page_from_rows(&rows, 0, max_rows, max_bytes);
     let deleted = vec![false; rows.len()];
+    let locked = vec![false; rows.len()];
     let next_bookmark = rows.len() as u64 + 1;
     let columns = demo_result(query).columns;
     (
         StaticSnapshot {
             rows,
             deleted,
+            locked,
+            set_pos_calls: 0,
             columns,
             inserted: Vec::new(),
             next_bookmark,
@@ -2676,31 +2697,51 @@ fn bulk_reply(request_id: u64, session: &mut Session, bulk: BulkRequest) -> Resp
 }
 
 /// Serve one `set_pos` against the statement's static snapshot (ADR 0010
-/// decision 13). `SQL_POSITION` never crosses the wire. A refresh replies with
-/// the one-row page at the target's absolute position, an update rewrites the
-/// snapshot cells, and a delete tombstones the row so later row operations on
-/// it are `HY109`.
-fn set_pos_reply(request_id: u64, session: &mut Session, set: SetPosRequest) -> Response {
+/// decision 13). `SQL_POSITION` reaches the wire only when it carries a
+/// LockType other than `SQL_LOCK_NO_CHANGE`. A refresh replies with the
+/// one-row page at the target's absolute position, an update rewrites the
+/// snapshot cells, a delete tombstones the row so later row operations on it
+/// are `HY109`, and a Position does no data work. The lock type applies after
+/// the operation: `EXCLUSIVE`/`UNLOCK` set or clear the row's exclusive lock
+/// in the snapshot (repeating either is idempotent), and a delete clears the
+/// lock so a tombstoned row is never reported locked. The report records
+/// `set_pos row=<n> operation=<op> lock_type=<lock>` for every call and
+/// `set_pos_state row=<n> locked=<bool> deleted=<bool>` after a success.
+///
+/// `MOCK_SIDECAR_SET_POS_REFRESH_FAIL` fails the follow-up REFRESH (any
+/// REFRESH after an earlier set_pos on the same snapshot): `empty-page`,
+/// `no-data`, `error` (`MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE`),
+/// `unexpected`, `cursor-closed`, `hang` (holds past the query deadline), or
+/// `transport` (the first set_pos succeeds and the mock exits on the next
+/// request, so the follow-up REFRESH fails on the transport). The second
+/// return value asks dispatch to set `die_after`.
+fn set_pos_reply(request_id: u64, session: &mut Session, set: SetPosRequest) -> (Response, bool) {
     let connection_id = set.connection_id;
     match session.connections.get(&connection_id) {
         None => {
-            return operation(
-                request_id,
+            return (
+                operation(
+                    request_id,
+                    false,
+                    "HY000",
+                    "unknown connection id",
+                    connection_id,
+                    None,
+                ),
                 false,
-                "HY000",
-                "unknown connection id",
-                connection_id,
-                None,
             );
         }
         Some(false) => {
-            return operation(
-                request_id,
+            return (
+                operation(
+                    request_id,
+                    false,
+                    "08003",
+                    "connection not open",
+                    connection_id,
+                    None,
+                ),
                 false,
-                "08003",
-                "connection not open",
-                connection_id,
-                None,
             );
         }
         Some(true) => {}
@@ -2709,94 +2750,218 @@ fn set_pos_reply(request_id: u64, session: &mut Session, set: SetPosRequest) -> 
         .static_snapshots
         .get_mut(&(connection_id, set.statement_id))
     else {
-        return operation(
-            request_id,
+        return (
+            operation(
+                request_id,
+                false,
+                "HY010",
+                "statement has no static snapshot",
+                connection_id,
+                None,
+            ),
             false,
-            "HY010",
-            "statement has no static snapshot",
-            connection_id,
-            None,
         );
     };
+    report_line(&format!(
+        "set_pos row={} operation={} lock_type={}",
+        set.row_number, set.operation, set.lock_type
+    ));
+    let call_number = snapshot.set_pos_calls;
+    snapshot.set_pos_calls += 1;
+    let operation_code = SetPosOperation::try_from(set.operation);
+    let follow_up_refresh = operation_code == Ok(SetPosOperation::Refresh) && call_number > 0;
+    let refresh_fail = env_var("MOCK_SIDECAR_SET_POS_REFRESH_FAIL");
+    if follow_up_refresh {
+        match refresh_fail.as_deref() {
+            Some("empty-page") => {
+                return (
+                    operation(
+                        request_id,
+                        true,
+                        "",
+                        "",
+                        connection_id,
+                        Some(Page {
+                            rows: Vec::new(),
+                            has_more: false,
+                            first_row: set.row_number,
+                            row_count: snapshot.rows.len() as u64,
+                        }),
+                    ),
+                    false,
+                );
+            }
+            Some("no-data") => {
+                return (
+                    operation_with_status(
+                        request_id,
+                        OperationStatus::NoData,
+                        "",
+                        "",
+                        connection_id,
+                        None,
+                        None,
+                    ),
+                    false,
+                );
+            }
+            Some("error") => {
+                let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                let message = env_var("MOCK_SIDECAR_MESSAGE")
+                    .unwrap_or_else(|| "set_pos refresh failed".to_owned());
+                return (
+                    operation_with_status(
+                        request_id,
+                        OperationStatus::Error,
+                        &state,
+                        &message,
+                        connection_id,
+                        None,
+                        None,
+                    ),
+                    false,
+                );
+            }
+            Some("unexpected") => return (unexpected_body(request_id), false),
+            Some("hang") => hold(HangMode::Bounded),
+            Some("cursor-closed") => {
+                return (
+                    operation(
+                        request_id,
+                        false,
+                        "HY010",
+                        "statement has no static snapshot",
+                        connection_id,
+                        None,
+                    ),
+                    false,
+                );
+            }
+            _ => {}
+        }
+    }
     if set.row_number == 0 {
-        return operation(
-            request_id,
+        return (
+            operation(
+                request_id,
+                false,
+                "HY109",
+                "row number 0 is not a positioned row",
+                connection_id,
+                None,
+            ),
             false,
-            "HY109",
-            "row number 0 is not a positioned row",
-            connection_id,
-            None,
         );
     }
     let index = usize::try_from(set.row_number - 1).unwrap_or(usize::MAX);
     if index >= snapshot.rows.len() {
-        return operation(
-            request_id,
+        return (
+            operation(
+                request_id,
+                false,
+                "HY109",
+                "row number is beyond the snapshot",
+                connection_id,
+                None,
+            ),
             false,
-            "HY109",
-            "row number is beyond the snapshot",
-            connection_id,
-            None,
         );
     }
     if snapshot.deleted[index] {
-        return operation(
-            request_id,
-            false,
-            "HY109",
-            "the target row was deleted",
-            connection_id,
-            None,
-        );
-    }
-    match SetPosOperation::try_from(set.operation) {
-        Ok(SetPosOperation::Refresh) => {
-            let row = snapshot.rows[index].clone();
+        return (
             operation(
                 request_id,
-                true,
-                "",
-                "",
+                false,
+                "HY109",
+                "the target row was deleted",
                 connection_id,
-                Some(Page {
-                    rows: vec![row],
-                    has_more: false,
-                    first_row: set.row_number,
-                    row_count: snapshot.rows.len() as u64,
-                }),
-            )
+                None,
+            ),
+            false,
+        );
+    }
+    if set.lock_type > 2 {
+        return (
+            operation(
+                request_id,
+                false,
+                "HY092",
+                "invalid SQLSetPos lock type",
+                connection_id,
+                None,
+            ),
+            false,
+        );
+    }
+    let mut page = None;
+    match operation_code {
+        Ok(SetPosOperation::Refresh) => {
+            let row = snapshot.rows[index].clone();
+            page = Some(Page {
+                rows: vec![row],
+                has_more: false,
+                first_row: set.row_number,
+                row_count: snapshot.rows.len() as u64,
+            });
         }
         Ok(SetPosOperation::Update) => {
             let row = &mut snapshot.rows[index];
             for value in set.values {
                 let column = usize::try_from(value.column).unwrap_or(usize::MAX);
                 if column == 0 || column > row.cells.len() {
-                    return operation(
-                        request_id,
+                    return (
+                        operation(
+                            request_id,
+                            false,
+                            "HY090",
+                            "invalid column number",
+                            connection_id,
+                            None,
+                        ),
                         false,
-                        "HY090",
-                        "invalid column number",
-                        connection_id,
-                        None,
                     );
                 }
                 row.cells[column - 1] = value.value.unwrap_or_default();
             }
-            operation(request_id, true, "", "", connection_id, None)
         }
         Ok(SetPosOperation::Delete) => {
             snapshot.deleted[index] = true;
-            operation(request_id, true, "", "", connection_id, None)
+            snapshot.locked[index] = false;
         }
-        Ok(SetPosOperation::Position) | Ok(SetPosOperation::Unspecified) | Err(_) => operation(
-            request_id,
-            false,
-            "HY092",
-            "invalid SQLSetPos operation",
-            connection_id,
-            None,
-        ),
+        Ok(SetPosOperation::Position) => {}
+        Ok(SetPosOperation::Unspecified) | Err(_) => {
+            return (
+                operation(
+                    request_id,
+                    false,
+                    "HY092",
+                    "invalid SQLSetPos operation",
+                    connection_id,
+                    None,
+                ),
+                false,
+            );
+        }
     }
+    match set.lock_type {
+        0 => {}
+        1 => {
+            if !snapshot.deleted[index] {
+                snapshot.locked[index] = true;
+            }
+        }
+        2 => snapshot.locked[index] = false,
+        _ => unreachable!("validated lock_type above"),
+    }
+    report_line(&format!(
+        "set_pos_state row={} locked={} deleted={}",
+        set.row_number, snapshot.locked[index], snapshot.deleted[index]
+    ));
+    let die_after = refresh_fail.as_deref() == Some("transport") && call_number == 0;
+    (
+        operation(request_id, true, "", "", connection_id, page),
+        die_after,
+    )
 }
 
 impl Session {
@@ -5899,7 +6064,11 @@ impl MockState {
             },
             request::Body::SetPos(set) => {
                 if mode == "set-pos" || mode == "bulk" {
-                    set_pos_reply(request_id, &mut session, set)
+                    let (reply, set_pos_die) = set_pos_reply(request_id, &mut session, set);
+                    if set_pos_die {
+                        die_after = true;
+                    }
+                    reply
                 } else {
                     operation(
                         request_id,

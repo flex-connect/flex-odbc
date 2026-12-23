@@ -677,6 +677,28 @@ fn set_pos_unsupported_locks_are_hyc00() {
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "unlock");
+    // SQL_POSITION + a lock change is no longer host-local: without the
+    // capability it is HYC00 just like the data operations.
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_EXCLUSIVE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "position exclusive lock");
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_UNLOCK as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "position unlock");
 
     teardown(env, dbc, stmt);
 }
@@ -2810,6 +2832,8 @@ fn set_pos_sql_add_alias_capability_and_validation_order() {
         let stmt = statement(dbc);
         static_cursor(stmt);
         assert_eq!(exec_query(stmt), SQL_SUCCESS);
+        // Bulk mode advertises positioned updates, so the lock type is
+        // accepted and the default READ_ONLY concurrency rejects SQL_ADD.
         assert_eq!(
             set_pos(
                 stmt,
@@ -2819,7 +2843,7 @@ fn set_pos_sql_add_alias_capability_and_validation_order() {
             ),
             SQL_ERROR
         );
-        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "exclusive lock");
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "exclusive lock (read-only)");
         assert_eq!(
             set_pos(stmt, 0, SQL_ADD as SQLUSMALLINT, 99 as SQLUSMALLINT),
             SQL_ERROR
@@ -2971,15 +2995,17 @@ fn set_pos_sql_add_alias_rejected_after_bulk_operations() {
 
 #[test]
 fn set_pos_single_row_unchanged_in_bulk_mode() {
-    let _sidecar = bulk_mode();
+    let sidecar = bulk_mode();
     let env = alloc_env();
     let dbc = alloc_connect(env);
     connect(dbc);
     let (stmt, mut data, mut indicators, status, _fetched) = multirow_setup(dbc, 2);
     assert_eq!(data, [1, 2]);
     assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
-    // Validation is unchanged: RowNumber 0 POSITION, past the rowset, locks,
-    // and unknown operations.
+    // Validation is unchanged: RowNumber 0 POSITION and past the rowset
+    // stay host-local gates; bulk mode also advertises positioned updates, so
+    // a lock type is accepted and applied by the sidecar (read-only
+    // concurrency does not block REFRESH) while an unknown operation is HY092.
     assert_eq!(
         set_pos(
             stmt,
@@ -3007,9 +3033,18 @@ fn set_pos_single_row_unchanged_in_bulk_mode() {
             SQL_REFRESH as SQLUSMALLINT,
             SQL_LOCK_EXCLUSIVE as SQLUSMALLINT
         ),
-        SQL_ERROR
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
     );
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "exclusive lock");
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    assert!(
+        sidecar
+            .reported()
+            .contains("set_pos_state row=1 locked=true deleted=false"),
+        "the sidecar did not record the exclusive lock: {}",
+        sidecar.reported()
+    );
     assert_eq!(
         set_pos(
             stmt,
@@ -3232,6 +3267,1345 @@ fn set_stmt_attr_row_operation_ptr_read_at_call_time() {
     );
     assert_eq!(status, [SQL_ROW_ADDED, SQL_ROW_ADDED]);
     assert_eq!(*fetched, 2);
+    teardown(env, dbc, stmt);
+}
+
+// ---- Static cursor self-update detection and lock support ------------------
+
+fn clear_report(sidecar: &SidecarConfig) {
+    drop(std::fs::remove_file(&sidecar.report));
+}
+
+const NULL_QUERY: &[u8] =
+    b"select cast(null as int) as nullable_value from customers order by customer_id\0";
+
+#[test]
+fn static_fetch_reports_own_updated_row_with_current_cells() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    set_rowset_size(stmt, 2);
+    let mut data = [0i32; 2];
+    let mut indicators = [0 as SQLLEN; 2];
+    assert_eq!(
+        bind_slong(stmt, data.as_mut_ptr(), indicators.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut status = [SQL_ROW_NOROW; 2];
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_STATUS_PTR,
+            status.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_FIRST, 0),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(data, [1, 2]);
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+
+    // Positioned UPDATE marks row 2 as updated in the host and mutates the
+    // sidecar snapshot.
+    data[1] = 42;
+    indicators[1] = 4;
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_UPDATED]);
+
+    // Fetching the own-updated row reports SQL_ROW_UPDATED and writes the
+    // current cells; the untouched row stays SQL_ROW_SUCCESS. This is not a
+    // warning, so the fetch returns SQL_SUCCESS.
+    data = [0, 0];
+    indicators = [0, 0];
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_UPDATED]);
+    assert_eq!(data, [1, 42]);
+
+    // The own-update mark persists across unrelated fetches and repositions.
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_NEXT, 0),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_UPDATED]);
+    assert_eq!(data, [1, 42]);
+
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn static_fetch_reports_own_deleted_row_without_writing_buffers() {
+    const SENTINEL: i32 = 0x7F7F_7F7F;
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    set_rowset_size(stmt, 2);
+    let mut data = [0i32; 2];
+    let mut indicators = [0 as SQLLEN; 2];
+    assert_eq!(
+        bind_slong(stmt, data.as_mut_ptr(), indicators.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut status = [SQL_ROW_NOROW; 2];
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_STATUS_PTR,
+            status.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    let mut fetched: SQLULEN = 0;
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROWS_FETCHED_PTR,
+            std::ptr::addr_of_mut!(fetched).cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_FIRST, 0),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_DELETE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_DELETED]);
+
+    // The deleted row stays in fetch order (no packing): it reports
+    // SQL_ROW_DELETED, its bound buffers are untouched, and it counts toward
+    // rows fetched.
+    data = [SENTINEL; 2];
+    indicators = [-77 as SQLLEN; 2];
+    fetched = 0;
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_DELETED]);
+    assert_eq!(data, [1, SENTINEL], "the deleted row's buffer was written");
+    assert_eq!(
+        indicators[1], -77,
+        "the deleted row's indicator was written"
+    );
+    assert_eq!(fetched, 2, "the deleted row counts toward rows fetched");
+
+    // A refresh of the deleted row fails HY109 and leaves the deletion in
+    // place: the next fetch still reports SQL_ROW_DELETED (not a success).
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY109", "refresh own-deleted row");
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_ERROR]);
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_DELETED]);
+
+    // Fetching a rowset of one at the deleted row returns SQL_SUCCESS with
+    // SQL_ROW_DELETED; SQLGetData on that positioned deleted row is HY109.
+    set_rowset_size(stmt, 1);
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 2),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status[0], SQL_ROW_DELETED);
+    let (return_code, _, _) = get_data_slong(stmt, 1);
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY109", "getdata own-deleted row");
+
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn static_fetch_own_update_cleared_by_refresh_and_delete_wins() {
+    const SENTINEL: i32 = 0x7F7F_7F7F;
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    let mut data: i32 = 0;
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(bind_slong(stmt, &mut data, &mut indicator), SQL_SUCCESS);
+    let mut status = [SQL_ROW_NOROW; 1];
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_STATUS_PTR,
+            status.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(status, [SQL_ROW_SUCCESS]);
+
+    // UPDATE then REFRESH clears the own-updated mark.
+    data = 11;
+    indicator = 4;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(status, [SQL_ROW_UPDATED]);
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_UPDATED]);
+    assert_eq!(data, 11);
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS]);
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS]);
+    assert_eq!(data, 11);
+
+    // DELETE after UPDATE overrides the update mark: the row reports
+    // SQL_ROW_DELETED, not SQL_ROW_UPDATED.
+    data = 12;
+    indicator = 4;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(status, [SQL_ROW_UPDATED]);
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_DELETE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_DELETED]);
+    data = SENTINEL;
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_DELETED]);
+    assert_eq!(data, SENTINEL);
+
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn static_fetch_own_change_precedence_with_warning_and_error() {
+    // A bound conversion warning keeps SQL_ROW_SUCCESS_WITH_INFO over the
+    // own-updated status.
+    {
+        let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+            "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+        )));
+        sidecar.set_mode("set-pos");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        connect(dbc);
+        let stmt = statement(dbc);
+
+        static_cursor(stmt);
+        lock_concurrency(stmt);
+        let mut long = [0u8; 16];
+        let mut long_indicator: SQLLEN = 0;
+        assert_eq!(
+            bind_char(stmt, long.as_mut_ptr(), 16, &mut long_indicator),
+            SQL_SUCCESS
+        );
+        let mut status = [SQL_ROW_NOROW; 1];
+        assert_eq!(
+            set_pointer(
+                stmt,
+                SQL_ATTR_ROW_STATUS_PTR,
+                status.as_mut_ptr().cast::<c_void>(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(exec_text_query(stmt), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(status, [SQL_ROW_SUCCESS]);
+        assert_eq!(&long[..6], b"Alice\0");
+
+        // Update the row to "Alicia" and mark it updated.
+        long.fill(0);
+        long[..6].copy_from_slice(b"Alicia");
+        long_indicator = 6;
+        assert_eq!(
+            set_pos(
+                stmt,
+                1,
+                SQL_UPDATE as SQLUSMALLINT,
+                SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+            ),
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_eq!(status, [SQL_ROW_UPDATED]);
+
+        // A four-byte buffer truncates "Alicia" (01004): the warning wins over
+        // the own-updated status.
+        let mut short = [0u8; 4];
+        let mut short_indicator: SQLLEN = 0;
+        assert_eq!(
+            bind_char(stmt, short.as_mut_ptr(), 4, &mut short_indicator),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1),
+            SQL_SUCCESS_WITH_INFO,
+            "{}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_eq!(status, [SQL_ROW_SUCCESS_WITH_INFO]);
+        assert_eq!(&short, b"Ali\0");
+        assert_eq!(short_indicator, 6);
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "truncated updated row");
+        teardown(env, dbc, stmt);
+    }
+
+    // A bound conversion error keeps SQL_ROW_ERROR over the own-updated
+    // status.
+    {
+        let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+            "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+        )));
+        sidecar.set_mode("set-pos");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        connect(dbc);
+        let stmt = statement(dbc);
+
+        static_cursor(stmt);
+        lock_concurrency(stmt);
+        let mut data: i32 = 0;
+        let mut indicator: SQLLEN = 0;
+        assert_eq!(bind_slong(stmt, &mut data, &mut indicator), SQL_SUCCESS);
+        let mut status = [SQL_ROW_NOROW; 1];
+        assert_eq!(
+            set_pointer(
+                stmt,
+                SQL_ATTR_ROW_STATUS_PTR,
+                status.as_mut_ptr().cast::<c_void>(),
+            ),
+            SQL_SUCCESS
+        );
+        let mut query = NULL_QUERY.to_vec();
+        assert_eq!(
+            exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(indicator, SQL_NULL_DATA);
+        assert_eq!(status, [SQL_ROW_SUCCESS]);
+
+        // Send the NULL value back as an UPDATE so the row is own-updated.
+        indicator = SQL_NULL_DATA;
+        assert_eq!(
+            set_pos(
+                stmt,
+                1,
+                SQL_UPDATE as SQLUSMALLINT,
+                SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+            ),
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_eq!(status, [SQL_ROW_UPDATED]);
+
+        // Rebind without an indicator: the NULL cell becomes 22002 and the
+        // row status SQL_ROW_ERROR instead of SQL_ROW_UPDATED.
+        assert_eq!(
+            bind_raw(
+                stmt,
+                1,
+                SQL_C_SLONG,
+                data_result_ptr(&mut data),
+                0,
+                std::ptr::null_mut()
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1),
+            SQL_ERROR,
+            "{}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_eq!(status, [SQL_ROW_ERROR]);
+        expect_sqlstate(
+            SQL_HANDLE_STMT,
+            stmt,
+            "22002",
+            "null without indicator on updated row",
+        );
+        teardown(env, dbc, stmt);
+    }
+}
+
+/// The data pointer for `bind_raw` without borrowing `data` mutably twice.
+fn data_result_ptr(data: &mut i32) -> *mut c_void {
+    std::ptr::from_mut(data).cast()
+}
+
+#[test]
+fn static_extended_fetch_reports_own_updated_and_deleted_rows() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    set_rowset_size(stmt, 2);
+    let mut data = [0i32; 2];
+    let mut indicators = [0 as SQLLEN; 2];
+    assert_eq!(
+        bind_slong(stmt, data.as_mut_ptr(), indicators.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    let mut row_count: SQLULEN = 0;
+    let mut status = [SQL_ROW_NOROW; 2];
+    // SAFETY: the statement handle is live and both output buffers are sized
+    // for the current rowset.
+    let return_code = unsafe {
+        SQLExtendedFetch(
+            stmt,
+            SQL_FETCH_FIRST as SQLUSMALLINT,
+            0,
+            &mut row_count,
+            status.as_mut_ptr(),
+        )
+    };
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(row_count, 2);
+    assert_eq!(data, [1, 2]);
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+
+    data[1] = 42;
+    indicators[1] = 4;
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    row_count = 0;
+    status = [SQL_ROW_NOROW; 2];
+    data = [0, 0];
+    // SAFETY: as above, with the absolute orientation.
+    let return_code = unsafe {
+        SQLExtendedFetch(
+            stmt,
+            SQL_FETCH_ABSOLUTE as SQLUSMALLINT,
+            1,
+            &mut row_count,
+            status.as_mut_ptr(),
+        )
+    };
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(row_count, 2);
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_UPDATED]);
+    assert_eq!(data, [1, 42]);
+
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_DELETE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    row_count = 0;
+    status = [SQL_ROW_NOROW; 2];
+    data = [777, 777];
+    // SAFETY: as above.
+    let return_code = unsafe {
+        SQLExtendedFetch(
+            stmt,
+            SQL_FETCH_ABSOLUTE as SQLUSMALLINT,
+            1,
+            &mut row_count,
+            status.as_mut_ptr(),
+        )
+    };
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(row_count, 2);
+    assert_eq!(status, [SQL_ROW_DELETED, SQL_ROW_UPDATED]);
+    assert_eq!(data, [777, 42]);
+
+    teardown(env, dbc, stmt);
+}
+
+// ---- SQLSetPos row locks ---------------------------------------------------
+
+#[test]
+fn set_pos_exclusive_lock_and_unlock_round_trip() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    set_rowset_size(stmt, 2);
+    let mut data = [0i32; 2];
+    let mut indicators = [0 as SQLLEN; 2];
+    assert_eq!(
+        bind_slong(stmt, data.as_mut_ptr(), indicators.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut status = [SQL_ROW_NOROW; 2];
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_STATUS_PTR,
+            status.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_FIRST, 0), SQL_SUCCESS);
+
+    // SQL_POSITION + lock crosses the wire, positions the cursor, leaves the
+    // status array untouched, and locks the row.
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_EXCLUSIVE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 2));
+    let (return_code, value, _) = get_data_slong(stmt, 1);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(value, 2);
+    let report = sidecar.reported();
+    assert!(
+        report.contains("set_pos row=2 operation=1 lock_type=1"),
+        "position + exclusive lock request missing: {report}"
+    );
+    assert!(
+        report.contains("set_pos_state row=2 locked=true deleted=false"),
+        "exclusive lock state missing: {report}"
+    );
+
+    // Locking an already-locked row is idempotent.
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_EXCLUSIVE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    assert!(
+        sidecar
+            .reported()
+            .contains("set_pos_state row=2 locked=true deleted=false")
+    );
+
+    // SQL_LOCK_NO_CHANGE keeps the existing lock.
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert!(
+        sidecar
+            .reported()
+            .contains("set_pos_state row=2 locked=true deleted=false")
+    );
+
+    // UNLOCK releases it; unlocking an unlocked row is idempotent.
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_UNLOCK as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    let report = sidecar.reported();
+    assert!(
+        report.contains("set_pos row=2 operation=1 lock_type=2"),
+        "position + unlock request missing: {report}"
+    );
+    assert!(
+        report.contains("set_pos_state row=2 locked=false deleted=false"),
+        "unlock state missing: {report}"
+    );
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_UNLOCK as SQLUSMALLINT
+        ),
+        SQL_SUCCESS
+    );
+    assert!(
+        sidecar
+            .reported()
+            .contains("set_pos_state row=2 locked=false deleted=false")
+    );
+
+    // The lock state is per snapshot: closing and re-executing starts
+    // unlocked.
+    assert_eq!(
+        close_cursor(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_FIRST, 0), SQL_SUCCESS);
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS
+    );
+    assert!(
+        sidecar
+            .reported()
+            .contains("set_pos_state row=2 locked=false deleted=false"),
+        "a new snapshot must not inherit the old lock: {}",
+        sidecar.reported()
+    );
+
+    // SQL_POSITION without a lock change stays host-local.
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS
+    );
+    let report = sidecar.reported();
+    assert!(
+        !report.contains("request set_pos"),
+        "SQL_POSITION alone must not cross the wire: {report}"
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 1));
+
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_position_with_lock_preserves_rowset_status() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    set_rowset_size(stmt, 2);
+    let mut data = [0u8; 8];
+    let mut indicators = [0 as SQLLEN; 2];
+    assert_eq!(
+        bind_char(stmt, data.as_mut_ptr(), 4, indicators.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut status = [SQL_ROW_NOROW; 2];
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_STATUS_PTR,
+            status.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_text_query(stmt), SQL_SUCCESS);
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_FIRST, 0),
+        SQL_SUCCESS_WITH_INFO,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS_WITH_INFO, SQL_ROW_SUCCESS]);
+
+    // Locking a row with a warning status leaves the whole status array
+    // untouched (SQL_POSITION never writes the status array).
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_EXCLUSIVE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS_WITH_INFO, SQL_ROW_SUCCESS]);
+    assert!(
+        sidecar
+            .reported()
+            .contains("set_pos_state row=1 locked=true deleted=false")
+    );
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_UNLOCK as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS_WITH_INFO, SQL_ROW_SUCCESS]);
+    assert!(
+        sidecar
+            .reported()
+            .contains("set_pos_state row=1 locked=false deleted=false")
+    );
+
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_lock_applies_with_update_refresh_and_delete() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    set_rowset_size(stmt, 2);
+    let mut data = [0i32; 2];
+    let mut indicators = [0 as SQLLEN; 2];
+    assert_eq!(
+        bind_slong(stmt, data.as_mut_ptr(), indicators.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut status = [SQL_ROW_NOROW; 2];
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_STATUS_PTR,
+            status.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_FIRST, 0), SQL_SUCCESS);
+
+    // UPDATE + EXCLUSIVE locks after the update.
+    clear_report(&sidecar);
+    data[0] = 11;
+    indicators[0] = 4;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_EXCLUSIVE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_UPDATED, SQL_ROW_SUCCESS]);
+    let report = sidecar.reported();
+    assert!(report.contains("set_pos row=1 operation=3 lock_type=1"));
+    assert!(report.contains("set_pos_state row=1 locked=true deleted=false"));
+
+    // REFRESH + UNLOCK refreshes and then unlocks.
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_UNLOCK as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    assert_eq!(data[0], 11);
+    let report = sidecar.reported();
+    assert!(report.contains("set_pos row=1 operation=2 lock_type=2"));
+    assert!(report.contains("set_pos_state row=1 locked=false deleted=false"));
+
+    // UPDATE + UNLOCK on an unlocked row is accepted and leaves it unlocked.
+    clear_report(&sidecar);
+    data[1] = 22;
+    indicators[1] = 4;
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_UNLOCK as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_UPDATED]);
+    let report = sidecar.reported();
+    assert!(report.contains("set_pos row=2 operation=3 lock_type=2"));
+    assert!(report.contains("set_pos_state row=2 locked=false deleted=false"));
+
+    // REFRESH + EXCLUSIVE locks after the refresh.
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_EXCLUSIVE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    assert_eq!(data[1], 22);
+    assert!(
+        sidecar
+            .reported()
+            .contains("set_pos_state row=2 locked=true deleted=false")
+    );
+
+    // DELETE removes the row and clears its lock.
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_DELETE as SQLUSMALLINT,
+            SQL_LOCK_EXCLUSIVE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_DELETED]);
+    let report = sidecar.reported();
+    assert!(report.contains("set_pos row=2 operation=4 lock_type=1"));
+    assert!(report.contains("set_pos_state row=2 locked=false deleted=true"));
+
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_lock_on_deleted_or_out_of_range_row_is_hy109() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    set_rowset_size(stmt, 2);
+    let mut data = [0i32; 2];
+    let mut indicators = [0 as SQLLEN; 2];
+    assert_eq!(
+        bind_slong(stmt, data.as_mut_ptr(), indicators.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut status = [SQL_ROW_NOROW; 2];
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_STATUS_PTR,
+            status.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_FIRST, 0), SQL_SUCCESS);
+
+    // RowNumber 0 with SQL_POSITION is HY109 even with a lock type.
+    assert_eq!(
+        set_pos(
+            stmt,
+            0,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_EXCLUSIVE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY109", "position zero with lock");
+
+    // A row beyond the rowset is HY107.
+    assert_eq!(
+        set_pos(
+            stmt,
+            3,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_EXCLUSIVE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY107", "lock row beyond rowset");
+
+    // Delete row 2, then try to lock it: HY109 and status SQL_ROW_ERROR, with
+    // no request reaching the sidecar.
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_DELETE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS
+    );
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_EXCLUSIVE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY109", "lock deleted row");
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_ERROR]);
+    assert!(
+        !sidecar.reported().contains("request set_pos"),
+        "a deleted target must fail before the wire: {}",
+        sidecar.reported()
+    );
+
+    // A rowset element past the snapshot end (SQL_ROW_NOROW) is also HY109.
+    set_rowset_size(stmt, 2);
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 6),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_NOROW]);
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_EXCLUSIVE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY109", "lock row past snapshot");
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_ERROR]);
+    assert!(!sidecar.reported().contains("request set_pos"));
+
+    teardown(env, dbc, stmt);
+}
+
+// ---- SQLSetPos cross-page UPDATE follow-up REFRESH failures ---------------
+
+#[allow(clippy::type_complexity)]
+fn cross_page_update_setup(dbc: SQLHDBC) -> (SQLHSTMT, Vec<i32>, Vec<SQLLEN>, Vec<SQLUSMALLINT>) {
+    let stmt = statement(dbc);
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    set_rowset_size(stmt, 600);
+    let mut data = vec![0i32; 600];
+    let mut indicators = vec![0 as SQLLEN; 600];
+    assert_eq!(
+        bind_slong(stmt, data.as_mut_ptr(), indicators.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut status = vec![SQL_ROW_NOROW; 600];
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_STATUS_PTR,
+            status.as_mut_ptr().cast::<c_void>(),
+        ),
+        SQL_SUCCESS
+    );
+    let mut query = b"select n from many_rows\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_NEXT, 0),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(data[0], 1);
+    assert_eq!(data[1], 2);
+    assert_eq!(data[599], 600);
+    (stmt, data, indicators, status)
+}
+
+fn cross_page_update(sidecar: &SidecarConfig) -> (SQLHENV, SQLHDBC, SQLHSTMT, Vec<SQLUSMALLINT>) {
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt, mut data, mut indicators, status) = cross_page_update_setup(dbc);
+    data[1] = 42;
+    indicators[1] = 4;
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_ERROR,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status[0], SQL_ROW_SUCCESS);
+    assert_eq!(status[1], SQL_ROW_ERROR);
+    let report = sidecar.reported();
+    assert!(
+        report.contains("set_pos row=2 operation=3 lock_type=0"),
+        "the first UPDATE request was not sent: {report}"
+    );
+    (env, dbc, stmt, status)
+}
+
+fn assert_follow_up_refresh_requested(sidecar: &SidecarConfig) {
+    let report = sidecar.reported();
+    assert!(
+        report.contains("set_pos row=2 operation=2 lock_type=0"),
+        "the follow-up REFRESH request was not sent: {report}"
+    );
+}
+
+#[test]
+fn set_pos_cross_page_update_follow_up_empty_page_is_hy000() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    sidecar.set_env("MOCK_SIDECAR_SET_POS_REFRESH_FAIL", "empty-page");
+    let (env, dbc, stmt, _) = cross_page_update(&sidecar);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "empty refresh page");
+    assert_follow_up_refresh_requested(&sidecar);
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_cross_page_update_follow_up_no_data_is_hy109() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    sidecar.set_env("MOCK_SIDECAR_SET_POS_REFRESH_FAIL", "no-data");
+    let (env, dbc, stmt, _) = cross_page_update(&sidecar);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY109", "no-data refresh reply");
+    assert_follow_up_refresh_requested(&sidecar);
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_cross_page_update_follow_up_error_maps_sqlstate() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    sidecar.set_env("MOCK_SIDECAR_SET_POS_REFRESH_FAIL", "error");
+    sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "40001");
+    sidecar.set_env("MOCK_SIDECAR_MESSAGE", "set_pos refresh failed");
+    let (env, dbc, stmt, _) = cross_page_update(&sidecar);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "40001", "error refresh reply");
+    assert_follow_up_refresh_requested(&sidecar);
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_cross_page_update_follow_up_unexpected_reply_is_hy000() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    sidecar.set_env("MOCK_SIDECAR_SET_POS_REFRESH_FAIL", "unexpected");
+    let (env, dbc, stmt, _) = cross_page_update(&sidecar);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "unexpected refresh reply");
+    assert_follow_up_refresh_requested(&sidecar);
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_cross_page_update_follow_up_cursor_closed_is_hy010() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    sidecar.set_env("MOCK_SIDECAR_SET_POS_REFRESH_FAIL", "cursor-closed");
+    let (env, dbc, stmt, _) = cross_page_update(&sidecar);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY010",
+        "closed cursor refresh reply",
+    );
+    assert_follow_up_refresh_requested(&sidecar);
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_cross_page_update_follow_up_transport_is_08s01() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    sidecar.set_env("MOCK_SIDECAR_SET_POS_REFRESH_FAIL", "transport");
+    let env = alloc_env();
+    let pid = sidecar.read_pid();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt, mut data, mut indicators, status) = cross_page_update_setup(dbc);
+    data[1] = 42;
+    indicators[1] = 4;
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_ERROR,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status[1], SQL_ROW_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "08S01", "transport refresh failure");
+    assert!(
+        process_exited(pid),
+        "a transport failure on the follow-up refresh must leave the sidecar exited"
+    );
+    let report = sidecar.reported();
+    assert!(report.contains("set_pos row=2 operation=3 lock_type=0"));
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_cross_page_update_follow_up_timeout_is_hyt00() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    sidecar.set_env("MOCK_SIDECAR_SET_POS_REFRESH_FAIL", "hang");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt, mut data, mut indicators, status) = cross_page_update_setup(dbc);
+    assert_eq!(set_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 1), SQL_SUCCESS);
+    data[1] = 42;
+    indicators[1] = 4;
+    let started = std::time::Instant::now();
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_ERROR,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "the follow-up refresh took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(status[1], SQL_ROW_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYT00", "timeout refresh failure");
+    assert_follow_up_refresh_requested(&sidecar);
     teardown(env, dbc, stmt);
 }
 

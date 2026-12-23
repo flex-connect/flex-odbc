@@ -1111,13 +1111,18 @@ advertisable; a hello entry for one is ignored:
 - **Host ABI properties:** `SQL_MAX_CONCURRENT_ACTIVITIES`/
   `SQL_ACTIVE_STATEMENTS` (1; roadmap D17 one activity),
   `SQL_GETDATA_EXTENSIONS` (81; the host's `SQLGetData`).
-- **Cursor values** (ADR 0010 §8; all non-advertisable):
+- **Cursor values** (ADR 0010 §8; all non-advertisable; capability-gated
+  values and standard `SQL_CA1_*`/`SQL_CA2_CRC_*` constants updated by
+  `static-cursor-self-update-detection`):
   - bit-derived from `supports_static_cursor`/`supports_bookmarks`/
     `supports_set_pos`: `SQL_SCROLL_OPTIONS`, `SQL_SCROLL_CONCURRENCY`,
     `SQL_FETCH_DIRECTION`, `SQL_STATIC_CURSOR_ATTRIBUTES1`,
-    `SQL_STATIC_CURSOR_ATTRIBUTES2`;
-  - fixed host constants in `cursor_value`: `SQL_STATIC_SENSITIVITY`,
-    `SQL_ROW_UPDATES`, the four keyset/dynamic cursor-attribute InfoTypes
+    `SQL_STATIC_CURSOR_ATTRIBUTES2`, and `SQL_STATIC_SENSITIVITY`
+    (`SQL_SS_UPDATES | SQL_SS_DELETIONS` = `0x6` with static + positioned
+    updates) / `SQL_ROW_UPDATES` (`"Y"` with static + positioned updates,
+    else `"N"`);
+  - fixed host constants in `cursor_value`: the four keyset/dynamic
+    cursor-attribute InfoTypes
     (`SQL_KEYSET_CURSOR_ATTRIBUTES1/2`, `SQL_DYNAMIC_CURSOR_ATTRIBUTES1/2`),
     `SQL_CURSOR_COMMIT_BEHAVIOR`, `SQL_CURSOR_ROLLBACK_BEHAVIOR`;
   - `SQL_BOOKMARK_PERSISTENCE` (82), answered at the defined `Integer(0)`
