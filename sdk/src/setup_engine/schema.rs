@@ -303,4 +303,31 @@ mod tests {
             Schema::parse(r#"{"version":1,"groups":[{"name":"G","properties":[]}]}"#).unwrap();
         assert!(schema.groups[0].properties.is_empty());
     }
+
+    #[test]
+    fn ui_auth_is_an_enum_only_optional_control() {
+        let doc = property_doc(
+            r#"{"key":"AuthType","label":"Authentication","type":"enum","choices":["Anonymous","OAuth"],"default":"Anonymous","ui":"auth"}"#,
+        );
+        let schema = Schema::parse(&doc).unwrap();
+        let auth = schema.property("AuthType").unwrap();
+        assert_eq!(auth.ui.as_deref(), Some("auth"));
+        assert!(auth.is_ui_only());
+        assert!(!auth.required);
+
+        let unknown = error(&property_doc(
+            r#"{"key":"AuthType","label":"Authentication","type":"enum","choices":["Anonymous"],"ui":"other"}"#,
+        ));
+        assert!(unknown.contains("unknown ui"), "{unknown}");
+
+        let not_enum = error(&property_doc(
+            r#"{"key":"AuthType","label":"Authentication","type":"string","ui":"auth"}"#,
+        ));
+        assert!(not_enum.contains("cannot have ui"), "{not_enum}");
+
+        let required = error(&property_doc(
+            r#"{"key":"AuthType","label":"Authentication","type":"enum","choices":["Anonymous"],"required":true,"ui":"auth"}"#,
+        ));
+        assert!(required.contains("cannot be required"), "{required}");
+    }
 }

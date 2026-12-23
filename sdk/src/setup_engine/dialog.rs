@@ -24,7 +24,7 @@ use crate::setup_engine::enumerate::{EnumerateOutcome, EnumerateScope};
 use crate::setup_engine::{dsn, schema};
 
 const PADDING: i32 = 8;
-const ROW_HEIGHT: i32 = 28;
+const ROW_HEIGHT: i32 = 33;
 
 /// The floor for the content-aware label column width.
 pub(crate) const MIN_LABEL_WIDTH: i32 = 40;
@@ -288,6 +288,9 @@ pub struct DialogModel {
     driver: String,
     dsn: String,
     values: BTreeMap<String, String>,
+    /// The selected authentication type. It is a dialog-only control: it is
+    /// never stored in `values`, tested, or persisted.
+    auth_type: String,
     secret_keys: Vec<String>,
     problems: Vec<PropertyProblem>,
     test_status: TestStatus,
@@ -303,6 +306,12 @@ pub struct DialogModel {
 impl DialogModel {
     /// Freeze the plan into an editable model.
     pub fn new(plan: &DialogPlan) -> Self {
+        let auth_property = plan
+            .schema
+            .groups
+            .iter()
+            .flat_map(|group| &group.properties)
+            .find(|property| property.ui.as_deref() == Some("auth"));
         let mut values = BTreeMap::new();
         for property in plan
             .schema
@@ -310,9 +319,40 @@ impl DialogModel {
             .iter()
             .flat_map(|group| &group.properties)
         {
-            if let Some(value) = lookup(&plan.values, &property.key) {
-                values.insert(property.key.clone(), value.to_owned());
+            if property.is_ui_only() {
+                continue;
             }
+            if let Some(value) = lookup(&plan.values, &property.key) {
+                let value = if property.key.eq_ignore_ascii_case("Trusted_Connection") {
+                    if truthy(value) {
+                        "true".to_owned()
+                    } else if falsey(value) {
+                        "false".to_owned()
+                    } else {
+                        value.to_owned()
+                    }
+                } else {
+                    value.to_owned()
+                };
+                values.insert(property.key.clone(), value);
+            }
+        }
+        let auth_type = auth_property
+            .and_then(|property| {
+                infer_auth_type(&plan.values)
+                    .and_then(|kind| choice_for_auth_type(property, kind))
+                    .or_else(|| lookup(&plan.values, &property.key).map(str::to_owned))
+                    .or_else(|| match &property.default {
+                        Some(schema::PropertyValue::String(value)) => Some(value.clone()),
+                        _ => None,
+                    })
+                    .or_else(|| property.choices.first().cloned())
+            })
+            .unwrap_or_default();
+        if auth_type_kind(&auth_type) == Some(AuthType::Kerberos)
+            && lookup(&values, "Trusted_Connection").is_none()
+        {
+            values.insert("Trusted_Connection".to_owned(), "true".to_owned());
         }
         Self {
             mode: plan.mode,
@@ -321,6 +361,7 @@ impl DialogModel {
             driver: plan.driver.clone(),
             dsn: plan.dsn.clone().unwrap_or_default(),
             values,
+            auth_type,
             secret_keys: plan.secret_keys.clone(),
             problems: Vec::new(),
             test_status: TestStatus::Idle,
@@ -349,6 +390,7 @@ impl DialogModel {
                 fields: group
                     .properties
                     .iter()
+                    .filter(|property| self.field_visible(property))
                     .map(|property| self.field(property))
                     .collect(),
             })
@@ -356,28 +398,26 @@ impl DialogModel {
     }
 
     fn field(&self, property: &schema::Property) -> DialogField {
-        let value = lookup(&self.values, &property.key);
+        let value = if self.is_auth_key(&property.key) {
+            Some(self.auth_type.as_str())
+        } else {
+            lookup(&self.values, &property.key)
+        };
         let (text, checked) = match property.kind {
             schema::PropertyType::Bool => (String::new(), value.map(parse_bool).unwrap_or(false)),
             _ => (value.unwrap_or("").to_owned(), false),
         };
+        let required = self.field_required(property);
         DialogField {
             key: property.key.clone(),
             label: if property.kind == schema::PropertyType::Bool {
                 property.label.clone()
-            } else if property.required {
-                format!("{} *:", property.label)
             } else {
                 format!("{}:", property.label)
             },
             kind: property.kind,
-            required: property.required,
-            disabled: self.required_only
-                && !property.required
-                && !self
-                    .editable_keys
-                    .iter()
-                    .any(|key| key.eq_ignore_ascii_case(&property.key)),
+            required,
+            disabled: self.field_disabled(property),
             secret: property.is_secret() || schema::is_password_property(property),
             choices: if property.kind == schema::PropertyType::Enum {
                 property.choices.clone()
@@ -388,6 +428,111 @@ impl DialogModel {
             text,
             checked,
         }
+    }
+
+    /// The selected authentication type choice, or empty when the schema has
+    /// no authentication control.
+    pub fn auth_type(&self) -> &str {
+        &self.auth_type
+    }
+
+    fn auth_property(&self) -> Option<&schema::Property> {
+        self.schema
+            .groups
+            .iter()
+            .flat_map(|group| &group.properties)
+            .find(|property| property.ui.as_deref() == Some("auth"))
+    }
+
+    fn is_auth_key(&self, key: &str) -> bool {
+        self.auth_property()
+            .is_some_and(|property| property.key.eq_ignore_ascii_case(key))
+    }
+
+    fn is_ui_only_key(&self, key: &str) -> bool {
+        self.schema
+            .property(key)
+            .is_some_and(|property| property.is_ui_only())
+    }
+
+    fn auth_kind(&self) -> AuthType {
+        auth_type_kind(&self.auth_type).unwrap_or(AuthType::Anonymous)
+    }
+
+    fn field_visible(&self, property: &schema::Property) -> bool {
+        if property.is_ui_only() {
+            return true;
+        }
+        if self.auth_property().is_none() {
+            return true;
+        }
+        if is_credential_key(&property.key) {
+            return credential_visible(self.auth_kind(), &property.key);
+        }
+        true
+    }
+
+    fn field_required(&self, property: &schema::Property) -> bool {
+        property.required || (!property.is_ui_only() && self.credential_required(&property.key))
+    }
+
+    fn field_disabled(&self, property: &schema::Property) -> bool {
+        if !self.required_only {
+            return false;
+        }
+        if property.is_ui_only() {
+            return false;
+        }
+        if self.auth_property().is_some() && is_credential_key(&property.key) {
+            return !self.field_visible(property);
+        }
+        if property.required
+            || self.credential_required(&property.key)
+            || self
+                .editable_keys
+                .iter()
+                .any(|key| key.eq_ignore_ascii_case(&property.key))
+        {
+            return false;
+        }
+        true
+    }
+
+    fn credential_required(&self, key: &str) -> bool {
+        if self.auth_property().is_none() {
+            return false;
+        }
+        let matches = |keys: &[&str]| {
+            keys.iter()
+                .any(|candidate| key.eq_ignore_ascii_case(candidate))
+        };
+        match self.auth_kind() {
+            AuthType::Anonymous => false,
+            AuthType::UserPassword => matches(&["UID", "PWD"]),
+            AuthType::Kerberos => matches(&["Trusted_Connection"]),
+            AuthType::AccessToken => matches(&["AccessToken"]),
+            AuthType::OAuth2 => false,
+        }
+    }
+
+    /// The values the dialog would test or submit: declared, visible, and
+    /// without the UI-only authentication selector or hidden credentials.
+    fn visible_values(&self) -> BTreeMap<String, String> {
+        let mut visible = BTreeMap::new();
+        for property in self
+            .schema
+            .groups
+            .iter()
+            .flat_map(|group| &group.properties)
+        {
+            if property.is_ui_only() || !self.field_visible(property) {
+                continue;
+            }
+            if let Some(value) = lookup(&self.values, &property.key) {
+                visible.insert(property.key.clone(), value.to_owned());
+            }
+        }
+        visible
     }
 
     pub fn active_tab(&self) -> usize {
@@ -433,7 +578,14 @@ impl DialogModel {
 
     /// Replace a declared value; an undeclared key is a no-op.
     pub fn set_text(&mut self, key: &str, text: &str) {
+        if self.is_auth_key(key) {
+            self.set_auth_type(text);
+            return;
+        }
         if let Some(declared) = self.declared_key(key) {
+            if self.is_ui_only_key(&declared) {
+                return;
+            }
             self.values.insert(declared, text.to_owned());
         }
     }
@@ -441,6 +593,9 @@ impl DialogModel {
     /// Store `"true"`/`"false"` for a declared key; an undeclared key is a no-op.
     pub fn set_checked(&mut self, key: &str, checked: bool) {
         if let Some(declared) = self.declared_key(key) {
+            if self.is_ui_only_key(&declared) {
+                return;
+            }
             self.values
                 .insert(declared, if checked { "true" } else { "false" }.to_owned());
         }
@@ -448,8 +603,25 @@ impl DialogModel {
 
     /// Store a choice verbatim for a declared key; an undeclared key is a no-op.
     pub fn set_choice(&mut self, key: &str, choice: &str) {
+        if self.is_auth_key(key) {
+            self.set_auth_type(choice);
+            return;
+        }
         if let Some(declared) = self.declared_key(key) {
+            if self.is_ui_only_key(&declared) {
+                return;
+            }
             self.values.insert(declared, choice.to_owned());
+        }
+    }
+
+    fn set_auth_type(&mut self, choice: &str) {
+        self.auth_type = choice.to_owned();
+        if auth_type_kind(choice) == Some(AuthType::Kerberos)
+            && lookup(&self.values, "Trusted_Connection").is_none()
+        {
+            self.values
+                .insert("Trusted_Connection".to_owned(), "true".to_owned());
         }
     }
 
@@ -508,7 +680,7 @@ impl DialogModel {
             mode: self.mode,
             driver: self.driver.clone(),
             dsn: (self.policy.name_field != NameField::Absent).then(|| self.dsn.clone()),
-            values: self.values.clone(),
+            values: self.visible_values(),
             secret_keys: self.secret_keys.clone(),
         };
         self.test_status = match tester.test(&request) {
@@ -579,7 +751,7 @@ impl DialogModel {
         }
         let request = EnumerateRequest {
             driver: self.driver.clone(),
-            values: self.values.clone(),
+            values: self.visible_values(),
             secret_keys: self.secret_keys.clone(),
             scope,
         };
@@ -616,11 +788,12 @@ impl DialogModel {
         let dsn = (self.policy.name_field != NameField::Absent).then(|| self.dsn.clone());
         Some(DialogOutcome::Submit {
             dsn,
-            values: self.values.clone(),
+            values: self.visible_values(),
         })
     }
 
-    /// The DSN-name rule for an editable name, then the schema validation.
+    /// The DSN-name rule for an editable name, then the schema validation and
+    /// the authentication-type requirements.
     fn validation_problems(&self) -> Vec<PropertyProblem> {
         let mut problems = Vec::new();
         if self.name_editable() {
@@ -638,7 +811,58 @@ impl DialogModel {
                 ));
             }
         }
-        problems.extend(engine::validate_values(&self.schema, &self.values));
+        let visible = self.visible_values();
+        problems.extend(engine::validate_values(&self.schema, &visible));
+        problems.extend(self.auth_validation_problems());
+        problems
+    }
+
+    fn auth_validation_problems(&self) -> Vec<PropertyProblem> {
+        let Some(property) = self.auth_property() else {
+            return Vec::new();
+        };
+        let mut problems = Vec::new();
+        if !property
+            .choices
+            .iter()
+            .any(|choice| choice == &self.auth_type)
+        {
+            problems.push(PropertyProblem::new(
+                &property.key,
+                ProblemKind::NotAChoice,
+                format!("{} has an invalid value", property.key),
+            ));
+            return problems;
+        }
+        let require = |problems: &mut Vec<PropertyProblem>, key: &str, message: &str| {
+            if lookup(&self.values, key).is_none_or(is_blank) {
+                problems.push(PropertyProblem::new(
+                    key,
+                    ProblemKind::MissingRequired,
+                    message,
+                ));
+            }
+        };
+        match self.auth_kind() {
+            AuthType::Anonymous => {}
+            AuthType::UserPassword => {
+                require(&mut problems, "UID", "User is required");
+                require(&mut problems, "PWD", "Password is required");
+            }
+            AuthType::Kerberos => {
+                if !lookup(&self.values, "Trusted_Connection").is_some_and(truthy) {
+                    problems.push(PropertyProblem::new(
+                        "Trusted_Connection",
+                        ProblemKind::MissingRequired,
+                        "Integrated security must be enabled for Kerberos",
+                    ));
+                }
+            }
+            AuthType::AccessToken => {
+                require(&mut problems, "AccessToken", "Access token is required")
+            }
+            AuthType::OAuth2 => {}
+        }
         problems
     }
 
@@ -677,6 +901,9 @@ impl DialogModel {
         let mut y = PADDING;
         if let Some(group) = self.schema.groups.get(self.active_tab) {
             for property in &group.properties {
+                if !self.field_visible(property) {
+                    continue;
+                }
                 rows.push((property.key.clone(), y, ROW_HEIGHT));
                 y += ROW_HEIGHT;
             }
@@ -724,8 +951,130 @@ fn lookup<'a>(values: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str
         .map(|(_, value)| value.as_str())
 }
 
+/// The authentication families the dialog's UI-only selector can drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthType {
+    Anonymous,
+    UserPassword,
+    Kerberos,
+    AccessToken,
+    OAuth2,
+}
+
+fn normalize_choice(choice: &str) -> String {
+    choice
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .map(|character| character.to_ascii_lowercase())
+        .collect()
+}
+
+fn auth_type_kind(choice: &str) -> Option<AuthType> {
+    match normalize_choice(choice).as_str() {
+        "anonymous" | "none" | "noauth" => Some(AuthType::Anonymous),
+        "userpassword" | "usernamepassword" | "basic" | "password" => Some(AuthType::UserPassword),
+        "kerberos" | "integrated" | "integratedsecurity" | "windows" => Some(AuthType::Kerberos),
+        "accesstoken" | "bearer" | "token" => Some(AuthType::AccessToken),
+        "oauth" | "oauth2" => Some(AuthType::OAuth2),
+        _ => None,
+    }
+}
+
+fn choice_for_auth_type(property: &schema::Property, auth: AuthType) -> Option<String> {
+    property
+        .choices
+        .iter()
+        .find(|choice| auth_type_kind(choice) == Some(auth))
+        .cloned()
+}
+
+const CREDENTIAL_KEYS: [&str; 16] = [
+    "UID",
+    "PWD",
+    "Trusted_Connection",
+    "Integrated Security",
+    "AccessToken",
+    "ApiKey",
+    "ApiKeyName",
+    "OAuth2AccessToken",
+    "OAuth2RefreshToken",
+    "OAuth2ClientSecret",
+    "OAuth2Proxy",
+    "CertificateThumbprint",
+    "CertificateStore",
+    "CertificateFile",
+    "CertificateKeyFile",
+    "CertificatePassword",
+];
+
+fn is_credential_key(key: &str) -> bool {
+    CREDENTIAL_KEYS
+        .iter()
+        .any(|credential| key.eq_ignore_ascii_case(credential))
+}
+
+fn credential_visible(auth: AuthType, key: &str) -> bool {
+    let matches = |keys: &[&str]| {
+        keys.iter()
+            .any(|candidate| key.eq_ignore_ascii_case(candidate))
+    };
+    match auth {
+        AuthType::Anonymous => false,
+        AuthType::UserPassword => matches(&["UID", "PWD"]),
+        AuthType::Kerberos => matches(&["Trusted_Connection", "Integrated Security"]),
+        AuthType::AccessToken => matches(&["AccessToken"]),
+        AuthType::OAuth2 => false,
+    }
+}
+
+/// Infer the selector from credential values already present in the plan.
+/// The selector itself is never stored, so an existing DSN is reopened on the
+/// family its stored credentials imply.
+fn infer_auth_type(values: &BTreeMap<String, String>) -> Option<AuthType> {
+    let non_blank = |key: &str| lookup(values, key).is_some_and(|value| !is_blank(value));
+    if lookup(values, "Trusted_Connection").is_some_and(truthy)
+        || lookup(values, "Integrated Security").is_some_and(truthy)
+    {
+        return Some(AuthType::Kerberos);
+    }
+    if [
+        "OAuth2AccessToken",
+        "OAuth2RefreshToken",
+        "OAuth2ClientSecret",
+        "OAuth2Proxy",
+    ]
+    .iter()
+    .any(|key| non_blank(key))
+    {
+        return Some(AuthType::OAuth2);
+    }
+    if non_blank("AccessToken") {
+        return Some(AuthType::AccessToken);
+    }
+    match (non_blank("UID"), non_blank("PWD")) {
+        // Username-only is no longer offered; keep a stored UID visible by
+        // opening the DSN on the user/password family.
+        (true, _) => Some(AuthType::UserPassword),
+        _ => None,
+    }
+}
+
+fn truthy(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "true" | "yes" | "sspi" | "1"
+    )
+}
+
+fn falsey(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "false" | "no" | "0" | ""
+    )
+}
+
 fn parse_bool(value: &str) -> bool {
-    value.trim().eq_ignore_ascii_case("true")
+    truthy(value)
 }
 
 fn is_blank(value: &str) -> bool {
@@ -863,6 +1212,8 @@ mod win32 {
     const WM_CTLCOLORSTATIC: u32 = 0x0138;
 
     const BN_CLICKED: u32 = 0;
+    #[cfg(test)]
+    const CBN_SELCHANGE: u32 = 1;
     const EN_CHANGE: u32 = 0x0300;
 
     const BM_GETCHECK: u32 = 0x00F0;
@@ -935,13 +1286,22 @@ mod win32 {
     const STATUS_ID: i32 = 5;
     const FIELD_ID_BASE: i32 = 100;
 
-    const WINDOW_WIDTH: i32 = 400;
+    const WINDOW_WIDTH: i32 = 500;
+    // Fixed client height: with the dialog frame this is ~590 physical px at
+    // 150% scaling, the height the eight-field layout needs. Keeping it
+    // constant means changing auth type or status text never resizes the
+    // window; the field page absorbs the difference.
+    const WINDOW_CLIENT_HEIGHT: i32 = 354;
     const MARGIN: i32 = 8;
     const SECTION_GAP: i32 = MARGIN;
     const TAB_HEIGHT: i32 = 38;
     const NAME_HEIGHT: i32 = 34;
     const CONTROL_HEIGHT: i32 = 24;
-    const MAX_FIELD_PAGE_HEIGHT: i32 = 240;
+    // A CBS_DROPDOWNLIST combo's closed window is its selection field plus
+    // the frame, which adds 6 logical px at 96 DPI. Size the selection field
+    // so the closed combo matches CONTROL_HEIGHT and the edit controls.
+    const COMBO_FRAME_HEIGHT: i32 = 6;
+    const COMBO_SELECTION_HEIGHT: i32 = CONTROL_HEIGHT - COMBO_FRAME_HEIGHT;
     const COMBO_VISIBLE_ITEMS: i32 = 6;
     const MAX_STATUS_LINES: i32 = 6;
     const SCROLL_WIDTH: i32 = 16;
@@ -1488,7 +1848,7 @@ mod win32 {
         record_hinstance(hinstance);
         let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
         let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-        let client_height = initial_client_height(&state, WINDOW_WIDTH);
+        let client_height = initial_client_height();
         // SAFETY: `RECT` is plain-old data and zero is a valid bit pattern.
         let mut window_rect = RECT {
             left: 0,
@@ -1929,9 +2289,14 @@ mod win32 {
     }
 
     fn clamp_status_height(needed: i32, line_height: i32, max_status_height: i32) -> i32 {
+        // The status edit has a 1px border on each side; keep at least one
+        // full line of client text visible even when the measured line height
+        // is smaller than the shared control height.
+        let minimum = CONTROL_HEIGHT.max(line_height + 2);
         needed
-            .max(line_height)
-            .min(max_status_height.max(line_height))
+            .saturating_add(2)
+            .max(minimum)
+            .min(max_status_height.max(minimum))
     }
 
     fn compute_layout(
@@ -1942,7 +2307,7 @@ mod win32 {
     ) -> Layout {
         let line_height = measure.line_height;
         let max_status_height = MAX_STATUS_LINES * line_height;
-        let (tabs_len, name_present, content_height, test_text, labels) = {
+        let (tabs_len, name_present, test_text, labels) = {
             let model = state.model.borrow();
             let tabs = model.tabs();
             let active_fields = tabs
@@ -1961,7 +2326,6 @@ mod win32 {
             (
                 tabs.len(),
                 model.name_present(),
-                model.layout().1,
                 test_status_display_text(&model),
                 labels,
             )
@@ -1978,15 +2342,18 @@ mod win32 {
         } else {
             page_top
         };
-        let field_page = content_height.clamp(0, MAX_FIELD_PAGE_HEIGHT);
         let status_width = (width - 2 * MARGIN).max(0);
         let text_width = (status_width - 4).max(1);
-        let status_top = field_top + field_page + SECTION_GAP;
         let status_needed_height = measure.wrapped_height(&test_text, text_width);
         let status_height =
             clamp_status_height(status_needed_height, line_height, max_status_height);
-        let button_y = status_top + status_height + SECTION_GAP;
-        let client_height = button_y + CONTROL_HEIGHT + MARGIN;
+        let client_height = WINDOW_CLIENT_HEIGHT;
+        let button_y = client_height - MARGIN - CONTROL_HEIGHT;
+        let status_top = button_y - SECTION_GAP - status_height;
+        // The field page fills the space between the fixed top rows and the
+        // bottom-anchored status/button rows. Content taller than the page
+        // scrolls; shorter content leaves the space empty.
+        let field_page = (status_top - SECTION_GAP - field_top).max(0);
         Layout {
             tabs_len,
             tab_height,
@@ -2064,12 +2431,8 @@ mod win32 {
         }
     }
 
-    fn initial_client_height(state: &DialogState<'_>, width: i32) -> i32 {
-        ensure_font(state);
-        // SAFETY: the font is live or null.
-        let measure = unsafe { TextMeasure::new(state.font.get()) };
-        let item_height = measure.line_height + 2;
-        compute_layout(state, width, &measure, item_height).client_height
+    fn initial_client_height() -> i32 {
+        WINDOW_CLIENT_HEIGHT
     }
 
     // SAFETY: the caller passes a live window and a `state` that owns the
@@ -2359,7 +2722,12 @@ mod win32 {
                 // SAFETY: `input` is the live combo box; wParam -1 sets the
                 // selection field height after the font is applied.
                 unsafe {
-                    SendMessageW(input, CB_SETITEMHEIGHT, usize::MAX, CONTROL_HEIGHT as isize);
+                    SendMessageW(
+                        input,
+                        CB_SETITEMHEIGHT,
+                        usize::MAX,
+                        COMBO_SELECTION_HEIGHT as isize,
+                    );
                 }
             }
             if field.disabled {
@@ -2640,7 +3008,7 @@ mod win32 {
                 continue;
             };
             let row_top = field_top + y - offset;
-            let visible = row_top + height > field_top && row_top < field_top + page;
+            let visible = row_top >= field_top && row_top + height <= field_top + page;
             show_window(control.label, SW_SHOW);
             show_window(control.input, SW_SHOW);
             let control_y = if visible { row_top } else { OFFSCREEN_Y };
@@ -2661,17 +3029,17 @@ mod win32 {
                 );
                 let label_height = if control.kind == ControlKind::Dropdown {
                     // Resizing the combo resets the selection field height to
-                    // the font height, so restore the shared control height.
+                    // the font height, so restore the height that makes the
+                    // closed combo match CONTROL_HEIGHT.
                     SendMessageW(
                         control.input,
                         CB_SETITEMHEIGHT,
                         usize::MAX,
-                        CONTROL_HEIGHT as isize,
+                        COMBO_SELECTION_HEIGHT as isize,
                     );
-                    // The combo's window rect is its closed height (the
-                    // selection field plus its border), taller than
-                    // CONTROL_HEIGHT; match the label to it so the label is
-                    // vertically centered against the visible closed combo.
+                    // Read the closed combo height back so the label is
+                    // vertically centered against the visible combo even if
+                    // the frame differs from COMBO_FRAME_HEIGHT.
                     let mut rect: RECT = std::mem::zeroed();
                     GetWindowRect(control.input, &mut rect);
                     (rect.bottom - rect.top).max(CONTROL_HEIGHT)
@@ -2976,9 +3344,30 @@ mod win32 {
                     .iter()
                     .position(|control| control.id == id);
                 if let Some(index) = index {
+                    let key = {
+                        let controls = state.controls.borrow();
+                        controls.get(index).map(|control| control.key.clone())
+                    };
+                    let Some(key) = key else {
+                        return;
+                    };
+                    let is_auth = state.model.borrow().is_auth_key(&key);
+                    let before = state.model.borrow().auth_type().to_owned();
                     // SAFETY: the indexed control is live and owned by `state`.
                     unsafe {
                         sync_control(state, index);
+                    }
+                    if is_auth {
+                        let after = state.model.borrow().auth_type().to_owned();
+                        if after != before {
+                            // SAFETY: `hwnd` is live and `state` owns the
+                            // controls; rebuilding replaces them with the
+                            // fields the new authentication type shows.
+                            unsafe {
+                                rebuild_fields(hwnd, state);
+                                focus_auth_control(state);
+                            }
+                        }
                     }
                 }
             }
@@ -3087,6 +3476,24 @@ mod win32 {
             // SAFETY: the name edit is a live child window.
             let text = unsafe { window_text(name_edit) };
             state.model.borrow_mut().set_dsn(&text);
+        }
+    }
+
+    /// Move focus to the authentication dropdown after a rebuild.
+    fn focus_auth_control(state: &DialogState<'_>) {
+        let input = {
+            let controls = state.controls.borrow();
+            let model = state.model.borrow();
+            controls
+                .iter()
+                .find(|control| model.is_auth_key(&control.key))
+                .map(|control| control.input)
+        };
+        if let Some(input) = input {
+            // SAFETY: the input is a live child of the dialog window.
+            unsafe {
+                SetFocus(input);
+            }
         }
     }
 
@@ -3293,7 +3700,8 @@ mod win32 {
         };
         let field_top = state.field_top.get();
         let row_top = field_top + y - scroll_offset;
-        let visible = row_top + height > field_top && row_top < field_top + state.field_page.get();
+        let visible =
+            row_top >= field_top && row_top + height <= field_top + state.field_page.get();
         if !visible {
             let terminal = state.terminal.get();
             // SAFETY: the terminal button is a live child of the dialog window.
@@ -4559,7 +4967,7 @@ mod win32 {
                         client_height,
                         state.button_y.get() + CONTROL_HEIGHT + MARGIN
                     );
-                    assert_ne!(client_height, 560, "content-driven, not the fixed 560 px");
+                    assert_eq!(client_height, WINDOW_CLIENT_HEIGHT);
                     assert!(
                         !is_visible(state.scroll.get()),
                         "scrollbar hidden when content fits"
@@ -4585,14 +4993,14 @@ mod win32 {
                 700,
                 |hwnd, _state| client_size(hwnd).1,
             );
-            assert!(
-                short_height < shipped_height,
-                "fewer fields produce a shorter window"
+            assert_eq!(
+                short_height, shipped_height,
+                "fewer fields keep the fixed window height"
             );
         }
 
         #[test]
-        fn tall_schema_scrolls_with_content_driven_layout() {
+        fn tall_schema_scrolls_in_fixed_height_layout() {
             let _reset = SeamReset::new();
             let mut properties = Vec::new();
             for index in 0..20 {
@@ -4614,15 +5022,17 @@ mod win32 {
                 "tall_schema",
                 700,
                 |hwnd, state| {
-                    const {
-                        assert!(
-                            MAX_FIELD_PAGE_HEIGHT >= 4 * ROW_HEIGHT
-                                && MAX_FIELD_PAGE_HEIGHT <= 10 * ROW_HEIGHT
-                        );
-                    }
                     let (_, content) = state.model.borrow().layout();
-                    assert!(content > MAX_FIELD_PAGE_HEIGHT);
-                    assert_eq!(state.field_page.get(), MAX_FIELD_PAGE_HEIGHT);
+                    let expected_page = WINDOW_CLIENT_HEIGHT
+                        - MARGIN
+                        - CONTROL_HEIGHT
+                        - SECTION_GAP
+                        - state.status_height.get()
+                        - SECTION_GAP
+                        - state.field_top.get();
+                    assert_eq!(client_size(hwnd).1, WINDOW_CLIENT_HEIGHT);
+                    assert!(content > expected_page);
+                    assert_eq!(state.field_page.get(), expected_page);
                     assert!(
                         is_visible(state.scroll.get()),
                         "scrollbar visible for tall content"
@@ -4661,7 +5071,7 @@ mod win32 {
                 &mut enumerator,
                 "combo_items",
                 700,
-                |_hwnd, state| {
+                |hwnd, state| {
                     let controls = state.controls.borrow().clone();
                     let combo = controls
                         .iter()
@@ -4675,7 +5085,13 @@ mod win32 {
                     let closed_height =
                         unsafe { SendMessageW(combo.input, CB_GETITEMHEIGHT, usize::MAX, 0) }
                             as i32;
-                    assert_eq!(closed_height, CONTROL_HEIGHT);
+                    assert_eq!(closed_height, COMBO_SELECTION_HEIGHT);
+                    let input_rect = relative_rect(hwnd, combo.input);
+                    assert_eq!(
+                        input_rect.bottom - input_rect.top,
+                        CONTROL_HEIGHT,
+                        "closed combo matches the edit control height"
+                    );
                     // A CBS_DROPDOWNLIST combo's window rect is its closed
                     // height; the drop-down list height is reported separately
                     // by CB_GETDROPPEDCONTROLRECT.
@@ -4877,9 +5293,14 @@ mod win32 {
                     click(hwnd, TEST_ID);
                     let line_height = state.line_height.get();
                     let short_height = state.status_height.get();
-                    assert_eq!(short_height, line_height, "short status is one line");
+                    assert_eq!(
+                        short_height, CONTROL_HEIGHT,
+                        "short status keeps the control height"
+                    );
                     let short_client = client_size(hwnd).1;
+                    let short_page = state.field_page.get();
                     assert_eq!(short_client, state.button_y.get() + CONTROL_HEIGHT + MARGIN);
+                    assert_eq!(short_client, WINDOW_CLIENT_HEIGHT);
                     let status_rect = relative_rect(hwnd, status);
                     assert_eq!(status_rect.top, state.status_top.get());
                     assert_eq!(status_rect.bottom, state.status_top.get() + short_height);
@@ -4892,8 +5313,12 @@ mod win32 {
                     assert_eq!(long_height, MAX_STATUS_LINES * line_height);
                     assert!(long_height > short_height);
                     let long_client = client_size(hwnd).1;
-                    assert!(long_client > short_client, "window grows with the status");
+                    assert_eq!(long_client, short_client, "window height stays fixed");
                     assert_eq!(long_client, state.button_y.get() + CONTROL_HEIGHT + MARGIN);
+                    assert!(
+                        state.field_page.get() < short_page,
+                        "growing status takes space from the field page"
+                    );
                     assert_ne!(style_of(status) & WS_VSCROLL, 0, "scrollable past the max");
                     let expected = format!("Connection failed: {long_message}");
                     assert_eq!(normalized_text(status), expected);
@@ -4940,12 +5365,13 @@ mod win32 {
                     let long_rect = relative_rect(hwnd, status);
                     assert_eq!(long_rect.bottom - long_rect.top, long_height);
                     let long_client = client_size(hwnd).1;
+                    let long_page = state.field_page.get();
 
                     click(hwnd, TEST_ID);
                     assert_eq!(normalized_text(status), "Connection succeeded.");
                     assert_eq!(
                         state.status_height.get(),
-                        line_height,
+                        CONTROL_HEIGHT,
                         "short status row shrinks back"
                     );
                     assert_eq!(
@@ -4955,11 +5381,13 @@ mod win32 {
                     );
                     let short_rect = relative_rect(hwnd, status);
                     assert_eq!(short_rect.top, state.status_top.get());
-                    assert_eq!(short_rect.bottom - short_rect.top, line_height);
+                    assert_eq!(short_rect.bottom - short_rect.top, CONTROL_HEIGHT);
                     let short_client = client_size(hwnd).1;
+                    assert_eq!(short_client, long_client, "window height stays fixed");
+                    assert_eq!(short_client, WINDOW_CLIENT_HEIGHT);
                     assert!(
-                        short_client < long_client,
-                        "window shrinks back with the status row"
+                        state.field_page.get() > long_page,
+                        "shrinking status returns space to the field page"
                     );
                     assert_eq!(short_client, state.button_y.get() + CONTROL_HEIGHT + MARGIN);
                 },
@@ -4989,11 +5417,15 @@ mod win32 {
                                 assert_eq!(input_height, CONTROL_HEIGHT);
                             }
                             ControlKind::Dropdown => {
+                                assert_eq!(
+                                    input_height, CONTROL_HEIGHT,
+                                    "closed combo matches the edit control height"
+                                );
                                 // SAFETY: the combo is a live child of hwnd.
                                 let closed = unsafe {
                                     SendMessageW(control.input, CB_GETITEMHEIGHT, usize::MAX, 0)
                                 } as i32;
-                                assert_eq!(closed, CONTROL_HEIGHT);
+                                assert_eq!(closed, COMBO_SELECTION_HEIGHT);
                                 assert_ne!(style & WS_BORDER, 0);
                                 assert_eq!(exstyle & WS_EX_CLIENTEDGE, 0);
                             }
@@ -5162,6 +5594,9 @@ mod win32 {
                     for control in &controls {
                         let rect = relative_rect(hwnd, control.input);
                         assert!(rect.left >= display.left && rect.right <= display.right);
+                        if rect.top < 0 {
+                            continue;
+                        }
                         assert!(rect.top >= display.top);
                         let bottom = if control.kind == ControlKind::Dropdown {
                             rect.top + CONTROL_HEIGHT
@@ -5183,15 +5618,73 @@ mod win32 {
                     }
                     let second_client = client_size(hwnd).1;
                     let second_page = state.field_page.get();
-                    assert!(second_page < first_page, "second tab has fewer fields");
-                    assert!(
-                        second_client < first_client,
-                        "window resized to the new content height"
+                    assert_eq!(state.model.borrow().active_tab(), 1);
+                    assert_eq!(
+                        second_page, first_page,
+                        "field page fills the fixed window height"
                     );
+                    assert_eq!(
+                        second_client, first_client,
+                        "window height stays fixed across tabs"
+                    );
+                    assert_eq!(second_client, WINDOW_CLIENT_HEIGHT);
                     assert_eq!(
                         second_client,
                         state.button_y.get() + CONTROL_HEIGHT + MARGIN
                     );
+                },
+            );
+        }
+
+        #[test]
+        fn auth_dropdown_rebuilds_credential_fields() {
+            let _reset = SeamReset::new();
+            let mut auth_plan = plan(Mode::Add, Some("Sales"));
+            auth_plan.schema =
+                schema::Schema::parse(super::super::tests::AUTH_SCHEMA).expect("schema");
+            let (mut tester, mut enumerator) = scripted();
+            with_dialog(
+                &auth_plan,
+                &mut tester,
+                &mut enumerator,
+                "auth_rebuild",
+                700,
+                |hwnd, state| {
+                    let before_height = client_size(hwnd).1;
+                    let controls = state.controls.borrow().clone();
+                    let keys: Vec<String> =
+                        controls.iter().map(|control| control.key.clone()).collect();
+                    assert_eq!(keys, vec!["Server", "Port", "AuthType"]);
+                    let auth = controls
+                        .iter()
+                        .find(|control| control.key == "AuthType")
+                        .expect("auth combo");
+                    // SAFETY: the combo and hwnd are live; WM_COMMAND is
+                    // synchronous.
+                    unsafe {
+                        SendMessageW(auth.input, CB_SETCURSEL, 1, 0);
+                        SendMessageW(
+                            hwnd,
+                            WM_COMMAND,
+                            ((CBN_SELCHANGE as usize) << 16) | auth.id as usize,
+                            auth.input as LPARAM,
+                        );
+                    }
+                    let controls = state.controls.borrow().clone();
+                    let keys: Vec<String> =
+                        controls.iter().map(|control| control.key.clone()).collect();
+                    assert_eq!(keys, vec!["Server", "Port", "AuthType", "UID", "PWD"]);
+                    let auth = controls
+                        .iter()
+                        .find(|control| control.key == "AuthType")
+                        .expect("rebuilt auth combo");
+                    // SAFETY: the rebuilt combo is a live child of hwnd.
+                    let selected = unsafe { SendMessageW(auth.input, CB_GETCURSEL, 0, 0) };
+                    assert_eq!(selected, 1);
+                    assert_eq!(state.model.borrow().auth_type(), "User/Password");
+                    let after_height = client_size(hwnd).1;
+                    assert_eq!(after_height, before_height, "window height stays fixed");
+                    assert_eq!(after_height, WINDOW_CLIENT_HEIGHT);
                 },
             );
         }
@@ -5376,7 +5869,7 @@ mod tests {
         let model = DialogModel::new(&plan);
         let tabs = model.tabs();
 
-        assert_eq!(tabs[0].fields[0].label, "Server *:");
+        assert_eq!(tabs[0].fields[0].label, "Server:");
         assert_eq!(tabs[0].fields[1].label, "Port:");
         assert_eq!(tabs[1].fields[1].help.as_deref(), Some("Any note"));
         assert!(tabs[0].fields[5].secret);
@@ -6238,7 +6731,9 @@ mod tests {
 
         let mut shipped_plan = plan(Mode::Add, Some("Sales"));
         shipped_plan.schema = shipped;
-        let kinds: Vec<ControlKind> = DialogModel::new(&shipped_plan)
+        let mut shipped_model = DialogModel::new(&shipped_plan);
+        shipped_model.set_choice("AuthType", "User/Password");
+        let kinds: Vec<ControlKind> = shipped_model
             .tabs()
             .iter()
             .flat_map(|tab| &tab.fields)
@@ -6547,5 +7042,228 @@ mod tests {
         };
         assert_eq!(dsn_before, dsn_after);
         assert_eq!(values_before, values_after);
+    }
+
+    pub(super) const AUTH_SCHEMA: &str = r#"{
+      "version": 1,
+      "groups": [{
+        "name": "Connection",
+        "properties": [
+          {"key": "Server", "label": "Server", "type": "string", "required": true},
+          {"key": "Port", "label": "Port", "type": "int", "default": 1433},
+          {"key": "AuthType", "label": "Authentication", "type": "enum", "choices": ["Anonymous", "User/Password", "Kerberos", "Access Token", "OAuth2"], "default": "Anonymous", "ui": "auth"},
+          {"key": "UID", "label": "User", "type": "string"},
+          {"key": "PWD", "label": "Password", "type": "password"},
+          {"key": "Trusted_Connection", "label": "Integrated security", "type": "bool"},
+          {"key": "AccessToken", "label": "Access token", "type": "string", "secret": true}
+        ]
+      }]
+    }"#;
+
+    #[test]
+    fn auth_type_dropdown_follows_port_and_defaults_to_anonymous() {
+        let model = model_for_schema(AUTH_SCHEMA, &[]);
+        let fields = &model.tabs()[0].fields;
+        let keys: Vec<&str> = fields.iter().map(|field| field.key.as_str()).collect();
+        assert_eq!(keys, vec!["Server", "Port", "AuthType"]);
+        assert_eq!(fields[2].kind, schema::PropertyType::Enum);
+        assert_eq!(control_kind(&fields[2]), ControlKind::Dropdown);
+        assert_eq!(fields[2].text, "Anonymous");
+        assert_eq!(
+            fields[2].choices,
+            vec![
+                "Anonymous",
+                "User/Password",
+                "Kerberos",
+                "Access Token",
+                "OAuth2",
+            ]
+        );
+        assert_eq!(fields[2].label, "Authentication:");
+        assert_eq!(model.auth_type(), "Anonymous");
+        let (rows, _) = model.layout();
+        assert_eq!(
+            rows.iter()
+                .map(|(key, _, _)| key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Server", "Port", "AuthType"]
+        );
+    }
+
+    #[test]
+    fn auth_type_drives_visible_credential_fields() {
+        let cases: &[(&str, &[&str])] = &[
+            ("Anonymous", &[]),
+            ("User/Password", &["UID", "PWD"]),
+            ("Kerberos", &["Trusted_Connection"]),
+            ("Access Token", &["AccessToken"]),
+            ("OAuth2", &[]),
+        ];
+        for (auth, expected) in cases {
+            let mut model = model_for_schema(AUTH_SCHEMA, &[]);
+            model.set_choice("AuthType", auth);
+            let keys: Vec<String> = model.tabs()[0]
+                .fields
+                .iter()
+                .map(|field| field.key.clone())
+                .collect();
+            let mut expected_keys = vec![
+                "Server".to_owned(),
+                "Port".to_owned(),
+                "AuthType".to_owned(),
+            ];
+            expected_keys.extend(expected.iter().map(|key| (*key).to_owned()));
+            assert_eq!(keys, expected_keys, "{auth}");
+            let (rows, _) = model.layout();
+            assert_eq!(
+                rows.iter()
+                    .map(|(key, _, _)| key.clone())
+                    .collect::<Vec<_>>(),
+                expected_keys,
+                "{auth}"
+            );
+        }
+    }
+
+    #[test]
+    fn auth_type_is_ui_only_and_hidden_credentials_are_not_submitted() {
+        let mut model = model_for_schema(
+            AUTH_SCHEMA,
+            &[
+                ("Server", "db"),
+                ("AuthType", "User/Password"),
+                ("UID", "alice"),
+                ("PWD", "secret"),
+            ],
+        );
+        assert_eq!(model.auth_type(), "User/Password");
+        model.set_text("AccessToken", "hidden-token");
+        let Some(DialogOutcome::Submit { values, .. }) = model.try_submit() else {
+            panic!("expected Submit");
+        };
+        assert_eq!(values.get("Server").map(String::as_str), Some("db"));
+        assert_eq!(values.get("UID").map(String::as_str), Some("alice"));
+        assert_eq!(values.get("PWD").map(String::as_str), Some("secret"));
+        assert!(!values.contains_key("AuthType"));
+        assert!(!values.contains_key("AccessToken"));
+
+        let mut tester = ScriptedConnectionTester::new([TestOutcome::Success]);
+        model.test_connection(&mut tester);
+        let request = &tester.observed()[0];
+        assert!(!request.values.contains_key("AuthType"));
+        assert!(!request.values.contains_key("AccessToken"));
+    }
+
+    #[test]
+    fn auth_type_inferred_from_existing_credentials() {
+        let cases: &[(&[(&str, &str)], &str)] = &[
+            (&[("Trusted_Connection", "yes")], "Kerberos"),
+            (&[("OAuth2Proxy", "http://proxy")], "OAuth2"),
+            (&[("AccessToken", "tok")], "Access Token"),
+            (&[("UID", "u"), ("PWD", "p")], "User/Password"),
+            (&[("UID", "u")], "User/Password"),
+            (&[], "Anonymous"),
+        ];
+        for (pairs, expected) in cases {
+            let model = model_for_schema(AUTH_SCHEMA, pairs);
+            assert_eq!(model.auth_type(), *expected, "{pairs:?}");
+        }
+    }
+
+    #[test]
+    fn auth_type_validation_requires_the_selected_credentials() {
+        let mut model = model_for_schema(AUTH_SCHEMA, &[("Server", "db")]);
+        model.set_choice("AuthType", "User/Password");
+        assert!(model.try_submit().is_none());
+        assert!(
+            model
+                .problems()
+                .iter()
+                .any(|problem| problem.message.contains("User is required"))
+        );
+        assert!(
+            model
+                .problems()
+                .iter()
+                .any(|problem| problem.message.contains("Password is required"))
+        );
+        model.set_text("UID", "alice");
+        model.set_text("PWD", "secret");
+        assert!(model.try_submit().is_some());
+
+        let mut token = model_for_schema(AUTH_SCHEMA, &[("Server", "db")]);
+        token.set_choice("AuthType", "Access Token");
+        assert!(token.try_submit().is_none());
+        assert!(
+            token
+                .problems()
+                .iter()
+                .any(|problem| problem.message.contains("Access token is required"))
+        );
+        token.set_text("AccessToken", "tok");
+        assert!(token.try_submit().is_some());
+
+        let mut oauth2 = model_for_schema(AUTH_SCHEMA, &[("Server", "db")]);
+        oauth2.set_choice("AuthType", "OAuth2");
+        assert!(
+            oauth2.try_submit().is_some(),
+            "OAuth2 uses sidecar configuration and needs no extra inputs"
+        );
+
+        let mut kerberos = model_for_schema(AUTH_SCHEMA, &[("Server", "db")]);
+        kerberos.set_choice("AuthType", "Kerberos");
+        assert!(
+            kerberos.try_submit().is_some(),
+            "Kerberos enables integrated security"
+        );
+        kerberos.set_checked("Trusted_Connection", false);
+        assert!(kerberos.try_submit().is_none());
+        assert!(kerberos.problems().iter().any(|problem| {
+            problem
+                .message
+                .contains("Integrated security must be enabled")
+        }));
+    }
+
+    #[test]
+    fn auth_type_switch_keeps_hidden_values_out_of_submit() {
+        let mut model = model_for_schema(
+            AUTH_SCHEMA,
+            &[("Server", "db"), ("UID", "alice"), ("PWD", "secret")],
+        );
+        assert_eq!(model.auth_type(), "User/Password");
+        model.set_choice("AuthType", "Anonymous");
+        let Some(DialogOutcome::Submit { values, .. }) = model.try_submit() else {
+            panic!("expected Submit");
+        };
+        assert!(!values.contains_key("UID"));
+        assert!(!values.contains_key("PWD"));
+        assert!(!values.contains_key("AuthType"));
+    }
+
+    #[test]
+    fn required_only_keeps_auth_selector_and_visible_credentials_enabled() {
+        let mut required_plan = plan(Mode::Add, Some("Sales"));
+        required_plan.schema = schema::Schema::parse(AUTH_SCHEMA).expect("schema");
+        required_plan.required_only = true;
+        let mut model = DialogModel::new(&required_plan);
+        model.set_choice("AuthType", "User/Password");
+        let fields = &model.tabs()[0].fields;
+        let auth = fields
+            .iter()
+            .find(|field| field.key == "AuthType")
+            .expect("auth field");
+        assert!(!auth.disabled);
+        let uid = fields
+            .iter()
+            .find(|field| field.key == "UID")
+            .expect("UID field");
+        assert!(!uid.disabled);
+        assert!(uid.required);
+        let port = fields
+            .iter()
+            .find(|field| field.key == "Port")
+            .expect("Port field");
+        assert!(port.disabled);
     }
 }

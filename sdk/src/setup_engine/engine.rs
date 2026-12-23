@@ -470,10 +470,12 @@ impl SetupEngine {
         clear_keys: &[String],
     ) -> Completion {
         let mut completed = values.clone();
+        self.remove_ui_only(&mut completed);
         for property in self.properties() {
-            if clear_keys
-                .iter()
-                .any(|key| key.eq_ignore_ascii_case(&property.key))
+            if property.is_ui_only()
+                || clear_keys
+                    .iter()
+                    .any(|key| key.eq_ignore_ascii_case(&property.key))
             {
                 continue;
             }
@@ -486,7 +488,7 @@ impl SetupEngine {
 
         let mut missing_required = Vec::new();
         for property in self.properties() {
-            if !property.required {
+            if property.is_ui_only() || !property.required {
                 continue;
             }
             match lookup(&completed, &property.key) {
@@ -526,7 +528,10 @@ impl SetupEngine {
     ) -> BTreeMap<String, String> {
         let mut persisted = BTreeMap::new();
         for property in self.properties() {
-            if property.is_secret() || schema::is_password_property(property) {
+            if property.is_ui_only()
+                || property.is_secret()
+                || schema::is_password_property(property)
+            {
                 continue;
             }
             if let Some(value) = lookup(values, &property.key)
@@ -560,7 +565,7 @@ impl SetupEngine {
         request.dsn = dsn.map(str::to_owned);
         request.scope = provider_scope(scope);
         request.hwnd = hwnd.map(str::to_owned);
-        request.values = values.clone();
+        request.values = self.without_ui_only(values);
         request.secret_keys = self.secret_keys();
         // The provider owns the live test in its own UI; the flag tells it the
         // host would offer Test in the generic dialog.
@@ -763,7 +768,7 @@ impl SetupEngine {
                         }
                         let request = EnumerateRequest {
                             driver: self.driver.clone(),
-                            values: values.clone(),
+                            values: self.without_ui_only(&values),
                             secret_keys: self.secret_keys(),
                             scope,
                         };
@@ -877,6 +882,21 @@ impl SetupEngine {
             .flat_map(|group| &group.properties)
     }
 
+    fn without_ui_only(&self, values: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        let mut filtered = values.clone();
+        self.remove_ui_only(&mut filtered);
+        filtered
+    }
+
+    fn remove_ui_only(&self, values: &mut BTreeMap<String, String>) {
+        let keys: Vec<String> = self
+            .properties()
+            .filter(|property| property.is_ui_only())
+            .map(|property| property.key.clone())
+            .collect();
+        values.retain(|key, _| !keys.iter().any(|ui_key| key.eq_ignore_ascii_case(ui_key)));
+    }
+
     fn defaults(&self) -> BTreeMap<String, String> {
         let mut values = BTreeMap::new();
         for property in self.properties() {
@@ -959,6 +979,9 @@ pub fn validate_values(
     let mut problems = Vec::new();
     let properties = schema.groups.iter().flat_map(|group| &group.properties);
     for property in properties {
+        if property.is_ui_only() {
+            continue;
+        }
         let Some(value) = lookup(values, &property.key) else {
             if property.required {
                 problems.push(PropertyProblem::new(
@@ -1190,6 +1213,18 @@ mod tests {
           {"key": "Token", "label": "Token", "type": "string", "secret": true},
           {"key": "PWD", "label": "PWD", "type": "string"},
           {"key": "Note", "label": "Note", "type": "string"}
+        ]
+      }]
+    }"#;
+
+    const UI_SCHEMA: &str = r#"{
+      "version": 1,
+      "groups": [{
+        "name": "G",
+        "properties": [
+          {"key": "Server", "label": "Server", "type": "string", "required": true},
+          {"key": "AuthType", "label": "Authentication", "type": "enum", "choices": ["Anonymous", "OAuth"], "default": "Anonymous", "ui": "auth"},
+          {"key": "UID", "label": "User", "type": "string"}
         ]
       }]
     }"#;
@@ -1547,6 +1582,50 @@ mod tests {
             ("Extra", "x"),
         ]));
         assert_eq!(persisted, values(&[("Server", "db")]));
+    }
+
+    #[test]
+    fn ui_only_properties_are_never_completed_validated_or_persisted() {
+        let engine = engine_with(UI_SCHEMA);
+        let input = values(&[("Server", "db"), ("AuthType", "OAuth"), ("UID", "alice")]);
+
+        let completion = engine.complete(&input);
+        assert!(!completion.values.contains_key("AuthType"));
+        assert_eq!(
+            completion.values.get("UID").map(String::as_str),
+            Some("alice")
+        );
+        assert!(completion.missing_required.is_empty());
+
+        let persisted = engine.persistable_values(&input);
+        assert_eq!(persisted, values(&[("Server", "db"), ("UID", "alice")]));
+
+        let request = engine
+            .provider_request(
+                Mode::Add,
+                Some("Sales"),
+                Scope::User,
+                None,
+                &input,
+                None,
+                false,
+                &[],
+            )
+            .expect("provider request");
+        assert!(!request.values.contains_key("AuthType"));
+        assert_eq!(request.values.get("Server").map(String::as_str), Some("db"));
+
+        assert!(
+            engine
+                .validate(&values(&[("Server", "db"), ("AuthType", "OAuth")]))
+                .is_empty()
+        );
+        assert!(
+            engine
+                .validate(&values(&[("Server", "db"), ("AuthType", "bogus")]))
+                .is_empty(),
+            "ui-only values are ignored"
+        );
     }
 
     #[test]
