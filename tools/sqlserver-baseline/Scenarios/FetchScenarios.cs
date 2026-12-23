@@ -1141,9 +1141,10 @@ internal static partial class Scenarios
         new("get_data_interval_overflow", 2, "flex", "portable", context =>
         {
             // A three-digit leading field does not fit the SQLGetData default
-            // interval leading precision (2). The source is character text, so
-            // the reference's 22018 clause applies (an invalid literal of the
-            // bound C type); 22015 covers an exact-numeric or interval source.
+            // interval leading precision (2). The literal is a valid interval
+            // value losing leading-field significant precision, so the SQL to
+            // C: Character table requires 22015; SQLSRV32 returns 22018 (a
+            // recorded capture deviation, PENDING_REPLAY).
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.ExecDirect(stmt, SelectIntervalOverflow);
             context.Fetch(stmt);

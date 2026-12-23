@@ -625,6 +625,50 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "bind_parameter_execute_time",
         "capture deviation: SQLSRV32 rejects the SQL_TYPE_TIME parameter target with HYC00; the reference and the host implement the pair (docs/deferred.md)",
     ),
+    (
+        "bind_parameter_execute_default_integer",
+        "red-first: SQL_C_DEFAULT resolves to the bound SQL type's default C type (D8); the host currently answers HYC00. The coder removes this entry when D8 lands",
+    ),
+    (
+        "bind_parameter_execute_default_varchar",
+        "red-first: SQL_C_DEFAULT resolves to SQL_C_CHAR for SQL_VARCHAR (D8); the host currently answers HYC00. The coder removes this entry when D8 lands",
+    ),
+    (
+        "bind_parameter_execute_default_decimal",
+        "red-first: SQL_C_DEFAULT resolves to SQL_C_CHAR for SQL_DECIMAL (D8); the host currently answers HYC00. The coder removes this entry when D8 lands",
+    ),
+    (
+        "bind_parameter_execute_default_double",
+        "red-first: SQL_C_DEFAULT resolves to SQL_C_DOUBLE for SQL_DOUBLE (D8); the host currently answers HYC00. The coder removes this entry when D8 lands",
+    ),
+    (
+        "bind_parameter_execute_default_float",
+        "red-first: SQL_C_DEFAULT resolves to SQL_C_FLOAT for SQL_REAL (D8); the host currently answers HYC00. The coder removes this entry when D8 lands",
+    ),
+    (
+        "bind_parameter_execute_default_timestamp",
+        "red-first: SQL_C_DEFAULT resolves to SQL_C_TYPE_TIMESTAMP (D8); the host currently answers HYC00. The coder removes this entry when D8 lands",
+    ),
+    (
+        "bind_parameter_execute_default_input_output",
+        "red-first: SQL_C_DEFAULT on an input/output binding resolves before classification and writes back as the default C type (D8); the host currently answers HYC00. The coder removes this entry when D8 lands",
+    ),
+    (
+        "bind_parameter_execute_default_output",
+        "red-first: SQL_C_DEFAULT on an output binding resolves to SQL_C_SLONG for SQL_INTEGER and writes back (D8); the host currently answers HYC00. The coder removes this entry when D8 lands",
+    ),
+    (
+        "bind_parameter_execute_output_binary",
+        "red-first: the output write-back gate rejects SQL_C_BINARY with HYC00; it defers to to_c::convert, which produces the 4-byte little-endian integer image. The coder removes this entry when the gate lands",
+    ),
+    (
+        "bind_parameter_execute_output_numeric",
+        "red-first: the output write-back gate rejects SQL_C_NUMERIC with HYC00; after the gate lands, SQLSRV32 writes SQL_NUMERIC_STRUCT precision 38 for an integer source while the host writes the digit count 1 (driver-defined precision field, docs/deferred.md) — resolve before removing",
+    ),
+    (
+        "bind_parameter_execute_output_guid",
+        "red-first: the output write-back gate rejects SQL_C_GUID with HYC00; the mock and Java sample also need the usp_parameter_guid_echo procedure and a SQL_GUID output record before this can replay green",
+    ),
 ];
 
 /// Java-only deviations from the strict acceptance run, with the

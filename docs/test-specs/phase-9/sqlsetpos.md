@@ -221,6 +221,19 @@ Validation order (the reference leaves precedence open; the host fixes it):
     omits the column, an invalid negative length or a null data pointer with a
     nonzero length is `HY090`, a data-at-execution length is `HYC00`; no
     updatable column is `21S02`.
+11. **UPDATE bound-column conversion.** For each updatable bound column the
+    `SQLBindCol` C value is converted to the column's SQL type with the shared
+    C-to-SQL converter (the `SQLBindParameter` matrix): `SQL_C_DEFAULT`
+    resolves to the bound SQL type's default C type (`SqlType::default_c_type`)
+    before classification; a `SQL_C_NUMERIC` bound column reads its precision
+    and scale from the **ARD** record (`SQL_DESC_PRECISION`/`SQL_DESC_SCALE`,
+    default 38/0), never the struct's precision/scale bytes (the APD governs a
+    `SQLBindParameter` parameter, the ARD a bound column); the struct's bytes
+    are still decoded as the little-endian scaled integer and sign. An
+    undefined source/target pair is `07006`, a defined but deferred pair is
+    `HYC00` (D3), range/fraction rules give `22003`/`01S07`, the same SQLSTATEs
+    as `SQLExecDirect`; a rejected conversion sends no `SetPosRequest` and
+    sets `SQL_ROW_ERROR`.
 
 `SQL_LOCK_EXCLUSIVE` and `SQL_LOCK_UNLOCK` are accepted with
 `supports_set_pos` (no separate hello bit); the lock applies after the
@@ -505,6 +518,23 @@ scenario; all are host-only SDK conformance tests in
 - `set_pos_update_no_updatable_columns_is_21s02` - capability on, static, LOCK:
   UPDATE with no bound columns -> `SQL_ERROR`/`21S02`; then a bound column whose
   indicator is `SQL_COLUMN_IGNORE` -> `SQL_ERROR`/`21S02`.
+- `set_pos_update_bound_default_converts` - capability on, static, LOCK, bind
+  the integer column with `SQL_C_DEFAULT` and a 4-byte value 42: UPDATE ->
+  `SQL_SUCCESS`, `SetPosRequest` cell integer 42.
+- `set_pos_update_bound_numeric_uses_ard_scale` - bind the decimal column with
+  `SQL_C_NUMERIC`, set the ARD `SQL_DESC_PRECISION` 5 / `SQL_DESC_SCALE` 2,
+  struct mag 12345 with a deliberate struct scale byte 0: UPDATE ->
+  `SQL_SUCCESS`, `SetPosRequest` cell decimal 123.45 (ARD scale governs).
+- `set_pos_update_bound_numeric_struct_bytes_ignored` - `SQL_C_NUMERIC` bound
+  column with ARD unset (default 38/0), struct precision byte 9 and scale byte
+  7: UPDATE -> `SQL_SUCCESS`, cell value at scale 0; the struct bytes do not
+  affect the conversion.
+- `set_pos_update_bound_conversion_error_07006` - bind a character/date column
+  with a C target the matrix does not define for that SQL type: UPDATE ->
+  `SQL_ERROR`/`07006`, status `SQL_ROW_ERROR`, no `SetPosRequest`.
+- `set_pos_update_bound_conversion_error_22003` - `SQL_C_NUMERIC` bound value
+  whose whole digits do not fit the target decimal precision: UPDATE ->
+  `SQL_ERROR`/`22003`, status `SQL_ROW_ERROR`, no `SetPosRequest`.
 - `set_pos_update_negative_length_is_hy090` - capability on, static, LOCK, bind
   `SQL_C_CHAR`; indicator -7 (not a special value) -> UPDATE `SQL_ERROR`/
   `HY090`.
@@ -641,6 +671,11 @@ no SQL Server capture.
 | `set_pos_update_delete_read_only_concurrency_is_hy092` | UPDATE and DELETE `SQL_ERROR`/`HY092` |
 | `set_pos_refresh_without_capability_is_hyc00` | `SQL_ERROR`/`HYC00` |
 | `set_pos_update_no_updatable_columns_is_21s02` | `SQL_ERROR`/`21S02` for no bindings and for an ignored column |
+| `set_pos_update_bound_default_converts` | UPDATE `SQL_SUCCESS`, `SetPosValue` integer 42 (`SQL_C_DEFAULT` resolves to the SQL type default C type) |
+| `set_pos_update_bound_numeric_uses_ard_scale` | UPDATE `SQL_SUCCESS`, `SetPosValue` decimal 123.45 from ARD precision 5 / scale 2; struct scale byte ignored |
+| `set_pos_update_bound_numeric_struct_bytes_ignored` | UPDATE `SQL_SUCCESS`, ARD default 38/0 governs, struct precision/scale bytes ignored |
+| `set_pos_update_bound_conversion_error_07006` | UPDATE `SQL_ERROR`/`07006`, status `SQL_ROW_ERROR`, no request sent |
+| `set_pos_update_bound_conversion_error_22003` | UPDATE `SQL_ERROR`/`22003`, status `SQL_ROW_ERROR`, no request sent |
 | `set_pos_update_negative_length_is_hy090` | `SQL_ERROR`/`HY090` |
 | `set_pos_update_data_at_execution_length_is_hyc00` | `SQL_ERROR`/`HYC00` |
 | `set_pos_null_status_pointer_succeeds` | `SQL_SUCCESS` |
@@ -690,7 +725,14 @@ Slices 1/3 (`set_pos_static_lock_sensitivity_is_unspecified`).
 - **Replay test location and filter**: `test-harness/tests/statement_set_pos.rs`,
   cargo test target `statement_set_pos` (run with `--test-threads=1`).
 - **`PENDING_REPLAY` entries added or removed**: none. There is no baseline
-  scenario and no capture, so no `function_baseline_replay.rs` change.
+  scenario and no capture (the baseline tool has no `SQLSetPos` wrapper), so no
+  `function_baseline_replay.rs` change.
+- **UPDATE bound-column conversion outcomes**: the five
+  `set_pos_update_bound_*` scenarios are replayed green through the host
+  conformance suite and mock-sidecar wire assertions (`SetPosRequest`
+  `SetPosValue` cells); `SQL_C_DEFAULT` and `SQL_C_NUMERIC` ARD precision/scale
+  are host-local conversion tests, while `07006`/`22003` assert no request is
+  sent.
 - **Assertions**: direct conformance assertions; `step_matches` does not apply.
 - **Per-scenario outcome**: the original 23 scenarios landed with the Phase 9
   `SQLSetPos` slice and are green. The five positioning/refresh fix scenarios

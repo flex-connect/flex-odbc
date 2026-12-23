@@ -10,8 +10,10 @@ values on the wire (PR 1) and the existing `SQL_C_CHAR` slice
 The 2026-12-11 fixture (section "Remaining SQL-to-C targets" below) adds the
 rest of the matrix: `SQL_C_DEFAULT`, `SQL_C_NUMERIC`/`SQL_NUMERIC_STRUCT`,
 `SQL_C_BINARY`, `SQL_C_GUID`/`SQLGUID`, every `SQL_C_INTERVAL_*`/
-`SQL_INTERVAL_STRUCT` target (interval conversion is character-literal only: an
-exact numeric source is `HYC00` and an approximate/bit source is `07006`),
+`SQL_INTERVAL_STRUCT` target (D1: a character source parses the interval literal
+with `01S07`/`22015`/`22018` per the SQL to C: Character table; D2: an interval
+SQL source's non-NULL cell carries the canonical interval literal text; an
+exact numeric source is `HYC00` per D3 and an approximate/bit source is `07006`),
 character-to-numeric and character-to-temporal parsing,
 numeric/temporal-to-character rendering, and the shared `SQLBindCol` bound-fetch
 conversion. Still out of scope: `SQLBindParameter`, the `SQL...W` entrypoints,
@@ -752,10 +754,13 @@ Applicable rules (from the pages above and the SQLGetData digest):
   and a 20-byte union of leading/trailing fields. `SQLGetData` uses the default
   leading precision 2 and seconds precision 6 for a supported interval
   conversion. A character source that is not a valid interval literal is
-  `22018`; character interval literals are the only supported interval
-  conversion (policy, 2026-12-15). An exact numeric source is `HYC00` for the
-  six single-field targets and `07006` for the multi-field targets, in "Exact
-  numeric source → single-field interval C targets" below.
+  `22018`; a valid literal whose leading field loses significant digits at the
+  target precision is `22015`; a valid literal whose trailing field or seconds
+  fraction is truncated is `SQL_SUCCESS_WITH_INFO`/`01S07` (see "Character and
+  interval SQL sources → interval C targets (D1, D2)" below). An exact numeric
+  source is `HYC00` for the six single-field targets (D3) and `07006` for the
+  multi-field targets, in "Exact numeric source → single-field interval C
+  targets" below.
 - A character source converted to an exact/approximate numeric target parses the
   text: invalid text is `22018`, fractional loss is `01S07`, whole-part range
   loss is `22003`. A character source converted to a date/time/timestamp
@@ -801,7 +806,9 @@ stays insertion-only. One line per scenario:
   interval literal column, thirteen reads; each writes a 28-byte
   `SQL_INTERVAL_STRUCT`.
 - `get_data_interval_overflow` — character `INTERVAL '163' YEAR` to
-  `SQL_C_INTERVAL_YEAR`: `22018`.
+  `SQL_C_INTERVAL_YEAR`: reference `22015` (valid interval literal; leading
+  field significant digits lost at default precision 2); the capture returns
+  `22018`, a documented deviation.
 - `get_data_interval_invalid` — character `INTERVAL 'abc' YEAR` to
   `SQL_C_INTERVAL_YEAR`: `22018`.
 - `get_data_char_to_numeric` — character `'1234.56'` → `SQL_C_DOUBLE`,
@@ -865,7 +872,7 @@ are omitted. A `SQL_C_NUMERIC` result reports `scale`, `sign`, and the 16-byte
 | `get_data_guid_target` | GUID → `SQL_C_CHAR`, buffer 40 | `SQL_SUCCESS` | — | indicator 36, text `"6F9619FF-8B86-D011-B42D-00C04FC964FF"` |
 | `get_data_guid_target` | GUID → `SQL_C_BINARY`, buffer 16 | `SQL_SUCCESS` | — | indicator 16, `hex ff19966f868b11d0b42d00c04fc964ff` |
 | `get_data_interval_targets` | thirteen matching interval targets | `SQL_SUCCESS` | — | indicator 28 each; structs below |
-| `get_data_interval_overflow` | character `INTERVAL '163' YEAR` → `SQL_C_INTERVAL_YEAR` | `SQL_ERROR` | `22018` | indicator 0 |
+| `get_data_interval_overflow` | character `INTERVAL '163' YEAR` → `SQL_C_INTERVAL_YEAR` | `SQL_ERROR` | `22015` (host; capture `22018`, deviation) | indicator 0 |
 | `get_data_interval_invalid` | character `INTERVAL 'abc' YEAR` → `SQL_C_INTERVAL_YEAR` | `SQL_ERROR` | `22018` | indicator 0 |
 | `get_data_char_to_numeric` | `'1234.56'` → `SQL_C_DOUBLE` | `SQL_SUCCESS` | — | indicator 8, `hex 0ad7a3703d4a9340` |
 | `get_data_char_to_numeric` | `'1234.56'` → `SQL_C_SLONG` | `SQL_SUCCESS_WITH_INFO` | `01S07` | indicator 4, `hex d2040000` |
@@ -951,7 +958,7 @@ Per-scenario classification:
 | `get_data_binary_to_character` | flex / portable | `PENDING_REPLAY` — BINARY → character not implemented | **green**; remove the entry |
 | `get_data_guid_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_GUID`/GUID conversions not implemented | **green**; remove the entry |
 | `get_data_interval_targets` | flex / portable | `PENDING_REPLAY` — interval targets not implemented (HYC00) | **green**; remove the entry |
-| `get_data_interval_overflow` | flex / portable | `PENDING_REPLAY` — character → interval not implemented | **green**; remove the entry |
+| `get_data_interval_overflow` | flex / portable | golden at the fixture commit (the host still returns `22018`, matching the capture); D1 changes the host to `22015` for a valid literal whose leading field loses precision, a capture deviation (`docs/deferred.md`) | the coder moves it to `PENDING_REPLAY` with the deviation reason in the D1 implementation commit |
 | `get_data_interval_invalid` | flex / portable | `PENDING_REPLAY` — character → interval not implemented | **green**; remove the entry |
 | `get_data_char_to_numeric` | flex / portable | `PENDING_REPLAY` — character → numeric not implemented | **green**; remove the entry |
 | `get_data_char_to_numeric_invalid` | flex / portable | `PENDING_REPLAY` — character → numeric not implemented | **green**; remove the entry |
@@ -975,6 +982,19 @@ Per-scenario classification:
 The coder moves each `PENDING_REPLAY` entry out in the commit that makes it
 green; the staleness test names any entry that is no longer red. Do not delete a
 `match` field to make a deviation pass.
+
+D1/D2 classification: `get_data_interval_overflow` stays in the golden list at
+the fixture commit (the host still returns `22018`, matching the capture); the
+coder moves it to an explicit `PENDING_REPLAY` entry in the D1 implementation
+commit, when the host returns `22015` (capture deviation `22018` vs reference
+`22015`, recorded in `docs/deferred.md`). `get_data_interval_invalid` and
+`get_data_interval_targets` remain golden and green under the D1 parser
+(`22018` invalid; valid literals unchanged); `bind_col_interval_targets`
+remains golden and green. The D1/D2 host-local cases in "Character and interval
+SQL sources → interval C targets" have no `ScenarioDefinition` and are replayed
+green through the host unit tests and mock-sidecar wire tests; the interval SQL
+text-cell cases use the mock `REPLACE_CASES`/reply text cell with no proto
+change.
 
 ### Coverage note — GUID-source truncation
 
@@ -1378,6 +1398,43 @@ helper, not printed.
   coder/architect resolves the deferred entry, the tester does not edit it.
 - No capture and no `PENDING_REPLAY` entry: the reference defines every value,
   and no SQL Server scenario exercises a mismatched temporal literal.
+
+## Character and interval SQL sources → interval C targets (D1, D2, host-local)
+
+D1 fixes the character SQL → interval C parser states from the SQL to C:
+Character table (All C interval types row): a valid interval literal with no
+truncation succeeds; a valid interval literal with one or more trailing fields
+(or fractional seconds) truncated is `SQL_SUCCESS_WITH_INFO`/`01S07`; a valid
+interval literal whose leading field significant precision is lost is
+`SQL_ERROR`/`22015`; data that is not a valid interval literal is
+`SQL_ERROR`/`22018`. Leading and trailing spaces are ignored. The target
+leading precision is the `SQLGetData` default 2 and the seconds precision is 6
+unless `TargetType` is `SQL_ARD_TYPE` with ARD `SQL_DESC_DATETIME_INTERVAL_PRECISION`/
+`SQL_DESC_PRECISION` set. A literal's declared precision must be at least its
+leading field's digits (`INTERVAL '123' YEAR(2)` is an invalid literal,
+`22018`), while an undeclared leading field (`INTERVAL '163' YEAR`) is a valid
+literal that loses leading precision against the target's default 2 (`22015`).
+
+D2 covers an interval SQL source: the wire `Value` has no interval variant, and
+adding one would be a proto change. The documented text representation carries
+a non-NULL interval SQL cell as the canonical ODBC interval literal text in
+`Value.text`, with the column's `type_code` naming the interval SQL type. The
+host parses that text with the same interval parser and returns the interval C
+struct; malformed text is `22018`, leading-precision loss `22015`, and trailing
+truncation `01S07`. There is no proto change, so the schema compatibility guard
+(`PROTO_COMPAT_BASE=main; cargo test -q -p flex-odbc-proto --test schema_compat`)
+is unaffected; a future interval variant must remain additive and pass it.
+
+| Case | Source cell | Target | Expected | Where |
+| --- | --- | --- | --- | --- |
+| `get_data_interval_overflow` | character `INTERVAL '163' YEAR` | `SQL_C_INTERVAL_YEAR` (precision 2) | `SQL_ERROR`/`22015` | capture deviation: baseline says `22018`, host follows reference |
+| `get_data_interval_invalid` | character `INTERVAL 'abc' YEAR` | `SQL_C_INTERVAL_YEAR` | `SQL_ERROR`/`22018` | captured golden |
+| `character_interval_valid_literal_succeeds` | `INTERVAL '63' YEAR` | `SQL_C_INTERVAL_YEAR` | `SQL_SUCCESS`; struct year 63, indicator 28 | host-local / mock |
+| `character_interval_trailing_fraction_truncates_01s07` | `INTERVAL '59.163' SECOND(3)` | `SQL_C_INTERVAL_SECOND` seconds precision 2 (ARD) | `SQL_SUCCESS_WITH_INFO`/`01S07`; fraction truncated | host-local |
+| `character_interval_declared_precision_too_small_is_22018` | `INTERVAL '123' YEAR(2)` | `SQL_C_INTERVAL_YEAR` | `SQL_ERROR`/`22018` | host-local |
+| `interval_sql_text_cell_converts_to_interval_c` | interval SQL `YEAR_TO_MONTH`, text `INTERVAL '1-02' YEAR TO MONTH` | `SQL_C_INTERVAL_YEAR_TO_MONTH` | `SQL_SUCCESS`; struct 1 year 2 months | host-local / mock wire |
+| `interval_sql_text_cell_overflow_is_22015` | interval SQL `YEAR`, text `INTERVAL '163' YEAR` | `SQL_C_INTERVAL_YEAR` | `SQL_ERROR`/`22015` | host-local / mock wire |
+| `interval_sql_text_cell_invalid_is_22018` | interval SQL `YEAR`, text `not-an-interval` | `SQL_C_INTERVAL_YEAR` | `SQL_ERROR`/`22018` | host-local / mock wire |
 
 ## Exact numeric source → single-field interval C targets (Phase 2, host-local)
 

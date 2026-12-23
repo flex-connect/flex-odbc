@@ -5689,6 +5689,14 @@ internal sealed class ScenarioContext
                         $"typed parameter value is {bytes.Length} bytes, but the "
                         + $"{TargetTypeName(valueType)} buffer is {valueSize}");
                 }
+                // SQL_C_DEFAULT and SQL_C_BINARY are probe-sized (256 bytes);
+                // read back only the typed value's image. Fixed C targets keep
+                // their C type size (for example 16 for SQL_C_GUID and 19 for
+                // SQL_C_NUMERIC, which a 4-byte integer seed does not fill).
+                if (valueType == Odbc.SQL_C_DEFAULT || valueType == Odbc.SQL_C_BINARY)
+                {
+                    outputReadSize = bytes.Length;
+                }
                 Marshal.Copy(bytes, 0, data, bytes.Length);
                 if (!nullIndicator && indicatorValue is null)
                 {

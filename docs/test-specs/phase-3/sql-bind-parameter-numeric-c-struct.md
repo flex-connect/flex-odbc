@@ -3,14 +3,17 @@
 This is a spec-only fixture: it freezes the reference contract for
 `SQL_C_NUMERIC` (2) as an *input* C type (`SQLBindParameter` `ValueType`), with
 the 19-byte `SQL_NUMERIC_STRUCT` buffer. It adds no capture, baseline, wire,
-mock, sample, export, or `.claude` change and no implementation; a separate
-follow-up implements the host input conversion against this file. No SQL Server
+mock, sample, export, or `.claude` change; the separate follow-up (D11,
+PR #701) implemented the host input conversion against this file. No SQL Server
 capture exists or is wanted: the capture tool never executes parameterized
-statements, so the Microsoft reference is the sole oracle. The existing host
-defers every defined `SQL_C_NUMERIC` pair to `HYC00`
-(`sdk/src/odbc/convert/parameter.rs`, `SourceFamily::Numeric`); this spec
-freezes the behavior that replaces that deferral except for the single-field
-interval pairs, which stay deferred.
+statements, so the Microsoft reference is the sole oracle. At the time of this
+fixture the host deferred every defined `SQL_C_NUMERIC` pair to `HYC00`
+(`sdk/src/odbc/convert/parameter.rs`, `SourceFamily::Numeric`); D11 replaced
+that deferral except for the single-field interval pairs, which stay deferred
+(D3). The same precision/scale rule applies to a
+`SQL_C_NUMERIC` **bound column** read by `SQLSetPos` `SQL_UPDATE`: the ARD's
+`SQL_DESC_PRECISION`/`SQL_DESC_SCALE` govern, never the struct bytes (see
+"Bound-column input (ARD)" below).
 
 ## Reference
 
@@ -301,7 +304,11 @@ numeric identifiers in `sql-bind-parameter.md`.
   inconsistent set is `HY021`. The source precision declares the value's digit count and does not
   by itself reject a magnitude wider than the declaration: the reference
   defines no SQLSTATE for that, and the frozen checks are the target precision
-  and the `i64` domain below.
+  and the `i64` domain below. For a `SQL_C_NUMERIC` bound column read by
+  `SQLSetPos` `SQL_UPDATE`, the governing descriptor is the ARD, not the APD:
+  the ARD record's `SQL_DESC_PRECISION`/`SQL_DESC_SCALE` are used, with the
+  same defaults (precision 38, scale 0) and validation; the struct's precision
+  and scale bytes are never used for input.
 - **Character rendering.** The character targets receive canonical ODBC numeric
   text at the source scale: an optional leading minus, the magnitude digits, and
   a decimal point with exactly `scale` fractional digits when `scale > 0`
@@ -343,11 +350,10 @@ numeric identifiers in `sql-bind-parameter.md`.
   a data-at-execution marker, or `SQL_DEFAULT_PARAM`. `SQL_NULL_DATA` is a NULL
   parameter with no buffer read (a null `ParameterValuePtr` is permitted).
   Data-at-execution is an input mode: at the final `SQLParamData` the assembled
-  19 bytes enter the same family check and decoder, so the follow-up must add a
-  `SQL_C_NUMERIC` arm to `input_from_bytes` (today that path answers `HYC00`,
-  as data-at-execution input is not implemented at all). `SQL_DEFAULT_PARAM` is
-  the existing `07S01`. `BufferLength` is ignored; the buffer is assumed to be
-  the C type's size.
+  19 bytes enter the same family check and decoder; D11 added the
+  `SQL_C_NUMERIC` arm to `input_from_bytes` (the data-at-execution input path
+  is implemented). `SQL_DEFAULT_PARAM` is the existing `07S01`. `BufferLength`
+  is ignored; the buffer is assumed to be the C type's size.
 
 ## Pair matrix and SQLSTATE precedence
 
@@ -368,8 +374,7 @@ Precedence, in order:
 
 1. **Indicator read.** The indicator is read first. `SQL_DEFAULT_PARAM` is
    `07S01` before the family check (the existing `read_input` order); a
-   data-at-execution marker is `HYC00` today and, once implemented, defers to
-   the final `SQLParamData`.
+   data-at-execution marker defers the value to the final `SQLParamData`.
 2. **Family check.** An undefined pair is `07006`; a defined pair the host
    defers is `HYC00`. `HYC00` is only the frozen single-field interval
    deferral, never a substitute for `07006`. This check also precedes the NULL
@@ -424,12 +429,37 @@ successful execute sends one. All cases live in
 | `bind_parameter_numeric_struct_ignores_the_length_indicator` | `SQLExecDirect` | 2 | `SQL_DECIMAL` (3) | 5/2 | 5/2 (set) | mag 12345, sbyte 2, sign 1; indicator 0 then 1 | `SQL_SUCCESS` both; the full 19 bytes are read | yes |
 | `bind_parameter_numeric_struct_null_data_binds_a_null` | `SQLExecDirect` | 2 | `SQL_DECIMAL` (3) | 5/2 | 5/2 (set) | indicator `SQL_NULL_DATA`; null `ParameterValuePtr` | `SQL_SUCCESS`; the mock substitutes `NULL`; one row | yes |
 
+### Bound-column input (ARD): `SQLSetPos` `SQL_UPDATE`
+
+A `SQL_C_NUMERIC` column bound with `SQLBindCol` is an input source for
+`SQLSetPos` `SQL_UPDATE`, and its precision/scale come from the **ARD** record
+(`SQL_DESC_PRECISION`/`SQL_DESC_SCALE`, set with `SQLSetDescField` or
+`SQLSetDescRec` on the ARD, selected by `SQL_ATTR_APP_ROW_DESC`); the
+`SQL_NUMERIC_STRUCT` precision/scale bytes are never used for input. Unset
+values default to precision 38 and scale 0, and the ARD consistency check
+validates precision 1..=38, scale 0..=38, and `scale <= precision` (`HY021`).
+There is no baseline scenario for `SQLSetPos` (the baseline tool has no wrapper
+for it): this is a host-local SDK contract plus mock-sidecar wire tests for the
+`SetPosRequest` value.
+
+| Case | Bound source | ARD p/s | Struct value | Expected return / SQLSTATE | Frame |
+| --- | --- | --- | --- | --- | --- |
+| `sqlsetpos_update_bound_numeric_uses_ard_scale` | `SQLBindCol` `SQL_C_NUMERIC` column bound to `SQL_DECIMAL` | 5/2 (set) | mag 12345, sbyte 0, sign 1 | `SQL_SUCCESS`; UPDATE cell decimal 123.45 | `SetPosRequest` |
+| `sqlsetpos_update_bound_numeric_ignores_struct_precision_and_scale` | `SQLBindCol` `SQL_C_NUMERIC` column | unset (38/0) | mag 12345, pbyte 9, sbyte 7, sign 1 | `SQL_SUCCESS`; UPDATE cell 12345 at scale 0 | `SetPosRequest` |
+| `sqlsetpos_update_bound_numeric_whole_digit_loss_is_22003` | `SQLBindCol` `SQL_C_NUMERIC` column bound to `SQL_DECIMAL` target | set wider than target | mag 12345 | `SQL_ERROR`/`22003`; no frame | no |
+| `sqlsetpos_update_bound_numeric_null_is_null_cell` | `SQLBindCol` `SQL_C_NUMERIC` column, indicator `SQL_NULL_DATA` | any | null data | `SQL_SUCCESS`; null cell | `SetPosRequest` |
+
+`SQLBindParameter` input with `ValueType = SQL_C_NUMERIC` converted to its
+defined targets when D11 landed (`bind_parameter_numeric_struct_*`); only
+exact-numeric-to-single-field-interval remains deferred (D3). These
+bound-column cases add the `SQLSetPos` UPDATE path.
+
 All cases use the mock's one-row `nullable_value` query
 (`select cast(null as int) as nullable_value where 1 = ?`). The two undefined
 `07006` cases and the single-field `HYC00` case are green today; the bind case
-is green today (the known-C-type set already contains 2). Every other case is
-red today because `SourceFamily::Numeric` defers every defined pair to
-`HYC00`, and goes green in the follow-up.
+is green today (the known-C-type set already contains 2). D11 landed, so every
+other defined `SQL_C_NUMERIC` input case is green; the single-field interval
+case stays `HYC00` per D3.
 
 ## Expected outcomes
 
@@ -486,17 +516,16 @@ little-endian magnitude read but take its scale from the APD, so
 APD overrides must be threaded from the descriptor record into the execution
 snapshot (today `ParameterBinding` carries only `ColumnSize`/`DecimalDigits`,
 which the reference maps to the IPD); the source precision and scale are new
-inputs to the conversion. The follow-up also adds the `SQL_C_NUMERIC` arm to
-`input_from_bytes`; data-at-execution input is `HYC00` host-wide today, so this
-contract adds no execute case for it, and the decoder unit test keeps the
-follow-up from leaving the assembled path unsupported.
+inputs to the conversion. D11 added the `SQL_C_NUMERIC` arm to
+`input_from_bytes` and the data-at-execution input path is implemented, so the
+decoder unit test keeps the assembled path supported.
 
 ## Replay plan
 
 - **DriverApi methods needed:** none new. `bind_parameter`,
   `get_stmt_attr_handle(SQL_ATTR_APP_PARAM_DESC)`, `set_desc_field_numeric`,
   `exec_direct`, `fetch`, `num_result_cols`, `row_count`, `close_cursor`, and
-  `expect_sqlstate` exist. The follow-up adds host behavior and constants, not
+  `expect_sqlstate` exist. D11 adds host behavior and constants, not
   an entrypoint, a wire message, or a wide form.
 - **Replay test location and scenario filter:** direct SDK tests in
   `test-harness/tests/statement_parameter_conversions.rs`, extending the
@@ -510,12 +539,14 @@ follow-up from leaving the assembled path unsupported.
   adds no function-baseline scenario, so it changes neither the golden list nor
   the `PENDING_REPLAY` table and changes no baseline JSON.
 - **Classification:** no `ScenarioDefinition` exists for this contract, so
-  there is no `replay`/`portability` value to classify; every case is a
-  host-local SDK case.
-- **Per-case outcome:** green today: the bind case, the single-field interval
-  `HYC00` case, and the two `07006` cases. Every other case is red today with
-  `HYC00` (the frozen deferral) and goes green in the follow-up; the
-  single-field interval case stays `HYC00`.
+  there is no `replay`/`portability` value to classify; every case is a host
+  SDK case or a mock-sidecar wire test. The four ARD bound-column cases replay
+  green through the host and mock suites; no baseline capture exists because
+  `SQLSetPos` has no baseline wrapper.
+- **Per-case outcome:** green today: the bind case, the two `07006` cases, and
+  every other defined `SQL_C_NUMERIC` input case (D11 landed). Only the
+  single-field interval case stays `HYC00` as a green unit assertion (D3,
+  policy-declined).
 - **Assertions:** for a bind, `SQL_SUCCESS` plus `config.reported()`
   unchanged (the bind is host-local); for a rejected conversion, `SQL_ERROR`,
   `expect_sqlstate` of the expected state, and `config.reported()` unchanged
@@ -535,7 +566,7 @@ follow-up from leaving the assembled path unsupported.
   success case may additionally assert the substituted literal in
   `config.reported()` to pin the rendered text and source scale. No mock
   logging change is part of this fixture.
-- **Validation:** after the follow-up,
+- **Validation:** after D11,
   `cargo test -q -p flex-odbc-test-harness --test statement_parameter_conversions -- --test-threads=1`
   and `cargo test -q -p flex-odbc --lib` (PowerShell). This fixture changes no
   code, so it runs no test.
@@ -571,7 +602,7 @@ follow-up from leaving the assembled path unsupported.
   SQL\_SUCCESS\_WITH\_INFO and 01S07"). This host chooses to return it when a
   NONZERO fractional digit is discarded; discarding only zeros is exact and
   stays `SQL_SUCCESS`. The existing approximate-source exact-numeric path
-  succeeds silently, so the follow-up adds the warning for the
+  succeeds silently, so D11 adds the warning for the
   `SQL_C_NUMERIC` source and its warning channel.
 - **(e) The single-field interval `HYC00` is a frozen host deferral.** The
   reference defines exact-numeric-to-single-field-interval (`n/a` / `22015`,

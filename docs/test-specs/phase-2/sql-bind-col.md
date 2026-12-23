@@ -356,8 +356,12 @@ Errors and handle state:
 - `bind_col_unknown_c_type` (flex / dm) — `TargetType` 9999 is `HY003`.
 - `bind_col_deferred_c_types` (flex / portable) — `SQL_C_DEFAULT`,
   `SQL_C_BINARY`, `SQL_C_NUMERIC`, `SQL_C_GUID`, and `SQL_C_INTERVAL_YEAR`
-  all bind successfully against an INTEGER column; the conversions stay
-  deferred.
+  all bind successfully against an INTEGER column. Fetch conversion is
+  implemented per pair: `SQL_C_DEFAULT` resolves to INTEGER's default
+  `SQL_C_SLONG`; `SQL_C_BINARY` writes the 4-byte little-endian image;
+  `SQL_C_NUMERIC` writes the 19-byte struct; GUID is a GUID-source-only target
+  (`07006` for INTEGER); exact numeric to single-field interval stays `HYC00`
+  (D3 policy).
 - `bind_col_negative_buffer_length` (flex / dm) — `BufferLength` -1 is
   `HY090`.
 - `bind_col_stale_handle` (flex / dm) — a freed statement handle is
@@ -426,7 +430,7 @@ asserted.
 | `bind_col_column_zero` | `bind_col` | `SQLBindCol(stmt, 0, SQL_C_CHAR, ...)` | `SQL_ERROR` | `07006` | — | return, sql_state |
 | `bind_col_column_out_of_range` | `bind_col` | `SQLBindCol(stmt, 3, SQL_C_CHAR, ...)` on two columns | `SQL_SUCCESS` (capture; host returns `07009`) | — | — | return, sql_state |
 | `bind_col_unknown_c_type` | `bind_col` | `SQLBindCol(stmt, 1, 9999, ...)` | `SQL_ERROR` | `HY003` | — | return, sql_state |
-| `bind_col_deferred_c_types` | `bind_col` … `bind_col_5` | `SQL_C_DEFAULT`, `BINARY`, `NUMERIC`, `GUID`, `INTERVAL_YEAR` | `SQL_SUCCESS` | — | — | return, sql_state |
+| `bind_col_deferred_c_types` | `bind_col` … `bind_col_5` | `SQL_C_DEFAULT`, `BINARY`, `NUMERIC`, `GUID`, `INTERVAL_YEAR` | `SQL_SUCCESS` | — | — | return, sql_state (bind only; fetch conversions implemented per pair) |
 | `bind_col_negative_buffer_length` | `bind_col` | `BufferLength` -1 | `SQL_ERROR` | `HY090` | — | return, sql_state |
 | `bind_col_stale_handle` | `bind_col` | bind after `SQLFreeHandle(STMT)` | `SQL_INVALID_HANDLE` | — | — | return |
 | `bind_col_after_disconnect` | `bind_col` | bind after `SQLDisconnect` | `SQL_INVALID_HANDLE` | — | — | return, sql_state |
@@ -497,7 +501,11 @@ buffer/indicator plumbing):
 | `TIMESTAMP` | `SQL_C_TYPE_TIMESTAMP` | 16 bytes | 16 | `e707…` (`{2023,1,15,10,30,0,0}`) |
 | NULL integer | `SQL_C_SLONG` | untouched | `SQL_NULL_DATA` (-1) | — |
 | `WVARCHAR`, 3-byte buffer | `SQL_C_CHAR` | 3 bytes | 8 (SQL Server; not matched) | `"Al"` NUL-terminated |
-| `INTEGER` | `SQL_C_DEFAULT`, `BINARY`, `NUMERIC`, `GUID`, `INTERVAL_YEAR` | not fetched | — | bind succeeds; conversion deferred |
+| `INTEGER` | `SQL_C_DEFAULT` | 4 bytes (resolves to `SQL_C_SLONG`) | 4 | `01000000` |
+| `INTEGER` | `SQL_C_BINARY` | 4 bytes | 4 | little-endian integer image |
+| `INTEGER` | `SQL_C_NUMERIC` | 19 bytes | 19 | `SQL_NUMERIC_STRUCT` (precision driver-defined) |
+| `INTEGER` | `SQL_C_GUID` | none | — | `SQL_ERROR`/`07006` (GUID source only) |
+| `INTEGER` | `SQL_C_INTERVAL_YEAR` | none | — | `SQL_ERROR`/`HYC00` (D3 policy) |
 
 The host conversion module is shared with `SQLGetData`; the bind slice adds
 only the ARD record (`DATA_PTR`, `INDICATOR_PTR`, `OCTET_LENGTH`/`BufferLength`,
@@ -759,7 +767,7 @@ Per-scenario outcome at this fixture commit:
 | `bind_col_rebind` | flex / portable | auto-pending | **green** |
 | `bind_col_across_close_cursor` | flex / portable | auto-pending | **green** |
 | `bind_col_across_free_stmt_close` | flex / portable | auto-pending | **green** |
-| `bind_col_deferred_c_types` | flex / portable | auto-pending | **green** if the host accepts the five deferred targets at bind time (conversion deferred) |
+| `bind_col_deferred_c_types` | flex / portable | auto-pending | **green**: the host accepts all five targets at bind time; fetch conversion is implemented per pair (DEFAULT/BINARY/NUMERIC convert; GUID `07006`; INTERVAL `HYC00` D3) |
 | `bind_col_column_out_of_range` | flex / dm | excluded (reference-only; SQL Server deviation) | host returns `07009`; never replayed |
 | `bind_col_get_data_after_fetch` | flex / dm | excluded (Driver Manager) | reference-only |
 | `bind_col_column_zero` | flex / dm | excluded | reference-only |
@@ -819,11 +827,15 @@ host-local ARD state), so no mock reply is needed for the new steps.
 - **`SQL_C_WCHAR` indicators are bytes.** Capture 10 for `"Alice"`; the
   appendix says characters. Same decision as SQLGetData: bytes. The fixture
   records the indicator but matches only the return.
-- **Deferred C targets bind but do not convert.** SQL Server accepts
-  `SQL_C_DEFAULT`, `SQL_C_BINARY`, `SQL_C_NUMERIC`, `SQL_C_GUID`, and
-  `SQL_C_INTERVAL_YEAR` at bind time (captured). The host implements none of
-  their conversions yet; the bind returns are pinned and fetch conversion is
-  deferred.
+- **Formerly deferred C targets bind; fetch conversion is implemented per
+  pair.** SQL Server accepts `SQL_C_DEFAULT`, `SQL_C_BINARY`,
+  `SQL_C_NUMERIC`, `SQL_C_GUID`, and `SQL_C_INTERVAL_YEAR` at bind time
+  (captured). The bind returns remain pinned. At fetch the shared converter
+  handles `SQL_C_DEFAULT` (resolved to the SQL type's default C type),
+  `SQL_C_BINARY`, `SQL_C_NUMERIC`, `SQL_C_GUID` (GUID SQL source only; another
+  source is `07006`), and the interval C targets (character source literal,
+  interval source text cell); exact numeric to a single-field interval target
+  remains `HYC00` by the D3 policy.
 - **Pre-execute bind is accepted and the column check moves to the fetch.**
   The reference permits binding at any time and defers buffer access; with no
   result set the bind cannot return `07009`, so the host stores the binding and

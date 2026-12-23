@@ -243,7 +243,9 @@ fn check_case(manager: &DriverManager, dbc: SQLHANDLE, case: &QueryCase) -> Resu
     let mut values: Vec<(Vec<u8>, SQLLEN)> = case
         .parameters
         .iter()
-        .map(|binding| crate::parameter_value_bytes(&binding.value, binding.value_type))
+        .map(|binding| {
+            crate::parameter_value_bytes(&binding.value, binding.value_type, binding.parameter_type)
+        })
         .collect();
     for (binding, (data, indicator)) in case.parameters.iter().zip(values.iter_mut()) {
         let buffer_length = data.len() as SQLLEN;

@@ -41,7 +41,10 @@ pub mod query_baseline_replay;
 pub mod query_baselines;
 pub mod setup_sql;
 
-use flex_odbc::odbc::convert::types::{CType, SQL_C_WCHAR, SQL_VARCHAR};
+use flex_odbc::odbc::convert::types::{
+    CType, SQL_C_BINARY, SQL_C_DEFAULT, SQL_C_GUID, SQL_C_NUMERIC, SQL_C_WCHAR, SQL_VARCHAR,
+    SqlType,
+};
 pub use flex_odbc::odbc::ffi::*;
 pub use flex_odbc::odbc::*;
 use flex_odbc::platform::{decode_ansi, encode_ansi};
@@ -1024,7 +1027,45 @@ unsafe fn bind_parameter_retained(
 // A fixture value whose C type does not match the binding is a test-authoring
 // error, so panicking with the mismatch is the intended report.
 #[allow(clippy::panic)]
-fn parameter_value_bytes(value: &ParameterValue, value_type: SQLSMALLINT) -> (Vec<u8>, SQLLEN) {
+fn parameter_value_bytes(
+    value: &ParameterValue,
+    value_type: SQLSMALLINT,
+    parameter_type: SQLSMALLINT,
+) -> (Vec<u8>, SQLLEN) {
+    // `SQL_C_DEFAULT` resolves to the bound SQL type's default C type before
+    // classification (D8), so the mock seeds the buffer as that C type.
+    let value_type = if value_type == SQL_C_DEFAULT {
+        SqlType::try_from(parameter_type)
+            .map(|sql_type| sql_type.default_c_type() as SQLSMALLINT)
+            .unwrap_or(value_type)
+    } else {
+        value_type
+    };
+    // `SQL_C_BINARY` and the output-only fixed targets (`SQL_C_NUMERIC`,
+    // `SQL_C_GUID`) carry a typed fixture value that is not the C buffer's
+    // shape; the mock only needs a correctly sized buffer for the bind.
+    if value_type == SQL_C_BINARY {
+        return match value {
+            ParameterValue::Text(text) => {
+                let data = encode_ansi(text);
+                let indicator = data.len() as SQLLEN;
+                (data, indicator)
+            }
+            ParameterValue::Integer(number) => (number.to_le_bytes().to_vec(), 4),
+            ParameterValue::Float(number) => (number.to_le_bytes().to_vec(), 4),
+            ParameterValue::Double(number) => (number.to_le_bytes().to_vec(), 8),
+            ParameterValue::Date(date) => (date.to_bytes(), 6),
+            ParameterValue::Time(time) => (time.to_bytes(), 6),
+            ParameterValue::Timestamp(timestamp) => (timestamp.to_bytes(), 16),
+        };
+    }
+    if matches!(value_type, SQL_C_NUMERIC | SQL_C_GUID) {
+        let size = CType::try_from(value_type)
+            .ok()
+            .and_then(CType::size)
+            .unwrap_or(0);
+        return (vec![0u8; size], size as SQLLEN);
+    }
     if !value.matches_type(value_type) {
         panic!(
             "SQLBindParameter value {value:?} does not match C type {value_type} \
@@ -2279,7 +2320,8 @@ impl DriverApi for LibraryDriver {
         stmt: SQLHSTMT,
         binding: &crate::parameter_baselines::ParameterBinding,
     ) -> SQLRETURN {
-        let (data, indicator) = parameter_value_bytes(&binding.value, binding.value_type);
+        let (data, indicator) =
+            parameter_value_bytes(&binding.value, binding.value_type, binding.parameter_type);
         let parameter = binding.number;
         // SAFETY: the statement is live and the buffers are owned by this
         // driver for as long as the binding exists.
@@ -3946,7 +3988,8 @@ impl DriverApi for DllDriver {
         binding: &crate::parameter_baselines::ParameterBinding,
     ) -> SQLRETURN {
         let bind = self.bind_parameter;
-        let (data, indicator) = parameter_value_bytes(&binding.value, binding.value_type);
+        let (data, indicator) =
+            parameter_value_bytes(&binding.value, binding.value_type, binding.parameter_type);
         let parameter = binding.number;
         // SAFETY: the statement is live and the buffers are owned by this
         // driver for as long as the binding exists.
@@ -7628,7 +7671,10 @@ mod tests {
     use super::parse_sidecar_commands;
     use super::redact_connection_string;
     use crate::SQLHSTMT;
-    use crate::convert::types::{SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP};
+    use crate::convert::types::{
+        SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_DOUBLE, SQL_INTEGER,
+        SQL_TYPE_TIMESTAMP,
+    };
     use crate::parameter_baselines::{ParameterValue, Timestamp};
 
     fn statement(token: usize) -> SQLHSTMT {
@@ -7637,17 +7683,22 @@ mod tests {
 
     #[test]
     fn fixed_parameter_values_encode_their_c_type() {
-        let (data, indicator) = parameter_value_bytes(&ParameterValue::Integer(-2), SQL_C_SLONG);
+        let (data, indicator) =
+            parameter_value_bytes(&ParameterValue::Integer(-2), SQL_C_SLONG, SQL_INTEGER);
         assert_eq!(data, (-2i32).to_le_bytes());
         assert_eq!(indicator, 4);
 
-        let (data, indicator) = parameter_value_bytes(&ParameterValue::Double(2.5), SQL_C_DOUBLE);
+        let (data, indicator) =
+            parameter_value_bytes(&ParameterValue::Double(2.5), SQL_C_DOUBLE, SQL_DOUBLE);
         assert_eq!(data, 2.5f64.to_le_bytes());
         assert_eq!(indicator, 8);
 
         let timestamp = Timestamp::parse("2023-01-01T00:00:00").expect("timestamp");
-        let (data, indicator) =
-            parameter_value_bytes(&ParameterValue::Timestamp(timestamp), SQL_C_TYPE_TIMESTAMP);
+        let (data, indicator) = parameter_value_bytes(
+            &ParameterValue::Timestamp(timestamp),
+            SQL_C_TYPE_TIMESTAMP,
+            SQL_TYPE_TIMESTAMP,
+        );
         assert_eq!(data.len(), 16);
         assert_eq!(&data[..2], &2023i16.to_le_bytes());
         assert_eq!(&data[2..4], &1u16.to_le_bytes());

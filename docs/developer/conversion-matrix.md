@@ -103,7 +103,7 @@ specs and are the digest this document audits:
   types" row is quoted in the audit below).
 - `docs/test-specs/phase-3/sql-bind-parameter.md` (C to SQL; the
   SQLBindParameter Returns/SQLSTATE and argument digest and the frozen
-  matrix), with the deferred rows in
+  matrix), with the conversion-row specs in
   `sql-bind-parameter-interval-scalar.md`, `sql-bind-parameter-interval.md`,
   `sql-bind-parameter-numeric-c-struct.md`,
   `sql-bind-parameter-guid-c-struct.md`, and
@@ -228,12 +228,16 @@ default still reports `22003` above 127.
   temporal kind is `22018` (the Character table's "not a valid ...-value"
   state); a timestamp literal's ignored time/fraction is `01S07` where the
   target cannot keep it.
-- **Character -> interval C.** The target must name the same interval type
-  as the literal qualifier. The current parser defaults to leading precision
-  2 and returns `22018` for a three-digit leading field or any qualifier
-  mismatch; it never returns `22015` or `01S07`. The reference's Character
-  table defines those two rows (leading-field precision loss `22015`,
-  trailing-field truncation `01S07`). This is deviation D1 in the audit.
+- **Character -> interval C.** Implemented (D1). The target must name the
+  same interval type as the literal qualifier. The parser implements the
+  Character table's "All C interval types" states: success on an untruncated
+  literal; trailing-field or fractional-second truncation `SQL_SUCCESS_WITH_INFO`/`01S07`;
+  leading-field precision loss `22015`; invalid literal or qualifier mismatch
+  `22018`. Leading and trailing spaces are ignored; the default leading
+  precision is 2 and seconds precision 6 unless `SQL_ARD_TYPE` overrides them.
+  The captured `get_data_interval_overflow` (`SQLSRV32` returns `22018` where
+  the reference requires `22015`) is a documented capture deviation,
+  `PENDING_REPLAY`; the host follows the reference.
 - **Exact numeric -> `SQL_C_NUMERIC`.** The struct uses target scale 0, so a
   fractional source truncates with `01S07`; the 16-byte magnitude fits every
   driver-represented exact value, so there is no `22003` path from an exact
@@ -261,10 +265,13 @@ default still reports `22003` above 127.
 - **Binary -> character** is uppercase hexadecimal text; **binary ->
   `SQL_C_BINARY`** is the raw bytes. **GUID -> character** is canonical text;
   **GUID -> `SQL_C_BINARY`** is the 16 raw bytes.
-- **Interval SQL source.** The chart defines interval SQL -> same-class
-  interval C (and, for the numeric SQL sources, the single-field interval C
-  pair). The wire cannot carry a non-NULL interval value, so every such cell
-  is `HY000*`; see D2.
+- **Interval SQL source.** Implemented (D2). The chart defines interval SQL
+  -> same-class interval C (and, for the numeric SQL sources, the single-field
+  interval C pair). There is no proto interval variant; a non-NULL interval SQL
+  cell is carried as the canonical ODBC interval literal text in `Value.text`
+  with the column's `type_code` naming the interval SQL type. The host parses
+  that text with the same interval parser (invalid `22018`, leading-precision
+  loss `22015`, trailing truncation `01S07`). The proto schema is unchanged.
 - **NULL.** A NULL cell requires a non-null indicator (`22002` otherwise),
   writes `SQL_NULL_DATA`, leaves the data buffer untouched, and consumes the
   column. `SQL_C_GUID` on a non-GUID column succeeds for NULL because NULL is
@@ -299,8 +306,8 @@ Each of the 13 SQL interval identifiers behaves per its class and field count.
 
 | C source | CHAR SQL | exact SQL | approx SQL | BIT SQL | BINARY SQL | DATE SQL | TIME SQL | TS SQL | INT YM 1-field | INT YM multi | INT DT 1-field | INT DT multi | GUID SQL |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `SQL_C_DEFAULT` | `HYC00` | `HYC00` | `HYC00` | `HYC00` | `HYC00` | `HYC00` | `HYC00` | `HYC00` | `HYC00` | `HYC00` | `HYC00` | `HYC00` | `HYC00` |
-| character | `ok/22001` | `ok/22001; 22018; 22003` | `ok/22018; 22003` | `ok/22018; 22001; 22003` | `ok/22001; 22018` | `ok/22001; 22018; 22008` | `ok/22001; 22018; 22008` | `ok/22001; 22018; 22008` | `HYC00` | `HYC00` | `HYC00` | `HYC00` | `07006` |
+| `SQL_C_DEFAULT` | resolves (D8) | resolves (D8) | resolves (D8) | resolves (D8) | resolves (D8) | resolves (D8) | resolves (D8) | resolves (D8) | resolves (D8) | resolves (D8) | resolves (D8) | resolves (D8) | resolves (D8) |
+| character | `ok/22001` | `ok/22001; 22018; 22003` | `ok/22018; 22003` | `ok/22018; 22001; 22003` | `ok/22001; 22018` | `ok/22001; 22018; 22008` | `ok/22001; 22018; 22008` | `ok/22001; 22018; 22008` | `ok/22015; 22018` | `ok/22015; 22018` | `ok/22015; 22018` | `ok/22015; 22018` | `07006` |
 | exact numeric | `ok/22001` | `ok/22003` | `ok/22003` | `ok/22001; 22003` | `07006` | `07006` | `07006` | `07006` | `HYC00` | `07006` | `HYC00` | `07006` | `07006` |
 | approximate numeric | `ok/22001` | `ok/22003` | `ok/22003` | `ok/22001; 22003` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` |
 | bit | `ok` | `ok` | `ok` | `ok` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` |
@@ -338,8 +345,8 @@ fixed by the class-local `check_pair`.
 
 | C source family | Reference chart row and footnote | Proof (unit test, SDK/ABI, replay, or spec) | Replay / portability |
 | --- | --- | --- | --- |
-| `SQL_C_DEFAULT` | C to SQL overview: a `SQL_C_DEFAULT` input asks for the C type corresponding to the SQL type; it is not a row in any C-to-SQL table | `parameter.rs`: `conversion_states_follow_the_reference_tables`, `undefined_and_deferred_pairs_follow_the_family_check`; replay `bind_parameter_deferred_c_types` | host-local unit-test-only; deferred (D8) |
-| character | C to SQL: Character, all rows; footnotes [a]-[g] | `parameter.rs`: `character_decimal_text_states_follow_the_character_table`, `character_timestamp_text_error_states_follow_the_character_table`, `character_text_converts_to_date_and_time_targets`, `conversion_states_follow_the_reference_tables`, `character_hex_pairs_convert_to_binary`, `character_hex_column_size_is_a_hard_limit`, `character_hex_non_hexadecimal_is_22018`, `wide_character_hex_pairs_convert_like_ansi`; SDK `statement_parameter_conversions`; replay `bind_parameter_execute_character_integer`, `bind_parameter_execute_character_varchar`, `bind_parameter_execute_date`, `bind_parameter_execute_date_to_timestamp` | replay for the character/exact/temporal pairs; host-local unit tests for character -> binary (the mock rejects binary parameter literals); character -> interval stays `HYC00` (D10); captured SQL is ANSI/ODBC (`?` markers and standard literals) |
+| `SQL_C_DEFAULT` | C to SQL overview: a `SQL_C_DEFAULT` input asks for the C type corresponding to the SQL type; it is not a row in any C-to-SQL table | `parameter.rs`: `default_c_type_resolves_before_classification`, `conversion_states_follow_the_reference_tables`; SDK `statement_parameter_conversions`; replay `bind_parameter_execute_default_integer`, `bind_parameter_execute_default_varchar`, `bind_parameter_execute_default_decimal`, `bind_parameter_execute_default_double`, `bind_parameter_execute_default_float`, `bind_parameter_execute_default_timestamp`, `bind_parameter_execute_default_input_output`, `bind_parameter_execute_default_output` | implemented (D8); replay; portable; each target follows its resolved default C type's row; `HYC00` only when the SQL type has no default C type |
+| character | C to SQL: Character, all rows; footnotes [a]-[g] | `parameter.rs`: `character_decimal_text_states_follow_the_character_table`, `character_timestamp_text_error_states_follow_the_character_table`, `character_text_converts_to_date_and_time_targets`, `conversion_states_follow_the_reference_tables`, `character_hex_pairs_convert_to_binary`, `character_hex_column_size_is_a_hard_limit`, `character_hex_non_hexadecimal_is_22018`, `wide_character_hex_pairs_convert_like_ansi`; SDK `statement_parameter_conversions`; replay `bind_parameter_execute_character_integer`, `bind_parameter_execute_character_varchar`, `bind_parameter_execute_date`, `bind_parameter_execute_date_to_timestamp` | replay for the character/exact/temporal pairs; host-local unit tests for character -> binary (the mock rejects binary parameter literals); character -> interval implemented (D10): target literal text cell with `22015`/`22018`; captured SQL is ANSI/ODBC (`?` markers and standard literals) |
 | exact numeric | C to SQL: Numeric, integer/`NUMERIC` rows; footnote [a] (fraction truncation is n/a, whole loss `22003`) | `parameter.rs`: `tinyint_parameter_accepts_the_reference_range`, `integer_bindings_are_range_checked`, `unsigned_bindings_use_the_full_range`, `decimal_bindings_apply_the_scale_and_precision`, `odbc2_numeric_c_ids_follow_the_c_to_sql_numeric_rows`; replay `bind_parameter_execute_integer`, `bind_parameter_input_integer` | replay; portable |
 | approximate numeric | C to SQL: Numeric, approximate source rows; footnote [a] | `parameter.rs`: `approximate_values_convert_to_decimal_targets`, `conversion_states_follow_the_reference_tables`; replay `bind_parameter_execute_double`, `bind_parameter_execute_float`, `bind_parameter_execute_double_to_decimal` | replay; portable |
 | bit | C to SQL: Bit | `parameter.rs`: `conversion_states_follow_the_reference_tables`, `bit_to_interval_is_undefined`; `numeric_bit` | host-local unit-test-only; portable |
@@ -378,7 +385,8 @@ fixed by the class-local `check_pair`.
   Character table's `22001` for either fractional or whole-digit truncation
   (not `01S07`), `22018` for a non-literal, and `22003` only for a value
   outside the driver's representable numeric domain. Character -> interval SQL
-  is defined but `HYC00` (D10).
+  is implemented (D10): it converts to the target literal text and reports
+  `22015`/`22018` per the Character table.
 - **Exact numeric source.** Integer targets range-check to `22003`; a DECIMAL
   target applies the binding's scale and precision; fractional truncation is
   allowed without a warning (the reference makes `01S07` optional). Numeric ->
@@ -431,15 +439,17 @@ fixed by the class-local `check_pair`.
   execution marker defers its value to the final `SQLParamData`; a
   `SQL_NULL_DATA` value suppresses the value but **not** the pair check.
   The family check then runs before any value/length test: an undefined pair
-  is `07006`, a defined-but-deferred pair is `HYC00`. Only after that are
+  is `07006`, a defined-but-deferred pair (only the D3 exact-numeric-to-
+  single-field-interval pairs) is `HYC00`. Only after that are
   `22001`/`22003`/`22018`/`22007`/`22008`/`22015` applied. A rejected
   parameter sends no frame and leaves the statement unchanged.
 - **Output write-back.** After a successful execute, or at the final streamed
   `SQLParamData` when a streamed-kind binding makes write-back deferred, an
   output or input/output binding's value is written back with Matrix 1 (NULL
-  `SQL_NULL_DATA`, character truncation `01004`, deferred target `HYC00`,
-  undefined pair `07006`, whole-digit loss `22003`, fractional truncation
-  `01S07`). Streamed parameters are read by `SQLGetData` with the same matrix
+  `SQL_NULL_DATA`, character truncation `01004`, D3-deferred interval C target
+  `HYC00`, undefined pair `07006`, whole-digit loss `22003`, fractional
+  truncation `01S07`; `SQL_C_DEFAULT` resolves to the binding's SQL type's
+  default C type first). Streamed parameters are read by `SQLGetData` with the same matrix
   and read-state continuation; an explicit NULL cell sets `SQL_NULL_DATA`, and
   an absent record is skipped (no `SQL_NULL_DATA` write-back). See
   `bind_parameter_execute_output_value` and
@@ -450,22 +460,22 @@ fixed by the class-local `check_pair`.
 These are settled product decisions; the code above is audited against them.
 
 1. **Character <-> interval is defined in both directions.**
-   - SQL -> C (character SQL source -> interval C target): implemented. The
-     source must be a full ODBC interval literal
+   - SQL -> C (character SQL source -> interval C target): implemented (D1).
+     The source must be a full ODBC interval literal
      (`INTERVAL '<value>' <qualifier>`) whose qualifier names the same
-     interval type as the target. Invalid or mismatched text is `22018`.
-     The reference's `22015` (leading-field loss) and `01S07` (trailing-field
-     truncation) rows are not implemented: the parser assumes leading
-     precision 2 and returns `22018` for a three-digit leading field. This is
-     D1 and is deferred.
-   - C -> SQL (character C source -> interval SQL target): the reference
-     defines the pair with a closed outcome list (n/a / `22015` / `22018`; no
-     `01S07` and no `22001` for an interval target). The host-local conversion
-     is frozen in `sql-bind-parameter-interval-scalar.md` (invalid literal
-     `22018`, field loss `22015`), but execution remains `HYC00` because the
-     character-source conversion is not implemented. The interval-target wire
-     form is the rendered literal text used by the interval C source (PR
-     #712); only the character C -> interval SQL follow-up remains (D10).
+     interval type as the target. The parser implements the Character table's
+     "All C interval types" states: trailing-field or fractional-second
+     truncation `01S07`, leading-field precision loss `22015`, invalid or
+     mismatched text `22018`; leading and trailing spaces are ignored and the
+     default leading precision is 2 (seconds precision 6) unless the ARD
+     overrides them. `get_data_interval_overflow` stays an explicit
+     `PENDING_REPLAY` capture deviation (`SQLSRV32` returns `22018`).
+   - C -> SQL (character C source -> interval SQL target): implemented (D10).
+     The reference defines the pair with a closed outcome list (n/a / `22015` /
+     `22018`; no `01S07` and no `22001` for an interval target). The host
+     converts to the target literal text (the rendered literal text used by
+     the interval C source, PR #712) and reports `22015`/`22018`; see
+     `sql-bind-parameter-interval-scalar.md`.
 2. **Exact numeric <-> interval is not supported.**
    - SQL exact numeric -> interval C: `HYC00` for the six single-field
      targets (policy, 2026-12-15), `07006` for multi-field targets.
@@ -499,25 +509,28 @@ These are settled product decisions; the code above is audited against them.
 
 | ID | Pair or behavior | Reference | Host at `ef771b9c` | Disposition |
 | --- | --- | --- | --- | --- |
-| D1 | Character SQL -> interval C | Character table, "All C interval types": trailing-field truncation `01S07`, leading-field precision loss `22015`, invalid interval `22018` | `22018` for a three-digit leading field and for any qualifier mismatch; never `01S07` or `22015` | **defer** — proposed `docs/deferred.md` entry, not added by this docs-only change; parser work, not a capture |
-| D2 | Interval SQL -> interval C / other C targets | Interval pages: any same-class interval SQL type converts to any same-class interval C type; `01S07`/`22015` rows | Non-NULL interval SQL cell is `HY000` (no `SqlValue`/`Value` interval variant); NULL succeeds | **defer** — proposed `docs/deferred.md` entry, not added by this docs-only change; wire representation |
+| D1 | Character SQL -> interval C | Character table, "All C interval types": trailing-field truncation `01S07`, leading-field precision loss `22015`, invalid interval `22018` | Implemented: parser states `01S07`/`22015`/`22018`; default leading precision 2, seconds 6, ARD override; captured `get_data_interval_overflow` returns `22018` (capture deviation, `PENDING_REPLAY`) | **no deviation** — implemented by `sql-parameter-conversion-fixes`; capture deviation recorded in `docs/deferred/open.md` |
+| D2 | Interval SQL -> interval C / other C targets | Interval pages: any same-class interval SQL type converts to any same-class interval C type; `01S07`/`22015` rows | Implemented: non-NULL interval SQL cell carried as canonical ODBC interval literal text in `Value.text` with the column's interval `type_code`, parsed with the same interval parser (`22018`/`22015`/`01S07`); no proto change; NULL succeeds | **no deviation** — implemented by `sql-parameter-conversion-fixes` |
 | D3 | Exact numeric SQL -> single-field interval C | Numeric table, single-field interval row: success, `01S07`, `22015`; footnote [c] admits the exact numeric SQL types | `HYC00` by policy (2026-12-15); multi-field `07006` | **policy-declined** — already recorded in `docs/deferred.md` (2026-12-15) |
 | D4 | `SQL_C_BINARY` from non-binary SQL sources | Each source page defines the pair; the byte layout is driver-defined | Implemented canonical images | **no deviation**; `.claude/rules/odbc-behavior.md` still says `HYC00` — documentation inconsistency, see below |
 | D5 | NULL + `SQL_C_GUID` on a non-GUID source | NULL rule: `SQL_NULL_DATA` before conversion | `SQL_SUCCESS`/`SQL_NULL_DATA` | **capture deviation** — SQL Server returns `07006`; host follows the reference; already a `PENDING_REPLAY` entry |
 | D6 | `SQL_C_DEFAULT` over `SQL_WVARCHAR` | Default C types: `SQL_C_WCHAR` | `SQL_C_WCHAR` | **capture deviation** — SQL Server returns `SQL_C_CHAR`; host follows the reference; recorded |
 | D7 | `SQL_C_DEFAULT` over `SQL_GUID` | Default C types: `SQL_C_GUID` | `SQL_C_GUID` | **reference-followed** — the former `get_data_default_guid_deviation` scenario was dropped with the vendor-construct scenarios (phase-0 `sql-normalization.md`); the row is host-local and the host follows the reference |
-| D8 | `SQL_C_DEFAULT` C source -> any SQL target (C to SQL) | Default-type rule makes the pair defined | `HYC00` for every known target | **defer** — proposed `docs/deferred.md` entry, not added by this docs-only change; no descriptor-provided C-type resolution |
+| D8 | `SQL_C_DEFAULT` C source -> any SQL target (C to SQL) | Default-type rule makes the pair defined | Implemented: resolves to the bound SQL type's default C type before classification (`SqlType::default_c_type`), same for input, input/output, output write-back, and `SQLSetPos` UPDATE bound columns; `HYC00` only when the SQL type has no default C type | **no deviation** — implemented by `sql-parameter-conversion-fixes` |
 | D9 | Character C -> binary SQL | Character table defines the pair: `(Byte length of data) / 2 <= column byte length` n/a; `> column byte length` `22001`; not a hexadecimal value `22018` | Implemented: `floor(D/2)` bytes; over-length `22001`; non-hex `22018` | **no deviation** — landed PR #705; host-local unit tests `character_hex_*` (the mock rejects binary parameter literals) |
-| D10 | Character C -> interval SQL | Character table defines the pair (`22015`/`22018`); the interval row's outcomes are a closed list with no `01S07` and no `22001` | `HYC00`; the host-local conversion is frozen but not implemented | **defer** — proposed `docs/deferred.md` entry, not added by this docs-only change; the interval-target wire form is the rendered literal text (used by the interval C source, PR #712), so only the character-source conversion remains; not yet queued |
+| D10 | Character C -> interval SQL | Character table defines the pair (`22015`/`22018`); the interval row's outcomes are a closed list with no `01S07` and no `22001` | Implemented: converts to the target literal text (rendered interval literal, the same text cell the interval C source uses) with `22015`/`22018` | **no deviation** — implemented by `sql-parameter-conversion-fixes` |
 | D11 | `SQL_C_NUMERIC` C source | Numeric table defines the numeric/character/bit/single-field-interval pairs | Implemented: character `ok/22001`; exact `ok/01S07; 22003`; approximate `ok`; bit `ok/22001; 22003`; single-field interval `HYC00`; multi-field/other `07006` | **no deviation** — landed PR #701; the single-field interval `HYC00` is the frozen policy (D3) |
 | D12 | `SQL_C_GUID` C source | GUID table defines the six character targets and `SQL_GUID` | Implemented: character `ok/22001` (`22018` unreachable); `SQL_GUID` `ok`; other `07006` | **no deviation** — landed PR #703; host-local unit tests |
 | D13 | Interval C source | Year-Month/Day-Time tables define character, same-class interval, and single-field exact numeric | Implemented: character `ok/22001`; single-field exact `ok/22003`; same-class interval `ok/22015`; multi-field exact and cross-class/other `07006` | **no deviation** — landed PR #712; the same-class interval target is host-local rendered text (no wire interval variant) |
 | D14 | Character SQL -> temporal C with malformed text | Character table: `22018` for "not a valid ...-value" | `22007` for text that is not a valid literal at all; `22018` for a valid literal of the wrong kind | **defer** — already recorded in the phase-2 Conflicts section and `docs/deferred.md`; the SQLGetData SQLSTATE table has its own `22007` invalid-datetime state |
 | D15 | Cross-class interval C -> interval SQL | Year-Month and Day-Time tables are class-local, so a cross-class pair is undefined (`07006`); the frozen spec's `interval_cross_class_target_is_07006` expects it | `07006`; `check_pair` confines an interval source to its own class | **no deviation** — fixed PR #712; `interval_cross_class_target_is_07006` is green |
 
-The D1, D2, D8, and D10 dispositions are proposals reported to the architect;
-they are not added to `docs/deferred.md` by this docs-only change. D9, D11,
-D12, D13, and D15 are landed, so they are no longer deviations.
+D8, D10, D1, and D2 are implemented by `sql-parameter-conversion-fixes`
+(only the D3 policy-declined exact-numeric-to-single-field-interval pair stays
+deferred). D9, D11, D12, D13, and D15 landed earlier; none is a deviation.
+The D1 capture deviation (`SQLSRV32` `22018` for `get_data_interval_overflow`)
+is recorded in `docs/deferred/open.md` and is an explicit `PENDING_REPLAY`
+entry, never a host expectation.
 
 ### Reference-silent, driver-defined choices (not deviations)
 
@@ -537,9 +550,10 @@ D12, D13, and D15 are landed, so they are no longer deviations.
 - Approximate C -> exact numeric SQL fractional truncation: the reference
   makes `01S07` optional; the host truncates silently and reports only a
   whole-digit loss as `22003`.
-- `SQL_C_DEFAULT` -> any C-to-SQL target: the reference's default-type rule
-  is defined, but the host cannot recover the application buffer's C type from
-  the descriptor, so it defers the pair (`HYC00`). D8 records the deferral.
+- `SQL_C_DEFAULT` -> any C-to-SQL target: the reference leaves the default C
+  type to the SQL type's entry in the Default C Data Types table; the host uses
+  `SqlType::default_c_type` and follows that C type's row (D8, implemented).
+  An SQL type with no default C type is `HYC00`.
 
 ### Captures that deviate
 
@@ -549,8 +563,12 @@ capture deviations: the host follows the reference. The harness lists both in
 its `PENDING_REPLAY` set with those reasons. The former GUID-default deviation
 scenario (`get_data_default_guid_deviation`) was dropped with the
 vendor-construct scenarios (phase-0 `sql-normalization.md`), so the GUID
-default row is now host-local. The captured `bind_parameter_*` success paths
-(character, numeric, approximate, NULL, date-to-timestamp) are
+default row is now host-local. `get_data_interval_overflow` is a capture
+deviation: SQLSRV32 returns `22018` for `INTERVAL '163' YEAR` → `SQL_C_INTERVAL_YEAR`
+where the Character table requires `22015` (D1); the host follows the reference,
+the scenario is an explicit `PENDING_REPLAY` entry, and the deviation is
+recorded in `docs/deferred/open.md`. The captured `bind_parameter_*` success
+paths (character, numeric, approximate, NULL, date-to-timestamp) are
 reference-conformant and are the replay basis for Matrix 2.
 
 ### Documentation inconsistency found
@@ -593,10 +611,12 @@ This audit adds no scenario, baseline, capture, `REQUIRED_SCENARIOS` entry, or
   `sql-normalization.md`), so the binary and GUID rows are now host-local.
 - **Matrix 1 host-local rows.** `SQL_C_BINARY` from non-binary sources, the
   binary and GUID source rows (their captured scenarios were dropped), exact
-  numeric -> interval C policy, and the interval SQL source are
-  unit-test-only. They have no `ScenarioDefinition`; the tests are named in
-  the row-basis table. The interval SQL source is wire-unreachable for
-  non-NULL values and has no host expectation beyond `HY000`.
+  numeric -> interval C policy, the character -> interval C parser (D1), and
+  the interval SQL text cell (D2) are unit-test-only. The D1/D2 cases are named
+  in `docs/test-specs/phase-2/sql-get-data-c-data-types.md`; the interval SQL
+  source carries its canonical interval literal text in `Value.text` with the
+  column's interval `type_code`, with no proto change. The capture deviation on
+  the character overflow row is an explicit `PENDING_REPLAY` entry.
 - **Matrix 2 replay basis.** Existing captured scenarios:
   `bind_parameter_execute_character_integer`,
   `bind_parameter_execute_character_varchar`, `bind_parameter_execute_date`,
@@ -607,16 +627,22 @@ This audit adds no scenario, baseline, capture, `REQUIRED_SCENARIOS` entry, or
   `bind_parameter_execute_input_output_value`, `bind_parameter_execute_time`,
   `bind_parameter_execute_timestamp`, and `bind_parameter_deferred_c_types`.
   Two are `PENDING_REPLAY` with their recorded reasons: SQLSRV32 rejects the
-  `SQL_TYPE_DATE`/`SQL_TYPE_TIME` targets (`_date`, `_time`). The rest replay
-  green; the mock sidecar models the character, timestamp, and date-cast
-  predicates and the `{call}` echo procedure output.
-- **Matrix 2 host-local rows.** `SQL_C_DEFAULT`, `SQL_C_NUMERIC`,
-  `SQL_C_GUID`, the interval C sources, character -> binary, and
-  character -> interval are unit-test-only: the capture executes parameterized
-  statements but has no execute scenario that binds these C sources, and the
-  mock rejects binary parameter literals. The landed rows are proven by the `numeric_struct_*`, `guid_*`,
-  `interval_*`, and `character_hex_*` unit tests; the still-deferred pairs are
-  green unit tests asserting `HYC00`/`07006`.
+  `SQL_TYPE_DATE`/`SQL_TYPE_TIME` targets (`_date`, `_time`). The
+  `sql-parameter-conversion-fixes` fixture adds `bind_parameter_execute_default_*`
+  (D8), `bind_parameter_execute_output_binary`, `_output_numeric`, and
+  `_output_guid`; they stay `PENDING_REPLAY` red-first until the host and mock
+  implement them. The rest replay green; the mock sidecar models the
+  character, timestamp, and date-cast predicates and the `{call}` echo
+  procedure output.
+- **Matrix 2 host-local rows.** `SQL_C_NUMERIC`, `SQL_C_GUID`, and the interval
+  C input sources, character -> binary (D9), and character -> interval (D10)
+  are unit-test-only for input: the capture executes parameterized statements
+  but no execute scenario binds these C sources, and the mock rejects binary
+  parameter literals. `SQL_C_DEFAULT` (D8) is unit-tested and captured
+  (replay scenarios above). The landed rows are proven by the
+  `numeric_struct_*`, `guid_*`, `interval_*`, `character_hex_*`, and
+  `default_c_type_*` unit tests; the only still-deferred pair is D3 (exact
+  numeric -> single-field interval), a unit test asserting `HYC00`.
 - **Portability.** Captured SQL is ANSI/ODBC standard: `?` markers, standard
   date/time/timestamp and numeric literals. No SQL Server spelling is captured
   or required by these matrices. Interval and GUID C structs are host-local
@@ -624,8 +650,8 @@ This audit adds no scenario, baseline, capture, `REQUIRED_SCENARIOS` entry, or
 
 ## Landed conversion slices
 
-All conversion-matrix slices have landed on `origin/main` at the audit
-revision; no conversion task remains in flight.
+The earlier conversion-matrix slices have landed on `origin/main` at the audit
+revision; `sql-parameter-conversion-fixes` is the current in-flight task.
 
 | Task | State | PR | Effect on this document |
 | --- | --- | --- | --- |
@@ -633,6 +659,7 @@ revision; no conversion task remains in flight.
 | `3-sql-bind-parameter-guid-c-struct` | `done`, `merged` | #703 | Implements the `SQL_C_GUID` input rows (D12). |
 | `3-sql-bind-parameter-character-binary` | `done`, `merged` | #705 | Implements character C -> binary SQL (D9). |
 | `3-sql-bind-parameter-interval-c-sources` | `done`, `merged` | #712 | Implements the interval C source rows (D13) and fixes the cross-class family boundary (D15). |
+| `sql-parameter-conversion-fixes` | in flight | — | Implements `SQL_C_DEFAULT` resolution (D8), character C -> interval SQL (D10), character -> interval C parser states (D1), and the interval SQL text cell (D2); only D3 stays deferred. |
 
 ## Cross-references
 
@@ -647,5 +674,5 @@ revision; no conversion task remains in flight.
   frozen input-conversion matrix, implemented-versus-deferred pairs, and
   SQLSTATE precedence.
 - `docs/test-specs/phase-3/sql-bind-parameter-{interval-scalar,interval,numeric-c-struct,guid-c-struct,character-binary}.md`
-  — the conversion rows and their landed PRs; character -> interval and the
-  policy-declined exact-numeric -> interval rows remain deferred.
+  — the conversion rows and their landed PRs; only the policy-declined
+  exact-numeric -> single-field interval rows (D3) remain deferred.

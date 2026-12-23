@@ -97,6 +97,7 @@ internal static class Odbc
     internal const short SQL_TYPE_DATE = 91;
     internal const short SQL_TYPE_TIME = 92;
     internal const short SQL_TYPE_TIMESTAMP = 93;
+    internal const short SQL_GUID = -11;
     internal const short SQL_INTERVAL_YEAR = 101;
     internal const short SQL_BIT = -7;
     internal const short SQL_WVARCHAR = -9;
