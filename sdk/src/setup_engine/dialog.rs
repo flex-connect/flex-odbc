@@ -1140,9 +1140,10 @@ mod win32 {
     };
     use windows_sys::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateFontIndirectW, DEFAULT_GUI_FONT, DT_CALCRECT, DT_NOPREFIX,
-        DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, GetStockObject, GetSysColor,
-        GetSysColorBrush, GetTextExtentPoint32W, GetTextMetricsW, HDC, HFONT, HGDIOBJ,
-        SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
+        DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, GetMonitorInfoW, GetStockObject,
+        GetSysColor, GetSysColorBrush, GetTextExtentPoint32W, GetTextMetricsW, HDC, HFONT, HGDIOBJ,
+        MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, SelectObject, SetBkMode,
+        SetTextColor, TEXTMETRICW, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::{
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -1154,11 +1155,12 @@ mod win32 {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-        GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-        GetWindowTextW, IsDialogMessageW, IsWindow, MSG, MessageBoxW, MoveWindow,
-        NONCLIENTMETRICSW, PostQuitMessage, RegisterClassW, SPI_GETNONCLIENTMETRICS, SendMessageW,
-        SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
-        TranslateMessage, UnregisterClassW, WM_SETFONT, WNDCLASSW,
+        GetClientRect, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+        GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW, IsIconic, IsWindow, MSG,
+        MessageBoxW, MoveWindow, NONCLIENTMETRICSW, PostQuitMessage, RegisterClassW, SM_CXSCREEN,
+        SM_CYSCREEN, SPI_GETNONCLIENTMETRICS, SPI_GETWORKAREA, SendMessageW, SetWindowLongPtrW,
+        SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage,
+        UnregisterClassW, WM_SETFONT, WNDCLASSW,
     };
 
     use super::{
@@ -1826,6 +1828,83 @@ mod win32 {
         }
     }
 
+    /// Center `width` by `height` on `anchor` (or on `work` when there is no
+    /// anchor), then clamp so the whole dialog stays inside the work area.
+    fn centered_position(anchor: Option<RECT>, work: RECT, width: i32, height: i32) -> (i32, i32) {
+        let (left, top, right, bottom) = match anchor {
+            Some(rect) => (rect.left, rect.top, rect.right, rect.bottom),
+            None => (work.left, work.top, work.right, work.bottom),
+        };
+        let x = left + (right - left - width) / 2;
+        let y = top + (bottom - top - height) / 2;
+        let max_x = (work.right - width).max(work.left);
+        let max_y = (work.bottom - height).max(work.top);
+        (x.clamp(work.left, max_x), y.clamp(work.top, max_y))
+    }
+
+    /// The work area of the monitor nearest to `owner`, falling back to the
+    /// primary monitor and finally the full screen.
+    fn monitor_work_area(owner: HWND) -> RECT {
+        // SAFETY: `MONITORINFO` is plain-old data and zero is valid.
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        // SAFETY: a null handle asks for the primary monitor; a live handle is
+        // validated by the system. Both return the nearest monitor.
+        let monitor = unsafe { MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST) };
+        if !monitor.is_null() {
+            // SAFETY: monitor is non-null and info is a valid out-parameter.
+            if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
+                return info.rcWork;
+            }
+        }
+        // SAFETY: `RECT` is plain-old data and zero is valid.
+        let mut work: RECT = unsafe { std::mem::zeroed() };
+        // SAFETY: work is a valid out-parameter for SPI_GETWORKAREA.
+        if unsafe {
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut RECT as *mut c_void, 0)
+        } != 0
+        {
+            return work;
+        }
+        // SAFETY: both metrics queries take a constant index.
+        let width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        // SAFETY: both metrics queries take a constant index.
+        let height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        RECT {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        }
+    }
+
+    /// Place the dialog centered on its owner window when the installer passed
+    /// a live, non-minimized handle; otherwise center it on the monitor work
+    /// area. Either way the result is clamped inside that work area.
+    fn dialog_position(owner: isize, width: i32, height: i32) -> (i32, i32) {
+        let owner_hwnd = owner as HWND;
+        let work = monitor_work_area(owner_hwnd);
+        let mut anchor = None;
+        if !owner_hwnd.is_null() {
+            // SAFETY: IsWindow validates the installer-supplied handle.
+            let live = unsafe { IsWindow(owner_hwnd) } != 0;
+            // SAFETY: owner_hwnd is live when IsIconic is called.
+            let iconic = live && unsafe { IsIconic(owner_hwnd) } != 0;
+            if live && !iconic {
+                // SAFETY: `RECT` is plain-old data and zero is valid.
+                let mut rect: RECT = unsafe { std::mem::zeroed() };
+                // SAFETY: owner_hwnd is live and rect is a valid out-parameter.
+                if unsafe { GetWindowRect(owner_hwnd, &mut rect) } != 0
+                    && rect.right > rect.left
+                    && rect.bottom > rect.top
+                {
+                    anchor = Some(rect);
+                }
+            }
+        }
+        centered_position(anchor, work, width, height)
+    }
+
     #[allow(clippy::too_many_lines)]
     pub(crate) fn run(
         owner: isize,
@@ -1863,6 +1942,7 @@ mod win32 {
         }
         let window_width = window_rect.right - window_rect.left;
         let window_height = window_rect.bottom - window_rect.top;
+        let (window_x, window_y) = dialog_position(owner, window_width, window_height);
         // SAFETY: class_name and title are NUL-terminated buffers alive for the
         // call; owner is the installer-supplied window handle and no Rust
         // reference is passed as the creation parameter.
@@ -1872,8 +1952,8 @@ mod win32 {
                 class_name.as_ptr(),
                 title.as_ptr(),
                 style,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
+                window_x,
+                window_y,
                 window_width,
                 window_height,
                 owner as HWND,
@@ -4203,6 +4283,65 @@ mod win32 {
             // SAFETY: IsWindow validates the handle.
             assert_eq!(unsafe { IsWindow(hwnd) }, 0);
             assert!(!class_exists(hinstance, &name));
+        }
+
+        #[test]
+        fn dialog_position_centers_on_owner_and_clamps_to_work_area() {
+            let work = RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1040,
+            };
+            let owner = RECT {
+                left: 100,
+                top: 50,
+                right: 900,
+                bottom: 650,
+            };
+            assert_eq!(centered_position(Some(owner), work, 500, 400), (250, 150));
+            let edge = RECT {
+                left: -400,
+                top: 1000,
+                right: 100,
+                bottom: 1100,
+            };
+            assert_eq!(centered_position(Some(edge), work, 500, 400), (0, 640));
+            assert_eq!(centered_position(None, work, 500, 400), (710, 320));
+        }
+
+        #[test]
+        fn dialog_position_uses_live_owner_and_falls_back_without_one() {
+            let _reset = SeamReset::new();
+            let hinstance = dialog_module_handle();
+            let name = test_class_name("position");
+            let class = register_test_class(&name, hinstance, recording_window_proc);
+            let owner = create_hidden_window_sized(&name, hinstance, 400, 300);
+            // SAFETY: owner is live and the placement is explicit.
+            unsafe {
+                MoveWindow(owner, 200, 120, 400, 300, 0);
+            }
+            let owner_rect = window_rect(owner);
+            let owner_work = monitor_work_area(owner);
+            assert_eq!(
+                dialog_position(owner as isize, 500, 354),
+                centered_position(Some(owner_rect), owner_work, 500, 354)
+            );
+            let no_owner_work = monitor_work_area(ptr::null_mut());
+            assert_eq!(
+                dialog_position(0, 500, 354),
+                centered_position(None, no_owner_work, 500, 354)
+            );
+            assert_eq!(
+                dialog_position(0x1234, 500, 354),
+                centered_position(None, no_owner_work, 500, 354)
+            );
+            // SAFETY: owner is live and has no attached dialog state; the class
+            // is no longer referenced by any window.
+            unsafe {
+                clear_user_data_and_destroy(owner);
+                class.unregister();
+            }
         }
 
         #[test]
