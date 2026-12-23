@@ -30,7 +30,7 @@ fn connected(router: &mut Router) -> u64 {
             assert!(reply.success);
             reply.connection_id
         }
-        other => panic!("expected an alloc_connect operation reply, got {other:?}"),
+        _ => panic!("expected an alloc_connect operation reply, got another body"),
     };
     let connect = invoke(
         router,
@@ -45,7 +45,7 @@ fn connected(router: &mut Router) -> u64 {
         Some(response::Body::Operation(reply)) => {
             assert!(reply.success, "{}", reply.error_message);
         }
-        other => panic!("expected a connect operation reply, got {other:?}"),
+        _ => panic!("expected a connect operation reply, got another body"),
     }
     connection_id
 }
@@ -67,7 +67,7 @@ fn hello_advertises_auth_refresh() {
             assert!(hello.supports_static_cursor);
             assert!(hello.supports_cancel);
         }
-        other => panic!("expected a hello reply, got {other:?}"),
+        _ => panic!("expected a hello reply, got another body"),
     }
 }
 
@@ -112,7 +112,7 @@ fn hello_declares_the_starter_gaps() {
             assert!(hello.supports_integrated_auth);
             assert!(!hello.supports_set_pos);
         }
-        other => panic!("expected a hello reply, got {other:?}"),
+        _ => panic!("expected a hello reply, got another body"),
     }
 }
 
@@ -127,7 +127,7 @@ fn hello_advertises_supports_integrated_auth() {
 
     match routed.response.body {
         Some(response::Body::Hello(hello)) => assert!(hello.supports_integrated_auth),
-        other => panic!("expected a hello reply, got {other:?}"),
+        _ => panic!("expected a hello reply, got another body"),
     }
 }
 
@@ -142,7 +142,7 @@ fn hello_advertises_supports_certificate_auth() {
 
     match routed.response.body {
         Some(response::Body::Hello(hello)) => assert!(hello.supports_certificate_auth),
-        other => panic!("expected a hello reply, got {other:?}"),
+        _ => panic!("expected a hello reply, got another body"),
     }
 }
 
@@ -157,7 +157,7 @@ fn hello_omits_the_enumeration_capability() {
 
     match routed.response.body {
         Some(response::Body::Hello(hello)) => assert!(!hello.supports_enumeration),
-        other => panic!("expected a hello reply, got {other:?}"),
+        _ => panic!("expected a hello reply, got another body"),
     }
 }
 
@@ -188,7 +188,7 @@ fn enumerate_request_answers_the_enumerate_not_supported_shape() {
                 }
             );
         }
-        other => panic!("expected an enumerate reply, got {other:?}"),
+        _ => panic!("expected an enumerate reply, got another body"),
     }
 }
 
@@ -209,7 +209,7 @@ fn end_tran_request_is_refused_as_unsupported() {
             assert!(!reply.success);
             assert_eq!(reply.sql_state, "HYC00");
         }
-        other => panic!("expected an operation reply, got {other:?}"),
+        _ => panic!("expected an operation reply, got another body"),
     }
 }
 
@@ -228,7 +228,7 @@ fn auth_config_lists_certificate() {
             "{:?}",
             reply.methods
         ),
-        other => panic!("expected an auth_config reply, got {other:?}"),
+        _ => panic!("expected an auth_config reply, got another body"),
     }
 }
 
@@ -271,7 +271,7 @@ fn auth_config_lists_integrated() {
             "{:?}",
             reply.methods
         ),
-        other => panic!("expected an auth_config reply, got {other:?}"),
+        _ => panic!("expected an auth_config reply, got another body"),
     }
 }
 
@@ -318,7 +318,7 @@ fn rejects_an_unknown_auth_family() {
             assert!(!reply.success);
             assert_eq!(reply.sql_state, "28000");
         }
-        other => panic!("expected an operation reply, got {other:?}"),
+        _ => panic!("expected an operation reply, got another body"),
     }
 }
 
@@ -345,7 +345,7 @@ fn refresh_auth_replies_with_its_own_body() {
             assert!(reply.success);
             assert!(reply.sql_state.is_empty());
         }
-        other => panic!("expected a refresh_auth reply, got {other:?}"),
+        _ => panic!("expected a refresh_auth reply, got another body"),
     }
 }
 
@@ -367,7 +367,7 @@ fn router_keeps_the_08003_gate_for_catalog_attributes_and_info() {
             assert!(!reply.success);
             assert_eq!(reply.sql_state, "08003");
         }
-        other => panic!("expected an operation reply, got {other:?}"),
+        _ => panic!("expected an operation reply, got another body"),
     }
 
     let set_statement = invoke(
@@ -386,7 +386,7 @@ fn router_keeps_the_08003_gate_for_catalog_attributes_and_info() {
             assert!(!reply.success);
             assert_eq!(reply.sql_state, "08003");
         }
-        other => panic!("expected an attribute reply, got {other:?}"),
+        _ => panic!("expected an attribute reply, got another body"),
     }
 
     let get_connection = invoke(
@@ -404,7 +404,7 @@ fn router_keeps_the_08003_gate_for_catalog_attributes_and_info() {
             assert!(!reply.success);
             assert_eq!(reply.sql_state, "08003");
         }
-        other => panic!("expected an attribute reply, got {other:?}"),
+        _ => panic!("expected an attribute reply, got another body"),
     }
 
     let info = invoke(
@@ -420,7 +420,7 @@ fn router_keeps_the_08003_gate_for_catalog_attributes_and_info() {
             assert!(!reply.success);
             assert_eq!(reply.sql_state, "08003");
         }
-        other => panic!("expected a get_info reply, got {other:?}"),
+        _ => panic!("expected a get_info reply, got another body"),
     }
 }
 
@@ -447,7 +447,7 @@ fn router_refuses_a_direct_cancel_call() {
             );
             assert!(reply.diagnostics.is_empty());
         }
-        other => panic!("expected a cancel reply, got {other:?}"),
+        _ => panic!("expected a cancel reply, got another body"),
     }
 }
 
@@ -461,7 +461,7 @@ fn router_advertises_type_info_and_dispatches_it() {
     );
     match routed.response.body {
         Some(response::Body::Hello(hello)) => assert!(hello.supports_type_info),
-        other => panic!("expected a hello reply, got {other:?}"),
+        _ => panic!("expected a hello reply, got another body"),
     }
 
     let connection_id = connected(&mut router);
@@ -483,6 +483,6 @@ fn router_advertises_type_info_and_dispatches_it() {
             assert_eq!(result.columns.len(), 19);
             assert!(reply.page.is_some());
         }
-        other => panic!("expected an operation reply, got {other:?}"),
+        _ => panic!("expected an operation reply, got another body"),
     }
 }

@@ -310,14 +310,14 @@ mod tests {
     fn operation(response: &Response) -> &OperationResponse {
         match &response.body {
             Some(response::Body::Operation(operation)) => operation,
-            other => panic!("expected an operation reply, got {other:?}"),
+            _ => panic!("expected an operation reply, got another body"),
         }
     }
 
     fn hello_response(response: &Response) -> &HelloResponse {
         match &response.body {
             Some(response::Body::Hello(hello)) => hello,
-            other => panic!("expected a hello reply, got {other:?}"),
+            _ => panic!("expected a hello reply, got another body"),
         }
     }
 

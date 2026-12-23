@@ -1431,7 +1431,7 @@ mod tests {
     fn operation(response: &Response) -> &OperationResponse {
         match &response.body {
             Some(response::Body::Operation(operation)) => operation,
-            Some(other) => panic!("expected Operation, got {other:?}"),
+            Some(_) => panic!("expected Operation, got another body"),
             None => panic!("expected Operation, got no body"),
         }
     }
@@ -1439,7 +1439,7 @@ mod tests {
     fn hello_response(response: &Response) -> &HelloResponse {
         match &response.body {
             Some(response::Body::Hello(hello)) => hello,
-            Some(other) => panic!("expected Hello, got {other:?}"),
+            Some(_) => panic!("expected Hello, got another body"),
             None => panic!("expected Hello, got no body"),
         }
     }
@@ -1447,7 +1447,7 @@ mod tests {
     fn get_info_response(response: &Response) -> &GetInfoResponse {
         match &response.body {
             Some(response::Body::GetInfo(info)) => info,
-            Some(other) => panic!("expected GetInfo, got {other:?}"),
+            Some(_) => panic!("expected GetInfo, got another body"),
             None => panic!("expected GetInfo, got no body"),
         }
     }
@@ -1455,7 +1455,7 @@ mod tests {
     fn auth_config_response(response: &Response) -> &AuthConfigResponse {
         match &response.body {
             Some(response::Body::AuthConfig(config)) => config,
-            Some(other) => panic!("expected AuthConfig, got {other:?}"),
+            Some(_) => panic!("expected AuthConfig, got another body"),
             None => panic!("expected AuthConfig, got no body"),
         }
     }
@@ -1463,7 +1463,7 @@ mod tests {
     fn refresh_auth_response(response: &Response) -> &RefreshAuthResponse {
         match &response.body {
             Some(response::Body::RefreshAuth(refresh)) => refresh,
-            Some(other) => panic!("expected RefreshAuth, got {other:?}"),
+            Some(_) => panic!("expected RefreshAuth, got another body"),
             None => panic!("expected RefreshAuth, got no body"),
         }
     }
@@ -1471,7 +1471,7 @@ mod tests {
     fn attribute_response(response: &Response) -> &AttributeResponse {
         match &response.body {
             Some(response::Body::Attribute(attribute)) => attribute,
-            Some(other) => panic!("expected Attribute, got {other:?}"),
+            Some(_) => panic!("expected Attribute, got another body"),
             None => panic!("expected Attribute, got no body"),
         }
     }
@@ -1479,7 +1479,7 @@ mod tests {
     fn enumerate_response(response: &Response) -> &EnumerateResponse {
         match &response.body {
             Some(response::Body::Enumerate(enumerate)) => enumerate,
-            Some(other) => panic!("expected Enumerate, got {other:?}"),
+            Some(_) => panic!("expected Enumerate, got another body"),
             None => panic!("expected Enumerate, got no body"),
         }
     }
@@ -1487,7 +1487,7 @@ mod tests {
     fn cancel_response(response: &Response) -> &CancelResponse {
         match &response.body {
             Some(response::Body::Cancel(cancel)) => cancel,
-            Some(other) => panic!("expected Cancel, got {other:?}"),
+            Some(_) => panic!("expected Cancel, got another body"),
             None => panic!("expected Cancel, got no body"),
         }
     }

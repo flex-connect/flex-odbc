@@ -365,21 +365,21 @@ fn cancel(request_id: u64, target: u64) -> Request {
 fn operation(response: &Response) -> &OperationResponse {
     match &response.body {
         Some(response::Body::Operation(operation)) => operation,
-        other => panic!("expected an operation reply, got {other:?}"),
+        _ => panic!("expected an operation reply, got another body"),
     }
 }
 
 fn hello_response(response: &Response) -> &HelloResponse {
     match &response.body {
         Some(response::Body::Hello(hello)) => hello,
-        other => panic!("expected a hello reply, got {other:?}"),
+        _ => panic!("expected a hello reply, got another body"),
     }
 }
 
 fn cancel_response(response: &Response) -> &flex_odbc_proto::CancelResponse {
     match &response.body {
         Some(response::Body::Cancel(cancel)) => cancel,
-        other => panic!("expected a cancel reply, got {other:?}"),
+        _ => panic!("expected a cancel reply, got another body"),
     }
 }
 
@@ -1694,35 +1694,35 @@ fn end_tran_request(request_id: u64, connection_id: u64) -> Request {
 fn enumerate_reply(response: &Response) -> &EnumerateResponse {
     match &response.body {
         Some(response::Body::Enumerate(enumerate)) => enumerate,
-        other => panic!("expected an enumerate reply, got {other:?}"),
+        _ => panic!("expected an enumerate reply, got another body"),
     }
 }
 
 fn get_info_reply(response: &Response) -> &GetInfoResponse {
     match &response.body {
         Some(response::Body::GetInfo(info)) => info,
-        other => panic!("expected a get_info reply, got {other:?}"),
+        _ => panic!("expected a get_info reply, got another body"),
     }
 }
 
 fn describe_param_reply(response: &Response) -> &DescribeParamResponse {
     match &response.body {
         Some(response::Body::DescribeParam(describe)) => describe,
-        other => panic!("expected a describe_param reply, got {other:?}"),
+        _ => panic!("expected a describe_param reply, got another body"),
     }
 }
 
 fn attribute_reply(response: &Response) -> &AttributeResponse {
     match &response.body {
         Some(response::Body::Attribute(attribute)) => attribute,
-        other => panic!("expected an attribute reply, got {other:?}"),
+        _ => panic!("expected an attribute reply, got another body"),
     }
 }
 
 fn refresh_auth_reply(response: &Response) -> &RefreshAuthResponse {
     match &response.body {
         Some(response::Body::RefreshAuth(refresh)) => refresh,
-        other => panic!("expected a refresh_auth reply, got {other:?}"),
+        _ => panic!("expected a refresh_auth reply, got another body"),
     }
 }
 
