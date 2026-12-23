@@ -364,11 +364,16 @@ ignored: rows cannot be ignored in `SQLBulkOperations`.
 `collect_update_values`, which rejects column 0 with `07009` and returns
 `21S02` on empty values) skips column 0 (by-bookmark operations require it
 bound; `SQL_ADD` may bind it for bookmark write-back), rejects a bound column
-greater than the result column count with `07009`, and applies the existing
+greater than the result column count with `07009`, and applies the reference
 value rules to columns 1..=result columns: `SQL_COLUMN_IGNORE` omits the
 column, `SQL_NULL_DATA` sends a null cell, a data-at-execution length is
-`HYC00` (deferred), any other negative length is `HY090`, and a null data
-pointer on a column that is neither NULL nor ignored is `HY009`. A read-only
+`HYC00` (deferred), with a non-null data pointer `SQL_NTS` reads
+NUL-terminated data on `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY` and any
+other negative length is `HY090` (the reference names `SQL_C_CHAR`/
+`SQL_C_BINARY`; `SQL_C_WCHAR` is its Unicode twin), and a null data pointer
+on a column that is neither NULL nor ignored is `HY009` (host-defined: the
+reference is silent for `SQLBulkOperations`, and its HY090 negative-length
+clause applies only when the data value is not a null pointer). A read-only
 column with a non-ignore indicator is sent and rejected per-row by the
 sidecar.
 
@@ -538,8 +543,13 @@ row independently and returns one `BulkRowResult` per request row, in order.
   `SQL_SUCCESS` with rows-fetched 0.
 
 The existing single-row `SQLSetPos` validation and behavior (`RowNumber != 0`)
-is unchanged, except `SQL_ADD` is now the bulk alias (decision 3) and the
-`bulk_position_undefined` flag returns `HY109`.
+is unchanged, except `SQL_ADD` is now the bulk alias (decision 3), the
+`bulk_position_undefined` flag returns `HY109`, and `SQL_UPDATE` follows the
+reference value rules (`SQL_NULL_DATA` null, `SQL_COLUMN_IGNORE` omitted,
+data-at-execution `HYC00`, `SQL_NTS` NUL-terminated on `SQL_C_CHAR`/
+`SQL_C_WCHAR`/`SQL_C_BINARY`, any other negative length `HY090`, a null data
+pointer with length 0 `HY009` (host-defined), and a null data pointer with
+any other non-NULL/non-ignore/non-data-at-execution length `HY090`).
 
 ### 5. `SQL_ATTR_ROW_OPERATION_PTR`
 

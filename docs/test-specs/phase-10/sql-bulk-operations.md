@@ -83,7 +83,7 @@ SQLSTATE:
 | HY010 | Function sequence error | (DM) An asynchronously executing function was called for the StatementHandle and was not yet completed when SQLBulkOperations was called. (DM) SQLExecute, SQLExecDirect, or SQLMoreResults was called and returned SQL_NEED_DATA. This was called before data was sent for all data-at-execution parameters or columns. This function was called while a cursor was not open on the StatementHandle. |
 | HY011 | Attribute cannot be set now | SQL_ATTR_ROW_STATUS_PTR was set between the execute and fetch operations. |
 | HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory. |
-| HY090 | Invalid string or buffer length | The value specified for the argument Length was less than 0 but was not equal to SQL_NTS; the bookmark was not a 4- or 8-byte value. |
+| HY090 | Invalid string or buffer length | The Operation argument was SQL_ADD or SQL_UPDATE_BY_BOOKMARK; a data value was not a null pointer; the C data type was SQL_C_BINARY or SQL_C_CHAR; and the column length value was less than 0, but not equal to SQL_DATA_AT_EXEC, SQL_COLUMN_IGNORE, SQL_NTS, or SQL_NULL_DATA, or less than or equal to SQL_LEN_DATA_AT_EXEC_OFFSET. The value in a length/indicator buffer was SQL_DATA_AT_EXEC; the SQL type was either SQL_LONGVARCHAR, SQL_LONGVARBINARY, or a long data source-specific data type; and the SQL_NEED_LONG_DATA_LEN information type in SQLGetInfo was "Y". The Operation argument was SQL_ADD, the SQL_ATTR_USE_BOOKMARK statement attribute was set to SQL_UB_VARIABLE, and column 0 was bound to a buffer whose length was not equal to the maximum length for the bookmark for this result set. (This length is available in the SQL_DESC_OCTET_LENGTH field of the IRD and can be obtained by calling SQLDescribeCol, SQLColAttribute, or SQLGetDescField.) |
 | HY092 | Invalid attribute/option identifier | The operation specified was invalid. The SQL_ATTR_CONCURRENCY statement option was set to SQL_CONCUR_READ_ONLY, and the operation was SQL_UPDATE_BY_BOOKMARK or SQL_DELETE_BY_BOOKMARK. The SQL_ATTR_USE_BOOKMARKS statement option was set to SQL_UB_OFF, or the ColumnNumber argument was 0 and the SQL_DESC_INDICATOR_PTR in the application row descriptor was a null pointer, and the operation was SQL_DELETE_BY_BOOKMARK or SQL_FETCH_BY_BOOKMARK. (DM) The value specified for the Operation argument was not SQL_ADD, SQL_UPDATE_BY_BOOKMARK, SQL_DELETE_BY_BOOKMARK, or SQL_FETCH_BY_BOOKMARK. (DM) The StatementHandle was in the prepared state, never executed. |
 | HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | |
 | HYC00 | Optional feature not implemented | The driver or data source does not support the SQL_ADD, SQL_UPDATE_BY_BOOKMARK, SQL_DELETE_BY_BOOKMARK, or SQL_FETCH_BY_BOOKMARK operation. |
@@ -173,7 +173,7 @@ SQLSTATE:
 | HY010 | Function sequence error | An asynchronously executing function was called for the StatementHandle and was not yet completed when SQLSetPos was called; SQLExecute, SQLExecDirect, or SQLMoreResults returned SQL_NEED_DATA and SQLSetPos was called before data was sent for all data-at-execution parameters or columns; or the function was called while a cursor was not open. |
 | HY011 | Attribute cannot be set now | SQL_ATTR_ROW_STATUS_PTR was set between the execute and fetch operations. |
 | HY013 | Memory management error | The underlying memory objects could not be accessed, possibly because of low memory. |
-| HY090 | Invalid string or buffer length | The value specified for the Length argument was less than 0 but was not equal to SQL_NTS. |
+| HY090 | Invalid string or buffer length | The Operation argument was SQL_UPDATE, a data value was a null pointer, and the column length value was not 0, SQL_DATA_AT_EXEC, SQL_COLUMN_IGNORE, SQL_NULL_DATA, or less than or equal to SQL_LEN_DATA_AT_EXEC_OFFSET. The Operation argument was SQL_UPDATE; a data value was not a null pointer; the C data type was SQL_C_BINARY or SQL_C_CHAR; and the column length value was less than 0 but not equal to SQL_DATA_AT_EXEC, SQL_COLUMN_IGNORE, SQL_NTS, or SQL_NULL_DATA, or less than or equal to SQL_LEN_DATA_AT_EXEC_OFFSET. The value in a length/indicator buffer was SQL_DATA_AT_EXEC; the SQL type was either SQL_LONGVARCHAR, SQL_LONGVARBINARY, or a long data source-specific data type; and the SQL_NEED_LONG_DATA_LEN information type in SQLGetInfo was "Y". |
 | HY092 | Invalid attribute/option identifier | The SQL_ATTR_CONCURRENCY option was SQL_CONCUR_READ_ONLY and the operation was SQL_UPDATE or SQL_DELETE; or the Operation argument was invalid. |
 | HY107 | Row value out of range | The value specified in the RowNumber argument was greater than the number of rows in the rowset. |
 | HY109 | Invalid cursor position | The row identified by RowNumber was deleted or could not be fetched; the cursor was forward-only or the cursor position was not valid; `RowNumber` was 0 and `Operation` was `SQL_POSITION`. |
@@ -594,10 +594,16 @@ The operation applies to all `N = SQL_ATTR_ROW_ARRAY_SIZE` elements
 Bulk value collector (distinct from single-row `collect_update_values`, which
 rejects column 0 with `07009` and returns `21S02` on empty values): skip column
 0; reject bound column > result columns with `07009`; `SQL_COLUMN_IGNORE`
-omits; `SQL_NULL_DATA` is a null cell; data-at-execution length is `HYC00`;
-any other negative length is `HY090`; a null data pointer on a non-NULL,
-non-ignore column is `HY009`. Per-row value errors are row errors; a read-only
-column with a non-ignore indicator is sent and rejected per-row by the sidecar.
+omits; `SQL_NULL_DATA` is a null cell; data-at-execution length is `HYC00`
+(documented deviation); with a non-null data pointer, `SQL_NTS` on
+`SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY` reads NUL-terminated data and is not
+an error, and any other negative length is `HY090` (the reference names
+`SQL_C_CHAR`/`SQL_C_BINARY`; `SQL_C_WCHAR` is its Unicode twin); a null data
+pointer on a non-NULL, non-ignore column is `HY009` (host-defined: the
+reference is silent for `SQLBulkOperations` and its HY090 negative-length
+clause applies only when the data value is not a null pointer). Per-row value
+errors are row errors; a read-only column with a non-ignore indicator is sent
+and rejected per-row by the sidecar.
 
 Operations:
 
@@ -718,8 +724,23 @@ count) or a non-`01xxx` error occurs on one or more but not all targeted rows;
 `SQL_ERROR` when every targeted row fails or a whole-rowset error occurs. Zero
 targeted rows is `SQL_SUCCESS` with rows-fetched 0.
 
+`SQL_UPDATE` value rules (single-row and multirow `UPDATE_ROWS`, matching the
+reference HY090 row): `SQL_NULL_DATA` sends null; `SQL_COLUMN_IGNORE` omits
+the column; a data-at-execution length is `HYC00` (documented deviation); a
+null data pointer with a length other than 0 (and not `SQL_NULL_DATA`,
+`SQL_COLUMN_IGNORE`, or data-at-execution) is `HY090`; a null data pointer
+with length 0 is `HY009` (host-defined: the reference is silent); with a
+non-null data pointer, `SQL_NTS` reads NUL-terminated data for
+`SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY` (the reference names
+`SQL_C_CHAR`/`SQL_C_BINARY`; `SQL_C_WCHAR` is its Unicode twin) and any other
+negative length is `HY090`; no updatable column is `21S02`.
+
 Existing single-row `SQLSetPos` (`RowNumber != 0`, not `SQL_ADD`) is unchanged
-except `SQL_ADD` is the alias and `bulk_position_undefined` returns `HY109`.
+except `SQL_ADD` is the alias, `bulk_position_undefined` returns `HY109`, and
+the `SQL_UPDATE` value rules above (SQL_NTS accepted as NUL-terminated for
+`SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY`; a null data pointer with a non-zero,
+non-NULL, non-ignore, non-data-at-execution length is `HY090`, and with length
+0 is `HY009`).
 
 ### 5. `SQL_ATTR_ROW_OPERATION_PTR` ownership
 
@@ -886,7 +907,7 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 - `bulk_operations_add_bound_column_past_result_is_07009` — `SQL_ADD` with a bound column greater than the result column count is whole-call `07009`, buffers and `bulk_position_undefined` unchanged.
 - `bulk_operations_update_no_updatable_bound_column_is_21s02` — `SQL_UPDATE_BY_BOOKMARK` with no bound updatable column (unbound, or only read-only per `ColumnDetail.updatable`) is whole-call `21S02`.
 - `bulk_operations_update_all_ignored_columns_is_per_row_21s02` — a row whose bound updatable columns are all `SQL_COLUMN_IGNORE` is per-row `21S02` (`SQL_ROW_ERROR` with row number), mixing with a successful row under the multirow return rule.
-- `bulk_operations_value_rules_are_per_row` — negative length `HY090`, data-at-execution length `HYC00`, and null pointer with non-NULL/non-ignore `HY009` are row errors mixed with a good row; `SQL_NULL_DATA` sends null; `SQL_COLUMN_IGNORE` omits; `N = 1` failure is `SQL_ERROR`.
+- `bulk_operations_value_rules_are_per_row` — `SQL_NTS` on `SQL_C_CHAR` reads the NUL-terminated string and is accepted; any other negative length `HY090`, data-at-execution length `HYC00`, and null pointer with non-NULL/non-ignore `HY009` are row errors mixed with a good row; `SQL_NULL_DATA` sends null; `SQL_COLUMN_IGNORE` omits; `N = 1` failure is `SQL_ERROR`.
 - `bulk_operations_add_inserts_rows_and_assigns_bookmarks` — rowset 2 `SQL_ADD` returns `SQL_SUCCESS`, statuses `[ADDED, ADDED]`, rows fetched 2; variable column-0 buffers receive `row_count+1`/`row_count+2` (8-byte LE); `SQL_FETCH_BY_BOOKMARK` reads them; `Page.row_count` and static fetch order unchanged.
 - `bulk_operations_add_before_fetch_succeeds` — `SQL_ADD` without a prior `SQLFetch`/`SQLFetchScroll` succeeds and inserts the rows.
 - `bulk_operations_add_fixed_bookmarks_no_write_back` — `SQL_UB_FIXED`/`SQL_UB_ON` with column 0 bound writes no bookmark back (driver-defined); variable mode keeps the bind-time `BufferLength` 8 `HY090` rule.
@@ -919,7 +940,7 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 - `set_pos_sql_add_alias_honors_row_number` — rowset size 2 (extra buffers for 3): `RowNumber = 2` inserts element 2 only; `RowNumber = 3` inserts the extra element at index 2 (reference example); `RowNumber = 4` is `HY107`; statuses/rows fetched/flag match.
 - `set_pos_sql_add_alias_capability_and_validation_order` — without bulk write capability `SQL_ADD` stays `HYC00` (existing `set_pos_add_is_hyc00` stays green); with capability a forward-only cursor is `HYC00` not `HY109`; non-`SQL_LOCK_NO_CHANGE` lock stays `HYC00`/`HY092`; value/result-column rules match `SQLBulkOperations(SQL_ADD)`.
 - `set_pos_sql_add_alias_rejected_after_bulk_operations` — after a wire-reaching `SQLBulkOperations`, `SQLSetPos(SQL_ADD)` returns `HY109` (flag check first).
-- `set_pos_single_row_unchanged_in_bulk_mode` — existing single-row `SQL_POSITION`/`REFRESH`/`UPDATE`/`DELETE` behavior and validation are unchanged with bulk capability on.
+- `set_pos_single_row_unchanged_in_bulk_mode` — existing single-row `SQL_POSITION`/`REFRESH`/`DELETE` behavior and validation are unchanged with bulk capability on; `SQL_UPDATE` follows the reference value rules: `SQL_NTS` accepted for `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY`, any other negative length `HY090`, a null data pointer with length 0 is `HY009` (host-defined), and a null data pointer with any other non-NULL/non-ignore/non-data-at-execution length is `HY090`.
 - `set_pos_optimistic_concurrency_substitution_unchanged` — `SQL_CONCUR_VALUES`/`ROWVER` still substitute `LOCK` (bulk mode) with `01S02` and make no version/value comparison; without `supports_set_pos` they substitute `READ_ONLY`.
 - `set_stmt_attr_row_operation_ptr_host_owned` — `SQLSetStmtAttr`/`SQLGetStmtAttr` round-trip any address including null; ARD header `SQL_DESC_ARRAY_STATUS_PTR` set/get shares the store; `value_width` treats it as pointer width; succeeds with no sidecar support and the mock no longer answers `HYC00`.
 - `set_stmt_attr_row_operation_ptr_read_at_call_time` — the array is read at the `SQLSetPos` call; changing the pointer between fetches changes targeting; `SQLBulkOperations` and `SQL_POSITION` ignore it.
@@ -950,7 +971,7 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 | bulk_operations_add_bound_column_past_result_is_07009 | `07009` whole-call |
 | bulk_operations_update_no_updatable_bound_column_is_21s02 | `21S02` whole-call |
 | bulk_operations_update_all_ignored_columns_is_per_row_21s02 | per-row `21S02`, status `ERROR`; return per multirow rule |
-| bulk_operations_value_rules_are_per_row | per-row `HY090`/`HYC00`/`HY009`; null/ignore sent; `N=1` `SQL_ERROR` |
+| bulk_operations_value_rules_are_per_row | `SQL_NTS` accepted; per-row `HY090`/`HYC00`/`HY009`; null/ignore sent; `N=1` `SQL_ERROR` |
 | bulk_operations_add_inserts_rows_and_assigns_bookmarks | `SQL_SUCCESS`, `[ADDED, ADDED]`, fetched 2, bookmarks `row_count+k` |
 | bulk_operations_add_before_fetch_succeeds | `SQL_SUCCESS` without prior fetch |
 | bulk_operations_add_fixed_bookmarks_no_write_back | `SQL_SUCCESS`, no write-back in fixed mode |
@@ -983,7 +1004,7 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 | set_pos_sql_add_alias_honors_row_number | 1-based element; `n = N+1` allowed; `n > N+1` `HY107` |
 | set_pos_sql_add_alias_capability_and_validation_order | no cap `HYC00`; forward-only `HYC00`; lock rules; bulk add rules |
 | set_pos_sql_add_alias_rejected_after_bulk_operations | `HY109` |
-| set_pos_single_row_unchanged_in_bulk_mode | existing single-row behavior unchanged |
+| set_pos_single_row_unchanged_in_bulk_mode | single-row position/refresh/delete unchanged; UPDATE `SQL_NTS` ok, other negative length `HY090`, null pointer length 0 `HY009` / non-zero `HY090` |
 | set_pos_optimistic_concurrency_substitution_unchanged | `01S02` substitution unchanged, no version compare |
 | set_stmt_attr_row_operation_ptr_host_owned | round-trip + ARD header shared; no sidecar request; mock no `HYC00` |
 | set_stmt_attr_row_operation_ptr_read_at_call_time | read at call time; bulk/position ignore |
@@ -1052,6 +1073,15 @@ builds.
 - **Documented deviation**: data-at-execution columns return `HYC00` at value
   collection instead of `SQL_NEED_DATA`, recorded as
   `DEF-2026-12-22-bulk-data-at-execution-need-data` in `docs/deferred/open.md`.
+- **Reference HY090 and host-defined HY009 value rules**: the reference HY090
+  rows name only `SQL_C_CHAR`/`SQL_C_BINARY` in the negative-length clause; the
+  host treats `SQL_C_WCHAR` as the Unicode twin of `SQL_C_CHAR` and returns
+  `HY090` for a negative non-`SQL_NTS` length on all C targets with a non-null
+  data pointer. The reference is silent on a null data pointer for
+  `SQLBulkOperations` and for `SQLSetPos` with length 0 (host-defined `HY009` in
+  both cases); `SQLSetPos` null pointer with a length other than 0 (and not
+  `SQL_NULL_DATA`/`SQL_COLUMN_IGNORE`/data-at-execution) is the reference's
+  `HY090`.
 - **Deferred defects**: non-standard `SQL_CA1_POS_*`/`SQL_CA1_LOCK_NO_CHANGE`
   constants and `SQL_CA2_CRC_EXACT` verification
   (`DEF-2026-12-22-sqlgetinfo-ca1-bit-values`); optimistic concurrency
