@@ -632,6 +632,14 @@ Operations:
   `SQL_ROW_SUCCESS_WITH_INFO`; status `SQL_ROW_SUCCESS` /
   `SQL_ROW_SUCCESS_WITH_INFO` / `SQL_ROW_ERROR`.
 
+Self-change fetch marks (`static-cursor-self-update-detection.md`):
+`SQL_UPDATE_BY_BOOKMARK` marks each successfully updated snapshot row updated
+and `SQL_DELETE_BY_BOOKMARK` marks deleted rows deleted in the host cursor;
+`SQL_FETCH_BY_BOOKMARK` clears the updated mark for the rows it refreshes
+(their subsequent fetch status is `SQL_ROW_SUCCESS`); deleted marks persist
+until cursor close. A row's updated mark is consumed by the first fetch that
+includes it, regardless of that fetch's outcome (success, warning, or error).
+
 Bookmarks (driver-defined): zero, null (`SQL_NULL_DATA`), or out-of-range
 bookmark → per-row `HY111`; deleted row → per-row `HY109`; a bookmark of a row
 inserted by `SQL_ADD` is valid for the by-bookmark operations.
@@ -674,8 +682,13 @@ same cursor is `HY010`.
 present. `RowNumber = 0` inserts all `N` elements; `RowNumber = n` (1-based)
 inserts only element `n`; `n = rowset_size + 1` is allowed (the reference's
 extra-row convention, element at index `rowset_size`); `n > rowset_size + 1`
-is `HY107`. `LockType` must be `SQL_LOCK_NO_CHANGE` (else existing
-`HYC00`/`HY092`). Validation, status, rows-fetched, and cursor-position rules
+is `HY107`. `LockType` must be `SQL_LOCK_NO_CHANGE`; the lock gate runs before
+the concurrency check: an unknown lock (e.g. 99) is `HY092` and a valid
+non-`NO_CHANGE` lock (`SQL_LOCK_EXCLUSIVE`/`SQL_LOCK_UNLOCK`) is `HY092` in
+bulk/set-pos mode (where `supports_set_pos` makes those locks valid and
+`SQL_CONCUR_LOCK` is accepted) before any `SQL_CONCUR_READ_ONLY` check, and
+stays `HYC00` from the existing lock gate when the sidecar does not advertise
+`supports_set_pos`. Validation, status, rows-fetched, and cursor-position rules
 are `SQLBulkOperations(SQL_ADD)`'s. Without effective bulk write capability it
 stays `HYC00` (existing behavior). Routed before the `SQLSetPos` cursor checks,
 so a forward-only cursor is `HYC00`, not `HY109`; the
@@ -689,7 +702,12 @@ with `SQL_REFRESH`/`SQL_UPDATE`/`SQL_DELETE` requires the existing
 `supports_set_pos` gate and the effective bulk capability; without it, `HYC00`
 (existing). Validation order: existing cursor-shape checks (forward-only
 `HY109`, no positioned rowset `24000`) precede the `RowNumber = 0` capability
-check.
+check. `LockType` must be `SQL_LOCK_NO_CHANGE`: with `supports_set_pos` (the
+only mode that reaches multirow), a valid `SQL_LOCK_EXCLUSIVE`/`SQL_LOCK_UNLOCK`
+is `HYC00` with no request and leaves statuses, buffers, and rows-fetched
+unchanged (multirow row locking is not supported; the `BulkRequest` carries no
+lock type); an unknown lock is `HY092` from the existing lock validation.
+`NO_CHANGE` is unchanged.
 
 Row operation array: applies only to multirow `SQL_UPDATE`/`SQL_DELETE`.
 `REFRESH_ROWS` ignores it and targets all `N`; `SQL_POSITION`, single-row
@@ -718,6 +736,12 @@ cells into the buffered page and sets `SQL_ROW_UPDATED`/
 sets `SQL_ROW_DELETED`. Per-row failure is `SQL_ROW_ERROR` with
 `SQL_DIAG_ROW_NUMBER`. Whole-rowset error (sidecar whole-request failure,
 timeout, transport) is `SQL_ERROR`, buffers undefined, cursor unchanged.
+Self-change fetch marks (`static-cursor-self-update-detection.md`):
+`UPDATE_ROWS` marks each successfully updated cursor row updated,
+`DELETE_ROWS` marks deleted rows deleted, and `REFRESH_ROWS` (like
+`SQLSetPos(SQL_REFRESH)`) clears the updated mark for refreshed rows so a
+later fetch reports `SQL_ROW_SUCCESS`; an updated mark is still consumed by
+the first fetch that includes the row.
 
 Current row: same before and after; the host does not change the cursor
 current row/position and `SQL_ATTR_ROW_NUMBER` is unchanged. Rows fetched:
@@ -937,6 +961,8 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 - `bulk_operations_data_at_execution_is_hyc00` — a data-at-execution bound column for `SQL_ADD`/`SQL_UPDATE_BY_BOOKMARK` and multirow update returns `HYC00` at value collection, never `SQL_NEED_DATA` (`DEF-2026-12-22-bulk-data-at-execution-need-data`).
 - `set_pos_multirow_without_bulk_is_hyc00` — `set-pos` mode (and default): `RowNumber = 0` `SQL_REFRESH`/`SQL_UPDATE`/`SQL_DELETE` on a positioned static cursor returns `HYC00`; the existing `set_pos_multirow_without_bulk_is_hyc00` stays green.
 - `set_pos_multirow_validation_order` — forward-only cursor returns `HY109` and an unfetched static cursor `24000` before the capability check; positioned static without bulk is `HYC00`; `RowNumber = 0` with `SQL_POSITION` is `HY109` (also in bulk mode).
+- `set_pos_multirow_locks_are_hyc00` — bulk mode, rowset 2: multirow `SQL_REFRESH`/`SQL_UPDATE`/`SQL_DELETE` with `SQL_LOCK_EXCLUSIVE`/`SQL_LOCK_UNLOCK` return `SQL_ERROR`/`HYC00` with no `bulk` request, statuses and buffers unchanged; `SQL_REFRESH` + `SQL_LOCK_NO_CHANGE` succeeds.
+- `set_pos_sql_add_lock_requires_no_change` — bulk mode with `SQL_CONCUR_LOCK`: `SQLSetPos(0, SQL_ADD, SQL_LOCK_EXCLUSIVE)` and `SQL_LOCK_UNLOCK` return `SQL_ERROR`/`HY092` with no `bulk` request and statuses/buffers/rows-fetched unchanged; `SQL_LOCK_NO_CHANGE` inserts the rows (`[ADDED, ADDED]`).
 - `set_pos_multirow_refresh_rows_refreshes_all` — rowset 2: `SQL_REFRESH` 0 → `SQL_SUCCESS`, `[SUCCESS, SUCCESS]`, rows fetched 2, current row and `SQL_ATTR_ROW_NUMBER` unchanged; row operation array `[IGNORE, PROCEED]` ignored; `DELETED`/`NOROW` elements remain and are skipped.
 - `set_pos_multirow_update_rows_applies_row_operation_array` — rowset 3 `[PROCEED, IGNORE, PROCEED]`: `SQL_UPDATE` 0 → `SQL_SUCCESS`, `[UPDATED, untouched, UPDATED]`, rows fetched 2, ignored element data and status untouched, current row unchanged.
 - `set_pos_multirow_delete_rows_applies_row_operation_array` — same for `SQL_DELETE`: `[DELETED, untouched, DELETED]`, rows fetched 2, current row unchanged; deleted rows are `HY109` afterwards.
@@ -946,7 +972,7 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 - `set_pos_multirow_whole_rowset_error` — mock whole-request failure, timeout, or transport failure returns `SQL_ERROR`, buffers undefined, cursor position/current row unchanged.
 - `set_pos_sql_add_alias_inserts_all_rows` — bulk mode `SQLSetPos(0, SQL_ADD, SQL_LOCK_NO_CHANGE)` inserts all `N` rows like `SQLBulkOperations(SQL_ADD)`, statuses `ADDED`, bookmark write-back, rows fetched `N`, sets `bulk_position_undefined`.
 - `set_pos_sql_add_alias_honors_row_number` — rowset size 2 (extra buffers for 3): `RowNumber = 2` inserts element 2 only; `RowNumber = 3` inserts the extra element at index 2 (reference example); `RowNumber = 4` is `HY107`; statuses/rows fetched/flag match.
-- `set_pos_sql_add_alias_capability_and_validation_order` — without bulk write capability `SQL_ADD` stays `HYC00` (existing `set_pos_add_is_hyc00` stays green); with capability a forward-only cursor is `HYC00` not `HY109`; a non-`SQL_LOCK_NO_CHANGE` lock is `HY092` in bulk/set-pos mode (bulk advertises `supports_set_pos`, so EXCLUSIVE/UNLOCK are valid locks; `SQL_ADD` requires `SQL_LOCK_NO_CHANGE`); value/result-column rules match `SQLBulkOperations(SQL_ADD)`.
+- `set_pos_sql_add_alias_capability_and_validation_order` — without bulk write capability `SQL_ADD` stays `HYC00` (existing `set_pos_add_is_hyc00` stays green); with capability a forward-only cursor is `HYC00` not `HY109`; a non-`SQL_LOCK_NO_CHANGE` lock is `HY092` in bulk/set-pos mode (bulk advertises `supports_set_pos`, so EXCLUSIVE/UNLOCK are valid locks; `SQL_ADD` requires `SQL_LOCK_NO_CHANGE`) before the `SQL_CONCUR_READ_ONLY` check; without `supports_set_pos` it stays `HYC00` from the lock gate; unknown lock `HY092`; value/result-column rules match `SQLBulkOperations(SQL_ADD)`.
 - `set_pos_sql_add_alias_rejected_after_bulk_operations` — after a wire-reaching `SQLBulkOperations`, `SQLSetPos(SQL_ADD)` returns `HY109` (flag check first).
 - `set_pos_single_row_unchanged_in_bulk_mode` — existing single-row `SQL_POSITION`/`REFRESH`/`DELETE` behavior and validation are unchanged with bulk capability on, except that REFRESH with `SQL_LOCK_EXCLUSIVE` now succeeds (bulk advertises `supports_set_pos`, which enables the lock, per `static-cursor-self-update-detection`); `SQL_UPDATE` follows the reference value rules: `SQL_NTS` accepted for `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY`, any other negative length `HY090`, a null data pointer with length 0 is `HY009` (host-defined), and a null data pointer with any other non-NULL/non-ignore/non-data-at-execution length is `HY090`.
 - `set_pos_optimistic_concurrency_substitution_unchanged` — `SQL_CONCUR_VALUES`/`ROWVER` still substitute `LOCK` (bulk mode) with `01S02` and make no version/value comparison; without `supports_set_pos` they substitute `READ_ONLY`.
@@ -1001,6 +1027,8 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 | bulk_operations_data_at_execution_is_hyc00 | `HYC00`, never `SQL_NEED_DATA` |
 | set_pos_multirow_without_bulk_is_hyc00 | `HYC00` (existing test stays green) |
 | set_pos_multirow_validation_order | forward-only `HY109`; unfetched `24000`; then `HYC00`; `SQL_POSITION` 0 `HY109` |
+| set_pos_multirow_locks_are_hyc00 | EXCLUSIVE/UNLOCK `HYC00`, no `bulk` request, statuses/buffers unchanged; `NO_CHANGE` succeeds |
+| set_pos_sql_add_lock_requires_no_change | EXCLUSIVE/UNLOCK `HY092`, no `bulk` request; `NO_CHANGE` `[ADDED, ADDED]` |
 | set_pos_multirow_refresh_rows_refreshes_all | `SQL_SUCCESS`, `[SUCCESS, SUCCESS]`, fetched 2; DELETED/NOROW skipped |
 | set_pos_multirow_update_rows_applies_row_operation_array | `[UPDATED, untouched, UPDATED]`, fetched 2 |
 | set_pos_multirow_delete_rows_applies_row_operation_array | `[DELETED, untouched, DELETED]`, fetched 2 |
@@ -1010,7 +1038,7 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 | set_pos_multirow_whole_rowset_error | `SQL_ERROR`, buffers undefined, cursor unchanged |
 | set_pos_sql_add_alias_inserts_all_rows | `SQL_SUCCESS`, `[ADDED × N]`, bookmarks written, flag set |
 | set_pos_sql_add_alias_honors_row_number | 1-based element; `n = N+1` allowed; `n > N+1` `HY107` |
-| set_pos_sql_add_alias_capability_and_validation_order | no cap `HYC00`; forward-only `HYC00`; EXCLUSIVE/UNLOCK lock valid in bulk mode so `SQL_ADD` rejects it `HY092`; bulk add rules |
+| set_pos_sql_add_alias_capability_and_validation_order | no cap `HYC00`; forward-only `HYC00`; EXCLUSIVE/UNLOCK lock valid in bulk mode so `SQL_ADD` rejects it `HY092` before `READ_ONLY`; without `supports_set_pos` stays `HYC00`; unknown lock `HY092`; bulk add rules |
 | set_pos_sql_add_alias_rejected_after_bulk_operations | `HY109` |
 | set_pos_single_row_unchanged_in_bulk_mode | single-row position/refresh/delete unchanged, REFRESH+EXCLUSIVE now succeeds in bulk mode; UPDATE `SQL_NTS` ok, other negative length `HY090`, null pointer length 0 `HY009` / non-zero `HY090` |
 | set_pos_optimistic_concurrency_substitution_unchanged | `01S02` substitution unchanged, no version compare |
@@ -1036,10 +1064,16 @@ entry, and none is auto-pending. There is no `REQUIRED_SCENARIOS` name and no
 `test-data/expected` change, and `SQLBulkOperations` is never captured against
 SQL Server.
 
-Per-scenario outcome: all 59 scenarios fail on the pre-Phase-10 tree (red
+Per-scenario outcome: all 61 scenarios fail on the pre-Phase-10 tree (red
 contract: export, capability, `bulk` mode, wire messages, and host paths are
 absent) and pass once the coder lands ADR 0040 decisions 1–8. Expected outcomes
-are asserted directly (no `step_matches`; no DriverApi methods).
+are asserted directly (no `step_matches`; no DriverApi methods). The two
+round-1 revision scenarios added for
+`static-cursor-self-update-detection` (`set_pos_multirow_locks_are_hyc00`,
+`set_pos_sql_add_lock_requires_no_change`) and the fetch-mark assertions added
+in `statement_bulk_operations.rs` are red until that task's host rules land
+(multirow lock `HYC00`, `SQL_ADD` lock `HY092`, updated-mark consumption);
+their other assertions are green now.
 
 Run with PowerShell 7 from the repo root, `--test-threads=1` because the tests
 mutate `MOCK_SIDECAR_*`:

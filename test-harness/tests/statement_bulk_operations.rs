@@ -1275,6 +1275,217 @@ fn bulk_operations_update_by_bookmark_updates_rows() {
 }
 
 #[test]
+fn bulk_operations_update_refresh_and_delete_set_fetch_marks() {
+    let sidecar = mock();
+    sidecar.set_mode("bulk");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let mut cursor = Cursor::new(dbc, 2);
+    writable(cursor.stmt);
+    cursor.execute();
+    cursor.fetch_first();
+    assert_eq!(cursor.rows(), ["Alice", "Bob"]);
+    assert_eq!(cursor.status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+
+    // SQL_UPDATE_BY_BOOKMARK on row 2 alone: the call reports UPDATED, and the
+    // next fetch reports it once with the current cells.
+    rowset(cursor.stmt, 1);
+    cursor.set_bookmarks(&[2]);
+    cursor.rows[..5].copy_from_slice(b"Yuri\0");
+    cursor.ind[0] = 4;
+    assert_eq!(
+        bulk(cursor.stmt, SQL_UPDATE_BY_BOOKMARK),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.status[0], SQL_ROW_UPDATED);
+    assert_eq!(cursor.fetched, 1);
+    rowset(cursor.stmt, 2);
+    cursor.rows.fill(0);
+    assert_eq!(
+        fetch_scroll(cursor.stmt, SQL_FETCH_ABSOLUTE, 1),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.status, [SQL_ROW_SUCCESS, SQL_ROW_UPDATED]);
+    assert_eq!(cursor.rows(), ["Alice", "Yuri"]);
+
+    // The fetch that reported SQL_ROW_UPDATED consumed the mark.
+    cursor.rows.fill(0);
+    assert_eq!(
+        fetch_scroll(cursor.stmt, SQL_FETCH_ABSOLUTE, 1),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    assert_eq!(cursor.rows(), ["Alice", "Yuri"]);
+
+    // SQL_FETCH_BY_BOOKMARK refreshes row 2 and clears the updated mark
+    // without an intervening fetch.
+    rowset(cursor.stmt, 1);
+    cursor.set_bookmarks(&[2]);
+    cursor.rows[..4].copy_from_slice(b"Zoe\0");
+    cursor.ind[0] = 4;
+    assert_eq!(
+        bulk(cursor.stmt, SQL_UPDATE_BY_BOOKMARK),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.status[0], SQL_ROW_UPDATED);
+    cursor.set_bookmarks(&[2]);
+    cursor.rows[..4].copy_from_slice(b"Zoe\0");
+    cursor.ind[0] = 4;
+    assert_eq!(
+        bulk(cursor.stmt, SQL_FETCH_BY_BOOKMARK),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.status[0], SQL_ROW_SUCCESS);
+    assert_eq!(cursor.fetched, 1);
+    assert_eq!(text_at(&cursor.rows, 0), "Zoe");
+    rowset(cursor.stmt, 2);
+    cursor.rows.fill(0);
+    assert_eq!(
+        fetch_scroll(cursor.stmt, SQL_FETCH_ABSOLUTE, 1),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    assert_eq!(cursor.rows(), ["Alice", "Zoe"]);
+
+    // SQL_DELETE_BY_BOOKMARK marks row 1 deleted; the later fetch reports it
+    // with the row's buffer untouched, and the deleted mark persists.
+    rowset(cursor.stmt, 1);
+    cursor.set_bookmarks(&[1]);
+    assert_eq!(
+        bulk(cursor.stmt, SQL_DELETE_BY_BOOKMARK),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.status[0], SQL_ROW_DELETED);
+    assert_eq!(cursor.fetched, 1);
+    rowset(cursor.stmt, 2);
+    cursor.rows.fill(0);
+    assert_eq!(
+        fetch_scroll(cursor.stmt, SQL_FETCH_ABSOLUTE, 1),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.status, [SQL_ROW_DELETED, SQL_ROW_SUCCESS]);
+    assert_eq!(cursor.rows(), ["", "Zoe"]);
+    assert_eq!(
+        fetch_scroll(cursor.stmt, SQL_FETCH_ABSOLUTE, 1),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.status, [SQL_ROW_DELETED, SQL_ROW_SUCCESS]);
+    cursor.teardown(env, dbc);
+}
+
+#[test]
+fn set_pos_multirow_update_and_refresh_set_fetch_marks() {
+    let sidecar = mock();
+    sidecar.set_mode("bulk");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let mut cursor = Cursor::new(dbc, 2);
+    writable(cursor.stmt);
+    cursor.execute();
+    cursor.fetch_first();
+    assert_eq!(cursor.rows(), ["Alice", "Bob"]);
+    assert_eq!(cursor.status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+
+    // Multirow SQL_UPDATE marks both rows; the next fetch reports UPDATED
+    // once and the following fetch reports the new status.
+    cursor.rows[..4].copy_from_slice(b"Amy\0");
+    cursor.rows[NAME_WIDTH..NAME_WIDTH + 4].copy_from_slice(b"Ben\0");
+    cursor.ind.fill(3);
+    assert_eq!(
+        set_pos(
+            cursor.stmt,
+            0,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.status, [SQL_ROW_UPDATED, SQL_ROW_UPDATED]);
+    assert_eq!(cursor.fetched, 2);
+    cursor.rows.fill(0);
+    assert_eq!(
+        fetch_scroll(cursor.stmt, SQL_FETCH_ABSOLUTE, 1),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.status, [SQL_ROW_UPDATED, SQL_ROW_UPDATED]);
+    assert_eq!(cursor.rows(), ["Amy", "Ben"]);
+    cursor.rows.fill(0);
+    assert_eq!(
+        fetch_scroll(cursor.stmt, SQL_FETCH_ABSOLUTE, 1),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    assert_eq!(cursor.rows(), ["Amy", "Ben"]);
+
+    // Multirow SQL_REFRESH clears the updated marks without an intervening
+    // fetch.
+    cursor.rows[..4].copy_from_slice(b"Ann\0");
+    cursor.rows[NAME_WIDTH..NAME_WIDTH + 4].copy_from_slice(b"Bea\0");
+    cursor.ind.fill(3);
+    assert_eq!(
+        set_pos(
+            cursor.stmt,
+            0,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.status, [SQL_ROW_UPDATED, SQL_ROW_UPDATED]);
+    assert_eq!(
+        set_pos(
+            cursor.stmt,
+            0,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    assert_eq!(cursor.fetched, 2);
+    cursor.rows.fill(0);
+    assert_eq!(
+        fetch_scroll(cursor.stmt, SQL_FETCH_ABSOLUTE, 1),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    assert_eq!(cursor.rows(), ["Ann", "Bea"]);
+    cursor.teardown(env, dbc);
+}
+
+#[test]
 fn bulk_operations_delete_by_bookmark_deletes_rows() {
     let sidecar = mock();
     sidecar.set_mode("bulk");

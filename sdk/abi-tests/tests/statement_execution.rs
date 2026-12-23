@@ -2369,6 +2369,7 @@ fn set_pos_lock_and_static_self_update_through_the_dll() {
 
                 // Own positioned UPDATE: the status array reports it, and a
                 // later fetch writes the current cells with SQL_ROW_UPDATED.
+                // That fetch consumes the updated mark.
                 data[1] = 42;
                 indicators[1] = 4;
                 // The DLL reads the indicator through the bound pointer.
@@ -2383,7 +2384,8 @@ fn set_pos_lock_and_static_self_update_through_the_dll() {
                 assert_eq!(data, [1, 42]);
 
                 // POSITION + EXCLUSIVE crosses the wire and leaves the status
-                // array untouched; UNLOCK clears it.
+                // array untouched (still the fetch's [SUCCESS, UPDATED]);
+                // UNLOCK clears the lock.
                 assert_eq!(
                     set_pos(stmt, 2, SQL_POSITION, SQL_LOCK_EXCLUSIVE),
                     SQL_SUCCESS
@@ -2402,8 +2404,10 @@ fn set_pos_lock_and_static_self_update_through_the_dll() {
                         .contains("set_pos_state row=2 locked=false deleted=false")
                 );
 
-                // DELETE row 1: a later fetch reports SQL_ROW_DELETED, leaves
-                // its bound buffer untouched, and still reports row 2 updated.
+                // DELETE row 1: only element 1 is rewritten, so element 2 keeps
+                // the stale SQL_ROW_UPDATED from the fetch. The later fetch
+                // reports [DELETED, SUCCESS] (row 2's mark was consumed) and
+                // leaves row 1's bound buffer untouched.
                 assert_eq!(
                     set_pos(stmt, 1, SQL_DELETE, SQL_LOCK_NO_CHANGE),
                     SQL_SUCCESS
@@ -2411,7 +2415,7 @@ fn set_pos_lock_and_static_self_update_through_the_dll() {
                 assert_eq!(statuses, [SQL_ROW_DELETED, SQL_ROW_UPDATED]);
                 data = [777, 777];
                 assert_eq!(fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1), SQL_SUCCESS);
-                assert_eq!(statuses, [SQL_ROW_DELETED, SQL_ROW_UPDATED]);
+                assert_eq!(statuses, [SQL_ROW_DELETED, SQL_ROW_SUCCESS]);
                 assert_eq!(data, [777, 42]);
 
                 // An unknown LockType is HY092.
@@ -2474,6 +2478,218 @@ fn set_pos_lock_without_capability_is_hyc00_through_the_dll() {
                     SQL_SUCCESS
                 );
                 assert_eq!(reported_lines(&report, "set_pos "), 0);
+            }
+            dll_close_statement(library, env, dbc, stmt);
+        },
+    );
+}
+
+/// Multirow `SQLSetPos` row locks through the real DLL: a non-`NO_CHANGE`
+/// lock is `HYC00` before any `bulk` request; `NO_CHANGE` is unchanged.
+#[test]
+fn set_pos_multirow_locks_are_hyc00_through_the_dll() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+    with_mock_env(
+        "bulk",
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        |library| {
+            // SAFETY: symbols resolved with the signatures the driver exports.
+            let set_attr: Symbol<'_, SetAttrFn> =
+                unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+            let bind_col: Symbol<'_, BindColFn> =
+                unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+            let exec_direct: Symbol<'_, ExecDirectFn> =
+                unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+            let fetch_scroll: Symbol<'_, FetchScrollFn> =
+                unsafe { library.get(b"SQLFetchScroll\0") }.expect("SQLFetchScroll");
+            let set_pos: Symbol<'_, SetPosFn> =
+                unsafe { library.get(b"SQLSetPos\0") }.expect("SQLSetPos");
+
+            let (env, dbc, stmt) = dll_open_statement(library);
+            let mut data = [0i32; 2];
+            let mut indicators = [0isize; 2];
+            let mut statuses = [SQL_ROW_NOROW; 2];
+            // SAFETY: every buffer outlives the calls that read and write it.
+            unsafe {
+                assert_eq!(
+                    set_attr(
+                        stmt,
+                        SQL_ATTR_CURSOR_TYPE,
+                        SQL_CURSOR_STATIC as *mut c_void,
+                        0
+                    ),
+                    SQL_SUCCESS
+                );
+                assert_eq!(
+                    set_attr(
+                        stmt,
+                        SQL_ATTR_CONCURRENCY,
+                        SQL_CONCUR_LOCK as *mut c_void,
+                        0
+                    ),
+                    SQL_SUCCESS
+                );
+                assert_eq!(
+                    set_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 2usize as *mut c_void, 0),
+                    SQL_SUCCESS
+                );
+                assert_eq!(
+                    set_attr(
+                        stmt,
+                        SQL_ATTR_ROW_STATUS_PTR,
+                        statuses.as_mut_ptr().cast(),
+                        0
+                    ),
+                    SQL_SUCCESS
+                );
+                assert_eq!(
+                    bind_col(
+                        stmt,
+                        1,
+                        SQL_C_SLONG,
+                        data.as_mut_ptr().cast(),
+                        0,
+                        indicators.as_mut_ptr(),
+                    ),
+                    SQL_SUCCESS
+                );
+                let mut query =
+                    b"select customer_id from customers order by customer_id\0".to_vec();
+                assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+                assert_eq!(fetch_scroll(stmt, SQL_FETCH_FIRST, 0), SQL_SUCCESS);
+                assert_eq!(statuses, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+
+                for (operation, lock_type) in [
+                    (SQL_REFRESH, SQL_LOCK_EXCLUSIVE),
+                    (SQL_REFRESH, SQL_LOCK_UNLOCK),
+                    (SQL_UPDATE, SQL_LOCK_EXCLUSIVE),
+                    (SQL_DELETE, SQL_LOCK_UNLOCK),
+                ] {
+                    assert_eq!(set_pos(stmt, 0, operation, lock_type), SQL_ERROR);
+                    assert_eq!(diag_state(library, SQL_HANDLE_STMT, stmt), "HYC00");
+                    assert_eq!(reported_lines(&report, "request bulk"), 0);
+                    assert_eq!(statuses, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+                }
+
+                assert_eq!(
+                    set_pos(stmt, 0, SQL_REFRESH, SQL_LOCK_NO_CHANGE),
+                    SQL_SUCCESS
+                );
+                assert_eq!(reported_lines(&report, "request bulk"), 1);
+                assert_eq!(statuses, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+            }
+            dll_close_statement(library, env, dbc, stmt);
+        },
+    );
+}
+
+/// A lock-carrying `SQL_POSITION` on a row in the snapshot but outside the
+/// buffered rowset through the real DLL: `HY109` before any `set_pos` request,
+/// status element `SQL_ROW_ERROR`; a buffered row's lock succeeds.
+#[test]
+fn set_pos_position_with_lock_on_unbuffered_row_is_hy109_through_the_dll() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+    with_mock_env(
+        "set-pos",
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        |library| {
+            // SAFETY: symbols resolved with the signatures the driver exports.
+            let set_attr: Symbol<'_, SetAttrFn> =
+                unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+            let bind_col: Symbol<'_, BindColFn> =
+                unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+            let exec_direct: Symbol<'_, ExecDirectFn> =
+                unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+            let fetch_scroll: Symbol<'_, FetchScrollFn> =
+                unsafe { library.get(b"SQLFetchScroll\0") }.expect("SQLFetchScroll");
+            let set_pos: Symbol<'_, SetPosFn> =
+                unsafe { library.get(b"SQLSetPos\0") }.expect("SQLSetPos");
+
+            let (env, dbc, stmt) = dll_open_statement(library);
+            let mut data = vec![0i32; 600];
+            let mut indicators = vec![0isize; 600];
+            let mut statuses = vec![SQL_ROW_NOROW; 600];
+            // SAFETY: every buffer outlives the calls that read and write it.
+            unsafe {
+                assert_eq!(
+                    set_attr(
+                        stmt,
+                        SQL_ATTR_CURSOR_TYPE,
+                        SQL_CURSOR_STATIC as *mut c_void,
+                        0
+                    ),
+                    SQL_SUCCESS
+                );
+                assert_eq!(
+                    set_attr(
+                        stmt,
+                        SQL_ATTR_CONCURRENCY,
+                        SQL_CONCUR_LOCK as *mut c_void,
+                        0
+                    ),
+                    SQL_SUCCESS
+                );
+                assert_eq!(
+                    set_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 600usize as *mut c_void, 0),
+                    SQL_SUCCESS
+                );
+                assert_eq!(
+                    set_attr(
+                        stmt,
+                        SQL_ATTR_ROW_STATUS_PTR,
+                        statuses.as_mut_ptr().cast(),
+                        0
+                    ),
+                    SQL_SUCCESS
+                );
+                assert_eq!(
+                    bind_col(
+                        stmt,
+                        1,
+                        SQL_C_SLONG,
+                        data.as_mut_ptr().cast(),
+                        0,
+                        indicators.as_mut_ptr(),
+                    ),
+                    SQL_SUCCESS
+                );
+                let mut query = b"select n from many_rows\0".to_vec();
+                assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+                assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+                assert_eq!(data[0], 1);
+                assert_eq!(data[1], 2);
+                assert_eq!(data[599], 600);
+                assert_eq!(statuses[0], SQL_ROW_SUCCESS);
+                assert_eq!(statuses[1], SQL_ROW_SUCCESS);
+                assert_eq!(statuses[500], SQL_ROW_SUCCESS);
+
+                assert_eq!(
+                    set_pos(stmt, 2, SQL_POSITION, SQL_LOCK_EXCLUSIVE),
+                    SQL_ERROR
+                );
+                assert_eq!(diag_state(library, SQL_HANDLE_STMT, stmt), "HY109");
+                assert_eq!(statuses[1], SQL_ROW_ERROR);
+                assert_eq!(statuses[500], SQL_ROW_SUCCESS);
+                assert_eq!(reported_lines(&report, "set_pos"), 0);
+
+                assert_eq!(
+                    set_pos(stmt, 501, SQL_POSITION, SQL_LOCK_EXCLUSIVE),
+                    SQL_SUCCESS
+                );
+                assert_eq!(
+                    reported_lines(&report, "set_pos row=501 operation=1 lock_type=1"),
+                    1
+                );
+                assert_eq!(
+                    reported_lines(&report, "set_pos_state row=501 locked=true deleted=false"),
+                    1
+                );
+                assert_eq!(statuses[1], SQL_ROW_ERROR);
+                assert_eq!(statuses[500], SQL_ROW_SUCCESS);
             }
             dll_close_statement(library, env, dbc, stmt);
         },

@@ -2059,6 +2059,66 @@ fn set_pos_multirow_validation_order() {
 }
 
 #[test]
+fn set_pos_multirow_locks_are_hyc00() {
+    // The bulk request carries no lock type, so the driver does not support
+    // row locks for multirow SQLSetPos: a non-NO_CHANGE lock is HYC00 before
+    // any request, and NO_CHANGE is unchanged.
+    let sidecar = bulk_mode();
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt, data, _indicators, status, fetched) = multirow_setup(dbc, 2);
+    for (operation, lock_type) in [
+        (SQL_REFRESH, SQL_LOCK_EXCLUSIVE),
+        (SQL_REFRESH, SQL_LOCK_UNLOCK),
+        (SQL_UPDATE, SQL_LOCK_EXCLUSIVE),
+        (SQL_UPDATE, SQL_LOCK_UNLOCK),
+        (SQL_DELETE, SQL_LOCK_EXCLUSIVE),
+        (SQL_DELETE, SQL_LOCK_UNLOCK),
+    ] {
+        clear_report(&sidecar);
+        assert_eq!(
+            set_pos(
+                stmt,
+                0,
+                operation as SQLUSMALLINT,
+                lock_type as SQLUSMALLINT
+            ),
+            SQL_ERROR,
+            "multirow lock operation={operation} lock={lock_type}"
+        );
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "multirow row lock");
+        let report = sidecar.reported();
+        assert!(
+            !report.contains("request bulk"),
+            "a multirow lock must fail before any request: {report}"
+        );
+        assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+        assert_eq!(data, [1, 2]);
+        assert_eq!(*fetched, 2);
+    }
+
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            0,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    assert!(
+        sidecar.reported().contains("request bulk"),
+        "REFRESH with NO_CHANGE must still reach the sidecar"
+    );
+    teardown(env, dbc, stmt);
+}
+
+#[test]
 fn set_pos_multirow_refresh_rows_refreshes_all() {
     let _sidecar = bulk_mode();
     let env = alloc_env();
@@ -2832,8 +2892,9 @@ fn set_pos_sql_add_alias_capability_and_validation_order() {
         let stmt = statement(dbc);
         static_cursor(stmt);
         assert_eq!(exec_query(stmt), SQL_SUCCESS);
-        // Bulk mode advertises positioned updates, so the lock type is
-        // accepted and the default READ_ONLY concurrency rejects SQL_ADD.
+        // Bulk mode advertises positioned updates, so the lock gate accepts
+        // EXCLUSIVE; SQL_ADD requires SQL_LOCK_NO_CHANGE (HY092 before the
+        // default READ_ONLY concurrency check, which also rejects SQL_ADD).
         assert_eq!(
             set_pos(
                 stmt,
@@ -2843,7 +2904,7 @@ fn set_pos_sql_add_alias_capability_and_validation_order() {
             ),
             SQL_ERROR
         );
-        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "exclusive lock (read-only)");
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "exclusive lock on SQL_ADD");
         assert_eq!(
             set_pos(stmt, 0, SQL_ADD as SQLUSMALLINT, 99 as SQLUSMALLINT),
             SQL_ERROR
@@ -2954,6 +3015,96 @@ fn set_pos_sql_add_alias_capability_and_validation_order() {
         expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY090", "negative length");
         teardown(env, dbc, stmt);
     }
+}
+
+#[test]
+fn set_pos_sql_add_lock_requires_no_change() {
+    // SQL_ADD requires SQL_LOCK_NO_CHANGE: in bulk mode (which advertises
+    // positioned updates) a valid non-NO_CHANGE lock is HY092 before the
+    // concurrency check, with no request; NO_CHANGE inserts as usual.
+    let sidecar = bulk_mode();
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    set_rowset_size(stmt, 2);
+    variable_bookmarks(stmt);
+    let mut data = [0i32; 2];
+    let mut indicators = [0 as SQLLEN; 2];
+    let mut bookmarks = [0u64; 2];
+    let mut bookmark_indicators = [0 as SQLLEN; 2];
+    let mut status = [SQL_ROW_NOROW; 2];
+    let mut fetched: SQLULEN = 0;
+    assert_eq!(
+        bind_slong(stmt, data.as_mut_ptr(), indicators.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        bind_bookmark_variable(
+            stmt,
+            bookmarks.as_mut_ptr(),
+            bookmark_indicators.as_mut_ptr()
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, status.as_mut_ptr().cast()),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROWS_FETCHED_PTR,
+            std::ptr::addr_of_mut!(fetched).cast(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_FIRST, 0), SQL_SUCCESS);
+    assert_eq!(data, [1, 2]);
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+
+    for lock_type in [SQL_LOCK_EXCLUSIVE, SQL_LOCK_UNLOCK] {
+        clear_report(&sidecar);
+        assert_eq!(
+            set_pos(stmt, 0, SQL_ADD as SQLUSMALLINT, lock_type as SQLUSMALLINT),
+            SQL_ERROR,
+            "SQL_ADD with lock {lock_type}"
+        );
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "SQL_ADD non-NO_CHANGE lock");
+        let report = sidecar.reported();
+        assert!(
+            !report.contains("request bulk"),
+            "a rejected SQL_ADD lock must not reach the sidecar: {report}"
+        );
+        assert_eq!(data, [1, 2]);
+        assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+        assert_eq!(fetched, 2);
+    }
+
+    data = [31, 32];
+    indicators.fill(4);
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            0,
+            SQL_ADD as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_ADDED, SQL_ROW_ADDED]);
+    assert_eq!(fetched, 2);
+    assert!(
+        sidecar.reported().contains("request bulk"),
+        "SQL_ADD with NO_CHANGE must reach the sidecar"
+    );
+    teardown(env, dbc, stmt);
 }
 
 #[test]
@@ -3349,7 +3500,8 @@ fn static_fetch_reports_own_updated_row_with_current_cells() {
     assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_UPDATED]);
     assert_eq!(data, [1, 42]);
 
-    // The own-update mark persists across unrelated fetches and repositions.
+    // The fetch that reported SQL_ROW_UPDATED consumed the own-update mark:
+    // a NEXT (rows 3-4) and a later ABSOLUTE 1 both report SQL_ROW_SUCCESS.
     assert_eq!(
         fetch_scroll(stmt, SQL_FETCH_NEXT, 0),
         SQL_SUCCESS,
@@ -3357,13 +3509,14 @@ fn static_fetch_reports_own_updated_row_with_current_cells() {
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
     assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    data = [0, 0];
     assert_eq!(
         fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1),
         SQL_SUCCESS,
         "{}",
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
-    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_UPDATED]);
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
     assert_eq!(data, [1, 42]);
 
     teardown(env, dbc, stmt);
@@ -3517,7 +3670,8 @@ fn static_fetch_own_update_cleared_by_refresh_and_delete_wins() {
     assert_eq!(fetch(stmt), SQL_SUCCESS);
     assert_eq!(status, [SQL_ROW_SUCCESS]);
 
-    // UPDATE then REFRESH clears the own-updated mark.
+    // UPDATE then REFRESH clears the own-updated mark without an intervening
+    // fetch.
     data = 11;
     indicator = 4;
     assert_eq!(
@@ -3531,14 +3685,6 @@ fn static_fetch_own_update_cleared_by_refresh_and_delete_wins() {
     );
     assert_eq!(status, [SQL_ROW_UPDATED]);
     assert_eq!(
-        fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1),
-        SQL_SUCCESS,
-        "{}",
-        diagnostics(SQL_HANDLE_STMT, stmt)
-    );
-    assert_eq!(status, [SQL_ROW_UPDATED]);
-    assert_eq!(data, 11);
-    assert_eq!(
         set_pos(
             stmt,
             1,
@@ -3550,6 +3696,7 @@ fn static_fetch_own_update_cleared_by_refresh_and_delete_wins() {
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
     assert_eq!(status, [SQL_ROW_SUCCESS]);
+    data = 0;
     assert_eq!(
         fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1),
         SQL_SUCCESS,
@@ -3669,6 +3816,27 @@ fn static_fetch_own_change_precedence_with_warning_and_error() {
         assert_eq!(&short, b"Ali\0");
         assert_eq!(short_indicator, 6);
         expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "truncated updated row");
+
+        // The updated mark was consumed even though the row's outcome was a
+        // warning: the second fetch still reports the same truncation warning,
+        // not SQL_ROW_UPDATED.
+        short = [0u8; 4];
+        short_indicator = 0;
+        assert_eq!(
+            fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1),
+            SQL_SUCCESS_WITH_INFO,
+            "{}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_eq!(status, [SQL_ROW_SUCCESS_WITH_INFO]);
+        assert_eq!(&short, b"Ali\0");
+        assert_eq!(short_indicator, 6);
+        expect_sqlstate(
+            SQL_HANDLE_STMT,
+            stmt,
+            "01004",
+            "second truncated updated row",
+        );
         teardown(env, dbc, stmt);
     }
 
@@ -3747,6 +3915,22 @@ fn static_fetch_own_change_precedence_with_warning_and_error() {
             stmt,
             "22002",
             "null without indicator on updated row",
+        );
+
+        // The updated mark was consumed even though the row's outcome was an
+        // error: the second fetch still fails with 22002, not SQL_ROW_UPDATED.
+        assert_eq!(
+            fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 1),
+            SQL_ERROR,
+            "{}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_eq!(status, [SQL_ROW_ERROR]);
+        expect_sqlstate(
+            SQL_HANDLE_STMT,
+            stmt,
+            "22002",
+            "second error on updated row",
         );
         teardown(env, dbc, stmt);
     }
@@ -3870,7 +4054,9 @@ fn static_extended_fetch_reports_own_updated_and_deleted_rows() {
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
     assert_eq!(row_count, 2);
-    assert_eq!(status, [SQL_ROW_DELETED, SQL_ROW_UPDATED]);
+    // The earlier extended fetch consumed row 2's updated mark; the deleted
+    // row 1 keeps its mark and its buffer untouched.
+    assert_eq!(status, [SQL_ROW_DELETED, SQL_ROW_SUCCESS]);
     assert_eq!(data, [777, 42]);
 
     teardown(env, dbc, stmt);
@@ -4383,6 +4569,79 @@ fn set_pos_lock_on_deleted_or_out_of_range_row_is_hy109() {
     assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_ERROR]);
     assert!(!sidecar.reported().contains("request set_pos"));
 
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_position_with_lock_on_unbuffered_row_is_hy109() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt, _data, _indicators, status) = cross_page_update_setup(dbc);
+    // Rows 1-600 arrive across pages 1-500 and 501-1000; the buffered page is
+    // 501-1000, so row 2 is in the snapshot but outside the buffered rowset.
+    assert_eq!(status[0], SQL_ROW_SUCCESS);
+    assert_eq!(status[1], SQL_ROW_SUCCESS);
+    assert_eq!(status[500], SQL_ROW_SUCCESS);
+
+    // A lock-carrying SQL_POSITION on an unbuffered row is HY109 before any
+    // request; it sets the element to SQL_ROW_ERROR and does not apply the
+    // lock.
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            2,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_EXCLUSIVE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY109",
+        "lock-carrying POSITION on unbuffered row",
+    );
+    assert_eq!(status[1], SQL_ROW_ERROR);
+    assert_eq!(status[0], SQL_ROW_SUCCESS);
+    assert_eq!(status[500], SQL_ROW_SUCCESS);
+    assert!(
+        !sidecar.reported().contains("request set_pos"),
+        "an unbuffered target must fail before the wire: {}",
+        sidecar.reported()
+    );
+
+    // A buffered row (501) accepts the lock and crosses the wire; a
+    // successful SQL_POSITION leaves the status array untouched.
+    clear_report(&sidecar);
+    assert_eq!(
+        set_pos(
+            stmt,
+            501,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_EXCLUSIVE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let report = sidecar.reported();
+    assert!(
+        report.contains("set_pos row=501 operation=1 lock_type=1"),
+        "buffered POSITION + lock request missing: {report}"
+    );
+    assert!(
+        report.contains("set_pos_state row=501 locked=true deleted=false"),
+        "buffered POSITION lock state missing: {report}"
+    );
+    assert_eq!(status[1], SQL_ROW_ERROR);
+    assert_eq!(status[500], SQL_ROW_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 501));
     teardown(env, dbc, stmt);
 }
 

@@ -111,6 +111,18 @@ with the cursor).
 > - Posts one or more additional SQLSTATEs for the error in the error queue and
 >   sets the SQL\_DIAG\_ROW\_NUMBER field in the diagnostic data structure.
 
+### Fetch row status array (SQLFetch, verbatim)
+
+> **SQL\_ROW\_UPDATED**: The row was successfully fetched and has changed since
+> it was last fetched from this result set. If the row is fetched again from
+> this result set or is refreshed by SQLSetPos, the status is changed to the
+> row's new status.
+>
+> **SQL\_ROW\_DELETED**: The row has been deleted since it was last fetched
+> from this result set.
+
+`SQLFetchScroll` "sets the row status array in the same manner as SQLFetch".
+
 ### Static cursor self-change rules (SQLFetchScroll / SQLFetch / SQLGetInfo)
 
 The reference defines a static cursor as insensitive to other cursors' changes
@@ -120,6 +132,11 @@ subsequent fetch; a fetched updated row carries the current cells, and a
 deleted row remains visible to the static cursor until the next fetch (no
 packing). The row status array is the only place the fetch reports this; the
 function returns `SQL_SUCCESS` when the rows otherwise fetch successfully.
+Per the SQLFetch row status text, the updated mark is reported once: the fetch
+that includes the row changes its status to the row's new status (a conversion
+warning/error outcome consumes the mark and reports `SQL_ROW_SUCCESS_WITH_INFO`
+/`SQL_ROW_ERROR`). The deleted mark persists across fetches until cursor close
+(SQLSetPos refresh does not change `SQL_ROW_DELETED`).
 
 > **SQL\_ROW\_UPDATES** (1.0) A character string: "Y" if a keyset-driven or
 > mixed cursor maintains row versions or values for all fetched rows and
@@ -162,7 +179,12 @@ values below (`um/sqlext.h`):
   `SQLSetPos(SQL_DELETE)` marks it deleted (overriding an earlier update);
   `SQLSetPos(SQL_REFRESH)` clears an updated mark (the row's status becomes
   `SQL_ROW_SUCCESS`) and never clears a deleted mark (REFRESH on a deleted row
-  is `HY109`). `SQLSetPos(SQL_ADD)`/`SQLBulkOperations(SQL_ADD)` report
+  is `HY109`). Bulk changes use the same marks: `SQLBulkOperations` with
+  `SQL_UPDATE_BY_BOOKMARK`, and multirow `SQLSetPos(0, SQL_UPDATE)`, mark the
+  row updated; `SQLBulkOperations` with `SQL_FETCH_BY_BOOKMARK`, and multirow
+  `SQLSetPos(0, SQL_REFRESH)`, clear the updated mark; `SQLBulkOperations` with
+  `SQL_DELETE_BY_BOOKMARK`, and multirow `SQLSetPos(0, SQL_DELETE)`, mark the
+  row deleted. `SQLSetPos(SQL_ADD)`/`SQLBulkOperations(SQL_ADD)` report
   `SQL_ROW_ADDED` in the call's own status array; inserted rows do not join the
   snapshot fetch order (ADR 0040), so fetch-time `SQL_ROW_ADDED` is not
   applicable and `SQL_CA2_SENSITIVITY_ADDITIONS`/`SQL_SS_ADDITIONS` stay clear.
@@ -172,11 +194,18 @@ values below (`um/sqlext.h`):
   current cells (bound buffers plus `SQLGetData`); deleted rows are not written
   to bound buffers, set their indicator untouched, `SQLGetData` on the
   positioned deleted row is `HY109`, and the row counts toward rows fetched.
-  The marks persist across fetches and repositions until refresh/delete/close.
-  A conversion warning/error keeps `SQL_ROW_SUCCESS_WITH_INFO`/`SQL_ROW_ERROR`
-  over the own-change status. `SQL_ROW_UPDATED`/`SQL_ROW_DELETED` are normal
-  successful statuses: a rowset with only those returns `SQL_SUCCESS` (the
-  reference does not define a warning for a static cursor's own change).
+  The updated mark is consumed by the fetch that includes the row, regardless
+  of the row's outcome (success, warning, or error): that fetch reports
+  `SQL_ROW_UPDATED` for a success outcome, or `SQL_ROW_SUCCESS_WITH_INFO`/
+  `SQL_ROW_ERROR` for a warning/error outcome, and a later fetch reports
+  `SQL_ROW_SUCCESS` (or the row's new status) unless the row is updated again.
+  The deleted mark persists across fetches and repositions until cursor close
+  (a static cursor does not pack deleted rows; SQLSetPos refresh does not
+  change `SQL_ROW_DELETED`). A conversion warning/error keeps
+  `SQL_ROW_SUCCESS_WITH_INFO`/`SQL_ROW_ERROR` over the own-change status.
+  `SQL_ROW_UPDATED`/`SQL_ROW_DELETED` are normal successful statuses: a rowset
+  with only those returns `SQL_SUCCESS` (the reference does not define a
+  warning for a static cursor's own change).
 - **SQLGetInfo gate.** The static cursor capability plus positioned updates
   (`supports_static_cursor && supports_set_pos`, 6 && 11) enables:
   `SQL_ROW_UPDATES` `"Y"`, `SQL_STATIC_SENSITIVITY =
@@ -213,13 +242,24 @@ values below (`um/sqlext.h`):
   `SQL_POSITION` + a non-`SQL_LOCK_NO_CHANGE` lock, which now crosses the wire.
   `SQL_LOCK_NO_CHANGE` + `SQL_POSITION` stays host-local (no request).
   Without `supports_set_pos`, any non-`SQL_LOCK_NO_CHANGE` lock is `HYC00`;
-  an unknown lock type is `HY092`. The lock applies after the operation:
-  `SQL_LOCK_EXCLUSIVE` locks the row (idempotent on an already-locked row);
-  `SQL_LOCK_UNLOCK` unlocks it (idempotent on an unlocked row); a delete clears
-  the row's lock. Locking a deleted/out-of-range target is `HY109` before any
-  request (and sets the status element `SQL_ROW_ERROR`); `RowNumber` 0 with
-  `SQL_POSITION` + lock is `HY109`; a row beyond the rowset is `HY107`. Locking
-  with `SQL_POSITION` leaves the status array unchanged (including a warning
+  an unknown lock type is `HY092`. Multirow `SQLSetPos(RowNumber = 0)` with a
+  non-`SQL_LOCK_NO_CHANGE` lock is `HYC00` before any request (the bulk request
+  carries no lock type; the driver does not support row locks for multirow
+  `SQLSetPos`); `SQL_LOCK_NO_CHANGE` is unchanged. `SQLSetPos(SQL_ADD)`
+  requires `SQL_LOCK_NO_CHANGE`: in bulk/set-pos mode (which advertises
+  `supports_set_pos`) a non-`SQL_LOCK_NO_CHANGE` lock is `HY092` before the
+  concurrency check with no `bulk` request; without `supports_set_pos` it stays
+  `HYC00` from the lock gate; an unknown lock is `HY092`. The lock applies
+  after the operation: `SQL_LOCK_EXCLUSIVE` locks the row (idempotent on an
+  already-locked row); `SQL_LOCK_UNLOCK` unlocks it (idempotent on an unlocked
+  row); a delete clears the row's lock. Locking a deleted/out-of-range target
+  is `HY109` before any request (and sets the status element
+  `SQL_ROW_ERROR`); a lock-carrying `SQL_POSITION` on a row that is in the
+  snapshot but outside the buffered rowset is `HY109` before any request
+  (status element `SQL_ROW_ERROR`, lock not applied), while a buffered row's
+  `SQL_POSITION` + lock crosses the wire; `RowNumber` 0 with `SQL_POSITION` +
+  lock is `HY109`; a row beyond the rowset is `HY107`. Locking with
+  `SQL_POSITION` leaves the status array unchanged (including a warning
   status), and all lock types apply with UPDATE/DELETE/REFRESH. The lock state
   is per static snapshot: closing the cursor and re-executing starts unlocked.
   A lock failure at the sidecar is `42000` (the reference's SQLSTATE).
@@ -254,9 +294,10 @@ values below (`um/sqlext.h`):
 ## Scenarios
 
 Names follow the entrypoint without the `SQL` prefix. All are host-only SDK
-conformance tests in `test-harness/tests/statement_set_pos.rs`, with ABI
-counterparts in `sdk/abi-tests/tests/statement_execution.rs` and existing-test
-updates in `test-harness/tests/statement_static_cursor.rs` and
+conformance tests in `test-harness/tests/statement_set_pos.rs`, except the two
+bulk self-change tests in `test-harness/tests/statement_bulk_operations.rs`,
+with ABI counterparts in `sdk/abi-tests/tests/statement_execution.rs` and
+existing-test updates in `test-harness/tests/statement_static_cursor.rs` and
 `statement_diag_cursor_row_count.rs`.
 
 ### Static self-change detection
@@ -264,7 +305,8 @@ updates in `test-harness/tests/statement_static_cursor.rs` and
 - `static_fetch_reports_own_updated_row_with_current_cells` - set-pos mode,
   static + LOCK, rowset 2: UPDATE row 2 to 42 -> status `[SUCCESS, UPDATED]`;
   fetch ABSOLUTE 1 -> `SQL_SUCCESS`, statuses `[SUCCESS, UPDATED]`, data
-  `[1, 42]`; a NEXT and another ABSOLUTE 1 keep the mark.
+  `[1, 42]` (the fetch consumes the mark); fetch NEXT -> `[SUCCESS, SUCCESS]`;
+  fetch ABSOLUTE 1 again -> `[SUCCESS, SUCCESS]`, data `[1, 42]`.
 - `static_fetch_reports_own_deleted_row_without_writing_buffers` - rowset 2:
   DELETE row 2 -> status `[SUCCESS, DELETED]`; fetch ABSOLUTE 1 ->
   `SQL_SUCCESS`, statuses `[SUCCESS, DELETED]`, deleted row's buffer and
@@ -272,21 +314,42 @@ updates in `test-harness/tests/statement_static_cursor.rs` and
   status `[SUCCESS, ERROR]`, and the next fetch still reports `DELETED`;
   rowset 1 at row 2 -> `SQL_SUCCESS`, status `DELETED`, `SQLGetData` `HY109`.
 - `static_fetch_own_update_cleared_by_refresh_and_delete_wins` - rowset 1:
-  UPDATE 1, fetch reports `UPDATED`; REFRESH -> `SUCCESS`, next fetch
-  `SUCCESS`; UPDATE then DELETE -> `DELETED`, next fetch reports `DELETED`
-  and leaves the buffer untouched.
+  UPDATE 1 -> `[UPDATED]`; REFRESH 1 (no intervening fetch) -> `[SUCCESS]`;
+  fetch ABSOLUTE 1 -> `[SUCCESS]`, data 11; UPDATE 1 -> `[UPDATED]`;
+  DELETE 1 -> `[DELETED]`; fetch ABSOLUTE 1 -> `[DELETED]` and leaves the
+  buffer untouched.
 - `static_fetch_own_change_precedence_with_warning_and_error` - rowset 1:
   update `Alice` to `Alicia` (6 bytes), rebind a 4-byte `SQL_C_CHAR` buffer;
   fetch ABSOLUTE 1 -> `SQL_SUCCESS_WITH_INFO`/`01004`, status
-  `SQL_ROW_SUCCESS_WITH_INFO` (warning beats UPDATED). NULL-cell query: UPDATE
-  the NULL with `SQL_NULL_DATA`, rebind without an indicator; fetch ->
-  `SQL_ERROR`/`22002`, status `SQL_ROW_ERROR` (error beats UPDATED).
+  `SQL_ROW_SUCCESS_WITH_INFO` (warning beats UPDATED, and the mark is
+  consumed); a second fetch ABSOLUTE 1 -> still
+  `SQL_SUCCESS_WITH_INFO`/`01004`/status `SQL_ROW_SUCCESS_WITH_INFO`, not
+  `SQL_ROW_UPDATED`. NULL-cell query: UPDATE the NULL with `SQL_NULL_DATA`,
+  rebind without an indicator; fetch -> `SQL_ERROR`/`22002`, status
+  `SQL_ROW_ERROR` (error beats UPDATED, and the mark is consumed); a second
+  fetch -> still `SQL_ERROR`/`22002`/status `SQL_ROW_ERROR`.
 - `static_extended_fetch_reports_own_updated_and_deleted_rows` - static +
   LOCK, rowset 2, `SQLExtendedFetch` FIRST: UPDATE row 2 -> status
   `[SUCCESS, UPDATED]`, ABSOLUTE 1 -> `SQL_SUCCESS`, row count 2, statuses
-  `[SUCCESS, UPDATED]`, data `[1, 42]`; DELETE row 1 -> ABSOLUTE 1 ->
-  `SQL_SUCCESS`, statuses `[DELETED, UPDATED]`, row count 2, data
-  `[777, 42]` (deleted buffer untouched, updated row current).
+  `[SUCCESS, UPDATED]`, data `[1, 42]` (mark consumed); DELETE row 1 ->
+  ABSOLUTE 1 -> `SQL_SUCCESS`, statuses `[DELETED, SUCCESS]`, row count 2,
+  data `[777, 42]` (deleted buffer untouched, updated row current).
+- `bulk_operations_update_refresh_and_delete_set_fetch_marks` (in
+  `statement_bulk_operations.rs`) - bulk mode, static, variable bookmarks,
+  rowset 2, fetch rows 1-2; `SQL_UPDATE_BY_BOOKMARK` row 2 -> status
+  `UPDATED`; fetch ABSOLUTE 1 -> `[SUCCESS, UPDATED]` with current cells;
+  fetch ABSOLUTE 1 again -> `[SUCCESS, SUCCESS]`; update row 2 then
+  `SQL_FETCH_BY_BOOKMARK` row 2 without an intervening fetch -> status
+  `SUCCESS`, later fetch `SUCCESS`; `SQL_DELETE_BY_BOOKMARK` row 1 ->
+  later fetch `[DELETED, SUCCESS]` with row 1's buffer untouched, and the
+  deleted mark persists on the next fetch.
+- `set_pos_multirow_update_and_refresh_set_fetch_marks` (in
+  `statement_bulk_operations.rs`) - bulk mode, static, rowset 2, fetch rows
+  1-2; multirow `SQLSetPos(0, SQL_UPDATE, NO_CHANGE)` -> status
+  `[UPDATED, UPDATED]`; fetch ABSOLUTE 1 -> `[UPDATED, UPDATED]` with current
+  cells; fetch again -> `[SUCCESS, SUCCESS]`; update then multirow
+  `SQLSetPos(0, SQL_REFRESH, NO_CHANGE)` without an intervening fetch ->
+  status `[SUCCESS, SUCCESS]`, later fetch `[SUCCESS, SUCCESS]`.
 - `get_info_static_cursor_bulk_bits` (updated) - pins A1, A2,
   `SQL_STATIC_SENSITIVITY`, `SQL_SCROLL_CONCURRENCY`, and `SQL_ROW_UPDATES`
   for bulk, bulk-without-set-pos, no-bookmarks, set-pos, default, and
@@ -325,13 +388,32 @@ updates in `test-harness/tests/statement_static_cursor.rs` and
   `[SUCCESS, ERROR]`, no request; fetch ABSOLUTE 6 leaves status
   `[SUCCESS, NOROW]`, POSITION 2 + EXCLUSIVE on the past-snapshot element ->
   `HY109`, status `[SUCCESS, ERROR]`, no request.
+- `set_pos_position_with_lock_on_unbuffered_row_is_hy109` - set-pos mode,
+  static + LOCK, rowset 600 over `many_rows`, fetch rows 1-600 (buffered page
+  501-1000): POSITION 2 + EXCLUSIVE -> `SQL_ERROR`/`HY109` before any request,
+  status element 2 `SQL_ROW_ERROR`, lock not applied; POSITION 501 + EXCLUSIVE
+  -> `SQL_SUCCESS`, `set_pos row=501 operation=1 lock_type=1`, state
+  `row=501 locked=true deleted=false`, status array otherwise unchanged,
+  `ROW_NUMBER` 501.
+- `set_pos_multirow_locks_are_hyc00` - bulk mode, static + LOCK, rowset 2,
+  fetch: multirow `SQL_REFRESH`/`SQL_UPDATE`/`SQL_DELETE` with
+  `SQL_LOCK_EXCLUSIVE` or `SQL_LOCK_UNLOCK` -> `SQL_ERROR`/`HYC00` with no
+  `bulk` request and statuses/data unchanged; `SQL_REFRESH` +
+  `SQL_LOCK_NO_CHANGE` succeeds and sends the request.
 - `set_pos_unsupported_locks_are_hyc00` (updated) - default mode (no
   `supports_set_pos`): EXCLUSIVE and UNLOCK, including with `SQL_POSITION`,
   are `SQL_ERROR`/`HYC00` with no request.
 - `set_pos_sql_add_alias_capability_and_validation_order` (updated) - in bulk
   mode (which advertises positioned updates), an exclusive lock on the
-  `SQL_ADD` alias passes the lock gate and reaches READ_ONLY concurrency
-  `HY092`.
+  `SQL_ADD` alias passes the lock gate and is `HY092` (SQL_ADD requires
+  `SQL_LOCK_NO_CHANGE`, before the READ_ONLY concurrency check); an unknown
+  lock is `HY092`.
+- `set_pos_sql_add_lock_requires_no_change` - bulk mode, static + LOCK
+  (`SQL_CONCUR_LOCK`), rowset 2, variable bookmarks, fetch rows 1-2:
+  `SQLSetPos(0, SQL_ADD, SQL_LOCK_EXCLUSIVE)` and `SQL_LOCK_UNLOCK` ->
+  `SQL_ERROR`/`HY092` with no `bulk` request and statuses/data unchanged;
+  `SQLSetPos(0, SQL_ADD, SQL_LOCK_NO_CHANGE)` succeeds, statuses
+  `[ADDED, ADDED]`, rows fetched 2.
 - `set_pos_single_row_unchanged_in_bulk_mode` (updated) - in bulk mode,
   REFRESH + EXCLUSIVE succeeds, status `[SUCCESS, SUCCESS]`, mock state
   `row=1 locked=true deleted=false`.
@@ -367,13 +449,23 @@ transport survives.
   `SQL_ROW_UPDATES`, and scroll concurrency through the DLL match the masks
   above.
 - `set_pos_lock_and_static_self_update_through_the_dll` - UPDATE 2 marks row 2
-  updated and a fetch writes `[1, 42]`; POSITION + EXCLUSIVE/UNLOCK cross the
-  wire and preserve statuses; DELETE 1 makes the next fetch report
-  `[DELETED, UPDATED]` with row 1's buffer untouched; unknown lock 99 ->
+  updated; the fetch writes `[1, 42]` and reports `[SUCCESS, UPDATED]`
+  (consuming the mark); POSITION + EXCLUSIVE/UNLOCK cross the wire and leave
+  the statuses `[SUCCESS, UPDATED]`; DELETE 1 writes `[DELETED, UPDATED]`
+  (element 2 stale from the fetch); the next fetch reports
+  `[DELETED, SUCCESS]` with row 1's buffer untouched; unknown lock 99 ->
   `HY092`.
 - `set_pos_lock_without_capability_is_hyc00_through_the_dll` - default mode:
   POSITION + EXCLUSIVE and + UNLOCK -> `HYC00`; POSITION + NO_CHANGE succeeds
   and sends no `set_pos`.
+- `set_pos_multirow_locks_are_hyc00_through_the_dll` - bulk mode: multirow
+  REFRESH/UPDATE/DELETE with EXCLUSIVE/UNLOCK -> `HYC00` and no `bulk`
+  request; REFRESH + NO_CHANGE succeeds.
+- `set_pos_position_with_lock_on_unbuffered_row_is_hy109_through_the_dll` -
+  rowset 600 over `many_rows`, fetch NEXT: POSITION 2 + EXCLUSIVE -> `HY109`,
+  status element `SQL_ROW_ERROR`, no `set_pos` request; POSITION 501 +
+  EXCLUSIVE succeeds and reports `set_pos_state row=501 locked=true
+  deleted=false`.
 - `set_pos_cross_page_follow_up_empty_page_is_hy000_through_the_dll`,
   `_no_data_is_hy109`, `_error_is_mapped`, `_unexpected_reply_is_hy000`,
   `_cursor_closed_is_hy010`, `_transport_is_08s01`, `_timeout_is_hyt00` - the
@@ -384,11 +476,13 @@ transport survives.
 
 | Scenario | Expected outcome (flex) |
 | --- | --- |
-| `static_fetch_reports_own_updated_row_with_current_cells` | fetch `SQL_SUCCESS`; statuses `[SUCCESS, UPDATED]`; data `[1, 42]`; mark persists |
+| `static_fetch_reports_own_updated_row_with_current_cells` | fetch `SQL_SUCCESS`; statuses `[SUCCESS, UPDATED]`; data `[1, 42]`; later fetch `[SUCCESS, SUCCESS]` (mark consumed) |
 | `static_fetch_reports_own_deleted_row_without_writing_buffers` | fetch `SQL_SUCCESS`; statuses `[SUCCESS, DELETED]`; deleted buffer/indicator untouched; rows fetched 2; REFRESH `HY109`/status ERROR; next fetch `DELETED`; `SQLGetData` `HY109` |
-| `static_fetch_own_update_cleared_by_refresh_and_delete_wins` | REFRESH clears UPDATED -> SUCCESS; DELETE after UPDATE reports DELETED, buffer untouched |
-| `static_fetch_own_change_precedence_with_warning_and_error` | truncation `SQL_SUCCESS_WITH_INFO`/`01004`/status `SUCCESS_WITH_INFO`; error `SQL_ERROR`/`22002`/status `ERROR` |
-| `static_extended_fetch_reports_own_updated_and_deleted_rows` | `SQLExtendedFetch` `SQL_SUCCESS`; row count 2; statuses `[SUCCESS, UPDATED]` then `[DELETED, UPDATED]`; data `[1, 42]` then `[777, 42]` |
+| `static_fetch_own_update_cleared_by_refresh_and_delete_wins` | REFRESH (no fetch) clears UPDATED -> SUCCESS, fetch `SUCCESS` data 11; DELETE after UPDATE reports DELETED, buffer untouched |
+| `static_fetch_own_change_precedence_with_warning_and_error` | truncation `SQL_SUCCESS_WITH_INFO`/`01004`/status `SUCCESS_WITH_INFO`, second fetch same; error `SQL_ERROR`/`22002`/status `ERROR`, second fetch same |
+| `static_extended_fetch_reports_own_updated_and_deleted_rows` | `SQLExtendedFetch` `SQL_SUCCESS`; row count 2; statuses `[SUCCESS, UPDATED]` then `[DELETED, SUCCESS]`; data `[1, 42]` then `[777, 42]` |
+| `bulk_operations_update_refresh_and_delete_set_fetch_marks` | bulk update marks UPDATED; fetch `[SUCCESS, UPDATED]` then `[SUCCESS, SUCCESS]`; bulk refresh clears without fetch (`SUCCESS`, later fetch `SUCCESS`); bulk delete -> fetch `[DELETED, SUCCESS]`, row 1 buffer untouched, mark persists |
+| `set_pos_multirow_update_and_refresh_set_fetch_marks` | multirow UPDATE `[UPDATED, UPDATED]`; fetch `[UPDATED, UPDATED]` then `[SUCCESS, SUCCESS]`; multirow REFRESH (no fetch) clears -> `[SUCCESS, SUCCESS]`, later fetch `SUCCESS` |
 | `get_info_static_cursor_bulk_bits` | exact A1/A2/sensitivity/concurrency/`ROW_UPDATES` per mode: bulk `0xF1FCF`/`0x28E3`/6/3/"Y"; bulk-no-pos `0x8020F`/`0x2881`/0/1/"N"; no-bookmarks `0x207`/`0x2881`/0/1/"N"; set-pos `0x1FCF`/`0x28E3`/6/3/"Y"; default `0x20F`/`0x2881`/0/1/"N"; no-static 0/0/0/1/"N" |
 | `statement_static_cursor` (default masks) | A1 `0x20F`, A2 `0x2881`, sensitivity 0, `ROW_UPDATES` `"N"` |
 | `info_crc_bits_follow_the_static_capability` | `SQL_CA2_CRC_EXACT` `0x2000`, `SQL_CA2_CRC_APPROXIMATE` `0x4000` |
@@ -396,8 +490,11 @@ transport survives.
 | `set_pos_position_with_lock_preserves_rowset_status` | POSITION + EXCLUSIVE/UNLOCK `SQL_SUCCESS`, statuses unchanged, mock lock state changes |
 | `set_pos_lock_applies_with_update_refresh_and_delete` | lock/unlock applies after UPDATE/REFRESH/DELETE; DELETE clears lock; states as recorded |
 | `set_pos_lock_on_deleted_or_out_of_range_row_is_hy109` | zero/deleted/past-snapshot `HY109` status ERROR, no wire request; past-rowset `HY107` |
+| `set_pos_position_with_lock_on_unbuffered_row_is_hy109` | unbuffered POSITION + EXCLUSIVE `HY109`, status element ERROR, no `set_pos` request; buffered 501 succeeds, lock applied |
+| `set_pos_multirow_locks_are_hyc00` | multirow EXCLUSIVE/UNLOCK `HYC00` no `bulk` request, statuses/data unchanged; NO_CHANGE succeeds |
 | `set_pos_unsupported_locks_are_hyc00` | default mode EXCLUSIVE/UNLOCK (including POSITION) `SQL_ERROR`/`HYC00`; no request |
-| `set_pos_sql_add_alias_capability_and_validation_order` | bulk mode exclusive lock on `SQL_ADD` -> `HY092` (READ_ONLY) |
+| `set_pos_sql_add_alias_capability_and_validation_order` | bulk mode EXCLUSIVE on `SQL_ADD` -> `HY092` (SQL_ADD requires NO_CHANGE, before READ_ONLY); unknown lock `HY092` |
+| `set_pos_sql_add_lock_requires_no_change` | bulk mode EXCLUSIVE/UNLOCK on `SQL_ADD` -> `HY092`, no `bulk` request; NO_CHANGE succeeds `[ADDED, ADDED]` |
 | `set_pos_single_row_unchanged_in_bulk_mode` | bulk mode REFRESH + EXCLUSIVE `SQL_SUCCESS`, statuses `[SUCCESS, SUCCESS]`, locked=true |
 | `set_pos_cross_page_update_follow_up_empty_page_is_hy000` | `SQL_ERROR`/`HY000`; status element ERROR |
 | `set_pos_cross_page_update_follow_up_no_data_is_hy109` | `SQL_ERROR`/`HY109`; status element ERROR |
@@ -407,8 +504,10 @@ transport survives.
 | `set_pos_cross_page_update_follow_up_transport_is_08s01` | `SQL_ERROR`/`08S01`; sidecar exited; status element ERROR |
 | `set_pos_cross_page_update_follow_up_timeout_is_hyt00` | `SQL_ERROR`/`HYT00`; under 10 s; status element ERROR |
 | `get_info_static_cursor_capabilities_through_the_dll` | same masks through `SQLGetInfo` for default/set-pos/bulk/no-static |
-| `set_pos_lock_and_static_self_update_through_the_dll` | UPDATE/fetch statuses and data; POSITION lock round-trip; DELETE/fetch; lock 99 `HY092` |
+| `set_pos_lock_and_static_self_update_through_the_dll` | UPDATE/fetch statuses and data (`[SUCCESS, UPDATED]` consumed); POSITION lock round-trip leaves `[SUCCESS, UPDATED]`; DELETE 1 -> `[DELETED, UPDATED]`; next fetch `[DELETED, SUCCESS]`; lock 99 `HY092` |
 | `set_pos_lock_without_capability_is_hyc00_through_the_dll` | POSITION + EXCLUSIVE/UNLOCK `HYC00`; POSITION NO_CHANGE no `set_pos` |
+| `set_pos_multirow_locks_are_hyc00_through_the_dll` | multirow EXCLUSIVE/UNLOCK `HYC00`, no `bulk` request; NO_CHANGE succeeds |
+| `set_pos_position_with_lock_on_unbuffered_row_is_hy109_through_the_dll` | unbuffered POSITION + EXCLUSIVE `HY109`/status ERROR/no request; buffered 501 locks |
 | `set_pos_cross_page_follow_up_*_through_the_dll` | each branch's SQLSTATE, status `SQL_ROW_ERROR`, target row error only |
 
 ## Replay plan
@@ -430,13 +529,26 @@ transport survives.
   `test-harness/src/bin/mock_sidecar/mod.rs`.
 - **`PENDING_REPLAY` entries added or removed:** none.
 - **Assertions:** direct conformance assertions; `step_matches` does not apply.
-- **Per-scenario outcome:** the seven Part 3 host-local failure-branch
-  scenarios and the seven ABI failure-branch scenarios are **green now**
-  (the host already handles the branches; the mock hook is the new oracle).
-  `static_fetch_own_change_precedence_with_warning_and_error` is also
-  **green now** (it guards that warning/error precedence stays once
-  self-change detection lands). All other Part 1 self-change scenarios, Part 2
-  lock scenarios, the updated `get_info_static_cursor_bulk_bits`, and the ABI
+- **Per-scenario outcome (round 1 revision):** the updated-mark-consumed
+  assertions in `static_fetch_reports_own_updated_row_with_current_cells`,
+  `static_extended_fetch_reports_own_updated_and_deleted_rows`, the two bulk
+  self-change tests' second fetch, and the final fetch in
+  `set_pos_lock_and_static_self_update_through_the_dll` are **red until the
+  host consumes the updated mark on the reporting fetch**; the same applies to
+  `set_pos_multirow_locks_are_hyc00` (and its ABI counterpart),
+  `set_pos_sql_add_lock_requires_no_change`, and
+  `set_pos_position_with_lock_on_unbuffered_row_is_hy109` (and its ABI
+  counterpart), which are **red until their host rules land**.
+  `static_fetch_reports_own_deleted_row_without_writing_buffers` (deleted-mark
+  persistence), `static_fetch_own_update_cleared_by_refresh_and_delete_wins`
+  (REFRESH clearing without a fetch, DELETE winning), and
+  `static_fetch_own_change_precedence_with_warning_and_error` (warning/error
+  precedence and second fetch) are **green now**; the bulk mark/refresh/delete
+  paths and multirow refresh clearing in the two bulk tests are green once
+  the shared fetch-consumption rule lands. The seven Part 3 host-local
+  failure-branch scenarios and the seven ABI failure-branch scenarios are
+  **green now**. All other Part 1 self-change scenarios, Part 2 lock
+  scenarios, the updated `get_info_static_cursor_bulk_bits`, and the ABI
   capabilities/lock tests are **red until this task's host implementation
   lands**, then expected green. The existing updated expectations in
   `statement_static_cursor.rs` and `statement_diag_cursor_row_count.rs` are
