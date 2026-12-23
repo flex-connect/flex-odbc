@@ -3,6 +3,7 @@ package dev.flexconnect.odbc.view;
 import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AuthConfigResponse;
 import dev.flexconnect.odbc.proto.AuthMethod;
+import dev.flexconnect.odbc.proto.BrowseConnectResponse;
 import dev.flexconnect.odbc.proto.CancelResponse;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.Diagnostic;
@@ -134,6 +135,26 @@ public final class ResponseFactory {
             .setProtocolVersion(PROTOCOL_VERSION)
             .setRequestId(requestId)
             .setOperation(operation)
+            .build();
+    }
+
+    /**
+     * A refused {@code browse_connect} reply: the starter advertises no browse
+     * capability and declines an unexpected request.
+     */
+    public static BrowseConnectResponse browseConnectRefusal() {
+        return BrowseConnectResponse.newBuilder()
+            .setSuccess(false)
+            .setSqlState("HYC00")
+            .setErrorMessage("browse_connect is not supported")
+            .build();
+    }
+
+    public static Response browseConnect(long requestId, BrowseConnectResponse reply) {
+        return Response.newBuilder()
+            .setProtocolVersion(PROTOCOL_VERSION)
+            .setRequestId(requestId)
+            .setBrowseConnect(reply)
             .build();
     }
 

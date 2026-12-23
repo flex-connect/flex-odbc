@@ -58,6 +58,8 @@ pub struct Connection {
     refresh: Mutex<Option<Arc<RefreshContext>>>,
     /// The connect-in-progress window a DBC cancel observes (ADR 0009 §11).
     connect: ConnectCancel,
+    /// Whether a `SQLBrowseConnect` sequence is active on this connection.
+    browse_active: AtomicBool,
     /// The per-connection cache of the two forwarded `SQLGetInfo` values that
     /// cannot change for a connection. Each slot fills on its own first
     /// successful reply and is cleared on disconnect and teardown.
@@ -130,6 +132,7 @@ impl Connection {
             oauth2_cache_key: Mutex::new(None),
             refresh: Mutex::new(None),
             connect: ConnectCancel::new(),
+            browse_active: AtomicBool::new(false),
             dbms_cache: Mutex::new(DbmsCache::default()),
             session: Mutex::new(session),
             pre_connect_attributes: Mutex::new(Vec::new()),
@@ -421,6 +424,21 @@ impl Connection {
     /// The cancellation signal a DBC cancel observes.
     pub(crate) fn connect_cancel(&self) -> &ConnectCancel {
         &self.connect
+    }
+
+    /// Whether a `SQLBrowseConnect` sequence is active on this connection.
+    pub(crate) fn browse_active(&self) -> bool {
+        self.browse_active.load(Ordering::Acquire)
+    }
+
+    /// Mark a `SQLBrowseConnect` sequence active.
+    pub(crate) fn set_browse_active(&self) {
+        self.browse_active.store(true, Ordering::Release);
+    }
+
+    /// Clear the active `SQLBrowseConnect` sequence state.
+    pub(crate) fn clear_browse_active(&self) {
+        self.browse_active.store(false, Ordering::Release);
     }
 
     /// Remember the cache partition of the token acquired for this connect.

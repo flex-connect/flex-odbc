@@ -122,7 +122,7 @@ function_table! {
     SQL_API_SQLSPECIALCOLUMNS = 52, "SQL_API_SQLSPECIALCOLUMNS", true;
     SQL_API_SQLSTATISTICS = 53, "SQL_API_SQLSTATISTICS", true;
     SQL_API_SQLTABLES = 54, "SQL_API_SQLTABLES", true;
-    SQL_API_SQLBROWSECONNECT = 55, "SQL_API_SQLBROWSECONNECT", false;
+    SQL_API_SQLBROWSECONNECT = 55, "SQL_API_SQLBROWSECONNECT", true;
     SQL_API_SQLCOLUMNPRIVILEGES = 56, "SQL_API_SQLCOLUMNPRIVILEGES", true;
     // The Driver Manager implements SQLDataSources and SQLDrivers, so the
     // reference requires reporting them as supported even though they are not
@@ -344,6 +344,7 @@ mod tests {
             "SQL_API_SQLCANCEL",
             "SQL_API_SQLCANCELHANDLE",
             "SQL_API_SQLCOLATTRIBUTE",
+            "SQL_API_SQLBROWSECONNECT",
             "SQL_API_SQLCONNECT",
             "SQL_API_SQLDESCRIBECOL",
             "SQL_API_SQLDISCONNECT",
@@ -399,6 +400,18 @@ mod tests {
             let id = id(name).unwrap_or_else(|| panic!("{name} is not in the table"));
             assert!(is_supported(id), "{name} must be supported");
         }
+    }
+
+    #[test]
+    fn sql_browse_connect_is_supported_in_all_selectors() {
+        let capabilities = SidecarCapabilities::default();
+        let browse = id("SQL_API_SQLBROWSECONNECT").unwrap();
+        assert_eq!(browse, 55);
+        assert!(is_defined(browse));
+        assert!(is_supported(browse));
+        assert_eq!(individual(browse, &capabilities), SQL_TRUE);
+        assert_eq!(all_functions_entry(browse, &capabilities), SQL_TRUE);
+        assert!(sql_func_exists(&bitmap(&capabilities), browse));
     }
 
     #[test]

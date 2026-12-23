@@ -536,6 +536,9 @@ impl SidecarConfig {
             "MOCK_SIDECAR_BULK_WHOLE_FAIL",
             "MOCK_SIDECAR_BULK_NO_SET_POS",
             "MOCK_SIDECAR_SET_POS_REFRESH_FAIL",
+            "MOCK_SIDECAR_BROWSE_CONNECT",
+            "MOCK_SIDECAR_BROWSE_WARN",
+            "MOCK_SIDECAR_BROWSE_SURROGATE",
         ] {
             env.remove(name);
         }

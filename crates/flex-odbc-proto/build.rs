@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 /// The governed `Request.body` entries (ADR 0007 §4a).
-const GOVERNED: [&str; 26] = [
+const GOVERNED: [&str; 27] = [
     "connect",
     "prepare",
     "execute",
@@ -28,6 +28,7 @@ const GOVERNED: [&str; 26] = [
     "enumerate",
     "get_type_info",
     "end_tran",
+    "browse_connect",
 ];
 
 /// The exempt `Request.body` entries (ADR 0007 §4a).
@@ -226,6 +227,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ".dev.flexconnect.odbc.OAuth2Auth",
         ".dev.flexconnect.odbc.FileCertificate",
         ".dev.flexconnect.odbc.ConnectRequest",
+        ".dev.flexconnect.odbc.BrowseConnectRequest",
         ".dev.flexconnect.odbc.AuthConfigRequest",
     ]);
     config

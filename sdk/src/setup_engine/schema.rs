@@ -30,6 +30,20 @@ pub fn password_property(schema: &Schema) -> Option<&Property> {
         .find(|property| is_password_property(property))
 }
 
+/// Whether `key` names the user keyword (ASCII case-insensitive).
+pub fn is_user_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case("UID")
+}
+
+/// The schema's user property. Its key is `UID` case-insensitively.
+pub fn user_property(schema: &Schema) -> Option<&Property> {
+    schema
+        .groups
+        .iter()
+        .flat_map(|group| &group.properties)
+        .find(|property| is_user_key(&property.key))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

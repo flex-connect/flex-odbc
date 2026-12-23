@@ -69,6 +69,7 @@ impl InFlight {
     ) -> Self {
         let (connection_id, statement_id) = match body {
             request::Body::Connect(request) => (Some(request.connection_id), None),
+            request::Body::BrowseConnect(request) => (Some(request.connection_id), None),
             request::Body::Disconnect(request) => (Some(request.connection_id), None),
             request::Body::FreeConnect(request) => (Some(request.connection_id), None),
             request::Body::GetInfo(request) => (Some(request.connection_id), None),

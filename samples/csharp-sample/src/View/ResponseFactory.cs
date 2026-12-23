@@ -168,6 +168,30 @@ public static class ResponseFactory
         };
     }
 
+    /// <summary>
+    /// A refused <c>browse_connect</c> reply: the starter advertises no browse
+    /// capability and declines an unexpected request.
+    /// </summary>
+    public static BrowseConnectResponse BrowseConnectRefusal()
+    {
+        return new BrowseConnectResponse
+        {
+            Success = false,
+            SqlState = "HYC00",
+            ErrorMessage = "browse_connect is not supported",
+        };
+    }
+
+    public static Response BrowseConnect(ulong requestId, BrowseConnectResponse reply)
+    {
+        return new Response
+        {
+            ProtocolVersion = ProtocolVersion,
+            RequestId = requestId,
+            BrowseConnect = reply,
+        };
+    }
+
     public static Response Hello(
         ulong requestId,
         string implementation,

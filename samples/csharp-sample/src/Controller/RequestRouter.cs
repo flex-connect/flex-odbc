@@ -79,6 +79,14 @@ internal static class RequestRouter
                 return Operation(
                     request.RequestId,
                     ConnectionHandler.FreeConnect(backend, request.FreeConnect.ConnectionId));
+            // The starter advertises no browse capability and refuses an
+            // unexpected browse request.
+            case Request.BodyOneofCase.BrowseConnect:
+                return new RoutingResult(
+                    ResponseFactory.BrowseConnect(
+                        request.RequestId,
+                        ResponseFactory.BrowseConnectRefusal()),
+                    Close: false);
             case Request.BodyOneofCase.RefreshAuth:
                 return new RoutingResult(
                     ResponseFactory.RefreshAuth(

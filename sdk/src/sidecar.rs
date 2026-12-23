@@ -131,6 +131,7 @@ pub struct SidecarCapabilities {
     pub supports_transactions: bool,
     pub supports_user_name: bool,
     pub supports_bulk_operations: bool,
+    pub supports_browse_connect: bool,
     pub unimplemented: FunctionBitmap,
 }
 
@@ -202,6 +203,7 @@ impl From<&HelloResponse> for SidecarCapabilities {
             supports_transactions: hello.supports_transactions,
             supports_user_name: hello.supports_user_name,
             supports_bulk_operations: hello.supports_bulk_operations,
+            supports_browse_connect: hello.supports_browse_connect,
             unimplemented: FunctionBitmap::from_names(&hello.unimplemented_functions),
         }
     }
@@ -1047,6 +1049,7 @@ pub(crate) fn run_handshake(
             supports_parameter_arrays: true,
             supports_transactions: true,
             supports_bulk_operations: true,
+            supports_browse_connect: true,
         }),
         deadline,
     );

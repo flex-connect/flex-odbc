@@ -43,7 +43,8 @@ pub struct RequestContext<'a> {
     pub connection_id: Option<u64>,
     /// The statement the request targets, when it names one.
     pub statement_id: Option<u64>,
-    /// The redacted connection string; present for `connect` only.
+    /// The redacted connection string; present for `connect` and
+    /// `browse_connect` only.
     pub connection_string: Option<&'a str>,
 }
 
@@ -231,6 +232,11 @@ pub(crate) fn request_context<'a>(
         ),
         Some(request::Body::Enumerate(enumerate)) => (id(enumerate.connection_id), None, None),
         Some(request::Body::EndTran(end_tran)) => (id(end_tran.connection_id), None, None),
+        Some(request::Body::BrowseConnect(browse)) => (
+            id(browse.connection_id),
+            None,
+            Some(browse.in_connection_string.as_str()),
+        ),
         Some(request::Body::Bulk(bulk)) => (id(bulk.connection_id), id(bulk.statement_id), None),
         Some(request::Body::Hello(_))
         | Some(request::Body::AllocEnv(_))

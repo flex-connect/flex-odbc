@@ -263,6 +263,7 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
             case MORE_RESULTS -> "more_results";
             case ENUMERATE -> "enumerate";
             case END_TRAN -> "end_tran";
+            case BROWSE_CONNECT -> "browse_connect";
             case HELLO -> null;
             case ALLOC_ENV -> null;
             case FREE_ENV -> null;
@@ -382,6 +383,10 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
                 break;
             case END_TRAN:
                 connectionId = id(request.getEndTran().getConnectionId());
+                break;
+            case BROWSE_CONNECT:
+                connectionId = id(request.getBrowseConnect().getConnectionId());
+                connectionString = request.getBrowseConnect().getInConnectionString();
                 break;
             default:
                 break;

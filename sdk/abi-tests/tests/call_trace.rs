@@ -2914,7 +2914,7 @@ fn prepare_symbol(
         | "SQLGetFunctions" | "SQLNativeSql" | "SQLNativeSqlW" | "SQLSetConnectAttr"
         | "SQLSetConnectAttrW" | "SQLGetConnectAttr" | "SQLGetConnectAttrW" | "SQLCancel"
         | "SQLCancelHandle" | "SQLGetDiagRec" | "SQLGetDiagRecW" | "SQLGetDiagField"
-        | "SQLGetDiagFieldW" => {}
+        | "SQLGetDiagFieldW" | "SQLBrowseConnect" | "SQLBrowseConnectW" => {}
         _ => {
             prepared.stmt = Some(alloc_stmt(library, main_dbc));
         }
@@ -3022,6 +3022,56 @@ fn call_symbol(
                     output.len() as i16,
                     &mut output_length,
                     SQL_DRIVER_NOPROMPT,
+                )
+            };
+        }
+        "SQLBrowseConnect" => {
+            type BrowseConnectFn = unsafe extern "system" fn(
+                SqlHandle,
+                *mut u8,
+                i16,
+                *mut u8,
+                i16,
+                *mut i16,
+            ) -> SqlReturn;
+            let browse: Symbol<BrowseConnectFn> =
+                unsafe { library.get(b"SQLBrowseConnect\0") }.expect("SQLBrowseConnect");
+            let mut input = ansi("DSN=mock;");
+            let mut output = [0u8; 128];
+            let mut output_length: i16 = 0;
+            let _ = unsafe {
+                browse(
+                    dbc,
+                    input.as_mut_ptr(),
+                    SQL_NTS_LEN,
+                    output.as_mut_ptr(),
+                    output.len() as i16,
+                    &mut output_length,
+                )
+            };
+        }
+        "SQLBrowseConnectW" => {
+            type BrowseConnectWFn = unsafe extern "system" fn(
+                SqlHandle,
+                *mut u16,
+                i16,
+                *mut u16,
+                i16,
+                *mut i16,
+            ) -> SqlReturn;
+            let browse_w: Symbol<BrowseConnectWFn> =
+                unsafe { library.get(b"SQLBrowseConnectW\0") }.expect("SQLBrowseConnectW");
+            let mut input = wide("DSN=mock;");
+            let mut output = [0u16; 128];
+            let mut output_length: i16 = 0;
+            let _ = unsafe {
+                browse_w(
+                    dbc,
+                    input.as_mut_ptr(),
+                    SQL_NTS_LEN,
+                    output.as_mut_ptr(),
+                    output.len() as i16,
+                    &mut output_length,
                 )
             };
         }
@@ -3938,7 +3988,7 @@ fn trace_every_exported_entrypoint_writes_one_line_under_its_own_name() {
     fixture.set("TraceFile", &trace_path.display().to_string());
     let library = library();
     let symbols = read_exported_symbols();
-    assert_eq!(symbols.len(), 93, "exported symbol count");
+    assert_eq!(symbols.len(), 95, "exported symbol count");
 
     let main_env = alloc_env(&library);
     assert_eq!(

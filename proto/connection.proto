@@ -70,3 +70,18 @@ message GetInfoValue {
         uint64 number = 3;
     }
 }
+
+// Iterative browse connection sequence (SQLBrowseConnect, Phase 6).
+message BrowseConnectRequest {
+    uint64 connection_id = 1;
+    string in_connection_string = 2;
+}
+
+message BrowseConnectResponse {
+    bool success = 1;
+    string sql_state = 2;
+    string error_message = 3;
+    bool complete = 4;
+    string out_connection_string = 5;
+    repeated Diagnostic diagnostics = 6;
+}

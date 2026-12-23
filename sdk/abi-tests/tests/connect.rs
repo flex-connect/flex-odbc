@@ -1771,7 +1771,7 @@ fn end_tran_through_the_dll() {
         );
         assert!(sql_func_exists(&bitmap, SQL_API_SQLENDTRAN));
         let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
-        assert_eq!(set_bits, 65, "the supported-function surface drifted");
+        assert_eq!(set_bits, 66, "the supported-function surface drifted");
 
         let mut array = vec![0u16; SQL_API_ALL_FUNCTIONS_SIZE];
         assert_eq!(
@@ -1780,7 +1780,7 @@ fn end_tran_through_the_dll() {
         );
         assert_eq!(array[23], SQL_FALSE, "SQL_API_SQLTRANSACT (23)");
         let represented = array.iter().filter(|value| **value == SQL_TRUE).count();
-        assert_eq!(represented, 46, "the ODBC2 array surface drifted");
+        assert_eq!(represented, 47, "the ODBC2 array surface drifted");
 
         // --- 6. An environment with no connections succeeds ---
         assert_eq!(
@@ -5979,6 +5979,238 @@ fn driver_connect_complete_28000_no_schema_returns_28000() {
             diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, handles.dbc),
             *b"28000"
         );
+        free_pair(library, &handles);
+    });
+}
+
+#[test]
+fn driver_connect_noprompt_pwd_without_uid_im001() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.display().to_string();
+    with_mock_env("ok", &[("MOCK_SIDECAR_REPORT", &report_text)], |library| {
+        let handles = alloc_pair(library);
+        let return_code = driver_connect(library, handles.dbc, "Server=db;PWD=secret;");
+        assert_eq!(return_code, SQL_ERROR);
+        let get_diag_rec: Symbol<GetDiagRecFn> =
+            unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, handles.dbc),
+            *b"IM001"
+        );
+        let recorded = std::fs::read_to_string(&report).unwrap_or_default();
+        assert!(
+            !recorded.lines().any(|line| line == "request connect"),
+            "a non-prompt IM001 must not send connect: {recorded}"
+        );
+        free_pair(library, &handles);
+    });
+}
+
+#[test]
+fn driver_connect_complete_pwd_without_uid_no_schema_or_user_property_im001() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.display().to_string();
+    with_mock_env("ok", &[("MOCK_SIDECAR_REPORT", &report_text)], |library| {
+        let handles = alloc_pair(library);
+        let (return_code, _) = driver_connect_complete(
+            library,
+            handles.dbc,
+            1234usize as SqlHandle,
+            "Server=db;PWD=secret;",
+        );
+        assert_eq!(return_code, SQL_ERROR);
+        let get_diag_rec: Symbol<GetDiagRecFn> =
+            unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, handles.dbc),
+            *b"IM001",
+            "COMPLETE with no schema must report IM001, never IM008"
+        );
+        let recorded = std::fs::read_to_string(&report).unwrap_or_default();
+        assert!(
+            !recorded.lines().any(|line| line == "request connect"),
+            "the missing-UID no-schema path must not send connect: {recorded}"
+        );
+        free_pair(library, &handles);
+    });
+}
+
+// -------------------------------------------------------------------------
+// SQLBrowseConnect/SQLBrowseConnectW ABI coverage
+// -------------------------------------------------------------------------
+
+const SQL_API_SQLBROWSECONNECT_ABI: u16 = 55;
+
+type BrowseConnectFn =
+    unsafe extern "system" fn(SqlHandle, *mut u8, i16, *mut u8, i16, *mut i16) -> SqlReturn;
+
+fn browse_connect_dll(
+    library: &Library,
+    dbc: SqlHandle,
+    input: &str,
+    output: &mut [u8],
+) -> (SqlReturn, i16) {
+    let browse: Symbol<'_, BrowseConnectFn> =
+        unsafe { library.get(b"SQLBrowseConnect\0") }.expect("SQLBrowseConnect");
+    let mut text = input.as_bytes().to_vec();
+    text.push(0);
+    let mut length: i16 = 0;
+    let return_code = unsafe {
+        browse(
+            dbc,
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            output.as_mut_ptr(),
+            output.len() as i16,
+            &mut length,
+        )
+    };
+    (return_code, length)
+}
+
+#[test]
+fn browse_connect_unsupported_sidecar_hyc00() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.display().to_string();
+    with_mock_env(
+        "ok",
+        &[
+            ("MOCK_SIDECAR_BROWSE_CONNECT", "0"),
+            ("MOCK_SIDECAR_REPORT", &report_text),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            let before = std::fs::read_to_string(&report).unwrap_or_default();
+            let alloc_before = before
+                .lines()
+                .filter(|line| *line == "request alloc_connect")
+                .count();
+            let mut output = [0u8; 256];
+            let (return_code, _) =
+                browse_connect_dll(library, handles.dbc, "DSN=mock;", &mut output);
+            assert_eq!(return_code, SQL_ERROR);
+            let get_diag_rec: Symbol<GetDiagRecFn> =
+                unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, handles.dbc),
+                *b"HYC00"
+            );
+            let recorded = std::fs::read_to_string(&report).unwrap_or_default();
+            for frame in ["request browse_connect", "request connect"] {
+                assert!(
+                    !recorded.lines().any(|line| line == frame),
+                    "the capability gate sent {frame}: {recorded}"
+                );
+            }
+            assert_eq!(
+                recorded
+                    .lines()
+                    .filter(|line| *line == "request alloc_connect")
+                    .count(),
+                alloc_before,
+                "the capability gate sent an additional alloc_connect: {recorded}"
+            );
+            free_pair(library, &handles);
+        },
+    );
+}
+
+#[test]
+fn browse_connect_invalid_handle() {
+    with_mock(|library| {
+        let handles = alloc_pair(library);
+        let mut output = [0u8; 256];
+        let (null_code, _) =
+            browse_connect_dll(library, std::ptr::null_mut(), "DSN=mock;", &mut output);
+        assert_eq!(null_code, SQL_INVALID_HANDLE);
+        let (wrong_code, _) = browse_connect_dll(library, handles.env, "DSN=mock;", &mut output);
+        assert_eq!(wrong_code, SQL_INVALID_HANDLE);
+        free_pair(library, &handles);
+    });
+}
+
+#[test]
+fn browse_connect_get_functions_supported() {
+    with_mock(|library| {
+        let handles = alloc_pair(library);
+        assert_eq!(
+            driver_connect(library, handles.dbc, "DSN=mock;"),
+            SQL_SUCCESS
+        );
+        let get_functions: Symbol<GetFunctionsFn> =
+            unsafe { library.get(b"SQLGetFunctions\0") }.expect("SQLGetFunctions");
+        let mut supported: u16 = 0;
+        assert_eq!(
+            unsafe { get_functions(handles.dbc, SQL_API_SQLBROWSECONNECT_ABI, &mut supported,) },
+            SQL_SUCCESS
+        );
+        assert_eq!(supported, SQL_TRUE);
+
+        let mut bitmap = vec![0u16; SQL_API_ODBC3_ALL_FUNCTIONS_SIZE];
+        assert_eq!(
+            unsafe {
+                get_functions(
+                    handles.dbc,
+                    SQL_API_ODBC3_ALL_FUNCTIONS,
+                    bitmap.as_mut_ptr(),
+                )
+            },
+            SQL_SUCCESS
+        );
+        assert!(sql_func_exists(&bitmap, SQL_API_SQLBROWSECONNECT_ABI));
+        let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
+        assert_eq!(set_bits, 66);
+
+        let mut array = vec![0u16; SQL_API_ALL_FUNCTIONS_SIZE];
+        assert_eq!(
+            unsafe { get_functions(handles.dbc, SQL_API_ALL_FUNCTIONS, array.as_mut_ptr(),) },
+            SQL_SUCCESS
+        );
+        assert_eq!(array[usize::from(SQL_API_SQLBROWSECONNECT_ABI)], SQL_TRUE);
+        let represented = array.iter().filter(|value| **value == SQL_TRUE).count();
+        assert_eq!(represented, 47);
+        free_pair(library, &handles);
+    });
+}
+
+#[test]
+fn browse_connect_through_the_dll() {
+    with_mock(|library| {
+        let handles = alloc_pair(library);
+        let disconnect: Symbol<DisconnectFn> =
+            unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+        let mut output = [0u8; 256];
+
+        let (code, length) = browse_connect_dll(library, handles.dbc, "DSN=mock;", &mut output);
+        assert_eq!(code, SQL_NEED_DATA);
+        let expected_one = b"SERVER:Server={db1,db2};UID:User=?;PWD:Password=?";
+        assert_eq!(length as usize, expected_one.len());
+        assert_eq!(&output[..expected_one.len()], expected_one, "level one");
+
+        let (code, length) = browse_connect_dll(library, handles.dbc, "SERVER=db1;", &mut output);
+        assert_eq!(code, SQL_NEED_DATA);
+        let expected_two = b"*DATABASE:Database={app,test}";
+        assert_eq!(length as usize, expected_two.len());
+        assert_eq!(&output[..expected_two.len()], expected_two, "level two");
+
+        let (code, length) = browse_connect_dll(
+            library,
+            handles.dbc,
+            "SERVER=db1;DATABASE=app;",
+            &mut output,
+        );
+        assert_eq!(code, SQL_SUCCESS);
+        let expected_done = b"SERVER=db1;DATABASE=app;";
+        assert_eq!(length as usize, expected_done.len());
+        assert_eq!(
+            &output[..expected_done.len()],
+            expected_done,
+            "completed string"
+        );
+        assert_eq!(unsafe { disconnect(handles.dbc) }, SQL_SUCCESS);
         free_pair(library, &handles);
     });
 }

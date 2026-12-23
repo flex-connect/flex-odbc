@@ -36,9 +36,10 @@ pub use allocation::{SQLAllocHandle, SQLFreeHandle};
 pub(crate) use cancel::cancel_sql_state;
 pub use cancel::{SQLCancel, SQLCancelHandle};
 pub use connection::{
-    SQLAllocConnect, SQLConnect, SQLConnectW, SQLDisconnect, SQLDriverConnect, SQLDriverConnectW,
-    SQLEndTran, SQLFreeConnect, SQLGetConnectAttr, SQLGetConnectAttrW, SQLGetFunctions, SQLGetInfo,
-    SQLGetInfoW, SQLNativeSql, SQLNativeSqlW, SQLSetConnectAttr, SQLSetConnectAttrW,
+    SQLAllocConnect, SQLBrowseConnect, SQLBrowseConnectW, SQLConnect, SQLConnectW, SQLDisconnect,
+    SQLDriverConnect, SQLDriverConnectW, SQLEndTran, SQLFreeConnect, SQLGetConnectAttr,
+    SQLGetConnectAttrW, SQLGetFunctions, SQLGetInfo, SQLGetInfoW, SQLNativeSql, SQLNativeSqlW,
+    SQLSetConnectAttr, SQLSetConnectAttrW,
 };
 pub use diagnostics::{SQLGetDiagField, SQLGetDiagFieldW, SQLGetDiagRec, SQLGetDiagRecW};
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLGetEnvAttr, SQLSetEnvAttr};

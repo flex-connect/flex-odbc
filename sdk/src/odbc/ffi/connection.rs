@@ -10,8 +10,9 @@ use flex_odbc_proto::{
 use crate::error::IpcError;
 use crate::odbc::attributes::{AttributeValue, AutocommitMirror};
 use crate::odbc::connect::{
-    DriverConnectOutcome, connect, driver_connect, record_connection_identity,
-    report_config_failure_for_location, resolve_connection_location,
+    BrowseConnectOutcome, DriverConnectOutcome, browse_connect, connect, driver_connect,
+    record_connection_identity, report_config_failure_for_location, resolve_connection_location,
+    terminate_browse_binding,
 };
 use crate::odbc::diag::{DiagRecord, SqlState};
 use crate::odbc::error::SqlOk;
@@ -73,6 +74,14 @@ pub unsafe extern "system" fn SQLConnect(
                     return SQL_ERROR;
                 };
                 dbc.diags().clear();
+                if dbc.browse_active() {
+                    dbc.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error: a browse sequence is active",
+                    );
+                    return SQL_ERROR;
+                }
 
                 let read = |ptr: *mut SQLCHAR, length: SQLSMALLINT, what: &str| -> Option<String> {
                     // SAFETY: the caller guarantees the pointer/length pair is valid.
@@ -184,6 +193,14 @@ pub unsafe extern "system" fn SQLConnectW(
                     return SQL_ERROR;
                 };
                 dbc.diags().clear();
+                if dbc.browse_active() {
+                    dbc.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error: a browse sequence is active",
+                    );
+                    return SQL_ERROR;
+                }
 
                 let read =
                     |ptr: *mut SQLWCHAR, length: SQLSMALLINT, what: &str| -> Option<String> {
@@ -291,6 +308,14 @@ pub unsafe extern "system" fn SQLDriverConnect(
                     return SQL_ERROR;
                 };
                 dbc.diags().clear();
+                if dbc.browse_active() {
+                    dbc.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error: a browse sequence is active",
+                    );
+                    return SQL_ERROR;
+                }
 
                 if !driver_completion_is_valid(driver_completion) {
                     dbc.diags().set(
@@ -427,6 +452,14 @@ pub unsafe extern "system" fn SQLDriverConnectW(
                     return SQL_ERROR;
                 };
                 dbc.diags().clear();
+                if dbc.browse_active() {
+                    dbc.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error: a browse sequence is active",
+                    );
+                    return SQL_ERROR;
+                }
 
                 if !driver_completion_is_valid(driver_completion) {
                     dbc.diags().set(
@@ -514,6 +547,219 @@ pub unsafe extern "system" fn SQLDriverConnectW(
             format!(
                 "window_handle={} in_connection_string={} out_connection_string={} string_length_2_ptr={} driver_completion={driver_completion}",
                 super::trace::pointer(window_handle),
+                super::trace::wide_arg(
+                    in_connection_string,
+                    i32::from(string_length_1),
+                    "in_connection_string"
+                ),
+                super::trace::pointer(out_connection_string),
+                super::trace::pointer(string_length_2_ptr)
+            )
+        },
+    )
+}
+
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLBrowseConnect(
+    connection_handle: SQLHDBC,
+    in_connection_string: *mut SQLCHAR,
+    string_length_1: SQLSMALLINT,
+    out_connection_string: *mut SQLCHAR,
+    buffer_length: SQLSMALLINT,
+    string_length_2_ptr: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    super::trace::traced_handle(
+        "SQLBrowseConnect",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                let Some(_window) = dbc.begin_connect() else {
+                    dbc.diags().clear();
+                    dbc.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error",
+                    );
+                    return SQL_ERROR;
+                };
+                dbc.diags().clear();
+                if string_length_1 < 0 && string_length_1 != SQL_NTS {
+                    dbc.diags().set(
+                        SqlState::InvalidStringOrBufferLength,
+                        0,
+                        format!("Invalid connection string length {string_length_1}"),
+                    );
+                    return SQL_ERROR;
+                }
+                // SAFETY: the caller guarantees the pointer/length pair is valid.
+                let connection_string = match unsafe {
+                    read_string(in_connection_string, i32::from(string_length_1))
+                } {
+                    Ok(value) => value,
+                    Err(error) => {
+                        dbc.diags().set(
+                            SqlState::InvalidStringOrBufferLength,
+                            0,
+                            format!("Invalid connection string length or buffer: {error}"),
+                        );
+                        return SQL_ERROR;
+                    }
+                };
+                crate::trace::note_connection_string("in_connection_string", &connection_string);
+                let first_call = !dbc.browse_active();
+                if first_call {
+                    record_connection_identity(&dbc, &connection_string);
+                }
+                let (output, return_code, need_data) =
+                    match browse_connect(&dbc, &connection_string) {
+                        BrowseConnectOutcome::Failed => return SQL_ERROR,
+                        BrowseConnectOutcome::NeedData(output) => (output, SQL_NEED_DATA, true),
+                        BrowseConnectOutcome::Complete {
+                            output,
+                            return_code,
+                        } => (output, return_code, false),
+                    };
+                let output_length = if buffer_length < 0 { 0 } else { buffer_length };
+                // SAFETY: the caller owns the output buffer; null is tolerated.
+                let write_return = unsafe {
+                    write_output_string(
+                        out_connection_string,
+                        output_length,
+                        &output,
+                        string_length_2_ptr,
+                    )
+                };
+                if write_return == SQL_ERROR {
+                    return SQL_ERROR;
+                }
+                if write_return == SQL_SUCCESS_WITH_INFO {
+                    dbc.diags().truncated();
+                    if need_data {
+                        dbc.diags().record_return(SQL_NEED_DATA);
+                        return SQL_NEED_DATA;
+                    }
+                    return SQL_SUCCESS_WITH_INFO;
+                }
+                if need_data {
+                    dbc.diags().record_return(SQL_NEED_DATA);
+                    return SQL_NEED_DATA;
+                }
+                return_code
+            })
+        },
+        move || {
+            format!(
+                "in_connection_string={} out_connection_string={} string_length_2_ptr={}",
+                super::trace::ansi_arg(
+                    in_connection_string,
+                    i32::from(string_length_1),
+                    "in_connection_string"
+                ),
+                super::trace::pointer(out_connection_string),
+                super::trace::pointer(string_length_2_ptr)
+            )
+        },
+    )
+}
+
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLBrowseConnectW(
+    connection_handle: SQLHDBC,
+    in_connection_string: *mut SQLWCHAR,
+    string_length_1: SQLSMALLINT,
+    out_connection_string: *mut SQLWCHAR,
+    buffer_length: SQLSMALLINT,
+    string_length_2_ptr: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    super::trace::traced_handle(
+        "SQLBrowseConnectW",
+        SQL_HANDLE_DBC,
+        connection_handle,
+        || {
+            guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+                let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                let Some(_window) = dbc.begin_connect() else {
+                    dbc.diags().clear();
+                    dbc.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error",
+                    );
+                    return SQL_ERROR;
+                };
+                dbc.diags().clear();
+                if string_length_1 < 0 && string_length_1 != SQL_NTS {
+                    dbc.diags().set(
+                        SqlState::InvalidStringOrBufferLength,
+                        0,
+                        format!("Invalid connection string length {string_length_1}"),
+                    );
+                    return SQL_ERROR;
+                }
+                // SAFETY: the caller guarantees the pointer/length pair is valid.
+                let connection_string = match unsafe {
+                    read_wide_string(in_connection_string, i32::from(string_length_1))
+                } {
+                    Ok(value) => value,
+                    Err(error) => {
+                        dbc.diags().set(
+                            SqlState::InvalidStringOrBufferLength,
+                            0,
+                            format!("Invalid connection string length or buffer: {error}"),
+                        );
+                        return SQL_ERROR;
+                    }
+                };
+                crate::trace::note_connection_string("in_connection_string", &connection_string);
+                if !dbc.browse_active() {
+                    record_connection_identity(&dbc, &connection_string);
+                }
+                let (output, return_code, need_data) =
+                    match browse_connect(&dbc, &connection_string) {
+                        BrowseConnectOutcome::Failed => return SQL_ERROR,
+                        BrowseConnectOutcome::NeedData(output) => (output, SQL_NEED_DATA, true),
+                        BrowseConnectOutcome::Complete {
+                            output,
+                            return_code,
+                        } => (output, return_code, false),
+                    };
+                let output_length = if buffer_length < 0 { 0 } else { buffer_length };
+                // SAFETY: the caller owns the output buffer; null is tolerated.
+                let write_return = unsafe {
+                    write_wide_output_string(
+                        out_connection_string,
+                        output_length,
+                        &output,
+                        string_length_2_ptr,
+                    )
+                };
+                if write_return == SQL_ERROR {
+                    return SQL_ERROR;
+                }
+                if write_return == SQL_SUCCESS_WITH_INFO {
+                    dbc.diags().truncated();
+                    if need_data {
+                        dbc.diags().record_return(SQL_NEED_DATA);
+                        return SQL_NEED_DATA;
+                    }
+                    return SQL_SUCCESS_WITH_INFO;
+                }
+                if need_data {
+                    dbc.diags().record_return(SQL_NEED_DATA);
+                    return SQL_NEED_DATA;
+                }
+                return_code
+            })
+        },
+        move || {
+            format!(
+                "in_connection_string={} out_connection_string={} string_length_2_ptr={}",
                 super::trace::wide_arg(
                     in_connection_string,
                     i32::from(string_length_1),
@@ -983,6 +1229,11 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                 with_dbc(connection_handle, |cx| {
                     let DbcCtx { dbc_id, dbc } = cx;
                     dbc.diags().clear();
+
+                    if dbc.browse_active() {
+                        terminate_browse_binding(&dbc);
+                        return SQL_SUCCESS;
+                    }
 
                     if !dbc.is_connected() {
                         dbc.diags()
