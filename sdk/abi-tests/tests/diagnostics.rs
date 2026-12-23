@@ -3667,3 +3667,266 @@ fn get_diag_rec_message_truncation_keeps_whole_characters() {
         free_pair(library, &handles);
     });
 }
+
+/// Every diagnostic record's `(state, row_number, column_number)` through the
+/// DLL, asserting `count` records exist.
+fn dll_diag_records(
+    get_diag_rec: GetDiagRecFn,
+    get_diag_field: GetDiagFieldFn,
+    stmt: SqlHandle,
+    count: i16,
+) -> Vec<(String, isize, i32)> {
+    let mut records = Vec::new();
+    for record in 1..=count {
+        let mut state = [0u8; 6];
+        let mut native: i32 = 0;
+        let mut message = [0u8; 512];
+        let mut length: i16 = 0;
+        // SAFETY: the buffers are sized and the handle is live.
+        let rc = unsafe {
+            get_diag_rec(
+                SQL_HANDLE_STMT,
+                stmt,
+                record,
+                state.as_mut_ptr(),
+                &mut native,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            )
+        };
+        assert!(
+            rc == SQL_SUCCESS || rc == SQL_SUCCESS_WITH_INFO,
+            "record {record} returned {rc}"
+        );
+        let sql_state = String::from_utf8_lossy(&state[..5]).into_owned();
+        let (row_rc, row_number) = dll_read_isize(
+            get_diag_field,
+            SQL_HANDLE_STMT,
+            stmt,
+            record,
+            SQL_DIAG_ROW_NUMBER,
+        );
+        assert_eq!(row_rc, SQL_SUCCESS);
+        let (column_rc, column_number) = dll_read_i32(
+            get_diag_field,
+            SQL_HANDLE_STMT,
+            stmt,
+            record,
+            SQL_DIAG_COLUMN_NUMBER,
+        );
+        assert_eq!(column_rc, SQL_SUCCESS);
+        records.push((sql_state, row_number, column_number));
+    }
+    records
+}
+
+/// `SQLFetchScroll` through the real DLL: a 20-row rowset over `many_rows` with
+/// a `SQL_C_TYPE_DATE` binding retains all 20 per-row `07006` records with
+/// rowset-element row numbers and no `01S01`.
+#[test]
+fn diag_fetch_scroll_row_numbers_through_the_dll() {
+    with_mock(|library| {
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let alloc: Symbol<'_, AllocHandleFn> =
+            unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+        let free: Symbol<'_, FreeHandleFn> =
+            unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+        let set_attr: Symbol<'_, SetAttrFn> =
+            unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+        let exec_direct: Symbol<'_, ExecDirectFn> =
+            unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+        let bind_col: Symbol<'_, BindColFn> =
+            unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+        let fetch_scroll: Symbol<'_, FetchScrollFn> =
+            unsafe { library.get(b"SQLFetchScroll\0") }.expect("SQLFetchScroll");
+        let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+            unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+        let get_diag_field: Symbol<'_, GetDiagFieldFn> =
+            unsafe { library.get(b"SQLGetDiagField\0") }.expect("SQLGetDiagField");
+
+        let handles = alloc_pair(library);
+        assert_eq!(
+            driver_connect(library, handles.dbc, "DSN=mock"),
+            SQL_SUCCESS
+        );
+        let mut stmt: SqlHandle = std::ptr::null_mut();
+        let mut dates = [0u8; 20 * 6];
+        let mut indicators = [0isize; 20];
+        let mut statuses = [SQL_ROW_NOROW; 20];
+        let mut rows_fetched: usize = 0;
+
+        unsafe {
+            assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(
+                set_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 20usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_attr(
+                    stmt,
+                    SQL_ATTR_ROW_STATUS_PTR,
+                    statuses.as_mut_ptr().cast(),
+                    0
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_attr(
+                    stmt,
+                    SQL_ATTR_ROWS_FETCHED_PTR,
+                    (&mut rows_fetched as *mut usize).cast(),
+                    0
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                bind_col(
+                    stmt,
+                    1,
+                    SQL_C_TYPE_DATE,
+                    dates.as_mut_ptr().cast(),
+                    0,
+                    indicators.as_mut_ptr(),
+                ),
+                SQL_SUCCESS
+            );
+            let mut query = b"select n from many_rows\0".to_vec();
+            assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_ERROR);
+        }
+
+        assert_eq!(rows_fetched, 20);
+        assert_eq!(statuses, [SQL_ROW_ERROR; 20]);
+        let (rc, number) = dll_read_i32(*get_diag_field, SQL_HANDLE_STMT, stmt, 0, SQL_DIAG_NUMBER);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(number, 20);
+
+        let records = dll_diag_records(*get_diag_rec, *get_diag_field, stmt, 20);
+        for (index, (state, row_number, column_number)) in records.iter().enumerate() {
+            assert_eq!(state, "07006", "record {}", index + 1);
+            assert_eq!(*row_number, index as isize + 1);
+            assert_eq!(*column_number, -1);
+        }
+
+        let mut state = [0u8; 6];
+        let mut native: i32 = 0;
+        let mut message = [0u8; 64];
+        let mut length: i16 = 0;
+        let rc = unsafe {
+            get_diag_rec(
+                SQL_HANDLE_STMT,
+                stmt,
+                21,
+                state.as_mut_ptr(),
+                &mut native,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            )
+        };
+        assert_eq!(rc, SQL_NO_DATA, "record 21 is past the end");
+        assert_eq!(unsafe { free(SQL_HANDLE_STMT, stmt) }, SQL_SUCCESS);
+        free_pair(library, &handles);
+    });
+}
+
+/// `SQLExtendedFetch` through the real DLL: a 20-row rowset over `many_rows`
+/// with a `SQL_C_TYPE_DATE` binding retains all 40 records grouped per row as
+/// `[07006, 01S01]` with row numbers 1,1..20,20.
+#[test]
+fn diag_extended_fetch_row_numbers_through_the_dll() {
+    with_mock(|library| {
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let alloc: Symbol<'_, AllocHandleFn> =
+            unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+        let free: Symbol<'_, FreeHandleFn> =
+            unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+        let set_attr: Symbol<'_, SetAttrFn> =
+            unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+        let exec_direct: Symbol<'_, ExecDirectFn> =
+            unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+        let bind_col: Symbol<'_, BindColFn> =
+            unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+        let extended_fetch: Symbol<'_, ExtendedFetchFn> =
+            unsafe { library.get(b"SQLExtendedFetch\0") }.expect("SQLExtendedFetch");
+        let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+            unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+        let get_diag_field: Symbol<'_, GetDiagFieldFn> =
+            unsafe { library.get(b"SQLGetDiagField\0") }.expect("SQLGetDiagField");
+
+        let handles = alloc_pair(library);
+        assert_eq!(
+            driver_connect(library, handles.dbc, "DSN=mock"),
+            SQL_SUCCESS
+        );
+        let mut stmt: SqlHandle = std::ptr::null_mut();
+        let mut dates = [0u8; 20 * 6];
+        let mut indicators = [0isize; 20];
+        let mut statuses = [SQL_ROW_NOROW; 20];
+        let mut row_count: usize = 0;
+
+        let fetch_return = unsafe {
+            assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(
+                set_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 20usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                bind_col(
+                    stmt,
+                    1,
+                    SQL_C_TYPE_DATE,
+                    dates.as_mut_ptr().cast(),
+                    0,
+                    indicators.as_mut_ptr(),
+                ),
+                SQL_SUCCESS
+            );
+            let mut query = b"select n from many_rows\0".to_vec();
+            assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+            extended_fetch(
+                stmt,
+                SQL_FETCH_NEXT as u16,
+                0,
+                &mut row_count,
+                statuses.as_mut_ptr(),
+            )
+        };
+        assert_eq!(fetch_return, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(row_count, 20);
+        assert_eq!(statuses, [SQL_ROW_ERROR; 20]);
+        let (rc, number) = dll_read_i32(*get_diag_field, SQL_HANDLE_STMT, stmt, 0, SQL_DIAG_NUMBER);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(number, 40);
+
+        let records = dll_diag_records(*get_diag_rec, *get_diag_field, stmt, 40);
+        for (index, (state, row_number, column_number)) in records.iter().enumerate() {
+            let expected_row = index as isize / 2 + 1;
+            let expected_state = if index % 2 == 0 { "07006" } else { "01S01" };
+            assert_eq!(state, expected_state, "record {}", index + 1);
+            assert_eq!(*row_number, expected_row, "record {}", index + 1);
+            assert_eq!(*column_number, -1, "record {}", index + 1);
+        }
+
+        let mut state = [0u8; 6];
+        let mut native: i32 = 0;
+        let mut message = [0u8; 64];
+        let mut length: i16 = 0;
+        let rc = unsafe {
+            get_diag_rec(
+                SQL_HANDLE_STMT,
+                stmt,
+                41,
+                state.as_mut_ptr(),
+                &mut native,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            )
+        };
+        assert_eq!(rc, SQL_NO_DATA, "record 41 is past the end");
+        assert_eq!(unsafe { free(SQL_HANDLE_STMT, stmt) }, SQL_SUCCESS);
+        free_pair(library, &handles);
+    });
+}

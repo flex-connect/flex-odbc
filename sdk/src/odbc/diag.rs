@@ -17,6 +17,18 @@ use crate::sync::MutexExt;
 /// Upper bound on retained records, matching the ODBC minimum guaranteed depth.
 pub const MAX_RECORDS: usize = 16;
 
+/// Hard ceiling on retained records for a fetch rowset
+/// (`MAX_ROW_ARRAY_SIZE * 4`).
+pub const MAX_FETCH_RECORDS: usize = crate::odbc::attributes::MAX_ROW_ARRAY_SIZE * 4;
+
+/// The fetch record cap: `rowset_size * (2 * bound_columns + 2)`, clamped to
+/// `MAX_RECORDS..=MAX_FETCH_RECORDS`.
+pub fn fetch_record_cap(rowset_size: usize, bound_columns: usize) -> usize {
+    rowset_size
+        .saturating_mul(bound_columns.saturating_mul(2).saturating_add(2))
+        .clamp(MAX_RECORDS, MAX_FETCH_RECORDS)
+}
+
 /// Length of an ODBC SQLSTATE in bytes (`"HY000"`).
 pub const SQL_STATE_LEN: usize = 5;
 
@@ -472,10 +484,30 @@ fn state_is_warning(sql_state: &[u8; SQL_STATE_LEN]) -> bool {
     state_rank(sql_state) == 2
 }
 
+/// The global ordering key of a record's row number: `SQL_ROW_NUMBER_UNKNOWN`
+/// (-2) first, then the no-row group (unset `0` or `SQL_NO_ROW_NUMBER` -1),
+/// then positive row numbers ascending.
+fn row_number_order(row_number: i64) -> (u8, i64) {
+    if row_number == crate::odbc::SQL_ROW_NUMBER_UNKNOWN as i64 {
+        (0, 0)
+    } else if row_number <= 0 {
+        (1, 0)
+    } else {
+        (2, row_number)
+    }
+}
+
+fn record_key(record: &DiagRecord) -> (u8, i64, u8) {
+    let (group, row) = row_number_order(record.row_number);
+    (group, row, state_rank(&record.sql_state))
+}
+
 /// Records and the return code of the operation that produced them.
 struct DiagState {
     records: VecDeque<DiagRecord>,
     last_return_code: SQLRETURN,
+    /// Maximum retained records for the current operation.
+    cap: usize,
 }
 
 #[derive(Clone)]
@@ -489,6 +521,7 @@ impl DiagSink {
             state: Arc::new(Mutex::new(DiagState {
                 records: VecDeque::new(),
                 last_return_code: SQL_SUCCESS,
+                cap: MAX_RECORDS,
             })),
         }
     }
@@ -502,6 +535,13 @@ impl DiagSink {
         let mut state = self.lock();
         state.records.clear();
         state.last_return_code = SQL_SUCCESS;
+        state.cap = MAX_RECORDS;
+    }
+
+    /// Raise the retained-record cap for the current operation (at least
+    /// [`MAX_RECORDS`]). [`Self::clear`] resets it to [`MAX_RECORDS`].
+    pub fn set_record_cap(&self, cap: usize) {
+        self.lock().cap = cap.max(MAX_RECORDS);
     }
 
     /// Replace all records with a single one.
@@ -514,7 +554,7 @@ impl DiagSink {
         let mut state = self.lock();
         state.records.clear();
         insert_record(
-            &mut state.records,
+            &mut state,
             DiagRecord::new(sql_state, native_error, message),
             Severity::Error,
         );
@@ -528,7 +568,7 @@ impl DiagSink {
         state.records.clear();
         for record in records {
             let severity = severity_for_raw_state(&record.raw_sql_state);
-            insert_record(&mut state.records, record, severity);
+            insert_record(&mut state, record, severity);
         }
         state.last_return_code = return_code;
     }
@@ -544,7 +584,7 @@ impl DiagSink {
         let mut state = self.lock();
         state.records.clear();
         insert_record(
-            &mut state.records,
+            &mut state,
             DiagRecord::new(sql_state, native_error, message),
             Severity::Warning,
         );
@@ -623,12 +663,12 @@ impl DiagSink {
         let mut state = self.lock();
         if diagnostics.is_empty() {
             fallback.origin = DiagOrigin::Sidecar;
-            insert_record(&mut state.records, fallback, Severity::Warning);
+            insert_record(&mut state, fallback, Severity::Warning);
         } else {
             for diagnostic in diagnostics {
                 let record = DiagRecord::from_reply(diagnostic);
                 let severity = severity_for_raw_state(&record.raw_sql_state);
-                insert_record(&mut state.records, record, severity);
+                insert_record(&mut state, record, severity);
             }
         }
         if state.last_return_code != SQL_ERROR {
@@ -655,12 +695,12 @@ impl DiagSink {
             } else {
                 Severity::Error
             };
-            insert_record(&mut state.records, fallback, severity);
+            insert_record(&mut state, fallback, severity);
         } else {
             for diagnostic in diagnostics {
                 let record = DiagRecord::from_reply(diagnostic);
                 let severity = severity_for_raw_state(&record.raw_sql_state);
-                insert_record(&mut state.records, record, severity);
+                insert_record(&mut state, record, severity);
             }
         }
         state.last_return_code = return_code;
@@ -676,7 +716,7 @@ impl DiagSink {
     ) {
         let mut state = self.lock();
         insert_record(
-            &mut state.records,
+            &mut state,
             DiagRecord::new(sql_state, native_error, message),
             severity,
         );
@@ -688,7 +728,7 @@ impl DiagSink {
     /// Append a prepared record. A prior `SQL_ERROR` is never downgraded.
     pub fn push_record(&self, severity: Severity, record: DiagRecord) {
         let mut state = self.lock();
-        insert_record(&mut state.records, record, severity);
+        insert_record(&mut state, record, severity);
         if state.last_return_code != SQL_ERROR {
             state.last_return_code = SQL_SUCCESS_WITH_INFO;
         }
@@ -753,16 +793,20 @@ pub(crate) fn unexpected_reply_message(operation: &str) -> String {
     format!("The sidecar returned an unexpected response to {operation}")
 }
 
-/// Sanitize, bound, rank-insert, and (when full) evict one record.
+/// Sanitize, bound, order-insert, and (when full) evict one record.
 ///
 /// The message is sanitized and bounded here so every entry point (`set`,
 /// `set_warning`, `push`, `set_records`, `set_reply`, and `push_reply`) stores
-/// the same shape. A full sink evicts its newest warning before any error,
-/// otherwise its oldest record.
-fn insert_record(records: &mut VecDeque<DiagRecord>, mut record: DiagRecord, severity: Severity) {
+/// the same shape. Records sort by row number (unknown, then no-row, then
+/// positive rows ascending) and within a row by rank, stable within equal
+/// keys. A full sink evicts its newest warning before any error, otherwise its
+/// oldest record.
+fn insert_record(state: &mut DiagState, mut record: DiagRecord, severity: Severity) {
     sanitize_record(&mut record, severity);
     record.message = bound_diagnostic_message(&record.message);
-    if records.len() == MAX_RECORDS {
+    let cap = state.cap;
+    let records = &mut state.records;
+    while records.len() >= cap {
         if let Some(index) = records
             .iter()
             .rposition(|existing| state_is_warning(&existing.sql_state))
@@ -772,12 +816,19 @@ fn insert_record(records: &mut VecDeque<DiagRecord>, mut record: DiagRecord, sev
             records.pop_front();
         }
     }
-    let new_rank = state_rank(&record.sql_state);
-    let position = records
-        .iter()
-        .position(|existing| state_rank(&existing.sql_state) > new_rank)
-        .unwrap_or(records.len());
-    records.insert(position, record);
+    let new_key = record_key(&record);
+    if records
+        .back()
+        .is_none_or(|existing| record_key(existing) <= new_key)
+    {
+        records.push_back(record);
+    } else {
+        let position = records
+            .iter()
+            .position(|existing| record_key(existing) > new_key)
+            .unwrap_or(records.len());
+        records.insert(position, record);
+    }
 }
 
 #[cfg(test)]
@@ -1080,30 +1131,139 @@ mod tests {
         assert_eq!(sink.len(), 0);
     }
 
+    fn row_record(state: &str, row_number: i64, message: &str) -> DiagRecord {
+        let mut record = DiagRecord::new(state, 0, message);
+        record.row_number = row_number;
+        record
+    }
+
     #[test]
     fn push_inserts_errors_before_warnings() {
         let sink = DiagSink::new();
-        sink.push(Severity::Warning, "01004", 0, "first warning");
-        sink.push(Severity::Error, "HY000", 0, "error");
-        sink.push(Severity::Warning, "01000", 0, "second warning");
+        sink.push_record(Severity::Warning, row_record("01004", 1, "first warning"));
+        sink.push_record(Severity::Error, row_record("HY000", 1, "error"));
+        sink.push_record(Severity::Warning, row_record("01000", 1, "second warning"));
         let records = sink.records();
         assert_eq!(records.len(), 3);
         assert_eq!(records[0].message, "error");
+        assert_eq!(records[0].row_number, 1);
         assert_eq!(records[1].message, "first warning");
+        assert_eq!(records[1].row_number, 1);
         assert_eq!(records[2].message, "second warning");
+        assert_eq!(records[2].row_number, 1);
         assert_eq!(sink.last_return_code(), SQL_SUCCESS_WITH_INFO);
     }
 
     #[test]
     fn push_orders_class_02_between_error_and_warning() {
         let sink = DiagSink::new();
-        sink.push(Severity::Warning, "01004", 0, "warning");
-        sink.push(Severity::Error, "02000", 0, "no data");
-        sink.push(Severity::Error, "HY000", 0, "error");
+        sink.push_record(Severity::Warning, row_record("01004", 1, "warning"));
+        sink.push_record(Severity::Error, row_record("02000", 1, "no data"));
+        sink.push_record(Severity::Error, row_record("HY000", 1, "error"));
         let records = sink.records();
         assert_eq!(records[0].message, "error");
+        assert_eq!(records[0].row_number, 1);
         assert_eq!(records[1].message, "no data");
+        assert_eq!(records[1].row_number, 1);
         assert_eq!(records[2].message, "warning");
+        assert_eq!(records[2].row_number, 1);
+    }
+
+    #[test]
+    fn insert_orders_by_row_number_then_rank() {
+        let sink = DiagSink::new();
+        sink.push_record(Severity::Error, row_record("22003", 2, "row2 error"));
+        sink.push_record(Severity::Warning, row_record("01004", 0, "no-row warning"));
+        sink.push_record(Severity::Error, row_record("22002", 1, "row1 error"));
+        sink.push_record(
+            Severity::Warning,
+            row_record("01004", -2, "unknown warning"),
+        );
+        sink.push_record(Severity::Warning, row_record("01004", 2, "row2 warning"));
+        sink.push_record(Severity::Error, row_record("02000", 1, "row1 class 02"));
+        let records = sink.records();
+        let summary: Vec<(String, i64)> = records
+            .iter()
+            .map(|record| (record.state_str().to_owned(), record.row_number))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("01004".to_owned(), -2),
+                ("01004".to_owned(), 0),
+                ("22002".to_owned(), 1),
+                ("02000".to_owned(), 1),
+                ("22003".to_owned(), 2),
+                ("01004".to_owned(), 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn record_cap_is_configurable_and_clear_resets_it() {
+        let sink = DiagSink::new();
+        sink.set_record_cap(40);
+        for i in 0..20 {
+            sink.push(Severity::Error, "HY000", i, format!("first {i}"));
+        }
+        assert_eq!(sink.len(), 20);
+        for i in 0..21 {
+            sink.push(Severity::Error, "HY000", 100 + i, format!("more {i}"));
+        }
+        assert_eq!(sink.len(), 40);
+        sink.clear();
+        for i in 0..17 {
+            sink.push(Severity::Error, "HY000", i, format!("reset {i}"));
+        }
+        assert_eq!(sink.len(), MAX_RECORDS);
+        let fresh = DiagSink::new();
+        for i in 0..17 {
+            fresh.push(Severity::Error, "HY000", i, format!("default {i}"));
+        }
+        assert_eq!(fresh.len(), MAX_RECORDS);
+    }
+
+    #[test]
+    fn raised_cap_evicts_newest_warning_before_errors() {
+        let sink = DiagSink::new();
+        sink.set_record_cap(32);
+        for i in 1..=31 {
+            sink.push(Severity::Warning, "01004", 0, format!("warning {i}"));
+        }
+        sink.push(Severity::Error, "HY000", 0, "the error");
+        assert_eq!(sink.len(), 32);
+        sink.push(Severity::Error, "HY000", 0, "second error");
+        let records = sink.records();
+        assert_eq!(records.len(), 32);
+        assert_eq!(records[0].message, "the error");
+        assert_eq!(records[1].message, "second error");
+        assert_eq!(records[2].message, "warning 1");
+        assert_eq!(records[31].message, "warning 30");
+        assert!(
+            records.iter().all(|record| record.message != "warning 31"),
+            "the newest warning was evicted"
+        );
+
+        sink.clear();
+        sink.set_record_cap(32);
+        for i in 0..32 {
+            sink.push(Severity::Error, "HY000", i, format!("error {i}"));
+        }
+        sink.push(Severity::Error, "HY000", 99, "new error");
+        let records = sink.records();
+        assert_eq!(records.len(), 32);
+        assert_eq!(records[0].message, "error 1");
+        assert_eq!(records[31].message, "new error");
+    }
+
+    #[test]
+    fn fetch_record_cap_clamps_to_16_and_262140() {
+        assert_eq!(MAX_FETCH_RECORDS, 262_140);
+        assert_eq!(fetch_record_cap(20, 1), 80);
+        assert_eq!(fetch_record_cap(1, 0), 16);
+        assert_eq!(fetch_record_cap(10, 3), 80);
+        assert_eq!(fetch_record_cap(65_535, 1), 262_140);
+        assert_eq!(fetch_record_cap(65_535, 3), 262_140);
     }
 
     #[test]
