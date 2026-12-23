@@ -1270,6 +1270,7 @@ mod win32 {
     const COLOR_WINDOWTEXT: i32 = 8;
     const COLOR_BTNFACE: i32 = 15;
     const COLOR_GRAYTEXT: i32 = 17;
+    #[cfg(test)]
     const CW_USEDEFAULT: i32 = 0x8000_0000u32 as i32;
 
     const SWP_NOSIZE: u32 = 0x0001;
