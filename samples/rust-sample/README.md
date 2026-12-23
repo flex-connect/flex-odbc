@@ -167,9 +167,9 @@ and its default wave is `--strict-acceptance`.
 The crate is a library (`src/lib.rs`) plus a thin `src/main.rs`. The layers are:
 
 ```text
-main -> server -> controller -> backend -> model
-                                  |          |
-                                  +-> view --+-> data
+main -> server -> router -> backend -> model
+                            |          |
+                            +-> view --+-> data
 ```
 
 - `model` — fixture entities, result metadata, row values, cursor and page
@@ -178,8 +178,11 @@ main -> server -> controller -> backend -> model
   `FLEX_ODBC_SAMPLE_DATA` and validates every row. No protobuf.
 - `view` — projects the model onto protobuf `Result`/`Page`/`Row`/`Cell` and
   builds response envelopes.
-- `backend` — `Backend` in `src/backend/mod.rs` is the implementer surface.
-  `CsvBackend` in `src/backend/csv_backend.rs` loads the fixture data and
+- `backend` — `CsvBackend` in `src/backend/csv_backend.rs` implements the
+  `flex-odbc-server` capability traits (`EnvironmentBackend`,
+  `ConnectionBackend`, `StatementBackend`, `CatalogBackend`,
+  `AttributeBackend`, `InfoBackend`, `AuthRefreshBackend`,
+  `AuthConfigBackend`, and `TypeInfoBackend`); it loads the fixture data and
   answers the sample queries:
   - `alloc_env` / `free_env` — load and release client libraries or other
     environment state.
@@ -198,8 +201,9 @@ main -> server -> controller -> backend -> model
     bounded pages; every other statement text, and `execute`, are `HYC00`.
   - `get_info` — the DBMS name and version; other information types are
     `HYC00`. The catalog methods forward their `HYC00` gap.
-- `controller` — `RequestRouter` in `src/controller/mod.rs` routes the envelope
-  and delegates to the handlers.
+- `router` — `src/backend/mod.rs` builds the SDK `Router` from one
+  `Shared<CsvBackend>` with `RouterBuilder` and the sample's `Capabilities`;
+  the SDK router routes each envelope to the registered capability trait.
 - `server` — `src/grpc.rs` serves the router through the `flex-odbc-server`
   SDK: the TLS listener, per-channel session, authentication, cancel
   interception, the 64 MiB bound, and the idle close.

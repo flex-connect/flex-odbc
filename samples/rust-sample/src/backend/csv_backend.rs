@@ -7,21 +7,28 @@ use std::path::Path;
 use std::sync::Arc;
 
 use flex_odbc_proto::{
-    AttributeResponse, AuthMaterial, CertificateStore, DescribeParamResponse, GetInfoResponse,
-    OAuth2Auth, OperationResponse, Parameter, RefreshAuthResponse, auth_material, certificate_auth,
-    set_attribute_request,
+    AttributeResponse, AuthConfigRequest, AuthConfigResponse, AuthMaterial, CertificateStore,
+    ConnectRequest, DescribeParamRequest, DescribeParamResponse, DisconnectRequest,
+    ExecDirectRequest, ExecuteRequest, FetchRequest, FreeConnectRequest, FreeCursorRequest,
+    FreeStmtRequest, GetAttributeRequest, GetColumnPrivilegesRequest, GetColumnsRequest,
+    GetForeignKeysRequest, GetInfoRequest, GetInfoResponse, GetPrimaryKeysRequest,
+    GetProcedureColumnsRequest, GetProceduresRequest, GetSpecialColumnsRequest,
+    GetStatisticsRequest, GetTablePrivilegesRequest, GetTablesRequest, GetTypeInfoRequest,
+    MoreResultsRequest, OAuth2Auth, OperationResponse, PrepareRequest, RefreshAuthRequest,
+    RefreshAuthResponse, SetAttributeRequest, SetEnvAttrRequest, auth_material, certificate_auth,
+};
+use flex_odbc_server::{
+    AttributeBackend, AuthConfigBackend, AuthRefreshBackend, CancelToken, CatalogBackend,
+    ConnectionBackend, EnvironmentBackend, InfoBackend, StatementBackend, TypeInfoBackend,
 };
 
 use crate::data::CsvDataSource;
 use crate::model::{
-    CancelFlag, ColumnFilters, ColumnPrivilegeFilters, ColumnSpec, DataPage, ForeignKeyFilters,
-    PrimaryKeyFilters, ProcedureColumnFilters, ProceduresFilters, QueryNormalizer, ResultSchema,
-    RowCursor, SampleData, SpecialColumnFilters, StatisticsFilters, TableFilters,
-    TablePrivilegeFilters, marker_positions,
+    CancelFlag, ColumnSpec, DataPage, QueryNormalizer, ResultSchema, RowCursor, SampleData,
+    marker_positions,
 };
 use crate::view::{ResponseFactory, ResultProjection};
 
-use super::Backend;
 use super::customer_types_provider::CustomerTypesPageProvider;
 use super::held_token::HeldToken;
 use super::longvarchar_200kb_provider::LongVarchar200KbPageProvider;
@@ -61,9 +68,6 @@ pub struct CsvBackend {
     /// `3`, the host default). `get_type_info` uses it to pick the datetime
     /// code family (ADR 0026 decision 4).
     odbc_version: i32,
-    /// The cancellation check for the operation currently in flight. The
-    /// router installs one per call; the default is never cancelled.
-    cancel: CancelFlag,
 }
 
 impl CsvBackend {
@@ -88,7 +92,6 @@ impl CsvBackend {
             integrated_allow_ui: HashMap::new(),
             certificate_source: HashMap::new(),
             odbc_version: 3,
-            cancel: CancelFlag::default(),
         }
     }
 
@@ -104,14 +107,6 @@ impl CsvBackend {
 
     fn is_connected(&self, connection_id: u64) -> bool {
         self.connections.get(&connection_id) == Some(&true)
-    }
-
-    /// The number of connections currently open.
-    pub fn connected_count(&self) -> usize {
-        self.connections
-            .values()
-            .filter(|connected| **connected)
-            .count()
     }
 
     /// Release every per-connection cursor except those of an open connection.
@@ -244,9 +239,9 @@ fn validate_refresh(auth: &OAuth2Auth) -> Result<(), String> {
     Ok(())
 }
 
-impl Backend for CsvBackend {
-    fn set_cancel(&mut self, cancel: CancelFlag) {
-        self.cancel = cancel;
+impl EnvironmentBackend for CsvBackend {
+    fn alloc_env(&mut self) -> OperationResponse {
+        ResponseFactory::success(0)
     }
 
     fn free_env(&mut self) {
@@ -254,17 +249,19 @@ impl Backend for CsvBackend {
         self.tokens.clear();
     }
 
-    fn set_env_attr(&mut self, attribute: i32, value: i64) -> OperationResponse {
-        if attribute != SQL_ATTR_ODBC_VERSION {
+    fn set_env_attr(&mut self, request: SetEnvAttrRequest) -> OperationResponse {
+        if request.attribute != SQL_ATTR_ODBC_VERSION {
             return ResponseFactory::failure("HY092", "unsupported environment attribute");
         }
-        if value != 2 && value != 3 {
+        if request.value != 2 && request.value != 3 {
             return ResponseFactory::failure("HY024", "invalid SQL_ATTR_ODBC_VERSION value");
         }
-        self.odbc_version = if value == 2 { 2 } else { 3 };
+        self.odbc_version = if request.value == 2 { 2 } else { 3 };
         ResponseFactory::success(0)
     }
+}
 
+impl ConnectionBackend for CsvBackend {
     fn alloc_connect(&mut self) -> OperationResponse {
         let connection_id = self.next_connection_id;
         self.next_connection_id += 1;
@@ -272,16 +269,12 @@ impl Backend for CsvBackend {
         ResponseFactory::success(connection_id)
     }
 
-    fn connect(
-        &mut self,
-        connection_id: u64,
-        connection_string: &str,
-        auth: Option<&AuthMaterial>,
-    ) -> OperationResponse {
+    fn connect(&mut self, request: ConnectRequest) -> OperationResponse {
+        let connection_id = request.connection_id;
         if !self.connections.contains_key(&connection_id) {
             return ResponseFactory::failure("HY000", "unknown connection id");
         }
-        if let Some(material) = auth {
+        if let Some(material) = request.auth.as_ref() {
             if let Err(message) = validate_material(material) {
                 return ResponseFactory::failure("HY000", &message);
             }
@@ -316,11 +309,11 @@ impl Backend for CsvBackend {
             self.connections.insert(connection_id, true);
             return ResponseFactory::success(connection_id);
         }
-        if connection_string.trim().is_empty() {
+        if request.connection_string.trim().is_empty() {
             return ResponseFactory::failure("08001", "the connection string is empty");
         }
         // Makes the failure path easy to exercise end to end.
-        if connection_string.contains("FAIL") {
+        if request.connection_string.contains("FAIL") {
             return ResponseFactory::failure(
                 "28000",
                 "the CSV backend rejects connection strings containing FAIL",
@@ -330,7 +323,8 @@ impl Backend for CsvBackend {
         ResponseFactory::success(connection_id)
     }
 
-    fn disconnect(&mut self, connection_id: u64) -> OperationResponse {
+    fn disconnect(&mut self, request: DisconnectRequest) -> OperationResponse {
+        let connection_id = request.connection_id;
         match self.connections.get_mut(&connection_id) {
             Some(connected) if *connected => {
                 *connected = false;
@@ -346,7 +340,8 @@ impl Backend for CsvBackend {
         }
     }
 
-    fn free_connect(&mut self, connection_id: u64) -> OperationResponse {
+    fn free_connect(&mut self, request: FreeConnectRequest) -> OperationResponse {
+        let connection_id = request.connection_id;
         self.connections.remove(&connection_id);
         self.retain_connection_cursors(connection_id);
         self.prepared_markers
@@ -357,15 +352,21 @@ impl Backend for CsvBackend {
         ResponseFactory::success(connection_id)
     }
 
-    fn refresh_auth(
-        &mut self,
-        connection_id: u64,
-        auth: Option<&OAuth2Auth>,
-    ) -> RefreshAuthResponse {
+    fn connected_count(&self) -> usize {
+        self.connections
+            .values()
+            .filter(|connected| **connected)
+            .count()
+    }
+}
+
+impl AuthRefreshBackend for CsvBackend {
+    fn refresh_auth(&mut self, request: RefreshAuthRequest) -> RefreshAuthResponse {
+        let connection_id = request.connection_id;
         if !self.is_connected(connection_id) {
             return ResponseFactory::refresh_auth_failure("08003", "connection not open");
         }
-        let Some(auth) = auth else {
+        let Some(auth) = request.auth.as_ref() else {
             return ResponseFactory::refresh_auth_failure(
                 "HY000",
                 "refresh_auth carries no OAuth2 material",
@@ -377,49 +378,247 @@ impl Backend for CsvBackend {
         self.tokens.entry(connection_id).or_default().replace(auth);
         ResponseFactory::refresh_auth_success()
     }
+}
 
-    fn prepare(&mut self, connection_id: u64, statement_id: u64, query: &str) -> OperationResponse {
+impl AuthConfigBackend for CsvBackend {
+    fn auth_config(&mut self, _request: AuthConfigRequest) -> AuthConfigResponse {
+        ResponseFactory::auth_config()
+    }
+}
+
+impl StatementBackend for CsvBackend {
+    fn prepare(&mut self, request: PrepareRequest, _cancel: &CancelToken) -> OperationResponse {
+        let connection_id = request.connection_id;
         if !self.is_connected(connection_id) {
             return ResponseFactory::failure("08003", "connection not open");
         }
         // Preparation succeeds for any text; the lifecycle tier probes it and
         // `describe_param` reports the recorded markers.
-        self.prepared_markers
-            .insert((connection_id, statement_id), marker_positions(query).len());
+        self.prepared_markers.insert(
+            (connection_id, request.statement_id),
+            marker_positions(&request.query).len(),
+        );
         ResponseFactory::success(connection_id)
     }
 
-    fn describe_param(
-        &mut self,
-        connection_id: u64,
-        statement_id: u64,
-        parameter_number: u32,
-    ) -> DescribeParamResponse {
+    fn describe_param(&mut self, request: DescribeParamRequest) -> DescribeParamResponse {
+        let connection_id = request.connection_id;
         if !self.is_connected(connection_id) {
             return ResponseFactory::describe_param_failure("08003", "connection not open");
         }
-        let Some(markers) = self.prepared_markers.get(&(connection_id, statement_id)) else {
+        let Some(markers) = self
+            .prepared_markers
+            .get(&(connection_id, request.statement_id))
+        else {
             return ResponseFactory::describe_param_failure("HY010", "statement is not prepared");
         };
-        if parameter_number == 0 || parameter_number as usize > *markers {
+        if request.parameter_number == 0 || request.parameter_number as usize > *markers {
             return ResponseFactory::describe_param_failure("07009", "invalid parameter number");
         }
         // The fixture database has no parameter metadata, so report the same
         // deterministic shape as the mock: VARCHAR(10 * n), nullable.
-        ResponseFactory::describe_param_metadata(12, 10 * u64::from(parameter_number), 0, 1)
+        ResponseFactory::describe_param_metadata(12, 10 * u64::from(request.parameter_number), 0, 1)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn exec_direct_with(
+    fn exec_direct(
         &mut self,
-        connection_id: u64,
-        statement_id: u64,
-        query: &str,
-        _parameters: &[Parameter],
-        max_rows: u32,
-        static_cursor: bool,
-        row_limit: u64,
+        request: ExecDirectRequest,
+        cancel: &CancelToken,
     ) -> OperationResponse {
+        let cancel = CancelFlag::new(Arc::new(cancel.clone()));
+        self.exec_direct_cancellable(&request, &cancel)
+    }
+
+    fn execute(&mut self, request: ExecuteRequest, _cancel: &CancelToken) -> OperationResponse {
+        if !self.is_connected(request.connection_id) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        // The reduced starter never executes prepared text; the lifecycle never
+        // probes execute.
+        starter_gap("SQLExecute")
+    }
+
+    fn fetch(&mut self, request: FetchRequest, cancel: &CancelToken) -> OperationResponse {
+        let cancel = CancelFlag::new(Arc::new(cancel.clone()));
+        self.fetch_cancellable(request, &cancel)
+    }
+
+    fn more_results(
+        &mut self,
+        request: MoreResultsRequest,
+        _cancel: &CancelToken,
+    ) -> OperationResponse {
+        let connection_id = request.connection_id;
+        if !self.is_connected(connection_id) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        // No statement is a batch: an exhausted batch is SQL_NO_DATA and
+        // releases the statement's cursor.
+        self.cursors.remove(&(connection_id, request.statement_id));
+        ResponseFactory::no_data(connection_id)
+    }
+
+    fn free_cursor(&mut self, request: FreeCursorRequest) -> OperationResponse {
+        let connection_id = request.connection_id;
+        // A cursor close discards the cursor but is cleanup, not an optional
+        // feature; the host's close path sends it.
+        self.cursors.remove(&(connection_id, request.statement_id));
+        ResponseFactory::success(connection_id)
+    }
+
+    fn free_stmt(&mut self, request: FreeStmtRequest) -> OperationResponse {
+        let connection_id = request.connection_id;
+        self.cursors.remove(&(connection_id, request.statement_id));
+        self.prepared_markers
+            .remove(&(connection_id, request.statement_id));
+        ResponseFactory::success(connection_id)
+    }
+}
+
+impl CatalogBackend for CsvBackend {
+    fn get_tables(
+        &mut self,
+        request: GetTablesRequest,
+        _cancel: &CancelToken,
+    ) -> OperationResponse {
+        self.catalog_gap(request.connection_id, "SQLTables")
+    }
+
+    fn get_columns(
+        &mut self,
+        request: GetColumnsRequest,
+        _cancel: &CancelToken,
+    ) -> OperationResponse {
+        self.catalog_gap(request.connection_id, "SQLColumns")
+    }
+
+    fn get_primary_keys(
+        &mut self,
+        request: GetPrimaryKeysRequest,
+        _cancel: &CancelToken,
+    ) -> OperationResponse {
+        self.catalog_gap(request.connection_id, "SQLPrimaryKeys")
+    }
+
+    fn get_foreign_keys(
+        &mut self,
+        request: GetForeignKeysRequest,
+        _cancel: &CancelToken,
+    ) -> OperationResponse {
+        self.catalog_gap(request.connection_id, "SQLForeignKeys")
+    }
+
+    fn get_statistics(
+        &mut self,
+        request: GetStatisticsRequest,
+        _cancel: &CancelToken,
+    ) -> OperationResponse {
+        self.catalog_gap(request.connection_id, "SQLStatistics")
+    }
+
+    fn get_procedures(
+        &mut self,
+        request: GetProceduresRequest,
+        _cancel: &CancelToken,
+    ) -> OperationResponse {
+        self.catalog_gap(request.connection_id, "SQLProcedures")
+    }
+
+    fn get_procedure_columns(
+        &mut self,
+        request: GetProcedureColumnsRequest,
+        _cancel: &CancelToken,
+    ) -> OperationResponse {
+        self.catalog_gap(request.connection_id, "SQLProcedureColumns")
+    }
+
+    fn get_table_privileges(
+        &mut self,
+        request: GetTablePrivilegesRequest,
+        _cancel: &CancelToken,
+    ) -> OperationResponse {
+        self.catalog_gap(request.connection_id, "SQLTablePrivileges")
+    }
+
+    fn get_column_privileges(
+        &mut self,
+        request: GetColumnPrivilegesRequest,
+        _cancel: &CancelToken,
+    ) -> OperationResponse {
+        self.catalog_gap(request.connection_id, "SQLColumnPrivileges")
+    }
+
+    fn get_special_columns(
+        &mut self,
+        request: GetSpecialColumnsRequest,
+        _cancel: &CancelToken,
+    ) -> OperationResponse {
+        self.catalog_gap(request.connection_id, "SQLSpecialColumns")
+    }
+}
+
+impl AttributeBackend for CsvBackend {
+    fn set_statement_attribute(&mut self, request: SetAttributeRequest) -> AttributeResponse {
+        if !self.is_connected(request.connection_id) {
+            return ResponseFactory::attribute_failure("08003", "connection not open");
+        }
+        ResponseFactory::attribute_failure("HYC00", STARTER_GAP)
+    }
+
+    fn get_statement_attribute(&mut self, request: GetAttributeRequest) -> AttributeResponse {
+        if !self.is_connected(request.connection_id) {
+            return ResponseFactory::attribute_failure("08003", "connection not open");
+        }
+        ResponseFactory::attribute_failure("HYC00", STARTER_GAP)
+    }
+
+    fn set_connection_attribute(&mut self, request: SetAttributeRequest) -> AttributeResponse {
+        if !self.is_connected(request.connection_id) {
+            return ResponseFactory::attribute_failure("08003", "connection not open");
+        }
+        ResponseFactory::attribute_failure("HYC00", STARTER_GAP)
+    }
+
+    fn get_connection_attribute(&mut self, request: GetAttributeRequest) -> AttributeResponse {
+        if !self.is_connected(request.connection_id) {
+            return ResponseFactory::attribute_failure("08003", "connection not open");
+        }
+        ResponseFactory::attribute_failure("HYC00", STARTER_GAP)
+    }
+}
+
+impl InfoBackend for CsvBackend {
+    fn get_info(&mut self, request: GetInfoRequest) -> GetInfoResponse {
+        if !self.is_connected(request.connection_id) {
+            return ResponseFactory::info_failure("08003", "connection not open");
+        }
+        match request.info_type {
+            17 => ResponseFactory::info_text("flex-odbc CSV sample"),
+            18 => ResponseFactory::info_text("0.1.0"),
+            _ => ResponseFactory::info_failure("HYC00", "unsupported information type"),
+        }
+    }
+}
+
+impl TypeInfoBackend for CsvBackend {
+    fn get_type_info(
+        &mut self,
+        request: GetTypeInfoRequest,
+        cancel: &CancelToken,
+    ) -> OperationResponse {
+        let cancel = CancelFlag::new(Arc::new(cancel.clone()));
+        self.get_type_info_cancellable(request, &cancel)
+    }
+}
+
+impl CsvBackend {
+    fn exec_direct_cancellable(
+        &mut self,
+        request: &ExecDirectRequest,
+        cancel: &CancelFlag,
+    ) -> OperationResponse {
+        let connection_id = request.connection_id;
+        let statement_id = request.statement_id;
         if !self.is_connected(connection_id) {
             return ResponseFactory::failure("08003", "connection not open");
         }
@@ -427,12 +626,12 @@ impl Backend for CsvBackend {
         // text is not one of the implemented queries.
         self.cursors.remove(&(connection_id, statement_id));
         let (schema, provider): (ResultSchema, Box<dyn crate::model::PageProvider>) =
-            if is_customer_types(query) {
+            if is_customer_types(&request.query) {
                 (
                     customer_types_schema(),
                     Box::new(CustomerTypesPageProvider::new(Arc::clone(&self.data))),
                 )
-            } else if is_longvarchar_200kb(query) {
+            } else if is_longvarchar_200kb(&request.query) {
                 (
                     longvarchar_200kb_schema(),
                     Box::new(LongVarchar200KbPageProvider::new()),
@@ -443,14 +642,14 @@ impl Backend for CsvBackend {
         // Build the page before committing the cursor, so a cancel leaves the
         // prior state untouched.
         let mut cursor = RowCursor::new(provider);
-        if static_cursor && row_limit > 0 {
-            cursor.truncate(usize::try_from(row_limit).unwrap_or(usize::MAX));
+        if request.static_cursor && request.row_limit > 0 {
+            cursor.truncate(usize::try_from(request.row_limit).unwrap_or(usize::MAX));
         }
         let total = cursor.row_count() as u64;
-        let page = if static_cursor {
-            cursor.try_take_static_page(max_rows, 0, total, &self.cancel)
+        let page = if request.static_cursor {
+            cursor.try_take_static_page(request.max_rows, 0, total, cancel)
         } else {
-            cursor.try_take_page(max_rows, &self.cancel)
+            cursor.try_take_page(request.max_rows, cancel)
         };
         let Some(page) = page else {
             return ResponseFactory::cancelled();
@@ -463,71 +662,36 @@ impl Backend for CsvBackend {
         )
     }
 
-    fn execute_with(
+    fn fetch_cancellable(
         &mut self,
-        connection_id: u64,
-        _statement_id: u64,
-        _parameters: &[Parameter],
-        _max_rows: u32,
-        _static_cursor: bool,
-        _row_limit: u64,
+        request: FetchRequest,
+        cancel: &CancelFlag,
     ) -> OperationResponse {
+        let connection_id = request.connection_id;
+        let statement_id = request.statement_id;
         if !self.is_connected(connection_id) {
             return ResponseFactory::failure("08003", "connection not open");
         }
-        // The reduced starter never executes prepared text; the lifecycle never
-        // probes execute.
-        starter_gap("SQLExecute")
-    }
-
-    fn more_results(
-        &mut self,
-        connection_id: u64,
-        statement_id: u64,
-        _max_rows: u32,
-    ) -> OperationResponse {
-        if !self.is_connected(connection_id) {
-            return ResponseFactory::failure("08003", "connection not open");
-        }
-        // No statement is a batch: an exhausted batch is SQL_NO_DATA and
-        // releases the statement's cursor.
-        self.cursors.remove(&(connection_id, statement_id));
-        ResponseFactory::no_data(connection_id)
-    }
-
-    fn fetch_at(
-        &mut self,
-        connection_id: u64,
-        statement_id: u64,
-        max_rows: u32,
-        start_row: u64,
-        bookmark: u64,
-        bookmark_offset: i64,
-    ) -> OperationResponse {
-        if !self.is_connected(connection_id) {
-            return ResponseFactory::failure("08003", "connection not open");
-        }
-        let cancel = &self.cancel;
         let Some(cursor) = self.cursors.get_mut(&(connection_id, statement_id)) else {
             return starter_gap("SQLFetch without an open cursor");
         };
-        if bookmark != 0 && bookmark > cursor.row_count() as u64 {
+        if request.bookmark != 0 && request.bookmark > cursor.row_count() as u64 {
             // The native error mirrors the SQLSTATE's numeric part, and the
             // record names the row the invalid bookmark targeted.
             return ResponseFactory::failure_with_record(
                 "HY111",
                 "invalid bookmark value",
                 111,
-                bookmark as i64,
+                request.bookmark as i64,
                 0,
                 "",
             );
         }
         let total = cursor.row_count() as u64;
-        let page = if bookmark != 0 {
-            let target = i64::try_from(bookmark)
+        let page = if request.bookmark != 0 {
+            let target = i64::try_from(request.bookmark)
                 .unwrap_or(i64::MAX)
-                .saturating_add(bookmark_offset);
+                .saturating_add(request.bookmark_offset);
             if target < 1 {
                 Some(DataPage {
                     first_row: 0,
@@ -541,12 +705,12 @@ impl Backend for CsvBackend {
                     ..Default::default()
                 })
             } else {
-                cursor.try_take_static_page(max_rows, target as u64, total, cancel)
+                cursor.try_take_static_page(request.max_rows, target as u64, total, cancel)
             }
-        } else if start_row > 0 {
-            cursor.try_take_static_page(max_rows, start_row, total, cancel)
+        } else if request.start_row > 0 {
+            cursor.try_take_static_page(request.max_rows, request.start_row, total, cancel)
         } else {
-            cursor.try_take_page(max_rows, cancel)
+            cursor.try_take_page(request.max_rows, cancel)
         };
         let Some(page) = page else {
             return ResponseFactory::cancelled();
@@ -554,23 +718,23 @@ impl Backend for CsvBackend {
         ResponseFactory::success_with_page(connection_id, ResultProjection::page(&page))
     }
 
-    fn get_type_info(
+    fn get_type_info_cancellable(
         &mut self,
-        connection_id: u64,
-        statement_id: u64,
-        data_type: i32,
-        max_rows: u32,
+        request: GetTypeInfoRequest,
+        cancel: &CancelFlag,
     ) -> OperationResponse {
+        let connection_id = request.connection_id;
+        let statement_id = request.statement_id;
         if !self.is_connected(connection_id) {
             return ResponseFactory::failure("08003", "connection not open");
         }
-        let rows = match filtered_type_info(data_type, self.odbc_version) {
+        let rows = match filtered_type_info(request.data_type, self.odbc_version) {
             Ok(rows) => rows,
             Err(()) => return ResponseFactory::failure("HY004", "Invalid SQL data type"),
         };
         let total = rows.len() as u64;
         let mut cursor = RowCursor::new(Box::new(TypeInfoPageProvider::new(rows)));
-        let page = cursor.try_take_static_page(max_rows, 0, total, &self.cancel);
+        let page = cursor.try_take_static_page(request.max_rows, 0, total, cancel);
         let Some(page) = page else {
             return ResponseFactory::cancelled();
         };
@@ -583,180 +747,6 @@ impl Backend for CsvBackend {
         )
     }
 
-    fn get_tables(
-        &mut self,
-        connection_id: u64,
-        _statement_id: u64,
-        _filters: &TableFilters,
-        _max_rows: u32,
-    ) -> OperationResponse {
-        self.catalog_gap(connection_id, "SQLTables")
-    }
-
-    fn get_columns(
-        &mut self,
-        connection_id: u64,
-        _statement_id: u64,
-        _filters: &ColumnFilters,
-        _max_rows: u32,
-    ) -> OperationResponse {
-        self.catalog_gap(connection_id, "SQLColumns")
-    }
-
-    fn get_primary_keys(
-        &mut self,
-        connection_id: u64,
-        _statement_id: u64,
-        _filters: &PrimaryKeyFilters,
-        _max_rows: u32,
-    ) -> OperationResponse {
-        self.catalog_gap(connection_id, "SQLPrimaryKeys")
-    }
-
-    fn get_statistics(
-        &mut self,
-        connection_id: u64,
-        _statement_id: u64,
-        _filters: &StatisticsFilters,
-        _max_rows: u32,
-    ) -> OperationResponse {
-        self.catalog_gap(connection_id, "SQLStatistics")
-    }
-
-    fn get_special_columns(
-        &mut self,
-        connection_id: u64,
-        _statement_id: u64,
-        _filters: &SpecialColumnFilters,
-        _max_rows: u32,
-    ) -> OperationResponse {
-        self.catalog_gap(connection_id, "SQLSpecialColumns")
-    }
-
-    fn get_procedures(
-        &mut self,
-        connection_id: u64,
-        _statement_id: u64,
-        _filters: &ProceduresFilters,
-        _max_rows: u32,
-    ) -> OperationResponse {
-        self.catalog_gap(connection_id, "SQLProcedures")
-    }
-
-    fn get_procedure_columns(
-        &mut self,
-        connection_id: u64,
-        _statement_id: u64,
-        _filters: &ProcedureColumnFilters,
-        _max_rows: u32,
-    ) -> OperationResponse {
-        self.catalog_gap(connection_id, "SQLProcedureColumns")
-    }
-
-    fn get_table_privileges(
-        &mut self,
-        connection_id: u64,
-        _statement_id: u64,
-        _filters: &TablePrivilegeFilters,
-        _max_rows: u32,
-    ) -> OperationResponse {
-        self.catalog_gap(connection_id, "SQLTablePrivileges")
-    }
-
-    fn get_column_privileges(
-        &mut self,
-        connection_id: u64,
-        _statement_id: u64,
-        _filters: &ColumnPrivilegeFilters,
-        _max_rows: u32,
-    ) -> OperationResponse {
-        self.catalog_gap(connection_id, "SQLColumnPrivileges")
-    }
-
-    fn get_foreign_keys(
-        &mut self,
-        connection_id: u64,
-        _statement_id: u64,
-        _filters: &ForeignKeyFilters,
-        _max_rows: u32,
-    ) -> OperationResponse {
-        self.catalog_gap(connection_id, "SQLForeignKeys")
-    }
-
-    fn free_cursor(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse {
-        // A cursor close discards the cursor but is cleanup, not an optional
-        // feature; the host's close path sends it.
-        self.cursors.remove(&(connection_id, statement_id));
-        ResponseFactory::success(connection_id)
-    }
-
-    fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse {
-        self.cursors.remove(&(connection_id, statement_id));
-        self.prepared_markers.remove(&(connection_id, statement_id));
-        ResponseFactory::success(connection_id)
-    }
-
-    fn set_attribute(
-        &mut self,
-        connection_id: u64,
-        _statement_id: u64,
-        _attribute: i32,
-        _value: Option<set_attribute_request::Value>,
-    ) -> AttributeResponse {
-        if !self.is_connected(connection_id) {
-            return ResponseFactory::attribute_failure("08003", "connection not open");
-        }
-        ResponseFactory::attribute_failure("HYC00", STARTER_GAP)
-    }
-
-    fn get_attribute(
-        &mut self,
-        connection_id: u64,
-        _statement_id: u64,
-        _attribute: i32,
-    ) -> AttributeResponse {
-        if !self.is_connected(connection_id) {
-            return ResponseFactory::attribute_failure("08003", "connection not open");
-        }
-        ResponseFactory::attribute_failure("HYC00", STARTER_GAP)
-    }
-
-    fn set_connection_attribute(
-        &mut self,
-        connection_id: u64,
-        _attribute: i32,
-        _value: Option<set_attribute_request::Value>,
-    ) -> AttributeResponse {
-        if !self.is_connected(connection_id) {
-            return ResponseFactory::attribute_failure("08003", "connection not open");
-        }
-        ResponseFactory::attribute_failure("HYC00", STARTER_GAP)
-    }
-
-    fn get_connection_attribute(
-        &mut self,
-        connection_id: u64,
-        _attribute: i32,
-    ) -> AttributeResponse {
-        if !self.is_connected(connection_id) {
-            return ResponseFactory::attribute_failure("08003", "connection not open");
-        }
-        ResponseFactory::attribute_failure("HYC00", STARTER_GAP)
-    }
-
-    fn get_info(&mut self, connection_id: u64, info_type: u32) -> GetInfoResponse {
-        if !self.is_connected(connection_id) {
-            return ResponseFactory::info_failure("08003", "connection not open");
-        }
-        match info_type {
-            17 => ResponseFactory::info_text("flex-odbc CSV sample"),
-            18 => ResponseFactory::info_text("0.1.0"),
-            _ => ResponseFactory::info_failure("HYC00", "unsupported information type"),
-        }
-    }
-}
-
-impl CsvBackend {
     /// The catalog calls share one connection gate and one gap diagnostic.
     fn catalog_gap(&self, connection_id: u64, feature: &str) -> OperationResponse {
         if !self.is_connected(connection_id) {
@@ -772,17 +762,132 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use flex_odbc_proto::{
-        Cell, OAuth2Auth, OperationResponse, OperationStatus, Page, get_info_response,
-        set_attribute_request, value,
+        AuthMaterial, Cell, ConnectRequest, DescribeParamRequest, DisconnectRequest,
+        ExecDirectRequest, FetchRequest, FreeConnectRequest, FreeCursorRequest, FreeStmtRequest,
+        GetAttributeRequest, GetColumnPrivilegesRequest, GetColumnsRequest, GetForeignKeysRequest,
+        GetInfoRequest, GetPrimaryKeysRequest, GetProcedureColumnsRequest, GetProceduresRequest,
+        GetSpecialColumnsRequest, GetStatisticsRequest, GetTablePrivilegesRequest,
+        GetTablesRequest, GetTypeInfoRequest, MoreResultsRequest, OAuth2Auth, OperationResponse,
+        OperationStatus, Page, PrepareRequest, RefreshAuthRequest, SetAttributeRequest,
+        SetEnvAttrRequest, get_info_response, set_attribute_request, value,
+    };
+    use flex_odbc_server::{
+        AttributeBackend, AuthRefreshBackend, CancelToken, CatalogBackend, ConnectionBackend,
+        EnvironmentBackend, InfoBackend, StatementBackend, TypeInfoBackend,
     };
 
-    use super::{
-        Backend, CUSTOMER_TYPES_SQL, CsvBackend, LONGVARCHAR_200KB_SQL, SQL_ATTR_ODBC_VERSION,
-    };
+    use super::{CUSTOMER_TYPES_SQL, CsvBackend, LONGVARCHAR_200KB_SQL, SQL_ATTR_ODBC_VERSION};
     use crate::model::{
         CancelCheck, CancelFlag, Customer, Decimal, PageProvider, SampleData, Timestamp,
     };
     use crate::test_support::{backend, connected};
+
+    fn direct(id: u64, statement: u64, query: &str) -> ExecDirectRequest {
+        ExecDirectRequest {
+            connection_id: id,
+            statement_id: statement,
+            query: query.to_owned(),
+            ..ExecDirectRequest::default()
+        }
+    }
+
+    fn fetch_request(id: u64, statement: u64) -> FetchRequest {
+        FetchRequest {
+            connection_id: id,
+            statement_id: statement,
+            ..FetchRequest::default()
+        }
+    }
+
+    fn prepare_request(id: u64, statement: u64, query: &str) -> PrepareRequest {
+        PrepareRequest {
+            connection_id: id,
+            statement_id: statement,
+            query: query.to_owned(),
+        }
+    }
+
+    fn describe_request(id: u64, statement: u64, parameter_number: u32) -> DescribeParamRequest {
+        DescribeParamRequest {
+            connection_id: id,
+            statement_id: statement,
+            parameter_number,
+        }
+    }
+
+    fn connect_request(
+        id: u64,
+        connection_string: &str,
+        auth: Option<AuthMaterial>,
+    ) -> ConnectRequest {
+        ConnectRequest {
+            connection_string: connection_string.to_owned(),
+            connection_id: id,
+            auth,
+        }
+    }
+
+    fn run_exec_direct(backend: &mut CsvBackend, request: ExecDirectRequest) -> OperationResponse {
+        StatementBackend::exec_direct(backend, request, &CancelToken::default())
+    }
+
+    fn run_fetch(backend: &mut CsvBackend, request: FetchRequest) -> OperationResponse {
+        StatementBackend::fetch(backend, request, &CancelToken::default())
+    }
+
+    fn run_prepare(backend: &mut CsvBackend, request: PrepareRequest) -> OperationResponse {
+        StatementBackend::prepare(backend, request, &CancelToken::default())
+    }
+
+    fn run_describe_param(
+        backend: &mut CsvBackend,
+        request: DescribeParamRequest,
+    ) -> flex_odbc_proto::DescribeParamResponse {
+        StatementBackend::describe_param(backend, request)
+    }
+
+    fn run_more_results(
+        backend: &mut CsvBackend,
+        request: MoreResultsRequest,
+    ) -> OperationResponse {
+        StatementBackend::more_results(backend, request, &CancelToken::default())
+    }
+
+    fn run_refresh_auth(
+        backend: &mut CsvBackend,
+        connection_id: u64,
+        auth: Option<&OAuth2Auth>,
+    ) -> flex_odbc_proto::RefreshAuthResponse {
+        AuthRefreshBackend::refresh_auth(
+            backend,
+            RefreshAuthRequest {
+                connection_id,
+                auth: auth.cloned(),
+            },
+        )
+    }
+
+    fn run_get_type_info(
+        backend: &mut CsvBackend,
+        request: GetTypeInfoRequest,
+    ) -> OperationResponse {
+        TypeInfoBackend::get_type_info(backend, request, &CancelToken::default())
+    }
+
+    fn type_info_request(
+        id: u64,
+        statement: u64,
+        data_type: i32,
+        max_rows: u32,
+    ) -> GetTypeInfoRequest {
+        GetTypeInfoRequest {
+            connection_id: id,
+            statement_id: statement,
+            data_type,
+            max_rows,
+            ..GetTypeInfoRequest::default()
+        }
+    }
 
     fn cell_kind(cell: &Cell) -> value::Kind {
         cell.value
@@ -803,7 +908,7 @@ mod tests {
     #[test]
     fn customer_types_result_matches_the_query_baseline() {
         let (mut backend, id) = connected();
-        let reply = backend.exec_direct(id, 1, CUSTOMER_TYPES_SQL, &[], 0);
+        let reply = run_exec_direct(&mut backend, direct(id, 1, CUSTOMER_TYPES_SQL));
         assert!(reply.success, "{}", reply.error_message);
 
         let result = reply.result.expect("result metadata");
@@ -863,10 +968,14 @@ mod tests {
         assert_eq!(cell_kind(&row[5]), value::Kind::Bit(true));
         assert_eq!(cell_kind(&row[6]), value::Kind::DoubleValue(4.5));
 
-        let second = backend.fetch(id, 1, 0).page.expect("the second page");
+        let second = run_fetch(&mut backend, fetch_request(id, 1))
+            .page
+            .expect("the second page");
         assert_eq!(second.rows.len(), 2);
         assert!(second.has_more);
-        let third = backend.fetch(id, 1, 0).page.expect("the third page");
+        let third = run_fetch(&mut backend, fetch_request(id, 1))
+            .page
+            .expect("the third page");
         assert_eq!(third.rows.len(), 2);
         assert!(!third.has_more);
         let row = &third.rows[1].cells;
@@ -896,7 +1005,9 @@ mod tests {
         assert_eq!(cell_kind(&row[5]), value::Kind::Bit(false));
         assert_eq!(cell_kind(&row[6]), value::Kind::DoubleValue(1.0));
 
-        let exhausted = backend.fetch(id, 1, 0).page.expect("the empty page");
+        let exhausted = run_fetch(&mut backend, fetch_request(id, 1))
+            .page
+            .expect("the empty page");
         assert!(exhausted.rows.is_empty());
         assert!(!exhausted.has_more);
     }
@@ -909,7 +1020,7 @@ mod tests {
         let host_sql =
             "select cast(REPEAT(cast('a' as varchar(max)), 200000) as text) as long_text";
         for (statement, text) in [(1, LONGVARCHAR_200KB_SQL), (2, host_sql)] {
-            let reply = backend.exec_direct(id, statement, text, &[], 0);
+            let reply = run_exec_direct(&mut backend, direct(id, statement, text));
             assert!(reply.success, "{}", reply.error_message);
 
             let result = reply.result.expect("result metadata");
@@ -935,8 +1046,7 @@ mod tests {
             assert_eq!(text.len(), 200_000);
             assert!(text.bytes().all(|byte| byte == b'a'));
 
-            let exhausted = backend
-                .fetch(id, statement, 0)
+            let exhausted = run_fetch(&mut backend, fetch_request(id, statement))
                 .page
                 .expect("the empty page");
             assert!(exhausted.rows.is_empty());
@@ -976,7 +1086,13 @@ mod tests {
     #[test]
     fn longvarchar_200kb_static_cursor_and_prepare() {
         let (mut backend, id) = connected();
-        let reply = backend.exec_direct_with(id, 1, LONGVARCHAR_200KB_SQL, &[], 0, true, 0);
+        let reply = run_exec_direct(
+            &mut backend,
+            ExecDirectRequest {
+                static_cursor: true,
+                ..direct(id, 1, LONGVARCHAR_200KB_SQL)
+            },
+        );
         assert!(reply.success, "{}", reply.error_message);
         let page = reply.page.expect("the static initial page");
         assert_eq!(page.first_row, 1);
@@ -984,8 +1100,8 @@ mod tests {
         assert_eq!(page.rows.len(), 1);
         assert!(!page.has_more);
 
-        assert!(backend.prepare(id, 2, LONGVARCHAR_200KB_SQL).success);
-        let described = backend.describe_param(id, 2, 1);
+        assert!(run_prepare(&mut backend, prepare_request(id, 2, LONGVARCHAR_200KB_SQL)).success);
+        let described = run_describe_param(&mut backend, describe_request(id, 2, 1));
         assert!(!described.success);
         assert_eq!(described.sql_state, "07009");
     }
@@ -993,7 +1109,13 @@ mod tests {
     #[test]
     fn static_exec_direct_returns_a_static_page() {
         let (mut backend, id) = connected();
-        let reply = backend.exec_direct_with(id, 1, CUSTOMER_TYPES_SQL, &[], 0, true, 0);
+        let reply = run_exec_direct(
+            &mut backend,
+            ExecDirectRequest {
+                static_cursor: true,
+                ..direct(id, 1, CUSTOMER_TYPES_SQL)
+            },
+        );
         assert!(reply.success, "{}", reply.error_message);
         let page = reply.page.expect("the static initial page");
         assert_eq!(page.first_row, 1);
@@ -1001,15 +1123,21 @@ mod tests {
         assert_eq!(page.rows.len(), 2);
         assert!(page.has_more);
 
-        let limited = backend.exec_direct_with(id, 2, CUSTOMER_TYPES_SQL, &[], 0, true, 3);
+        let limited = run_exec_direct(
+            &mut backend,
+            ExecDirectRequest {
+                static_cursor: true,
+                row_limit: 3,
+                ..direct(id, 2, CUSTOMER_TYPES_SQL)
+            },
+        );
         assert!(limited.success, "{}", limited.error_message);
         let page = limited.page.expect("the limited static page");
         assert_eq!(page.first_row, 1);
         assert_eq!(page.row_count, 3);
         assert_eq!(page.rows.len(), 2);
         assert!(page.has_more);
-        let next = backend
-            .fetch(id, 2, 0)
+        let next = run_fetch(&mut backend, fetch_request(id, 2))
             .page
             .expect("the second limited page");
         assert_eq!(next.rows.len(), 1);
@@ -1026,8 +1154,8 @@ mod tests {
         ];
         for (index, (text, has_marker)) in cases.iter().enumerate() {
             let statement = index as u64 + 1;
-            assert!(backend.prepare(id, statement, text).success);
-            let reply = backend.describe_param(id, statement, 1);
+            assert!(run_prepare(&mut backend, prepare_request(id, statement, text)).success);
+            let reply = run_describe_param(&mut backend, describe_request(id, statement, 1));
             assert_eq!(reply.success, *has_marker, "{text}");
             if !has_marker {
                 assert_eq!(reply.sql_state, "07009", "{text}");
@@ -1038,7 +1166,7 @@ mod tests {
     #[test]
     fn exec_direct_unknown_query_is_hyc00() {
         let (mut backend, id) = connected();
-        let reply = backend.exec_direct(id, 1, "select * from nowhere", &[], 0);
+        let reply = run_exec_direct(&mut backend, direct(id, 1, "select * from nowhere"));
         assert!(!reply.success);
         assert_eq!(reply.sql_state, "HYC00");
         assert!(!reply.error_message.is_empty());
@@ -1049,7 +1177,7 @@ mod tests {
     #[test]
     fn exec_direct_matches_only_the_normalized_catalog() {
         let (mut backend, id) = connected();
-        let reply = backend.exec_direct(id, 1, CUSTOMER_TYPES_SQL, &[], 0);
+        let reply = run_exec_direct(&mut backend, direct(id, 1, CUSTOMER_TYPES_SQL));
         assert!(reply.success, "{}", reply.error_message);
         let result = reply.result.expect("result metadata");
         assert_eq!(result.columns.len(), 7);
@@ -1066,7 +1194,7 @@ mod tests {
         ];
         for (index, text) in raw_variants.iter().enumerate() {
             let statement = index as u64 + 2;
-            let reply = backend.exec_direct(id, statement, text, &[], 0);
+            let reply = run_exec_direct(&mut backend, direct(id, statement, text));
             assert!(!reply.success, "{text}");
             assert_eq!(reply.sql_state, "HYC00", "{text}");
             assert!(!reply.error_message.is_empty(), "{text}");
@@ -1079,10 +1207,16 @@ mod tests {
     fn prepare_and_describe_param_report_markers() {
         let (mut backend, id) = connected();
         let marker_query = "select customer_id from customers where customer_id = ? and name = ?";
-        assert!(backend.prepare(id, 1, marker_query).success);
-        assert!(backend.prepare(id, 2, "select * from nowhere").success);
+        assert!(run_prepare(&mut backend, prepare_request(id, 1, marker_query)).success);
+        assert!(
+            run_prepare(
+                &mut backend,
+                prepare_request(id, 2, "select * from nowhere")
+            )
+            .success
+        );
 
-        let first = backend.describe_param(id, 1, 1);
+        let first = run_describe_param(&mut backend, describe_request(id, 1, 1));
         assert!(first.success, "{}", first.error_message);
         let parameter = first.parameter.expect("the first marker's record");
         // VARCHAR(10 * n), zero decimals, SQL_NULLABLE.
@@ -1095,24 +1229,24 @@ mod tests {
             ),
             (12, 10, 0, 1)
         );
-        let second = backend.describe_param(id, 1, 2);
+        let second = run_describe_param(&mut backend, describe_request(id, 1, 2));
         assert!(second.success, "{}", second.error_message);
         assert_eq!(second.parameter.expect("the second record").column_size, 20);
 
         for number in [0, 3] {
-            let past = backend.describe_param(id, 1, number);
+            let past = run_describe_param(&mut backend, describe_request(id, 1, number));
             assert!(!past.success, "parameter {number}");
             assert_eq!(past.sql_state, "07009", "parameter {number}");
         }
 
         // Markerless text prepares, but has no parameter to describe.
-        assert!(backend.prepare(id, 3, "select 1").success);
-        let markerless = backend.describe_param(id, 3, 1);
+        assert!(run_prepare(&mut backend, prepare_request(id, 3, "select 1")).success);
+        let markerless = run_describe_param(&mut backend, describe_request(id, 3, 1));
         assert!(!markerless.success);
         assert_eq!(markerless.sql_state, "07009");
 
         // Nothing prepared for this statement.
-        let unprepared = backend.describe_param(id, 9, 1);
+        let unprepared = run_describe_param(&mut backend, describe_request(id, 9, 1));
         assert!(!unprepared.success);
         assert_eq!(unprepared.sql_state, "HY010");
     }
@@ -1120,17 +1254,98 @@ mod tests {
     #[test]
     fn catalog_calls_are_hyc00() {
         let (mut backend, id) = connected();
+        let cancel = CancelToken::default();
         let replies = [
-            backend.get_tables(id, 1, &Default::default(), 0),
-            backend.get_columns(id, 1, &Default::default(), 0),
-            backend.get_primary_keys(id, 1, &Default::default(), 0),
-            backend.get_foreign_keys(id, 1, &Default::default(), 0),
-            backend.get_statistics(id, 1, &Default::default(), 0),
-            backend.get_special_columns(id, 1, &Default::default(), 0),
-            backend.get_procedures(id, 1, &Default::default(), 0),
-            backend.get_procedure_columns(id, 1, &Default::default(), 0),
-            backend.get_table_privileges(id, 1, &Default::default(), 0),
-            backend.get_column_privileges(id, 1, &Default::default(), 0),
+            CatalogBackend::get_tables(
+                &mut backend,
+                GetTablesRequest {
+                    connection_id: id,
+                    statement_id: 1,
+                    ..GetTablesRequest::default()
+                },
+                &cancel,
+            ),
+            CatalogBackend::get_columns(
+                &mut backend,
+                GetColumnsRequest {
+                    connection_id: id,
+                    statement_id: 1,
+                    ..GetColumnsRequest::default()
+                },
+                &cancel,
+            ),
+            CatalogBackend::get_primary_keys(
+                &mut backend,
+                GetPrimaryKeysRequest {
+                    connection_id: id,
+                    statement_id: 1,
+                    ..GetPrimaryKeysRequest::default()
+                },
+                &cancel,
+            ),
+            CatalogBackend::get_foreign_keys(
+                &mut backend,
+                GetForeignKeysRequest {
+                    connection_id: id,
+                    statement_id: 1,
+                    ..GetForeignKeysRequest::default()
+                },
+                &cancel,
+            ),
+            CatalogBackend::get_statistics(
+                &mut backend,
+                GetStatisticsRequest {
+                    connection_id: id,
+                    statement_id: 1,
+                    ..GetStatisticsRequest::default()
+                },
+                &cancel,
+            ),
+            CatalogBackend::get_special_columns(
+                &mut backend,
+                GetSpecialColumnsRequest {
+                    connection_id: id,
+                    statement_id: 1,
+                    ..GetSpecialColumnsRequest::default()
+                },
+                &cancel,
+            ),
+            CatalogBackend::get_procedures(
+                &mut backend,
+                GetProceduresRequest {
+                    connection_id: id,
+                    statement_id: 1,
+                    ..GetProceduresRequest::default()
+                },
+                &cancel,
+            ),
+            CatalogBackend::get_procedure_columns(
+                &mut backend,
+                GetProcedureColumnsRequest {
+                    connection_id: id,
+                    statement_id: 1,
+                    ..GetProcedureColumnsRequest::default()
+                },
+                &cancel,
+            ),
+            CatalogBackend::get_table_privileges(
+                &mut backend,
+                GetTablePrivilegesRequest {
+                    connection_id: id,
+                    statement_id: 1,
+                    ..GetTablePrivilegesRequest::default()
+                },
+                &cancel,
+            ),
+            CatalogBackend::get_column_privileges(
+                &mut backend,
+                GetColumnPrivilegesRequest {
+                    connection_id: id,
+                    statement_id: 1,
+                    ..GetColumnPrivilegesRequest::default()
+                },
+                &cancel,
+            ),
         ];
         for (index, reply) in replies.iter().enumerate() {
             assert!(!reply.success, "catalog call {index}");
@@ -1144,17 +1359,42 @@ mod tests {
         let (mut backend, id) = connected();
         let value = Some(set_attribute_request::Value::Integer(1));
         for attribute in [2, 109, 9999] {
-            let reply = backend.set_attribute(id, 1, attribute, value.clone());
+            let reply = AttributeBackend::set_statement_attribute(
+                &mut backend,
+                SetAttributeRequest {
+                    connection_id: id,
+                    statement_id: 1,
+                    attribute,
+                    value: value.clone(),
+                    ..SetAttributeRequest::default()
+                },
+            );
             assert!(!reply.success, "statement set {attribute}");
             assert_eq!(reply.sql_state, "HYC00", "statement set {attribute}");
             assert!(!reply.error_message.is_empty(), "statement set {attribute}");
 
-            let reply = backend.get_attribute(id, 1, attribute);
+            let reply = AttributeBackend::get_statement_attribute(
+                &mut backend,
+                GetAttributeRequest {
+                    connection_id: id,
+                    statement_id: 1,
+                    attribute,
+                    ..GetAttributeRequest::default()
+                },
+            );
             assert!(!reply.success, "statement get {attribute}");
             assert_eq!(reply.sql_state, "HYC00", "statement get {attribute}");
             assert!(!reply.error_message.is_empty(), "statement get {attribute}");
 
-            let reply = backend.set_connection_attribute(id, attribute, value.clone());
+            let reply = AttributeBackend::set_connection_attribute(
+                &mut backend,
+                SetAttributeRequest {
+                    connection_id: id,
+                    attribute,
+                    value: value.clone(),
+                    ..SetAttributeRequest::default()
+                },
+            );
             assert!(!reply.success, "connection set {attribute}");
             assert_eq!(reply.sql_state, "HYC00", "connection set {attribute}");
             assert!(
@@ -1162,7 +1402,14 @@ mod tests {
                 "connection set {attribute}"
             );
 
-            let reply = backend.get_connection_attribute(id, attribute);
+            let reply = AttributeBackend::get_connection_attribute(
+                &mut backend,
+                GetAttributeRequest {
+                    connection_id: id,
+                    attribute,
+                    ..GetAttributeRequest::default()
+                },
+            );
             assert!(!reply.success, "connection get {attribute}");
             assert_eq!(reply.sql_state, "HYC00", "connection get {attribute}");
             assert!(
@@ -1175,7 +1422,7 @@ mod tests {
     #[test]
     fn fetch_without_a_cursor_is_hyc00() {
         let (mut backend, id) = connected();
-        let reply = backend.fetch(id, 1, 0);
+        let reply = run_fetch(&mut backend, fetch_request(id, 1));
         assert!(!reply.success);
         assert_eq!(reply.sql_state, "HYC00");
         assert!(!reply.error_message.is_empty());
@@ -1185,82 +1432,182 @@ mod tests {
     fn lifecycle_get_info_reports_dbms_name_and_version() {
         let (mut backend, id) = connected();
         for (info_type, expected) in [(17, "flex-odbc CSV sample"), (18, "0.1.0")] {
-            let reply = backend.get_info(id, info_type);
+            let reply = InfoBackend::get_info(
+                &mut backend,
+                GetInfoRequest {
+                    connection_id: id,
+                    info_type,
+                },
+            );
             assert!(reply.success, "info type {info_type}");
             match reply.value {
                 Some(get_info_response::Value::Text(text)) => assert_eq!(text, expected),
                 other => panic!("expected text for info type {info_type}, got {other:?}"),
             }
         }
-        let reply = backend.get_info(id, 9999);
+        let reply = InfoBackend::get_info(
+            &mut backend,
+            GetInfoRequest {
+                connection_id: id,
+                info_type: 9999,
+            },
+        );
         assert!(!reply.success);
         assert_eq!(reply.sql_state, "HYC00");
 
         let mut unconnected = crate::test_support::backend();
-        let id = unconnected.alloc_connect().connection_id;
-        assert_eq!(unconnected.get_info(id, 17).sql_state, "08003");
-        assert_eq!(unconnected.get_info(99, 17).sql_state, "08003");
+        let id = ConnectionBackend::alloc_connect(&mut unconnected).connection_id;
+        for connection_id in [id, 99] {
+            assert_eq!(
+                InfoBackend::get_info(
+                    &mut unconnected,
+                    GetInfoRequest {
+                        connection_id,
+                        info_type: 17,
+                    },
+                )
+                .sql_state,
+                "08003"
+            );
+        }
     }
 
     #[test]
     fn allocates_connects_and_disconnects() {
         let (mut backend, id) = connected();
-        assert!(backend.disconnect(id).success);
-        assert_eq!(backend.disconnect(id).sql_state, "08003");
-        assert!(backend.free_connect(id).success);
+        assert!(
+            ConnectionBackend::disconnect(&mut backend, DisconnectRequest { connection_id: id })
+                .success
+        );
+        assert_eq!(
+            ConnectionBackend::disconnect(&mut backend, DisconnectRequest { connection_id: id })
+                .sql_state,
+            "08003"
+        );
+        assert!(
+            ConnectionBackend::free_connect(&mut backend, FreeConnectRequest { connection_id: id })
+                .success
+        );
     }
 
     #[test]
     fn rejects_empty_and_failing_connection_strings() {
         let mut backend = backend();
-        let id = backend.alloc_connect().connection_id;
-        assert_eq!(backend.connect(id, "  ", None).sql_state, "08001");
-        assert_eq!(backend.connect(id, "DSN=FAIL", None).sql_state, "28000");
+        let id = ConnectionBackend::alloc_connect(&mut backend).connection_id;
+        assert_eq!(
+            ConnectionBackend::connect(&mut backend, connect_request(id, "  ", None)).sql_state,
+            "08001"
+        );
+        assert_eq!(
+            ConnectionBackend::connect(&mut backend, connect_request(id, "DSN=FAIL", None))
+                .sql_state,
+            "28000"
+        );
     }
 
     #[test]
     fn rejects_unknown_connections() {
         let mut backend = backend();
-        assert_eq!(backend.connect(99, "DSN=mock", None).sql_state, "HY000");
-        assert_eq!(backend.disconnect(99).sql_state, "08003");
+        assert_eq!(
+            ConnectionBackend::connect(&mut backend, connect_request(99, "DSN=mock", None))
+                .sql_state,
+            "HY000"
+        );
+        assert_eq!(
+            ConnectionBackend::disconnect(&mut backend, DisconnectRequest { connection_id: 99 })
+                .sql_state,
+            "08003"
+        );
     }
 
     #[test]
     fn validates_environment_attributes() {
         let mut backend = backend();
-        assert!(backend.set_env_attr(SQL_ATTR_ODBC_VERSION, 3).success);
+        assert!(
+            EnvironmentBackend::set_env_attr(
+                &mut backend,
+                SetEnvAttrRequest {
+                    attribute: SQL_ATTR_ODBC_VERSION,
+                    value: 3,
+                },
+            )
+            .success
+        );
         assert_eq!(
-            backend.set_env_attr(SQL_ATTR_ODBC_VERSION, 99).sql_state,
+            EnvironmentBackend::set_env_attr(
+                &mut backend,
+                SetEnvAttrRequest {
+                    attribute: SQL_ATTR_ODBC_VERSION,
+                    value: 99,
+                },
+            )
+            .sql_state,
             "HY024"
         );
-        assert_eq!(backend.set_env_attr(1234, 3).sql_state, "HY092");
+        assert_eq!(
+            EnvironmentBackend::set_env_attr(
+                &mut backend,
+                SetEnvAttrRequest {
+                    attribute: 1234,
+                    value: 3,
+                },
+            )
+            .sql_state,
+            "HY092"
+        );
     }
 
     #[test]
     fn free_cursor_and_free_stmt_release_the_cursor() {
         let (mut backend, id) = connected();
+        assert!(run_exec_direct(&mut backend, direct(id, 1, CUSTOMER_TYPES_SQL)).success);
         assert!(
-            backend
-                .exec_direct(id, 1, CUSTOMER_TYPES_SQL, &[], 0)
-                .success
+            StatementBackend::free_cursor(
+                &mut backend,
+                FreeCursorRequest {
+                    connection_id: id,
+                    statement_id: 1,
+                }
+            )
+            .success
         );
-        assert!(backend.free_cursor(id, 1).success);
-        assert_eq!(backend.fetch(id, 1, 0).sql_state, "HYC00");
-        assert!(backend.free_stmt(id, 1).success);
-        assert_eq!(backend.fetch(id, 1, 0).sql_state, "HYC00");
+        assert_eq!(
+            run_fetch(&mut backend, fetch_request(id, 1)).sql_state,
+            "HYC00"
+        );
+        assert!(
+            StatementBackend::free_stmt(
+                &mut backend,
+                FreeStmtRequest {
+                    connection_id: id,
+                    statement_id: 1,
+                }
+            )
+            .success
+        );
+        assert_eq!(
+            run_fetch(&mut backend, fetch_request(id, 1)).sql_state,
+            "HYC00"
+        );
     }
 
     #[test]
     fn more_results_is_no_data_and_releases_the_cursor() {
         let (mut backend, id) = connected();
-        assert!(
-            backend
-                .exec_direct(id, 1, CUSTOMER_TYPES_SQL, &[], 0)
-                .success
+        assert!(run_exec_direct(&mut backend, direct(id, 1, CUSTOMER_TYPES_SQL)).success);
+        let reply = run_more_results(
+            &mut backend,
+            MoreResultsRequest {
+                connection_id: id,
+                statement_id: 1,
+                ..MoreResultsRequest::default()
+            },
         );
-        let reply = backend.more_results(id, 1, 0);
         assert_eq!(reply.status, OperationStatus::NoData as i32);
-        assert_eq!(backend.fetch(id, 1, 0).sql_state, "HYC00");
+        assert_eq!(
+            run_fetch(&mut backend, fetch_request(id, 1)).sql_state,
+            "HYC00"
+        );
     }
 
     fn oauth2(token: &str, token_type: &str) -> OAuth2Auth {
@@ -1277,7 +1624,7 @@ mod tests {
     fn refresh_auth_accepts_and_replaces_the_held_token() {
         let (mut backend, id) = connected();
 
-        let first = backend.refresh_auth(id, Some(&oauth2("first", "Bearer")));
+        let first = run_refresh_auth(&mut backend, id, Some(&oauth2("first", "Bearer")));
         assert!(first.success);
         assert!(first.sql_state.is_empty());
         assert!(first.error_message.is_empty());
@@ -1290,7 +1637,7 @@ mod tests {
             "first"
         );
 
-        let second = backend.refresh_auth(id, Some(&oauth2("second", "bearer")));
+        let second = run_refresh_auth(&mut backend, id, Some(&oauth2("second", "bearer")));
         assert!(second.success);
         assert_eq!(
             backend
@@ -1307,26 +1654,34 @@ mod tests {
         let (mut backend, id) = connected();
 
         assert_eq!(
-            backend
-                .refresh_auth(99, Some(&oauth2("token", "Bearer")))
-                .sql_state,
+            run_refresh_auth(&mut backend, 99, Some(&oauth2("token", "Bearer"))).sql_state,
             "08003"
         );
-        assert!(backend.disconnect(id).success);
+        assert!(
+            ConnectionBackend::disconnect(&mut backend, DisconnectRequest { connection_id: id })
+                .success
+        );
         assert_eq!(
-            backend
-                .refresh_auth(id, Some(&oauth2("token", "Bearer")))
-                .sql_state,
+            run_refresh_auth(&mut backend, id, Some(&oauth2("token", "Bearer"))).sql_state,
             "08003"
         );
 
-        let other = backend.alloc_connect().connection_id;
-        assert!(backend.connect(other, "DSN=mock", None).success);
-        assert!(backend.free_connect(other).success);
+        let other = ConnectionBackend::alloc_connect(&mut backend).connection_id;
+        assert!(
+            ConnectionBackend::connect(&mut backend, connect_request(other, "DSN=mock", None))
+                .success
+        );
+        assert!(
+            ConnectionBackend::free_connect(
+                &mut backend,
+                FreeConnectRequest {
+                    connection_id: other
+                }
+            )
+            .success
+        );
         assert_eq!(
-            backend
-                .refresh_auth(other, Some(&oauth2("token", "Bearer")))
-                .sql_state,
+            run_refresh_auth(&mut backend, other, Some(&oauth2("token", "Bearer"))).sql_state,
             "08003"
         );
     }
@@ -1334,11 +1689,7 @@ mod tests {
     #[test]
     fn refresh_auth_rejects_malformed_material_and_keeps_the_held_token() {
         let (mut backend, id) = connected();
-        assert!(
-            backend
-                .refresh_auth(id, Some(&oauth2("kept", "Bearer")))
-                .success
-        );
+        assert!(run_refresh_auth(&mut backend, id, Some(&oauth2("kept", "Bearer"))).success);
 
         for malformed in [
             None,
@@ -1346,7 +1697,7 @@ mod tests {
             Some(oauth2("replacement", "")),
             Some(oauth2("replacement", "Basic")),
         ] {
-            let reply = backend.refresh_auth(id, malformed.as_ref());
+            let reply = run_refresh_auth(&mut backend, id, malformed.as_ref());
             assert!(!reply.success);
             assert_eq!(reply.sql_state, "HY000");
             assert_eq!(
@@ -1363,11 +1714,7 @@ mod tests {
     #[test]
     fn disconnect_drops_and_zeroizes_the_held_token() {
         let (mut backend, id) = connected();
-        assert!(
-            backend
-                .refresh_auth(id, Some(&oauth2("first", "Bearer")))
-                .success
-        );
+        assert!(run_refresh_auth(&mut backend, id, Some(&oauth2("first", "Bearer"))).success);
 
         let probe = Arc::new(AtomicBool::new(false));
         backend
@@ -1376,7 +1723,10 @@ mod tests {
             .expect("a held token")
             .zeroize_probe = Some(Arc::clone(&probe));
 
-        assert!(backend.disconnect(id).success);
+        assert!(
+            ConnectionBackend::disconnect(&mut backend, DisconnectRequest { connection_id: id },)
+                .success
+        );
         assert!(probe.load(Ordering::SeqCst), "the held token is zeroized");
         assert!(!backend.tokens.contains_key(&id));
     }
@@ -1384,11 +1734,7 @@ mod tests {
     #[test]
     fn free_connect_drops_and_zeroizes_the_held_token() {
         let (mut backend, id) = connected();
-        assert!(
-            backend
-                .refresh_auth(id, Some(&oauth2("first", "Bearer")))
-                .success
-        );
+        assert!(run_refresh_auth(&mut backend, id, Some(&oauth2("first", "Bearer"))).success);
 
         let probe = Arc::new(AtomicBool::new(false));
         backend
@@ -1397,7 +1743,13 @@ mod tests {
             .expect("a held token")
             .zeroize_probe = Some(Arc::clone(&probe));
 
-        assert!(backend.free_connect(id).success);
+        assert!(
+            ConnectionBackend::free_connect(
+                &mut backend,
+                FreeConnectRequest { connection_id: id },
+            )
+            .success
+        );
         assert!(probe.load(Ordering::SeqCst), "the held token is zeroized");
         assert!(!backend.tokens.contains_key(&id));
     }
@@ -1405,11 +1757,7 @@ mod tests {
     #[test]
     fn a_replaced_token_is_zeroized() {
         let (mut backend, id) = connected();
-        assert!(
-            backend
-                .refresh_auth(id, Some(&oauth2("first", "Bearer")))
-                .success
-        );
+        assert!(run_refresh_auth(&mut backend, id, Some(&oauth2("first", "Bearer"))).success);
 
         let probe = Arc::new(AtomicBool::new(false));
         backend
@@ -1418,11 +1766,7 @@ mod tests {
             .expect("a held token")
             .zeroize_probe = Some(Arc::clone(&probe));
 
-        assert!(
-            backend
-                .refresh_auth(id, Some(&oauth2("second", "Bearer")))
-                .success
-        );
+        assert!(run_refresh_auth(&mut backend, id, Some(&oauth2("second", "Bearer"))).success);
         assert!(
             probe.load(Ordering::SeqCst),
             "the previous copy is zeroized"
@@ -1440,18 +1784,13 @@ mod tests {
     #[test]
     fn free_env_drops_every_held_token() {
         let (mut backend, first) = connected();
+        assert!(run_refresh_auth(&mut backend, first, Some(&oauth2("first", "Bearer"))).success);
+        let second = ConnectionBackend::alloc_connect(&mut backend).connection_id;
         assert!(
-            backend
-                .refresh_auth(first, Some(&oauth2("first", "Bearer")))
+            ConnectionBackend::connect(&mut backend, connect_request(second, "DSN=mock", None))
                 .success
         );
-        let second = backend.alloc_connect().connection_id;
-        assert!(backend.connect(second, "DSN=mock", None).success);
-        assert!(
-            backend
-                .refresh_auth(second, Some(&oauth2("second", "Bearer")))
-                .success
-        );
+        assert!(run_refresh_auth(&mut backend, second, Some(&oauth2("second", "Bearer"))).success);
 
         let first_probe = Arc::new(AtomicBool::new(false));
         let second_probe = Arc::new(AtomicBool::new(false));
@@ -1466,7 +1805,7 @@ mod tests {
             .expect("a held token")
             .zeroize_probe = Some(Arc::clone(&second_probe));
 
-        backend.free_env();
+        EnvironmentBackend::free_env(&mut backend);
         assert!(backend.tokens.is_empty());
         assert!(first_probe.load(Ordering::SeqCst));
         assert!(second_probe.load(Ordering::SeqCst));
@@ -1531,9 +1870,13 @@ mod tests {
             customers,
             orders: Vec::new(),
         });
-        let connection_id = backend.alloc_connect().connection_id;
+        let connection_id = ConnectionBackend::alloc_connect(&mut backend).connection_id;
         assert!(
-            backend.connect(connection_id, "DSN=mock", None).success,
+            ConnectionBackend::connect(
+                &mut backend,
+                connect_request(connection_id, "DSN=mock", None)
+            )
+            .success,
             "the synthetic connection opens"
         );
         (backend, connection_id)
@@ -1553,8 +1896,8 @@ mod tests {
         let (mut backend, id) = connected_large();
 
         let token = CountingCancel::new(5);
-        backend.set_cancel(token.flag());
-        let reply = backend.exec_direct(id, 1, CUSTOMER_TYPES_SQL, &[], 1000);
+        let reply =
+            backend.exec_direct_cancellable(&direct(id, 1, CUSTOMER_TYPES_SQL), &token.flag());
         assert_cancelled(&reply);
         assert!(
             token.observations() <= 6,
@@ -1566,9 +1909,9 @@ mod tests {
     fn untripped_token_returns_the_normal_page() {
         let (mut backend, id) = connected_large();
         let token = CountingCancel::new(usize::MAX);
-        backend.set_cancel(token.flag());
 
-        let reply = backend.exec_direct(id, 1, CUSTOMER_TYPES_SQL, &[], 1000);
+        let reply =
+            backend.exec_direct_cancellable(&direct(id, 1, CUSTOMER_TYPES_SQL), &token.flag());
         assert!(reply.success);
         assert!(reply.result.is_some());
         let page: Page = reply.page.expect("the normal page");
@@ -1603,7 +1946,7 @@ mod tests {
         let mut pages = vec![first];
         let mut types = data_types(&pages[0]);
         while pages.last().expect("a page").has_more {
-            let reply = backend.fetch(id, statement, 0);
+            let reply = run_fetch(backend, fetch_request(id, statement));
             assert!(reply.success, "{}", reply.error_message);
             let page = reply.page.expect("a continuation page");
             types.extend(data_types(&page));
@@ -1615,7 +1958,7 @@ mod tests {
     #[test]
     fn get_type_info_odbc3_table_and_filtering() {
         let (mut backend, id) = connected();
-        let reply = backend.get_type_info(id, 1, 0, 0);
+        let reply = run_get_type_info(&mut backend, type_info_request(id, 1, 0, 0));
         assert!(reply.success, "{}", reply.error_message);
         let result = reply.result.expect("result metadata");
         assert_eq!(result.columns.len(), 19);
@@ -1655,14 +1998,14 @@ mod tests {
         assert!(first[17].value.is_none(), "NUM_PREC_RADIX is NULL");
         assert!(first[18].value.is_none(), "INTERVAL_PRECISION is NULL");
 
-        let integer = backend.get_type_info(id, 2, 4, 0);
+        let integer = run_get_type_info(&mut backend, type_info_request(id, 2, 4, 0));
         assert!(integer.success);
         let page = integer.page.expect("the integer row");
         assert_eq!(page.rows.len(), 1);
         assert!(!page.has_more);
         assert_eq!(text_cell(&page.rows[0].cells[0]), "integer");
 
-        let unsupported = backend.get_type_info(id, 3, -11, 0);
+        let unsupported = run_get_type_info(&mut backend, type_info_request(id, 3, -11, 0));
         assert!(unsupported.success);
         let result = unsupported.result.expect("empty result metadata");
         assert_eq!(result.columns.len(), 19);
@@ -1670,11 +2013,11 @@ mod tests {
         assert!(page.rows.is_empty());
         assert_eq!(page.row_count, 0);
 
-        let invalid = backend.get_type_info(id, 4, 9999, 0);
+        let invalid = run_get_type_info(&mut backend, type_info_request(id, 4, 9999, 0));
         assert!(!invalid.success);
         assert_eq!(invalid.sql_state, "HY004");
 
-        let disconnected = backend.get_type_info(999, 5, 0, 0);
+        let disconnected = run_get_type_info(&mut backend, type_info_request(999, 5, 0, 0));
         assert!(!disconnected.success);
         assert_eq!(disconnected.sql_state, "08003");
     }
@@ -1682,8 +2025,17 @@ mod tests {
     #[test]
     fn get_type_info_odbc2_family() {
         let (mut backend, id) = connected();
-        assert!(backend.set_env_attr(SQL_ATTR_ODBC_VERSION, 2).success);
-        let reply = backend.get_type_info(id, 1, 0, 0);
+        assert!(
+            EnvironmentBackend::set_env_attr(
+                &mut backend,
+                SetEnvAttrRequest {
+                    attribute: SQL_ATTR_ODBC_VERSION,
+                    value: 2,
+                },
+            )
+            .success
+        );
+        let reply = run_get_type_info(&mut backend, type_info_request(id, 1, 0, 0));
         assert!(reply.success, "{}", reply.error_message);
         let page = reply.page.expect("the ODBC 2.x page");
         let (pages, types) = collect_type_info_pages(&mut backend, id, 1, page);
@@ -1705,7 +2057,7 @@ mod tests {
     #[test]
     fn get_type_info_static_bookmarks_and_state() {
         let (mut backend, id) = connected();
-        let reply = backend.get_type_info(id, 1, 0, 4);
+        let reply = run_get_type_info(&mut backend, type_info_request(id, 1, 0, 4));
         assert!(reply.success, "{}", reply.error_message);
         let page = reply.page.expect("the first page");
         assert_eq!(page.first_row, 1);
@@ -1717,7 +2069,16 @@ mod tests {
             vec![1, 2]
         );
 
-        let bookmarked = backend.fetch_at(id, 1, 2, 0, 3, 0);
+        let bookmarked = run_fetch(
+            &mut backend,
+            FetchRequest {
+                connection_id: id,
+                statement_id: 1,
+                max_rows: 2,
+                bookmark: 3,
+                ..FetchRequest::default()
+            },
+        );
         assert!(bookmarked.success, "{}", bookmarked.error_message);
         let page = bookmarked.page.expect("the bookmarked page");
         assert_eq!(page.first_row, 3);
@@ -1728,14 +2089,23 @@ mod tests {
             vec![3, 4]
         );
 
-        let invalid = backend.fetch_at(id, 1, 2, 0, 99, 0);
+        let invalid = run_fetch(
+            &mut backend,
+            FetchRequest {
+                connection_id: id,
+                statement_id: 1,
+                max_rows: 2,
+                bookmark: 99,
+                ..FetchRequest::default()
+            },
+        );
         assert!(!invalid.success);
         assert_eq!(invalid.sql_state, "HY111");
 
         // A successful type-info call clears the prepared marker.
-        assert!(backend.prepare(id, 2, "select ?").success);
-        assert!(backend.get_type_info(id, 2, 0, 0).success);
-        let describe = backend.describe_param(id, 2, 1);
+        assert!(run_prepare(&mut backend, prepare_request(id, 2, "select ?")).success);
+        assert!(run_get_type_info(&mut backend, type_info_request(id, 2, 0, 0)).success);
+        let describe = run_describe_param(&mut backend, describe_request(id, 2, 1));
         assert!(!describe.success);
         assert_eq!(describe.sql_state, "HY010");
     }

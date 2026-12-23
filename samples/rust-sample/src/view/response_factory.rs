@@ -1,11 +1,8 @@
 use flex_odbc_proto::{
-    AttributeResponse, AuthConfigResponse, AuthMethod, CancelResponse, DescribeParamResponse,
-    Diagnostic, GetInfoResponse, HelloResponse, OperationResponse, OperationStatus, Page,
-    ParameterMetadata, RefreshAuthResponse, Response, Result as ResultMeta, get_info_response,
-    response,
+    AttributeResponse, AuthConfigResponse, AuthMethod, DescribeParamResponse, Diagnostic,
+    GetInfoResponse, OperationResponse, OperationStatus, Page, ParameterMetadata,
+    RefreshAuthResponse, Result as ResultMeta, get_info_response,
 };
-
-use crate::PROTOCOL_VERSION;
 
 /// The sidecar-attributed calls the reduced starter does not implement
 /// (ADR 0015). Every name is a pure sidecar forward; a host-local or
@@ -131,14 +128,6 @@ impl ResponseFactory {
         Self::failure("HY008", "the operation was cancelled")
     }
 
-    pub fn response(request_id: u64, body: response::Body) -> Response {
-        Response {
-            protocol_version: PROTOCOL_VERSION,
-            request_id,
-            body: Some(body),
-        }
-    }
-
     pub fn info_text(text: &str) -> GetInfoResponse {
         GetInfoResponse {
             success: true,
@@ -159,10 +148,6 @@ impl ResponseFactory {
         }
     }
 
-    pub fn info_response(request_id: u64, info: GetInfoResponse) -> Response {
-        Self::response(request_id, response::Body::GetInfo(info))
-    }
-
     /// A failed `describe_param` reply: no prepared statement (`HY010`), an
     /// out-of-range parameter (`07009`), or a backend that cannot describe
     /// parameters (`HYC00`).
@@ -174,10 +159,6 @@ impl ResponseFactory {
             parameter: None,
             diagnostics: Vec::new(),
         }
-    }
-
-    pub fn describe_param_response(request_id: u64, parameter: DescribeParamResponse) -> Response {
-        Self::response(request_id, response::Body::DescribeParam(parameter))
     }
 
     /// A successful `describe_param` reply with one parameter record.
@@ -213,62 +194,6 @@ impl ResponseFactory {
         }
     }
 
-    pub fn attribute_response(request_id: u64, reply: AttributeResponse) -> Response {
-        Self::response(request_id, response::Body::Attribute(reply))
-    }
-
-    pub fn hello(implementation: &str) -> HelloResponse {
-        HelloResponse {
-            version: PROTOCOL_VERSION,
-            implementation: implementation.to_owned(),
-            // The backend observes the SDK's per-call token between rows and
-            // stops a cancelled scan with HY008 (ADR 0002).
-            supports_cancel: true,
-            // The sample validates received material and answers auth_config.
-            supports_auth_material: true,
-            supports_auth_config: true,
-            // The CSV sample retains rows per statement and can serve a static
-            // snapshot, with its 1-based row positions as bookmarks.
-            supports_static_cursor: true,
-            supports_bookmarks: true,
-            // The backend holds and replaces one access token per connection.
-            supports_auth_refresh: true,
-            // The backend returns output values for output-capable bindings.
-            supports_output_parameters: true,
-            // The CSV backend acknowledges the integrated marker; it does not
-            // run real SSPI (ADR 0011 decision 2).
-            supports_integrated_auth: true,
-            // The CSV backend acknowledges the certificate marker; it loads no
-            // real store, file, or TLS client certificate.
-            supports_certificate_auth: true,
-            // The CSV backend can update, delete, and refresh a snapshot row.
-            supports_set_pos: true,
-            // The sample does not serve schema enumeration (ADR 0019).
-            supports_enumeration: false,
-            // The CSV backend accepts and emits the 128-bit decimal wire form.
-            supports_wide_decimal: true,
-            // The sample stays on the host-normalized path (ADR 0022 §8).
-            supports_raw_sql: false,
-            // The CSV backend serves its own SQL type catalog (ADR 0026).
-            supports_type_info: true,
-            // The CSV backend does not answer SQL_TXN_CAPABLE (ADR 0027).
-            supports_txn_capable: false,
-            // The sample does not advertise SQLGetInfo capability values
-            // (ADR 0028 Slice 2 adopts).
-            supports_get_info_advertisement: false,
-            supports_parameter_arrays: false,
-            // The CSV backend does not implement transaction control (ADR 0036).
-            supports_transactions: false,
-            // The CSV backend has no database user to report (ADR 0037).
-            supports_user_name: false,
-            get_info_values: Vec::new(),
-            unimplemented_functions: UNIMPLEMENTED_FUNCTIONS
-                .iter()
-                .map(|function| (*function).to_owned())
-                .collect(),
-        }
-    }
-
     /// The sample's auth configuration: anonymous, Basic, integrated, and
     /// certificate.
     pub fn auth_config() -> AuthConfigResponse {
@@ -286,10 +211,6 @@ impl ResponseFactory {
             oauth2: None,
             diagnostics: Vec::new(),
         }
-    }
-
-    pub fn auth_config_response(request_id: u64, reply: AuthConfigResponse) -> Response {
-        Self::response(request_id, response::Body::AuthConfig(reply))
     }
 
     /// A successful access-token replacement.
@@ -311,26 +232,6 @@ impl ResponseFactory {
             error_message: message.to_owned(),
             diagnostics: Vec::new(),
         }
-    }
-
-    pub fn refresh_auth_response(request_id: u64, reply: RefreshAuthResponse) -> Response {
-        Self::response(request_id, response::Body::RefreshAuth(reply))
-    }
-
-    /// A refusal for a `CancelRequest` that arrived despite the handshake
-    /// advertising no support.
-    pub fn cancel(request_id: u64, target_request_id: u64) -> Response {
-        Self::response(
-            request_id,
-            response::Body::Cancel(CancelResponse {
-                target_request_id,
-                accepted: false,
-                success: false,
-                sql_state: "HYC00".to_owned(),
-                error_message: "the sidecar does not support cancellation".to_owned(),
-                diagnostics: Vec::new(),
-            }),
-        )
     }
 }
 

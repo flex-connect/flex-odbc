@@ -557,9 +557,17 @@ the next call. Recovery is a new environment after the material is fixed.
 
 ## Server side
 
-The Rust server SDK is `crates/flex-odbc-server`, built unconditionally. The C#
-and Java samples implement the same server contract (Kestrel/ASP.NET Core gRPC
-and Netty) and run a gRPC server by default. The Rust sample is shown here:
+The Rust server SDK is `crates/flex-odbc-server`, built unconditionally. On top
+of the `SessionHandler`/`SessionFactory` server contract it provides the
+capability traits (`EnvironmentBackend`, `ConnectionBackend`,
+`StatementBackend`, and the optional capability traits) and the typed `Router`
+(`RouterBuilder`, `Capabilities`, `Shared`, and `RouterSessionFactory`). A
+`Router` implements `SessionHandler` and answers the envelope, capability
+gaps, hello derivation, and dispatch; an application implements the capability
+traits and returns a `Router` from its `SessionFactory::create` (or uses
+`RouterSessionFactory`). The C# and Java samples implement the same server
+contract (Kestrel/ASP.NET Core gRPC and Netty) and run a gRPC server by
+default. The Rust sample is shown here:
 
 ```text
 rust-sidecar --tls-cert <PEM> --tls-key <PEM>
@@ -596,7 +604,9 @@ The server SDK's idle policy closes a channel after `DEFAULT_IDLE_TIMEOUT`
 (300 seconds) with no activity. A connected connection counts as activity: the
 close requires no call in flight and no connection under the channel's session
 connected, so a channel with an open connection stays live until the last
-connection disconnects. `--idle-timeout-ms 0` disables the idle close.
+connection disconnects. The Router reports the count through
+`ConnectionBackend::connected_count` (`Router::connected_count` delegates to
+it). `--idle-timeout-ms 0` disables the idle close.
 
 ## Timeouts, cancellation, and session fate
 
