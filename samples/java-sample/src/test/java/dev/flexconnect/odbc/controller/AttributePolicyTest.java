@@ -115,8 +115,21 @@ class AttributePolicyTest {
         assertEquals("HYC00", reply.getSqlState());
         assertEquals(0L, get(backend, connectionId, SQL_ATTR_ENABLE_AUTO_IPD).getInteger());
 
+        assertEquals(0L, get(backend, connectionId, SQL_ATTR_METADATA_ID).getInteger());
+        assertTrue(set(backend, connectionId, SQL_ATTR_METADATA_ID, 1).getSuccess());
+        assertEquals(1L, get(backend, connectionId, SQL_ATTR_METADATA_ID).getInteger());
+        reply = set(backend, connectionId, SQL_ATTR_METADATA_ID, 2);
+        assertFalse(reply.getSuccess());
+        assertEquals("HY024", reply.getSqlState());
+        assertEquals(1L, get(backend, connectionId, SQL_ATTR_METADATA_ID).getInteger());
+        reply = set(backend, connectionId, SQL_ATTR_METADATA_ID, -1);
+        assertFalse(reply.getSuccess());
+        assertEquals("HY024", reply.getSqlState());
+        assertEquals(1L, get(backend, connectionId, SQL_ATTR_METADATA_ID).getInteger());
+        assertTrue(set(backend, connectionId, SQL_ATTR_METADATA_ID, 0).getSuccess());
+        assertEquals(0L, get(backend, connectionId, SQL_ATTR_METADATA_ID).getInteger());
+
         int[] forwarded = {
-            SQL_ATTR_METADATA_ID,
             SQL_ATTR_MAX_LENGTH,
             SQL_ATTR_SIMULATE_CURSOR,
             SQL_ATTR_PARAM_BIND_OFFSET_PTR,
@@ -171,7 +184,47 @@ class AttributePolicyTest {
         H2Backend backend = connected.backend();
         long connectionId = connected.connectionId();
         assertTrue(set(backend, connectionId, SQL_ATTR_NOSCAN, 1).getSuccess());
+        assertTrue(set(backend, connectionId, SQL_ATTR_METADATA_ID, 1).getSuccess());
         assertTrue(backend.freeStmt(connectionId, 1).getSuccess());
         assertEquals(0L, get(backend, connectionId, SQL_ATTR_NOSCAN).getInteger());
+        assertEquals(0L, get(backend, connectionId, SQL_ATTR_METADATA_ID).getInteger());
+    }
+
+    @Test
+    void metadataIdStatementScopeInheritsAndOverridesConnection() {
+        Connected connected = connectedBackend();
+        H2Backend backend = connected.backend();
+        long connectionId = connected.connectionId();
+
+        assertTrue(backend.setConnectionAttribute(
+            connectionId, SQL_ATTR_METADATA_ID, 1L, null).getSuccess());
+        assertEquals(1L, get(backend, connectionId, SQL_ATTR_METADATA_ID).getInteger());
+
+        assertTrue(set(backend, connectionId, SQL_ATTR_METADATA_ID, 0).getSuccess());
+        assertEquals(0L, get(backend, connectionId, SQL_ATTR_METADATA_ID).getInteger());
+        assertTrue(backend.setConnectionAttribute(
+            connectionId, SQL_ATTR_METADATA_ID, 0L, null).getSuccess());
+        assertEquals(0L, get(backend, connectionId, SQL_ATTR_METADATA_ID).getInteger());
+
+        assertTrue(set(backend, connectionId, SQL_ATTR_METADATA_ID, 1).getSuccess());
+        assertTrue(backend.setConnectionAttribute(
+            connectionId, SQL_ATTR_METADATA_ID, 0L, null).getSuccess());
+        assertEquals(1L, get(backend, connectionId, SQL_ATTR_METADATA_ID).getInteger());
+
+        // A second statement inherits the connection's current value.
+        backend.freeStmt(connectionId, 1);
+        assertTrue(backend.setConnectionAttribute(
+            connectionId, SQL_ATTR_METADATA_ID, 1L, null).getSuccess());
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(24)
+            .setGetAttribute(GetAttributeRequest.newBuilder()
+                .setScope(AttributeScope.ATTRIBUTE_SCOPE_STATEMENT)
+                .setConnectionId(connectionId)
+                .setStatementId(2)
+                .setAttribute(SQL_ATTR_METADATA_ID))
+            .build();
+        assertEquals(1L, RequestRouter.route(request, backend)
+            .response().getAttribute().getInteger());
     }
 }

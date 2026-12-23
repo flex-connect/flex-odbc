@@ -64,9 +64,13 @@ pub(crate) fn set_attribute_value(
             1 => AttributeOutcome::Failed("HYC00", "automatic IPD population is not implemented"),
             _ => AttributeOutcome::Failed("HY024", "invalid SQL_ATTR_ENABLE_AUTO_IPD value"),
         },
-        SQL_ATTR_METADATA_ID => {
-            AttributeOutcome::Failed("HYC00", "metadata identifiers are not implemented")
-        }
+        SQL_ATTR_METADATA_ID => match value {
+            SQL_METADATA_ID_OFF | SQL_METADATA_ID_ON => {
+                store.insert(attribute, value);
+                AttributeOutcome::Ok(None)
+            }
+            _ => AttributeOutcome::Failed("HY024", "invalid SQL_ATTR_METADATA_ID value"),
+        },
         SQL_ATTR_MAX_LENGTH => {
             AttributeOutcome::Failed("HYC00", "SQL_ATTR_MAX_LENGTH is not implemented")
         }
@@ -88,7 +92,13 @@ pub(crate) fn set_attribute_value(
 }
 
 /// Apply the forwarded get policy to one stored statement attribute.
-pub(crate) fn get_attribute_value(store: &HashMap<i32, u64>, attribute: i32) -> AttributeOutcome {
+/// `connection_metadata_id` is the connection's stored `SQL_ATTR_METADATA_ID`
+/// value, which a statement with no statement-level override inherits.
+pub(crate) fn get_attribute_value(
+    store: &HashMap<i32, u64>,
+    attribute: i32,
+    connection_metadata_id: u64,
+) -> AttributeOutcome {
     match attribute {
         SQL_ATTR_NOSCAN => AttributeOutcome::Ok(Some(
             store.get(&attribute).copied().unwrap_or(SQL_NOSCAN_OFF),
@@ -98,9 +108,12 @@ pub(crate) fn get_attribute_value(store: &HashMap<i32, u64>, attribute: i32) -> 
         }
         SQL_ATTR_ASYNC_ENABLE => AttributeOutcome::Ok(Some(SQL_ASYNC_ENABLE_OFF)),
         SQL_ATTR_KEYSET_SIZE | SQL_ATTR_ENABLE_AUTO_IPD => AttributeOutcome::Ok(Some(0)),
-        SQL_ATTR_METADATA_ID => {
-            AttributeOutcome::Failed("HYC00", "metadata identifiers are not implemented")
-        }
+        SQL_ATTR_METADATA_ID => AttributeOutcome::Ok(Some(
+            store
+                .get(&attribute)
+                .copied()
+                .unwrap_or(connection_metadata_id),
+        )),
         SQL_ATTR_MAX_LENGTH => {
             AttributeOutcome::Failed("HYC00", "SQL_ATTR_MAX_LENGTH is not implemented")
         }
@@ -334,9 +347,13 @@ pub(crate) fn set_connection_attribute_value(
             "HY092",
             "invalid attribute/option identifier: the attribute is read-only",
         ),
-        SQL_ATTR_METADATA_ID => {
-            ConnectionAttributeOutcome::Failed("HYC00", "metadata identifiers are not implemented")
-        }
+        SQL_ATTR_METADATA_ID => match integer {
+            SQL_METADATA_ID_OFF | SQL_METADATA_ID_ON => {
+                store.integers.insert(attribute, integer);
+                ConnectionAttributeOutcome::Ok(None)
+            }
+            _ => ConnectionAttributeOutcome::Failed("HY024", "invalid SQL_ATTR_METADATA_ID value"),
+        },
         SQL_ATTR_TRACE
         | SQL_ATTR_TRACEFILE
         | SQL_ATTR_TRANSLATE_LIB
@@ -388,9 +405,13 @@ pub(crate) fn get_connection_attribute_value(
         SQL_ATTR_ASYNC_ENABLE => integer(SQL_ASYNC_ENABLE_OFF),
         SQL_ATTR_DISCONNECT_BEHAVIOR => integer(SQL_DRIVER_NOPROMPT),
         SQL_ATTR_AUTO_IPD => integer(0),
-        SQL_ATTR_METADATA_ID => {
-            ConnectionAttributeOutcome::Failed("HYC00", "metadata identifiers are not implemented")
-        }
+        SQL_ATTR_METADATA_ID => integer(
+            store
+                .integers
+                .get(&attribute)
+                .copied()
+                .unwrap_or(SQL_METADATA_ID_OFF),
+        ),
         SQL_ATTR_TRACE
         | SQL_ATTR_TRACEFILE
         | SQL_ATTR_TRANSLATE_LIB
@@ -504,12 +525,17 @@ pub(crate) fn get_attribute_reply(
             .unwrap_or_else(|| "mock get_attribute failure".to_owned());
         return attribute_failure(request_id, &state, &message);
     }
+    let connection_metadata = session
+        .connection_attributes
+        .get(&get.connection_id)
+        .and_then(|connection| connection.integers.get(&SQL_ATTR_METADATA_ID).copied())
+        .unwrap_or(SQL_METADATA_ID_OFF);
     let store = session
         .statement_attributes
         .get(&(get.connection_id, get.statement_id));
     let empty = HashMap::new();
     let store = store.unwrap_or(&empty);
-    match get_attribute_value(store, get.attribute) {
+    match get_attribute_value(store, get.attribute, connection_metadata) {
         AttributeOutcome::Ok(value) => attribute_success(request_id, value),
         AttributeOutcome::Substituted(value) => attribute_warning(request_id, value),
         AttributeOutcome::Failed(state, message) => attribute_failure(request_id, state, message),
@@ -603,4 +629,207 @@ pub(crate) fn end_tran_reply(
         store.in_transaction = false;
     }
     operation(request_id, true, "", "", end_tran.connection_id, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn statement_metadata_id_policy_defaults_and_values() {
+        let mut store = HashMap::new();
+        assert!(matches!(
+            get_attribute_value(&store, SQL_ATTR_METADATA_ID, SQL_METADATA_ID_OFF),
+            AttributeOutcome::Ok(Some(SQL_METADATA_ID_OFF))
+        ));
+        assert!(matches!(
+            set_attribute_value(&mut store, SQL_ATTR_METADATA_ID, SQL_METADATA_ID_ON),
+            AttributeOutcome::Ok(None)
+        ));
+        assert_eq!(store.get(&SQL_ATTR_METADATA_ID), Some(&SQL_METADATA_ID_ON));
+        assert!(matches!(
+            get_attribute_value(&store, SQL_ATTR_METADATA_ID, SQL_METADATA_ID_OFF),
+            AttributeOutcome::Ok(Some(SQL_METADATA_ID_ON))
+        ));
+        assert!(matches!(
+            set_attribute_value(&mut store, SQL_ATTR_METADATA_ID, 2),
+            AttributeOutcome::Failed("HY024", _)
+        ));
+        assert_eq!(store.get(&SQL_ATTR_METADATA_ID), Some(&SQL_METADATA_ID_ON));
+        assert!(matches!(
+            set_attribute_value(&mut store, SQL_ATTR_METADATA_ID, u64::MAX),
+            AttributeOutcome::Failed("HY024", _)
+        ));
+        assert_eq!(store.get(&SQL_ATTR_METADATA_ID), Some(&SQL_METADATA_ID_ON));
+        assert!(matches!(
+            set_attribute_value(&mut store, SQL_ATTR_METADATA_ID, SQL_METADATA_ID_OFF),
+            AttributeOutcome::Ok(None)
+        ));
+        assert_eq!(store.get(&SQL_ATTR_METADATA_ID), Some(&SQL_METADATA_ID_OFF));
+    }
+
+    #[test]
+    fn statement_metadata_id_get_inherits_connection_value() {
+        let store = HashMap::new();
+        assert!(matches!(
+            get_attribute_value(&store, SQL_ATTR_METADATA_ID, SQL_METADATA_ID_ON),
+            AttributeOutcome::Ok(Some(SQL_METADATA_ID_ON))
+        ));
+        let mut store = HashMap::new();
+        assert!(matches!(
+            set_attribute_value(&mut store, SQL_ATTR_METADATA_ID, SQL_METADATA_ID_OFF),
+            AttributeOutcome::Ok(None)
+        ));
+        assert!(matches!(
+            get_attribute_value(&store, SQL_ATTR_METADATA_ID, SQL_METADATA_ID_ON),
+            AttributeOutcome::Ok(Some(SQL_METADATA_ID_OFF))
+        ));
+    }
+
+    #[test]
+    fn connection_metadata_id_policy_defaults_and_values() {
+        let mut store = ConnectionAttributeStore::default();
+        assert!(matches!(
+            get_connection_attribute_value(&store, SQL_ATTR_METADATA_ID),
+            ConnectionAttributeOutcome::Ok(Some(attribute_response::Value::Integer(
+                SQL_METADATA_ID_OFF
+            )))
+        ));
+        assert!(matches!(
+            set_connection_attribute_value(
+                &mut store,
+                SQL_ATTR_METADATA_ID,
+                set_attribute_request::Value::Integer(SQL_METADATA_ID_ON),
+                false,
+            ),
+            ConnectionAttributeOutcome::Ok(None)
+        ));
+        assert!(matches!(
+            get_connection_attribute_value(&store, SQL_ATTR_METADATA_ID),
+            ConnectionAttributeOutcome::Ok(Some(attribute_response::Value::Integer(
+                SQL_METADATA_ID_ON
+            )))
+        ));
+        assert!(matches!(
+            set_connection_attribute_value(
+                &mut store,
+                SQL_ATTR_METADATA_ID,
+                set_attribute_request::Value::Integer(2),
+                false,
+            ),
+            ConnectionAttributeOutcome::Failed("HY024", _)
+        ));
+        assert!(matches!(
+            get_connection_attribute_value(&store, SQL_ATTR_METADATA_ID),
+            ConnectionAttributeOutcome::Ok(Some(attribute_response::Value::Integer(
+                SQL_METADATA_ID_ON
+            )))
+        ));
+        assert!(matches!(
+            set_connection_attribute_value(
+                &mut store,
+                SQL_ATTR_METADATA_ID,
+                set_attribute_request::Value::Integer(u64::MAX),
+                false,
+            ),
+            ConnectionAttributeOutcome::Failed("HY024", _)
+        ));
+        assert!(matches!(
+            set_connection_attribute_value(
+                &mut store,
+                SQL_ATTR_METADATA_ID,
+                set_attribute_request::Value::Text("1".to_owned()),
+                false,
+            ),
+            ConnectionAttributeOutcome::Failed("HY024", _)
+        ));
+        assert!(matches!(
+            set_connection_attribute_value(
+                &mut store,
+                SQL_ATTR_METADATA_ID,
+                set_attribute_request::Value::Integer(SQL_METADATA_ID_OFF),
+                false,
+            ),
+            ConnectionAttributeOutcome::Ok(None)
+        ));
+        assert!(matches!(
+            get_connection_attribute_value(&store, SQL_ATTR_METADATA_ID),
+            ConnectionAttributeOutcome::Ok(Some(attribute_response::Value::Integer(
+                SQL_METADATA_ID_OFF
+            )))
+        ));
+    }
+
+    #[test]
+    fn session_resolves_statement_metadata_id_scope() {
+        let mut session = Session::new();
+        session.connections.insert(1, true);
+        session
+            .connection_attributes
+            .insert(1, ConnectionAttributeStore::default());
+        assert!(!session.effective_metadata_id(1, 1));
+
+        assert!(matches!(
+            set_connection_attribute_value(
+                session
+                    .connection_attributes
+                    .get_mut(&1)
+                    .expect("connection store exists"),
+                SQL_ATTR_METADATA_ID,
+                set_attribute_request::Value::Integer(SQL_METADATA_ID_ON),
+                false,
+            ),
+            ConnectionAttributeOutcome::Ok(None)
+        ));
+        assert!(session.effective_metadata_id(1, 1));
+        assert!(session.effective_metadata_id(1, 2));
+
+        let statement = session.statement_attributes.entry((1, 1)).or_default();
+        assert!(matches!(
+            set_attribute_value(statement, SQL_ATTR_METADATA_ID, SQL_METADATA_ID_OFF),
+            AttributeOutcome::Ok(None)
+        ));
+        assert!(!session.effective_metadata_id(1, 1));
+        assert!(session.effective_metadata_id(1, 2));
+
+        assert!(matches!(
+            set_connection_attribute_value(
+                session
+                    .connection_attributes
+                    .get_mut(&1)
+                    .expect("connection store exists"),
+                SQL_ATTR_METADATA_ID,
+                set_attribute_request::Value::Integer(SQL_METADATA_ID_OFF),
+                false,
+            ),
+            ConnectionAttributeOutcome::Ok(None)
+        ));
+        assert!(!session.effective_metadata_id(1, 1));
+        assert!(!session.effective_metadata_id(1, 2));
+
+        assert!(matches!(
+            set_attribute_value(
+                session.statement_attributes.entry((1, 2)).or_default(),
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON,
+            ),
+            AttributeOutcome::Ok(None)
+        ));
+        assert!(session.effective_metadata_id(1, 2));
+
+        assert!(matches!(
+            set_connection_attribute_value(
+                session
+                    .connection_attributes
+                    .get_mut(&1)
+                    .expect("connection store exists"),
+                SQL_ATTR_METADATA_ID,
+                set_attribute_request::Value::Integer(SQL_METADATA_ID_ON),
+                false,
+            ),
+            ConnectionAttributeOutcome::Ok(None)
+        ));
+        assert!(session.effective_metadata_id(1, 2));
+        assert!(!session.effective_metadata_id(1, 1));
+    }
 }

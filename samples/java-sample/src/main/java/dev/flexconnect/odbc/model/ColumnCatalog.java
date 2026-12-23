@@ -74,8 +74,18 @@ public final class ColumnCatalog {
 
     /** Apply the filters to the sample catalog. */
     public static List<DataRow> rows(ColumnFilters filters) {
-        if (!literalMatches(filters.catalog(), TableCatalog.CATALOG)
-            || !patternMatches(filters.schema(), TableCatalog.SCHEMA)) {
+        return rows(filters, false);
+    }
+
+    /** Apply the filters under the effective {@code SQL_ATTR_METADATA_ID}. */
+    public static List<DataRow> rows(ColumnFilters filters, boolean metadataId) {
+        boolean catalogMatches = metadataId
+                ? TableCatalog.identifierMatches(filters.catalog(), TableCatalog.CATALOG)
+                : literalMatches(filters.catalog(), TableCatalog.CATALOG);
+        boolean schemaMatches = metadataId
+                ? TableCatalog.identifierMatches(filters.schema(), TableCatalog.SCHEMA)
+                : patternMatches(filters.schema(), TableCatalog.SCHEMA);
+        if (!catalogMatches || !schemaMatches) {
             return List.of();
         }
 
@@ -88,8 +98,13 @@ public final class ColumnCatalog {
                 ordinal = 0;
             }
             ordinal++;
-            if (!patternMatches(filters.table(), column.table())
-                || !patternMatches(filters.column(), column.name())) {
+            boolean tableMatches = metadataId
+                    ? TableCatalog.identifierMatches(filters.table(), column.table())
+                    : patternMatches(filters.table(), column.table());
+            boolean columnMatches = metadataId
+                    ? TableCatalog.identifierMatches(filters.column(), column.name())
+                    : patternMatches(filters.column(), column.name());
+            if (!tableMatches || !columnMatches) {
                 continue;
             }
             rows.add(row(column, ordinal));

@@ -386,3 +386,156 @@ fn statement_foreign_keys() {
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }
+
+fn set_metadata_id(stmt: SQLHSTMT, value: isize) -> SQLRETURN {
+    set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, value as SQLPOINTER, 0)
+}
+
+fn fresh_foreign_keys_statement() -> (SidecarConfig, SQLHENV, SQLHDBC, SQLHSTMT) {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+    (config, env, dbc, stmt)
+}
+
+fn free_foreign_keys_statement(_config: SidecarConfig, env: SQLHENV, dbc: SQLHDBC, stmt: SQLHSTMT) {
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+#[test]
+fn foreign_keys_metadata_id_true_identifier_semantics() {
+    let (config, env, dbc, stmt) = fresh_foreign_keys_statement();
+    assert_eq!(set_metadata_id(stmt, 1), SQL_SUCCESS);
+
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::nts(b"FLEX_ODBC_TEST  "),
+            FilterArg::nts(b"DBO  "),
+            FilterArg::nts(b"CUSTOMERS  "),
+            FilterArg::nts(b"FLEX_ODBC_TEST  "),
+            FilterArg::nts(b"DBO  "),
+            FilterArg::nts(b"ORDERS  "),
+        ),
+        SQL_SUCCESS
+    );
+    let rows = read_rows(stmt);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][2].as_deref(), Some("customers"));
+    assert_eq!(rows[0][6].as_deref(), Some("orders"));
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::nts(b"  \"flex_odbc_test\"  "),
+            FilterArg::nts(b"\"dbo\""),
+            FilterArg::nts(b"\"customers\""),
+            FilterArg::nts(b"\"flex_odbc_test\""),
+            FilterArg::nts(b"\"dbo\""),
+            FilterArg::nts(b"\"orders\""),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt).len(), 1);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // A delimited identifier is case-sensitive; wildcards are literal.
+    for (pk_table, fk_table) in [
+        (b"\"CUSTOMERS\"" as &[u8], b"\"orders\"" as &[u8]),
+        (b"\"customers\"", b"\"ORDERS\""),
+        (b"c%", b"orders"),
+        (b"customers", b"order_"),
+    ] {
+        assert_eq!(
+            call(
+                stmt,
+                FilterArg::nts(b"flex_odbc_test"),
+                FilterArg::nts(b"dbo"),
+                FilterArg::nts(pk_table),
+                FilterArg::nts(b"flex_odbc_test"),
+                FilterArg::nts(b"dbo"),
+                FilterArg::nts(fk_table),
+            ),
+            SQL_SUCCESS
+        );
+        assert!(
+            read_rows(stmt).is_empty(),
+            "SQL_TRUE must treat tables literally"
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    }
+
+    // A single null table name is HY009 under SQL_TRUE.
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::null(),
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"orders"),
+        ),
+        SQL_ERROR
+    );
+    expect_state(stmt, "HY009", "SQL_TRUE single null SQLForeignKeys table");
+    // Under SQL_FALSE a single null table is the mode selector.
+    assert_eq!(set_metadata_id(stmt, 0), SQL_SUCCESS);
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::null(),
+            FilterArg::null(),
+            FilterArg::null(),
+            FilterArg::null(),
+            FilterArg::null(),
+            FilterArg::nts(b"orders"),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt).len(), 1);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_foreign_keys_statement(config, env, dbc, stmt);
+}
+
+#[test]
+fn foreign_keys_metadata_id_true_null_identifiers() {
+    let (config, env, dbc, stmt) = fresh_foreign_keys_statement();
+    assert_eq!(set_metadata_id(stmt, 1), SQL_SUCCESS);
+    for missing in 0..6 {
+        let mut args = vec![
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"customers"),
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"orders"),
+        ];
+        args[missing] = FilterArg::null();
+        let [
+            pk_catalog,
+            pk_schema,
+            pk_table,
+            fk_catalog,
+            fk_schema,
+            fk_table,
+        ]: [FilterArg; 6] = args.try_into().expect("six filters");
+        assert_eq!(
+            call(
+                stmt, pk_catalog, pk_schema, pk_table, fk_catalog, fk_schema, fk_table,
+            ),
+            SQL_ERROR,
+            "null identifier {missing}"
+        );
+        expect_state(stmt, "HY009", "SQL_TRUE null SQLForeignKeys identifier");
+    }
+    free_foreign_keys_statement(config, env, dbc, stmt);
+}

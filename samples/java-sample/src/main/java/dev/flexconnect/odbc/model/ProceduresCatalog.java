@@ -40,6 +40,24 @@ public final class ProceduresCatalog {
 
     /** Apply the literal and pattern filters to the sample catalog. */
     public static List<DataRow> rows(ProceduresFilters filters) {
+        return rows(filters, false);
+    }
+
+    /** Apply the filters under the effective {@code SQL_ATTR_METADATA_ID}. */
+    public static List<DataRow> rows(ProceduresFilters filters, boolean metadataId) {
+        if (metadataId) {
+            if (filters.catalog() == null || filters.schema() == null || filters.proc() == null
+                    || !TableCatalog.identifierMatchesAbsent(filters.catalog())) {
+                return List.of();
+            }
+            return SAMPLE_PROCEDURES.stream()
+                .filter(procedure -> TableCatalog.identifierMatches(
+                    filters.schema(), procedure.schema()))
+                .filter(procedure -> TableCatalog.identifierMatches(
+                    filters.proc(), procedure.name()))
+                .map(ProceduresCatalog::row)
+                .toList();
+        }
         // The sample has no catalog, so only a null catalog matches.
         if (filters.catalog() != null) {
             return List.of();

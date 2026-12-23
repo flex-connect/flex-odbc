@@ -35,9 +35,25 @@ public final class PrimaryKeyCatalog {
 
     /** Apply the literal filters to the sample catalog. */
     public static List<DataRow> rows(PrimaryKeyFilters filters) {
-        // The table name is required; a null one selects no key.
-        if (filters.table() == null
-            || !literalMatches(filters.catalog(), TableCatalog.CATALOG)
+        return rows(filters, false);
+    }
+
+    /** Apply the filters under the effective {@code SQL_ATTR_METADATA_ID}. */
+    public static List<DataRow> rows(PrimaryKeyFilters filters, boolean metadataId) {
+        if (filters.table() == null) {
+            return List.of();
+        }
+        if (metadataId) {
+            if (!TableCatalog.identifierMatches(filters.catalog(), TableCatalog.CATALOG)
+                    || !TableCatalog.identifierMatches(filters.schema(), TableCatalog.SCHEMA)) {
+                return List.of();
+            }
+            return SAMPLE_PRIMARY_KEYS.stream()
+                .filter(key -> TableCatalog.identifierMatches(filters.table(), key.table()))
+                .map(PrimaryKeyCatalog::row)
+                .toList();
+        }
+        if (!literalMatches(filters.catalog(), TableCatalog.CATALOG)
             || !literalMatches(filters.schema(), TableCatalog.SCHEMA)) {
             return List.of();
         }

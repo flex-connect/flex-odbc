@@ -50,6 +50,30 @@ public final class ForeignKeyCatalog {
 
     /** Apply the literal filters to the sample catalog. */
     public static List<DataRow> rows(ForeignKeyFilters filters) {
+        return rows(filters, false);
+    }
+
+    /** Apply the filters under the effective {@code SQL_ATTR_METADATA_ID}. */
+    public static List<DataRow> rows(ForeignKeyFilters filters, boolean metadataId) {
+        if (metadataId) {
+            if (filters.pkCatalog() == null
+                    || filters.pkSchema() == null
+                    || filters.pkTable() == null
+                    || filters.fkCatalog() == null
+                    || filters.fkSchema() == null
+                    || filters.fkTable() == null) {
+                return List.of();
+            }
+            if (!TableCatalog.identifierMatches(filters.pkCatalog(), TableCatalog.CATALOG)
+                    || !TableCatalog.identifierMatches(filters.pkSchema(), TableCatalog.SCHEMA)
+                    || !TableCatalog.identifierMatches(filters.pkTable(), SAMPLE.pkTable())
+                    || !TableCatalog.identifierMatches(filters.fkCatalog(), TableCatalog.CATALOG)
+                    || !TableCatalog.identifierMatches(filters.fkSchema(), TableCatalog.SCHEMA)
+                    || !TableCatalog.identifierMatches(filters.fkTable(), SAMPLE.fkTable())) {
+                return List.of();
+            }
+            return List.of(row());
+        }
         if (!literalMatches(filters.pkCatalog(), TableCatalog.CATALOG)
             || !literalMatches(filters.pkSchema(), TableCatalog.SCHEMA)
             || !literalMatches(filters.fkCatalog(), TableCatalog.CATALOG)

@@ -53,13 +53,33 @@ public final class StatisticsCatalog {
 
     /** Apply the literal filters to the sample catalog. */
     public static List<DataRow> rows(StatisticsFilters filters) {
+        return rows(filters, false);
+    }
+
+    /** Apply the filters under the effective {@code SQL_ATTR_METADATA_ID}. */
+    public static List<DataRow> rows(StatisticsFilters filters, boolean metadataId) {
+        if (metadataId) {
+            if (filters.catalog() == null || filters.schema() == null || filters.table() == null
+                    || !TableCatalog.identifierMatchesAbsent(filters.catalog())
+                    || !TableCatalog.identifierMatchesAbsent(filters.schema())) {
+                return List.of();
+            }
+            return rowsFor(
+                filters,
+                statistics -> TableCatalog.identifierMatches(filters.table(), statistics.table()));
+        }
         // The sample has no catalog or schema, so only a null filter matches.
         if (filters.catalog() != null || filters.schema() != null) {
             return List.of();
         }
+        return rowsFor(filters, statistics -> statistics.table().equals(filters.table()));
+    }
+
+    private static List<DataRow> rowsFor(
+            StatisticsFilters filters, java.util.function.Predicate<SampleStatistics> matches) {
         List<DataRow> rows = new ArrayList<>();
         for (SampleStatistics statistics : SAMPLE_STATISTICS) {
-            if (!statistics.table().equals(filters.table())) {
+            if (!matches.test(statistics)) {
                 continue;
             }
             rows.add(tableRow(statistics));

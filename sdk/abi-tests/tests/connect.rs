@@ -5380,6 +5380,69 @@ fn connection_attributes_through_the_dll() {
         assert_eq!(value, SQL_MODE_READ_ONLY as u32);
         assert_eq!(frames("request get_attribute"), get_before + 1);
 
+        // METADATA_ID is stored per connection: default 0, 0/1 round-trip,
+        // HY024 on invalid values, and a 4-byte output width.
+        let mut metadata: u32 = u32::MAX;
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_METADATA_ID,
+                std::ptr::addr_of_mut!(metadata).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(metadata, 0);
+        let set_before = frames("request set_attribute");
+        let get_before = frames("request get_attribute");
+        assert_eq!(
+            set_attr(
+                dbc,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(frames("request set_attribute"), set_before + 1);
+        let mut metadata_width = [0xAAu8; 8];
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_METADATA_ID,
+                metadata_width.as_mut_ptr().cast(),
+                8,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(frames("request get_attribute"), get_before + 1);
+        assert_eq!(&metadata_width[..4], &1u32.to_le_bytes());
+        assert!(metadata_width[4..].iter().all(|byte| *byte == 0xAA));
+        for invalid in [2usize, usize::MAX] {
+            assert_eq!(
+                set_attr(dbc, SQL_ATTR_METADATA_ID, invalid as *mut c_void, 0,),
+                SQL_ERROR
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HY024"
+            );
+            metadata = 0;
+            assert_eq!(
+                get_attr(
+                    dbc,
+                    SQL_ATTR_METADATA_ID,
+                    std::ptr::addr_of_mut!(metadata).cast(),
+                    4,
+                    &mut length,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(metadata, 1, "a rejected value leaves the stored one");
+        }
+
         assert_eq!(
             set_attr(dbc, SQL_ATTR_LOGIN_TIMEOUT, 30usize as *mut c_void, 0),
             SQL_SUCCESS
@@ -5677,9 +5740,9 @@ fn connection_attributes_through_the_dll() {
         assert_eq!(
             set_attr(
                 dbc,
-                SQL_ATTR_METADATA_ID,
-                std::ptr::dangling_mut::<c_void>(),
-                0
+                SQL_ATTR_ASYNC_ENABLE,
+                SQL_ASYNC_ENABLE_ON as *mut c_void,
+                0,
             ),
             SQL_ERROR
         );
@@ -5768,6 +5831,21 @@ fn connection_attributes_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(value, SQL_MODE_READ_ONLY as u32);
+        value = 0;
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_METADATA_ID,
+                std::ptr::addr_of_mut!(value).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            value, 1,
+            "the connection METADATA_ID value survives connect and disconnect"
+        );
 
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);

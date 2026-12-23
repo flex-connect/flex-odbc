@@ -132,7 +132,18 @@ class ConnectionPolicyTest {
         assertEquals("HY092", set(backend, connectionId, SQL_ATTR_AUTO_IPD, 0).getSqlState());
         assertEquals(0L, get(backend, connectionId, SQL_ATTR_AUTO_IPD).getInteger());
 
-        int[] managed = {SQL_ATTR_METADATA_ID, SQL_ATTR_TRACE};
+        assertEquals(0L, get(backend, connectionId, SQL_ATTR_METADATA_ID).getInteger());
+        assertTrue(set(backend, connectionId, SQL_ATTR_METADATA_ID, 1).getSuccess());
+        assertEquals(1L, get(backend, connectionId, SQL_ATTR_METADATA_ID).getInteger());
+        assertEquals(
+                "HY024", set(backend, connectionId, SQL_ATTR_METADATA_ID, 2).getSqlState());
+        assertEquals(
+                "HY024", set(backend, connectionId, SQL_ATTR_METADATA_ID, -1).getSqlState());
+        assertEquals(1L, get(backend, connectionId, SQL_ATTR_METADATA_ID).getInteger());
+        assertTrue(set(backend, connectionId, SQL_ATTR_METADATA_ID, 0).getSuccess());
+        assertEquals(0L, get(backend, connectionId, SQL_ATTR_METADATA_ID).getInteger());
+
+        int[] managed = {SQL_ATTR_TRACE};
         for (int attribute : managed) {
             assertEquals("HYC00", set(backend, connectionId, attribute, 0).getSqlState());
             assertEquals("HYC00", get(backend, connectionId, attribute).getSqlState());
@@ -167,13 +178,17 @@ class ConnectionPolicyTest {
         long second = backend.allocConnect().getConnectionId();
 
         assertTrue(set(backend, first, SQL_ATTR_ACCESS_MODE, 1).getSuccess());
+        assertTrue(set(backend, first, SQL_ATTR_METADATA_ID, 1).getSuccess());
         assertEquals(0L, get(backend, second, SQL_ATTR_ACCESS_MODE).getInteger());
+        assertEquals(0L, get(backend, second, SQL_ATTR_METADATA_ID).getInteger());
 
         assertTrue(backend.connect(first, "DSN=mock").getSuccess());
         assertTrue(backend.disconnect(first).getSuccess());
         assertEquals(1L, get(backend, first, SQL_ATTR_ACCESS_MODE).getInteger());
+        assertEquals(1L, get(backend, first, SQL_ATTR_METADATA_ID).getInteger());
 
         backend.freeConnect(first);
         assertEquals("HY000", get(backend, first, SQL_ATTR_ACCESS_MODE).getSqlState());
+        assertEquals("HY000", get(backend, first, SQL_ATTR_METADATA_ID).getSqlState());
     }
 }

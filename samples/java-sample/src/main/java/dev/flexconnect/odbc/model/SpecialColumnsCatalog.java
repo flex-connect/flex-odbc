@@ -45,9 +45,29 @@ public final class SpecialColumnsCatalog {
 
     /** Apply the literal filters to the sample catalog. */
     public static List<DataRow> rows(SpecialColumnFilters filters) {
+        return rows(filters, false);
+    }
+
+    /** Apply the filters under the effective {@code SQL_ATTR_METADATA_ID}. */
+    public static List<DataRow> rows(SpecialColumnFilters filters, boolean metadataId) {
+        if (metadataId) {
+            if (filters.catalog() == null || filters.schema() == null || filters.table() == null) {
+                return List.of();
+            }
+        }
         // Only the current-row rowid of a primary key is available.
         if (filters.identifierType() != SQL_BEST_ROWID || filters.scope() != SQL_SCOPE_CURROW) {
             return List.of();
+        }
+        if (metadataId) {
+            if (!TableCatalog.identifierMatchesAbsent(filters.catalog())
+                    || !TableCatalog.identifierMatchesAbsent(filters.schema())) {
+                return List.of();
+            }
+            return SAMPLE_PRIMARY_KEYS.stream()
+                .filter(key -> TableCatalog.identifierMatches(filters.table(), key.table()))
+                .map(key -> specialColumnRow(key.column()))
+                .toList();
         }
         // The sample has no catalog or schema, so only a null filter matches.
         if (filters.catalog() != null || filters.schema() != null) {

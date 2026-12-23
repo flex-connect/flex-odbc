@@ -452,3 +452,167 @@ fn statement_column_privileges() {
     expect_success(free_handle(SQL_HANDLE_DBC, fail_dbc), "free DBC");
     expect_success(free_handle(SQL_HANDLE_ENV, fail_env), "free ENV");
 }
+
+fn set_metadata_id(stmt: SQLHSTMT, value: isize) -> SQLRETURN {
+    set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, value as SQLPOINTER, 0)
+}
+
+fn fresh_column_privileges_statement() -> (SidecarConfig, SQLHENV, SQLHDBC, SQLHSTMT) {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+    (config, env, dbc, stmt)
+}
+
+fn free_column_privileges_statement(
+    _config: SidecarConfig,
+    env: SQLHENV,
+    dbc: SQLHDBC,
+    stmt: SQLHSTMT,
+) {
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+#[test]
+fn column_privileges_metadata_id_true_identifier_semantics() {
+    let (config, env, dbc, stmt) = fresh_column_privileges_statement();
+    assert_eq!(set_metadata_id(stmt, 1), SQL_SUCCESS);
+
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::nts(b"FLEX_ODBC_TEST  "),
+            FilterArg::nts(b"DBO  "),
+            FilterArg::nts(b"CUSTOMERS  "),
+            FilterArg::nts(b"CUSTOMER_ID  "),
+        ),
+        SQL_SUCCESS
+    );
+    let rows = read_rows(stmt);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0][1].as_deref(), Some("dbo"));
+    assert_eq!(rows[0][2].as_deref(), Some("customers"));
+    assert_eq!(rows[0][3].as_deref(), Some("customer_id"));
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::nts(b"  \"flex_odbc_test\"  "),
+            FilterArg::nts(b"\"dbo\""),
+            FilterArg::nts(b"\"customers\""),
+            FilterArg::nts(b"\"active\""),
+        ),
+        SQL_SUCCESS
+    );
+    let rows = read_rows(stmt);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0][3].as_deref(), Some("active"));
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // A delimited identifier is case-sensitive; wildcards are literal.
+    for (table, column) in [
+        (b"\"CUSTOMERS\"" as &[u8], b"\"customer_id\"" as &[u8]),
+        (b"\"customers\"", b"\"ACTIVE\""),
+        (b"customers", b"%"),
+        (b"customers", b"customer_%"),
+    ] {
+        assert_eq!(
+            call(
+                stmt,
+                FilterArg::nts(b"flex_odbc_test"),
+                FilterArg::nts(b"dbo"),
+                FilterArg::nts(table),
+                FilterArg::nts(column),
+            ),
+            SQL_SUCCESS
+        );
+        assert!(
+            read_rows(stmt).is_empty(),
+            "SQL_TRUE must treat table and column literally"
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    }
+
+    // SQL_FALSE keeps the table literal and the column search pattern.
+    assert_eq!(set_metadata_id(stmt, 0), SQL_SUCCESS);
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"customers"),
+            filter(Some("customer_%")),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt).len(), 4);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_column_privileges_statement(config, env, dbc, stmt);
+}
+
+#[test]
+fn column_privileges_metadata_id_true_null_identifiers() {
+    let (config, env, dbc, stmt) = fresh_column_privileges_statement();
+    assert_eq!(set_metadata_id(stmt, 1), SQL_SUCCESS);
+    for missing in 0..4 {
+        let mut args = vec![
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::nts(b"dbo"),
+            FilterArg::nts(b"customers"),
+            FilterArg::nts(b"customer_id"),
+        ];
+        args[missing] = FilterArg::null();
+        let [catalog, schema, table, column]: [FilterArg; 4] =
+            args.try_into().expect("four filters");
+        assert_eq!(
+            call(stmt, catalog, schema, table, column),
+            SQL_ERROR,
+            "null identifier {missing}"
+        );
+        expect_state(
+            stmt,
+            "HY009",
+            "SQL_TRUE null SQLColumnPrivileges identifier",
+        );
+    }
+
+    // TableName is required in both modes.
+    for metadata_id in [1, 0] {
+        assert_eq!(set_metadata_id(stmt, metadata_id), SQL_SUCCESS);
+        assert_eq!(
+            call(
+                stmt,
+                FilterArg::null(),
+                FilterArg::null(),
+                FilterArg::null(),
+                FilterArg::null(),
+            ),
+            SQL_ERROR
+        );
+        expect_state(stmt, "HY009", "SQLColumnPrivileges with a null TableName");
+    }
+
+    // Under SQL_FALSE a null catalog/schema/column is unconstrained.
+    assert_eq!(set_metadata_id(stmt, 0), SQL_SUCCESS);
+    assert_eq!(
+        call(
+            stmt,
+            FilterArg::null(),
+            FilterArg::null(),
+            FilterArg::nts(b"customers"),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt).len(), 28);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_column_privileges_statement(config, env, dbc, stmt);
+}

@@ -268,6 +268,8 @@ const SQL_ASYNC_ENABLE_ON: u64 = 1;
 const SQL_UB_OFF: u64 = 0;
 const SQL_UB_ON: u64 = 1;
 const SQL_UB_VARIABLE: u64 = 2;
+const SQL_METADATA_ID_OFF: u64 = 0;
+const SQL_METADATA_ID_ON: u64 = 1;
 
 /// Rows the mock-only `many_rows` query returns, for bounded static pages.
 const MANY_ROW_COUNT: usize = 1250;
@@ -3094,6 +3096,25 @@ impl Session {
         self.static_snapshots
             .retain(|(snapshot_connection, _), _| *snapshot_connection != connection_id);
     }
+
+    /// The connection's stored `SQL_ATTR_METADATA_ID` value (default false).
+    fn connection_metadata_id(&self, connection_id: u64) -> u64 {
+        self.connection_attributes
+            .get(&connection_id)
+            .and_then(|store| store.integers.get(&SQL_ATTR_METADATA_ID).copied())
+            .unwrap_or(SQL_METADATA_ID_OFF)
+    }
+
+    /// The statement's effective `SQL_ATTR_METADATA_ID`: a statement-level
+    /// override, else the connection value, else `SQL_FALSE`.
+    fn effective_metadata_id(&self, connection_id: u64, statement_id: u64) -> bool {
+        let value = self
+            .statement_attributes
+            .get(&(connection_id, statement_id))
+            .and_then(|store| store.get(&SQL_ATTR_METADATA_ID).copied())
+            .unwrap_or_else(|| self.connection_metadata_id(connection_id));
+        value == SQL_METADATA_ID_ON
+    }
 }
 
 /// The wide-decimal fixture's value: `10^38 - 1` for the plain query, or the
@@ -5126,21 +5147,40 @@ impl MockState {
                         busy_operation(request_id, tables.connection_id)
                     }
                     Some(true) => {
-                        // A catalog call replaces the statement's query state.
-                        let key = (tables.connection_id, tables.statement_id);
-                        session.pending_fetch.remove(&key);
-                        session.prepared.remove(&key);
-                        let rows = filtered_tables(
+                        let metadata_id = session
+                            .effective_metadata_id(tables.connection_id, tables.statement_id);
+                        match filtered_tables_mode(
                             &tables.catalog,
                             &tables.schema,
                             &tables.table,
                             &tables.table_type,
-                        );
-                        let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(tables.max_rows, tables.max_bytes);
-                        session.catalog_cursors.insert(key, cursor);
-                        session.activate(tables.connection_id, tables.statement_id);
-                        result_operation(request_id, tables.connection_id, tables_result(), page)
+                            metadata_id,
+                        ) {
+                            Err((state, message)) => operation(
+                                request_id,
+                                false,
+                                state,
+                                message,
+                                tables.connection_id,
+                                None,
+                            ),
+                            Ok(rows) => {
+                                // A catalog call replaces the statement's query state.
+                                let key = (tables.connection_id, tables.statement_id);
+                                session.pending_fetch.remove(&key);
+                                session.prepared.remove(&key);
+                                let mut cursor = CatalogCursor { rows, next: 0 };
+                                let page = cursor.take_page(tables.max_rows, tables.max_bytes);
+                                session.catalog_cursors.insert(key, cursor);
+                                session.activate(tables.connection_id, tables.statement_id);
+                                result_operation(
+                                    request_id,
+                                    tables.connection_id,
+                                    tables_result(),
+                                    page,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -5192,27 +5232,46 @@ impl MockState {
                         busy_operation(request_id, columns.connection_id)
                     }
                     Some(true) => {
-                        // A catalog call replaces the statement's query and
-                        // table-catalog state.
-                        let key = (columns.connection_id, columns.statement_id);
-                        session.pending_fetch.remove(&key);
-                        session.prepared.remove(&key);
-                        let rows = filtered_columns(
+                        let metadata_id = session
+                            .effective_metadata_id(columns.connection_id, columns.statement_id);
+                        match filtered_columns_mode(
                             &columns.catalog,
                             &columns.schema,
                             &columns.table,
                             &columns.column,
-                        );
-                        let rows = if mode == "columns-batches" {
-                            batched_columns(rows)
-                        } else {
-                            rows
-                        };
-                        let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(columns.max_rows, columns.max_bytes);
-                        session.catalog_cursors.insert(key, cursor);
-                        session.activate(columns.connection_id, columns.statement_id);
-                        result_operation(request_id, columns.connection_id, columns_result(), page)
+                            metadata_id,
+                        ) {
+                            Err((state, message)) => operation(
+                                request_id,
+                                false,
+                                state,
+                                message,
+                                columns.connection_id,
+                                None,
+                            ),
+                            Ok(rows) => {
+                                // A catalog call replaces the statement's query and
+                                // table-catalog state.
+                                let key = (columns.connection_id, columns.statement_id);
+                                session.pending_fetch.remove(&key);
+                                session.prepared.remove(&key);
+                                let rows = if mode == "columns-batches" {
+                                    batched_columns(rows)
+                                } else {
+                                    rows
+                                };
+                                let mut cursor = CatalogCursor { rows, next: 0 };
+                                let page = cursor.take_page(columns.max_rows, columns.max_bytes);
+                                session.catalog_cursors.insert(key, cursor);
+                                session.activate(columns.connection_id, columns.statement_id);
+                                result_operation(
+                                    request_id,
+                                    columns.connection_id,
+                                    columns_result(),
+                                    page,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -5255,25 +5314,45 @@ impl MockState {
                         busy_operation(request_id, primary_keys.connection_id)
                     }
                     Some(true) => {
-                        // A catalog call replaces the statement's query state.
-                        let key = (primary_keys.connection_id, primary_keys.statement_id);
-                        session.pending_fetch.remove(&key);
-                        session.prepared.remove(&key);
-                        let rows = filtered_primary_keys(
+                        let metadata_id = session.effective_metadata_id(
+                            primary_keys.connection_id,
+                            primary_keys.statement_id,
+                        );
+                        match filtered_primary_keys_mode(
                             &primary_keys.catalog,
                             &primary_keys.schema,
                             &primary_keys.table,
-                        );
-                        let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(primary_keys.max_rows, primary_keys.max_bytes);
-                        session.catalog_cursors.insert(key, cursor);
-                        session.activate(primary_keys.connection_id, primary_keys.statement_id);
-                        result_operation(
-                            request_id,
-                            primary_keys.connection_id,
-                            primary_keys_result(),
-                            page,
-                        )
+                            metadata_id,
+                        ) {
+                            Err((state, message)) => operation(
+                                request_id,
+                                false,
+                                state,
+                                message,
+                                primary_keys.connection_id,
+                                None,
+                            ),
+                            Ok(rows) => {
+                                // A catalog call replaces the statement's query state.
+                                let key = (primary_keys.connection_id, primary_keys.statement_id);
+                                session.pending_fetch.remove(&key);
+                                session.prepared.remove(&key);
+                                let mut cursor = CatalogCursor { rows, next: 0 };
+                                let page =
+                                    cursor.take_page(primary_keys.max_rows, primary_keys.max_bytes);
+                                session.catalog_cursors.insert(key, cursor);
+                                session.activate(
+                                    primary_keys.connection_id,
+                                    primary_keys.statement_id,
+                                );
+                                result_operation(
+                                    request_id,
+                                    primary_keys.connection_id,
+                                    primary_keys_result(),
+                                    page,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -5316,28 +5395,48 @@ impl MockState {
                         busy_operation(request_id, foreign_keys.connection_id)
                     }
                     Some(true) => {
-                        // A catalog call replaces the statement's query state.
-                        let key = (foreign_keys.connection_id, foreign_keys.statement_id);
-                        session.pending_fetch.remove(&key);
-                        session.prepared.remove(&key);
-                        let rows = filtered_foreign_keys(
+                        let metadata_id = session.effective_metadata_id(
+                            foreign_keys.connection_id,
+                            foreign_keys.statement_id,
+                        );
+                        match filtered_foreign_keys_mode(
                             &foreign_keys.pk_catalog,
                             &foreign_keys.pk_schema,
                             &foreign_keys.pk_table,
                             &foreign_keys.fk_catalog,
                             &foreign_keys.fk_schema,
                             &foreign_keys.fk_table,
-                        );
-                        let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(foreign_keys.max_rows, foreign_keys.max_bytes);
-                        session.catalog_cursors.insert(key, cursor);
-                        session.activate(foreign_keys.connection_id, foreign_keys.statement_id);
-                        result_operation(
-                            request_id,
-                            foreign_keys.connection_id,
-                            foreign_keys_result(),
-                            page,
-                        )
+                            metadata_id,
+                        ) {
+                            Err((state, message)) => operation(
+                                request_id,
+                                false,
+                                state,
+                                message,
+                                foreign_keys.connection_id,
+                                None,
+                            ),
+                            Ok(rows) => {
+                                // A catalog call replaces the statement's query state.
+                                let key = (foreign_keys.connection_id, foreign_keys.statement_id);
+                                session.pending_fetch.remove(&key);
+                                session.prepared.remove(&key);
+                                let mut cursor = CatalogCursor { rows, next: 0 };
+                                let page =
+                                    cursor.take_page(foreign_keys.max_rows, foreign_keys.max_bytes);
+                                session.catalog_cursors.insert(key, cursor);
+                                session.activate(
+                                    foreign_keys.connection_id,
+                                    foreign_keys.statement_id,
+                                );
+                                result_operation(
+                                    request_id,
+                                    foreign_keys.connection_id,
+                                    foreign_keys_result(),
+                                    page,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -5379,26 +5478,43 @@ impl MockState {
                         busy_operation(request_id, statistics.connection_id)
                     }
                     Some(true) => {
-                        // A catalog call replaces the statement's query state.
-                        let key = (statistics.connection_id, statistics.statement_id);
-                        session.pending_fetch.remove(&key);
-                        session.prepared.remove(&key);
-                        let rows = filtered_statistics(
+                        let metadata_id = session.effective_metadata_id(
+                            statistics.connection_id,
+                            statistics.statement_id,
+                        );
+                        match filtered_statistics_mode(
                             &statistics.catalog,
                             &statistics.schema,
                             &statistics.table,
                             statistics.unique,
-                        );
-                        let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(statistics.max_rows, statistics.max_bytes);
-                        session.catalog_cursors.insert(key, cursor);
-                        session.activate(statistics.connection_id, statistics.statement_id);
-                        result_operation(
-                            request_id,
-                            statistics.connection_id,
-                            statistics_result(),
-                            page,
-                        )
+                            metadata_id,
+                        ) {
+                            Err((state, message)) => operation(
+                                request_id,
+                                false,
+                                state,
+                                message,
+                                statistics.connection_id,
+                                None,
+                            ),
+                            Ok(rows) => {
+                                // A catalog call replaces the statement's query state.
+                                let key = (statistics.connection_id, statistics.statement_id);
+                                session.pending_fetch.remove(&key);
+                                session.prepared.remove(&key);
+                                let mut cursor = CatalogCursor { rows, next: 0 };
+                                let page =
+                                    cursor.take_page(statistics.max_rows, statistics.max_bytes);
+                                session.catalog_cursors.insert(key, cursor);
+                                session.activate(statistics.connection_id, statistics.statement_id);
+                                result_operation(
+                                    request_id,
+                                    statistics.connection_id,
+                                    statistics_result(),
+                                    page,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -5438,27 +5554,41 @@ impl MockState {
                         busy_operation(request_id, columns.connection_id)
                     }
                     Some(true) => {
-                        // A catalog call replaces the statement's query state.
-                        let key = (columns.connection_id, columns.statement_id);
-                        session.pending_fetch.remove(&key);
-                        session.prepared.remove(&key);
-                        let rows = filtered_special_columns(
+                        let metadata_id = session
+                            .effective_metadata_id(columns.connection_id, columns.statement_id);
+                        match filtered_special_columns_mode(
                             &columns.catalog,
                             &columns.schema,
                             &columns.table,
                             columns.identifier_type,
                             columns.scope,
-                        );
-                        let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(columns.max_rows, columns.max_bytes);
-                        session.catalog_cursors.insert(key, cursor);
-                        session.activate(columns.connection_id, columns.statement_id);
-                        result_operation(
-                            request_id,
-                            columns.connection_id,
-                            special_columns_result(),
-                            page,
-                        )
+                            metadata_id,
+                        ) {
+                            Err((state, message)) => operation(
+                                request_id,
+                                false,
+                                state,
+                                message,
+                                columns.connection_id,
+                                None,
+                            ),
+                            Ok(rows) => {
+                                // A catalog call replaces the statement's query state.
+                                let key = (columns.connection_id, columns.statement_id);
+                                session.pending_fetch.remove(&key);
+                                session.prepared.remove(&key);
+                                let mut cursor = CatalogCursor { rows, next: 0 };
+                                let page = cursor.take_page(columns.max_rows, columns.max_bytes);
+                                session.catalog_cursors.insert(key, cursor);
+                                session.activate(columns.connection_id, columns.statement_id);
+                                result_operation(
+                                    request_id,
+                                    columns.connection_id,
+                                    special_columns_result(),
+                                    page,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -5500,25 +5630,42 @@ impl MockState {
                         busy_operation(request_id, procedures.connection_id)
                     }
                     Some(true) => {
-                        // A catalog call replaces the statement's query state.
-                        let key = (procedures.connection_id, procedures.statement_id);
-                        session.pending_fetch.remove(&key);
-                        session.prepared.remove(&key);
-                        let rows = filtered_procedures(
+                        let metadata_id = session.effective_metadata_id(
+                            procedures.connection_id,
+                            procedures.statement_id,
+                        );
+                        match filtered_procedures_mode(
                             &procedures.catalog,
                             &procedures.schema,
                             &procedures.proc,
-                        );
-                        let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(procedures.max_rows, procedures.max_bytes);
-                        session.catalog_cursors.insert(key, cursor);
-                        session.activate(procedures.connection_id, procedures.statement_id);
-                        result_operation(
-                            request_id,
-                            procedures.connection_id,
-                            procedures_result(),
-                            page,
-                        )
+                            metadata_id,
+                        ) {
+                            Err((state, message)) => operation(
+                                request_id,
+                                false,
+                                state,
+                                message,
+                                procedures.connection_id,
+                                None,
+                            ),
+                            Ok(rows) => {
+                                // A catalog call replaces the statement's query state.
+                                let key = (procedures.connection_id, procedures.statement_id);
+                                session.pending_fetch.remove(&key);
+                                session.prepared.remove(&key);
+                                let mut cursor = CatalogCursor { rows, next: 0 };
+                                let page =
+                                    cursor.take_page(procedures.max_rows, procedures.max_bytes);
+                                session.catalog_cursors.insert(key, cursor);
+                                session.activate(procedures.connection_id, procedures.statement_id);
+                                result_operation(
+                                    request_id,
+                                    procedures.connection_id,
+                                    procedures_result(),
+                                    page,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -5560,25 +5707,42 @@ impl MockState {
                         busy_operation(request_id, privileges.connection_id)
                     }
                     Some(true) => {
-                        // A catalog call replaces the statement's query state.
-                        let key = (privileges.connection_id, privileges.statement_id);
-                        session.pending_fetch.remove(&key);
-                        session.prepared.remove(&key);
-                        let rows = filtered_table_privileges(
+                        let metadata_id = session.effective_metadata_id(
+                            privileges.connection_id,
+                            privileges.statement_id,
+                        );
+                        match filtered_table_privileges_mode(
                             &privileges.catalog,
                             &privileges.schema,
                             &privileges.table,
-                        );
-                        let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(privileges.max_rows, privileges.max_bytes);
-                        session.catalog_cursors.insert(key, cursor);
-                        session.activate(privileges.connection_id, privileges.statement_id);
-                        result_operation(
-                            request_id,
-                            privileges.connection_id,
-                            table_privileges_result(),
-                            page,
-                        )
+                            metadata_id,
+                        ) {
+                            Err((state, message)) => operation(
+                                request_id,
+                                false,
+                                state,
+                                message,
+                                privileges.connection_id,
+                                None,
+                            ),
+                            Ok(rows) => {
+                                // A catalog call replaces the statement's query state.
+                                let key = (privileges.connection_id, privileges.statement_id);
+                                session.pending_fetch.remove(&key);
+                                session.prepared.remove(&key);
+                                let mut cursor = CatalogCursor { rows, next: 0 };
+                                let page =
+                                    cursor.take_page(privileges.max_rows, privileges.max_bytes);
+                                session.catalog_cursors.insert(key, cursor);
+                                session.activate(privileges.connection_id, privileges.statement_id);
+                                result_operation(
+                                    request_id,
+                                    privileges.connection_id,
+                                    table_privileges_result(),
+                                    page,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -5620,26 +5784,43 @@ impl MockState {
                         busy_operation(request_id, privileges.connection_id)
                     }
                     Some(true) => {
-                        // A catalog call replaces the statement's query state.
-                        let key = (privileges.connection_id, privileges.statement_id);
-                        session.pending_fetch.remove(&key);
-                        session.prepared.remove(&key);
-                        let rows = filtered_column_privileges(
+                        let metadata_id = session.effective_metadata_id(
+                            privileges.connection_id,
+                            privileges.statement_id,
+                        );
+                        match filtered_column_privileges_mode(
                             &privileges.catalog,
                             &privileges.schema,
                             &privileges.table,
                             &privileges.column,
-                        );
-                        let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(privileges.max_rows, privileges.max_bytes);
-                        session.catalog_cursors.insert(key, cursor);
-                        session.activate(privileges.connection_id, privileges.statement_id);
-                        result_operation(
-                            request_id,
-                            privileges.connection_id,
-                            column_privileges_result(),
-                            page,
-                        )
+                            metadata_id,
+                        ) {
+                            Err((state, message)) => operation(
+                                request_id,
+                                false,
+                                state,
+                                message,
+                                privileges.connection_id,
+                                None,
+                            ),
+                            Ok(rows) => {
+                                // A catalog call replaces the statement's query state.
+                                let key = (privileges.connection_id, privileges.statement_id);
+                                session.pending_fetch.remove(&key);
+                                session.prepared.remove(&key);
+                                let mut cursor = CatalogCursor { rows, next: 0 };
+                                let page =
+                                    cursor.take_page(privileges.max_rows, privileges.max_bytes);
+                                session.catalog_cursors.insert(key, cursor);
+                                session.activate(privileges.connection_id, privileges.statement_id);
+                                result_operation(
+                                    request_id,
+                                    privileges.connection_id,
+                                    column_privileges_result(),
+                                    page,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -5679,26 +5860,40 @@ impl MockState {
                         busy_operation(request_id, columns.connection_id)
                     }
                     Some(true) => {
-                        // A catalog call replaces the statement's query state.
-                        let key = (columns.connection_id, columns.statement_id);
-                        session.pending_fetch.remove(&key);
-                        session.prepared.remove(&key);
-                        let rows = filtered_procedure_columns(
+                        let metadata_id = session
+                            .effective_metadata_id(columns.connection_id, columns.statement_id);
+                        match filtered_procedure_columns_mode(
                             &columns.catalog,
                             &columns.schema,
                             &columns.proc,
                             &columns.column,
-                        );
-                        let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(columns.max_rows, columns.max_bytes);
-                        session.catalog_cursors.insert(key, cursor);
-                        session.activate(columns.connection_id, columns.statement_id);
-                        result_operation(
-                            request_id,
-                            columns.connection_id,
-                            procedure_columns_result(),
-                            page,
-                        )
+                            metadata_id,
+                        ) {
+                            Err((state, message)) => operation(
+                                request_id,
+                                false,
+                                state,
+                                message,
+                                columns.connection_id,
+                                None,
+                            ),
+                            Ok(rows) => {
+                                // A catalog call replaces the statement's query state.
+                                let key = (columns.connection_id, columns.statement_id);
+                                session.pending_fetch.remove(&key);
+                                session.prepared.remove(&key);
+                                let mut cursor = CatalogCursor { rows, next: 0 };
+                                let page = cursor.take_page(columns.max_rows, columns.max_bytes);
+                                session.catalog_cursors.insert(key, cursor);
+                                session.activate(columns.connection_id, columns.statement_id);
+                                result_operation(
+                                    request_id,
+                                    columns.connection_id,
+                                    procedure_columns_result(),
+                                    page,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -9161,7 +9356,7 @@ mod tests {
                 AttributeOutcome::Failed("HYC00", _)
             ));
             assert!(matches!(
-                get_attribute_value(&store, id),
+                get_attribute_value(&store, id, SQL_METADATA_ID_OFF),
                 AttributeOutcome::Failed("HYC00", _)
             ));
         }
@@ -9773,5 +9968,314 @@ mod tests {
             .expect("store");
         assert_eq!(store.autocommit(), SQL_AUTOCOMMIT_ON);
         assert!(!store.in_transaction);
+    }
+
+    fn metadata_set_attribute(
+        state: &mut MockState,
+        request_id: u64,
+        scope: AttributeScope,
+        connection_id: u64,
+        statement_id: u64,
+        value: u64,
+    ) -> Response {
+        state
+            .dispatch(transaction_request(
+                request_id,
+                request::Body::SetAttribute(SetAttributeRequest {
+                    scope: scope as i32,
+                    connection_id,
+                    statement_id,
+                    attribute: SQL_ATTR_METADATA_ID,
+                    value: Some(set_attribute_request::Value::Integer(value)),
+                }),
+            ))
+            .reply
+    }
+
+    fn metadata_get_attribute(
+        state: &mut MockState,
+        request_id: u64,
+        scope: AttributeScope,
+        connection_id: u64,
+        statement_id: u64,
+    ) -> Response {
+        state
+            .dispatch(transaction_request(
+                request_id,
+                request::Body::GetAttribute(GetAttributeRequest {
+                    scope: scope as i32,
+                    connection_id,
+                    statement_id,
+                    attribute: SQL_ATTR_METADATA_ID,
+                }),
+            ))
+            .reply
+    }
+
+    fn metadata_get_tables(
+        state: &mut MockState,
+        request_id: u64,
+        connection_id: u64,
+        statement_id: u64,
+        catalog: Option<&str>,
+        schema: Option<&str>,
+        table: Option<&str>,
+    ) -> Response {
+        state
+            .dispatch(transaction_request(
+                request_id,
+                request::Body::GetTables(flex_odbc_proto::GetTablesRequest {
+                    connection_id,
+                    statement_id,
+                    catalog: catalog.map(str::to_owned),
+                    schema: schema.map(str::to_owned),
+                    table: table.map(str::to_owned),
+                    table_type: None,
+                    max_rows: 500,
+                    max_bytes: 4_194_304,
+                }),
+            ))
+            .reply
+    }
+
+    fn metadata_attribute_integer(reply: &Response) -> u64 {
+        match reply.body.as_ref() {
+            Some(response::Body::Attribute(attribute)) if attribute.success => {
+                match &attribute.value {
+                    Some(attribute_response::Value::Integer(value)) => *value,
+                    _ => panic!("expected an integer attribute value"),
+                }
+            }
+            _ => panic!("expected a successful attribute reply"),
+        }
+    }
+
+    fn metadata_tables_rows(reply: &Response) -> usize {
+        let operation = operation_of(reply);
+        assert!(
+            operation.success,
+            "tables reply failed: {} {}",
+            operation.sql_state, operation.error_message
+        );
+        operation.page.as_ref().map_or(0, |page| page.rows.len())
+    }
+
+    #[test]
+    fn metadata_id_scope_resolution_and_catalog_dispatch() {
+        let mut state = MockState::new("ok".to_owned(), HangMode::Bounded, Vec::new());
+        let connection_id = transaction_alloc_connect(&mut state, 1);
+        transaction_connect(&mut state, 2, connection_id);
+
+        // Defaults to SQL_FALSE at both scopes.
+        let reply =
+            metadata_get_attribute(&mut state, 3, AttributeScope::Connection, connection_id, 0);
+        assert_eq!(metadata_attribute_integer(&reply), SQL_METADATA_ID_OFF);
+        let reply =
+            metadata_get_attribute(&mut state, 4, AttributeScope::Statement, connection_id, 1);
+        assert_eq!(metadata_attribute_integer(&reply), SQL_METADATA_ID_OFF);
+
+        // Connection SQL_TRUE applies to a statement with no override.
+        let reply = metadata_set_attribute(
+            &mut state,
+            5,
+            AttributeScope::Connection,
+            connection_id,
+            0,
+            SQL_METADATA_ID_ON,
+        );
+        assert!(matches!(
+            reply.body.as_ref(),
+            Some(response::Body::Attribute(attribute)) if attribute.success
+        ));
+        let reply =
+            metadata_get_attribute(&mut state, 6, AttributeScope::Statement, connection_id, 1);
+        assert_eq!(metadata_attribute_integer(&reply), SQL_METADATA_ID_ON);
+        let reply = metadata_get_tables(
+            &mut state,
+            7,
+            connection_id,
+            1,
+            Some("FLEX_ODBC_TEST"),
+            Some("DBO"),
+            Some("CUSTOMERS"),
+        );
+        assert_eq!(metadata_tables_rows(&reply), 1);
+
+        // Statement SQL_FALSE overrides the connection value.
+        let reply = metadata_set_attribute(
+            &mut state,
+            8,
+            AttributeScope::Statement,
+            connection_id,
+            1,
+            SQL_METADATA_ID_OFF,
+        );
+        assert!(matches!(
+            reply.body.as_ref(),
+            Some(response::Body::Attribute(attribute)) if attribute.success
+        ));
+        let reply =
+            metadata_get_attribute(&mut state, 9, AttributeScope::Statement, connection_id, 1);
+        assert_eq!(metadata_attribute_integer(&reply), SQL_METADATA_ID_OFF);
+        let reply = metadata_get_tables(
+            &mut state,
+            10,
+            connection_id,
+            1,
+            Some("flex_odbc_test"),
+            Some("dbo"),
+            Some("order_"),
+        );
+        assert_eq!(metadata_tables_rows(&reply), 1);
+        state.dispatch(transaction_request(
+            30,
+            request::Body::FreeCursor(flex_odbc_proto::FreeCursorRequest {
+                connection_id,
+                statement_id: 1,
+            }),
+        ));
+
+        // A separate statement-level SQL_TRUE overrides a connection SQL_FALSE.
+        let reply = metadata_set_attribute(
+            &mut state,
+            11,
+            AttributeScope::Connection,
+            connection_id,
+            0,
+            SQL_METADATA_ID_OFF,
+        );
+        assert!(matches!(
+            reply.body.as_ref(),
+            Some(response::Body::Attribute(attribute)) if attribute.success
+        ));
+        let reply = metadata_set_attribute(
+            &mut state,
+            12,
+            AttributeScope::Statement,
+            connection_id,
+            2,
+            SQL_METADATA_ID_ON,
+        );
+        assert!(matches!(
+            reply.body.as_ref(),
+            Some(response::Body::Attribute(attribute)) if attribute.success
+        ));
+        let reply =
+            metadata_get_attribute(&mut state, 13, AttributeScope::Statement, connection_id, 2);
+        assert_eq!(metadata_attribute_integer(&reply), SQL_METADATA_ID_ON);
+        let reply = metadata_get_tables(
+            &mut state,
+            14,
+            connection_id,
+            2,
+            Some("FLEX_ODBC_TEST"),
+            Some("OTHER"),
+            Some("CUSTOMERS"),
+        );
+        assert_eq!(metadata_tables_rows(&reply), 0);
+        let reply = metadata_get_tables(
+            &mut state,
+            15,
+            connection_id,
+            2,
+            Some("FLEX_ODBC_TEST"),
+            Some("DBO"),
+            Some("CUSTOMERS"),
+        );
+        assert_eq!(metadata_tables_rows(&reply), 1);
+
+        // A null identifier while effective SQL_TRUE is HY009 from the sidecar.
+        let reply = metadata_get_tables(
+            &mut state,
+            16,
+            connection_id,
+            2,
+            None,
+            Some("DBO"),
+            Some("CUSTOMERS"),
+        );
+        let operation = operation_of(&reply);
+        assert!(!operation.success);
+        assert_eq!(operation.sql_state, "HY009");
+
+        // An invalid value is HY024 and leaves the stored value unchanged.
+        let reply = metadata_set_attribute(
+            &mut state,
+            17,
+            AttributeScope::Statement,
+            connection_id,
+            2,
+            2,
+        );
+        assert!(matches!(
+            reply.body.as_ref(),
+            Some(response::Body::Attribute(attribute))
+                if !attribute.success && attribute.sql_state == "HY024"
+        ));
+        let reply =
+            metadata_get_attribute(&mut state, 18, AttributeScope::Statement, connection_id, 2);
+        assert_eq!(metadata_attribute_integer(&reply), SQL_METADATA_ID_ON);
+
+        // Connection scope survives disconnect; statement overrides are cleared.
+        let reply = metadata_set_attribute(
+            &mut state,
+            19,
+            AttributeScope::Connection,
+            connection_id,
+            0,
+            SQL_METADATA_ID_ON,
+        );
+        assert!(matches!(
+            reply.body.as_ref(),
+            Some(response::Body::Attribute(attribute)) if attribute.success
+        ));
+        let reply = transaction_disconnect(&mut state, 20, connection_id);
+        assert!(operation_of(&reply).success);
+        let reply =
+            metadata_get_attribute(&mut state, 21, AttributeScope::Connection, connection_id, 0);
+        assert_eq!(metadata_attribute_integer(&reply), SQL_METADATA_ID_ON);
+        transaction_connect(&mut state, 22, connection_id);
+        let reply =
+            metadata_get_attribute(&mut state, 23, AttributeScope::Statement, connection_id, 2);
+        assert_eq!(metadata_attribute_integer(&reply), SQL_METADATA_ID_ON);
+
+        // Freeing the statement discards its override.
+        let reply = metadata_set_attribute(
+            &mut state,
+            24,
+            AttributeScope::Statement,
+            connection_id,
+            2,
+            SQL_METADATA_ID_OFF,
+        );
+        assert!(matches!(
+            reply.body.as_ref(),
+            Some(response::Body::Attribute(attribute)) if attribute.success
+        ));
+        state.dispatch(transaction_request(
+            25,
+            request::Body::FreeStmt(flex_odbc_proto::FreeStmtRequest {
+                connection_id,
+                statement_id: 2,
+            }),
+        ));
+        let reply =
+            metadata_get_attribute(&mut state, 26, AttributeScope::Statement, connection_id, 2);
+        assert_eq!(metadata_attribute_integer(&reply), SQL_METADATA_ID_ON);
+
+        // Freeing the connection discards the connection store.
+        state.dispatch(transaction_request(
+            27,
+            request::Body::FreeConnect(flex_odbc_proto::FreeConnectRequest { connection_id }),
+        ));
+        let next_connection_id = transaction_alloc_connect(&mut state, 28);
+        let reply = metadata_get_attribute(
+            &mut state,
+            29,
+            AttributeScope::Connection,
+            next_connection_id,
+            0,
+        );
+        assert_eq!(metadata_attribute_integer(&reply), SQL_METADATA_ID_OFF);
     }
 }

@@ -56,11 +56,37 @@ public final class ColumnPrivilegesCatalog {
 
     /** Apply the literal and pattern filters to the sample catalog. */
     public static List<DataRow> rows(ColumnPrivilegeFilters filters) {
+        return rows(filters, false);
+    }
+
+    /** Apply the filters under the effective {@code SQL_ATTR_METADATA_ID}. */
+    public static List<DataRow> rows(ColumnPrivilegeFilters filters, boolean metadataId) {
+        if (metadataId) {
+            if (filters.catalog() == null
+                    || filters.schema() == null
+                    || filters.table() == null
+                    || filters.column() == null) {
+                return List.of();
+            }
+            if (!TableCatalog.identifierMatchesAbsent(filters.catalog())
+                    || !TableCatalog.identifierMatches(filters.schema(), SAMPLE_SCHEMA)) {
+                return List.of();
+            }
+            return rowsFor(
+                sample -> TableCatalog.identifierMatches(filters.table(), sample[0])
+                    && TableCatalog.identifierMatches(filters.column(), sample[1]));
+        }
         // The sample has no catalog, so only a null catalog matches.
         if (filters.catalog() != null
                 || !literalMatches(filters.schema(), SAMPLE_SCHEMA)) {
             return List.of();
         }
+        return rowsFor(
+            sample -> literalMatches(filters.table(), sample[0])
+                && patternMatches(filters.column(), sample[1]));
+    }
+
+    private static List<DataRow> rowsFor(java.util.function.Predicate<String[]> matches) {
         // The reference orders the rows by TABLE_CAT, TABLE_SCHEM, TABLE_NAME,
         // COLUMN_NAME, PRIVILEGE. TABLE_CAT is NULL and TABLE_SCHEM is the
         // constant dbo, so ordering the selected columns by table and name, then
@@ -68,8 +94,7 @@ public final class ColumnPrivilegesCatalog {
         // SAMPLE_COLUMNS: it is the sample's ordinal order.
         List<String[]> selected = new ArrayList<>();
         for (String[] sample : SAMPLE_COLUMNS) {
-            if (literalMatches(filters.table(), sample[0])
-                    && patternMatches(filters.column(), sample[1])) {
+            if (matches.test(sample)) {
                 selected.add(sample);
             }
         }

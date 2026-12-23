@@ -44,6 +44,8 @@ fn tables_through_the_dll() {
         unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
     let close_cursor: Symbol<'_, CloseCursorFn> =
         unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut dbc: SqlHandle = std::ptr::null_mut();
@@ -173,6 +175,104 @@ fn tables_through_the_dll() {
         assert_eq!(fetch(stmt), SQL_NO_DATA);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
+        // SQL_TRUE treats the three names as identifiers: folding and
+        // trailing spaces, quoted case-sensitive literals, literal `%`, and
+        // HY009 for a null identifier.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        let mut catalog = b"FLEX_ODBC_TEST  \0".to_vec();
+        let mut schema = b"DBO  \0".to_vec();
+        let mut table = b"CUSTOMERS  \0".to_vec();
+        assert_eq!(
+            (tables)(
+                stmt,
+                catalog.as_mut_ptr(),
+                -3,
+                schema.as_mut_ptr(),
+                -3,
+                table.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_data(
+                stmt,
+                3,
+                SQL_C_CHAR,
+                value.as_mut_ptr() as *mut c_void,
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &value[..10]), (9, &b"customers\0"[..]));
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut quoted = b"\"CUSTOMERS\"\0".to_vec();
+        let mut lower_catalog = b"flex_odbc_test\0".to_vec();
+        let mut lower_schema = b"dbo\0".to_vec();
+        assert_eq!(
+            (tables)(
+                stmt,
+                lower_catalog.as_mut_ptr(),
+                -3,
+                lower_schema.as_mut_ptr(),
+                -3,
+                quoted.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut wildcard = b"%\0".to_vec();
+        assert_eq!(
+            (tables)(
+                stmt,
+                lower_catalog.as_mut_ptr(),
+                -3,
+                lower_schema.as_mut_ptr(),
+                -3,
+                wildcard.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            (tables)(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                lower_schema.as_mut_ptr(),
+                -3,
+                lower_catalog.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY009"
+        );
+
         // A null handle is invalid; disconnect invalidates a live statement.
         assert_eq!(
             (tables)(
@@ -265,6 +365,8 @@ fn tables_w_through_the_dll() {
         unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
     let get_functions: Symbol<'_, GetFunctionsFn> =
         unsafe { library.get(b"SQLGetFunctions\0") }.expect("SQLGetFunctions");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
 
     // The mock reports one generic line per `get_tables` frame.
     let get_tables_frames = || -> usize {
@@ -1001,6 +1103,59 @@ fn tables_w_through_the_dll() {
         assert_eq!(get_functions(dbc, 54, &mut supported), SQL_SUCCESS);
         assert_eq!(supported, SQL_TRUE);
 
+        // 16b. Under effective SQL_TRUE the wide entrypoint treats the three
+        // names as identifiers: folding with trailing spaces and null HY009.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        let mut metadata_catalog = wide("FLEX_ODBC_TEST  ");
+        let mut metadata_schema = wide("DBO  ");
+        let mut metadata_table = wide("CUSTOMERS  ");
+        assert_eq!(
+            tables_w(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_table.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            tables_w(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_table.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY009"
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
+
         // 17. Invalid handles are SQL_INVALID_HANDLE with no diagnostic.
         assert_eq!(
             tables_w(
@@ -1109,6 +1264,8 @@ fn columns_through_the_dll() {
         unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
     let close_cursor: Symbol<'_, CloseCursorFn> =
         unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut dbc: SqlHandle = std::ptr::null_mut();
@@ -1274,6 +1431,107 @@ fn columns_through_the_dll() {
         assert_eq!(fetch(stmt), SQL_NO_DATA);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
+        // SQL_TRUE treats all four names as identifiers: folding with trailing
+        // spaces, quoted case-sensitive literals, literal `%`, and HY009 for a
+        // null identifier.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        let mut catalog = b"FLEX_ODBC_TEST  \0".to_vec();
+        let mut schema = b"DBO  \0".to_vec();
+        let mut table = b"CUSTOMERS  \0".to_vec();
+        let mut column = b"CUSTOMER_ID  \0".to_vec();
+        assert_eq!(
+            (columns)(
+                stmt,
+                catalog.as_mut_ptr(),
+                -3,
+                schema.as_mut_ptr(),
+                -3,
+                table.as_mut_ptr(),
+                -3,
+                column.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_data(
+                stmt,
+                4,
+                SQL_C_CHAR,
+                value.as_mut_ptr() as *mut c_void,
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &value[..12]), (11, &b"customer_id\0"[..]));
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut lower_catalog = b"flex_odbc_test\0".to_vec();
+        let mut lower_schema = b"dbo\0".to_vec();
+        let mut lower_table = b"customers\0".to_vec();
+        let mut lower_column = b"customer_id\0".to_vec();
+        let mut quoted = b"\"CUSTOMERS\"\0".to_vec();
+        assert_eq!(
+            (columns)(
+                stmt,
+                lower_catalog.as_mut_ptr(),
+                -3,
+                lower_schema.as_mut_ptr(),
+                -3,
+                quoted.as_mut_ptr(),
+                -3,
+                lower_column.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut wildcard = b"%\0".to_vec();
+        assert_eq!(
+            (columns)(
+                stmt,
+                lower_catalog.as_mut_ptr(),
+                -3,
+                lower_schema.as_mut_ptr(),
+                -3,
+                lower_table.as_mut_ptr(),
+                -3,
+                wildcard.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            (columns)(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                lower_schema.as_mut_ptr(),
+                -3,
+                lower_table.as_mut_ptr(),
+                -3,
+                lower_column.as_mut_ptr(),
+                -3,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY009"
+        );
+
         // A null handle is invalid; disconnect invalidates a live statement.
         assert_eq!(
             (columns)(
@@ -1361,6 +1619,8 @@ fn primary_keys_through_the_dll() {
         unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
     let close_cursor: Symbol<'_, CloseCursorFn> =
         unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut dbc: SqlHandle = std::ptr::null_mut();
@@ -1655,6 +1915,94 @@ fn primary_keys_through_the_dll() {
             *b"HY010"
         );
 
+        // 8b. SQL_TRUE treats all three names as identifiers: folding with
+        // trailing spaces, quoted case-sensitive literals, literal `%`, and
+        // HY009 for a null identifier.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        let mut metadata_catalog = b"FLEX_ODBC_TEST  \0".to_vec();
+        let mut metadata_schema = b"DBO  \0".to_vec();
+        let mut metadata_table = b"CUSTOMERS  \0".to_vec();
+        assert_eq!(
+            (primary_keys)(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_table.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_data(
+                stmt,
+                4,
+                SQL_C_CHAR,
+                value.as_mut_ptr() as *mut c_void,
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &value[..12]), (11, &b"customer_id\0"[..]));
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut quoted = b"\"CUSTOMERS\"\0".to_vec();
+        assert_eq!(
+            (primary_keys)(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                quoted.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut wildcard = b"%\0".to_vec();
+        assert_eq!(
+            (primary_keys)(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                wildcard.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            (primary_keys)(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                customers.as_mut_ptr(),
+                -3,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY009"
+        );
+
         // 9. Invalid handles: null, a DBC, a freed token, and a disconnected
         // connection.
         assert_eq!(
@@ -1879,6 +2227,8 @@ fn columns_w_through_the_dll() {
         unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
     let get_functions: Symbol<'_, GetFunctionsFn> =
         unsafe { library.get(b"SQLGetFunctions\0") }.expect("SQLGetFunctions");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
 
     // The mock reports one generic line per `get_columns` frame.
     let get_columns_frames = || -> usize {
@@ -2671,6 +3021,60 @@ fn columns_w_through_the_dll() {
         let mut supported: u16 = 0;
         assert_eq!(get_functions(dbc, 40, &mut supported), SQL_SUCCESS);
         assert_eq!(supported, SQL_TRUE);
+
+        // 16b. Under effective SQL_TRUE the wide entrypoint treats the four
+        // names as identifiers: folding with trailing spaces and null HY009.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        let mut metadata_catalog = wide("FLEX_ODBC_TEST  ");
+        let mut metadata_schema = wide("DBO  ");
+        let mut metadata_table = wide("CUSTOMERS  ");
+        let mut metadata_column = wide("CUSTOMER_ID  ");
+        assert_eq!(
+            columns_w(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_table.as_mut_ptr(),
+                -3,
+                metadata_column.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            columns_w(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_table.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY009"
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
 
         // 17. Invalid handles are SQL_INVALID_HANDLE with no diagnostic.
         assert_eq!(
@@ -3712,6 +4116,8 @@ fn foreign_keys_w_through_the_dll() {
         unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
     let get_functions: Symbol<'_, GetFunctionsFn> =
         unsafe { library.get(b"SQLGetFunctions\0") }.expect("SQLGetFunctions");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
 
     // The mock reports one generic line per `get_foreign_keys` frame; it never
     // echoes the filter values.
@@ -4802,6 +5208,163 @@ fn foreign_keys_w_through_the_dll() {
         let mut supported: u16 = 0;
         assert_eq!(get_functions(dbc, 60, &mut supported), SQL_SUCCESS);
         assert_eq!(supported, SQL_TRUE);
+
+        // 18b. SQL_TRUE treats all six names as identifiers: folding with
+        // trailing spaces, literal `%`, HY009 for any null name, and the
+        // SQL_FALSE single-null table mode selector.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        let mut metadata_catalog = wide("FLEX_ODBC_TEST  ");
+        let mut metadata_schema = wide("DBO  ");
+        let mut metadata_customers = wide("CUSTOMERS  ");
+        let mut metadata_orders = wide("ORDERS  ");
+        assert_eq!(
+            foreign_keys_w(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_customers.as_mut_ptr(),
+                -3,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_orders.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(read_row(stmt), expected_row);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut quoted_orders = wide("\"ORDERS\"");
+        assert_eq!(
+            foreign_keys_w(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_customers.as_mut_ptr(),
+                -3,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                quoted_orders.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut wildcard = wide("%");
+        assert_eq!(
+            foreign_keys_w(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                wildcard.as_mut_ptr(),
+                -3,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_orders.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            foreign_keys_w(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_customers.as_mut_ptr(),
+                -3,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_orders.as_mut_ptr(),
+                -3,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY009"
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_METADATA_ID, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
+        let mut literal_catalog = wide("flex_odbc_test");
+        let mut literal_schema = wide("dbo");
+        let mut literal_customers = wide("customers");
+        assert_eq!(
+            foreign_keys_w(
+                stmt,
+                literal_catalog.as_mut_ptr(),
+                -3,
+                literal_schema.as_mut_ptr(),
+                -3,
+                literal_customers.as_mut_ptr(),
+                -3,
+                literal_catalog.as_mut_ptr(),
+                -3,
+                literal_schema.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(read_row(stmt), expected_row);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            foreign_keys_w(
+                stmt,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_customers.as_mut_ptr(),
+                -3,
+                metadata_catalog.as_mut_ptr(),
+                -3,
+                metadata_schema.as_mut_ptr(),
+                -3,
+                metadata_orders.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
 
         // 19. Invalid handles are SQL_INVALID_HANDLE with no diagnostic.
         assert_eq!(
