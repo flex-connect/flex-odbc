@@ -111,9 +111,12 @@ impl FetchPlan {
 
 /// Write one row's bound columns and collect its diagnostics.
 ///
+/// Every per-row record carries the 1-based rowset element in `row_number`,
+/// stamped before it reaches the statement sink's row-number/rank ordering.
 /// `SQLExtendedFetch` puts a failed row's error record before `01S01` (Error in
 /// row) and a warning-only row's `01S01` before its warning detail; the 3.x
-/// entrypoints post the row's records directly (ADR 0010 decision 7).
+/// entrypoints post the row's records in their collected order (ADR 0010
+/// decision 7).
 ///
 /// # Safety
 ///
@@ -134,21 +137,19 @@ pub(super) unsafe fn write_row(
         offset: layout.bind_offset,
         row_index,
     };
-    if !extended {
-        // SAFETY: forwarded from the caller.
-        return unsafe {
-            result_set.write_bound_row(stmt.diags(), row, bindings, layout.bookmark, bound_layout)
-        };
-    }
     let row_diags = crate::odbc::diag::DiagSink::new();
+    let bound_columns = bindings.len() + usize::from(layout.bookmark.is_some());
+    row_diags.set_record_cap(bound_columns.saturating_mul(2).saturating_add(1));
     // SAFETY: forwarded from the caller.
     let outcome = unsafe {
         result_set.write_bound_row(&row_diags, row, bindings, layout.bookmark, bound_layout)
     };
     let records = row_diags.records();
+    let is_row = matches!(outcome, BoundRow::Row(_));
+    let row_number = if is_row { (row_index + 1) as i64 } else { 0 };
     // A whole-function error is not a row group; only a row whose conversion
     // warned or failed gets the `01S01` record.
-    if matches!(outcome, BoundRow::Row(_)) && !records.is_empty() {
+    if extended && is_row && !records.is_empty() {
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
         for record in records {
@@ -158,16 +159,23 @@ pub(super) unsafe fn write_row(
                 errors.push(record);
             }
         }
-        for record in errors {
+        for mut record in errors {
+            record.row_number = row_number;
             stmt.diags().push_record(Severity::Error, record);
         }
-        stmt.diags()
-            .push(Severity::Warning, SqlState::ErrorInRow, 0, "Error in row");
-        for record in warnings {
+        let mut error_in_row =
+            crate::odbc::diag::DiagRecord::new(SqlState::ErrorInRow, 0, "Error in row");
+        error_in_row.row_number = row_number;
+        stmt.diags().push_record(Severity::Warning, error_in_row);
+        for mut record in warnings {
+            record.row_number = row_number;
             stmt.diags().push_record(Severity::Warning, record);
         }
     } else {
-        for record in records {
+        for mut record in records {
+            if is_row {
+                record.row_number = row_number;
+            }
             let severity = if record.state_str().starts_with("01") {
                 Severity::Warning
             } else {
@@ -1232,7 +1240,6 @@ unsafe fn fetch_forward_only(
     if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    clear_statement_diags(stmt);
 
     // Consume up to `rowset_size` rows, writing each row into the
     // application's bound buffers as it is consumed. Only the rowset's
@@ -1896,6 +1903,12 @@ unsafe fn fetch_rowset(
     }
 
     let plan = FetchPlan::new(&stmt, contract);
+    let bound_columns = plan.bindings.len() + usize::from(plan.bookmark_binding.is_some());
+    stmt.diags()
+        .set_record_cap(crate::odbc::diag::fetch_record_cap(
+            plan.rowset_size,
+            bound_columns,
+        ));
     // A fetch that reaches the cursor clears the undefined-position marker
     // even when it returns SQL_NO_DATA (ADR 0040).
     stmt.clear_bulk_position_undefined();

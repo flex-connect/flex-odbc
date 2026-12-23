@@ -27,8 +27,12 @@ The driver's design decisions that this spec operationalizes:
   (`SQL_ATTR_ROW_BIND_TYPE`) still applies.
 - **Error handling.** A per-row warning sets `SQL_ROW_SUCCESS`, not
   `SQL_ROW_SUCCESS_WITH_INFO`; if every real row errors the return is
-  `SQL_SUCCESS_WITH_INFO`, not `SQL_ERROR`; the first diagnostic record of a
-  row's group is `01S01`.
+  `SQL_SUCCESS_WITH_INFO`, not `SQL_ERROR`; a row's error record precedes its
+  `01S01` group marker (a warning-only row starts with `01S01`); every per-row
+  record carries the 1-based rowset element in `SQL_DIAG_ROW_NUMBER`, including
+  `01S01`, and records are ordered by row number first (see the
+  "Per-row diagnostic ordering, row numbers, and the fetch record cap" section
+  in `docs/test-specs/phase-9/sql-fetch-scroll.md`).
 - **Mixing.** It cannot be mixed with `SQLFetch` or `SQLFetchScroll` on the
   same cursor (`HY010` until the cursor is closed).
 
@@ -188,8 +192,8 @@ Each is `flex` / `portable`.
 | `extended_fetch_bind_offset_ignored` | `SQL_ATTR_ROW_BIND_OFFSET_PTR` is ignored (row-wise binding still applies) | bound `customer_id` 1 is written at the bound pointer, not pointer + 4 | SQLSRV32 applies the offset: data appears at pointer + 4 |
 | `extended_fetch_orientation_errors` | `BOOKMARK` with bookmarks off, `RESUME`, and an undefined orientation are `HY106` | three times `SQL_ERROR`/`HY106` | same |
 | `extended_fetch_bookmark_invalid` | `SQL_FETCH_BOOKMARK` takes the fixed 4-byte bookmark by value from *FetchOffset* (it never reads `SQL_ATTR_FETCH_BOOKMARK_PTR`); 0 is invalid | `SQL_ERROR`/`HY111` | same |
-| `extended_fetch_row_warning_status_success` | A per-row truncation warning yields `SQL_ROW_SUCCESS`; the row group's first diagnostic is `01S01` | `SQL_SUCCESS_WITH_INFO`/`01S01`; warning row status `SQL_ROW_SUCCESS` | `SQL_SUCCESS_WITH_INFO`/`01S01`; statuses [ERROR, SUCCESS] (driver-defined; the result is intentionally not matched) |
-| `extended_fetch_all_rows_error` | Every row errors: 2.x returns `SQL_SUCCESS_WITH_INFO`, not `SQL_ERROR` | `SQL_SUCCESS_WITH_INFO`/`01S01`; statuses [ERROR, ERROR]; `22002` per row | same |
+| `extended_fetch_row_warning_status_success` | A per-row truncation warning yields `SQL_ROW_SUCCESS`; only row 1 truncates, so its group is `01S01` then `01004`, both row number 1 | `SQL_SUCCESS_WITH_INFO`/`01S01`; warning row status `SQL_ROW_SUCCESS`; records `[01S01@1, 01004@1]` | `SQL_SUCCESS_WITH_INFO`/`01S01`; statuses [ERROR, SUCCESS] (driver-defined; the result is intentionally not matched) |
+| `extended_fetch_all_rows_error` | Every row errors: 2.x returns `SQL_SUCCESS_WITH_INFO`, not `SQL_ERROR`; each row's group is error then `01S01`, grouped by row number | `SQL_SUCCESS_WITH_INFO`/`01S01`; statuses [ERROR, ERROR]; records `[22002@1, 01S01@1, 22002@2, 01S01@2]` | return/state `SQL_SUCCESS_WITH_INFO`/`01S01`; SQLSRV32 returns `01S01` first per failed row (`PENDING_REPLAY` capture deviation) |
 | `extended_fetch_mixing` | Cannot mix with `SQLFetch`/`SQLFetchScroll` until the cursor is closed | `HY010` after SQLFetch; after close+re-execute a fresh SQLExtendedFetch succeeds and a later SQLFetch is `HY010`; close again | same |
 
 ## Replay plan
@@ -223,6 +227,20 @@ seven are **auto-pending** with the runner's standard reason ("call
   fixed-bookmark bind (`HY003`), so the successful fixed-bookmark
   `SQLExtendedFetch` path has no capture and stays host-only coverage in
   `docs/deferred.md`.
+- **Addendum (task `per-row-diagnostic-ordering-beyond-01s01`).** The
+  `extended_fetch` mapping has landed. This task adds no scenario and changes
+  no replay classification: `extended_fetch_ard_array_size`,
+  `extended_fetch_bind_offset_ignored`, and `extended_fetch_bookmark_invalid`
+  remain `PENDING_REPLAY` as above, `extended_fetch_all_rows_error` is the
+  explicit `PENDING_REPLAY` capture deviation (SQLSRV32 returns `01S01` first
+  per failed row; flex groups each row as `[22002, 01S01]` with the row number),
+  and `extended_fetch_row_warning_status_success` still matches return and
+  first SQLSTATE `01S01`. The new row-number/order/cap assertions are host-only
+  tests specified in the `sql-fetch-scroll.md` section above (SDK conformance
+  tests over `select n from many_rows`, rowset 20, in
+  `test-harness/tests/statement_extended_fetch.rs`, and ABI tests in
+  `sdk/abi-tests/tests/diagnostics.rs`). `REQUIRED_SCENARIOS`, the golden list,
+  and `test-data/expected/*` are unchanged.
 
 ## Deviations to record
 
@@ -242,3 +260,10 @@ seven are **auto-pending** with the runner's standard reason ("call
   the capture exposed (SQLSRV32 applies the bind offset to the indicator
   pointer and can write past a tightly sized buffer) is a capture-tool hazard,
   not driver behavior under test.
+- `extended_fetch_all_rows_error`: SQLSRV32 returns `01S01` first for each
+  failed row, while the reference's "Sequence of Status Records" ranks the
+  row error (`22002`) before the class `01` marker within a row and orders
+  rows by `SQL_DIAG_ROW_NUMBER`; flex returns
+  `[22002@1, 01S01@1, 22002@2, 01S01@2]`. The capture is the documented
+  deviation and the scenario stays in `PENDING_REPLAY` (never promoted to a
+  golden expectation).

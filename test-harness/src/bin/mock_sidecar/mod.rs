@@ -271,6 +271,9 @@ const SQL_UB_VARIABLE: u64 = 2;
 
 /// Rows the mock-only `many_rows` query returns, for bounded static pages.
 const MANY_ROW_COUNT: usize = 1250;
+/// A single row of 20 approximate-number columns for the per-row scratch cap.
+const WIDE_ROW_QUERY: &str = "select c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20 from wide_row";
+const WIDE_ROW_COLUMNS: usize = 20;
 
 const SQL_CHAR: i32 = 1;
 const SQL_INTEGER: i32 = 4;
@@ -3152,6 +3155,22 @@ fn demo_result(query: &str) -> ResultMeta {
         return batch_select_result(query);
     }
 
+    if normalize_sql(query) == WIDE_ROW_QUERY {
+        return ResultMeta {
+            columns: (1..=WIDE_ROW_COLUMNS)
+                .map(|number| Column {
+                    name: format!("c{number}"),
+                    type_code: SQL_DOUBLE,
+                    column_size: 15,
+                    decimal_digits: 0,
+                    nullable: false,
+                    nullability: known_nullability(false),
+                    detail: None,
+                })
+                .collect(),
+        };
+    }
+
     if normalize_sql(query) == UNKNOWN_NULLABILITY_QUERY {
         return ResultMeta {
             columns: vec![Column {
@@ -3357,6 +3376,18 @@ fn demo_page(query: &str) -> Page {
                     cells: vec![integer_cell(value)],
                 })
                 .collect(),
+            has_more: false,
+            ..Default::default()
+        };
+    }
+    if normalize_sql(query) == WIDE_ROW_QUERY {
+        return Page {
+            rows: vec![Row {
+                bookmark: 0,
+                cells: (0..WIDE_ROW_COLUMNS)
+                    .map(|_| typed_cell(SQL_DOUBLE, 0, "1.5"))
+                    .collect(),
+            }],
             has_more: false,
             ..Default::default()
         };

@@ -1560,15 +1560,29 @@ fn parameter_array_continue_after_error_reports_success_with_info() {
     );
     assert_eq!(processed, 3);
     assert_eq!(diag_count(stmt), 2);
+    // The no-row top-level SWI fallback warning precedes the row-2 error.
+    let (return_code, state, _, message) = diag_rec(stmt, 1);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(state, "01000");
+    assert!(
+        message.contains("raw SQLSTATE: HY000"),
+        "record 1 keeps the rejected raw state suffix: {message}"
+    );
     let (return_code, row) = diag_integer::<SQLLEN>(stmt, 1, SQL_DIAG_ROW_NUMBER);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(row, 2);
+    assert_eq!(row, SQL_NO_ROW_NUMBER);
     let (return_code, column) = diag_integer::<SQLINTEGER>(stmt, 1, SQL_DIAG_COLUMN_NUMBER);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(column, 1);
+    assert_eq!(column, SQL_NO_COLUMN_NUMBER);
+    let (return_code, state, _, _) = diag_rec(stmt, 2);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(state, "HY000");
     let (return_code, row) = diag_integer::<SQLLEN>(stmt, 2, SQL_DIAG_ROW_NUMBER);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(row, SQL_NO_ROW_NUMBER);
+    assert_eq!(row, 2);
+    let (return_code, column) = diag_integer::<SQLINTEGER>(stmt, 2, SQL_DIAG_COLUMN_NUMBER);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(column, 1);
     free_statement(env, dbc, stmt);
 }
 
