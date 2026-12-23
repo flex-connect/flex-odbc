@@ -1081,10 +1081,18 @@ fn row_result_mark(
                 return None;
             };
             match write_fetched_row(stmt, layout, row, sent_row.element_index, row_number) {
-                RowOutcome::Error => Some(RowMark {
-                    status: SQL_ROW_ERROR,
-                    class: RowClass::Error,
-                }),
+                RowOutcome::Error => {
+                    let absolute = if kind == BulkKind::FetchByBookmark {
+                        sent_row.bookmark as usize
+                    } else {
+                        sent_row.absolute.unwrap_or(0)
+                    };
+                    stmt.clear_cursor_row_updated(absolute);
+                    Some(RowMark {
+                        status: SQL_ROW_ERROR,
+                        class: RowClass::Error,
+                    })
+                }
                 RowOutcome::SuccessWithInfo => {
                     let absolute = if kind == BulkKind::FetchByBookmark {
                         sent_row.bookmark as usize
