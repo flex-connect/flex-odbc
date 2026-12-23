@@ -6,7 +6,7 @@
 //! unchanged over the remote transport.
 //!
 //! Two handler kinds cover the matrix: a CSV session that routes through the
-//! Rust starter's `RequestRouter`/`CsvBackend` (one all-types query plus the
+//! Rust starter's `Router`/`CsvBackend` (one all-types query plus the
 //! declared `HYC00` gaps), and a stub that answers canned replies and injects
 //! delay, block, mismatched-id, wrong-body, and oversize faults.
 
@@ -26,14 +26,14 @@ use flex_odbc_proto::{
     AttributeResponse, HelloRequest, HelloResponse, OperationResponse, Request, Response, request,
     response,
 };
-use flex_odbc_rust_sample::{Backend, CancelFlag, CsvBackend, RequestRouter};
+use flex_odbc_rust_sample::{CsvBackend, router};
 use flex_odbc_server::{
     AuthToken, BoundServer, CancelToken, DEFAULT_CALL_TIMEOUT,
     DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION, DEFAULT_CONNECTED_IDLE_TIMEOUT,
     DEFAULT_HTTP2_KEEPALIVE_INTERVAL, DEFAULT_HTTP2_KEEPALIVE_TIMEOUT,
     DEFAULT_MAX_CONCURRENT_STREAMS, DEFAULT_MAX_CONNECTIONS, DEFAULT_TCP_KEEPALIVE,
-    MAX_MESSAGE_SIZE, ServerConfig, ServerError, SessionFactory, SessionHandler, SessionReply,
-    TlsIdentity, bind,
+    MAX_MESSAGE_SIZE, Router, ServerConfig, ServerError, SessionFactory, SessionHandler,
+    SessionReply, TlsIdentity, bind,
 };
 use flex_odbc_test_support::{
     DllTrustRootsGuard, DriverConfigFixture, EnvGuard, GrpcCommandServer,
@@ -324,48 +324,18 @@ pub fn server_config(pki: &Pki, token: Option<&str>, client_ca_pem: Option<&str>
 }
 
 /// Start a CSV-backed server: one `CsvBackend` per channel, routed through the
-/// sample's unchanged `RequestRouter`, released on `free_env`/channel close.
+/// sample's `Router`, released on `free_env`/channel close.
 pub fn start_csv_server(pki: &Pki, token: Option<&str>, client_ca_pem: Option<&str>) -> GrpcServer {
     GrpcServer::start(server_config(pki, token, client_ca_pem), CsvSessionFactory)
 }
 
 pub struct CsvSessionFactory;
 
-pub struct CsvSession {
-    backend: CsvBackend,
-}
-
 impl SessionFactory for CsvSessionFactory {
-    type Session = CsvSession;
+    type Session = Router;
 
-    fn create(&self) -> Result<CsvSession, String> {
-        Ok(CsvSession {
-            backend: CsvBackend::load()?,
-        })
-    }
-}
-
-impl CsvSession {
-    fn route(&mut self, request: Request, cancel: CancelFlag) -> SessionReply {
-        let routed = RequestRouter::route(request, &mut self.backend, cancel);
-        SessionReply {
-            response: routed.response,
-            close: routed.close,
-        }
-    }
-}
-
-impl SessionHandler for CsvSession {
-    fn call(&mut self, request: Request, token: CancelToken) -> SessionReply {
-        self.route(request, CancelFlag::new(Arc::new(token)))
-    }
-
-    fn connected_count(&self) -> usize {
-        self.backend.connected_count()
-    }
-
-    fn close(&mut self) {
-        self.backend.free_env();
+    fn create(&self) -> Result<Router, String> {
+        router(CsvBackend::load()?).map_err(|error| error.to_string())
     }
 }
 

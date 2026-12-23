@@ -6,7 +6,7 @@ use std::time::Duration;
 use flex_odbc_proto::grpc::sidecar_server::Sidecar;
 use flex_odbc_proto::tonic::codegen::async_trait;
 use flex_odbc_proto::tonic::metadata::MetadataMap;
-use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
+use flex_odbc_proto::tonic::{Code, Request as TonicRequest, Response as TonicResponse, Status};
 use flex_odbc_proto::{
     AttributeResponse, AuthConfigResponse, CancelResponse, DescribeParamResponse,
     EnumerateResponse, GetInfoResponse, OperationResponse, OperationStatus, RefreshAuthResponse,
@@ -20,7 +20,7 @@ use crate::config::ServerConfig;
 use crate::session::{BeginCallError, CallOutcome, EnsureSessionError, SessionSlot};
 
 /// The protocol version the server answers with when it synthesizes a reply.
-const PROTOCOL_VERSION: u32 = 1;
+pub(crate) const PROTOCOL_VERSION: u32 = 1;
 
 /// The fixed message a policy denial returns on the wire.
 const DENIED_MESSAGE: &str = "Request denied by the server authorization policy";
@@ -61,13 +61,19 @@ impl SidecarService {
     #[allow(clippy::too_many_lines)]
     async fn dispatch(&self, request: Request) -> Result<Response, Status> {
         if request.protocol_version != PROTOCOL_VERSION {
-            return Err(Status::failed_precondition("unsupported protocol_version"));
+            return Err(Status::new(
+                Code::FailedPrecondition,
+                "unsupported protocol_version",
+            ));
         }
 
         match self.slot.ensure_session() {
             Ok(()) => {}
             Err(EnsureSessionError::Closed) => {
-                return Err(Status::failed_precondition("the sidecar session is closed"));
+                return Err(Status::new(
+                    Code::FailedPrecondition,
+                    "the sidecar session is closed",
+                ));
             }
             Err(EnsureSessionError::OverCap) => {
                 return Err(Status::resource_exhausted(
@@ -80,7 +86,10 @@ impl SidecarService {
         }
 
         if self.slot.is_closed() {
-            return Err(Status::failed_precondition("the sidecar session is closed"));
+            return Err(Status::new(
+                Code::FailedPrecondition,
+                "the sidecar session is closed",
+            ));
         }
 
         if let Some(request::Body::Cancel(cancel)) = &request.body {
@@ -90,7 +99,8 @@ impl SidecarService {
         let request_id = request.request_id;
         let is_hello = matches!(request.body, Some(request::Body::Hello(_)));
         if is_hello && !self.slot.begin_hello() {
-            return Err(Status::failed_precondition(
+            return Err(Status::new(
+                Code::FailedPrecondition,
                 "a hello has already been handled on this channel",
             ));
         }
@@ -111,7 +121,10 @@ impl SidecarService {
         if let Some(policy) = &self.config.policy {
             match governed_operation(&request) {
                 OperationClass::Unknown => {
-                    return Err(Status::invalid_argument("the request carries no operation"));
+                    return Err(Status::new(
+                        Code::InvalidArgument,
+                        "the request carries no operation",
+                    ));
                 }
                 OperationClass::Exempt => {}
                 OperationClass::Governed(operation) => {
@@ -129,7 +142,8 @@ impl SidecarService {
         let (guard, signal, token) = match self.slot.begin_call(request_id, is_data) {
             Ok(call) => call,
             Err(BeginCallError::DuplicateId) => {
-                return Err(Status::failed_precondition(
+                return Err(Status::new(
+                    Code::FailedPrecondition,
                     "the request id is already in flight",
                 ));
             }
@@ -142,7 +156,8 @@ impl SidecarService {
                 ));
             }
             Err(BeginCallError::Closing) => {
-                return Err(Status::failed_precondition(
+                return Err(Status::new(
+                    Code::FailedPrecondition,
                     "the sidecar session is closing",
                 ));
             }
@@ -201,9 +216,10 @@ impl SidecarService {
                 }
                 Ok(response)
             }
-            WaitOutcome::Result(Ok(CallOutcome::Closed)) => {
-                Err(Status::failed_precondition("the sidecar session is closed"))
-            }
+            WaitOutcome::Result(Ok(CallOutcome::Closed)) => Err(Status::new(
+                Code::FailedPrecondition,
+                "the sidecar session is closed",
+            )),
             WaitOutcome::Result(Ok(CallOutcome::Panicked)) | WaitOutcome::Result(Err(_)) => {
                 Err(Status::internal("sidecar handler panicked"))
             }

@@ -1,28 +1,25 @@
 //! The gRPC server: serve the CSV sample through the flex-odbc-server SDK.
 //!
-//! The only application glue is [`CsvSession`], which routes through the
-//! unchanged [`RequestRouter`] and releases the backend in `close`. All
-//! transport concerns — TLS, token/mTLS authentication, one session per
-//! channel, cancel interception, the 64 MiB bound, and the idle close — belong
-//! to the SDK.
+//! The application glue is [`CsvSessionFactory`], which loads one
+//! [`CsvBackend`] and hands it to the SDK [`Router`] through a shared
+//! capability split. All transport concerns — TLS, token/mTLS authentication,
+//! one session per channel, cancel interception, the 64 MiB bound, and the
+//! idle close — belong to the SDK.
 
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use flex_odbc_proto::Request;
 use flex_odbc_server::{
-    AuthToken, CancelToken, DEFAULT_CALL_TIMEOUT, DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
+    AuthToken, DEFAULT_CALL_TIMEOUT, DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
     DEFAULT_CONNECTED_IDLE_TIMEOUT, DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
     DEFAULT_HTTP2_KEEPALIVE_TIMEOUT, DEFAULT_MAX_CONCURRENT_STREAMS, DEFAULT_MAX_CONNECTIONS,
-    DEFAULT_TCP_KEEPALIVE, LaunchMaterial, ServerConfig, ServerError, SessionFactory,
-    SessionHandler, SessionReply, TlsIdentity, bind,
+    DEFAULT_TCP_KEEPALIVE, LaunchMaterial, Router, ServerConfig, ServerError, SessionFactory,
+    TlsIdentity, bind,
 };
 
-use crate::backend::{Backend, CsvBackend};
-use crate::controller::RequestRouter;
-use crate::model::CancelFlag;
+use crate::backend::CsvBackend;
 
 const DEFAULT_BIND: &str = "127.0.0.1:8443";
 const DEFAULT_IDLE_TIMEOUT_MS: u64 = 300_000;
@@ -235,35 +232,6 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Options, String> {
     })
 }
 
-/// One channel's application session.
-pub(crate) struct CsvSession {
-    backend: CsvBackend,
-}
-
-impl CsvSession {
-    fn route(&mut self, request: Request, cancel: CancelFlag) -> SessionReply {
-        let routed = RequestRouter::route(request, &mut self.backend, cancel);
-        SessionReply {
-            response: routed.response,
-            close: routed.close,
-        }
-    }
-}
-
-impl SessionHandler for CsvSession {
-    fn call(&mut self, request: Request, token: CancelToken) -> SessionReply {
-        self.route(request, CancelFlag::new(std::sync::Arc::new(token)))
-    }
-
-    fn connected_count(&self) -> usize {
-        self.backend.connected_count()
-    }
-
-    fn close(&mut self) {
-        self.backend.free_env();
-    }
-}
-
 /// Loads the fixture data per accepted channel.
 pub(crate) struct CsvSessionFactory {
     data_dir: Option<PathBuf>,
@@ -290,12 +258,11 @@ impl CsvSessionFactory {
 }
 
 impl SessionFactory for CsvSessionFactory {
-    type Session = CsvSession;
+    type Session = Router;
 
-    fn create(&self) -> Result<CsvSession, String> {
-        Ok(CsvSession {
-            backend: self.load()?,
-        })
+    fn create(&self) -> Result<Router, String> {
+        let backend = self.load()?;
+        crate::backend::router(backend).map_err(|error| error.to_string())
     }
 }
 
@@ -313,7 +280,7 @@ mod tests {
         AuthToken, BoundServer, CancelToken, DEFAULT_CALL_TIMEOUT,
         DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION, DEFAULT_CONNECTED_IDLE_TIMEOUT,
         DEFAULT_HTTP2_KEEPALIVE_INTERVAL, DEFAULT_HTTP2_KEEPALIVE_TIMEOUT,
-        DEFAULT_MAX_CONCURRENT_STREAMS, DEFAULT_MAX_CONNECTIONS, DEFAULT_TCP_KEEPALIVE,
+        DEFAULT_MAX_CONCURRENT_STREAMS, DEFAULT_MAX_CONNECTIONS, DEFAULT_TCP_KEEPALIVE, Router,
         ServerConfig, SessionFactory, SessionHandler, TlsIdentity, bind,
     };
 
@@ -326,7 +293,7 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data")
     }
 
-    fn session() -> super::CsvSession {
+    fn session() -> Router {
         CsvSessionFactory::from_dir(data_dir())
             .create()
             .expect("the fixture data loads")

@@ -34,13 +34,20 @@
 #![warn(clippy::wildcard_enum_match_arm)]
 
 mod authorization;
+mod capability;
 mod config;
 mod launch_material;
+mod router;
 mod server;
 mod service;
 mod session;
 
 pub use authorization::{AuthMethod, AuthorizationPolicy, Decision, RequestContext};
+pub use capability::{
+    AttributeBackend, AuthConfigBackend, AuthRefreshBackend, CatalogBackend, ConnectionBackend,
+    EndTranBackend, EnumerationBackend, EnvironmentBackend, InfoBackend, SetPosBackend,
+    StatementBackend, TypeInfoBackend,
+};
 pub use config::{
     AuthToken, DEFAULT_CALL_TIMEOUT, DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
     DEFAULT_CONNECTED_IDLE_TIMEOUT, DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
@@ -50,6 +57,7 @@ pub use config::{
 };
 pub use flex_odbc_proto::Operation;
 pub use launch_material::LaunchMaterial;
+pub use router::{Capabilities, Router, RouterBuilder, RouterError, RouterSessionFactory, Shared};
 pub use server::{BoundServer, bind, serve_blocking};
 pub use session::{CancelToken, SessionFactory, SessionHandler, SessionReply};
 

@@ -1657,9 +1657,9 @@ https://github.com/flex-connect/flex-odbc/blob/main/test-harness/README.md.
 All three samples share one layering:
 
 ```text
-entry point -> server -> controller -> backend -> model
-                                      |           |
-                                      +-> view ---+-> data
+entry point -> server -> router -> backend -> model
+                              |           |
+                              +-> view ---+-> data
 ```
 
 - `model` is the protobuf-free domain: fixture entities, result metadata,
@@ -1670,32 +1670,45 @@ entry point -> server -> controller -> backend -> model
 - `backend` is the implementer surface. It owns connection and cursor state
   and returns `OperationResponse`, `GetInfoResponse`, or
   `DescribeParamResponse`.
-- `controller` routes each envelope to the environment, connection, or
-  statement handler.
+- `router` routes each envelope to a capability backend. The Rust sample uses
+  the `flex-odbc-server` `Router`; the C# and Java samples keep their own
+  `RequestRouter` (stage 2 is unchanged).
 - `server` owns the TLS listener, per-channel session, authentication, cancel
   interception, the message bound, and the idle close.
 
 The Rust sample is the reference implementation:
 
-- `samples/rust-sample/src/backend/mod.rs` defines the `Backend` trait.
-- `samples/rust-sample/src/grpc.rs` implements `SessionHandler` and
-  `SessionFactory` on top of the `flex-odbc-server` SDK.
-- `samples/rust-sample/src/controller/` routes the envelope;
-  `src/view/` builds responses.
+- `samples/rust-sample/src/backend/mod.rs` builds a `Router` from one
+  `Shared<CsvBackend>` with `RouterBuilder` and the sample's `Capabilities`;
+  `CsvBackend` implements `EnvironmentBackend`, `ConnectionBackend`,
+  `StatementBackend`, `CatalogBackend`, `AttributeBackend`, `InfoBackend`,
+  `AuthRefreshBackend`, `AuthConfigBackend`, and `TypeInfoBackend` (it does not
+  implement `SetPosBackend`, `EnumerationBackend`, or `EndTranBackend`).
+- `samples/rust-sample/src/grpc.rs` implements `SessionFactory` with
+  `type Session = Router` (or uses `RouterSessionFactory`) on top of the
+  `flex-odbc-server` SDK; `src/view/` builds responses. `RequestRouter` and the
+  old `Backend` trait are gone.
 
 The `flex-odbc-server` surface is `ServerConfig` (bind address, `TlsIdentity`,
 optional `AuthToken`, idle timeout, `connected_idle_timeout`, `call_timeout`,
 `max_connections`, `max_concurrent_streams`,
 `concurrency_limit_per_connection`, and the TCP/HTTP2 keepalive settings),
 `TlsIdentity` (certificate chain, unencrypted key, optional client CA),
-`AuthToken`, `SessionFactory` and `SessionHandler` (per-channel application
-state, `SessionReply`, and the cloneable `CancelToken`), `bind`, `BoundServer`,
-and `serve_blocking`.
-`SessionHandler::call(request, token)` is the single required method: a handler
-that ignores cancellation ignores the token, and a handler that scans rows
-clones the token into its work and checks `CancelToken::is_cancelled` between
-rows so a statement cancel stops it. There is no default `call_with_cancel`. `SessionReply.close` marks the reply to
-a `free_env`; the SDK then runs `SessionHandler::close` exactly once.
+`AuthToken`, `SessionFactory`, `SessionHandler`, `Router`, `RouterBuilder`,
+`Capabilities`, `Shared<B>`, `RouterError`, `RouterSessionFactory`, the
+capability traits, `SessionReply`, the cloneable `CancelToken`, `bind`,
+`BoundServer`, and `serve_blocking`.
+`SessionHandler::call(request, token)` is the single required method:
+`Router` implements it by matching every `request::Body` variant exhaustively
+and delegating to the registered capability trait on the backend; the Router
+owns envelope decisions (protocol version, absent-body, `HYC00` shapes, hello
+derivation, direct cancel refusal, attribute scope validation) and calls
+`free_env` on `close`. `RouterBuilder::build` returns
+`Result<Router, RouterError>` and `MissingCapability` names the first absent
+required slot. A handler that scans rows clones the token into its work and
+checks `CancelToken::is_cancelled` between rows so a statement cancel stops it.
+`SessionReply.close` marks the reply to a `free_env`; the SDK then runs
+`SessionHandler::close` exactly once.
 
 The C# sample uses Kestrel and ASP.NET Core gRPC; `Backend/ISidecarBackend.cs`
 is the implementer surface and `Server/Grpc*.cs` is the server. It is the
@@ -1705,35 +1718,61 @@ execute, and `set_pos` gaps rather than implementing them (`HYC00`), with the
 retained `prepare`/`describe_param` marker probe. The Java
 sample uses Netty; `backend/SidecarBackend.java` is the implementer surface and
 `server/Grpc*.java` is the server. Both keep the same model/data/view/backend/
-controller/server split as the Rust sample.
+controller/server split as before; the capability-trait migration for C# and
+Java is stage 2 and is unchanged in this stage.
 
 Enumeration adoption follows the same split: the Java sample advertises
 `supports_enumeration` and serves `SCHEMAS` from H2's database metadata, while
 both CSV starters omit the bit and refuse an unexpected probe with `HYC00`
 (§5, ADR 0019).
 
-The `Backend` surface, in the order the host uses it:
+The Rust SDK capability surface, grouped by trait and in the order the host
+uses it:
 
-- `alloc_env`, `free_env`, `set_env_attr`
-- `alloc_connect`, `connect`, `disconnect`, `free_connect`
-- `prepare`, `execute`, `exec_direct`, `fetch`, `free_cursor`, `free_stmt`
-- `describe_param`, `get_info`, `enumerate`
-- `get_tables`, `get_columns`, `get_primary_keys`, `get_foreign_keys`,
-  `get_statistics`, `get_procedures`, `get_procedure_columns`,
-  `get_table_privileges`, `get_column_privileges`, `get_special_columns`
+- `EnvironmentBackend`: `alloc_env`, `free_env`, `set_env_attr`
+- `ConnectionBackend`: `alloc_connect`, `connect`, `disconnect`,
+  `free_connect`, `connected_count`
+- `StatementBackend`: `prepare`, `execute`, `exec_direct`, `fetch`,
+  `free_cursor`, `free_stmt`, `describe_param`, `more_results`
+- `CatalogBackend`: `get_tables`, `get_columns`, `get_primary_keys`,
+  `get_foreign_keys`, `get_statistics`, `get_procedures`,
+  `get_procedure_columns`, `get_table_privileges`,
+  `get_column_privileges`, `get_special_columns`
+- `AttributeBackend`: `set_statement_attribute`, `get_statement_attribute`,
+  `set_connection_attribute`, `get_connection_attribute`
+- `InfoBackend`: `get_info`
+- `SetPosBackend`: `set_pos` (capability-gated)
+- `AuthRefreshBackend`: `refresh_auth`
+- `EnumerationBackend`: `enumerate` (capability-gated)
+- `AuthConfigBackend`: `auth_config`
+- `TypeInfoBackend`: `get_type_info` (capability-gated)
+- `EndTranBackend`: `end_tran` (capability-gated)
+
+`EnvironmentBackend`, `ConnectionBackend`, and `StatementBackend` are required
+`RouterBuilder` slots; the other nine are optional. An absent optional backend
+clears its hello capability bit and answers `HYC00` for its operations unless
+otherwise noted (enumeration answers the default `EnumerateResponse`). Scanning
+methods take `&CancelToken`.
 
 To add a backend:
 
-1. Implement the backend interface in your language. Return an explicit
+1. Implement the capability traits in your language. Return an explicit
    `OperationStatus` with a consistent `success` and a useful `sql_state` and
-   `error_message` for each failure.
+   `error_message` for each failure. In Rust, implement the traits on your
+   backend, share it as `Shared<B>` across the slots, and fill `RouterBuilder`
+   slots; register only the optional capabilities you support so the hello
+   advertisement is truthful.
 2. Own one connection map and one statement map per session. `alloc_connect`
    must return a unique nonzero `connection_id`; statement ids are chosen by
-   the host and passed back on every statement request.
+   the host and passed back on every statement request. Implement
+   `connected_count` for the idle policy.
 3. Load per-channel state in the session factory's `create`, and release it in
-   `close` exactly once. Do not share a connection or cursor across channels.
+   `close` exactly once. In Rust return the `Router` from the `SessionFactory`
+   (or wrap a constructor in `RouterSessionFactory`); `Router::close` calls
+   `EnvironmentBackend::free_env`, which must be idempotent. Do not share a
+   connection or cursor across channels.
 4. Keep the existing model, data, and view layers; replace only the backend
-   and, if needed, the server's session wiring.
+   capability implementations and the server's session wiring.
 5. Add the new server command to the harness with `--sidecar`, then run
    `--queries` and `--replay`. A backend that returns valid typed cells and
    correct paging passes the same golden suite as the samples.

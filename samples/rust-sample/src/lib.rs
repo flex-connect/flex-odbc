@@ -12,9 +12,9 @@
 //!
 //! The crate follows the shared sample layout: `model` (domain data, no
 //! protobuf), `data` (CSV ingestion), `view` (domain-to-protobuf projection and
-//! response factories), `backend` (the implementer surface), `controller`
-//! (request routing and handlers), and `grpc` (the server entry point). `run` is
-//! the entry point used by the binary.
+//! response factories), `backend` (the capability implementations and router
+//! wiring), `grpc` (the server entry point), and `router_tests` (the routing
+//! tests). `run` is the entry point used by the binary.
 
 // The sample's internal modules are private; their `pub` items are crate-local
 // helpers, not a published API. The sample is an example sidecar, so it keeps
@@ -22,21 +22,22 @@
 #![allow(unreachable_pub)]
 
 mod backend;
-mod controller;
 mod data;
 mod grpc;
 mod model;
 mod view;
 
 #[cfg(test)]
+mod router_tests;
+#[cfg(test)]
 mod test_support;
 
 use std::io;
 
-pub use backend::{Backend, CUSTOMER_TYPES_SQL, CsvBackend, LONGVARCHAR_200KB_SQL};
-pub use controller::RequestRouter;
+pub use backend::{CUSTOMER_TYPES_SQL, CsvBackend, LONGVARCHAR_200KB_SQL, router};
 pub use model::{CancelCheck, CancelFlag};
 
+#[allow(dead_code)]
 pub(crate) const PROTOCOL_VERSION: u32 = 1;
 
 /// Run the gRPC sidecar server.
