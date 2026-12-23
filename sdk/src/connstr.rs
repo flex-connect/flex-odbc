@@ -498,6 +498,10 @@ pub struct Property {
     pub help: Option<String>,
     pub min: Option<i64>,
     pub max: Option<i64>,
+    /// A dialog-only control role. `Some("auth")` marks the authentication
+    /// type selector: it drives which credential fields are shown and is never
+    /// stored in the connection string or DSN.
+    pub ui: Option<String>,
 }
 
 impl Schema {
@@ -596,6 +600,11 @@ impl Property {
     /// Whether the property holds a secret: declared `secret` or a password.
     pub fn is_secret(&self) -> bool {
         self.secret || self.kind == PropertyType::Password
+    }
+
+    /// Whether the property is a dialog-only control and is never stored.
+    pub fn is_ui_only(&self) -> bool {
+        self.ui.is_some()
     }
 
     /// Whether `value` is acceptable for this property's type and bounds.
@@ -705,6 +714,33 @@ fn validate_property(
         });
     }
 
+    let ui = match raw.ui {
+        None => None,
+        Some(ui) => {
+            if ui != "auth" {
+                return Err(SchemaError::UnknownUi {
+                    group: group.to_owned(),
+                    key: raw.key,
+                    ui,
+                });
+            }
+            if kind != PropertyType::Enum {
+                return Err(SchemaError::UiNotAllowed {
+                    group: group.to_owned(),
+                    key: raw.key,
+                    kind: kind.name(),
+                });
+            }
+            if raw.required == Some(true) {
+                return Err(SchemaError::UiRequiredNotAllowed {
+                    group: group.to_owned(),
+                    key: raw.key,
+                });
+            }
+            Some(ui)
+        }
+    };
+
     let secret = raw.secret.unwrap_or(false);
     if secret
         && matches!(
@@ -794,6 +830,7 @@ fn validate_property(
         help: raw.help,
         min: raw.min,
         max: raw.max,
+        ui,
     })
 }
 
@@ -832,6 +869,8 @@ struct RawProperty {
     min: Option<i64>,
     #[serde(default, deserialize_with = "present")]
     max: Option<i64>,
+    #[serde(default, deserialize_with = "present")]
+    ui: Option<String>,
 }
 
 /// Deserialize an optional member, rejecting an explicit `null`.
@@ -928,6 +967,20 @@ pub enum SchemaError {
         key: String,
         kind: &'static str,
     },
+    #[error("group `{group}` property `{key}` has unknown ui `{ui}`")]
+    UnknownUi {
+        group: String,
+        key: String,
+        ui: String,
+    },
+    #[error("group `{group}` property `{key}` cannot have ui for type `{kind}`")]
+    UiNotAllowed {
+        group: String,
+        key: String,
+        kind: &'static str,
+    },
+    #[error("group `{group}` property `{key}` cannot be required when it has a ui")]
+    UiRequiredNotAllowed { group: String, key: String },
     #[error("group `{group}` property `{key}` cannot have min/max for type `{kind}`")]
     BoundsNotAllowed {
         group: String,

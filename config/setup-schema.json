@@ -20,6 +20,21 @@
           "max": 65535
         },
         {
+          "key": "AuthType",
+          "label": "Authentication",
+          "type": "enum",
+          "choices": [
+            "Anonymous",
+            "User/Password",
+            "Kerberos",
+            "Access Token",
+            "OAuth2"
+          ],
+          "default": "Anonymous",
+          "ui": "auth",
+          "help": "Selects which credentials are shown; not stored."
+        },
+        {
           "key": "UID",
           "label": "User",
           "type": "string"
@@ -29,6 +44,18 @@
           "label": "Password",
           "type": "password",
           "help": "Never persisted."
+        },
+        {
+          "key": "Trusted_Connection",
+          "label": "Integrated security",
+          "type": "bool",
+          "help": "Use the current Windows identity (Kerberos)."
+        },
+        {
+          "key": "AccessToken",
+          "label": "Access token",
+          "type": "string",
+          "secret": true
         }
       ]
     }
