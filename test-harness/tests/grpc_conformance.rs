@@ -39,7 +39,7 @@ use flex_odbc_test_harness::{
 
 const TOKEN: &str = "matrix-token";
 
-/// The starter's declared sidecar-attributed gaps, lexicographically sorted.
+/// The starter's declared sidecar-attributed gaps: declared gaps sorted, then derived SQLSetPos.
 const EXPECTED_STARTER_GAPS: [&str; 15] = [
     "SQLColumnPrivileges",
     "SQLColumns",

@@ -1691,6 +1691,22 @@ mod tests {
             Some("get_statement_attribute")
         );
         dispatch!(
+            request::Body::SetAttribute(SetAttributeRequest {
+                scope: AttributeScope::Connection as i32,
+                ..SetAttributeRequest::default()
+            }),
+            Attribute,
+            Some("set_connection_attribute")
+        );
+        dispatch!(
+            request::Body::GetAttribute(GetAttributeRequest {
+                scope: AttributeScope::Connection as i32,
+                ..GetAttributeRequest::default()
+            }),
+            Attribute,
+            Some("get_connection_attribute")
+        );
+        dispatch!(
             request::Body::FreeCursor(FreeCursorRequest::default()),
             Operation,
             Some("free_cursor")
@@ -2000,6 +2016,27 @@ mod tests {
                 connection_id: 64,
                 statement_id: 65,
                 attribute: 66,
+            }
+        );
+        forwarded!(
+            SetAttribute,
+            "set_connection_attribute",
+            SetAttributeRequest {
+                scope: AttributeScope::Connection as i32,
+                connection_id: 86,
+                statement_id: 0,
+                attribute: 87,
+                value: Some(set_attribute_request::Value::Text("connection".to_owned())),
+            }
+        );
+        forwarded!(
+            GetAttribute,
+            "get_connection_attribute",
+            GetAttributeRequest {
+                scope: AttributeScope::Connection as i32,
+                connection_id: 88,
+                statement_id: 0,
+                attribute: 89,
             }
         );
         forwarded!(

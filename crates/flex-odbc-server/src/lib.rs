@@ -3,7 +3,10 @@
 //! A sidecar that wants to serve the remote transport accepts TLS channels and
 //! answers the unary `Sidecar.Call` RPC with the same `Request` / `Response`
 //! envelope the pipe carries. This crate owns the transport concerns so an
-//! application only implements [`SessionHandler`] and [`SessionFactory`]:
+//! application serves a backend through the typed [`Router`] (assembled with
+//! [`RouterBuilder`] and [`Capabilities`] from backends implementing the
+//! capability traits) or implements [`SessionHandler`] and [`SessionFactory`]
+//! directly:
 //!
 //! - a TLS-only listener with a bearer token and/or mutual-TLS authentication
 //!   checked before dispatch;
@@ -18,6 +21,12 @@
 //!
 //! The application surface is [`ServerConfig`], [`TlsIdentity`], [`AuthToken`],
 //! [`AuthorizationPolicy`], [`RequestContext`], [`Decision`], [`AuthMethod`],
+//! [`Router`], [`RouterBuilder`], [`Capabilities`], [`RouterError`],
+//! [`RouterSessionFactory`], [`Shared`], the capability traits
+//! ([`EnvironmentBackend`], [`ConnectionBackend`], [`StatementBackend`],
+//! [`CatalogBackend`], [`AttributeBackend`], [`InfoBackend`],
+//! [`SetPosBackend`], [`AuthRefreshBackend`], [`EnumerationBackend`],
+//! [`AuthConfigBackend`], [`TypeInfoBackend`], [`EndTranBackend`]),
 //! [`SessionHandler`], [`SessionFactory`], [`SessionReply`], [`CancelToken`],
 //! [`bind`], [`BoundServer`], and [`serve_blocking`].
 //!

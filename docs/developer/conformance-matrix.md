@@ -180,7 +180,7 @@ the Java sample — over the same v1 envelope and the same
 
 | Request family | Rust reference | C# | Java |
 |---|---|---|---|
-| every protocol-v1 body dispatched; absent body/non-v1 `08001` and close | `samples/rust-sample/src/controller/mod.rs` tests; harness replay | `DispatchesEveryProtocolV1Body` | `dispatchesEveryProtocolV1Body` |
+| every protocol-v1 body dispatched; absent body/non-v1 `08001` and close | `crates/flex-odbc-server/src/router.rs` tests; harness replay | `DispatchesEveryProtocolV1Body` | `dispatchesEveryProtocolV1Body` |
 | connect/disconnect, statement lifecycle, fetch, catalog/`get_info`/`describe_param` | harness `--sidecar` lifecycle + replay + queries | harness `--sidecar` lifecycle + replay + queries | harness `--sidecar` lifecycle + replay + queries |
 | token and mutual-TLS auth before dispatch | `missing_or_wrong_token_is_unauthenticated`, `mutual_tls_is_required_when_a_client_ca_is_configured` | `MissingOrWrongTokenIsUnauthenticated`, `MutualTlsRequiresATrustedClientCertificate` | `missingOrWrongTokenIsUnauthenticated`, `mutualTlsRequiresATrustedClientCertificate` |
 | server-side authorization policy: allow, deny `42000` per reply family, exempt entries, no-policy default, audit format/redaction, panic fails closed | `policy_*`, `exempt_entries_dispatch_without_policy`, `without_policy_governed_requests_are_allowed`, `policy_audit_line_is_fixed_and_redacts_secrets`, `policy_panic_fails_closed` | `Policy*`, `ExemptEntriesDispatchWithoutPolicy`, `WithoutPolicyGovernedRequestsAreAllowed`, `PolicyAuditLineIsFixedAndRedactsSecrets`, `PolicyPanicFailsClosed` | `policy*`, `exemptEntriesDispatchWithoutPolicy`, `withoutPolicyGovernedRequestsAreAllowed`, `policyAuditLineIsFixedAndRedactsSecrets`, `policyPanicFailsClosed` |
