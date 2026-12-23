@@ -8,12 +8,17 @@ a number on each task record; a lane runner claims only its own lane.
 
 `.local/queue/tasks.json` is local, git-ignored scheduler state under the
 repository-root `.local/` directory (outside `target/`, so `cargo clean` and
-`cleanup-local.ps1` leave it alone). One task is
-one function (D18) and one branch/PR, except an intake batch of at most 5
-functions in one PR (D18 exception); the branch is `feat/<slug>` for feature
-work or `fix/<slug>` for a tooling hotfix, and the runner refuses any other
-prefix. The main session never implements: it proposes with
-`.\scripts\queue-proposer.ps1`, applies the proposal and every mutation with
+`cleanup-local.ps1` leave it alone). A task is a coherent unit of work, not
+necessarily one backlog item or one ODBC function: group related backlog items
+and existing queue tasks by root cause or shared component when one fix covers
+them (for example, SQLGetData/SQL_C_DEFAULT data-type mappings, or a converter
+bug affecting several functions). D18 still governs the branch/PR boundary:
+one function per branch/PR, except an intake batch of at most 5 functions in
+one PR (D18 exception) or a single root-cause fix that spans functions; the
+branch is `feat/<slug>` for feature work or `fix/<slug>` for a tooling hotfix,
+and the runner refuses any other prefix. The main session never implements: it
+proposes with `.\scripts\queue-proposer.ps1`, applies the proposal and every
+mutation with
 `.\scripts\queue-control.ps1`, and runs lanes with `.\scripts\queue-runner.ps1`
 (`/queue init|next|status|unblock`), relaying the result. The runner starts a
 fresh `claude -p` process per task with `--agent task-architect`, so

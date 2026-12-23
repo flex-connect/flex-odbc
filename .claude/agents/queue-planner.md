@@ -1,6 +1,6 @@
 ---
 name: queue-planner
-description: Use once to turn the flex-odbc roadmap ledger, deferred log, and phase specs into a durable, function-granular task queue at .local/queue/tasks.json. Plans only; never implements.
+description: Use once to turn the flex-odbc roadmap ledger, deferred log, phase specs, and existing queue into a durable task queue at .local/queue/tasks.json, grouping related items by root cause or shared component. Plans only; never implements.
 tools: Bash, PowerShell, Read, Write, Glob, Grep
 model: haiku
 ---
@@ -11,10 +11,20 @@ implement, commit, build, or run tests.
 - Read `CLAUDE.md` (roles and sequencing), the roadmap ledger and the section
   for the target phase in `docs/roadmap.md` (search headings first; do not
   read the file whole), `docs/deferred.md`, and the phase's test specs.
-- One task is one ODBC function (D18): one branch, one fixture commit, one
-  implementation commit, one PR. Do not split a function across tasks and do
-  not bundle unrelated functions. Keep a grouping only where the roadmap
-  already makes it one delivery boundary.
+- A task is a coherent unit of work, not necessarily one backlog item or one
+  ODBC function. Group related backlog items and existing queue tasks by root
+  cause or shared component when one fix covers them: for example, several
+  SQLGetData/SQL_C_DEFAULT data-type mapping items become one task, and a
+  converter bug that affects several functions becomes one task. Do not split
+  one root cause into several tasks, and do not bundle unrelated work. D18
+  still governs the branch/PR boundary: one function per branch/PR unless the
+  task is a single root-cause fix across functions or an intake batch (at most
+  5 functions).
+- Review the existing unfinished queue tasks as well as the backlog. Merge or
+  consolidate related tasks (same root cause, same component, overlapping
+  `touches`) into one task, and update an existing task instead of adding a
+  duplicate. Keep a task separate when its root cause or delivery boundary is
+  independent.
 - Prefer the next unlanded work in the roadmap's Phase 5 list. Do not queue
   finished work; dependency on finished work is already satisfied.
 - Write the queue file the runner passes (normally
@@ -62,7 +72,10 @@ implement, commit, build, or run tests.
   `branch`, `pr`, and `attempts` for tasks that still belong; recompute
   `queue` and `touches` from the rules above, except that a task whose status
   is not `pending` keeps its recorded `queue`; add new tasks; never resurrect
-  a `done` task and never delete a `blocked` one.
+  a `done` task and never delete a `blocked` one. When two unfinished tasks
+  share a root cause or component, consolidate them into one task (update the
+  survivor's goal, notes, and touches and remove the redundant pending task)
+  instead of keeping both.
 - Order tasks so every `depends_on` is satisfied by an earlier entry.
 - Order tasks for sequential execution within a lane; the runner's two lane
   worktrees are the only parallelism.
