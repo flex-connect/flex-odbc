@@ -618,6 +618,13 @@ function Test-CommitUpstreamSubsumed([string]$Commit) {
     try {
         $resolved = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet ("{0}^{{commit}}" -f $Commit) 2>$null) | Select-Object -First 1)).Trim()
         if (-not $resolved) { return $false }
+        # A merge commit's first-parent diff can look subsumed by main and would
+        # flip a diverged push state to replayed. Only single-parent commits
+        # are considered; a root commit has no parent and is never subsumed.
+        $parentsRaw = ([string](@(& git -C $script:RepoRoot rev-list --parents -n 1 $resolved 2>$null) | Select-Object -First 1)).Trim()
+        if (-not $parentsRaw) { return $false }
+        $parentFields = @($parentsRaw -split '\s+' | Where-Object { $_ })
+        if ($parentFields.Count -gt 2) { return $false }
         $parent = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet ("{0}^" -f $resolved) 2>$null) | Select-Object -First 1)).Trim()
         if (-not $parent) { return $false }
         $pathsRaw = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'diff', '--name-only', '-z', '--no-renames', $parent, $resolved)
@@ -643,6 +650,16 @@ function Test-CommitUpstreamSubsumed([string]$Commit) {
             $mainRaw = Get-GitUtf8Text $script:RepoRoot @('cat-file', '-p', ("origin/main:{0}" -f $path))
             if ($null -eq $mainRaw) { return $false }
             $mainLines = @(([string]$mainRaw) -split "`n" | ForEach-Object { ([string]$_).TrimEnd("`r") })
+            # Drop the single trailing empty element a final newline produces so
+            # an added blank line requires a real blank line in main and an
+            # empty file yields an empty array.
+            if ($mainLines.Count -gt 0 -and $mainLines[-1] -eq '') {
+                if ($mainLines.Count -eq 1) {
+                    $mainLines = @()
+                } else {
+                    $mainLines = @($mainLines[0..($mainLines.Count - 2)])
+                }
+            }
             foreach ($line in $removed) {
                 if ($mainLines -ccontains $line) { return $false }
             }
@@ -651,6 +668,11 @@ function Test-CommitUpstreamSubsumed([string]$Commit) {
                     if ($mainLines -cnotcontains '') { return $false }
                     continue
                 }
+                if ($mainLines -ccontains $line) { continue }
+                # Allow an upstream extension of the same added line only for a
+                # substantial line; a short prefix like '}' or '- Needed: new'
+                # is not evidence the change landed upstream.
+                if ($line.Length -lt 24) { return $false }
                 $found = $false
                 foreach ($mainLine in $mainLines) {
                     if ($mainLine.StartsWith($line, [System.StringComparison]::Ordinal)) { $found = $true; break }
@@ -705,12 +727,13 @@ function Get-RepairReplayPlan([string]$Branch) {
     if (-not $remoteTip) {
         return [pscustomobject]@{ Ok = $false; Reason = ("could not resolve origin/{0} before repair; refusing to push without a lease" -f $Branch); SourceTip = ''; Subjects = @(); Commits = @() }
     }
+    $commits = @(Get-BranchCommitRecords $remoteTip)
     [pscustomobject]@{
         Ok = $true
         Reason = ''
         SourceTip = $remoteTip
-        Subjects = @(Get-BranchCommitSubjects $remoteTip)
-        Commits = @(Get-BranchCommitRecords $remoteTip)
+        Subjects = @($commits | ForEach-Object { $_.Subject })
+        Commits = $commits
     }
 }
 
@@ -789,7 +812,6 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
     }
     $replaySource = [string]$plan.SourceTip
     $reviewedCommits = @($plan.Commits)
-    $reviewedSubjects = @($reviewedCommits | ForEach-Object { $_.Subject })
     $excerpt = if ($PrNumber) { Get-CiFailureExcerpt $PrNumber } else { '' }
     $known = Get-KnownReplayFailure $task $excerpt
     $combine = [bool]$known.Available
@@ -1060,7 +1082,9 @@ function Sync-TaskReplayProgress([string]$TaskId) {
 # the pushed remote tip but with stale recorded SHAs (for example when an
 # earlier conflict-repair push failed). Re-record the progress before the
 # delivery guards run when the local branch is a `replayed` tip of the pushed
-# branch. A missing origin remote or a non-replayed state is a no-op.
+# branch AND the progress carries a runner-recorded replay marker after the
+# last reviewer-start. A missing marker, origin remote, or a non-replayed state
+# is a no-op, so a manual rebase or amend is not re-recorded.
 function Sync-ReplayedTaskProgress([string]$TaskId) {
     try {
         $queue = Read-Queue
@@ -1072,12 +1096,17 @@ function Sync-ReplayedTaskProgress([string]$TaskId) {
         $tip = Get-TaskBranchTip $branch
         if ([string]::IsNullOrWhiteSpace($tip)) { return $false }
         $recordedTip = ''
+        $lastReviewerIndex = -1
+        $entries = @()
         if ($task.PSObject.Properties['progress'] -and $task.progress) {
-            foreach ($entry in @($task.progress)) {
+            $entries = @($task.progress)
+            for ($i = 0; $i -lt $entries.Count; $i++) {
+                $entry = $entries[$i]
                 if ($null -eq $entry) { continue }
                 $eventName = ''
                 if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
                 if ($eventName -eq 'reviewer-start') {
+                    $lastReviewerIndex = $i
                     $recordedTip = ''
                     if ($entry.PSObject.Properties['tip'] -and $null -ne $entry.tip) {
                         $recordedTip = ([string]$entry.tip).Trim()
@@ -1086,6 +1115,21 @@ function Sync-ReplayedTaskProgress([string]$TaskId) {
             }
         }
         if (-not $recordedTip -or $recordedTip -eq $tip) { return $false }
+        # Only a runner-recorded replay marker after the last reviewer-start
+        # authorizes re-recording. A manual rebase or amend also classifies as
+        # `replayed` but carries no marker, so its stale SHAs still fail closed.
+        $replayMarker = $false
+        for ($i = $lastReviewerIndex + 1; $i -lt $entries.Count; $i++) {
+            $entry = $entries[$i]
+            if ($null -eq $entry) { continue }
+            $eventName = ''
+            if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
+            if ($eventName -eq 'pr-conflict' -or $eventName -eq 'pr-repair' -or $eventName -eq 'tip-replayed') {
+                $replayMarker = $true
+                break
+            }
+        }
+        if (-not $replayMarker) { return $false }
         & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0) { return $false }
         $state = Get-DeliveryPushState $branch
@@ -1187,7 +1231,7 @@ function Push-BranchWithLease([string]$Branch, [string]$LeaseTip) {
 # If the replay conflicts with origin/main, the amended tip itself is pushed
 # unchanged so the task-coder delivery-repair path can integrate main without
 # dropping the reviewed work.
-function Invoke-AmendedTipReplay([string]$Branch, $State) {
+function Invoke-AmendedTipReplay([string]$Branch, $State, [string]$TaskId = '') {
     $reviewedTip = [string]$State.LocalTip
     $leaseTip = [string]$State.RemoteTip
     $reviewedCommits = @(Get-BranchCommitRecords $Branch)
@@ -1236,6 +1280,9 @@ function Invoke-AmendedTipReplay([string]$Branch, $State) {
         return [pscustomobject]@{ Ok = $false; Message = ('reviewed commits missing after replay: {0}' -f ($missing -join '; ')) }
     }
 
+    if ($TaskId) {
+        Add-DeliveryProgress $TaskId 'tip-replayed' ("replaying the reviewed commits onto origin/main to replace the amended pushed tip {0}" -f $leaseTip.Substring(0, [Math]::Min(12, $leaseTip.Length)))
+    }
     $push = Push-BranchWithLease $Branch $leaseTip
     if (-not $push.Ok) {
         & git -C $script:RepoRoot checkout -B $Branch $reviewedTip 2>$null | Out-Null
@@ -1252,7 +1299,7 @@ function Invoke-AmendedTipReplay([string]$Branch, $State) {
 # retried; a local branch behind its remote ref is fast-forwarded; an amended
 # tip is replayed. A genuine divergence is returned as a failure so no
 # remote-only commit is ever dropped.
-function Sync-DeliveryBranch([string]$Branch) {
+function Sync-DeliveryBranch([string]$Branch, [string]$TaskId = '') {
     $first = Invoke-PlainDeliveryPush $Branch
     if ($first.Ok) { return [pscustomobject]@{ Ok = $true; Detail = '' } }
 
@@ -1289,10 +1336,13 @@ function Sync-DeliveryBranch([string]$Branch) {
             if (-not $retry.Ok) {
                 return [pscustomobject]@{ Ok = $false; Message = ("git push {0} failed after fast-forward: {1}" -f $Branch, $retry.Error) }
             }
+            if ($TaskId) {
+                Add-DeliveryProgress $TaskId 'tip-replayed' ("fast-forwarded {0} to origin/{0}" -f $Branch)
+            }
             return [pscustomobject]@{ Ok = $true; Detail = ("fast-forwarded {0} to origin/{0}" -f $Branch) }
         }
         'amended' {
-            $replay = Invoke-AmendedTipReplay $Branch $state
+            $replay = Invoke-AmendedTipReplay $Branch $state $TaskId
             if ($replay.Ok) { return [pscustomobject]@{ Ok = $true; Detail = $replay.Detail } }
             return [pscustomobject]@{ Ok = $false; Message = $replay.Message }
         }
@@ -1311,6 +1361,9 @@ function Sync-DeliveryBranch([string]$Branch) {
             $missing = @(Get-MissingReplayCommits -ReviewedCommits $reviewedCommits -Replayed $replayedSubjects)
             if ($missing.Count -gt 0) {
                 return [pscustomobject]@{ Ok = $false; Message = ('the replayed tip drops reviewed commits: {0}' -f ($missing -join '; ')) }
+            }
+            if ($TaskId) {
+                Add-DeliveryProgress $TaskId 'tip-replayed' ("replaying the pushed tip {0} with the replayed reviewed commits" -f $state.RemoteTip.Substring(0, [Math]::Min(12, $state.RemoteTip.Length)))
             }
             $push = Push-BranchWithLease $Branch ([string]$state.RemoteTip)
             if (-not $push.Ok) {
@@ -1973,10 +2026,9 @@ function Invoke-Delivery([string]$TaskId) {
                 return [pscustomobject]@{ Ok = $false; Message = $guard.Message }
             }
 
-            $push = Sync-DeliveryBranch $branch
+            $push = Sync-DeliveryBranch $branch $TaskId
             if (-not $push.Ok) { throw $push.Message }
             if ($push.Detail) {
-                Add-DeliveryProgress $TaskId 'tip-replayed' $push.Detail
                 if (Sync-TaskReplayProgress $TaskId) {
                     Write-RunnerLog ('    task {0}: re-recorded the replayed fixture/tip commits' -f $TaskId)
                 }

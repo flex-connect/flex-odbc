@@ -775,7 +775,8 @@ like this:
   changes `origin/main` already carries is upstream-subsumed: every line the
   commit removed is absent from `origin/main` and every line it added is
   present, allowing an upstream extension of the same added line. Its
-  cherry-pick is empty and it is not required after replay. A zero agent exit
+  cherry-pick resolves to main's version (empty or already applied) and it is
+  not required after replay. A zero agent exit
   whose branch lost a reviewed commit that is neither already upstream nor
   upstream-subsumed is treated as a failed repair, "reviewed commits missing
   after replay";
@@ -1048,9 +1049,12 @@ re-records the progress: a conflict-repair replay re-records the replayed SHAs
 after verification and the combined-fix gate pass but before the force-push, so
 a failed push or retry does not leave stale SHAs. A retried delivery also
 re-records them before the delivery guards run when the local branch is a
-`replayed` tip of the pushed branch. `Sync-DeliveryBranch` re-records whenever
-it reports a replay/fast-forward detail (amended-tip replay, `replayed` push
-state, behind fast-forward). Each
+`replayed` tip of the pushed branch, but only when the task progress carries a
+runner-recorded replay marker (`pr-conflict`, `pr-repair`, or `tip-replayed`)
+after the last `reviewer-start`; a manual rebase or amend has no marker and is
+not re-recorded. `Sync-DeliveryBranch` records `tip-replayed` and
+`Invoke-Delivery` re-records whenever it reports a replay/fast-forward detail
+(amended-tip replay, `replayed` push state, behind fast-forward). Each
 `fixture-committed` / `fixture_committed` `commit`, `triage-fix` `commit`, and
 `review-fix-done` `commit` that is no longer an ancestor of the branch tip is
 matched by subject against the commits in `origin/main..<branch-tip>` and

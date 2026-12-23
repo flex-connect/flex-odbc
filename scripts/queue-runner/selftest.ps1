@@ -2002,6 +2002,7 @@ function Invoke-ToolingSelfTests {
         & git -C $subsumedRepo remote add origin $subsumedRemote
         & git -C $subsumedRepo push --quiet -u origin HEAD:main
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git push main failed'
+        $subsumedOriginalMain = ((& git -C $subsumedRepo rev-parse HEAD) | Select-Object -First 1).Trim()
 
         & git -C $subsumedRepo checkout -q -b feat/subsumed
         Set-Content -LiteralPath (Join-Path $subsumedRepo 'fixture.txt') -Value 'fixture' -Encoding utf8
@@ -2010,7 +2011,7 @@ function Invoke-ToolingSelfTests {
         $subsumedFixture = ((& git -C $subsumedRepo rev-parse HEAD) | Select-Object -First 1).Trim()
         $subsumedDocs = @(
             '# Deferred',
-            '- Needed: new text'
+            '- Needed: raise or redesign the record cap if a real application needs every per-row detail'
         ) -join "`n"
         Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/deferred/open.md') -Value $subsumedDocs -Encoding utf8
         & git -C $subsumedRepo add -- 'docs/deferred/open.md'
@@ -2024,6 +2025,14 @@ function Invoke-ToolingSelfTests {
         & git -C $subsumedRepo push --quiet -u origin feat/subsumed
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git push feat/subsumed failed'
 
+        # Against the original origin/main the docs commit is not subsumed: the
+        # line it removed is still on main. A root commit is never subsumed.
+        $script:RepoRoot = $subsumedRepo
+        & git -C $subsumedRepo fetch --quiet origin
+        Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git fetch origin (original main) failed'
+        Assert-TlTrue (-not (Test-CommitUpstreamSubsumed $subsumedDocsSha)) 'replay-upstream-subsumed' 'the docs commit is not upstream-subsumed against the original main'
+        Assert-TlTrue (-not (Test-CommitUpstreamSubsumed $subsumedOriginalMain)) 'replay-upstream-subsumed' 'a root commit is not upstream-subsumed'
+
         & git clone --quiet $subsumedRemote $subsumedOther
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git clone failed'
         & git -C $subsumedOther config user.name 'selftest'
@@ -2032,7 +2041,7 @@ function Invoke-ToolingSelfTests {
         & git -C $subsumedOther checkout -q main
         $subsumedUpstream = @(
             '# Deferred',
-            '- Needed: new text (follow-up)'
+            '- Needed: raise or redesign the record cap if a real application needs every per-row detail (follow-up)'
         ) -join "`n"
         Set-Content -LiteralPath (Join-Path $subsumedOther 'docs/deferred/open.md') -Value $subsumedUpstream -Encoding utf8
         & git -C $subsumedOther add -- 'docs/deferred/open.md'
@@ -2041,6 +2050,37 @@ function Invoke-ToolingSelfTests {
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git push main advance failed'
         & git -C $subsumedRepo fetch --quiet origin
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git fetch origin failed'
+
+        $script:RepoRoot = $subsumedRepo
+        Assert-TlTrue (Test-CommitUpstreamSubsumed $subsumedDocsSha) 'replay-upstream-subsumed' 'the docs commit is upstream-subsumed against the advanced main'
+
+        # A commit adding a short line that is only a prefix of an existing
+        # main line is not upstream-subsumed.
+        & git -C $subsumedRepo checkout -q -B feat/short-prefix $subsumedOriginalMain
+        Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git checkout -B feat/short-prefix failed'
+        $subsumedShortDoc = @(
+            '# Deferred',
+            '- Needed: raise'
+        ) -join "`n"
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/deferred/open.md') -Value $subsumedShortDoc -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/deferred/open.md'
+        & git -C $subsumedRepo commit -q -m 'short prefix commit'
+        $subsumedShortPrefix = ((& git -C $subsumedRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-TlTrue (-not (Test-CommitUpstreamSubsumed $subsumedShortPrefix)) 'replay-upstream-subsumed' 'a short prefix line is not upstream-subsumed'
+
+        # A merge commit whose first-parent diff is main's change is not
+        # upstream-subsumed.
+        & git -C $subsumedRepo checkout -q -B merge-side $subsumedOriginalMain
+        Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git checkout -B merge-side failed'
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/deferred/open.md') -Value $subsumedUpstream -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/deferred/open.md'
+        & git -C $subsumedRepo commit -q -m 'upstream docs rewrite on side'
+        & git -C $subsumedRepo checkout -q -B merge-topic $subsumedOriginalMain
+        Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git checkout -B merge-topic failed'
+        & git -C $subsumedRepo merge --no-ff -q -m 'merge side' merge-side 2>&1 | Out-Null
+        Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git merge --no-ff failed'
+        $subsumedMerge = ((& git -C $subsumedRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-TlTrue (-not (Test-CommitUpstreamSubsumed $subsumedMerge)) 'replay-upstream-subsumed' 'a merge commit is not upstream-subsumed'
 
         # Replay the fixture and implementation commits only, simulating the
         # empty cherry-pick that drops the upstream-subsumed docs commit.
@@ -2053,8 +2093,6 @@ function Invoke-ToolingSelfTests {
         Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'the implementation commit replays'
         $replayedTip = ((& git -C $subsumedRepo rev-parse HEAD) | Select-Object -First 1).Trim()
 
-        $script:RepoRoot = $subsumedRepo
-        Assert-TlTrue (Test-CommitUpstreamSubsumed $subsumedDocsSha) 'replay-upstream-subsumed' 'the docs commit is upstream-subsumed'
         Assert-TlTrue (-not (Test-CommitUpstreamSubsumed $subsumedFixture)) 'replay-upstream-subsumed' 'the fixture commit is not upstream-subsumed'
         $subsumedRecords = @(Get-BranchCommitRecords $subsumedReviewedTip)
         $subsumedDocRecord = @($subsumedRecords | Where-Object { $_.Sha -eq $subsumedDocsSha })
@@ -2062,6 +2100,10 @@ function Invoke-ToolingSelfTests {
         $subsumedReplayedSubjects = @(Get-BranchCommitSubjects 'feat/subsumed')
         $subsumedMissing = @(Get-MissingReplayCommits -ReviewedCommits $subsumedRecords -Replayed $subsumedReplayedSubjects)
         Assert-TlEqual $subsumedMissing.Count 0 'replay-upstream-subsumed' ("no reviewed commit is reported missing; got: $($subsumedMissing -join '; ')")
+        $subsumedImplRecords = @($subsumedRecords | Where-Object { $_.Subject -eq 'implementation commit' })
+        $subsumedMissingImpl = @(Get-MissingReplayCommits -ReviewedCommits $subsumedImplRecords -Replayed @('fixture commit'))
+        Assert-TlEqual $subsumedMissingImpl.Count 1 'replay-upstream-subsumed' ("a genuinely missing non-subsumed commit is reported; got: $($subsumedMissingImpl -join '; ')")
+        Assert-TlEqual ([string]$subsumedMissingImpl[0]) 'implementation commit' 'replay-upstream-subsumed' 'the missing commit is the implementation commit'
         $subsumedState = Get-DeliveryPushState 'feat/subsumed'
         Assert-TlEqual $subsumedState.Kind 'replayed' 'replay-upstream-subsumed' 'the replayed tip is classified as replayed'
 
@@ -2083,6 +2125,12 @@ function Invoke-ToolingSelfTests {
         $subsumedTask = Find-Task (Read-Queue) 'replay-subsumed'
         $subsumedFreezeBefore = Test-FixtureFreezeForTask $subsumedTask $subsumedRepo
         Assert-TlTrue (-not $subsumedFreezeBefore.Ok) 'replay-upstream-subsumed' ("the stale fixture commit must fail the freeze check; got Ok=$($subsumedFreezeBefore.Ok) Reason=$($subsumedFreezeBefore.Reason)")
+
+        # Without a runner-recorded replay marker after the last reviewer-start
+        # the re-record is refused, so a manual rebase still fails closed.
+        $subsumedGuardNoMarker = Test-DeliveryGuard 'replay-subsumed'
+        Assert-TlTrue (-not $subsumedGuardNoMarker.Ok) 'replay-upstream-subsumed' ("a replayed tip with no replay marker must fail the delivery guard; got Ok=$($subsumedGuardNoMarker.Ok) Message=$($subsumedGuardNoMarker.Message)")
+        Add-DeliveryProgress 'replay-subsumed' 'tip-replayed' 'runner replay'
 
         $subsumedGuard = Test-DeliveryGuard 'replay-subsumed'
         Assert-TlTrue $subsumedGuard.Ok 'replay-upstream-subsumed' ("the delivery guard passes after the runner re-records; got Ok=$($subsumedGuard.Ok) Message=$($subsumedGuard.Message)")
