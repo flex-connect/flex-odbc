@@ -122,6 +122,8 @@ both set → usage error, exit 2, message
     and captures output and `$LASTEXITCODE`;
   - exit 0 → `Ok = $true`; non-zero → `Ok = $false` with `Reason` set to the
     first non-empty output line (or `check-fixture-freeze.ps1 exited <code>`).
+    That first line already starts with `fixture freeze: `, so `Reason` carries
+    that prefix. The no-recorded-commit `Reason` above is unprefixed.
 - The runner calls `Test-FixtureFreezeForTask` before accepting `reviewed` in
   both paths:
   1. the post-architect path in `Invoke-QueueRunnerMain`, in the branch where
@@ -131,11 +133,14 @@ both set → usage error, exit 2, message
      true), before `Invoke-Delivery`.
   `Invoke-Delivery` also calls it first as a guard.
 - On failure the runner blocks the task: under the queue lock set
-  `status = 'blocked'`, `last_error = 'fixture freeze: <Reason>'`, clear
-  `claimed_at` and `claimed_by_pid`, append a progress event
-  `fixture-freeze-blocked` with detail `fixture freeze: <Reason>`, save the
-  queue, and do not push, open a PR, or merge. The delivery result is
-  `[pscustomobject]@{ Ok = $false; Message = 'fixture freeze: <Reason>' }`.
+  `status = 'blocked'`, `last_error = <message>`, clear `claimed_at` and
+  `claimed_by_pid`, append a progress event `fixture-freeze-blocked` with detail
+  `<message>`, save the queue, and do not push, open a PR, or merge. The
+  delivery result is `[pscustomobject]@{ Ok = $false; Message = <message> }`.
+  `<message>` is `Reason` unchanged when it already starts with
+  `fixture freeze:`, otherwise `'fixture freeze: ' + Reason`. Thus every case
+  carries exactly one `fixture freeze: ` prefix, never
+  `fixture freeze: fixture freeze:`.
 - A task with no recorded fixture commit is blocked with
   `last_error = 'fixture freeze: no recorded fixture commit (fixture-committed event has no commit)'`.
 
@@ -241,7 +246,11 @@ git command fails, the checkpoint throws and writes nothing (fail closed).
     with an unchanged tree → proceeds; task at `pr_open` resumed with a changed
     tree → blocked; task with no `reviewer-start` → proceeds; task with a
     fixture-freeze violation → blocked with `last_error` starting
-    `fixture freeze:` and progress event `fixture-freeze-blocked`.
+    `fixture freeze:` and progress event `fixture-freeze-blocked`; the
+    `last_error`, the `fixture-freeze-blocked` detail, and the delivery
+    `Message` each carry exactly one `fixture freeze: ` prefix (never
+    `fixture freeze: fixture freeze:`), including a bare no-recorded-commit
+    reason receiving exactly one prefix.
 - `scripts/queue-control.ps1 -SelfTest` adds:
   - `fixture-committed` checkpoint records `commit` = HEAD;
   - `fixture_committed` (underscore) also records `commit`;
