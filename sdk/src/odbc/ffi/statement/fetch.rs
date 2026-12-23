@@ -108,9 +108,9 @@ impl FetchPlan {
 
 /// Write one row's bound columns and collect its diagnostics.
 ///
-/// `SQLExtendedFetch` groups each row's warning or error records under a
-/// leading `01S01` (Error in row); the 3.x entrypoints post the row's records
-/// directly (ADR 0010 decision 7).
+/// `SQLExtendedFetch` puts a failed row's error record before `01S01` (Error in
+/// row) and a warning-only row's `01S01` before its warning detail; the 3.x
+/// entrypoints post the row's records directly (ADR 0010 decision 7).
 ///
 /// # Safety
 ///
