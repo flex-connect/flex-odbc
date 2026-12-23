@@ -23,10 +23,10 @@ cargo build -p flex-odbc-rust-sample
 # -> target\debug\rust-sidecar.exe
 ```
 
-In the developer bundle (`flex-odbc-<version>-dev-x64.zip`), the `crates/`
-directory and the workspace `Cargo.toml` sit at the extracted root, so
-`cargo build -p flex-odbc-rust-sample` works from the extracted root. It needs
-a Rust toolchain and fetches crates from crates.io.
+In the developer bundle (`flex-odbc-<version>-dev-x64.zip`), the Rust sample is
+reference source only: no crates or workspace manifest are shipped. Building
+it needs the flex-odbc repository and a Rust toolchain, which fetches crates
+from crates.io.
 
 ## Run the server
 

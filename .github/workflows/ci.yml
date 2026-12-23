@@ -260,6 +260,10 @@ jobs:
       - name: Build test DLL
         run: cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
 
+      # Debug setup DLL for the developer bundle.
+      - name: Build debug setup DLL
+        run: cargo build -p flex-odbc-setup
+
       # The crate's bins are the harness, the mock sidecar, and the stub setup
       # provider. The benchmark crate is outside the default gate; build it in
       # the same invocation (ADR 0016 decision 6) so both share one feature
@@ -305,6 +309,9 @@ jobs:
           $testDll = Join-Path "${{ github.workspace }}" "target\test-dll\debug\flex_odbc.dll"
           if (-not (Test-Path $testDll)) { throw "missing build artifact: $testDll" }
           Copy-Item $testDll (Join-Path $artifacts "flex_odbc_test.dll")
+          $setupDebug = Join-Path $debug "flex_odbc_setup.dll"
+          if (-not (Test-Path $setupDebug)) { throw "missing build artifact: $setupDebug" }
+          Copy-Item $setupDebug (Join-Path $artifacts "flex_odbc_setup_debug.dll")
           $releaseArtifacts = Join-Path $artifacts "release"
           New-Item -ItemType Directory -Force -Path $releaseArtifacts | Out-Null
           foreach ($file in @(
@@ -447,12 +454,12 @@ jobs:
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path target\release | Out-Null
           New-Item -ItemType Directory -Force -Path target\test-dll\debug | Out-Null
+          New-Item -ItemType Directory -Force -Path target\debug | Out-Null
           New-Item -ItemType Directory -Force -Path tools\dm-proxy\target\release | Out-Null
           Copy-Item artifacts\release\flex-odbc-test-harness.exe target\release\flex-odbc-test-harness.exe -Force
           Copy-Item artifacts\release\flex-odbc-mock-sidecar.exe target\release\flex-odbc-mock-sidecar.exe -Force
           Copy-Item artifacts\flex_odbc_test.dll target\test-dll\debug\flex_odbc.dll -Force
-          Copy-Item artifacts\flex_odbc.dll target\release\flex_odbc.dll -Force
-          Copy-Item artifacts\flex_odbc_setup.dll target\release\flex_odbc_setup.dll -Force
+          Copy-Item artifacts\flex_odbc_setup_debug.dll target\debug\flex_odbc_setup.dll -Force
           Copy-Item artifacts\flex_odbc_dm_proxy.dll tools\dm-proxy\target\release\flex_odbc_dm_proxy.dll -Force
 
       - name: Build developer bundle

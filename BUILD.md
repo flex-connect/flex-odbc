@@ -280,11 +280,13 @@ uninstall, major upgrade, and a Driver Manager smoke through `odbc32.dll`.
 
 `.\scripts\build-dev-bundle.ps1` builds the developer bundle for sidecar
 implementers and ODBC client developers: a prebuilt, no-MSI environment with
-the release driver and setup DLLs, the `test-trust-roots` driver DLL, the
-release test harness and mock sidecar, the Driver Manager call tracer, the
-setup schema, registration scripts, the sanitized fixtures, the protocol
-definitions, the sidecar guide, and sample sidecar sources as seed code.
-Project/build files are not shipped.
+the debug `test-trust-roots` host DLL (`flex_odbc_debug.dll`), the debug setup
+DLL (`flex_odbc_setup_debug.dll`), the release test harness and mock sidecar,
+the Driver Manager call tracer (`flex_odbc_dm_proxy.dll`), the setup schema,
+the sanitized fixtures, the protocol definitions, the sidecar and dm-proxy
+guides, and sample reference source. No release driver/setup DLLs, no
+registration scripts, and no crates or workspace manifest are bundled;
+project/build files are not shipped.
 
 ```powershell
 .\scripts\build-dev-bundle.ps1
@@ -292,58 +294,68 @@ Project/build files are not shipped.
 # -> target\dev-bundle\flex-odbc-<version>-dev-x64.zip.sha256
 ```
 
-The script builds `cargo build --release -p flex-odbc-test-harness`,
+The script builds the four commands that produce the five build outputs:
+`cargo build --release -p flex-odbc-test-harness`,
 `cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll`,
-`cargo build --release -p flex-odbc -p flex-odbc-setup`, and
-`cargo build --release --manifest-path tools\dm-proxy\Cargo.toml` unless
+`cargo build -p flex-odbc-setup`, and
+`cargo build --release --manifest-path tools\dm-proxy\Cargo.toml`, unless
 `-SkipBuild` is passed; `-Version` overrides the workspace `Cargo.toml`
-version. It stages the payload under `target\dev-bundle\staging\` and writes
-the zip with every entry at the zip root (no wrapper directory) plus a
-`.sha256` file in `<lowercase sha256>  <filename>` form.
+version. With `-SkipBuild`, a missing build output throws naming the path.
+It stages the payload under `target\dev-bundle\staging\` and writes the zip
+with every entry at the zip root (no wrapper directory) plus a `.sha256` file
+in `<lowercase sha256>  <filename>` form. `-SelfTest` runs the pure-helper
+self-test (9 cases) and exits before any build or staging.
 
 The zip contains `flex-odbc-test-harness.exe`, `flex-odbc-mock-sidecar.exe`,
-`flex_odbc.dll` (release driver), `flex_odbc_setup.dll` (release setup DLL),
-`flex_odbc_test.dll` (the debug `test-trust-roots` build renamed),
+`flex_odbc_debug.dll` (the debug `test-trust-roots` host build renamed),
+`flex_odbc_setup_debug.dll` (the debug setup build renamed),
 `flex_odbc_dm_proxy.dll` (the Driver Manager call tracer),
-`config/setup-schema.json`, `register.ps1`, `unregister.ps1`, `README.md`, the
-whole `test-data/` directory, `proto/`, `samples/` source files and READMEs
-(seed code), `docs/developer/sidecar-guide.md`, and
-`docs/developer/dm-proxy.md`. It does not contain `Cargo.toml`, `crates/`,
-`pom.xml`, `*.csproj`, `checkstyle.xml`, `.editorconfig`, or build outputs.
+`config/setup-schema.json`, `README.md`, the whole `test-data/` directory,
+`proto/`, `samples/` source files and READMEs (reference source),
+`docs/developer/sidecar-guide.md`, and `docs/developer/dm-proxy.md`. It does
+not contain release `flex_odbc.dll`, release `flex_odbc_setup.dll`,
+`flex_odbc_test.dll`, a root `setup-schema.json`, `register.ps1`,
+`unregister.ps1`, `Cargo.toml`, `crates/`, `pom.xml`, `*.csproj`,
+`checkstyle.xml`, `.editorconfig`, or build outputs.
 
-`register.ps1` (run from an elevated PowerShell) writes the `flex-odbc` driver
-key under `HKLM\SOFTWARE\ODBC\ODBCINST.INI` and creates the sample user DSN
-`flex-odbc-dev` under `HKCU\SOFTWARE\ODBC\ODBC.INI`. The default transport is
-launch mode pointing at the bundled `flex-odbc-mock-sidecar.exe`; the host
-mints a per-child certificate and token, so no system-store certificate is
-needed. Endpoint mode (`-TransportEndpoint` and `-TokenFile`) uses the release
-`flex_odbc.dll`, which trusts only the Windows system store. `unregister.ps1`
-removes the driver key and sample DSN. Both scripts use the same `flex-odbc`
-driver name as the MSI.
+The no-install test path uses `FLEX_ODBC_ODBCINST_ROOT` (a registry path
+relative to HKCU) with host-launched mode (`SidecarLaunchExecutable` /
+`SidecarLaunchArgs`); it needs no MSI install or HKLM write.
 
 The README example is:
 
 ```text
-flex-odbc-test-harness.exe --dll flex_odbc_test.dll --sidecar "<command>"
+flex-odbc-test-harness.exe --dll flex_odbc_debug.dll --sidecar "<command>"
 ```
 
 The release `flex_odbc.dll` fails on the `--dll` + `--sidecar` path with
 `test trust seam absent`: the harness injects the minted CA through the
 `test-trust-roots` seam, which the release DLL does not export. The bundle
-therefore ships `flex_odbc_test.dll` and points `--dll` at it. The release
+therefore ships `flex_odbc_debug.dll` and points `--dll` at it. The release
 `flex_odbc.dll` is for Driver Manager (`--dm`) runs and real ODBC
-applications.
+applications; the release MSI installs it and `flex_odbc_setup.dll`.
+
+`flex_odbc_dm_proxy.dll` is the Driver Manager call tracer; its environment
+variables are `FLEX_ODBC_DM_PROXY_TARGET_DLL`, `FLEX_ODBC_DM_PROXY_LOG`, and
+`FLEX_ODBC_DM_PROXY_SHIM_DIAG_FIELDS`, and its usage is in
+`docs/developer/dm-proxy.md`.
 
 `.\scripts\test-dev-bundle.ps1` unpacks the newest
 `target\dev-bundle\flex-odbc-*-dev-x64.zip` (or `-Zip <path>`) into a scratch
-directory, asserts the extracted layout, checks `register.ps1 -WhatIf` and
-`unregister.ps1 -WhatIf`, and runs the extracted harness with
-`--dll flex_odbc_test.dll --sidecar "<extracted>\flex-odbc-mock-sidecar.exe"`
+directory, asserts the extracted layout (required entries present; forbidden
+entries and a wrapper directory absent; no register-script checks), and runs
+the extracted harness with
+`--dll flex_odbc_debug.dll --sidecar "<extracted>\flex-odbc-mock-sidecar.exe"`
 from the extracted root with `FLEX_ODBC_TEST_DATA` and
 `FLEX_ODBC_CONFORMANCE_SIDECARS` cleared; it requires exit 0 and the four
 `SUMMARY` lines with `failed=0`. `-RequireRun` turns a missing zip into a
-failure. CI's `Developer bundle build` job builds the bundle and uploads it as
-the `flex-odbc-dev-bundle` artifact.
+failure; `-SelfTest` runs the pure-output self-test (3 cases). CI's `build`
+job builds the debug setup DLL and stages it as
+`artifacts\flex_odbc_setup_debug.dll`; CI's `Developer bundle build` job
+(`dev_bundle`) stages the harness/mock, test DLL, debug setup DLL, and
+dm-proxy into their target paths, runs `build-dev-bundle.ps1 -SkipBuild` and
+`test-dev-bundle.ps1 -RequireRun`, and uploads the bundle as the
+`flex-odbc-dev-bundle` artifact.
 
 ### Release
 
