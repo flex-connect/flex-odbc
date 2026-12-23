@@ -482,10 +482,9 @@ pub(crate) fn alloc_connect_with_deadline(
             unexpected_reply_message("alloc_connect"),
         ))),
         Err(error) => {
+            // An auth rejection during connect is `08001`, not `08S01`.
             let sql_state = if error.is_server_failure() {
                 SqlState::GeneralError
-            } else if error.is_auth_failure() {
-                SqlState::CommunicationLinkFailure
             } else {
                 SqlState::UnableToConnect
             };
@@ -831,10 +830,9 @@ fn bind_connection(
             Err(SQL_ERROR)
         }
         Err(error) => {
+            // An auth rejection during connect is `08001`, not `08S01`.
             let sql_state = if error.is_server_failure() {
                 SqlState::GeneralError
-            } else if error.is_auth_failure() {
-                SqlState::CommunicationLinkFailure
             } else {
                 SqlState::UnableToConnect
             };
@@ -1059,11 +1057,7 @@ fn resolve_auth_selection(
             return Err(SQL_ERROR);
         }
         Err(error) => {
-            let transport_state = if error.is_auth_failure() {
-                SqlState::CommunicationLinkFailure
-            } else {
-                SqlState::UnableToConnect
-            };
+            // An auth rejection during connect is `08001`, not `08S01`.
             return Err(finish_dbc(
                 dbc.diags(),
                 env,
@@ -1071,7 +1065,7 @@ fn resolve_auth_selection(
                 Err(request_failure(
                     error,
                     SqlState::TimeoutExpired,
-                    transport_state,
+                    SqlState::UnableToConnect,
                     " during auth_config",
                 )),
             ));
@@ -1255,11 +1249,7 @@ fn send_connect(
             }
         }
         Err(error) => {
-            let transport_state = if error.is_auth_failure() {
-                SqlState::CommunicationLinkFailure
-            } else {
-                SqlState::UnableToConnect
-            };
+            // An auth rejection during connect is `08001`, not `08S01`.
             SendConnectResult {
                 return_code: finish_dbc(
                     dbc.diags(),
@@ -1268,7 +1258,7 @@ fn send_connect(
                     Err(request_failure(
                         error,
                         SqlState::TimeoutExpired,
-                        transport_state,
+                        SqlState::UnableToConnect,
                         "",
                     )),
                 ),
@@ -1498,6 +1488,26 @@ mod tests {
         }
     }
 
+    fn install_sidecar(env: &handles::Environment, endpoint: &str) {
+        let sidecar = Sidecar::connect_grpc_plaintext(endpoint).expect("sidecar");
+        let next_request_id = crate::sidecar::run_handshake(&sidecar, 0, WAIT).expect("handshake");
+        let plan = GrpcClientPlan {
+            uri_host: "127.0.0.1".to_owned(),
+            port: 1,
+            server_name: "localhost".to_owned(),
+            loopback: true,
+            cert_pem: None,
+            key_pem: None,
+            token: None,
+            token_property: None,
+            idle_timeout: None,
+            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
+            pin: None,
+            launch: None,
+        };
+        env.install_sidecar(Arc::new(sidecar), plan, next_request_id);
+    }
+
     struct Fixture {
         env_id: EnvId,
         dbc_id: DbcId,
@@ -1519,24 +1529,7 @@ mod tests {
             });
             let env_id = handles::alloc_env();
             let env = handles::get_env(env_id).expect("environment");
-            let sidecar = Sidecar::connect_grpc_plaintext(server.endpoint()).expect("sidecar");
-            let next_request_id =
-                crate::sidecar::run_handshake(&sidecar, 0, WAIT).expect("handshake");
-            let plan = GrpcClientPlan {
-                uri_host: "127.0.0.1".to_owned(),
-                port: 1,
-                server_name: "localhost".to_owned(),
-                loopback: true,
-                cert_pem: None,
-                key_pem: None,
-                token: None,
-                token_property: None,
-                idle_timeout: None,
-                max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
-                pin: None,
-                launch: None,
-            };
-            env.install_sidecar(Arc::new(sidecar), plan, next_request_id);
+            install_sidecar(&env, server.endpoint());
             let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(7)).expect("connection");
             let dbc = handles::get_dbc(dbc_id).expect("connection object");
             Self {
@@ -1593,6 +1586,190 @@ mod tests {
             methods: vec![AuthMethod::Integrated as i32],
             required: AuthMethod::Integrated as i32,
             ..Default::default()
+        }
+    }
+
+    /// Reject one connect-path request with `Unauthenticated` (or a server
+    /// failure) and answer everything else successfully.
+    struct Rejecting {
+        reject: &'static str,
+        server_failure: bool,
+    }
+
+    #[async_trait]
+    impl SidecarService for Rejecting {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            let request_id = request.request_id;
+            let reject = match request.body.as_ref() {
+                Some(request::Body::AllocConnect(_)) => self.reject == "alloc_connect",
+                Some(request::Body::AuthConfig(_)) => self.reject == "auth_config",
+                Some(request::Body::Connect(_)) => self.reject == "connect",
+                _ => false,
+            };
+            if reject {
+                return Err(if self.server_failure {
+                    Status::failed_precondition("server failure")
+                } else {
+                    Status::unauthenticated("auth rejected")
+                });
+            }
+            let body = match request.body {
+                Some(request::Body::Hello(_)) => response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    implementation: "reject-test".to_owned(),
+                    supports_cancel: false,
+                    supports_auth_material: true,
+                    supports_auth_config: true,
+                    supports_static_cursor: false,
+                    supports_auth_refresh: false,
+                    supports_output_parameters: false,
+                    supports_integrated_auth: false,
+                    supports_certificate_auth: false,
+                    supports_bookmarks: false,
+                    supports_set_pos: false,
+                    supports_enumeration: false,
+                    supports_wide_decimal: false,
+                    supports_raw_sql: false,
+                    supports_type_info: false,
+                    supports_txn_capable: false,
+                    supports_get_info_advertisement: false,
+                    supports_parameter_arrays: false,
+                    supports_transactions: false,
+                    supports_user_name: false,
+                    get_info_values: Vec::new(),
+                    unimplemented_functions: Vec::new(),
+                }),
+                Some(request::Body::AuthConfig(_)) => {
+                    response::Body::AuthConfig(AuthConfigResponse {
+                        success: true,
+                        ..Default::default()
+                    })
+                }
+                _ => response::Body::Operation(OperationResponse {
+                    success: true,
+                    connection_id: 1,
+                    ..Default::default()
+                }),
+            };
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id,
+                body: Some(body),
+            }))
+        }
+    }
+
+    fn rejecting_dbc(
+        reject: &'static str,
+        server_failure: bool,
+    ) -> (
+        EnvId,
+        DbcId,
+        Arc<crate::odbc::handles::Connection>,
+        TestServer,
+    ) {
+        let server = TestServer::start(Rejecting {
+            reject,
+            server_failure,
+        });
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("environment");
+        install_sidecar(&env, server.endpoint());
+        let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(0)).expect("connection");
+        let dbc = handles::get_dbc(dbc_id).expect("connection object");
+        (env_id, dbc_id, dbc, server)
+    }
+
+    #[test]
+    fn connect_auth_failure_reports_08001() {
+        // alloc_connect_with_deadline
+        {
+            let server = TestServer::start(Rejecting {
+                reject: "alloc_connect",
+                server_failure: false,
+            });
+            let env_id = handles::alloc_env();
+            let env = handles::get_env(env_id).expect("environment");
+            install_sidecar(&env, server.endpoint());
+            let result = alloc_connect_with_deadline(env_id, &env, Some(WAIT));
+            let error = match result {
+                Err(error) => error,
+                Ok(_) => panic!("expected a failed allocation"),
+            };
+            assert_eq!(finish_alloc_connect_error(&env, error), SQL_ERROR);
+            assert_eq!(env.diags().records()[0].state_str(), "08001");
+            assert_eq!(
+                handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+                SQL_SUCCESS
+            );
+        }
+
+        // bind_connection (the connect path)
+        {
+            let (env_id, dbc_id, dbc, _server) = rejecting_dbc("alloc_connect", false);
+            let (return_code, _) = connect(&dbc, "DSN=mock", false);
+            assert_eq!(return_code, SQL_ERROR);
+            assert_eq!(dbc.diags().records()[0].state_str(), "08001");
+            assert_eq!(
+                handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+                SQL_SUCCESS
+            );
+        }
+
+        // auth_config
+        {
+            let (env_id, dbc_id, dbc, _server) = rejecting_dbc("auth_config", false);
+            let (return_code, _) = connect(&dbc, "DSN=mock", false);
+            assert_eq!(return_code, SQL_ERROR);
+            assert_eq!(dbc.diags().records()[0].state_str(), "08001");
+            assert_eq!(
+                handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+                SQL_SUCCESS
+            );
+        }
+
+        // send_connect
+        {
+            let (env_id, dbc_id, dbc, _server) = rejecting_dbc("connect", false);
+            let (return_code, _) = connect(&dbc, "DSN=mock", false);
+            assert_eq!(return_code, SQL_ERROR);
+            assert_eq!(dbc.diags().records()[0].state_str(), "08001");
+            assert_eq!(
+                handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+                SQL_SUCCESS
+            );
+        }
+
+        // A server failure stays HY000.
+        {
+            let (env_id, dbc_id, dbc, _server) = rejecting_dbc("alloc_connect", true);
+            let (return_code, _) = connect(&dbc, "DSN=mock", false);
+            assert_eq!(return_code, SQL_ERROR);
+            assert_eq!(dbc.diags().records()[0].state_str(), "HY000");
+            assert_eq!(
+                handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+                SQL_SUCCESS
+            );
         }
     }
 

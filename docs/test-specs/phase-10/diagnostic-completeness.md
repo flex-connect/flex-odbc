@@ -784,28 +784,35 @@ No DM change is required. The message prefix is visible through `odbc32.dll`
 ## Replay plan
 
 - `DriverApi` methods needed: none. No baseline scenario is added, so
-  `test-harness/src/lib.rs`, `function_baseline_replay.rs`,
-  `SUPPORTED_CALLS`, and `KNOWN_CALLS` are unchanged.
+  `test-harness/src/lib.rs`, `SUPPORTED_CALLS`, and `KNOWN_CALLS` are
+  unchanged.
 - Replay test location and scenario filter: unchanged
-  (`test-harness/tests/function_baselines.rs`, flex/portable set). The
-  `replayable_scenarios_are_the_expected_set` list is unchanged.
-- Existing scenarios keep their outcomes. The message-prefix change affects
-  only text assertions, and the replay matcher does not match diagnostic
-  message text; the `diag_rec_*` scenarios (including `diag_rec_iteration` in
-  `PENDING_REPLAY` for its unrelated `HY011` vs `HY092` deviation) and
-  `set_env_attr_invalid_attribute` are unchanged. `connect_empty_connection_string`
-  already expects `08001` and is unchanged.
-- `PENDING_REPLAY` entries this spec adds or removes: none.
+  (`test-harness/tests/function_baselines.rs`, flex/portable set).
+- Existing scenarios keep their outcomes, except the D4 `01S01` order:
+  the captured `extended_fetch_all_rows_error` scenario records SQLSRV32
+  returning `01S01` first for each failed row, while D4 ranks the row error
+  `22002` before `01S01`, so that scenario moves out of the golden set into
+  `PENDING_REPLAY` as a documented capture deviation (the reference decides
+  the rank order). The message-prefix change affects only text assertions, and
+  the replay matcher does not match diagnostic message text; the `diag_rec_*`
+  scenarios (including `diag_rec_iteration` in `PENDING_REPLAY` for its
+  unrelated `HY011` vs `HY092` deviation) and `set_env_attr_invalid_attribute`
+  are unchanged. `connect_empty_connection_string` already expects `08001` and
+  is unchanged.
+- `PENDING_REPLAY` entries this spec adds or removes: adds
+  `extended_fetch_all_rows_error` (capture deviation: SQLSRV32 reports `01S01`
+  first for each failed row; flex per D4 ranks the row error `22002` before
+  `01S01`). No entry is removed.
 - Every scenario in this spec is host-local (`none / portable`) and has no
-  `ScenarioDefinition`: `REQUIRED_SCENARIOS`, `test-data/expected/*`, the
-  golden set, and `PENDING_REPLAY` are unchanged. The direct-FFI ABI tests and
-  unit tests are the oracle.
+  `ScenarioDefinition`: `REQUIRED_SCENARIOS` and `test-data/expected/*` are
+  unchanged. The direct-FFI ABI tests and unit tests are the oracle.
 - Outcomes: every scenario row above is green in the named unit/ABI test once
-  the coder implements the contract (the fixture commit is red by design,
-  test-first), except `b1_sql_max_statement_len_and_cap_verified` which is
-  already green on the fixture commit and requires no code change; and the two
-  `SQLExtendedFetch` rows which add a host unit/conformance assertion to the
-  existing extended-fetch suite.
+  the coder implements the contract (the spec-only fixture commit carries no
+  tests; the tests land with the implementation commit), except
+  `b1_sql_max_statement_len_and_cap_verified` which is already green on the
+  fixture commit and requires no code change; and the two `SQLExtendedFetch`
+  rows which add a host unit/conformance assertion to the existing
+  extended-fetch suite.
 
 ## Shared-file updates (coder)
 
@@ -921,8 +928,10 @@ No DM change is required. The message prefix is visible through `odbc32.dll`
   while SQLGetDiagField "Sequence of Status Records" ranks a row's error
   record above class 01. Agreed finding C4-10 adjudicates this: push the row
   error record before `01S01`. A warning-only row still opens with `01S01`.
-  The deferred cross-row cap/ordering item stays open; no `PENDING_REPLAY`
-  entry is involved.
+  The deferred cross-row cap/ordering item stays open; the SQLSRV32 capture
+  scenario `extended_fetch_all_rows_error` is an explicit `PENDING_REPLAY`
+  capture deviation because the capture returns `01S01` first for each failed
+  row while D4 returns the row error `22002` first.
 - **Prefix when `SQL_DBMS_NAME` is unknown.** The reference requires the
   brackets and defines the data-source element but leaves the source of the
   identifier driver-defined. The host uses `[<SQL_DBMS_NAME>]` only when the

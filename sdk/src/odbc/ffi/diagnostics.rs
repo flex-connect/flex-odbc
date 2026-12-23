@@ -1,12 +1,17 @@
 //! Diagnostic entrypoints.
 
-use crate::odbc::diag::{DiagRecord, SQL_STATE_LEN};
+use crate::odbc::diag::{DiagOrigin, DiagRecord, SQL_STATE_LEN};
 use crate::odbc::handles::{self, HandleObject};
 use crate::odbc::*;
 use crate::platform::encode_ansi;
 
 use super::common::{DbcCtx, DescCtx, EnvCtx, StmtCtx, guard_with_handle};
-use super::strings::{write_bytes, write_wide_output_string, write_wide_output_string_bytes};
+use super::strings::{
+    write_bytes, write_output_string_whole_chars_short, write_wide_output_string,
+    write_wide_output_string_bytes,
+};
+
+const MESSAGE_PREFIX: &str = "[Flex Connect][flex-odbc]";
 
 const SQL_DIAG_RETURNCODE: SQLSMALLINT = 1;
 const SQL_DIAG_NUMBER: SQLSMALLINT = 2;
@@ -71,25 +76,46 @@ fn is_defined_diag_identifier(identifier: SQLSMALLINT) -> bool {
     )
 }
 
+/// The connection that owns `object`, when it has one. An environment handle
+/// has no connection; a statement or descriptor inherits its connection.
+fn owning_connection(object: &HandleObject) -> Option<std::sync::Arc<handles::Connection>> {
+    match object {
+        HandleObject::Env(_) => None,
+        HandleObject::Dbc(dbc) => Some(std::sync::Arc::clone(dbc)),
+        HandleObject::Stmt(stmt) => Some(std::sync::Arc::clone(stmt.connection())),
+        HandleObject::Desc(desc) => match desc.parent() {
+            handles::DescriptorParent::Connection(dbc) => Some(std::sync::Arc::clone(&dbc)),
+            handles::DescriptorParent::Statement(stmt_id) => {
+                match StmtCtx::resolve(handles::to_handle(stmt_id.get())) {
+                    Ok(ctx) => Some(ctx.dbc),
+                    Err(_) => None,
+                }
+            }
+        },
+    }
+}
+
 /// The connection name and server name a handle's diagnostic records relate
 /// to. An environment handle has no connection; a statement or descriptor
 /// inherits its connection's identity.
 fn connection_identity(object: &HandleObject) -> (String, String) {
-    let dbc = match object {
-        HandleObject::Env(_) => return (String::new(), String::new()),
-        HandleObject::Dbc(dbc) => return (dbc.connection_name(), dbc.server_name()),
-        HandleObject::Stmt(stmt) => std::sync::Arc::clone(stmt.connection()),
-        HandleObject::Desc(desc) => match desc.parent() {
-            handles::DescriptorParent::Connection(dbc) => std::sync::Arc::clone(&dbc),
-            handles::DescriptorParent::Statement(stmt_id) => {
-                match StmtCtx::resolve(handles::to_handle(stmt_id.get())) {
-                    Ok(ctx) => ctx.dbc,
-                    Err(_) => return (String::new(), String::new()),
-                }
-            }
-        },
-    };
-    (dbc.connection_name(), dbc.server_name())
+    match owning_connection(object) {
+        Some(dbc) => (dbc.connection_name(), dbc.server_name()),
+        None => (String::new(), String::new()),
+    }
+}
+
+/// The diagnostic message text composed with its origin prefix at read time.
+fn composed_message(object: &HandleObject, record: &DiagRecord) -> String {
+    if record.origin == DiagOrigin::Sidecar
+        && let Some(dbc) = owning_connection(object)
+        && let Some(name) = dbc.cached_dbms_name()
+        && !name.is_empty()
+    {
+        format!("{MESSAGE_PREFIX}[{name}]{}", record.message)
+    } else {
+        format!("{MESSAGE_PREFIX}{}", record.message)
+    }
 }
 
 /// The document ODBC 3.0 names as the class origin when the sidecar does not
@@ -159,10 +185,15 @@ pub unsafe extern "system" fn SQLGetDiagRec(
                         // SAFETY: checked non-null above.
                         unsafe { *native_error = record.native_error };
                     }
+                    let message = composed_message(object, &record);
                     // SAFETY: the caller owns the message buffer.
                     unsafe {
-                        let message = encode_ansi(&record.message);
-                        write_bytes(message_text, buffer_length, &message, text_length)
+                        write_output_string_whole_chars_short(
+                            message_text,
+                            buffer_length,
+                            &message,
+                            text_length,
+                        )
                     }
                 }) else {
                     return SQL_INVALID_HANDLE;
@@ -222,14 +253,10 @@ pub unsafe extern "system" fn SQLGetDiagRecW(
                         // SAFETY: checked non-null above.
                         unsafe { *native_error = record.native_error };
                     }
+                    let message = composed_message(object, &record);
                     // SAFETY: the caller owns the message buffer.
                     unsafe {
-                        write_wide_output_string(
-                            message_text,
-                            buffer_length,
-                            &record.message,
-                            text_length,
-                        )
+                        write_wide_output_string(message_text, buffer_length, &message, text_length)
                     }
                 }) else {
                     return SQL_INVALID_HANDLE;
@@ -383,8 +410,8 @@ pub unsafe extern "system" fn SQLGetDiagField(
                                         SQL_SUCCESS
                                     }
                                     SQL_DIAG_MESSAGE_TEXT => {
-                                        let message = encode_ansi(&record.message);
-                                        write_bytes(
+                                        let message = composed_message(object, &record);
+                                        write_output_string_whole_chars_short(
                                             diag_info.cast::<SQLCHAR>(),
                                             buffer_length,
                                             &message,
@@ -646,12 +673,15 @@ fn get_diag_field_w_record(
                 *native = record.native_error;
                 SQL_SUCCESS
             }
-            SQL_DIAG_MESSAGE_TEXT => write_wide_output_string_bytes(
-                diag_info.cast::<SQLWCHAR>(),
-                buffer_length,
-                &record.message,
-                string_length,
-            ),
+            SQL_DIAG_MESSAGE_TEXT => {
+                let message = composed_message(object, record);
+                write_wide_output_string_bytes(
+                    diag_info.cast::<SQLWCHAR>(),
+                    buffer_length,
+                    &message,
+                    string_length,
+                )
+            }
             SQL_DIAG_CLASS_ORIGIN => write_wide_output_string_bytes(
                 diag_info.cast::<SQLWCHAR>(),
                 buffer_length,
@@ -857,8 +887,11 @@ mod tests {
                 SQL_SUCCESS_WITH_INFO
             );
         }
-        assert_eq!(length, "login failed".len() as SQLSMALLINT);
-        assert_eq!(&message[..7], b"login f");
+        assert_eq!(
+            length,
+            (MESSAGE_PREFIX.len() + "login failed".len()) as SQLSMALLINT
+        );
+        assert_eq!(&message[..7], b"[Flex C");
         assert_eq!(message[7], 0);
 
         assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
@@ -908,7 +941,7 @@ mod tests {
         );
         assert_eq!(&state[..5], b"IM002");
         assert_eq!(native, 0);
-        assert_eq!(length as usize, message.len());
+        assert_eq!(length as usize, MESSAGE_PREFIX.len() + message.len());
         assert!(message.contains("flex-odbc"), "{message}");
 
         // SAFETY: a record past the end writes nothing.
@@ -971,7 +1004,7 @@ mod tests {
         assert_eq!(state, "IM002");
         assert_eq!(native, 0);
         let text = String::from_utf16(&text[..length as usize]).expect("UTF-16");
-        assert_eq!(text, message);
+        assert_eq!(text, format!("{MESSAGE_PREFIX}{message}"));
 
         assert_eq!(
             handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
@@ -1377,6 +1410,297 @@ mod tests {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    fn read_rec_ansi(
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+        rec_number: SQLSMALLINT,
+    ) -> (SQLRETURN, [u8; 6], SQLINTEGER, String, SQLSMALLINT) {
+        let mut state = [0xFFu8; 6];
+        let mut native: SQLINTEGER = -1;
+        let mut message = [0xAAu8; 256];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: each buffer is sized for the call and the handle is live.
+        let rc = unsafe {
+            SQLGetDiagRec(
+                handle_type,
+                handle,
+                rec_number,
+                state.as_mut_ptr(),
+                &mut native,
+                message.as_mut_ptr(),
+                message.len() as SQLSMALLINT,
+                &mut length,
+            )
+        };
+        let text = if (rc == SQL_SUCCESS || rc == SQL_SUCCESS_WITH_INFO) && length >= 0 {
+            String::from_utf8_lossy(&message[..length as usize]).into_owned()
+        } else {
+            String::new()
+        };
+        (rc, state, native, text, length)
+    }
+
+    fn read_rec_wide(
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+        rec_number: SQLSMALLINT,
+    ) -> (SQLRETURN, [u16; 6], SQLINTEGER, String, SQLSMALLINT) {
+        let mut state = [0xFFFFu16; 6];
+        let mut native: SQLINTEGER = -1;
+        let mut message = [0xAAAAu16; 256];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: each buffer is sized for the call and the handle is live.
+        let rc = unsafe {
+            SQLGetDiagRecW(
+                handle_type,
+                handle,
+                rec_number,
+                state.as_mut_ptr(),
+                &mut native,
+                message.as_mut_ptr(),
+                message.len() as SQLSMALLINT,
+                &mut length,
+            )
+        };
+        let text = if (rc == SQL_SUCCESS || rc == SQL_SUCCESS_WITH_INFO) && length >= 0 {
+            String::from_utf16_lossy(&message[..length as usize])
+        } else {
+            String::new()
+        };
+        (rc, state, native, text, length)
+    }
+
+    #[test]
+    fn get_diag_rec_returns_all_five_state_bytes() {
+        let env = handles::alloc_env();
+        let env_handle = handles::to_handle(env.get());
+        let env_object = handles::get_env(env).expect("env");
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_handle = handles::to_handle(dbc.get());
+        let dbc_object = handles::get_dbc(dbc).expect("dbc");
+
+        dbc_object.diags().set("bad", 5, "oops");
+        let expected = format!("{MESSAGE_PREFIX}oops (raw SQLSTATE: bad)");
+        let (rc, state, native, text, length) = read_rec_ansi(SQL_HANDLE_DBC, dbc_handle, 1);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(state, *b"HY000\0");
+        assert_eq!(native, 5);
+        assert_eq!(text, expected);
+        assert_eq!(length as usize, expected.len());
+
+        let (rc, state, native, text, length) = read_rec_wide(SQL_HANDLE_DBC, dbc_handle, 1);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(
+            state,
+            [
+                u16::from(b'H'),
+                u16::from(b'Y'),
+                u16::from(b'0'),
+                u16::from(b'0'),
+                u16::from(b'0'),
+                0
+            ]
+        );
+        assert_eq!(native, 5);
+        assert_eq!(text, expected);
+        assert_eq!(length as usize, expected.len());
+
+        env_object.diags().set("01004", 9, "oops");
+        let expected = format!("{MESSAGE_PREFIX}oops (raw SQLSTATE: 01004)");
+        let (rc, state, native, text, _) = read_rec_ansi(SQL_HANDLE_ENV, env_handle, 1);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(state, *b"HY000\0");
+        assert_eq!(native, 9);
+        assert_eq!(text, expected);
+        let (rc, state, native, text, _) = read_rec_wide(SQL_HANDLE_ENV, env_handle, 1);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(
+            state[..5],
+            [
+                u16::from(b'H'),
+                u16::from(b'Y'),
+                u16::from(b'0'),
+                u16::from(b'0'),
+                u16::from(b'0')
+            ]
+        );
+        assert_eq!(state[5], 0);
+        assert_eq!(native, 9);
+        assert_eq!(text, expected);
+
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(handles::free(SQL_HANDLE_ENV, env_handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn message_prefix_is_host_or_sidecar_with_cached_dbms_name() {
+        let env = handles::alloc_env();
+        let env_handle = handles::to_handle(env.get());
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_handle = handles::to_handle(dbc.get());
+        let dbc_object = handles::get_dbc(dbc).expect("dbc");
+
+        dbc_object.diags().set("HY024", 0, "host message");
+        let expected = format!("{MESSAGE_PREFIX}host message");
+        assert_eq!(read_rec_ansi(SQL_HANDLE_DBC, dbc_handle, 1).3, expected);
+        assert_eq!(read_rec_wide(SQL_HANDLE_DBC, dbc_handle, 1).3, expected);
+
+        dbc_object.cache_dbms_name("MockDB");
+        dbc_object.diags().set_reply(
+            &[],
+            DiagRecord::new("42S02", 0, "sidecar message"),
+            SQL_ERROR,
+        );
+        let expected = format!("{MESSAGE_PREFIX}[MockDB]sidecar message");
+        assert_eq!(read_rec_ansi(SQL_HANDLE_DBC, dbc_handle, 1).3, expected);
+        assert_eq!(read_rec_wide(SQL_HANDLE_DBC, dbc_handle, 1).3, expected);
+
+        dbc_object.cache_dbms_name("Mock [DB] 2");
+        dbc_object.diags().set_reply(
+            &[],
+            DiagRecord::new("42S02", 0, "sidecar message"),
+            SQL_ERROR,
+        );
+        let expected = format!("{MESSAGE_PREFIX}[Mock [DB] 2]sidecar message");
+        assert_eq!(read_rec_ansi(SQL_HANDLE_DBC, dbc_handle, 1).3, expected);
+        assert_eq!(read_rec_wide(SQL_HANDLE_DBC, dbc_handle, 1).3, expected);
+
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(handles::free(SQL_HANDLE_ENV, env_handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn message_prefix_falls_back_to_two_elements_without_dbms_name() {
+        let env = handles::alloc_env();
+        let env_handle = handles::to_handle(env.get());
+        let env_object = handles::get_env(env).expect("env");
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_handle = handles::to_handle(dbc.get());
+        let dbc_object = handles::get_dbc(dbc).expect("dbc");
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let stmt_handle = handles::to_handle(stmt.get());
+        let stmt_object = handles::get_stmt(stmt).expect("stmt");
+        let desc = handles::alloc_desc(dbc).expect("desc");
+        let desc_handle = handles::to_handle(desc.get());
+        let desc_object = handles::get_desc(desc).expect("desc");
+
+        dbc_object
+            .diags()
+            .set_reply(&[], DiagRecord::new("42S02", 0, "missing"), SQL_ERROR);
+        let expected = format!("{MESSAGE_PREFIX}missing");
+        assert_eq!(read_rec_ansi(SQL_HANDLE_DBC, dbc_handle, 1).3, expected);
+
+        dbc_object.cache_dbms_name("");
+        dbc_object
+            .diags()
+            .set_reply(&[], DiagRecord::new("42S02", 0, "missing"), SQL_ERROR);
+        assert_eq!(read_rec_ansi(SQL_HANDLE_DBC, dbc_handle, 1).3, expected);
+
+        env_object
+            .diags()
+            .set_reply(&[], DiagRecord::new("HY000", 0, "env message"), SQL_ERROR);
+        assert_eq!(
+            read_rec_ansi(SQL_HANDLE_ENV, env_handle, 1).3,
+            format!("{MESSAGE_PREFIX}env message")
+        );
+
+        dbc_object.cache_dbms_name("MockDB");
+        stmt_object
+            .diags()
+            .set_reply(&[], DiagRecord::new("42S02", 0, "missing"), SQL_ERROR);
+        let expected = format!("{MESSAGE_PREFIX}[MockDB]missing");
+        assert_eq!(read_rec_ansi(SQL_HANDLE_STMT, stmt_handle, 1).3, expected);
+        desc_object
+            .diags
+            .set_reply(&[], DiagRecord::new("42S02", 0, "missing"), SQL_ERROR);
+        assert_eq!(read_rec_ansi(SQL_HANDLE_DESC, desc_handle, 1).3, expected);
+
+        assert_eq!(handles::free(SQL_HANDLE_DESC, desc_handle), SQL_SUCCESS);
+        assert_eq!(handles::free(SQL_HANDLE_STMT, stmt_handle), SQL_SUCCESS);
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(handles::free(SQL_HANDLE_ENV, env_handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn message_prefix_uses_the_current_dbms_name_after_caching() {
+        let env = handles::alloc_env();
+        let env_handle = handles::to_handle(env.get());
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_handle = handles::to_handle(dbc.get());
+        let dbc_object = handles::get_dbc(dbc).expect("dbc");
+
+        dbc_object
+            .diags()
+            .set_reply(&[], DiagRecord::new("42S02", 0, "missing"), SQL_ERROR);
+        assert_eq!(
+            read_rec_ansi(SQL_HANDLE_DBC, dbc_handle, 1).3,
+            format!("{MESSAGE_PREFIX}missing")
+        );
+        dbc_object.cache_dbms_name("MockDB");
+        assert_eq!(
+            read_rec_ansi(SQL_HANDLE_DBC, dbc_handle, 1).3,
+            format!("{MESSAGE_PREFIX}[MockDB]missing")
+        );
+        dbc_object.clear_dbms_cache();
+        assert_eq!(
+            read_rec_ansi(SQL_HANDLE_DBC, dbc_handle, 1).3,
+            format!("{MESSAGE_PREFIX}missing")
+        );
+
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(handles::free(SQL_HANDLE_ENV, env_handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn message_prefix_applies_to_get_diag_field_message_text() {
+        let env = handles::alloc_env();
+        let env_handle = handles::to_handle(env.get());
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let dbc_handle = handles::to_handle(dbc.get());
+        let dbc_object = handles::get_dbc(dbc).expect("dbc");
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let stmt_handle = handles::to_handle(stmt.get());
+
+        dbc_object.cache_dbms_name("MockDB");
+        dbc_object
+            .diags()
+            .set_reply(&[], DiagRecord::new("42S02", 0, "missing"), SQL_ERROR);
+        let expected = format!("{MESSAGE_PREFIX}[MockDB]missing");
+        let (rc, text, length) = read_ansi(SQL_HANDLE_DBC, dbc_handle, 1, SQL_DIAG_MESSAGE_TEXT);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, expected);
+        assert_eq!(length as usize, expected.len());
+        let (rc, text, length) = read_wide(SQL_HANDLE_DBC, dbc_handle, 1, SQL_DIAG_MESSAGE_TEXT);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, expected);
+        assert_eq!(length as usize, expected.len() * 2);
+
+        for (identifier, expected) in [
+            (SQL_DIAG_SQLSTATE, "42S02"),
+            (SQL_DIAG_CLASS_ORIGIN, "ISO 9075"),
+            (SQL_DIAG_SUBCLASS_ORIGIN, "ODBC 3.0"),
+            (SQL_DIAG_CONNECTION_NAME, ""),
+            (SQL_DIAG_SERVER_NAME, ""),
+        ] {
+            let (rc, text, _) = read_ansi(SQL_HANDLE_DBC, dbc_handle, 1, identifier);
+            assert_eq!(rc, SQL_SUCCESS, "identifier {identifier}");
+            assert_eq!(text, expected, "identifier {identifier}");
+            let (rc, text, _) = read_wide(SQL_HANDLE_DBC, dbc_handle, 1, identifier);
+            assert_eq!(rc, SQL_SUCCESS, "identifier {identifier}");
+            assert_eq!(text, expected, "identifier {identifier}");
+        }
+
+        let (rc, text, length) =
+            read_ansi(SQL_HANDLE_STMT, stmt_handle, 0, SQL_DIAG_DYNAMIC_FUNCTION);
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "");
+        assert_eq!(length, 0);
+
+        assert_eq!(handles::free(SQL_HANDLE_STMT, stmt_handle), SQL_SUCCESS);
+        assert_eq!(handles::free(SQL_HANDLE_DBC, dbc_handle), SQL_SUCCESS);
+        assert_eq!(handles::free(SQL_HANDLE_ENV, env_handle), SQL_SUCCESS);
+    }
+
     #[test]
     fn subclass_origin_follows_the_reference_list() {
         const ODBC_CODES: [&str; 42] = [
@@ -1396,7 +1720,11 @@ mod tests {
         let env_object = handles::get_env(env).expect("env");
 
         for code in ODBC_CODES {
-            env_object.diags().set(code, 0, "message");
+            if code.starts_with("01") {
+                env_object.diags().set_warning(code, 0, "message");
+            } else {
+                env_object.diags().set(code, 0, "message");
+            }
             let (rc, text, length) = read_ansi(SQL_HANDLE_ENV, handle, 1, SQL_DIAG_SUBCLASS_ORIGIN);
             assert_eq!(rc, SQL_SUCCESS, "{code}");
             assert_eq!(text, "ODBC 3.0", "{code}");
@@ -1408,7 +1736,11 @@ mod tests {
         }
 
         for code in ISO_CODES {
-            env_object.diags().set(code, 0, "message");
+            if code.starts_with("01") {
+                env_object.diags().set_warning(code, 0, "message");
+            } else {
+                env_object.diags().set(code, 0, "message");
+            }
             let (rc, text, length) = read_ansi(SQL_HANDLE_ENV, handle, 1, SQL_DIAG_SUBCLASS_ORIGIN);
             assert_eq!(rc, SQL_SUCCESS, "{code}");
             assert_eq!(text, "ISO 9075", "{code}");
@@ -1921,7 +2253,7 @@ mod tests {
         assert_eq!(native, 7);
         let (rc, text, _) = read_ansi(SQL_HANDLE_ENV, env_handle, 1, SQL_DIAG_MESSAGE_TEXT);
         assert_eq!(rc, SQL_SUCCESS);
-        assert_eq!(text, "login failed");
+        assert_eq!(text, format!("{MESSAGE_PREFIX}login failed"));
         let (rc, text, _) = read_ansi(SQL_HANDLE_ENV, env_handle, 1, SQL_DIAG_CLASS_ORIGIN);
         assert_eq!(rc, SQL_SUCCESS);
         assert_eq!(text, "ISO 9075");

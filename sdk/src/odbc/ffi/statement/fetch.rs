@@ -144,14 +144,34 @@ unsafe fn write_row(
     };
     let records = row_diags.records();
     // A whole-function error is not a row group; only a row whose conversion
-    // warned or failed gets the leading `01S01`.
+    // warned or failed gets the `01S01` record.
     if matches!(outcome, BoundRow::Row(_)) && !records.is_empty() {
-        stmt.diags().push(SqlState::ErrorInRow, 0, "Error in row");
-    }
-    for record in records {
-        let sql_state = record.state_str().to_owned();
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+        for record in records {
+            if record.state_str().starts_with("01") {
+                warnings.push(record);
+            } else {
+                errors.push(record);
+            }
+        }
+        for record in errors {
+            stmt.diags().push_record(Severity::Error, record);
+        }
         stmt.diags()
-            .push(&sql_state, record.native_error, record.message);
+            .push(Severity::Warning, SqlState::ErrorInRow, 0, "Error in row");
+        for record in warnings {
+            stmt.diags().push_record(Severity::Warning, record);
+        }
+    } else {
+        for record in records {
+            let severity = if record.state_str().starts_with("01") {
+                Severity::Warning
+            } else {
+                Severity::Error
+            };
+            stmt.diags().push_record(severity, record);
+        }
     }
     outcome
 }
@@ -1923,6 +1943,7 @@ unsafe fn fetch_static(
     let mut return_code = rowset_return_code(&state.scratch.outcomes, plan.extended);
     if overlap_start {
         stmt.diags().push(
+            Severity::Warning,
             SqlState::AttemptToFetchBeforeFirst,
             0,
             "Attempt to fetch before the result set returned the first rowset",

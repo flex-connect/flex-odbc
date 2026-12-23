@@ -20,6 +20,29 @@ pub const MAX_RECORDS: usize = 16;
 /// Length of an ODBC SQLSTATE in bytes (`"HY000"`).
 pub const SQL_STATE_LEN: usize = 5;
 
+/// The fallback SQLSTATE for a rejected error-class state.
+pub const GENERAL_ERROR_STATE: [u8; SQL_STATE_LEN] = *b"HY000";
+
+/// The fallback SQLSTATE for a rejected warning-class state.
+pub const GENERAL_WARNING_STATE: [u8; SQL_STATE_LEN] = *b"01000";
+
+/// The maximum bytes of a rejected raw SQLSTATE kept in the message text.
+const RAW_STATE_EXCERPT_LEN: usize = 32;
+
+/// Whether a diagnostic record is an error or a warning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+/// Whether a diagnostic record was originated by the host or a sidecar reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiagOrigin {
+    Host,
+    Sidecar,
+}
+
 /// The standard message for a right-truncated character value.
 pub const STRING_TRUNCATED_MESSAGE: &str = "String data, right truncated";
 
@@ -240,46 +263,63 @@ impl SqlState {
     }
 }
 
-/// A five-byte SQLSTATE value accepted by the diagnostic sink.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StateCode([u8; SQL_STATE_LEN]);
+/// A SQLSTATE value accepted by the diagnostic sink, retaining the raw text so
+/// the sink can sanitize it against the record's severity when inserted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateCode {
+    raw: String,
+    bytes: [u8; SQL_STATE_LEN],
+}
 
 impl StateCode {
-    /// The stored SQLSTATE as a string, without trailing NUL padding.
+    /// The stored SQLSTATE as a string.
     pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.0)
-            .unwrap_or("HY000")
-            .trim_end_matches('\0')
+        std::str::from_utf8(&self.bytes).unwrap_or("HY000")
+    }
+
+    fn raw(&self) -> &str {
+        &self.raw
     }
 }
 
 impl From<SqlState> for StateCode {
     fn from(state: SqlState) -> Self {
-        Self(state_bytes(state.as_str()))
+        let raw = state.as_str();
+        Self {
+            raw: raw.to_owned(),
+            bytes: sanitize_state(raw, GENERAL_ERROR_STATE),
+        }
     }
 }
 
 impl From<&str> for StateCode {
     fn from(state: &str) -> Self {
-        Self(state_bytes(state))
+        Self {
+            raw: state.to_owned(),
+            bytes: sanitize_state(state, GENERAL_ERROR_STATE),
+        }
     }
 }
 
 impl From<String> for StateCode {
     fn from(state: String) -> Self {
-        Self(state_bytes(&state))
+        Self {
+            bytes: sanitize_state(&state, GENERAL_ERROR_STATE),
+            raw: state,
+        }
     }
 }
 
 impl From<&String> for StateCode {
     fn from(state: &String) -> Self {
-        Self(state_bytes(state))
+        Self::from(state.as_str())
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiagRecord {
-    /// Five bytes, not NUL-terminated in storage; use [`Self::state_str`].
+    /// Five accepted bytes, not NUL-terminated in storage; use
+    /// [`Self::state_str`].
     pub sql_state: [u8; SQL_STATE_LEN],
     pub native_error: i32,
     pub message: String,
@@ -289,6 +329,10 @@ pub struct DiagRecord {
     pub column_number: i32,
     /// `SQL_DIAG_CLASS_ORIGIN`; `None` means the host derives it.
     pub class_origin: Option<String>,
+    /// Where the record originated; the message prefix is composed from it.
+    pub origin: DiagOrigin,
+    /// The raw state supplied before sink insertion.
+    raw_sql_state: String,
 }
 
 impl DiagRecord {
@@ -298,20 +342,24 @@ impl DiagRecord {
         native_error: i32,
         message: impl Into<String>,
     ) -> Self {
+        let state = sql_state.into();
         Self {
-            sql_state: sql_state.into().0,
+            sql_state: state.bytes,
+            raw_sql_state: state.raw().to_owned(),
             native_error,
             message: message.into(),
             row_number: 0,
             column_number: 0,
             class_origin: None,
+            origin: DiagOrigin::Host,
         }
     }
 
     /// Convert one reply diagnostic; an empty `class_origin` stays absent.
     pub fn from_reply(diagnostic: &Diagnostic) -> Self {
         Self {
-            sql_state: state_bytes(&diagnostic.sql_state),
+            sql_state: sanitize_state(&diagnostic.sql_state, GENERAL_ERROR_STATE),
+            raw_sql_state: diagnostic.sql_state.clone(),
             native_error: diagnostic.native_error,
             message: diagnostic.message.clone(),
             row_number: diagnostic.row_number,
@@ -321,14 +369,107 @@ impl DiagRecord {
             } else {
                 Some(diagnostic.class_origin.clone())
             },
+            origin: DiagOrigin::Sidecar,
         }
     }
 
     pub fn state_str(&self) -> &str {
-        std::str::from_utf8(&self.sql_state)
-            .unwrap_or("HY000")
-            .trim_end_matches('\0')
+        std::str::from_utf8(&self.sql_state).unwrap_or("HY000")
     }
+}
+
+/// Whether `raw` is five ASCII bytes in `0-9A-Z`.
+fn is_well_formed_state(raw: &str) -> bool {
+    raw.len() == SQL_STATE_LEN
+        && raw
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+}
+
+fn state_array(raw: &str) -> [u8; SQL_STATE_LEN] {
+    let mut out = [0u8; SQL_STATE_LEN];
+    out.copy_from_slice(&raw.as_bytes()[..SQL_STATE_LEN]);
+    out
+}
+
+/// A raw SQLSTATE is accepted only as five ASCII bytes in `0-9A-Z`; the
+/// class must match the record's severity (warning: `01`; error: not `01` or
+/// `00`). Anything else returns `fallback`.
+pub fn sanitize_state(raw: &str, fallback: [u8; SQL_STATE_LEN]) -> [u8; SQL_STATE_LEN] {
+    if is_well_formed_state(raw) {
+        let class = &raw.as_bytes()[..2];
+        if fallback == GENERAL_WARNING_STATE {
+            if class == b"01" {
+                return state_array(raw);
+            }
+        } else if class != b"01" && class != b"00" {
+            return state_array(raw);
+        }
+    }
+    fallback
+}
+
+/// Whether `raw` is accepted for `severity`.
+fn accepts_raw_state(raw: &str, severity: Severity) -> bool {
+    if !is_well_formed_state(raw) {
+        return false;
+    }
+    let class = &raw.as_bytes()[..2];
+    match severity {
+        Severity::Warning => class == b"01",
+        Severity::Error => class != b"01" && class != b"00",
+    }
+}
+
+fn raw_state_excerpt(raw: &str) -> &str {
+    let mut end = raw.len().min(RAW_STATE_EXCERPT_LEN);
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    &raw[..end]
+}
+
+fn append_rejected_raw_state(message: &mut String, raw: &str) {
+    let excerpt = raw_state_excerpt(raw);
+    if message.is_empty() {
+        *message = format!("raw SQLSTATE: {excerpt}");
+    } else {
+        *message = format!("{message} (raw SQLSTATE: {excerpt})");
+    }
+}
+
+fn sanitize_record(record: &mut DiagRecord, severity: Severity) {
+    let raw = record.raw_sql_state.clone();
+    let fallback = match severity {
+        Severity::Error => GENERAL_ERROR_STATE,
+        Severity::Warning => GENERAL_WARNING_STATE,
+    };
+    let accepted = sanitize_state(&raw, fallback);
+    if !accepts_raw_state(&raw, severity) {
+        append_rejected_raw_state(&mut record.message, &raw);
+    }
+    record.sql_state = accepted;
+    record.raw_sql_state = std::str::from_utf8(&accepted).unwrap_or("HY000").to_owned();
+}
+
+fn severity_for_raw_state(raw: &str) -> Severity {
+    if raw.starts_with("01") {
+        Severity::Warning
+    } else {
+        Severity::Error
+    }
+}
+
+fn state_rank(sql_state: &[u8; SQL_STATE_LEN]) -> u8 {
+    match &sql_state[..2] {
+        b"01" => 2,
+        b"02" => 1,
+        _ => 0,
+    }
+}
+
+fn state_is_warning(sql_state: &[u8; SQL_STATE_LEN]) -> bool {
+    state_rank(sql_state) == 2
 }
 
 /// Records and the return code of the operation that produced them.
@@ -372,9 +513,10 @@ impl DiagSink {
     ) {
         let mut state = self.lock();
         state.records.clear();
-        push_bounded(
+        insert_record(
             &mut state.records,
             DiagRecord::new(sql_state, native_error, message),
+            Severity::Error,
         );
         state.last_return_code = SQL_ERROR;
     }
@@ -385,7 +527,8 @@ impl DiagSink {
         let mut state = self.lock();
         state.records.clear();
         for record in records {
-            push_bounded(&mut state.records, record);
+            let severity = severity_for_raw_state(&record.raw_sql_state);
+            insert_record(&mut state.records, record, severity);
         }
         state.last_return_code = return_code;
     }
@@ -400,9 +543,10 @@ impl DiagSink {
     ) {
         let mut state = self.lock();
         state.records.clear();
-        push_bounded(
+        insert_record(
             &mut state.records,
             DiagRecord::new(sql_state, native_error, message),
+            Severity::Warning,
         );
         state.last_return_code = SQL_SUCCESS_WITH_INFO;
     }
@@ -456,6 +600,7 @@ impl DiagSink {
     /// Append the standard right-truncation warning (`01004`).
     pub fn truncated(&self) {
         self.push(
+            Severity::Warning,
             SqlState::StringDataRightTruncated,
             0,
             STRING_TRUNCATED_MESSAGE,
@@ -474,13 +619,16 @@ impl DiagSink {
     /// Append a reply's `diagnostics` list in order when it is non-empty,
     /// otherwise the single `fallback` record. The operation is a warning, so
     /// a prior `SQL_ERROR` is not downgraded.
-    pub fn push_reply(&self, diagnostics: &[Diagnostic], fallback: DiagRecord) {
+    pub fn push_reply(&self, diagnostics: &[Diagnostic], mut fallback: DiagRecord) {
         let mut state = self.lock();
         if diagnostics.is_empty() {
-            push_bounded(&mut state.records, fallback);
+            fallback.origin = DiagOrigin::Sidecar;
+            insert_record(&mut state.records, fallback, Severity::Warning);
         } else {
             for diagnostic in diagnostics {
-                push_bounded(&mut state.records, DiagRecord::from_reply(diagnostic));
+                let record = DiagRecord::from_reply(diagnostic);
+                let severity = severity_for_raw_state(&record.raw_sql_state);
+                insert_record(&mut state.records, record, severity);
             }
         }
         if state.last_return_code != SQL_ERROR {
@@ -495,48 +643,52 @@ impl DiagSink {
     pub fn set_reply(
         &self,
         diagnostics: &[Diagnostic],
-        fallback: DiagRecord,
+        mut fallback: DiagRecord,
         return_code: SQLRETURN,
     ) {
         let mut state = self.lock();
         state.records.clear();
         if diagnostics.is_empty() {
-            push_bounded(&mut state.records, fallback);
+            fallback.origin = DiagOrigin::Sidecar;
+            let severity = if return_code == SQL_SUCCESS_WITH_INFO {
+                Severity::Warning
+            } else {
+                Severity::Error
+            };
+            insert_record(&mut state.records, fallback, severity);
         } else {
             for diagnostic in diagnostics {
-                push_bounded(&mut state.records, DiagRecord::from_reply(diagnostic));
+                let record = DiagRecord::from_reply(diagnostic);
+                let severity = severity_for_raw_state(&record.raw_sql_state);
+                insert_record(&mut state.records, record, severity);
             }
         }
         state.last_return_code = return_code;
     }
 
-    /// Append a record, evicting the oldest when the sink is full.
-    ///
-    /// A record appended after an operation failed does not downgrade the
-    /// operation's `SQL_ERROR` to `SQL_SUCCESS_WITH_INFO`.
+    /// Append a record. A prior `SQL_ERROR` is never downgraded.
     pub fn push(
         &self,
+        severity: Severity,
         sql_state: impl Into<StateCode>,
         native_error: i32,
         message: impl Into<String>,
     ) {
         let mut state = self.lock();
-        push_bounded(
+        insert_record(
             &mut state.records,
             DiagRecord::new(sql_state, native_error, message),
+            severity,
         );
         if state.last_return_code != SQL_ERROR {
             state.last_return_code = SQL_SUCCESS_WITH_INFO;
         }
     }
 
-    /// Append a prepared record, evicting the oldest when the sink is full.
-    ///
-    /// A record appended after an operation failed does not downgrade the
-    /// operation's `SQL_ERROR` to `SQL_SUCCESS_WITH_INFO`.
-    pub fn push_record(&self, record: DiagRecord) {
+    /// Append a prepared record. A prior `SQL_ERROR` is never downgraded.
+    pub fn push_record(&self, severity: Severity, record: DiagRecord) {
         let mut state = self.lock();
-        push_bounded(&mut state.records, record);
+        insert_record(&mut state.records, record, severity);
         if state.last_return_code != SQL_ERROR {
             state.last_return_code = SQL_SUCCESS_WITH_INFO;
         }
@@ -601,26 +753,31 @@ pub(crate) fn unexpected_reply_message(operation: &str) -> String {
     format!("The sidecar returned an unexpected response to {operation}")
 }
 
-/// Append one record, evicting the oldest when the list is full.
+/// Sanitize, bound, rank-insert, and (when full) evict one record.
 ///
-/// The message is bounded and sanitized here so every entry point (`set`,
-/// `set_warning`, `push`, `set_reply`, and `push_reply`) stores the same shape.
-fn push_bounded(records: &mut VecDeque<DiagRecord>, mut record: DiagRecord) {
+/// The message is sanitized and bounded here so every entry point (`set`,
+/// `set_warning`, `push`, `set_records`, `set_reply`, and `push_reply`) stores
+/// the same shape. A full sink evicts its newest warning before any error,
+/// otherwise its oldest record.
+fn insert_record(records: &mut VecDeque<DiagRecord>, mut record: DiagRecord, severity: Severity) {
+    sanitize_record(&mut record, severity);
     record.message = bound_diagnostic_message(&record.message);
     if records.len() == MAX_RECORDS {
-        records.pop_front();
+        if let Some(index) = records
+            .iter()
+            .rposition(|existing| state_is_warning(&existing.sql_state))
+        {
+            records.remove(index);
+        } else {
+            records.pop_front();
+        }
     }
-    records.push_back(record);
-}
-
-/// Normalise a SQLSTATE to exactly five bytes, padding with NUL and truncating
-/// anything longer.
-pub fn state_bytes(sql_state: &str) -> [u8; SQL_STATE_LEN] {
-    let bytes = sql_state.as_bytes();
-    let mut out = [0u8; SQL_STATE_LEN];
-    let n = bytes.len().min(SQL_STATE_LEN);
-    out[..n].copy_from_slice(&bytes[..n]);
-    out
+    let new_rank = state_rank(&record.sql_state);
+    let position = records
+        .iter()
+        .position(|existing| state_rank(&existing.sql_state) > new_rank)
+        .unwrap_or(records.len());
+    records.insert(position, record);
 }
 
 #[cfg(test)]
@@ -703,11 +860,159 @@ mod tests {
         }
     }
 
+    const STATE_TABLE: &[&str] = &[
+        "HY000", "42S02", "22003", "08S01", "IM002", "01000", "01004", "01S01", "01S07", "00000",
+        "02000", "hy000", "HY00", "HY0000", "HY 00", "", "HYé00",
+    ];
+
+    fn state_array(raw: &str) -> [u8; SQL_STATE_LEN] {
+        let mut out = [0u8; SQL_STATE_LEN];
+        out.copy_from_slice(&raw.as_bytes()[..SQL_STATE_LEN]);
+        out
+    }
+
     #[test]
-    fn state_is_padded_and_truncated() {
-        assert_eq!(state_bytes("HY"), [b'H', b'Y', 0, 0, 0]);
-        assert_eq!(state_bytes("HY000"), [b'H', b'Y', b'0', b'0', b'0']);
-        assert_eq!(state_bytes("0123456789"), [b'0', b'1', b'2', b'3', b'4']);
+    fn sanitize_state_accepts_and_rejects_by_class() {
+        let warnings = ["01000", "01004", "01S01", "01S07"];
+        let errors = ["HY000", "42S02", "22003", "08S01", "IM002", "02000"];
+        for raw in STATE_TABLE {
+            assert_eq!(
+                accepts_raw_state(raw, Severity::Warning),
+                warnings.contains(raw),
+                "warning acceptance for {raw:?}"
+            );
+            assert_eq!(
+                accepts_raw_state(raw, Severity::Error),
+                errors.contains(raw),
+                "error acceptance for {raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_state_maps_invalid_states_per_severity() {
+        let warnings = ["01000", "01004", "01S01", "01S07"];
+        let errors = ["HY000", "42S02", "22003", "08S01", "IM002", "02000"];
+        for raw in STATE_TABLE {
+            let expected_warning = if warnings.contains(raw) {
+                state_array(raw)
+            } else {
+                GENERAL_WARNING_STATE
+            };
+            assert_eq!(
+                sanitize_state(raw, GENERAL_WARNING_STATE),
+                expected_warning,
+                "warning fallback for {raw:?}"
+            );
+            let expected_error = if errors.contains(raw) {
+                state_array(raw)
+            } else {
+                GENERAL_ERROR_STATE
+            };
+            assert_eq!(
+                sanitize_state(raw, GENERAL_ERROR_STATE),
+                expected_error,
+                "error fallback for {raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_state_appends_the_raw_state_to_the_message() {
+        let sink = DiagSink::new();
+        sink.set("bad", 0, "boom");
+        assert_eq!(sink.records()[0].message, "boom (raw SQLSTATE: bad)");
+        sink.set("bad", 0, "");
+        assert_eq!(sink.records()[0].message, "raw SQLSTATE: bad");
+
+        let long_raw = format!("{}é{}", "a".repeat(31), "b".repeat(10));
+        sink.set(long_raw, 0, "m");
+        assert_eq!(
+            sink.records()[0].message,
+            format!("m (raw SQLSTATE: {})", "a".repeat(31)),
+            "the excerpt is cut to 32 bytes on a character boundary"
+        );
+
+        sink.set("bad\u{1}x", 0, "boom");
+        assert_eq!(
+            sink.records()[0].message,
+            "boom (raw SQLSTATE: badx)",
+            "control characters are stripped after the suffix is appended"
+        );
+
+        sink.set("bad", 0, "x".repeat(4090));
+        let stored = sink.records()[0].message.clone();
+        assert_eq!(stored.len(), 4096);
+        assert!(stored.ends_with(" (raw "));
+
+        sink.set_warning("01004", 0, "truncated");
+        assert_eq!(sink.records()[0].message, "truncated");
+    }
+
+    #[test]
+    fn sanitize_applies_on_every_sink_entry() {
+        let sink = DiagSink::new();
+        sink.set("bad", 0, "m");
+        assert_eq!(sink.records()[0].state_str(), "HY000");
+        assert_eq!(sink.records()[0].message, "m (raw SQLSTATE: bad)");
+
+        sink.set_warning("bad", 0, "m");
+        assert_eq!(sink.records()[0].state_str(), "01000");
+        assert_eq!(sink.records()[0].message, "m (raw SQLSTATE: bad)");
+
+        sink.clear();
+        sink.push(Severity::Error, "bad", 0, "m");
+        assert_eq!(sink.records()[0].state_str(), "HY000");
+        assert_eq!(sink.records()[0].message, "m (raw SQLSTATE: bad)");
+
+        sink.clear();
+        sink.push_record(Severity::Warning, DiagRecord::new("bad", 0, "m"));
+        assert_eq!(sink.records()[0].state_str(), "01000");
+        assert_eq!(sink.records()[0].message, "m (raw SQLSTATE: bad)");
+
+        sink.set_reply(&[], DiagRecord::new("bad", 0, "m"), SQL_ERROR);
+        assert_eq!(sink.records()[0].state_str(), "HY000");
+        assert_eq!(sink.records()[0].message, "m (raw SQLSTATE: bad)");
+
+        let mut bad = reply_diagnostic(1);
+        bad.sql_state = "bad".to_owned();
+        let mut warning = reply_diagnostic(2);
+        warning.sql_state = "01004".to_owned();
+        sink.set_reply(
+            &[bad.clone(), warning.clone()],
+            DiagRecord::new("bad", 0, "m"),
+            SQL_ERROR,
+        );
+        let records = sink.records();
+        assert_eq!(records[0].state_str(), "HY000");
+        assert_eq!(records[0].message, "record 1 (raw SQLSTATE: bad)");
+        assert_eq!(records[1].state_str(), "01004");
+        assert_eq!(records[1].message, "record 2");
+
+        sink.clear();
+        sink.push_reply(&[], DiagRecord::new("bad", 0, "m"));
+        assert_eq!(sink.records()[0].state_str(), "01000");
+        assert_eq!(sink.records()[0].message, "m (raw SQLSTATE: bad)");
+
+        sink.clear();
+        sink.push_reply(&[bad, warning], DiagRecord::new("HY000", 0, "m"));
+        let records = sink.records();
+        assert_eq!(records[0].state_str(), "HY000");
+        assert_eq!(records[0].message, "record 1 (raw SQLSTATE: bad)");
+        assert_eq!(records[1].state_str(), "01004");
+
+        sink.set_records(
+            vec![
+                DiagRecord::new("bad", 0, "m"),
+                DiagRecord::new("01004", 0, "w"),
+            ],
+            SQL_ERROR,
+        );
+        let records = sink.records();
+        assert_eq!(records[0].state_str(), "HY000");
+        assert_eq!(records[0].message, "m (raw SQLSTATE: bad)");
+        assert_eq!(records[1].state_str(), "01004");
+        assert_eq!(records[1].message, "w");
     }
 
     #[test]
@@ -715,7 +1020,7 @@ mod tests {
         let sink = DiagSink::new();
         sink.set("HY000", 1, "first");
         assert_eq!(sink.records().len(), 1);
-        sink.push("08001", 2, "second");
+        sink.push(Severity::Error, "08001", 2, "second");
         let records = sink.records();
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].state_str(), "HY000");
@@ -729,8 +1034,8 @@ mod tests {
     #[test]
     fn set_warning_replaces_records_and_reports_success_with_info() {
         let sink = DiagSink::new();
-        sink.push("HY000", 1, "first");
-        sink.push("08001", 2, "second");
+        sink.push(Severity::Error, "HY000", 1, "first");
+        sink.push(Severity::Error, "08001", 2, "second");
         sink.set_warning("01004", 0, "String data, right truncated");
         let records = sink.records();
         assert_eq!(records.len(), 1);
@@ -744,7 +1049,7 @@ mod tests {
     fn sink_is_bounded() {
         let sink = DiagSink::new();
         for i in 0..(MAX_RECORDS + 5) {
-            sink.push("HY000", i as i32, format!("message {i}"));
+            sink.push(Severity::Error, "HY000", i as i32, format!("message {i}"));
         }
         assert_eq!(sink.len(), MAX_RECORDS);
         assert_eq!(sink.records()[0].message, "message 5");
@@ -754,7 +1059,12 @@ mod tests {
     fn last_return_code_follows_the_operation() {
         let sink = DiagSink::new();
         assert_eq!(sink.last_return_code(), SQL_SUCCESS);
-        sink.push("01004", 0, "String data, right truncated");
+        sink.push(
+            Severity::Warning,
+            "01004",
+            0,
+            "String data, right truncated",
+        );
         assert_eq!(sink.last_return_code(), SQL_SUCCESS_WITH_INFO);
         sink.set("HY000", 0, "Internal error");
         assert_eq!(sink.last_return_code(), SQL_ERROR);
@@ -771,12 +1081,98 @@ mod tests {
     }
 
     #[test]
+    fn push_inserts_errors_before_warnings() {
+        let sink = DiagSink::new();
+        sink.push(Severity::Warning, "01004", 0, "first warning");
+        sink.push(Severity::Error, "HY000", 0, "error");
+        sink.push(Severity::Warning, "01000", 0, "second warning");
+        let records = sink.records();
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].message, "error");
+        assert_eq!(records[1].message, "first warning");
+        assert_eq!(records[2].message, "second warning");
+        assert_eq!(sink.last_return_code(), SQL_SUCCESS_WITH_INFO);
+    }
+
+    #[test]
+    fn push_orders_class_02_between_error_and_warning() {
+        let sink = DiagSink::new();
+        sink.push(Severity::Warning, "01004", 0, "warning");
+        sink.push(Severity::Error, "02000", 0, "no data");
+        sink.push(Severity::Error, "HY000", 0, "error");
+        let records = sink.records();
+        assert_eq!(records[0].message, "error");
+        assert_eq!(records[1].message, "no data");
+        assert_eq!(records[2].message, "warning");
+    }
+
+    #[test]
+    fn full_sink_evicts_the_newest_warning_before_errors() {
+        let sink = DiagSink::new();
+        sink.push(Severity::Warning, "01004", 0, "warning");
+        for i in 0..(MAX_RECORDS - 1) {
+            sink.push(Severity::Error, "HY000", i as i32, format!("error {i}"));
+        }
+        assert_eq!(sink.len(), MAX_RECORDS);
+        sink.push(Severity::Error, "HY000", 99, "new error");
+        let records = sink.records();
+        assert_eq!(records.len(), MAX_RECORDS);
+        assert!(records.iter().all(|record| record.state_str() == "HY000"));
+        assert_eq!(records[0].message, "error 0");
+        assert_eq!(records[MAX_RECORDS - 1].message, "new error");
+    }
+
+    #[test]
+    fn full_sink_of_warnings_keeps_the_latest_records() {
+        let sink = DiagSink::new();
+        for i in 1..=(MAX_RECORDS + 2) {
+            sink.push(Severity::Warning, "01004", 0, format!("warning {i}"));
+        }
+        let records = sink.records();
+        assert_eq!(records.len(), MAX_RECORDS);
+        assert_eq!(records[0].message, "warning 1");
+        assert_eq!(records[MAX_RECORDS - 2].message, "warning 15");
+        assert_eq!(records[MAX_RECORDS - 1].message, "warning 18");
+    }
+
+    #[test]
     fn push_does_not_downgrade_an_error() {
         let sink = DiagSink::new();
+        sink.push(Severity::Error, "HY000", 0, "failed");
+        assert_eq!(sink.last_return_code(), SQL_SUCCESS_WITH_INFO);
+        sink.clear();
         sink.set("HY000", 0, "failed");
-        sink.push("01000", 0, "warning");
+        sink.push(Severity::Warning, "01000", 0, "warning");
         assert_eq!(sink.last_return_code(), SQL_ERROR);
         assert_eq!(sink.len(), 2);
+        sink.push_record(Severity::Error, DiagRecord::new("HY000", 0, "more"));
+        assert_eq!(sink.last_return_code(), SQL_ERROR);
+        sink.push_reply(
+            &[reply_diagnostic(1)],
+            DiagRecord::new("HY000", 0, "fallback"),
+        );
+        assert_eq!(sink.last_return_code(), SQL_ERROR);
+    }
+
+    #[test]
+    fn record_carries_host_or_sidecar_origin() {
+        assert_eq!(DiagRecord::new("HY000", 0, "host").origin, DiagOrigin::Host);
+        assert_eq!(
+            DiagRecord::from_reply(&reply_diagnostic(1)).origin,
+            DiagOrigin::Sidecar
+        );
+        let sink = DiagSink::new();
+        sink.set_reply(&[], DiagRecord::new("HY000", 0, "fallback"), SQL_ERROR);
+        assert_eq!(sink.records()[0].origin, DiagOrigin::Sidecar);
+        sink.clear();
+        sink.push_reply(&[], DiagRecord::new("HY000", 0, "fallback"));
+        assert_eq!(sink.records()[0].origin, DiagOrigin::Sidecar);
+        sink.set_reply(
+            &[reply_diagnostic(2)],
+            DiagRecord::new("HY000", 0, "fallback"),
+            SQL_ERROR,
+        );
+        assert_eq!(sink.records()[0].origin, DiagOrigin::Sidecar);
     }
 
     fn reply_diagnostic(index: usize) -> Diagnostic {
@@ -801,17 +1197,17 @@ mod tests {
         );
         let records = sink.records();
         assert_eq!(records.len(), MAX_RECORDS);
-        assert_eq!(records[0].message, "record 3");
+        assert_eq!(records[0].message, "record 1");
         assert_eq!(records[MAX_RECORDS - 1].message, "record 18");
-        assert_eq!(records[0].row_number, 3);
-        assert_eq!(records[0].column_number, 3);
+        assert_eq!(records[0].row_number, 1);
+        assert_eq!(records[0].column_number, 1);
         assert_eq!(sink.last_return_code(), SQL_SUCCESS_WITH_INFO);
     }
 
     #[test]
     fn set_reply_falls_back_when_diagnostics_are_empty() {
         let sink = DiagSink::new();
-        sink.push("01000", 0, "old");
+        sink.push(Severity::Warning, "01000", 0, "old");
         sink.set_reply(&[], DiagRecord::new("42000", 7, "fallback"), SQL_ERROR);
         let records = sink.records();
         assert_eq!(records.len(), 1);
@@ -824,7 +1220,7 @@ mod tests {
     #[test]
     fn push_reply_appends_records_without_clearing() {
         let sink = DiagSink::new();
-        sink.push("01000", 0, "first");
+        sink.push(Severity::Warning, "01000", 0, "first");
         sink.push_reply(
             &[reply_diagnostic(2), reply_diagnostic(3)],
             DiagRecord::new("01000", 0, "fallback"),
@@ -875,7 +1271,12 @@ mod tests {
         sink.set("HY000", 0, "a normal message");
         assert_eq!(sink.records()[0].message, "a normal message");
 
-        sink.push("01004", 0, "String data, right truncated");
+        sink.push(
+            Severity::Warning,
+            "01004",
+            0,
+            "String data, right truncated",
+        );
         assert_eq!(sink.records()[1].message, "String data, right truncated");
     }
 
@@ -904,7 +1305,7 @@ mod tests {
     fn record_returns_one_record_by_index() {
         let sink = DiagSink::new();
         sink.set("HY000", 1, "first");
-        sink.push("08001", 2, "second");
+        sink.push(Severity::Error, "08001", 2, "second");
         assert_eq!(sink.record(0).expect("first").state_str(), "HY000");
         assert_eq!(sink.record(1).expect("second").message, "second");
         assert!(sink.record(2).is_none());

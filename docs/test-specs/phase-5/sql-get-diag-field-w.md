@@ -26,6 +26,13 @@ output, no self-posted record) and `docs/test-specs/phase-5/sql-col-attribute-w.
 (the byte-counted wide buffer). The test of record is the direct-FFI ABI test
 `get_diag_field_w_through_the_dll`; the capture-based replay set is unchanged.
 
+> **Later supersession (Phase 10 Part 6).** SQLSTATE sanitization (D2), rank
+> ordering/eviction and `SQL_ERROR` preservation (D4), the message prefix
+> `[Flex Connect][flex-odbc]` / `[Flex Connect][flex-odbc][<SQL_DBMS_NAME>]`
+> (D6), and whole-character ANSI diagnostic truncation are specified by
+> `docs/test-specs/phase-10/diagnostic-completeness.md`; where this spec
+> restates message text or truncation rules, that spec governs.
+
 The target is `SQLGetDiagFieldW` only. The ANSI `SQLGetDiagField` is landed
 (`sdk/src/odbc/ffi/diagnostics.rs`, line 113, with only a unit test today) and
 is the behavioral template. Diagnostics are host-local per-handle records

@@ -1560,12 +1560,15 @@ fn parameter_array_continue_after_error_reports_success_with_info() {
     );
     assert_eq!(processed, 3);
     assert_eq!(diag_count(stmt), 2);
-    let (return_code, row) = diag_integer::<SQLLEN>(stmt, 2, SQL_DIAG_ROW_NUMBER);
+    let (return_code, row) = diag_integer::<SQLLEN>(stmt, 1, SQL_DIAG_ROW_NUMBER);
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(row, 2);
-    let (return_code, column) = diag_integer::<SQLINTEGER>(stmt, 2, SQL_DIAG_COLUMN_NUMBER);
+    let (return_code, column) = diag_integer::<SQLINTEGER>(stmt, 1, SQL_DIAG_COLUMN_NUMBER);
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(column, 1);
+    let (return_code, row) = diag_integer::<SQLLEN>(stmt, 2, SQL_DIAG_ROW_NUMBER);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(row, SQL_NO_ROW_NUMBER);
     free_statement(env, dbc, stmt);
 }
 
@@ -1629,19 +1632,33 @@ fn parameter_array_diagnostics_cap_at_sixteen_records() {
     assert_eq!(statuses, [SQL_PARAM_SUCCESS, SQL_PARAM_SUCCESS_WITH_INFO]);
     assert_eq!(processed, 2);
     assert_eq!(diag_count(stmt), 16);
+    // The top-level warning is inserted first and stays at warning rank; the
+    // D4 newest-warning eviction keeps it plus row warnings 1-14 and 16.
     let (return_code, state, _, message) = diag_rec(stmt, 1);
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(state, "01S02");
-    assert_eq!(message, "Option value changed (1)");
+    assert_eq!(message, "[Flex Connect][flex-odbc]Option value changed");
     let (return_code, row) = diag_integer::<SQLLEN>(stmt, 1, SQL_DIAG_ROW_NUMBER);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(row, 2);
+    assert_eq!(row, SQL_NO_ROW_NUMBER);
     let (return_code, column) = diag_integer::<SQLINTEGER>(stmt, 1, SQL_DIAG_COLUMN_NUMBER);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(column, SQL_NO_COLUMN_NUMBER);
+    let (return_code, _, _, message) = diag_rec(stmt, 2);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(message, "[Flex Connect][flex-odbc]Option value changed (1)");
+    let (return_code, row) = diag_integer::<SQLLEN>(stmt, 2, SQL_DIAG_ROW_NUMBER);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(row, 2);
+    let (return_code, column) = diag_integer::<SQLINTEGER>(stmt, 2, SQL_DIAG_COLUMN_NUMBER);
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(column, 1);
     let (return_code, _, _, message) = diag_rec(stmt, 16);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(message, "Option value changed (16)");
+    assert_eq!(
+        message,
+        "[Flex Connect][flex-odbc]Option value changed (16)"
+    );
     free_statement(env, dbc, stmt);
 }
 

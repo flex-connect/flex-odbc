@@ -278,7 +278,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 ### DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01 — Per-row diagnostic ordering beyond `01S… — open
 - Function: SQLFetchScroll, SQLExtendedFetch
 - Task: phase-10-part-6-diagnostics
-- Needed: raise or redesign the record cap if a real application needs every per-row deta…
+- Needed: raise or redesign the record cap if a real application needs every per-row detail; `extended_fetch_all_rows_error` is a PENDING_REPLAY capture deviation…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-per-row-diagnostic-ordering-beyond-01s01`
 
 ### DEF-2026-12-06-sqlsetdescrec-subtype-bookmark-records-a — SQLSetDescRec SubType, bookmark records… — captured 2026-12-08; models deferred

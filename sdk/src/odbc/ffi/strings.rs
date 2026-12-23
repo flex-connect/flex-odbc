@@ -276,6 +276,57 @@ pub(super) unsafe fn write_output_string_whole_chars(
     }
 }
 
+/// Copy diagnostic text into an ODBC output buffer whose length pair is
+/// `SQLSMALLINT`, keeping whole encoded characters on truncation.
+///
+/// `buffer_length` counts bytes, the full untruncated encoded byte count
+/// (capped at `SQLSMALLINT::MAX`) is written to `length_pointer` before any
+/// truncation decision, and the copy keeps the longest prefix of whole
+/// characters whose encoding fits in `buffer_length - 1` bytes. A null
+/// destination or a zero length writes no text, and a negative length is
+/// `SQL_ERROR`.
+pub(super) unsafe fn write_output_string_whole_chars_short(
+    destination: *mut SQLCHAR,
+    buffer_length: SQLSMALLINT,
+    source: &str,
+    length_pointer: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    if buffer_length < 0 {
+        return SQL_ERROR;
+    }
+    let full = encode_ansi(source);
+    let full_length = full.len().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
+    if !length_pointer.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe { *length_pointer = full_length };
+    }
+    if destination.is_null() || buffer_length == 0 {
+        return SQL_SUCCESS;
+    }
+
+    let capacity = (buffer_length as usize).saturating_sub(1);
+    let mut copied = Vec::new();
+    let mut fits = true;
+    for character in source.chars() {
+        let encoded = encode_ansi(&character.to_string());
+        if copied.len() + encoded.len() > capacity {
+            fits = false;
+            break;
+        }
+        copied.extend_from_slice(&encoded);
+    }
+    // SAFETY: the caller guarantees `buffer_length` writable bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(copied.as_ptr(), destination, copied.len());
+        *destination.add(copied.len()) = 0;
+    }
+    if fits {
+        SQL_SUCCESS
+    } else {
+        SQL_SUCCESS_WITH_INFO
+    }
+}
+
 /// Copy the `SQLGetDescRec` `SQL_DESC_NAME` field into an ANSI buffer whose
 /// `BufferLength` and `StringLengthPtr` are `SQLSMALLINT`.
 ///
@@ -1088,6 +1139,94 @@ mod tests {
             },
             SQL_ERROR
         );
+    }
+
+    #[test]
+    fn diagnostic_text_writer_keeps_whole_characters() {
+        let multibyte = '\u{6F22}';
+        let char_bytes = encode_ansi(&multibyte.to_string());
+        let source = format!("ab{multibyte}cd");
+        let full = encode_ansi(&source);
+
+        let mut buffer = [0xAAu8; 32];
+        let mut length: SQLSMALLINT = -1;
+        assert_eq!(
+            unsafe {
+                write_output_string_whole_chars_short(
+                    buffer.as_mut_ptr(),
+                    buffer.len() as SQLSMALLINT,
+                    &source,
+                    &mut length,
+                )
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(length as usize, full.len());
+        assert_eq!(&buffer[..full.len()], full.as_slice());
+        assert_eq!(buffer[full.len()], 0);
+
+        // One byte short of the multibyte character keeps the whole prefix.
+        let mut buffer = [0xAAu8; 32];
+        let mut length: SQLSMALLINT = -1;
+        assert_eq!(
+            unsafe {
+                write_output_string_whole_chars_short(
+                    buffer.as_mut_ptr(),
+                    (2 + char_bytes.len()) as SQLSMALLINT,
+                    &source,
+                    &mut length,
+                )
+            },
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(length as usize, full.len());
+        assert_eq!(&buffer[..2], b"ab");
+        if char_bytes.len() >= 2 {
+            assert_eq!(buffer[2], 0, "no dangling lead byte is copied");
+        }
+
+        // The full encoded length is reported before any truncation, capped
+        // at SQLSMALLINT::MAX.
+        let mut length: SQLSMALLINT = -1;
+        assert_eq!(
+            unsafe {
+                write_output_string_whole_chars_short(std::ptr::null_mut(), 64, "abc", &mut length)
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 3);
+        assert_eq!(
+            unsafe {
+                write_output_string_whole_chars_short(
+                    std::ptr::null_mut(),
+                    64,
+                    &"x".repeat(40_000),
+                    &mut length,
+                )
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(length, SQLSMALLINT::MAX);
+
+        let mut buffer = [0xAAu8; 8];
+        assert_eq!(
+            unsafe {
+                write_output_string_whole_chars_short(buffer.as_mut_ptr(), 0, "abc", &mut length)
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 3);
+        assert_eq!(buffer, [0xAAu8; 8]);
+
+        let mut length: SQLSMALLINT = -1;
+        assert_eq!(
+            unsafe {
+                write_output_string_whole_chars_short(buffer.as_mut_ptr(), -1, "abc", &mut length)
+            },
+            SQL_ERROR
+        );
+        assert_eq!(length, -1);
+        assert_eq!(buffer, [0xAAu8; 8]);
     }
 
     #[test]

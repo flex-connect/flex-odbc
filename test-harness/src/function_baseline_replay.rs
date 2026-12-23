@@ -534,6 +534,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "permanent capture deviation: SQLSRV32 applies SQL_ATTR_ROW_BIND_OFFSET_PTR on SQLExtendedFetch; flex per the reference ignores it and writes customer_id 1 at the binding pointer (docs/deferred.md)",
     ),
     (
+        "extended_fetch_all_rows_error",
+        "capture deviation: SQLSRV32 reports 01S01 first for each failed row; flex per D4 ranks the row error (22002) before 01S01 (docs/deferred.md)",
+    ),
+    (
         "get_info_reserved_undefined_info_type",
         "known capture/host deviation: SQLSRV32 returns HYC00 for InfoType 999; the reference requires HY096 because 999 is in the ODBC-reserved low block 0-999 and ODBC 3.5 defines no InfoType 999 (docs/deferred.md)",
     ),
@@ -4474,7 +4478,6 @@ mod tests {
                 "execute_before_prepare",
                 "execute_empty_string_prepared",
                 "execute_non_query_twice",
-                "extended_fetch_all_rows_error",
                 "extended_fetch_bookmark_invalid",
                 "extended_fetch_mixing",
                 "extended_fetch_next",

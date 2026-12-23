@@ -719,6 +719,9 @@ mod tests {
                 Some(request::Body::Connect(_)) if !self.reject_hello => {
                     return Err(Status::permission_denied("connect rejected"));
                 }
+                Some(request::Body::SetEnvAttr(_)) => {
+                    return Err(Status::unauthenticated("set_env_attr rejected"));
+                }
                 _ => response::Body::Operation(OperationResponse {
                     success: true,
                     connection_id: 1,
@@ -818,7 +821,7 @@ mod tests {
     }
 
     #[test]
-    fn mid_session_authentication_rejection_reports_08s01() {
+    fn mid_session_authentication_rejection_reports_08001() {
         let identity = TlsIdentity::generate();
         let server = TestServer::start_tls(
             RejectingServer {
@@ -860,7 +863,7 @@ mod tests {
         );
         let dbc_id = handles::from_handle(dbc).expect("dbc handle");
         let connection = handles::get_dbc(handles::DbcId::from(dbc_id)).expect("dbc");
-        assert_eq!(connection.diags().records()[0].state_str(), "08S01");
+        assert_eq!(connection.diags().records()[0].state_str(), "08001");
         assert!(!env.has_sidecar(), "the rejected session is shut down");
 
         let started = Instant::now();
@@ -873,6 +876,43 @@ mod tests {
         assert!(started.elapsed() < WAIT, "a later call fails fast");
 
         assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
+        free_environment(env_handle);
+    }
+
+    #[test]
+    fn set_env_attr_auth_failure_stays_08s01() {
+        let identity = TlsIdentity::generate();
+        let server = TestServer::start_tls(
+            RejectingServer {
+                reject_hello: false,
+            },
+            &identity,
+            false,
+        );
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _key = grpc_tls_config(temp.path(), server.endpoint(), &identity);
+
+        let env_handle = allocate_environment();
+        let env_id = handles::from_handle(env_handle).expect("handle");
+        let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
+        assert!(env.has_sidecar());
+
+        // SAFETY: the environment handle is live and SQL_ATTR_ODBC_VERSION
+        // takes the version as an integer value.
+        assert_eq!(
+            unsafe {
+                SQLSetEnvAttr(
+                    env_handle,
+                    SQL_ATTR_ODBC_VERSION,
+                    SQL_OV_ODBC3 as isize as SQLPOINTER,
+                    0,
+                )
+            },
+            SQL_ERROR
+        );
+        assert_eq!(env.diags().records()[0].state_str(), "08S01");
+        assert!(!env.has_sidecar(), "the rejected session is shut down");
         free_environment(env_handle);
     }
 

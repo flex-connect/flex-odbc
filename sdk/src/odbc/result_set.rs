@@ -17,7 +17,7 @@ use crate::odbc::convert::{
     Conversion, SQL_STATE_FRACTIONAL_TRUNCATION, SqlValue, convert, value_from_cell,
 };
 use crate::odbc::descriptor::ColumnBinding;
-use crate::odbc::diag::{DiagSink, SqlState};
+use crate::odbc::diag::{DiagSink, Severity, SqlState};
 use crate::odbc::*;
 use crate::platform::{encode_ansi, is_ansi_lead_byte};
 
@@ -1214,7 +1214,7 @@ impl ResultSet {
                     state.consumed = true;
                 }
                 if let Some(warning) = conversion.warning {
-                    diags.push(warning, 0, "Fractional truncation");
+                    diags.push(Severity::Warning, warning, 0, "Fractional truncation");
                     return SQL_SUCCESS_WITH_INFO;
                 }
                 SQL_SUCCESS
@@ -1558,6 +1558,7 @@ impl ResultSet {
                 if bookmark_value == 0 {
                     if indicator == 0 {
                         diags.push(
+                            Severity::Error,
                             SqlState::IndicatorVariableRequired,
                             0,
                             "Indicator variable required but not supplied",
@@ -1611,6 +1612,7 @@ impl ResultSet {
                         // A bookmark truncated by a fetch is the reference's
                         // 22001, not a success-with-info warning.
                         diags.push(
+                            Severity::Error,
                             SqlState::StringDataRightTruncation,
                             0,
                             "String data, right truncated: the bookmark buffer is too small",
@@ -1703,6 +1705,7 @@ impl ResultSet {
         if value == SqlValue::Null {
             if indicator == 0 {
                 diags.push(
+                    Severity::Error,
                     SqlState::IndicatorVariableRequired,
                     0,
                     "Indicator variable required but not supplied",
@@ -1719,7 +1722,7 @@ impl ResultSet {
         let conversion = match convert(&value, column, binding.target_type, binding.buffer_length) {
             Ok(conversion) => conversion,
             Err(error) => {
-                diags.push(error.sql_state, 0, error.message);
+                diags.push(Severity::Error, error.sql_state, 0, error.message);
                 return Err(BoundRow::Row(RowOutcome::Error));
             }
         };
@@ -1905,7 +1908,7 @@ fn push_conversion_warning(diags: &DiagSink, warning: &'static str) {
     } else {
         "Conversion warning"
     };
-    diags.push(warning, 0, message);
+    diags.push(Severity::Warning, warning, 0, message);
 }
 
 /// The per-row result of writing one row's bound columns.
@@ -2273,7 +2276,7 @@ unsafe fn write_character(
     // Warning precedence: fractional truncation (a conversion warning) is more
     // specific than right truncation.
     if let Some(warning) = warning {
-        diags.push(warning, 0, "Fractional truncation");
+        diags.push(Severity::Warning, warning, 0, "Fractional truncation");
         return SQL_SUCCESS_WITH_INFO;
     }
     if remaining > capacity_bytes || buffer_length < unit as SQLLEN {
@@ -2343,7 +2346,7 @@ unsafe fn write_binary(
     }
 
     if let Some(warning) = warning {
-        diags.push(warning, 0, "Fractional truncation");
+        diags.push(Severity::Warning, warning, 0, "Fractional truncation");
         return SQL_SUCCESS_WITH_INFO;
     }
     if copied < remaining {

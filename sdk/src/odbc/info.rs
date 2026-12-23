@@ -89,7 +89,7 @@ pub enum InfoError {
     /// The InfoType is in an ODBC-reserved range that ODBC 3.5 does not define
     /// (`HY096`).
     Reserved,
-    /// The connection's environment is unavailable (`08001`).
+    /// The connection's environment is unavailable (`08S01`).
     NoEnvironment,
     /// The sidecar answered with a failure record.
     Sidecar {

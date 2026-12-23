@@ -240,6 +240,12 @@ test, spec, baseline, or configuration changed in this intake.
   raw value in the message text. The `DiagSink` placement covers all reply
   paths and the W form.
 - **Status.** ACCEPT (Medium). Tasked as an extension of `10-wire-evolution`.
+  Resolved 2026-12-22 by `phase-10-part-6-diagnostics`
+  (`docs/test-specs/phase-10/diagnostic-completeness.md`): `DiagSink` sanitizes
+  every entry to five `[0-9A-Z]` bytes with the class matching severity
+  (`HY000`/`01000` fallback, raw value kept in the message), pinned by
+  `sanitize_state_*`, `sanitize_applies_on_every_sink_entry`, and ABI
+  `diag_rec_sanitizes_invalid_sidecar_sqlstates`.
 
 ### C4-9 — D3 — Medium — SQLGetDiagField lacks most record and header fields
 
@@ -287,7 +293,15 @@ test, spec, baseline, or configuration changed in this intake.
   record before `01S01`.
 - **Status.** ACCEPT (Medium). Tasked as an extension of `10-wire-evolution`
   (the queued task names the SWI overwrite but not FIFO eviction or the
-  `01S01` order).
+  `01S01` order). Resolved 2026-12-22 by `phase-10-part-6-diagnostics`
+  (`docs/test-specs/phase-10/diagnostic-completeness.md`): records insert by
+  rank (error, class 02, warning), a full sink evicts the newest warning
+  before any error, `SQL_ERROR` is preserved, and `SQLExtendedFetch` puts a
+  failed row's error record before `01S01`; pinned by
+  `push_inserts_errors_before_warnings`,
+  `push_orders_class_02_between_error_and_warning`,
+  `full_sink_evicts_the_newest_warning_before_errors`,
+  `push_does_not_downgrade_an_error`, and `statement_extended_fetch.rs`.
 
 ### C4-11 — D5 — Low — wrong SQLSTATE classes on some host paths
 
@@ -311,7 +325,14 @@ test, spec, baseline, or configuration changed in this intake.
   `is_auth_failure()` to `08001`, not `28000`; leave `cancel.rs` per ADR 0002.
 - **Status.** ACCEPT (Low, partial). Tasked as an extension of
   `10-wire-evolution` (diagnostic SQLSTATE mapping), with
-  `sdk/src/odbc/ffi/connection.rs` added to its touches.
+  `sdk/src/odbc/ffi/connection.rs` added to its touches. Resolved 2026-12-22 by
+  `phase-10-part-6-diagnostics`: connect auth rejection is `08001`,
+  `InfoError::NoEnvironment` in `SQLGetInfo` is `08S01`, `SQLSetEnvAttr` stays
+  `08S01`, and `cancel.rs` stays `08001` per ADR 0002; pinned by
+  `connect_auth_failure_reports_08001`,
+  `mid_session_authentication_rejection_reports_08001`,
+  `sql_get_info_no_environment_reports_08s01`,
+  `set_env_attr_auth_failure_stays_08s01`, and the existing cancel tests.
 
 ### C4-12 — D6 — Medium — diagnostic text has no ODBC message prefix
 
@@ -331,7 +352,17 @@ test, spec, baseline, or configuration changed in this intake.
   diagnostic text paths; the systemic `write_bytes` DBCS split (all other
   callers) is B2, already recorded and not reopened here.
 - **Status.** ACCEPT (Medium for the prefix, Low for the split). Tasked as an
-  extension of `10-wire-evolution`.
+  extension of `10-wire-evolution`. Resolved 2026-12-22 by
+  `phase-10-part-6-diagnostics`: `MESSAGE_TEXT` composes
+  `[Flex Connect][flex-odbc]` for host records and
+  `[Flex Connect][flex-odbc][<SQL_DBMS_NAME>]` for sidecar records when the
+  connection cached a non-empty `SQL_DBMS_NAME` (two-element otherwise; ENV
+  always two-element), and ANSI diagnostic text uses the whole-character
+  writer; pinned by `message_prefix_is_host_or_sidecar_with_cached_dbms_name`,
+  `diagnostic_text_writer_keeps_whole_characters`,
+  `diag_message_prefix_through_the_dll`, and
+  `get_diag_rec_message_truncation_keeps_whole_characters`. The systemic
+  bound-column DBCS split stays B2.
 
 ### C4-13 — D7 — Low — SQLRowCount can return SQL_NO_DATA
 
@@ -365,6 +396,9 @@ test, spec, baseline, or configuration changed in this intake.
   text. The cap applies to other input strings too, but only statement text
   has the `SQL_MAX_STATEMENT_LEN` mismatch.
 - **Status.** ACCEPT (Medium). Tasked as an extension of `10-wire-evolution`.
+  Already satisfied by `10-statement-text-cap` (#817) and verified here by
+  `phase-10-part-6-diagnostics`: `SQL_MAX_STATEMENT_LEN` reports
+  33,521,664 and over-cap statement text is `HY000`.
 
 ### C4-15 — B2 — Low — bound ANSI character columns can split a DBCS character
 
@@ -712,7 +746,10 @@ test, spec, baseline, or configuration changed in this intake.
   `08001`; cancel stays per ADR 0002), **D6** (diagnostic prefix and
   whole-character diagnostic text), **B1** (`SQL_MAX_STATEMENT_LEN` and the
   over-cap state). Extra touches: `sdk/src/odbc/ffi/connection.rs`,
-  `sdk/src/odbc/ffi/strings.rs`.
+  `sdk/src/odbc/ffi/strings.rs`. D2, D4, D5, and D6 completed by
+  `phase-10-part-6-diagnostics` (`docs/test-specs/phase-10/diagnostic-completeness.md`);
+  D3 landed separately in `sql-get-diag-field-record-fields`; B1 was already
+  satisfied by `10-statement-text-cap` (#817) and verified here.
 - `10-type-binding-conformance` (new, lane 2) — **B4**, **F1**, **F2** (APD
   gate only), **F5**, **F6**. Branch `feat/type-binding-conformance`; spec
   `docs/test-specs/phase-10/type-binding-conformance.md`; depends on

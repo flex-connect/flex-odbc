@@ -708,14 +708,7 @@ unsafe fn get_info<E: OdbcText>(
             );
             SQL_ERROR
         }
-        Err(InfoError::NoEnvironment) => {
-            dbc.diags().set(
-                SqlState::UnableToConnect,
-                0,
-                "The environment is not available",
-            );
-            SQL_ERROR
-        }
+        Err(InfoError::NoEnvironment) => post_no_environment(dbc.diags()),
         Err(InfoError::Sidecar {
             state,
             message,
@@ -759,6 +752,17 @@ unsafe fn get_info<E: OdbcText>(
             SQL_ERROR
         }
     }
+}
+
+/// Post the defensive `InfoError::NoEnvironment` diagnostic: `08S01` per the
+/// SQLGetInfo SQLSTATE table.
+fn post_no_environment(diags: &crate::odbc::diag::DiagSink) -> SQLRETURN {
+    diags.set(
+        SqlState::CommunicationLinkFailure,
+        0,
+        "The environment is not available",
+    );
+    SQL_ERROR
 }
 
 /// Write a numeric information value and its C width.
@@ -923,7 +927,7 @@ fn disconnect_observing(
                 SQL_ERROR
             } else {
                 teardown();
-                dbc.diags().set(
+                dbc.diags().set_warning(
                     SqlState::DisconnectError,
                     0,
                     "An error occurred during the disconnect, but the disconnect succeeded",
@@ -933,7 +937,7 @@ fn disconnect_observing(
         }
         Ok(_) => {
             teardown();
-            dbc.diags().set(
+            dbc.diags().set_warning(
                 SqlState::DisconnectError,
                 0,
                 "An error occurred during the disconnect, but the disconnect succeeded: unexpected reply",
@@ -956,7 +960,7 @@ fn disconnect_observing(
                 env.shutdown_on(session);
             }
             teardown();
-            dbc.diags().set(
+            dbc.diags().set_warning(
                 SqlState::DisconnectError,
                 0,
                 format!(
@@ -1055,11 +1059,11 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                                 env.shutdown_on(&session);
                             }
                             teardown();
-                            dbc.diags().set(
-                        SqlState::DisconnectError,
-                        0,
-                        format!("An error occurred during the disconnect, but the disconnect succeeded: {error}"),
-                    );
+                            dbc.diags().set_warning(
+                                SqlState::DisconnectError,
+                                0,
+                                format!("An error occurred during the disconnect, but the disconnect succeeded: {error}"),
+                            );
                             SQL_SUCCESS_WITH_INFO
                         }
                     }
@@ -1904,6 +1908,50 @@ mod tests {
     use crate::sidecar::test_support::{FakeSidecarClient, FakeSidecarConnector};
     use crate::transport::GrpcClientPlan;
     use flex_odbc_proto::{AttributeResponse, HelloResponse, OperationResponse, OperationStatus};
+
+    #[test]
+    fn sql_get_info_no_environment_reports_08s01() {
+        let env = handles::alloc_env();
+        let dbc_id = handles::alloc_dbc(env, WireConnId::new(0)).expect("dbc");
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        assert_eq!(post_no_environment(dbc.diags()), SQL_ERROR);
+        let record = dbc.diags().records()[0].clone();
+        assert_eq!(record.state_str(), "08S01");
+        assert_eq!(record.message, "The environment is not available");
+
+        let mut state = [0u8; 6];
+        let mut native: SQLINTEGER = -1;
+        let mut text = [0u8; 128];
+        let mut length: SQLSMALLINT = -1;
+        // SAFETY: each buffer is sized for the call and the handle is live.
+        let rc = unsafe {
+            SQLGetDiagRec(
+                SQL_HANDLE_DBC,
+                handles::to_handle(dbc_id.get()),
+                1,
+                state.as_mut_ptr(),
+                &mut native,
+                text.as_mut_ptr(),
+                text.len() as SQLSMALLINT,
+                &mut length,
+            )
+        };
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(&state, b"08S01\0");
+        assert_eq!(
+            &text[..length as usize],
+            b"[Flex Connect][flex-odbc]The environment is not available"
+        );
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
 
     /// Sets, clears, or restores one process-global environment variable.
     struct EnvGuard {

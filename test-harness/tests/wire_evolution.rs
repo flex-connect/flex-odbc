@@ -231,9 +231,27 @@ fn a_warning_reply_posts_its_diagnostics_in_order() {
     assert_eq!(count, 3);
 
     let expected = [
-        ("01004", 1, 2, "ISO 9075", "String data, right truncated"),
-        ("01S07", 2, 1, "ISO 9075", "Fractional truncation"),
-        ("01S02", 3, -1, "ISO 9075", "Option value changed"),
+        (
+            "01004",
+            1,
+            2,
+            "ISO 9075",
+            "[Flex Connect][flex-odbc]String data, right truncated",
+        ),
+        (
+            "01S07",
+            2,
+            1,
+            "ISO 9075",
+            "[Flex Connect][flex-odbc]Fractional truncation",
+        ),
+        (
+            "01S02",
+            3,
+            -1,
+            "ISO 9075",
+            "[Flex Connect][flex-odbc]Option value changed",
+        ),
     ];
     for (index, (state, row, column, origin, message)) in expected.iter().enumerate() {
         let rec = index as SQLSMALLINT + 1;
@@ -282,7 +300,10 @@ fn an_error_reply_keeps_its_diagnostic_records() {
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(state, "01004");
     assert_eq!(native, 42);
-    assert_eq!(message, "warning attached to the failure");
+    assert_eq!(
+        message,
+        "[Flex Connect][flex-odbc]warning attached to the failure"
+    );
     let (return_code, row) = diag_integer::<SQLLEN>(stmt, 1, SQL_DIAG_ROW_NUMBER);
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(row, 4);
