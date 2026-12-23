@@ -136,6 +136,7 @@ guide; each driver built on flex-odbc owns its own user documentation.
 - [docs/developer/grpc-deployment.md](./docs/developer/grpc-deployment.md) — TLS gRPC deployment, certificates, tokens, and configuration.
 - [docs/developer/java-power-bi-demo.md](./docs/developer/java-power-bi-demo.md) — Power BI Desktop walkthrough with the Java sidecar.
 - [docs/developer/power-bi-connector-oauth-discovery.md](./docs/developer/power-bi-connector-oauth-discovery.md) — OAuth2 discovery for a Power Query connector.
+- [docs/developer/static-analysis.md](./docs/developer/static-analysis.md) — static-analysis coverage: CodeQL (Rust and GitHub Actions), Scorecard scope, and the intentional C#/Java and Code Quality gaps.
 - [test-harness/README.md](./test-harness/README.md) — reusable conformance harness for a sidecar.
 - [samples/](./samples/) — reference sidecars in Rust, C#, and Java.
 

@@ -692,11 +692,12 @@ cargo check --manifest-path fuzz/Cargo.toml          # stable syntax check
 ```
 
 The reviewer checklist for authentication, TLS, token, and parser changes is
-[docs/security-review.md](docs/security-review.md). The Rust CodeQL workflow
-analyzes buildlessly (`build-mode: none`) on pull requests and pushes to `main`
-that change more than documentation, and weekly, and uploads its SARIF to code
-scanning; it is not a required check. Markdown, `docs/`, and `test-data/`
-changes skip it.
+[docs/security-review.md](docs/security-review.md). The CodeQL workflow
+analyzes Rust (`build-mode: none`) and GitHub Actions workflows (buildless) on
+pull requests and pushes to `main` that change more than documentation, and
+weekly, and uploads its SARIF to code scanning; it is not a required check.
+Markdown, `docs/`, and `test-data/` changes skip it. The coverage decision is
+in [docs/developer/static-analysis.md](docs/developer/static-analysis.md).
 
 `scripts/codeql-alerts.ps1` pulls the open code scanning alerts through
 `gh api` and prints a report grouped by rule and path; it is read-only. The

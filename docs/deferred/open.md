@@ -64,12 +64,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: decide whether to add a pure-output self-test for `Assert-BundleSummary` and the missing-zip `-RequireRun` path (requires a spec revision to the `test-dev-bundle.ps1` contract); the script is exercised end-to-end by the `Developer bundle build` CI job.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-20-dev-bundle-test-script-no-selftest`
 
-### DEF-2026-12-19-static-analysis-coverage-codeql-rust-only — Static analysis coverage: CodeQL analyzes Rust only — open
-- Function: ci
-- Task: codeql-scorecard-hygiene
-- Needed: decide whether to add `csharp`/`java-kotlin`/`actions` to the CodeQL matrix, enable GitHub Code Quality, or accept the gap; revisit when the samples ship in a release, a C#/Java sidecar becomes a supported implementation, a C#/Java security issue appears, or CI has budget for a compiled-language CodeQL build.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-static-analysis-coverage-codeql-rust-only`
-
 ### DEF-2026-12-18-server-sdk-router-adr — Server SDK typed router and capability… — open
 - Function: cross-cutting
 - Task: server-sdk-router
@@ -188,18 +182,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: record the conflict in the spec's Conflicts / pending section; no behavior chan…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-11-invalid-datetime-text-sqlgetdata-22007-v`
 
-### DEF-2026-12-11-scorecard-securitypolicyid-policy-detect — Scorecard SecurityPolicyID: policy dete… — open
-- Function: ci
-- Task: codeql-scorecard-hygiene
-- Needed: verify the "Security > Policy" repository setting and re-run Scorecard. If the …
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-11-scorecard-securitypolicyid-policy-detect`
-
-### DEF-2026-12-11-scorecard-ciibestpracticesid-no-openssf — Scorecard CIIBestPracticesID: no OpenSS… — open
-- Function: ci
-- Task: codeql-scorecard-hygiene
-- Needed: a maintainer registers `flex-connect/flex-odbc`, completes the self-assessment,…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-11-scorecard-ciibestpracticesid-no-openssf`
-
 ### DEF-2026-12-08-sql-driver-odbc-ver-capture-is-03-52-the — `SQL_DRIVER_ODBC_VER` capture is "03.52… — documented deviation
 - Function: SQLGetInfo
 - Needed: no baseline change; `scripts/build-sdk.ps1` registers `DriverODBCVer "03.50"` s…
@@ -277,8 +259,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01 — Per-row diagnostic ordering beyond `01S… — open
 - Function: SQLFetchScroll, SQLExtendedFetch
-- Task: phase-10-part-6-diagnostics
-- Needed: raise or redesign the record cap if a real application needs every per-row detail; `extended_fetch_all_rows_error` is a PENDING_REPLAY capture deviation…
+- Needed: raise or redesign the record cap if a real application needs every per-row detail; `extended_fetch_all_rows_error` is a PENDING_REPLAY capture deviation… (follow-up to the done task `phase-10-part-6-diagnostics`; no open task covers it)
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-per-row-diagnostic-ordering-beyond-01s01`
 
 ### DEF-2026-12-06-sqlsetdescrec-subtype-bookmark-records-a — SQLSetDescRec SubType, bookmark records… — captured 2026-12-08; models deferred

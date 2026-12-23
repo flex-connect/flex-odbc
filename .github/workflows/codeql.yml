@@ -4,12 +4,16 @@ name: CodeQL
 # ci.yml for why the default run name is ambiguous.
 run-name: "CodeQL · ${{ github.event.pull_request.number && format('#{0}', github.event.pull_request.number) || github.ref_name }}"
 
-# Code scanning for the Rust workspace. Rust is analyzed buildlessly
-# (build-mode: none): CodeQL does not autobuild Rust, and rust-analyzer
-# extraction needs no cargo build. It runs on pull requests and on pushes to
-# main that change anything a Rust analysis can see, and weekly so updated
-# query packs are applied to unchanged code. 'Analyze Rust' is not a required
-# check, so skipping a change that has no Rust in it never blocks a merge.
+# Code scanning for the Rust workspace and the GitHub Actions workflows. Both
+# are analyzed buildlessly: Rust uses build-mode: none (CodeQL does not
+# autobuild Rust, and rust-analyzer extraction needs no cargo build), and
+# actions analysis is buildless with no build-mode input. C# and Java are
+# intentionally not analyzed, and GitHub Code Quality stays off; see
+# docs/developer/static-analysis.md for the coverage decision. The jobs run on
+# pull requests and on pushes to main that change anything the analysis can
+# see, and weekly so updated query packs are applied to unchanged code.
+# 'Analyze Rust' and 'Analyze Actions' are not required checks, so skipping a
+# change that has no Rust or workflow content never blocks a merge.
 on:
   pull_request:
     paths-ignore:
@@ -53,6 +57,26 @@ jobs:
         with:
           languages: rust
           build-mode: none
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+
+  analyze-actions:
+    name: Analyze Actions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: actions
 
       - name: Analyze
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4

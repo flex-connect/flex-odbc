@@ -52,9 +52,10 @@ cargo +nightly fuzz run protobuf   # version-1 envelope decode, both directions
 cargo +nightly fuzz run config     # ODBCINST-free config parsers
 ```
 
-The CodeQL workflow analyzes Rust buildlessly (`build-mode: none`) on pull
-requests and pushes to `main` that change more than documentation, and weekly;
-see `docs/deferred.md`.
+The CodeQL workflow analyzes Rust (`build-mode: none`) and GitHub Actions
+workflows (buildless) on pull requests and pushes to `main` that change more
+than documentation, and weekly; see `docs/developer/static-analysis.md` for the
+coverage decision.
 
 PR delivery auto-dismisses test-only `rust/cleartext-logging` and
 `rust/hard-coded-cryptographic-value` alerts under the standing operator
