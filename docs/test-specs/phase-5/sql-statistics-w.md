@@ -199,10 +199,11 @@ If the row in the result set corresponds to a table, the driver sets `TYPE` to `
 - **Empty string for catalog/schema.** "an empty string (`""`) indicates those
   tables that don't have catalogs" (`CatalogName`), and the analogous sentence
   for `SchemaName`.
-- **`SQL_ATTR_METADATA_ID` is not implemented.** "If it's `SQL_FALSE`,
-  *CatalogName* is an ordinary argument; it's treated literally, and its case is
-  significant" (the same for `SchemaName`/`TableName`). The default is
-  `SQL_FALSE`.
+- **`SQL_ATTR_METADATA_ID` is implemented** at statement and connection scope
+  (phase 5; `docs/test-specs/phase-5/sql-attributes.md`), default `SQL_FALSE`.
+  "If it's `SQL_FALSE`, *CatalogName* is an ordinary argument; it's treated
+  literally, and its case is significant" (the same for
+  `SchemaName`/`TableName`); under `SQL_TRUE` all three are identifiers.
 - **`Unique` and `Reserved`.** `Unique` is `SQL_INDEX_UNIQUE` or
   `SQL_INDEX_ALL`; an invalid value is `HY100` (DM). `Reserved` is `SQL_QUICK`
   or `SQL_ENSURE`; an invalid value is `HY101` (DM). The options affect only
@@ -350,15 +351,19 @@ length checks is **not observable**; what is observable is:
 - A null catalog/schema suppresses its own length error; a bad length on a
   non-null argument still yields `HY090`.
 
-### 5. `HY009`: the required `TableName` is reachable; metadata-id paths are not
+### 5. `HY009`: the required `TableName` and the `SQL_TRUE` identifier clauses
 
 `HY009` is **produced by this host** for a null `TableName`, matching the
 reference's "The *TableName* argument was a null pointer" row and the ANSI
-capture (`sql_statistics_all`, `sql_statistics_null_vs_empty`). The two
-`SQL_ATTR_METADATA_ID == SQL_TRUE` `HY009` paths (a null
-`CatalogName`/`SchemaName`) remain unreachable: this host's `SQLSetStmtAttr`
-answers a non-default `SQL_ATTR_METADATA_ID` with `HYC00`, so the attribute can
-never be `TRUE`. The wide form mirrors ANSI.
+capture (`sql_statistics_all`, `sql_statistics_null_vs_empty`).
+`SQL_ATTR_METADATA_ID` is implemented at statement and connection scope (phase
+5; the sidecar resolves statement setting, else connection setting, else
+`SQL_FALSE`), so under effective `SQL_TRUE` all three names are identifiers and
+a null `CatalogName`/`SchemaName` is also `HY009` (`CatalogName` included
+because `SQL_CATALOG_NAME` returns `"Y"`). Those paths are reference-derived
+phase-5 scenarios (`statistics_metadata_id_true_*`,
+`wide_metadata_id_true_identifier_semantics`); this wide fixture keeps the
+captured `SQL_FALSE` default, and the wide form mirrors ANSI.
 
 The phase-5 capture classified `HY009` as `flex/dm` because the SQL Server
 Driver Manager screened the null table before the driver; the direct-FFI wide
@@ -473,9 +478,11 @@ and the mock's `filtered_statistics` are unchanged.
   mapping.
 - **Not produced:** `01000`, `01004`, `40001`, `40003`, `HY001`, `HY008`,
   `HY010`, `HY013`, `HY100`, `HY101`, `HY117`, `HYC00`, `HYT01`, `IM001`,
-  `IM017`, and `IM018` — no async, cancel, suspended-transaction, metadata-id,
+  `IM017`, and `IM018` — no async, cancel, suspended-transaction,
   catalog-unsupported, or numeric-option-validation path exists in this
-  host-local/sidecar-backed slice. `SQL_STILL_EXECUTING` (a return code, not a
+  host-local/sidecar-backed slice, and the fixture never sets
+  `SQL_ATTR_METADATA_ID` (the `SQL_TRUE` identifier path is the phase-5
+  scenario, not a wide row here). `SQL_STILL_EXECUTING` (a return code, not a
   SQLSTATE) is likewise never returned.
 
 ## Scenarios
@@ -866,9 +873,9 @@ brief.
   row (DM) and the phase-5 capture shows the Driver Manager producing it
   (`flex/dm`); the direct-FFI wide test calls the DLL, so the host produces the
   same `SQL_ERROR`/`HY009` (the same producer difference already documented
-  for `HY090`). The two `SQL_ATTR_METADATA_ID == SQL_TRUE` null
-  catalog/schema `HY009` paths are unreachable because this host rejects that
-  attribute with `HYC00`.
+  for `HY090`). The `SQL_ATTR_METADATA_ID == SQL_TRUE` null catalog/schema
+  `HY009` paths are reference-derived phase-5 scenarios (the attribute is
+  implemented; this wide fixture leaves it at the `SQL_FALSE` default).
 - **`HY100`/`HY101` are not produced by this host.** The ANSI host forwards
   `Unique`/`Reserved` verbatim and validates neither; the wide form mirrors it.
   Both SQLSTATEs are (DM), so a direct-FFI call with an out-of-range option is

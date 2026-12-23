@@ -507,9 +507,11 @@ empty name, so it selects no sample row because every row has the identity
 catalog/schema. Literal filters are case-sensitive equality, so `%` and `_`
 match themselves.
 
-`SQL_ATTR_METADATA_ID` is not modeled by the sample catalog: its forward
-attribute pass-through is unchanged and the catalog assumes the default
-`SQL_FALSE`, which is the pattern/literal behavior above.
+`SQL_ATTR_METADATA_ID` was not modeled by the sample catalog for this fixture;
+the catalog assumes the default `SQL_FALSE`, which is the pattern/literal
+behavior above. Phase 5 adds statement/connection support and the `SQL_TRUE`
+identifier semantics to the Java full backend (`docs/test-specs/phase-5/sql-attributes.md`),
+without changing these scenarios.
 
 ## Implementation
 
@@ -762,9 +764,10 @@ coder keeps the existing `H2BackendTest` URL/independence invariants green.
   pins exact literal equality and does not exercise case for primary keys; all
   sample names are lowercase, so no scenario depends on the difference.
 - **`SQL_ATTR_METADATA_ID`.** The reference defines identifier treatment when
-  it is `SQL_TRUE`. The sample catalog does not model the attribute; the host's
-  attribute pass-through is unchanged and the fixture assumes the default
-  `SQL_FALSE` pattern/literal behavior. No scenario sets the attribute.
+  it is `SQL_TRUE`. This phase-0 fixture assumed the default `SQL_FALSE`
+  pattern/literal behavior and sets no attribute; phase 5 implements the
+  attribute at statement and connection scope in the host, mock, and Java full
+  backend (`docs/test-specs/phase-5/sql-attributes.md`).
 - No SQL Server capture and no reference ambiguity are involved;
   `test-data/expected/*`, the SQL Server baseline, the mock, the harness,
   `sdk/`, and `proto/` are untouched.

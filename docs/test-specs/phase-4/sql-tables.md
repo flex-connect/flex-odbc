@@ -11,7 +11,8 @@
 - [Arguments in Catalog Functions](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/arguments-in-catalog-functions?view=sql-server-ver17)
   — `SQLTables` takes pattern value arguments for catalog/schema/table and a
   value list for `TableType` when `SQL_ATTR_METADATA_ID` is `SQL_FALSE` (the
-  default).
+  default), and identifier arguments for catalog/schema/table when it is
+  `SQL_TRUE` (`TableType` stays a value list in both modes).
 - [Pattern Value Arguments](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/pattern-value-arguments?view=sql-server-ver17)
   — `_` is one character, `%` is zero or more, the escape character is
   driver-specific, a null pointer is unconstrained (equivalent to `%`), and a
@@ -185,7 +186,8 @@ is not a conflict.
 
 ### Filter semantics (reference-derived)
 
-- `CatalogName`, `SchemaName`, and `TableName` are pattern value arguments.
+- With effective `SQL_ATTR_METADATA_ID = SQL_FALSE` (the default),
+  `CatalogName`, `SchemaName`, and `TableName` are pattern value arguments.
   - A **null pointer** does not constrain the search; it is equivalent to `%`.
   - A **valid pointer to a zero-length string** matches only the empty string,
     so it normally returns no rows. The one deliberate exception is the
@@ -199,10 +201,21 @@ is not a conflict.
   list, optionally single-quoted (`'TABLE'`, `TABLE, VIEW`). An **empty
   string** is not defined as a value list by the reference; the capture records
   SQL Server returning `SQL_SUCCESS` with zero rows.
-- `SQL_ATTR_METADATA_ID` is not implemented; its default `SQL_FALSE` makes the
-  arguments pattern/value-list, not identifiers. The reference's `HY009` for a
-  null `CatalogName`/`SchemaName`/`TableName` under `SQL_TRUE` is therefore not
-  reachable in this slice.
+- `SQL_ATTR_METADATA_ID` is implemented at statement and connection scope
+  (phase 5; `docs/test-specs/phase-5/sql-attributes.md`). The baseline never
+  sets it, so the captured scenarios run with the effective `SQL_FALSE` default
+  above. Under effective `SQL_TRUE` (sidecar resolves the statement setting,
+  else the connection setting, else `SQL_FALSE`), `CatalogName`, `SchemaName`,
+  and `TableName` are identifier arguments: a null pointer is `HY009`
+  (`CatalogName` included because `SQL_CATALOG_NAME` returns `"Y"`), nondelimited
+  text has trailing spaces removed and is folded to uppercase with
+  case-insensitive matching, a `"`-delimited string is literal between the
+  delimiters, `%`/`_` are literal characters, and `TableType` remains an
+  unaffected value list. The documented resolution for `SQL_ALL_CATALOGS`/
+  `SQL_ALL_SCHEMAS` under `SQL_TRUE` is literal `%` (no enumeration; recorded as
+  `DEF-2026-12-23-sql-attr-metadata-id-all-special-values`), and the sample
+  schema-level enumeration applies only under `SQL_FALSE`. The scenarios are
+  the phase-5 catalog table (`tables_metadata_id_true_*`) — no new capture.
 - The `SQL_ALL_CATALOGS` catalog form is in scope: `sql_tables_all_catalogs`
   calls `("%", "", "", "")` and captures the catalog list. The sample backends'
   schema-level enumeration (below) is a documented divergence, not the
@@ -436,8 +449,10 @@ Captured values recorded for reference only (never matched):
   exercises the cursor (`24000`), sequence (`HY010`), and handle paths.
   `HY090` (a negative length other than `SQL_NTS`) and `HYC00` (unsupported
   catalogs/schemas/patterns) are not captured; the DM screens the negative
-  length before the driver. `HY009` is unreachable while `SQL_ATTR_METADATA_ID`
-  defaults to `SQL_FALSE`.
+  length before the driver. `HY009` is reachable under effective
+  `SQL_ATTR_METADATA_ID = SQL_TRUE` (null identifier argument, phase-5 catalog
+  scenarios), but the baseline never sets the attribute and defaults to
+  `SQL_FALSE`, so no captured scenario exercises it.
 - **ANSI only.** The result set is read through the ANSI entrypoints; wide
   (`SQL...W`) forms are Phase 5.
 
@@ -633,8 +648,10 @@ Red capture (2026-12-15): `mvn -q -f samples\java-sample\pom.xml test
   not an accident.
 - **`HY024` is not a `SQLTables` SQLSTATE.** The reference's diagnostics table
   lists `HY009`/`HY090`/`HYC00` among the input states, not `HY024`; the spec
-  covers the actual table. `HY009` is unreachable while `SQL_ATTR_METADATA_ID`
-  is not implemented (`SQL_FALSE` default); `HY090` is DM-screened.
+  covers the actual table. `HY009` belongs to effective
+  `SQL_ATTR_METADATA_ID = SQL_TRUE` (phase-5 catalog scenarios); the captured
+  baseline leaves the attribute at its `SQL_FALSE` default. `HY090` is
+  DM-screened.
 - **SQL Server returns wide character columns.** `TABLE_CAT`, `TABLE_SCHEM`,
   and `TABLE_NAME` are `SQL_WVARCHAR(128)` where the reference says `Varchar`.
   This is the same character family and the reference permits
@@ -647,6 +664,9 @@ Red capture (2026-12-15): `mvn -q -f samples\java-sample\pom.xml test
 - **No before-connect or after-disconnect scenarios.** A statement cannot be
   allocated before connect, and disconnect invalidates statements uniformly
   (D1); see "Scenarios". Not a reference gap.
-- **`SQL_ATTR_METADATA_ID` is not implemented.** Identifier-argument semantics
-  and the `HY009` null-required-argument path wait for the attribute slice; the
-  default pattern/value-list mode is what the capture exercises.
+- **`SQL_ATTR_METADATA_ID` is implemented in phase 5.** The default
+  pattern/value-list mode is what the capture exercises (`SQL_FALSE`); the
+  identifier mode and its `HY009` path are reference-derived, no-capture
+  scenarios in `docs/test-specs/phase-5/sql-attributes.md` and the per-catalog
+  phase-5 specs. The `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS` interaction under
+  `SQL_TRUE` is the recorded open ambiguity.

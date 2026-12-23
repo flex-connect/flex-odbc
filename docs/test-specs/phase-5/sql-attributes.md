@@ -3,12 +3,31 @@
 ## Reference
 
 - [SQLSetStmtAttr function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17)
-  (fetched 2026-12-11)
+  (fetched 2026-12-11; `SQL_ATTR_METADATA_ID` digest re-fetched 2026-12-23)
 - [SQLGetStmtAttr function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetstmtattr-function?view=sql-server-ver17)
-  (fetched 2026-12-11)
+  (fetched 2026-12-11; re-fetched 2026-12-23)
 - [SQLFreeHandle function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfreehandle-function?view=sql-server-ver17)
 - [SQLSetConnectAttr function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetconnectattr-function?view=sql-server-ver17)
+  (fetched 2026-12-23 for the `SQL_ATTR_METADATA_ID` digest)
 - [SQLGetConnectAttr function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetconnectattr-function?view=sql-server-ver17)
+  (fetched 2026-12-23)
+- [Arguments in Catalog Functions](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/arguments-in-catalog-functions?view=sql-server-ver17),
+  [Identifier Arguments](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/identifier-arguments?view=sql-server-ver17),
+  [Pattern Value Arguments](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/pattern-value-arguments?view=sql-server-ver17),
+  [Ordinary Arguments](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/ordinary-arguments?view=sql-server-ver17), and
+  [Value List Arguments](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/value-list-arguments?view=sql-server-ver17)
+  — the identifier/pattern/ordinary/value-list taxonomy under `SQL_ATTR_METADATA_ID` (fetched 2026-12-23).
+- The ten catalog reference pages, for the per-function argument notes and `HY009` rows (fetched 2026-12-23):
+  [SQLTables](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqltables-function?view=sql-server-ver17),
+  [SQLColumns](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolumns-function?view=sql-server-ver17),
+  [SQLPrimaryKeys](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlprimarykeys-function?view=sql-server-ver17),
+  [SQLForeignKeys](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlforeignkeys-function?view=sql-server-ver17),
+  [SQLStatistics](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlstatistics-function?view=sql-server-ver17),
+  [SQLSpecialColumns](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlspecialcolumns-function?view=sql-server-ver17),
+  [SQLProcedures](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlprocedures-function?view=sql-server-ver17),
+  [SQLProcedureColumns](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlprocedurecolumns-function?view=sql-server-ver17),
+  [SQLTablePrivileges](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqltableprivileges-function?view=sql-server-ver17),
+  [SQLColumnPrivileges](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolumnprivileges-function?view=sql-server-ver17).
 - Windows SDK `um/sql.h` and `um/sqlext.h` (10.0.26100.0) — the attribute
   identifiers and their values.
 - [ADR 0012 — Attribute pass-through to the sidecar](../../adr/0012-attribute-passthrough.md)
@@ -106,13 +125,138 @@ Forwarded-attribute rules, verbatim:
 
 > **SQL_ATTR_MAX_LENGTH (ODBC 1.0)** | An SQLULEN value that specifies the maximum amount of data that the driver returns from a character or binary column. ... If the specified length is less than the minimum amount of data that the data source can return or greater than the maximum amount of data that the data source can return, the driver substitutes that value and returns SQLSTATE 01S02 (Option value changed).
 
-> **SQL_ATTR_METADATA_ID (ODBC 3.0)** | An SQLULEN value that determines how the string arguments of catalog functions are treated. ... SQL_ATTR_METADATA_ID can also be set on the connection level.
-
 > **SQL_ATTR_NOSCAN (ODBC 1.0)** | An SQLULEN value that indicates whether the driver should scan SQL strings for escape sequences: SQL_NOSCAN_OFF = The driver scans SQL strings for escape sequences (the default). SQL_NOSCAN_ON = The driver does not scan SQL strings for escape sequences. Instead, the driver sends the statement directly to the data source.
 
 > **SQL_ATTR_SIMULATE_CURSOR (ODBC 2.0)** | An SQLULEN value that specifies whether drivers that simulate positioned update and delete statements guarantee that such statements affect only one single row. ... The default is SQL_SC_UNIQUE.
 
 > **SQL_ATTR_USE_BOOKMARKS (ODBC 2.0)** | An SQLULEN value that specifies whether an application will use bookmarks with a cursor: SQL_UB_OFF = Off (the default) SQL_UB_VARIABLE = An application will use bookmarks with a cursor, and the driver will provide variable-length bookmarks if they are supported. ... To use bookmarks with a cursor, the application must specify this attribute with the SQL_UB_VARIABLE value before opening the cursor.
+
+### SQL_ATTR_METADATA_ID (verbatim)
+
+From the **SQLSetStmtAttr** page, the attribute row (its Returns and SQLSTATE rows,
+including `HY024` and the `HY009` string-attribute row, are the digest above):
+
+> **SQL_ATTR_METADATA_ID (ODBC 3.0)** | An SQLULEN value that determines how the string arguments of catalog functions are treated. If SQL_TRUE, the string argument of catalog functions are treated as identifiers. The case is not significant. For nondelimited strings, the driver removes any trailing spaces and the string is folded to uppercase. For delimited strings, the driver removes any leading or trailing spaces and takes whatever is between the delimiters literally. If one of these arguments is set to a null pointer, the function returns SQL_ERROR and SQLSTATE HY009 (Invalid use of null pointer). If SQL_FALSE, the string arguments of catalog functions are not treated as identifiers. The case is significant. They can either contain a string search pattern or not, depending on the argument. The default value is SQL_FALSE. The *TableType* argument of **SQLTables**, which takes a list of values, is not affected by this attribute. SQL_ATTR_METADATA_ID can also be set on the connection level. (It and SQL_ATTR_ASYNC_ENABLE are the only statement attributes that are also connection attributes.) For more information, see [Arguments in Catalog Functions](arguments-in-catalog-functions).
+
+From the **SQLSetConnectAttr** page:
+
+> **SQL_ATTR_METADATA_ID (ODBC 3.0)** | An SQLUINTEGER value that determines how the string arguments of catalog functions are treated. If SQL_TRUE, the string argument of catalog functions are treated as identifiers. The case is not significant. For nondelimited strings, the driver removes any trailing spaces and the string is folded to uppercase. For delimited strings, the driver removes any leading or trailing spaces and takes literally whatever is between the delimiters. If one of these arguments is set to a null pointer, the function returns SQL_ERROR and SQLSTATE HY009 (Invalid use of null pointer). If SQL_FALSE, the string arguments of catalog functions are not treated as identifiers. The case is significant. They can either contain a string search pattern or not, depending on the argument. The default value is SQL_FALSE. The *TableType* argument of **SQLTables**, which takes a list of values, is not affected by this attribute. SQL_ATTR_METADATA_ID can also be set on the statement level. (It is the only connection attribute that is also a statement attribute.) For more information, see Arguments in Catalog Functions.
+
+Both pages also state:
+
+> ODBC 3.x statement attributes cannot be set at the connection level, with the exception of the SQL_ATTR_METADATA_ID and SQL_ATTR_ASYNC_ENABLE attributes, which are both connection attributes and statement attributes and can be set at either the connection level or the statement level.
+
+**Precedence wording.** Those are the reference's complete statements about the two
+scopes: the attribute "can also be set on the connection level" (statement page),
+"can also be set on the statement level" (connection page), and "can be set at
+either the connection level or the statement level". The reference states **no
+precedence or inheritance sentence**. The flex rule (planned by the architect,
+reference-silent) is in "SQL_ATTR_METADATA_ID semantics" below. The `HY024` row
+above is the discrete-value rule ("the driver must verify the value specified in
+*ValuePtr*"); the `HYC00` row no longer applies because the attribute is
+supported.
+
+From **Arguments in Catalog Functions** (fetched 2026-12-23):
+
+> Most string arguments can be of one of two different types, depending on the
+> value of the SQL_ATTR_METADATA_ID statement attribute.
+
+| Function | Arguments | Type when `SQL_ATTR_METADATA_ID` is SQL_FALSE | Type when `SQL_ATTR_METADATA_ID` is SQL_TRUE |
+|---|---|---|---|
+| SQLColumnPrivileges | CatalogName, SchemaName, TableName, ColumnName | Ordinary argument, Ordinary argument, Ordinary argument, Pattern value argument | Identifier argument, Identifier argument, Identifier argument, Identifier argument |
+| SQLColumns | CatalogName, SchemaName, TableName, ColumnName | Ordinary argument, Pattern value argument, Pattern value argument, Pattern value argument | Identifier argument (all four) |
+| SQLForeignKeys | PKCatalogName, PKSchemaName, PKTableName, FKCatalogName, FKSchemaName, FKTableName | Ordinary argument (all six) | Identifier argument (all six) |
+| SQLPrimaryKeys | CatalogName, SchemaName, TableName | Ordinary argument (all three) | Identifier argument (all three) |
+| SQLProcedureColumns | CatalogName, SchemaName, ProcName, ColumnName | Ordinary argument, Pattern value argument, Pattern value argument, Pattern value argument | Identifier argument (all four) |
+| SQLProcedures | CatalogName, SchemaName, ProcName | Ordinary argument, Pattern value argument, Pattern value argument | Identifier argument (all three) |
+| SQLSpecialColumns | CatalogName, SchemaName, TableName | Ordinary argument (all three) | Identifier argument (all three) |
+| SQLStatistics | CatalogName, SchemaName, TableName | Ordinary argument (all three) | Identifier argument (all three) |
+| SQLTablePrivileges | CatalogName, SchemaName, TableName | Ordinary argument, Pattern value argument, Pattern value argument | Identifier argument (all three) |
+| SQLTables | CatalogName, SchemaName, TableName, TableType | Pattern value argument, Pattern value argument, Pattern value argument, Value list argument | Identifier argument, Identifier argument, Identifier argument, Value list argument |
+
+From **Identifier Arguments**:
+
+> If a string in an identifier argument is quoted, the driver removes leading
+> and trailing blanks and treats literally the string within the quotation
+> marks. If the string is not quoted, the driver removes trailing blanks and
+> folds the string to uppercase.
+>
+> Setting an identifier argument to a null pointer returns SQL_ERROR and
+> SQLSTATE HY009 (Invalid use of null pointer), unless the argument is a catalog
+> name and catalogs are not supported.
+>
+> These arguments are treated as identifier arguments if the SQL_ATTR_METADATA_ID
+> statement attribute is set to SQL_TRUE. In this case, the underscore (_) and
+> the percent sign (%) will be treated as the actual character, not as a search
+> pattern character. These arguments are treated as either an ordinary argument
+> or a pattern argument, depending on the argument, if this attribute is set to
+> SQL_FALSE.
+
+From **Pattern Value Arguments**:
+
+> These arguments accept search patterns if the SQL_ATTR_METADATA_ID statement
+> attribute is set to SQL_FALSE; they are identifier arguments that do not accept
+> a search pattern if this attribute is set to SQL_TRUE.
+>
+> Passing a null pointer to a search pattern argument does not constrain the
+> search for that argument; that is, a null pointer and the search pattern %
+> (any characters) are equivalent. However, a zero-length search pattern - that
+> is, a valid pointer to a string of length zero - matches only the empty string
+> ("").
+
+From **Ordinary Arguments**:
+
+> When a catalog function string argument is an ordinary argument, it is treated
+> as a literal string. An ordinary argument accepts neither a string search
+> pattern nor a list of values. The case of an ordinary argument is significant,
+> and quote characters in the string are taken literally. These arguments are
+> treated as ordinary arguments if the SQL_ATTR_METADATA_ID statement attribute
+> is set to SQL_FALSE; they are treated as identifier arguments instead if this
+> attribute is set to SQL_TRUE. If an ordinary argument is set to a null pointer
+> and the argument is a required argument, the function returns SQL_ERROR and
+> SQLSTATE HY009 (Invalid use of null pointer). If an ordinary argument is set
+> to a null pointer and the argument is not a required argument, the argument's
+> behavior is driver-dependent.
+
+Required ordinary arguments: `SQLColumnPrivileges.TableName`,
+`SQLForeignKeys.PKTableName` and `FKTableName`, `SQLPrimaryKeys.TableName`,
+`SQLSpecialColumns.TableName`, `SQLStatistics.TableName`.
+
+From **Value List Arguments**:
+
+> There is only one value list argument in the ODBC catalog functions: the
+> *TableType* argument in **SQLTables**. Setting *TableType* to a null pointer
+> is the same as if it is set to SQL_ALL_TABLE_TYPES, which enumerates all
+> possible members of the value list. This argument is not affected by the
+> SQL_ATTR_METADATA_ID statement attribute.
+
+From the **SQLTables** comments (the enumeration special semantics):
+
+> To support enumeration of catalogs, schemas, and table types, the following
+> special semantics are defined for the *CatalogName*, *SchemaName*,
+> *TableName*, and *TableType* arguments of **SQLTables**:
+>
+> - If *CatalogName* is SQL_ALL_CATALOGS and *SchemaName* and *TableName* are
+>   empty strings, the result set contains a list of valid catalogs for the data
+>   source. (All columns except the TABLE_CAT column contain NULLs.)
+> - If *SchemaName* is SQL_ALL_SCHEMAS and *CatalogName* and *TableName* are
+>   empty strings, the result set contains a list of valid schemas for the data
+>   source. (All columns except the TABLE_SCHEM column contain NULLs.)
+> - If *TableType* is SQL_ALL_TABLE_TYPES and *CatalogName*, *SchemaName*, and
+>   *TableName* are empty strings, the result set contains a list of valid table
+>   types for the data source. (All columns except the TABLE_TYPE column contain
+>   NULLs.)
+
+The ten catalog pages' `HY009` rows all have the same shape: a null pointer
+for an identifier argument when `SQL_ATTR_METADATA_ID` is set to `SQL_TRUE`
+(`CatalogName` only when `SQL_CATALOG_NAME` returns that catalog names are
+supported; flex's `SQL_CATALOG_NAME` returns `"Y"`), plus each function's
+required-argument clause (the required table names above; `SQLForeignKeys` also
+lists both `PKTableName` and `FKTableName` null). `SQLForeignKeys` additionally
+keeps its mode selector under `SQL_FALSE`: a null `PKTableName` lists foreign
+keys of the named FK table, a null `FKTableName` lists primary keys of the named
+PK table, and both null is `HY009`; under `SQL_TRUE` a null in either table name
+is `HY009` like every other identifier argument.
 
 The parameter-array and bookmark-pointer attributes (`SQL_ATTR_FETCH_BOOKMARK_PTR`,
 `SQL_ATTR_PARAM_BIND_OFFSET_PTR`, `SQL_ATTR_PARAM_BIND_TYPE`,
@@ -247,6 +391,21 @@ not an oracle, and the reference is explicit for the states below. The existing
 explicit-application-descriptor captures stay unchanged because those
 attributes remain host-owned.
 
+**`SQL_ATTR_METADATA_ID` (phase 5).** The attribute is a forwarded attribute in
+ADR 0012 decision 3 and is now supported at both statement and connection scope
+by the sidecar store. The host keeps no metadata policy: it forwards the raw id
+and value for set/get, and forwards catalog filters verbatim as before. No proto
+change is needed: every catalog request already carries `connection_id` and
+`statement_id` and the attribute messages already carry `scope`,
+`connection_id`, `statement_id`, and the raw value. The sidecar resolves the
+effective value for each catalog call and applies the identifier rules (see
+"SQL_ATTR_METADATA_ID semantics"). No SQL Server capture is added: the baseline
+never sets the attribute (`SQL_FALSE` default), so every captured catalog
+scenario keeps its current pattern/ordinary behavior and stays green. The mock
+and the Java sample are the full backends that implement this contract; the
+reduced Rust and C# starters keep their `HYC00` gap for forwarded attributes and
+catalog calls (ADR 0015).
+
 ### Host-owned statement attributes (ADR 0012 decision 2)
 
 The host answers these locally and sends no frame. Identifiers are the
@@ -282,19 +441,22 @@ attribute is character-valued). The sidecar owns the policy below.
 | `SQL_ATTR_USE_BOOKMARKS` (12) | `SQL_UB_OFF` stored; the defined bookmarks-on values `SQL_UB_ON` (1, with the ODBC 2.x alias `SQL_UB_FIXED`, also 1) and `SQL_UB_VARIABLE` (2) are `HYC00`; any undefined value (for example 99) is `HY024` | `SQL_UB_OFF` |
 | `SQL_ATTR_ASYNC_ENABLE` (4) | `SQL_ASYNC_ENABLE_OFF` stored; `SQL_ASYNC_ENABLE_ON` `HYC00`; any other value `HY024` | `SQL_ASYNC_ENABLE_OFF` |
 | `SQL_ATTR_ENABLE_AUTO_IPD` (15) | 0 stored; 1 `HYC00`; any other value `HY024` | 0 |
-| `SQL_ATTR_METADATA_ID` (10014) | `HYC00` | `HYC00` |
+| `SQL_ATTR_METADATA_ID` (10014) | `SQL_FALSE` (0) and `SQL_TRUE` (1) stored as the statement-level override; any other value `HY024` (stored state unchanged) | the effective value: the statement-level value when set, otherwise the connection-level value, otherwise `SQL_FALSE` (0); written at 4 bytes (lower 32 bits of the reference's `SQLULEN` output; its argument rule allows writing only the lower 32 bits) |
 | `SQL_ATTR_MAX_LENGTH` (3) | `HYC00` | `HYC00` |
 | `SQL_ATTR_SIMULATE_CURSOR` (10) | `HYC00` | `HYC00` |
 | `SQL_ATTR_FETCH_BOOKMARK_PTR` (16), `SQL_ATTR_PARAM_BIND_OFFSET_PTR` (17), `SQL_ATTR_PARAM_BIND_TYPE` (18), `SQL_ATTR_PARAM_OPERATION_PTR` (19), `SQL_ATTR_PARAM_STATUS_PTR` (20), `SQL_ATTR_PARAMS_PROCESSED_PTR` (21), `SQL_ATTR_PARAMSET_SIZE` (22), `SQL_ATTR_ROW_OPERATION_PTR` (24) | `HYC00` | `HYC00` |
 | any other identifier | `HY092` | `HY092` |
 
-The mock and the three samples reproduce this table exactly. "The same errors
-on get" means the attributes that error on set (`METADATA_ID`, `MAX_LENGTH`,
+The mock and the three samples reproduce this table exactly; the Java sample is
+a full backend for `SQL_ATTR_METADATA_ID`, while the reduced Rust and C#
+starters return `HYC00` for it as for every forwarded attribute. "The same
+errors on get" means the attributes that error on set (`MAX_LENGTH`,
 `SIMULATE_CURSOR`, the parameter-array/bookmark-pointer group, and an unknown
 identifier) return the same `HYC00`/`HY092` on get; the value attributes
-(`NOSCAN`, `ENABLE_AUTO_IPD`, `USE_BOOKMARKS`, `ASYNC_ENABLE`) return their
-stored/default value. `HY024` is a set-side value check. `SQL_ATTR_KEYSET_SIZE`
-is host-owned and is never forwarded (see the host-owned table above).
+(`NOSCAN`, `ENABLE_AUTO_IPD`, `USE_BOOKMARKS`, `ASYNC_ENABLE`,
+`METADATA_ID`) return their stored/default/effective value. `HY024` is a
+set-side value check. `SQL_ATTR_KEYSET_SIZE` is host-owned and is never
+forwarded (see the host-owned table above).
 
 ### Wire contract (ADR 0012)
 
@@ -322,6 +484,114 @@ is host-owned and is never forwarded (see the host-owned table above).
 - The host keeps the ABI concerns in the "Host-owned" section above: the
   `SQL_INVALID_HANDLE` handle/connection-state gate, the `24000`/`HY011`
   cursor-shaping gate, and each attribute's output width.
+
+## SQL_ATTR_METADATA_ID semantics
+
+`SQL_ATTR_METADATA_ID` (id 10014) is a forwarded attribute at both scopes
+(ADR 0012 decision 3). The sidecar owns validation, storage, precedence, and
+read-back; the host sends the raw id and the application's raw value and does not
+pre-check or normalize either attributes or catalog filters. The sidecar reads
+the attribute store when it handles a catalog request (the request carries
+`connection_id` and `statement_id`).
+
+### Storage, scope, and precedence
+
+- **Values.** `SQL_FALSE` is 0 and `SQL_TRUE` is 1 (`SQL_METADATA_ID_OFF` /
+  `SQL_METADATA_ID_ON` in the header; the statement attribute is passed in
+  `ValuePtr` as an integer, `StringLength` ignored). Every other value is
+  `SQL_ERROR`/`HY024` (the reference's discrete-value rule) and leaves the
+  stored state unchanged. The default is `SQL_FALSE` at both scopes.
+- **Connection scope.** `SQLSetConnectAttr(METADATA_ID, value)` stores the
+  connection value; `SQLGetConnectAttr(METADATA_ID)` returns the stored value
+  (default 0). The per-connection store survives `connect`/`disconnect` like
+  the other forwarded connection attributes.
+- **Statement scope.** `SQLSetStmtAttr(METADATA_ID, value)` stores a
+  statement-level override on that statement; `SQLGetStmtAttr(METADATA_ID)`
+  returns the **effective** value. A statement that has never had a successful
+  statement-level set inherits the connection's value and tracks later
+  connection changes; a statement-level set overrides the connection value even
+  when the connection is later changed. The statement override is discarded
+  when the statement is freed.
+- **Effective value.** `effective = statement_value ?? connection_value ??
+  SQL_FALSE`. This precedence/inheritance rule is the flex rule chosen by the
+  architect: the reference states the dual scope (quoted in the digest) but
+  gives no precedence or inheritance sentence (see "Conflicts / pending").
+- **Width.** The statement page calls the value `SQLULEN` and the connection
+  page calls it `SQLUINTEGER`. `SQLGetStmtAttr`'s argument rule explicitly
+  allows a driver to write only the lower 32 bits of a `SQLULEN` value, so the
+  host writes `METADATA_ID` at 4 bytes (`SQLUINTEGER`) at both scopes through
+  the existing `value_width`; `BufferLength`/`StringLengthPtr` are unused. An
+  application passes an `SQLULEN`/`SQLUINTEGER` buffer and observes the value
+  0 or 1.
+- **Errors.** Set with a value other than 0/1 is `HY024` from the sidecar, with
+  the diagnostic posted on the handle and the stored value unchanged. Get
+  always succeeds with the stored/effective integer once the handle and
+  connection are valid. Transport failure `08S01`, deadline `HYT01`, malformed
+  reply `HY000` follow the shared wire mapping.
+
+### Catalog identifier semantics (effective `SQL_TRUE`)
+
+The attribute applies to the ten catalog functions (`SQLTables`, `SQLColumns`,
+`SQLPrimaryKeys`, `SQLForeignKeys`, `SQLStatistics`, `SQLSpecialColumns`,
+`SQLProcedures`, `SQLProcedureColumns`, `SQLTablePrivileges`, and
+`SQLColumnPrivileges`, ANSI and wide forms alike). The sidecar resolves the
+statement's effective value and applies it to the forwarded filters:
+
+- **Identifier arguments.** With effective `SQL_TRUE`, every identifier argument
+  listed in the reference table above is treated as an identifier:
+  `SQLTables` (CatalogName, SchemaName, TableName), `SQLColumns` (all four),
+  `SQLPrimaryKeys` (all three), `SQLForeignKeys` (all six), `SQLStatistics`
+  (all three), `SQLSpecialColumns` (all three), `SQLProcedures` (all three),
+  `SQLProcedureColumns` (all four), `SQLTablePrivileges` (all three), and
+  `SQLColumnPrivileges` (all four). The `TableType` argument of `SQLTables` is a
+  value list and is not affected by the attribute.
+- **Normalization.** A nondelimited identifier string has trailing spaces
+  removed and is folded to uppercase; comparison with catalog names is
+  case-insensitive. A delimited string (quoted with the driver's
+  `SQL_IDENTIFIER_QUOTE_CHAR`, which flex reports as `"`) has leading and
+  trailing spaces removed and is taken literally between the delimiters
+  (case-sensitive). The underscore and percent sign are actual characters, not
+  wildcards, in both forms. A zero-length string is the empty identifier (it
+  does not match a non-empty name).
+- **Null-pointer rule.** With effective `SQL_TRUE`, a null pointer for any
+  identifier argument is `SQL_ERROR`/`HY009` from the sidecar (the host
+  forwards a null as the absent proto field; no host pre-check). `CatalogName`
+  is included because the host's `SQL_CATALOG_NAME` returns `"Y"`; this applies
+  to all ten functions. The required ordinary arguments are `HY009` regardless
+  of the attribute (`SQLColumnPrivileges.TableName`, `SQLPrimaryKeys.TableName`,
+  `SQLSpecialColumns.TableName`, `SQLStatistics.TableName`, and
+  `SQLForeignKeys.PKTableName`/`FKTableName`; both table names null in
+  `SQLForeignKeys` is `HY009` too). Under `SQL_FALSE`, a non-required null
+  filter is unconstrained and a single null `SQLForeignKeys` table name keeps
+  its mode-selection meaning.
+- **`SQL_FALSE` unchanged.** With effective `SQL_FALSE` (the default) the
+  existing pattern/ordinary/literal/value-list semantics are unchanged: see
+  each catalog spec's filter rules; the baseline scenarios never set the
+  attribute and stay green.
+- **`TableType` unaffected.** `SQLTables`' `TableType` is a value list in both
+  modes: a null pointer or `SQL_ALL_TABLE_TYPES` selects all table types,
+  `SQL_TRUE` does not treat its `%`/`_` as identifier text, and
+  `SQLTables`' value-list parsing is unchanged.
+- **Enumeration special values.** The reference states the `SQL_ALL_CATALOGS` /
+  `SQL_ALL_SCHEMAS` / `SQL_ALL_TABLE_TYPES` special semantics without saying
+  whether `SQL_ATTR_METADATA_ID = SQL_TRUE` preserves them, while the identifier
+  rule says `%` is a literal character under `SQL_TRUE`. Flex resolves the
+  ambiguity as follows (recorded in `docs/deferred/open.md`,
+  `DEF-2026-12-23-sql-attr-metadata-id-all-special-values`): because
+  `SQL_ALL_CATALOGS` and `SQL_ALL_SCHEMAS` are the string `"%"` in the
+  `CatalogName`/`SchemaName` identifier argument, under `SQL_TRUE` they are
+  literal identifier text, not enumerations, so `SQLTables("%", "", "")` seeks a
+  catalog literally named `%` and returns zero rows from the fixture catalog;
+  `SQL_ALL_TABLE_TYPES` is a `TableType` value-list constant and remains
+  unaffected. The sample backends' Power BI schema-level divergence (empty
+  schema together with empty table under a concrete catalog) is a `SQL_FALSE`
+  pattern-mode behavior; under `SQL_TRUE` empty strings are empty identifiers
+  and return no rows.
+- **Error source.** With effective `SQL_TRUE` the sidecar returns `HY009` for a
+  null identifier before matching; the host maps the reply's SQLSTATE/message.
+  For a required table name the existing host/required-argument path may still
+  return `HY009` (same SQLSTATE and outcome). The open-cursor `24000` gate
+  precedes the sidecar request as before.
 
 ## Host-owned statement behavior
 
@@ -525,15 +795,17 @@ Windows SDK values in `sdk/src/odbc/mod.rs`.
 | `SQL_ATTR_ASYNC_ENABLE` (4) | `SQL_ASYNC_ENABLE_OFF` stored; `SQL_ASYNC_ENABLE_ON` `HYC00`; any other value `HY024` | `SQL_ASYNC_ENABLE_OFF` |
 | `SQL_ATTR_DISCONNECT_BEHAVIOR` (114) | `SQL_DRIVER_NOPROMPT` stored; the other defined modes (`COMPLETE`, `PROMPT`, `COMPLETE_REQUIRED`) `HYC00`; any other value `HY024` | `SQL_DRIVER_NOPROMPT` |
 | `SQL_ATTR_AUTO_IPD` (10001) | `HY092` (read-only) | 0 |
-| `SQL_ATTR_METADATA_ID` (10014) | `HYC00` | `HYC00` |
+| `SQL_ATTR_METADATA_ID` (10014) | `SQL_FALSE` (0) and `SQL_TRUE` (1) stored; any other value `HY024` (stored value unchanged) | the stored value (default `SQL_FALSE`, 0), written at 4 bytes (`SQLUINTEGER`) |
 | `SQL_ATTR_TRACE` (104), `SQL_ATTR_TRACEFILE` (105), `SQL_ATTR_TRANSLATE_LIB` (106), `SQL_ATTR_TRANSLATE_OPTION` (107), `SQL_ATTR_ODBC_CURSORS` (110), `SQL_ATTR_ENLIST_IN_DTC` (1207), `SQL_ATTR_ENLIST_IN_XA` (1208) | `HYC00` | `HYC00` |
 | any other identifier, including `SQL_ATTR_QUERY_TIMEOUT` (0) and the other ODBC 2.x statement ids at connection scope | `HY092` | `HY092` |
 
-"The same errors on get" means the attributes that error on set (`METADATA_ID`,
-the seven trace/translation/cursor-library/enlistment ids, `AUTO_IPD`, and an
-unknown identifier) return the same `HYC00`/`HY092` on get; the value attributes
-return their stored/default value. `HY024` is a set-side value check. The mock
-and the three samples reproduce this table exactly.
+"The same errors on get" means the attributes that error on set (the seven
+trace/translation/cursor-library/enlistment ids, `AUTO_IPD`, and an unknown
+identifier) return the same `HYC00`/`HY092` on get; the value attributes
+(including `METADATA_ID`) return their stored/default value. `HY024` is a
+set-side value check. The mock and Java sample reproduce this table exactly as
+full backends; the reduced Rust and C# starters return `HYC00` for forwarded
+attributes (ADR 0015).
 
 ### Wire contract (ADR 0012)
 
@@ -646,7 +918,10 @@ changes for this slice.
 | `stmt_attr_forwarded_use_bookmarks_on` | `USE_BOOKMARKS` `SQL_UB_ON`, `SQL_UB_FIXED`, and `SQL_UB_VARIABLE` are `HYC00`; `SQL_UB_OFF` stores and reads back 0; an undefined value (99) is `HY024`. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_async_enable_on` | `ASYNC_ENABLE` on is `HYC00`; off stores and reads back 0. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_enable_auto_ipd_on` | `ENABLE_AUTO_IPD` 1 is `HYC00`; 0 stores and reads back 0. | none / portable | SDK + ABI |
-| `stmt_attr_forwarded_unsupported` | `METADATA_ID`, `MAX_LENGTH`, and `SIMULATE_CURSOR` are `HYC00` on set and get. | none / portable | SDK + ABI |
+| `stmt_attr_forwarded_unsupported` | `MAX_LENGTH` and `SIMULATE_CURSOR` are `HYC00` on set and get. | none / portable | SDK + ABI |
+| `stmt_attr_metadata_id_round_trip` | Default get is 0; set `SQL_TRUE` stores and get returns 1; set `SQL_FALSE` stores and get returns 0; the report lists `request set_attribute` and `request get_attribute`; the output is 4 bytes (`SQLUINTEGER`) and the upper 4 bytes of an `SQLULEN` buffer stay 0/unchanged. | none / portable | SDK + ABI + samples |
+| `stmt_attr_metadata_id_invalid_value` | A value other than 0/1 (for example 2 or -1) is `HY024` and leaves the stored value and the effective value unchanged. | none / portable | SDK + ABI + samples |
+| `stmt_attr_metadata_id_inherit_and_override` | A new statement inherits the connection value (default `SQL_FALSE`; connection `SQL_TRUE` makes the statement get return 1); a statement-level set overrides the connection (`SQL_FALSE` on a connection with `SQL_TRUE` reads 0; `SQL_TRUE` on a connection with `SQL_FALSE` reads 1); changing the connection afterwards is visible to a statement with no statement-level set and does not change an overridden statement. | none / portable | SDK + ABI + samples |
 | `stmt_attr_forwarded_param_bookmark` | The eight parameter-array/bookmark-pointer attributes are `HYC00` on set and get. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_invalid_discrete` | An out-of-set value for `NOSCAN`, `USE_BOOKMARKS` (an undefined value such as 99), `ASYNC_ENABLE`, or `ENABLE_AUTO_IPD` is `HY024`. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_unknown` | An unknown identifier is `HY092` on set and get. | none / portable | SDK + ABI |
@@ -672,7 +947,9 @@ changes for this slice.
 | `connect_attr_forwarded_async_enable` | Off stores and reads back; on is `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI |
 | `connect_attr_forwarded_disconnect_behavior` | `SQL_DRIVER_NOPROMPT` stores and reads back; the other defined modes are `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI |
 | `connect_attr_forwarded_auto_ipd` | Set is `HY092` (read-only); get is 0. | none / portable | SDK + ABI + samples |
-| `connect_attr_forwarded_unsupported` | `METADATA_ID` and the seven trace/trace-file/translation/cursor-library/enlistment ids are `HYC00` on set and get. | none / portable | SDK + ABI |
+| `connect_attr_forwarded_unsupported` | The seven trace/trace-file/translation/cursor-library/enlistment ids are `HYC00` on set and get. | none / portable | SDK + ABI |
+| `connect_attr_metadata_id_round_trip` | Default get is `SQL_FALSE` (0); set `SQL_TRUE` stores and get returns 1; set `SQL_FALSE` stores and get returns 0; the value persists before connect and after disconnect; values persist independently per connection; the report lists `request set_attribute` and `request get_attribute`; the output is 4 bytes (`SQLUINTEGER`). | none / portable | SDK + ABI + samples |
+| `connect_attr_metadata_id_invalid_value` | A value other than 0/1 (for example 2 or -1) is `HY024` and leaves the stored connection value unchanged. | none / portable | SDK + ABI + samples |
 | `connect_attr_forwarded_unknown` | An unknown identifier, `SQL_ATTR_QUERY_TIMEOUT` (0), and the other ODBC 2.x statement ids at connection scope are `HY092` on set and get. | none / portable | SDK + ABI |
 | `connect_attr_connection_dead_host_owned` | Get is `SQL_CD_FALSE` while connected and `SQL_CD_TRUE` on an allocated-but-unconnected DBC and after disconnect; set is `HY092`; neither adds a report line. | none / portable | SDK + ABI |
 | `connect_attr_forwarded_before_connect_and_after_disconnect` | Forwarded values set on the allocated DBC before `SQLDriverConnect` read back after `SQLDisconnect`; a second connection has an independent store. | none / portable | SDK + ABI |
@@ -689,6 +966,48 @@ unit tests — `samples/rust-sample/src/controller/connection_handler.rs`
 call no connection-attribute entrypoint. The reduced C# starter answers every
 forwarded attribute with `HYC00`, covered by
 `samples/csharp-sample/test/Backend/CsvBackendTests.cs::ForwardedAttributesAreHyc00`.
+For `SQL_ATTR_METADATA_ID`, the Java sample is a full backend (`samples` includes
+its `AttributePolicyTest`, `ConnectionPolicyTest`, and catalog tests); the Rust
+and C# starters keep their ADR 0015 `HYC00` gap.
+
+### Catalog functions (SQL_ATTR_METADATA_ID)
+
+These scenarios are direct-FFI/SDK + mock + Java-sample scenarios (no SQL
+Server capture, no `ScenarioDefinition`): `none / portable`. With effective
+`SQL_TRUE`, "matches" means the fixture's existing catalog rows are returned for
+the case-folded/trailing-space/quoted identifier, and `%`/`_` stay literal; with
+effective `SQL_FALSE` the same inputs keep the pattern/ordinary rules each
+catalog spec already states. "Null identifier" means a null pointer for any
+identifier argument other than the required table names (which are `HY009` in
+both modes); the sidecar returns `HY009`, not the host.
+
+| Scenario | Proves | Replay / portability | Test |
+|---|---|---|---|
+| `tables_metadata_id_true_identifier_semantics` | `SQLTables` under `SQL_TRUE`: uppercase, mixed-case, and trailing-space CatalogName/SchemaName/TableName match the fixture rows case-insensitively; a `"`-delimited literal matches case-sensitively; `%`/`_` in TableName are literal (no wildcard rows); `SQL_FALSE` keeps the pattern and case-sensitive rules. | none / portable | SDK + ABI + samples |
+| `tables_metadata_id_true_null_identifiers` | `SQLTables` under `SQL_TRUE`: null CatalogName (`SQL_CATALOG_NAME` returns `"Y"`), null SchemaName, or null TableName is `HY009`; a null `TableType` remains unconstrained and succeeds; under `SQL_FALSE` all three null names remain unconstrained. | none / portable | SDK + ABI + samples |
+| `tables_metadata_id_true_table_type_unaffected` | `SQLTables` under `SQL_TRUE`: `TableType` `"TABLE"`, null, and `SQL_ALL_TABLE_TYPES` filter the same rows as under `SQL_FALSE`; `TableType` is a value list, not identifier text. | none / portable | SDK + ABI + samples |
+| `tables_metadata_id_true_all_catalogs_literal` | Documented resolution: `SQLTables("%", "", "")` under `SQL_TRUE` treats `%` as a literal catalog identifier and returns `SQL_SUCCESS` with zero rows instead of the `SQL_ALL_CATALOGS` enumeration; the same call under `SQL_FALSE` still enumerates catalogs. | none / portable | SDK + ABI + samples |
+| `tables_metadata_id_schema_enumeration_false_only` | The sample Power BI schema-level enumeration (`(catalog, "", "")`) applies under `SQL_FALSE`; under `SQL_TRUE` the empty schema/table are empty identifiers and return zero rows. | none / portable | SDK + samples |
+| `columns_metadata_id_true_identifier_semantics` | `SQLColumns` under `SQL_TRUE`: all four names fold/case-insensitive/trailing-space/quoted-literal and `%`/`_` are literal in SchemaName/TableName/ColumnName; `SQL_FALSE` keeps CatalogName literal and the other three patterns. | none / portable | SDK + ABI + samples |
+| `columns_metadata_id_true_null_identifiers` | `SQLColumns` under `SQL_TRUE`: a null CatalogName, SchemaName, TableName, or ColumnName is `HY009`; under `SQL_FALSE` all four null filters are unconstrained. | none / portable | SDK + ABI + samples |
+| `primary_keys_metadata_id_true_identifier_semantics` | `SQLPrimaryKeys` under `SQL_TRUE`: all three names fold/case-insensitive/trailing-space/quoted-literal and `%`/`_` are literal; `SQL_FALSE` keeps its literal case-sensitive behavior. | none / portable | SDK + ABI + samples |
+| `primary_keys_metadata_id_true_null_identifiers` | `SQLPrimaryKeys` under `SQL_TRUE`: null CatalogName or SchemaName is `HY009`; null TableName stays `HY009` in both modes; under `SQL_FALSE` null CatalogName/SchemaName remain unconstrained. | none / portable | SDK + ABI + samples |
+| `foreign_keys_metadata_id_true_identifier_semantics` | `SQLForeignKeys` under `SQL_TRUE`: all six names fold/case-insensitive/trailing-space/quoted-literal and `%`/`_` are literal; `SQL_FALSE` keeps all six literal and case-sensitive. | none / portable | SDK + ABI + samples |
+| `foreign_keys_metadata_id_true_null_identifiers` | `SQLForeignKeys` under `SQL_TRUE`: a null in any of the six identifier arguments (including either table name) is `HY009`; under `SQL_FALSE` a single null table name keeps its mode-selector meaning and both null is `HY009`. | none / portable | SDK + ABI + samples |
+| `statistics_metadata_id_true_identifier_semantics` | `SQLStatistics` under `SQL_TRUE`: all three names fold/case-insensitive/trailing-space/quoted-literal and `%`/`_` are literal; `SQL_FALSE` keeps the literal rules. | none / portable | SDK + ABI + samples |
+| `statistics_metadata_id_true_null_identifiers` | `SQLStatistics` under `SQL_TRUE`: null CatalogName or SchemaName is `HY009`; null TableName stays `HY009` in both modes. | none / portable | SDK + ABI + samples |
+| `special_columns_metadata_id_true_identifier_semantics` | `SQLSpecialColumns` under `SQL_TRUE`: all three names fold/case-insensitive/trailing-space/quoted-literal and `%`/`_` are literal; `SQL_FALSE` keeps the literal rules; `IdentifierType`/`Scope`/`Nullable` are unaffected. | none / portable | SDK + ABI + samples |
+| `special_columns_metadata_id_true_null_identifiers` | `SQLSpecialColumns` under `SQL_TRUE`: null CatalogName or SchemaName is `HY009`; null TableName stays `HY009` in both modes; an invalid `IdentifierType` is still `HY097`. | none / portable | SDK + ABI + samples |
+| `procedures_metadata_id_true_identifier_semantics` | `SQLProcedures` under `SQL_TRUE`: all three names fold/case-insensitive/trailing-space/quoted-literal and `%`/`_` are literal in SchemaName/ProcName; `SQL_FALSE` keeps CatalogName ordinary and the other two patterns. | none / portable | SDK + ABI + samples |
+| `procedures_metadata_id_true_null_identifiers` | `SQLProcedures` under `SQL_TRUE`: null CatalogName, SchemaName, or ProcName is `HY009`; under `SQL_FALSE` all three are unconstrained. | none / portable | SDK + ABI + samples |
+| `procedure_columns_metadata_id_true_identifier_semantics` | `SQLProcedureColumns` under `SQL_TRUE`: all four names fold/case-insensitive/trailing-space/quoted-literal and `%`/`_` are literal; `SQL_FALSE` keeps CatalogName ordinary and the other three patterns. | none / portable | SDK + ABI + samples |
+| `procedure_columns_metadata_id_true_null_identifiers` | `SQLProcedureColumns` under `SQL_TRUE`: a null in any of the four names is `HY009`; under `SQL_FALSE` all four are unconstrained. | none / portable | SDK + ABI + samples |
+| `table_privileges_metadata_id_true_identifier_semantics` | `SQLTablePrivileges` under `SQL_TRUE`: all three names fold/case-insensitive/trailing-space/quoted-literal and `%`/`_` are literal; `SQL_FALSE` keeps CatalogName ordinary and the other two patterns. | none / portable | SDK + ABI + samples |
+| `table_privileges_metadata_id_true_null_identifiers` | `SQLTablePrivileges` under `SQL_TRUE`: null CatalogName, SchemaName, or TableName is `HY009`; under `SQL_FALSE` all three are unconstrained. | none / portable | SDK + ABI + samples |
+| `column_privileges_metadata_id_true_identifier_semantics` | `SQLColumnPrivileges` under `SQL_TRUE`: all four names fold/case-insensitive/trailing-space/quoted-literal and `%`/`_` are literal in ColumnName; `SQL_FALSE` keeps CatalogName/SchemaName/TableName ordinary and ColumnName a pattern. | none / portable | SDK + ABI + samples |
+| `column_privileges_metadata_id_true_null_identifiers` | `SQLColumnPrivileges` under `SQL_TRUE`: null CatalogName, SchemaName, or ColumnName is `HY009`; null TableName stays `HY009` in both modes. | none / portable | SDK + ABI + samples |
+| `metadata_id_scope_inherit_and_override_in_catalog` | A catalog call uses the connection-level `SQL_TRUE` on a statement that has no statement-level set; a statement-level `SQL_FALSE` overrides it and returns the `SQL_FALSE` pattern rows; a statement-level `SQL_TRUE` overrides a `SQL_FALSE` connection; changing the connection does not change an overridden statement. | none / portable | SDK + ABI + samples |
+| `wide_metadata_id_true_identifier_semantics` | Representative wide forms (`SQLTablesW`, `SQLColumnsW`, `SQLPrimaryKeysW`) under `SQL_TRUE`: UTF-16LE identifiers use the same sidecar folding/quoted/`%`-literal rules and null identifier `HY009`; the host does not normalize wide text. | none / portable | ABI + samples |
 
 ## Expected outcomes
 
@@ -726,8 +1045,14 @@ forwarded attribute with `HYC00`, covered by
 | `SQLSetStmtAttr(KEYSET_SIZE, -1)` | `SQL_ERROR` | `HY024` | return, sql_state; stored value unchanged |
 | `SQLSetStmtAttr(ENABLE_AUTO_IPD, 1)` | `SQL_ERROR` | `HYC00` | return, sql_state |
 | `SQLGetStmtAttr(ENABLE_AUTO_IPD)` | `SQL_SUCCESS` | — | return, value 0 |
-| `SQLSetStmtAttr(METADATA_ID / MAX_LENGTH / SIMULATE_CURSOR, any)` | `SQL_ERROR` | `HYC00` | return, sql_state |
-| `SQLGetStmtAttr(METADATA_ID / MAX_LENGTH / SIMULATE_CURSOR)` | `SQL_ERROR` | `HYC00` | return, sql_state |
+| `SQLSetStmtAttr(MAX_LENGTH / SIMULATE_CURSOR, any)` | `SQL_ERROR` | `HYC00` | return, sql_state |
+| `SQLGetStmtAttr(MAX_LENGTH / SIMULATE_CURSOR)` | `SQL_ERROR` | `HYC00` | return, sql_state |
+| `SQLGetStmtAttr(METADATA_ID)` (default) | `SQL_SUCCESS` | — | return, value 0; report has `request get_attribute` |
+| `SQLSetStmtAttr(METADATA_ID, SQL_TRUE)` / `SQLGetStmtAttr(METADATA_ID)` | `SQL_SUCCESS` | — | return, value 1; report has `request set_attribute` and `request get_attribute` |
+| `SQLSetStmtAttr(METADATA_ID, 2 / -1)` | `SQL_ERROR` | `HY024` | return, sql_state; stored value and get unchanged |
+| `SQLGetStmtAttr(METADATA_ID)` with connection `SQL_TRUE`, no statement set | `SQL_SUCCESS` | — | return, effective value 1 |
+| `SQLGetStmtAttr(METADATA_ID)` after statement `SQL_FALSE` over connection `SQL_TRUE` | `SQL_SUCCESS` | — | return, effective value 0 |
+| `SQLGetStmtAttr(METADATA_ID)` after statement `SQL_TRUE` over connection `SQL_FALSE` | `SQL_SUCCESS` | — | return, effective value 1 |
 | `SQLSetStmtAttr(param/bookmark attribute, any)` | `SQL_ERROR` | `HYC00` | return, sql_state |
 | `SQLGetStmtAttr(param/bookmark attribute)` | `SQL_ERROR` | `HYC00` | return, sql_state |
 | `SQLSetStmtAttr(NOSCAN, 2)` (invalid discrete value) | `SQL_ERROR` | `HY024` | return, sql_state |
@@ -740,6 +1065,16 @@ forwarded attribute with `HYC00`, covered by
 | mock `set-attribute-fail`, `SQLSetStmtAttr(NOSCAN, ON)` | `SQL_ERROR` | `HY000` (mock `MOCK_SIDECAR_SQLSTATE`) | return, sql_state, mock message |
 | mock `get-attribute-fail`, `SQLGetStmtAttr(NOSCAN)` | `SQL_ERROR` | `HY000` | return, sql_state, mock message |
 | forwarded call after the sidecar exits | `SQL_ERROR` | `08S01` | return, sql_state |
+| `SQL_TRUE` + catalog call with uppercase/trailing-space/quoted identifier | `SQL_SUCCESS` | — | the same fixture rows as the base case (nondelimited case-insensitive; delimited literal) |
+| `SQL_TRUE` + catalog pattern text (`%`/`_`) in an identifier argument | `SQL_SUCCESS` | — | zero rows for `%`/`_` when no fixture name contains it; literal match when one does |
+| `SQL_FALSE` + the same pattern/uppercase inputs | `SQL_SUCCESS` | — | the existing pattern/ordinary rows (case-sensitive literal; `%`/`_` wildcards) |
+| `SQL_TRUE` + null identifier argument (every identifier, `CatalogName` via `SQL_CATALOG_NAME`=`"Y"`) | `SQL_ERROR` | `HY009` | return, sql_state (sidecar) |
+| `SQL_TRUE` + null required table name (`PrimaryKeys`/`Statistics`/`SpecialColumns`/`ColumnPrivileges` `TableName`; `ForeignKeys` either/both table) | `SQL_ERROR` | `HY009` | return, sql_state |
+| `SQL_TRUE` + null `TableType` in `SQLTables` | `SQL_SUCCESS` | — | unconstrained table-type rows (value list unaffected) |
+| `SQL_TRUE` + `SQLTables("%", "", "")` | `SQL_SUCCESS` | — | zero rows (literal `%`; documented resolution), not the catalog enumeration |
+| `SQL_FALSE` + `SQLTables("%", "", "")` | `SQL_SUCCESS` | — | the `SQL_ALL_CATALOGS` catalog enumeration rows |
+| connection `SQL_TRUE` + statement with no override catalog call | `SQL_SUCCESS` | — | `SQL_TRUE` identifier rows |
+| connection `SQL_TRUE` + statement `SQL_FALSE` catalog call | `SQL_SUCCESS` | — | `SQL_FALSE` pattern/ordinary rows |
 | `SQLGetConnectAttr(ACCESS_MODE)` (default) | `SQL_SUCCESS` | — | return, value `SQL_MODE_READ_WRITE` |
 | `SQLSetConnectAttr(ACCESS_MODE, SQL_MODE_READ_ONLY)` and get | `SQL_SUCCESS` | — | return, value 1; report has `request set_attribute` and `request get_attribute` |
 | `SQLSetConnectAttr(ACCESS_MODE, 99)` | `SQL_ERROR` | `HY024` | return, sql_state |
@@ -762,7 +1097,10 @@ forwarded attribute with `HYC00`, covered by
 | `SQLSetConnectAttr(DISCONNECT_BEHAVIOR, SQL_DRIVER_PROMPT)` | `SQL_ERROR` | `HYC00` | return, sql_state |
 | `SQLSetConnectAttr(AUTO_IPD, 0)` | `SQL_ERROR` | `HY092` | return, sql_state |
 | `SQLGetConnectAttr(AUTO_IPD)` | `SQL_SUCCESS` | — | return, value 0 |
-| `SQLSetConnectAttr(METADATA_ID, 1)` / `SQLGetConnectAttr(METADATA_ID)` | `SQL_ERROR` | `HYC00` | return, sql_state |
+| `SQLGetConnectAttr(METADATA_ID)` (default) | `SQL_SUCCESS` | — | return, value 0; report has `request get_attribute` |
+| `SQLSetConnectAttr(METADATA_ID, 1)` / `SQLGetConnectAttr(METADATA_ID)` | `SQL_SUCCESS` | — | return, value 1; report has `request set_attribute` and `request get_attribute` |
+| `SQLSetConnectAttr(METADATA_ID, 2 / -1)` | `SQL_ERROR` | `HY024` | return, sql_state; stored value unchanged |
+| `SQLSetConnectAttr(METADATA_ID, 1)` before connect / get after disconnect | `SQL_SUCCESS` | — | return, value 1 (stored per connection) |
 | `SQLSetConnectAttr(trace/trace-file/translation/cursor-library/enlistment, any)` / get | `SQL_ERROR` | `HYC00` | return, sql_state |
 | `SQLSetConnectAttr(unknown)` / `SQLGetConnectAttr(unknown)` | `SQL_ERROR` | `HY092` | return, sql_state |
 | `SQLSetConnectAttr(QUERY_TIMEOUT, 5)` at connection scope | `SQL_ERROR` | `HY092` | return, sql_state |
@@ -807,6 +1145,22 @@ forwarded attribute with `HYC00`, covered by
   ABI tests below. `SQL_ATTR_KEYSET_SIZE` is now host-owned, so it adds no
   forwarding scenario or report-line requirement; this spec adds no
   `REQUIRED_SCENARIOS` entry and changes no baseline.
+- `SQL_ATTR_METADATA_ID` outcomes: every new scenario in the statement,
+  connection, and catalog tables above (`stmt_attr_metadata_id_round_trip`,
+  `stmt_attr_metadata_id_invalid_value`,
+  `stmt_attr_metadata_id_inherit_and_override`,
+  `connect_attr_metadata_id_round_trip`,
+  `connect_attr_metadata_id_invalid_value`, the per-function
+  `*_metadata_id_true_identifier_semantics` and
+  `*_metadata_id_true_null_identifiers` rows, the `tables_metadata_id_true_*`
+  rows, `metadata_id_scope_inherit_and_override_in_catalog`, and
+  `wide_metadata_id_true_identifier_semantics`) is `replay: none` /
+  `portability: portable`, is not replayed by `--replay`, and is not pending.
+  They are pinned by the SDK/mock tests, ABI tests, and Java-sample tests named
+  below. The existing captured catalog scenarios never set the attribute and
+  remain golden green under the `SQL_FALSE` default; no `REQUIRED_SCENARIOS`,
+  `SUPPORTED_CALLS`, `KNOWN_CALLS`, or baseline JSON entry changes for this
+  slice.
 - Assertions: `step_matches` over return, SQLSTATE, and the recorded `result`
   values for the captured scenarios; direct `assert_eq!` and
   `expect_sqlstate` for the host/ABI rows, plus `SidecarConfig::reported()` for
@@ -891,6 +1245,48 @@ forwarded attribute with `HYC00`, covered by
   store and send no frame; `SQL_ATTR_CONNECTION_DEAD` on set is `HY092`
   (read-only), which is reference-explicit.
 
+### SQL_ATTR_METADATA_ID
+
+- **The reference states no precedence or inheritance rule.** The fetched
+  SQLSetStmtAttr and SQLSetConnectAttr pages say only that the attribute "can
+  also be set on the connection level" / "can also be set on the statement
+  level" and "can be set at either the connection level or the statement
+  level". The flex rule (statement override, otherwise connection inheritance,
+  otherwise `SQL_FALSE`, with the statement get reporting the effective value)
+  is the architect's planned resolution, not a quoted reference sentence; no
+  capture is an oracle. It is a documented flex decision, not a deviation from
+  an explicit reference rule.
+- **`HY009` covers every identifier argument.** Each of the ten catalog pages
+  lists `HY009` for a null identifier argument under `SQL_TRUE` (`CatalogName`
+  conditioned on `SQL_CATALOG_NAME` returning support; flex returns `"Y"`), and
+  the `Arguments in Catalog Functions` / `Identifier Arguments` pages state the
+  unconditional null-pointer rule. The required table names stay `HY009` in
+  both modes (`SQLPrimaryKeys`, `SQLStatistics`, `SQLSpecialColumns`,
+  `SQLColumnPrivileges` `TableName`; `SQLForeignKeys` both table names null,
+  with a single null table a mode selector only under `SQL_FALSE`). There is no
+  contradiction to defer.
+- **`SQL_ALL_*` interaction is genuinely ambiguous** and is recorded in
+  `docs/deferred/open.md` (`DEF-2026-12-23-sql-attr-metadata-id-all-special-values`):
+  the reference states the `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS`/
+  `SQL_ALL_TABLE_TYPES` special semantics without saying whether `SQL_TRUE`
+  preserves them, while the identifier rule makes `%` literal. Flex resolves it
+  as documented in "SQL_ATTR_METADATA_ID semantics": `%` in a `SQL_TRUE`
+  identifier argument is literal (so `("%", "", "")` does not enumerate under
+  `SQL_TRUE`), and the `TableType` value list is unaffected.
+- **The two-scope width wording differs in the reference itself**: the
+  statement page says `SQLULEN`, the connection page says `SQLUINTEGER`; the
+  `SQLGetStmtAttr` argument rule permits writing only the lower 32 bits, so the
+  host writes 4 bytes at both scopes. No deviation.
+- **No new SQL Server capture is required or added.** The attribute values and
+  identifier behavior are reference-explicit and driver-defined; the baseline
+  never sets the attribute, so the captures exercise the `SQL_FALSE` default
+  and are unaffected. The mock and Java sample are the forwarding/identifier
+  oracles; the reduced Rust/C# starters keep the ADR 0015 `HYC00` gap.
+- **Live sidecar vs sample wording history.** Earlier phase-0/4/5 catalog
+  specs said the attribute was rejected with `HYC00`; phase 5 implements it in
+  the sidecar and the full backends, so those statements now read as the
+  `SQL_FALSE` default / implemented rule (updated in this fixture slice).
+
 ## Conformance tests
 
 - `test-harness/tests/statement_attributes.rs::statement_attributes` (extended)
@@ -923,11 +1319,36 @@ forwarded attribute with `HYC00`, covered by
 - `test-harness/tests/statement_attributes.rs::statement_attributes_forwarded`
   (updated) — the forwarded policy table: `NOSCAN` round-trip; `USE_BOOKMARKS`
   `ON`/`FIXED`/`VARIABLE` `HYC00`; `ASYNC_ENABLE` on `HYC00`;
-  `ENABLE_AUTO_IPD` 1 `HYC00`; `METADATA_ID`/`MAX_LENGTH`/`SIMULATE_CURSOR`
-  `HYC00` on set and get; the eight parameter-array/bookmark-pointer attributes
-  `HYC00` on set and get; invalid discrete values `HY024`; unknown `HY092` on
-  set and get. The keyset-size assertions move out of this test to the
-  host-owned `statement_attributes` body.
+  `ENABLE_AUTO_IPD` 1 `HYC00`; `MAX_LENGTH`/`SIMULATE_CURSOR` `HYC00` on set
+  and get; the eight parameter-array/bookmark-pointer attributes `HYC00` on set
+  and get; invalid discrete values `HY024`; unknown `HY092` on set and get. The
+  keyset-size assertions move out of this test to the host-owned
+  `statement_attributes` body. `SQL_ATTR_METADATA_ID` moves out of the
+  `HYC00` group: default get 0, `SQL_TRUE`/`SQL_FALSE` round-trip and report
+  lines, invalid values (2, -1) `HY024` leaving the value unchanged, and the
+  4-byte output width.
+- `test-harness/tests/statement_attributes.rs::statement_attributes_metadata_id_scope`
+  (new) — statement/connection inheritance and override in both directions
+  (`stmt_attr_metadata_id_inherit_and_override`), via `SQLGetStmtAttr` and
+  `SQLGetConnectAttr`, including a connection change after a statement-level
+  override and after no override.
+- `test-harness/tests/connection_attributes.rs` metadata-id cases (extended) —
+  default `SQL_FALSE`, set/get `1`/`0`, invalid `HY024`, per-connection
+  independence, pre-connect/post-disconnect persistence, and report lines;
+  the old `HYC00` assertions for `METADATA_ID` are replaced.
+- `test-harness/tests/statement_{tables,columns,foreign_keys,statistics,procedures,procedure_columns,table_privileges,column_privileges}.rs`
+  and the special-columns/primary-keys mock tests (extended or new cases) —
+  the 25 catalog scenarios in the "Catalog functions (SQL_ATTR_METADATA_ID)"
+  table: each function's identifier semantics under `SQL_TRUE` (folding,
+  trailing spaces, quoted literal, `%`/`_` literal), null identifier `HY009`
+  under `SQL_TRUE`, and the `SQL_FALSE` unchanged behavior; `SQLTables`
+  additionally covers `TableType` unaffected, the `SQL_ALL_CATALOGS` literal
+  resolution, and the schema-enumeration-only-under-`SQL_FALSE` rule. The mock
+  sidecar implements the per-statement/per-connection store and resolves it in
+  each catalog handler; the handler unit tests in
+  `test-harness/src/bin/mock_sidecar/handlers/attributes.rs` pin the store
+  policy (default, 0/1, `HY024`, scope resolution) and the catalog handler
+  tests pin identifier normalization and null checks.
 - `test-harness/tests/statement_attributes.rs::statement_attributes_forwarded_are_reported`
   (new) — `MOCK_SIDECAR_REPORT` contains `request set_attribute` and
   `request get_attribute` for a `NOSCAN` round-trip, and no such line for a
@@ -1006,6 +1427,32 @@ forwarded attribute with `HYC00`, covered by
   `set-attribute-fail`/`get-attribute-fail` mapping, and the transport
   failure. The old "host-local and unchanged" assertions are updated to the
   split.
+- ABI `SQL_ATTR_METADATA_ID` parity: `sdk/abi-tests/tests/statement_attributes.rs::attributes_through_the_dll`
+  and `sdk/abi-tests/tests/connect.rs::connection_attributes_through_the_dll`
+  (updated) replace the `HYC00` assertions with the 0/1 round-trip, `HY024`,
+  effective-value inheritance/override, and 4-byte output assertions; the
+  catalog ABI tests (`tables_through_the_dll`, `columns_through_the_dll`,
+  `primary_keys_through_the_dll`, `foreign_keys_through_the_dll`,
+  `statistics_through_the_dll`, `special_columns_through_the_dll`,
+  `procedures_through_the_dll`, `procedure_columns_through_the_dll`,
+  `table_privileges_through_the_dll`, `column_privileges_through_the_dll`, and
+  the representative wide-form ABI tests) add the `SQL_TRUE` identifier and
+  null-identifier `HY009` cases through the real DLL.
+- Java sample full backend (updated/new):
+  `samples/java-sample/src/test/java/dev/flexconnect/odbc/controller/AttributePolicyTest.java`
+  and `ConnectionPolicyTest.java` replace the `METADATA_ID` `HYC00` expectations
+  with the 0/1 store, `HY024`, and effective-value policy;
+  `samples/java-sample/src/test/java/dev/flexconnect/odbc/backend/CatalogMetadataIdTest.java`
+  (new) covers identifier normalization/quoted/literal-wildcard/null `HY009`,
+  `SQLTables` `TableType`/enumeration/schema-enumeration rules, and
+  scope inheritance/override through the Java catalog model (`TableCatalog`,
+  `ColumnCatalog`, `PrimaryKeyCatalog`, `ForeignKeyCatalog`,
+  `StatisticsCatalog`, `SpecialColumnsCatalog`, `ProceduresCatalog`,
+  `ProcedureColumnsCatalog`, `TablePrivilegesCatalog`,
+  `ColumnPrivilegesCatalog`, and the corresponding filter classes).
+  `WireBackend.java` resolves the stored attribute for each catalog request.
+  The Rust and C# starters keep `HYC00` for forwarded attributes and catalog
+  calls (ADR 0015).
 - `sdk/src/odbc/attributes.rs` unit tests pin the host-owned tables and the
   output widths. Statement lifetime unit tests: extend
   `statement_max_rows_is_stored_and_negative_is_rejected` with the
@@ -1059,3 +1506,11 @@ forwarded attribute with `HYC00`, covered by
   `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)`. The wire messages and the
   substitution policy are unchanged; only ownership and the `01S02` lifetime
   move host-side.
+- `SQL_ATTR_METADATA_ID` is implemented (no longer deferred): statement and
+  connection store, effective-value resolution, `HY024`, and identifier
+  semantics in the sidecar and the Java sample (the mock is the SDK backend).
+  The only open item is the reference ambiguity for the `SQL_ALL_*` special
+  values under `SQL_TRUE`, recorded as
+  `DEF-2026-12-23-sql-attr-metadata-id-all-special-values` in
+  `docs/deferred/open.md`; no driver behavior or capture is blocked on it. The
+  other `HYC00` attributes remain deferred as listed above.

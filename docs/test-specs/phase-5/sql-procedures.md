@@ -8,7 +8,7 @@
 - [Arguments in Catalog Functions](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/arguments-in-catalog-functions?view=sql-server-ver17)
   — `SQL_ATTR_METADATA_ID` `SQL_FALSE` (the default) makes `CatalogName` an
   ordinary literal argument and `SchemaName`/`ProcName` pattern value
-  arguments.
+  arguments; `SQL_TRUE` makes all three identifiers.
 - `um/sql.h` and `um/sqlext.h` (Windows SDK 10.0.26100.0) — `SQL_NTS` (-3) and
   the ANSI entrypoint signature.
 
@@ -175,9 +175,17 @@ no scenario matches `result` and the fixture never pins a row value.
 - `SchemaName` and `ProcName` are **string search patterns**; a null pointer
   leaves that dimension unconstrained and `""` matches only the empty name.
   `%` matches any string and `_` matches one character.
-- `SQL_ATTR_METADATA_ID` is not implemented and its default `SQL_FALSE` makes
-  the names ordinary arguments, so the reference's `HY009` (which requires
-  `SQL_TRUE`) does not apply here. All three names may be null.
+- `SQL_ATTR_METADATA_ID` is supported at statement and connection scope (phase
+  5; `docs/test-specs/phase-5/sql-attributes.md`); the captured scenarios leave
+  it at its `SQL_FALSE` default (the sidecar resolves statement setting, else
+  connection setting, else `SQL_FALSE`), so the names are ordinary arguments
+  and all three may be null. Under effective `SQL_TRUE`, all three are
+  identifiers: a null pointer is `HY009` (`CatalogName` included because
+  `SQL_CATALOG_NAME` returns `"Y"`), nondelimited text is folded uppercase
+  with trailing spaces removed and case-insensitive matching, a `"`-delimited
+  string is literal between the delimiters, and `%`/`_` are literal. The
+  identifier scenarios are `procedures_metadata_id_true_*` in the phase-5
+  attribute spec — no capture.
 - A negative name length other than `SQL_NTS` with a non-null name is
   `HY090` (DM).
 - An open cursor is `SQL_ERROR`/`24000` checked before any state change; the
@@ -198,8 +206,9 @@ columns beyond column 8.
 
 - A negative name length other than `SQL_NTS` with a non-null name is
   `HY090` (reference DM).
-- All three filters may be null; `HY009` does not apply because
-  `SQL_ATTR_METADATA_ID` is not implemented.
+- Under the baseline's effective `SQL_FALSE`, all three filters may be null;
+  under effective `SQL_TRUE` the sidecar answers a null identifier with
+  `HY009` (`procedures_metadata_id_true_null_identifiers`).
 - An open cursor is `SQL_ERROR`/`24000` checked before any state change; the
   open cursor is not replaced or closed.
 - A successful call installs the reply's `Result`/`Page` and opens a cursor,

@@ -199,11 +199,13 @@ The following table lists the columns in the result set. Additional columns beyo
 - **Empty string for catalog/schema.** "an empty string ("") denotes those
   tables that do not have catalogs" (the catalog paragraphs) and the analogous
   sentence for the schema paragraphs.
-- **`SQL_ATTR_METADATA_ID` is not implemented.** "If it is SQL_FALSE,
-  *PKCatalogName* is an ordinary argument; it is treated literally, and its
-  case is significant" (the same for all six names). The default is
-  `SQL_FALSE`. The host answers a non-default `SQL_ATTR_METADATA_ID` with
-  `HYC00`, so the `SQL_TRUE` `HY009` paths cannot be reached.
+- **`SQL_ATTR_METADATA_ID` is implemented** at statement and connection scope
+  (phase 5; `docs/test-specs/phase-5/sql-attributes.md`), default `SQL_FALSE`.
+  "If it is SQL_FALSE, *PKCatalogName* is an ordinary argument; it is treated
+  literally, and its case is significant" (the same for all six names). Under
+  effective `SQL_TRUE` (resolved by the sidecar: statement setting, else
+  connection setting, else `SQL_FALSE`) all six are identifiers and any null
+  pointer is `HY009`.
 - **Both table names are required.** The `HY009` row: "(DM) The arguments
   *PKTableName* and *FKTableName* were both null pointers." A single null table
   selects one of the first two modes; Comments: "If both ... This should be one
@@ -353,15 +355,19 @@ observable**; what is observable is:
 - A single null table (the other present) is legal and selects the first or
   second mode; it is not `HY009`.
 
-### 5. `HY009`: the both-null table rule is reachable; metadata-id paths are not
+### 5. `HY009`: the both-null table rule and the `SQL_TRUE` identifier clauses
 
 `HY009` is **produced by this host** when `PKTableName` and `FKTableName` are
 both null pointers, matching the reference's first `HY009` clause and the ANSI
 capture (`sql_foreign_keys_both_null`,
-`sql_foreign_keys_null_vs_empty`). The two `SQL_ATTR_METADATA_ID == SQL_TRUE`
-`HY009` paths (a null catalog/schema/table) remain unreachable: this host's
-`SQLSetStmtAttr` answers a non-default `SQL_ATTR_METADATA_ID` with `HYC00`, so
-the attribute can never be `TRUE`. The wide form mirrors ANSI.
+`sql_foreign_keys_null_vs_empty`). `SQL_ATTR_METADATA_ID` is implemented at
+statement and connection scope (phase 5; the sidecar resolves statement
+setting, else connection setting, else `SQL_FALSE`). Under effective
+`SQL_TRUE` all six names are identifiers and any null pointer — a catalog,
+schema, or either table name, including a single null table — is `HY009`;
+under `SQL_FALSE` a single null table is the mode selector. The `SQL_TRUE`
+paths are reference-derived phase-5 scenarios (`foreign_keys_metadata_id_true_*`,
+`wide_metadata_id_true_identifier_semantics`), and the wide form mirrors ANSI.
 
 The phase-4 capture classified `HY009` as `flex/dm` because the SQL Server
 Driver Manager screened the null pair before the driver; the direct-FFI wide
@@ -470,9 +476,11 @@ The null/empty distinction is the protobuf field presence.
   mapping.
 - **Not produced:** `01000`, `01004`, `40001`, `40003`, `HY001`, `HY008`,
   `HY010`, `HY013`, `HY117`, `HYC00`, `HYT01`, `IM001`, `IM017`, and `IM018` —
-  no async, cancel, suspended-transaction, metadata-id, or catalog-unsupported
-  path exists in this host-local/sidecar-backed slice. `SQL_STILL_EXECUTING` (a
-  return code, not a SQLSTATE) is likewise never returned.
+  no async, cancel, suspended-transaction, or catalog-unsupported path exists
+  in this host-local/sidecar-backed slice, and the fixture never sets
+  `SQL_ATTR_METADATA_ID`, so the `SQL_TRUE` identifier path is the phase-5
+  scenario rather than a wide row here. `SQL_STILL_EXECUTING` (a return code,
+  not a SQLSTATE) is likewise never returned.
 
 ## Scenarios
 
@@ -855,8 +863,9 @@ brief.
   the row (DM) and the phase-4 capture shows the Driver Manager producing it
   (`flex/dm`); the direct-FFI wide test calls the DLL, so the host produces the
   same `SQL_ERROR`/`HY009` (the same producer difference already documented
-  for `HY090`). The two `SQL_ATTR_METADATA_ID == SQL_TRUE` null-pointer `HY009`
-  paths are unreachable because this host rejects that attribute with `HYC00`.
+  for `HY090`). The `SQL_ATTR_METADATA_ID == SQL_TRUE` null-identifier `HY009`
+  paths are reference-derived phase-5 scenarios (the attribute is implemented;
+  this wide fixture leaves it at the `SQL_FALSE` default).
 - **Read order pins `HY090` ahead of `HY009`.** The landed ANSI host reads all
   six filters before the both-table-null check, so a non-null name with a
   negative length and two null tables is `HY090`. The reference does not

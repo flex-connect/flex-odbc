@@ -222,10 +222,11 @@ Columns returned for column type SQL\_ROWVER are useful for applications that ne
 - **Empty string for catalog/schema.** "an empty string ("") denotes those
   tables that do not have catalogs" (`CatalogName`), and the analogous sentence
   for `SchemaName`.
-- **`SQL_ATTR_METADATA_ID` is not implemented.** "If it is SQL\_FALSE,
-  *CatalogName* is an ordinary argument; it is treated literally, and its case
-  is significant" (the same for `SchemaName`/`TableName`). The default is
-  `SQL_FALSE`.
+- **`SQL_ATTR_METADATA_ID` is implemented** at statement and connection scope
+  (phase 5; `docs/test-specs/phase-5/sql-attributes.md`), default `SQL_FALSE`.
+  "If it is SQL\_FALSE, *CatalogName* is an ordinary argument; it is treated
+  literally, and its case is significant" (the same for
+  `SchemaName`/`TableName`); under `SQL_TRUE` all three are identifiers.
 - **`IdentifierType`.** `SQL_BEST_ROWID` (1) or `SQL_ROWVER` (2); an invalid
   value is `HY097` (DM).
 - **`Scope`.** `SQL_SCOPE_CURROW` (0), `SQL_SCOPE_TRANSACTION` (1), or
@@ -381,11 +382,15 @@ observable**; what is observable is:
 
 `HY009` is **produced by this host** for a null `TableName`, matching the
 reference's "The *TableName* argument was a null pointer" row and the ANSI
-capture (`sql_special_columns_null_table`). The two
-`SQL_ATTR_METADATA_ID == SQL_TRUE` `HY009` paths (a null
-`CatalogName`/`SchemaName`) remain unreachable: this host's `SQLSetStmtAttr`
-answers a non-default `SQL_ATTR_METADATA_ID` with `HYC00`, so the attribute can
-never be `TRUE`. The wide form mirrors ANSI.
+capture (`sql_special_columns_null_table`). `SQL_ATTR_METADATA_ID` is
+implemented at statement and connection scope (phase 5; the sidecar resolves
+statement setting, else connection setting, else `SQL_FALSE`), so under
+effective `SQL_TRUE` all three names are identifiers and a null
+`CatalogName`/`SchemaName` is also `HY009` (`CatalogName` included because
+`SQL_CATALOG_NAME` returns `"Y"`). Those paths are reference-derived phase-5
+scenarios (`special_columns_metadata_id_true_*`,
+`wide_metadata_id_true_identifier_semantics`); this wide fixture keeps the
+captured `SQL_FALSE` default, and the wide form mirrors ANSI.
 
 `HY097` is marked (DM) in the reference, and the ANSI host deliberately
 reproduces it for direct-FFI callers by rejecting an `IdentifierType` other
@@ -525,9 +530,10 @@ unchanged.
   `01000`, `01004`, `40001`, `40003`, `HY001`, `HY008`, `HY010` (by this call;
   a following `SQLExecute` can be `HY010`), `HY013`, `HY098`, `HY099`,
   `HY117`, `HYC00`, `HYT01`, `IM001`, `IM017`, and `IM018` — no async, cancel,
-  suspended-transaction, metadata-id, catalog-unsupported, or
-  scope/nullability-validation path exists in this host-local/sidecar-backed
-  slice. A sidecar can still supply any of these in its operation reply and the
+  suspended-transaction, catalog-unsupported, or scope/nullability-validation
+  path exists in this host-local/sidecar-backed slice, and the fixture never
+  sets `SQL_ATTR_METADATA_ID` (the `SQL_TRUE` identifier path is the phase-5
+  scenario, not a wide row here). A sidecar can still supply any of these in its operation reply and the
   host maps it through; `HYT00` is reachable through the `special-columns-fail`
   mode. `SQL_STILL_EXECUTING` (a return code, not a SQLSTATE) is never
   returned.
@@ -967,9 +973,10 @@ this PR corrects them while adding the wide form.
   the `TableName` null row and `HY097` as (DM), and the phase-5 capture shows
   the Driver Manager producing them; the direct-FFI wide test calls the DLL, so
   the host produces the same `SQL_ERROR`/`HY009` and `SQL_ERROR`/`HY097` (the
-  same producer difference already documented for `HY090`). The two
+  same producer difference already documented for `HY090`). The
   `SQL_ATTR_METADATA_ID == SQL_TRUE` null catalog/schema `HY009` paths are
-  unreachable because this host rejects that attribute with `HYC00`.
+  reference-derived phase-5 scenarios (the attribute is implemented; this wide
+  fixture leaves it at the `SQL_FALSE` default).
 - **`HY098`/`HY099` are not produced by this host.** The ANSI host forwards
   `Scope`/`Nullable` verbatim and validates neither; the wide form mirrors it.
   Both SQLSTATEs are (DM), so a direct-FFI call with an out-of-range option is

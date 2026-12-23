@@ -10,7 +10,8 @@
 - [Arguments in Catalog Functions](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/arguments-in-catalog-functions?view=sql-server-ver17)
   — `CatalogName` is a literal value argument (not a pattern); `SchemaName`,
   `TableName`, and `ColumnName` are pattern value arguments when
-  `SQL_ATTR_METADATA_ID` is `SQL_FALSE` (the default).
+  `SQL_ATTR_METADATA_ID` is `SQL_FALSE` (the default), and all four are
+  identifier arguments when it is `SQL_TRUE`.
 - [Pattern Value Arguments](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/pattern-value-arguments?view=sql-server-ver17)
   — `_` is one character, `%` is zero or more, the escape character is
   driver-specific, a null pointer is unconstrained (equivalent to `%`), and a
@@ -69,7 +70,8 @@ the same character family, so this is not a conflict.
 
 ### Filter semantics (reference-derived)
 
-- `CatalogName` is a value argument, not a pattern; it is treated literally
+- With effective `SQL_ATTR_METADATA_ID = SQL_FALSE` (the default),
+  `CatalogName` is a value argument, not a pattern; it is treated literally
   (and an empty string means tables that have no catalog).
 - `SchemaName`, `TableName`, and `ColumnName` are pattern value arguments.
   - A **null pointer** does not constrain the search; it is equivalent to `%`.
@@ -78,10 +80,17 @@ the same character family, so this is not a conflict.
   - `_` matches one character and `%` matches zero or more. The escape
     character comes from `SQL_SEARCH_PATTERN_ESCAPE` and is not captured in
     this slice.
-- `SQL_ATTR_METADATA_ID` is not implemented; its default `SQL_FALSE` makes the
-  arguments pattern/value arguments, not identifiers. The reference's `HY009`
-  for a required null argument under `SQL_TRUE` is therefore not reachable in
-  this slice.
+- `SQL_ATTR_METADATA_ID` is implemented at statement and connection scope
+  (phase 5; `docs/test-specs/phase-5/sql-attributes.md`). The baseline never
+  sets it, so the captured scenarios run with the effective `SQL_FALSE` default
+  above. Under effective `SQL_TRUE` (statement setting, else connection
+  setting, else `SQL_FALSE`), all four name arguments are identifiers: a null
+  pointer is `HY009` (`CatalogName` included because `SQL_CATALOG_NAME` returns
+  `"Y"`), nondelimited text has trailing spaces removed and is folded to
+  uppercase with case-insensitive matching, a `"`-delimited string is literal
+  between the delimiters, and `%`/`_` are literal characters. The identifier
+  scenarios are the phase-5 catalog table (`columns_metadata_id_true_*`) — no
+  new capture.
 - Every scenario leaves `CatalogName` and `SchemaName` NULL. The host forwards
   them verbatim and the backend applies them; non-null catalog/schema rows are
   server-specific and would never be matched, so no scenario varies them.
@@ -277,9 +286,10 @@ Captured values recorded for reference only (never matched):
   `HY117`, `HYC00`, `HYT00`, `HYT01`, `IM001`, `IM017`, and `IM018`. This slice
   exercises the cursor (`24000`), sequence (`HY010`), and handle paths.
   `HY090` (a negative length other than `SQL_NTS`) is DM-screened; `HY009` is
-  unreachable while `SQL_ATTR_METADATA_ID` defaults to `SQL_FALSE`; `HYC00`
-  (unsupported patterns/catalogs) is not exercised because the backend applies
-  the filters itself.
+  reachable under effective `SQL_ATTR_METADATA_ID = SQL_TRUE` (phase-5 catalog
+  scenarios) but the baseline leaves the attribute at its `SQL_FALSE` default;
+  `HYC00` (unsupported patterns/catalogs) is not exercised because the backend
+  applies the filters itself.
 - **ANSI only.** The result set is read through the ANSI entrypoints; wide
   (`SQL...W`) forms are Phase 5.
 
@@ -434,8 +444,9 @@ Per-scenario replay outcome:
   NULL-vs-empty distinction in the `get_columns` optional fields.
 - **`HY090` is DM-screened.** A negative name length other than `SQL_NTS` is
   rejected by the Driver Manager before the driver; no scenario captures it.
-  `HY009` is unreachable while `SQL_ATTR_METADATA_ID` is not implemented
-  (`SQL_FALSE` default). `HYC00` is not exercised because the backend applies
+  `HY009` belongs to effective `SQL_ATTR_METADATA_ID = SQL_TRUE` (phase-5
+  catalog scenarios); the captured baseline leaves the attribute at its
+  `SQL_FALSE` default. `HYC00` is not exercised because the backend applies
   the filters itself.
 - **No before-connect or after-disconnect scenarios.** A statement cannot be
   allocated before connect, and disconnect invalidates statements uniformly

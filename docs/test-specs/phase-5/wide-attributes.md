@@ -757,10 +757,10 @@ ANSI connection coverage in `sdk/abi-tests/tests/connect.rs`) unless noted.
 | `wide_attr_catalog_zero_buffer` | `BufferLength` 0 writes no text and still reports length 6. | none / portable | 10 |
 | `wide_attr_catalog_null_output` | A null `ValuePtr` writes no text but reports length 6. | none / portable | 11 |
 | `wide_attr_integer_ignores_buffer` | `SQLGetConnectAttrW(ACCESS_MODE)` with `BufferLength` -7 succeeds and writes the `SQLUINTEGER`; `SQLGetStmtAttrW(MAX_ROWS)` with -7 writes the `SQLULEN`. | none / portable | 12 |
-| `wide_attr_connection_errors` | The sidecar's `HY024` (bad `ACCESS_MODE`), `HYC00` (`METADATA_ID`, trace/translation), and `HY092` (unknown, read-only `AUTO_IPD`). | none / portable | 13 |
+| `wide_attr_connection_errors` | The sidecar's `HY024` (bad `ACCESS_MODE`, out-of-set `METADATA_ID` 2), `HYC00` (trace/translation), and `HY092` (unknown, read-only `AUTO_IPD`); `METADATA_ID` 0/1 stores and reads back at 4 bytes. | none / portable | 13 |
 | `wide_attr_connect_sidecar_failure` | With `MOCK_SIDECAR_MODE=set-attribute-fail`/`get-attribute-fail`, a host-legal connection set/get returns the mock's SQLSTATE and message, proving the host maps the reply instead of pre-checking (connection scope included). | none / portable | 13 |
 | `wide_attr_stmt_set_get` | `SQL_ATTR_MAX_ROWS` 3 round-trips; `ROW_ARRAY_SIZE` 0 is `HY024`, 2 stores and reads back 2; `QUERY_TIMEOUT` 5 stores and reads back 5. | none / portable | 14 |
-| `wide_attr_stmt_errors` | `HYC00` (`METADATA_ID`; forwarded per ADR 0012), `HY092` (unknown, read-only `ROW_NUMBER`). | none / portable | 14 |
+| `wide_attr_stmt_errors` | `HY024` (`METADATA_ID` 2), `HYC00` (forwarded trace/translation per ADR 0012), `HY092` (unknown, read-only `ROW_NUMBER`); `METADATA_ID` 0/1 round-trips, and a statement get returns the effective value (statement override, else connection, else `SQL_FALSE`). | none / portable | 14 |
 | `wide_attr_cursor_open_gates` | An open cursor makes the four cursor-shaping statement sets `24000` and a catalog set `24000`; the cursor is untouched; the gated sets send no frame. | none / portable | 15 |
 | `wide_attr_prepared_gate` | A prepared statement makes the four cursor-shaping sets `HY011`; `PACKET_SIZE` after connect is host `HY011` with no frame. | none / portable | 16 |
 | `wide_attr_ansi_parity` | The ASCII catalog round-trip and integer attributes are identical through the ANSI forms. | none / portable | 17 |
@@ -799,7 +799,8 @@ counts, per decision 1.
 | `SQLGetConnectAttrW` | `"abc"`, `BufferLength` 0 | `SQL_SUCCESS` | — | no text, `StringLengthPtr` 6 |
 | `SQLGetConnectAttrW` | `"abc"`, null `ValuePtr`, `BufferLength` 0 | `SQL_SUCCESS` | — | no text, `StringLengthPtr` 6 |
 | `SQLSetConnectAttrW` | `ACCESS_MODE` 99 | `SQL_ERROR` | `HY024` | unchanged |
-| `SQLSetConnectAttrW` | `METADATA_ID` `SQL_TRUE` | `SQL_ERROR` | `HYC00` | unchanged |
+| `SQLSetConnectAttrW` | `METADATA_ID` `SQL_TRUE` | `SQL_SUCCESS` | — | stored; reads back 1 at 4 bytes |
+| `SQLSetConnectAttrW` | `METADATA_ID` 2 | `SQL_ERROR` | `HY024` | unchanged |
 | `SQLSetConnectAttrW` | unknown `0x7FFF` | `SQL_ERROR` | `HY092` | unchanged |
 | `SQLSetConnectAttrW` | `AUTO_IPD` (read-only) | `SQL_ERROR` | `HY092` | unchanged |
 | `SQLSetConnectAttrW` | `PACKET_SIZE`, connected | `SQL_ERROR` | `HY011` | unchanged |
@@ -807,7 +808,8 @@ counts, per decision 1.
 | `SQLSetStmtAttrW` | `MAX_ROWS` 3 | `SQL_SUCCESS` | — | reads back `SQLULEN` 3 |
 | `SQLGetStmtAttrW` | `MAX_ROWS`, `BufferLength` -7 | `SQL_SUCCESS` | — | `SQLULEN` 3; `BufferLength` ignored |
 | `SQLSetStmtAttrW` | `QUERY_TIMEOUT` 5 | `SQL_SUCCESS` | — | reads back `SQLULEN` 5 |
-| `SQLSetStmtAttrW` | `METADATA_ID` 1 | `SQL_ERROR` | `HYC00` | unchanged (forwarded) |
+| `SQLSetStmtAttrW` | `METADATA_ID` 1 | `SQL_SUCCESS` | — | stored as the statement override; reads back 1 at 4 bytes |
+| `SQLSetStmtAttrW` | `METADATA_ID` 2 | `SQL_ERROR` | `HY024` | unchanged (forwarded) |
 | `SQLSetStmtAttrW` | unknown `0x7FFF` | `SQL_ERROR` | `HY092` | unchanged |
 | `SQLSetStmtAttrW` | `ROW_NUMBER` (read-only) | `SQL_ERROR` | `HY092` | unchanged |
 | `SQLSetStmtAttrW` | `ROW_ARRAY_SIZE` 0 | `SQL_ERROR` | `HY024` | unchanged |
@@ -875,10 +877,11 @@ Steps:
 12. **Integer ignores BufferLength.** `SQLGetConnectAttrW(ACCESS_MODE, ..., -7)`
     -> `SQL_SUCCESS`, `SQLUINTEGER` 1; `SQLGetStmtAttrW(MAX_ROWS, ..., -7)`
     -> `SQL_SUCCESS`, `SQLULEN` 3.
-13. **Connection policy errors and forwarding.** `HY024` (`ACCESS_MODE` 99),
-    `HYC00` (`METADATA_ID`, a trace id), `HY092` (unknown `0x7FFF`, `AUTO_IPD`
-    set); the report has `request set_attribute`/`request get_attribute` for a
-    connection round-trip. With `MOCK_SIDECAR_MODE=set-attribute-fail` and
+13. **Connection policy errors and forwarding.** `HY024` (`ACCESS_MODE` 99,
+    `METADATA_ID` 2), `HYC00` (a trace id), `HY092` (unknown `0x7FFF`,
+    `AUTO_IPD` set); `METADATA_ID` `SQL_TRUE` and `SQL_FALSE` store and read
+    back 1/0; the report has `request set_attribute`/`request get_attribute`
+    for a connection round-trip. With `MOCK_SIDECAR_MODE=set-attribute-fail` and
     `get-attribute-fail`, a host-legal `ACCESS_MODE` set/get returns the mock's
     SQLSTATE and message, proving the form forwards rather than pre-checks
     (the fault-mode rows are asserted in
@@ -886,7 +889,9 @@ Steps:
     the mapping path).
 14. **Statement set/get and errors.** `MAX_ROWS` 3 round-trip; `ROW_ARRAY_SIZE`
     0 -> `HY024`; 2 stores and reads back 2; `QUERY_TIMEOUT` 5 stores and reads
-    back 5; forwarded `METADATA_ID` 1 -> `HYC00`; unknown -> `HY092`;
+    back 5; forwarded `METADATA_ID` 1 stores and reads back 1, 2 -> `HY024`,
+    and with the connection set to 1 the statement get reports the connection
+    value until a statement set overrides it; unknown -> `HY092`;
     `ROW_NUMBER` set -> `HY092`.
 15. **Cursor-open gates.** `SQLExecDirect` a two-column select; then
     `SQLSetStmtAttrW(CURSOR_TYPE)` -> `24000` and

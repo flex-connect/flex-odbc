@@ -9,7 +9,7 @@
   ordering rule.
 - [Arguments in Catalog Functions](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/arguments-in-catalog-functions?view=sql-server-ver17)
   — `SQL_ATTR_METADATA_ID` `SQL_FALSE` (the default) makes these ordinary
-  argument values rather than identifiers.
+  argument values; `SQL_TRUE` makes all three identifier arguments.
 - `um/sql.h` and `um/sqlext.h` (Windows SDK 10.0.26100.0) — `SQL_NTS` (-3) and
   the ANSI entrypoint signature.
 
@@ -164,10 +164,11 @@ row value, row order, or a grant.
 
 ### Filter semantics
 
-`SQL_ATTR_METADATA_ID` is **not implemented** by the host (it is rejected with
-`HYC00`) and its default is `SQL_FALSE`; the baseline never sets it. All three
-names are therefore ordinary arguments, and the reference's `HY009` clauses —
-which apply only when `METADATA_ID` is `SQL_TRUE` — do not apply:
+`SQL_ATTR_METADATA_ID` is supported at statement and connection scope (phase
+5; `docs/test-specs/phase-5/sql-attributes.md`) and its default is `SQL_FALSE`;
+the baseline never sets it, so the captured scenarios use the default. Under
+the effective `SQL_FALSE` (statement setting, else connection setting, else
+`SQL_FALSE`) all three names are ordinary arguments:
 
 - `CatalogName` is a **literal value**, not a search pattern: `%` and `_` match
   themselves, and the call is unconstrained when the pointer is null.
@@ -178,6 +179,14 @@ which apply only when `METADATA_ID` is `SQL_TRUE` — do not apply:
   matches only the empty table name).
 - The filters are read left to right; a negative length other than `SQL_NTS`
   is `HY090`.
+
+Under effective `SQL_TRUE`, all three names are **identifier arguments**: a null
+pointer is `HY009` (`CatalogName` included because `SQL_CATALOG_NAME` returns
+`"Y"`), nondelimited text has trailing spaces removed and is folded uppercase
+with case-insensitive matching, a `"`-delimited string is literal between the
+delimiters, and `%`/`_` are literal. Those cases are reference-derived
+scenarios in `docs/test-specs/phase-5/sql-attributes.md`
+(`table_privileges_metadata_id_true_*`) — no capture.
 
 ### Result-set columns (reference)
 
@@ -201,8 +210,9 @@ additional columns beyond column 7.
   metadata/fetch read the catalog IRD/page.
 - A stale or disconnected handle is `SQL_INVALID_HANDLE` (D1); a null handle is
   DM-screened and never reaches the driver.
-- Since `METADATA_ID` is not implemented, there is no `HY009` argument case on
-  this path; the default-`SQL_FALSE` null-pointer behavior above is captured.
+- The captured path leaves the effective `SQL_ATTR_METADATA_ID` at
+  `SQL_FALSE`, so it has no `HY009` argument case; the null-identifier `HY009`
+  path is the sidecar's under effective `SQL_TRUE` (phase-5 scenarios).
 
 ### Implementation approach (the coder's contract)
 
@@ -374,11 +384,12 @@ Captured values recorded for reference only (never matched):
 
 ## Resolved decisions
 
-- **No `HY009` argument case.** `SQL_ATTR_METADATA_ID` is not implemented (the
-  host returns `HYC00` for it) and defaults to `SQL_FALSE`. The reference's
-  `HY009` clauses are conditional on `SQL_TRUE`, so a null `CatalogName`,
-  `SchemaName`, or `TableName` is unconstrained here. The all-null scenario is
-  the unfiltered list, and the capture confirms `SQL_SUCCESS`.
+- **No `HY009` argument case in the capture.** The captured scenarios leave
+  `SQL_ATTR_METADATA_ID` at its `SQL_FALSE` default, so a null `CatalogName`,
+  `SchemaName`, or `TableName` is unconstrained. The all-null scenario is the
+  unfiltered list, and the capture confirms `SQL_SUCCESS`. The reference's
+  `HY009` clauses are conditional on effective `SQL_TRUE` and are pinned by the
+  reference-derived phase-5 scenarios (`table_privileges_metadata_id_true_*`).
 - **Catalog literal vs schema/table patterns.** `%` in `CatalogName` is
   literal (empty result); `%`/`_` in `SchemaName`/`TableName` are wildcards.
   The capture confirms both.
@@ -496,8 +507,10 @@ Recompute counts from the tree; do not copy them from this brief.
 - **Rules and docs that carry the count / remaining list.**
   `.claude/rules/odbc-behavior.md`: add a `SQLTablePrivileges` bullet mirroring
   `SQLProcedures` (sidecar-backed; literal catalog and pattern schema/table;
-  null unconstrained and `""` distinct because `METADATA_ID` is `HYC00`/off;
-  the `HY090`; the `24000` gate; the 7 columns; prepared-state clearing); update
+  null unconstrained and `""` distinct under the default `METADATA_ID`
+  `SQL_FALSE`; identifier semantics and null `HY009` under `SQL_TRUE` per
+  `docs/test-specs/phase-5/sql-attributes.md`; the `HY090`; the `24000` gate;
+  the 7 columns; prepared-state clearing); update
   the `SQLGetFunctions` and `SQLTables` bullets. `docs/roadmap.md`: the Phase 5
   row adds ANSI `SQLTablePrivileges` and leaves `SQLTablePrivilegesW` on the
   remaining W-list. `docs/handoff.md`: adjust the "Not implemented" list and
@@ -510,8 +523,10 @@ Recompute counts from the tree; do not copy them from this brief.
 
 - **No reference/capture conflict.** The default-`SQL_FALSE` null behavior, the
   literal catalog, the schema/table patterns, the negative-length `HY090`, and
-  the open-cursor `24000` all agree between the reference and the capture.
-  `HY009` does not arise because `METADATA_ID` is never `SQL_TRUE`.
+  the open-cursor `24000` all agree between the reference and the capture. The
+  `SQL_TRUE` identifier and null-`HY009` clauses are reference-derived (no
+  capture; the baseline leaves the attribute at `SQL_FALSE`) and pinned by the
+  phase-5 scenarios.
 - **`HY090` is DM-produced but the tool records `origin` as `driver`.** The
   message is `[Microsoft][ODBC Driver Manager] ...` and the reference annotates
   it (DM); the origin heuristic labels any diagnostic attached to a valid
