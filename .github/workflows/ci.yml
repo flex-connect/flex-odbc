@@ -159,6 +159,7 @@ jobs:
               @('.\scripts\check-fixture-freeze.ps1', 'SelfTest'),
               @('.\scripts\pr-state.ps1', 'SelfTest'),
               @('.\scripts\build-dev-bundle.ps1', 'SelfTest'),
+              @('.\scripts\test-dev-bundle.ps1', 'SelfTest'),
               @('.\scripts\check-backlog.ps1', 'SelfTest'),
               @('.\scripts\backlog-consolidate.ps1', 'SelfTest'))) {
             $params = @{ $command[1] = $true }
