@@ -1757,8 +1757,6 @@ fn deferred_bound_output_warning_and_error_at_final_sql_param_data() {
 #[test]
 fn deferred_bound_output_absent_and_null_at_final_sql_param_data() {
     let _config = new_config();
-    let (env, dbc, stmt) = statement_with_env();
-    free_statement(env, dbc, stmt);
 
     // Absent record for parameter 2: SQL_NULL_DATA and untouched buffer.
     let env_absent = alloc_env();
@@ -1829,10 +1827,6 @@ fn deferred_bound_output_absent_and_null_at_final_sql_param_data() {
         "NULL output leaves the buffer untouched"
     );
     free_statement(env_null, dbc_null, null_stmt);
-
-    assert_eq!(disconnect(dbc), SQL_SUCCESS);
-    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
-    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
 }
 
 #[test]
