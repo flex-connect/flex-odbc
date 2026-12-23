@@ -2337,6 +2337,18 @@ fn streamed_phase_gate_matrix() {
         "HY010",
         "SQLSetConnectAttr during streamed phase",
     );
+    let return_code = copy_desc(apd, explicit_desc);
+    assert_hy010_stmt(stmt, "SQLCopyDesc during streamed phase", return_code);
+    // SAFETY: the connection handle is live and the completion type is passed
+    // by value.
+    let return_code = unsafe { SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT) };
+    assert_eq!(return_code, SQL_ERROR, "SQLEndTran during streamed phase");
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "HY010",
+        "SQLEndTran during streamed phase",
+    );
     assert_eq!(
         config.reported(),
         before,

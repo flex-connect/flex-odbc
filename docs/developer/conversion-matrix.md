@@ -425,8 +425,7 @@ fixed by the class-local `check_pair`.
   binding whose indicator is not `SQL_NULL_DATA`, `SQL_DEFAULT_PARAM`,
   `SQL_DATA_AT_EXEC`, or `SQL_LEN_DATA_AT_EXEC(len)` is `07007` before any
   request, and the output capability gate is `HYC00` after that check (see
-  `docs/test-specs/phase-3/sql-bind-parameter-streamed-kinds.md` and
-  `docs/test-specs/phase-3/sql-bind-parameter-streamed-output.md`). At execute:
+  `docs/test-specs/phase-3/sql-bind-parameter-streamed-kinds.md`). At execute:
   `SQL_DEFAULT_PARAM`
   is `07S01`; a data-at-
   execution marker defers its value to the final `SQLParamData`; a

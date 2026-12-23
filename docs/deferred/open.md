@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate — `SQLSetEnvAttr` is not gated while a streamed output parameter is available — open (deviation)
+- Function: SQLSetEnvAttr
+- Needed: gate `SQLSetEnvAttr` (and consider `SQL_NEED_DATA` parity) with `HY010` while any statement on the environment has a streamed output parameter available, per the `SQL_PARAM_DATA_AVAILABLE` function list; the host currently allows it — `SQL_ATTR_OUTPUT_NTS` succeeds, `SQL_ATTR_ODBC_VERSION` fails `HY010` only because connections exist, `SQL_ATTR_CP_MATCH` is `HYC00`
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sqlsetenvattr-streamed-phase-gate`
+
 ### DEF-2026-12-22-sqlgetinfo-ca1-bit-values — `SQLGetInfo` `SQL_CA1_POS_*`/`SQL_CA1_LOCK_NO_CHANGE` constants are non-standard — open
 - Function: SQLGetInfo
 - Needed: a separate fix PR (D4) correcting the constants, the phase-9 spec, and the host tests together; verify `SQL_CA2_CRC_EXACT` against `um/sqlext.h` first. ADR 0040 uses the standard values for the new `SQL_CA1_BULK_*` bits and does not change the pre-existing constants.
