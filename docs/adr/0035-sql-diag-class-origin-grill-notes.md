@@ -5,7 +5,7 @@ Review record, not normative. The ADR is
 
 - **Date:** 2026-12-22
 - **Scope:** docs-only decision record (no implementation in this task)
-- **ADR status:** Proposed (owner approval pending)
+- **ADR status:** Accepted (2026-12-23, project-owner approval)
 
 ## Method
 

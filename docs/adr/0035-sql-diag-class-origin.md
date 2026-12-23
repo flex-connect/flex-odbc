@@ -1,6 +1,6 @@
 # 0035 — `SQL_DIAG_CLASS_ORIGIN` for SQLSTATE class `HY`
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-23, project-owner approval).
 - **Date:** 2026-12-22
 - **Deciders:** project owner (sign-off), task architect (design)
 - **Related:** [SQLGetDiagField function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdiagfield-function?view=sql-server-ver17),
@@ -192,6 +192,5 @@ the class origin of the host's own timeout records as well as any sidecar
   is resolved by this decision; the owner/lane 2 closes it in
   `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md` (this task
   does not edit those files).
-- **Owner sign-off.** The ADR is Proposed until the owner approves it; the
-  host keeps `"ODBC 3.0"` for class `HY` until the implementation follow-up
-  lands.
+- **Owner sign-off.** The owner approved the ADR on 2026-12-23; the host keeps
+  `"ODBC 3.0"` for class `HY` until the implementation follow-up lands.
