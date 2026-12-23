@@ -1689,6 +1689,48 @@ mod tests {
     }
 
     #[test]
+    fn tinyint_parameter_accepts_the_reference_range() {
+        let mut indicator: SQLLEN = 0;
+        for value in [-128_i32, -1, 0, 127, 200, 255] {
+            let mut long = value;
+            let apd = struct_binding(&mut long, &mut indicator, SQL_C_SLONG, SQL_TINYINT);
+            assert_eq!(
+                materialize_one(apd).expect("in-range tinyint"),
+                value::Kind::Integer(i64::from(value)),
+                "SQL_C_SLONG {value}"
+            );
+            let mut long = value;
+            let apd = struct_binding(&mut long, &mut indicator, SQL_C_LONG, SQL_TINYINT);
+            assert_eq!(
+                materialize_one(apd).expect("in-range tinyint"),
+                value::Kind::Integer(i64::from(value)),
+                "SQL_C_LONG {value}"
+            );
+        }
+        for value in [-129_i32, 256] {
+            let mut long = value;
+            let apd = struct_binding(&mut long, &mut indicator, SQL_C_SLONG, SQL_TINYINT);
+            assert_eq!(
+                materialize_one(apd).unwrap_err().sql_state,
+                "22003",
+                "value {value}"
+            );
+        }
+        let mut tiny: i8 = -128;
+        let apd = struct_binding(&mut tiny, &mut indicator, SQL_C_STINYINT, SQL_TINYINT);
+        assert_eq!(
+            materialize_one(apd).expect("signed tinyint source"),
+            value::Kind::Integer(-128)
+        );
+        let mut utiny: u8 = 200;
+        let apd = struct_binding(&mut utiny, &mut indicator, SQL_C_UTINYINT, SQL_TINYINT);
+        assert_eq!(
+            materialize_one(apd).expect("unsigned tinyint source"),
+            value::Kind::Integer(200)
+        );
+    }
+
+    #[test]
     fn unsigned_bindings_use_the_full_range() {
         let mut value: u64 = u64::MAX;
         let sentinel = value.to_string();

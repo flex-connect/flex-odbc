@@ -464,9 +464,9 @@ mod tests {
         SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_MONTH, SQL_C_INTERVAL_YEAR, SQL_C_LONG,
         SQL_C_NUMERIC, SQL_C_SHORT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TIME,
         SQL_C_TIMESTAMP, SQL_C_TINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP,
-        SQL_C_WCHAR, SQL_DECIMAL, SQL_DOUBLE, SQL_INTEGER, SQL_INTERVAL_DAY_TO_HOUR,
-        SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_YEAR, SQL_TYPE_DATE, SQL_TYPE_TIME,
-        SQL_TYPE_TIMESTAMP, SQL_VARCHAR,
+        SQL_C_UTINYINT, SQL_C_WCHAR, SQL_DECIMAL, SQL_DOUBLE, SQL_INTEGER,
+        SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_YEAR, SQL_TYPE_DATE,
+        SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARCHAR,
     };
 
     fn column(type_code: i16, decimal_digits: i32) -> Column {
@@ -665,6 +665,34 @@ mod tests {
             )
             .unwrap_err()
             .sql_state,
+            "22003"
+        );
+    }
+
+    #[test]
+    fn tinyint_cell_converts_to_signed_targets_binary_and_text() {
+        let value = SqlValue::Integer(-1);
+        let col = column(SQL_TINYINT, 0);
+
+        let signed = convert(&value, &col, SQL_C_STINYINT, 1).unwrap();
+        assert_eq!(signed.warning, None);
+        assert_eq!(signed.data, TargetData::Fixed(vec![0xff]));
+        assert_eq!(fixed(&signed).len(), 1);
+
+        let default = convert(&value, &col, SQL_C_DEFAULT, 1).unwrap();
+        assert_eq!(default, signed);
+
+        let binary = convert(&value, &col, SQL_C_BINARY, 1).unwrap();
+        assert_eq!(binary.warning, None);
+        assert_eq!(binary.data, TargetData::Binary(vec![0xff]));
+
+        let text = convert(&value, &col, SQL_C_CHAR, 4).unwrap();
+        assert_eq!(text.data, TargetData::Char("-1".to_owned()));
+
+        assert_eq!(
+            convert(&value, &col, SQL_C_UTINYINT, 1)
+                .unwrap_err()
+                .sql_state,
             "22003"
         );
     }

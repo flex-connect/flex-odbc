@@ -31,9 +31,7 @@ class H2MetadataShapeTest {
         List<Case> cases = List.of(
             new Case("cast(1 as integer) as c", "c", 4, 10, 0),
             new Case("cast(1 as smallint) as c", "c", 5, 5, 0),
-            // H2 TINYINT is signed; SQL_TINYINT (-6) is unsigned and the host
-            // validates it as 0..=255, so the signed value keeps SMALLINT.
-            new Case("cast(1 as tinyint) as c", "c", 5, 5, 0),
+            new Case("cast(1 as tinyint) as c", "c", -6, 3, 0),
             new Case("cast(1 as bigint) as c", "c", -5, 19, 0),
             new Case("cast(1.5 as real) as c", "c", 7, 24, 0),
             new Case("cast(1.5 as float) as c", "c", 6, 53, 0),

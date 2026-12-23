@@ -1106,7 +1106,7 @@ A non-NULL `Value` variant must belong to the SQL type family of the column's
 
 | SQL type family | `Value` variant | Rule |
 |---|---|---|
-| `TINYINT`, `SMALLINT`, `INTEGER`, `BIGINT` | `integer` | Must fit the named type's range |
+| `TINYINT`, `SMALLINT`, `INTEGER`, `BIGINT` | `integer` | Must fit the named type's range (`TINYINT` accepts `-128..=255`, the union of the reference's signed `-128..=127` and unsigned `0..=255` ranges) |
 | `NUMERIC`, `DECIMAL` | `decimal_value` | `scale` must equal the column's `decimal_digits`, in `0..=38`; see the wide-decimal rule below |
 | `REAL`, `FLOAT`, `DOUBLE` | `double_value` | Must be finite |
 | `BIT` | `bit` | Boolean |

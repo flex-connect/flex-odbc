@@ -402,7 +402,7 @@ class H2QueryPathTest {
             assertEquals(new ResultSchema(List.of(
                 new ColumnSpec("big", -5, 19, 0, ColumnSpec.NULLABLE_UNKNOWN),
                 new ColumnSpec("small", 5, 5, 0, ColumnSpec.NULLABLE_UNKNOWN),
-                new ColumnSpec("tiny", 5, 5, 0, ColumnSpec.NULLABLE_UNKNOWN),
+                new ColumnSpec("tiny", -6, 3, 0, ColumnSpec.NULLABLE_UNKNOWN),
                 new ColumnSpec("r", 7, 24, 0, ColumnSpec.NULLABLE_UNKNOWN),
                 new ColumnSpec("ch", 1, 2, 0, ColumnSpec.NULLABLE_UNKNOWN),
                 new ColumnSpec("num", 3, 10, 2, ColumnSpec.NULLABLE_UNKNOWN),
