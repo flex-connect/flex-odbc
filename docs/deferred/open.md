@@ -214,11 +214,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: a later ADR per remaining grant if a target data source requires it.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-oauth2-grants-beyond-code-pkce-client-cr`
 
-### DEF-2026-12-07-keyset-driven-dynamic-and-mixed-cursors — Keyset-driven, dynamic, and mixed curso… — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: a later ADR that adds row identity/version and change detection to the wire.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-keyset-driven-dynamic-and-mixed-cursors`
-
 ### DEF-2026-12-07-static-cursors-do-not-detect-their-own-c — Static cursors do not detect their own … — open
 - Function: SQLFetchScroll, SQLExtendedFetch
 - Needed: revisit with positioned updates.
@@ -228,11 +223,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLFetchScroll, SQLExtendedFetch
 - Needed: only if a direct-FFI 2.x caller needs the literal entrypoints; the mapped path …
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-the-literal-sqlsetstmtoption-sqlsetscrol`
-
-### DEF-2026-12-07-sensitive-updatable-cursors-and-sql-attr — Sensitive/updatable cursors and `SQL_AT… — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: an updatable-cursor design (concurrency, row identity, simulation) before any o…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-sensitive-updatable-cursors-and-sql-attr`
 
 ### DEF-2026-12-07-per-row-diagnostic-ordering-beyond-01s01 — Per-row diagnostic ordering beyond `01S… — open
 - Function: SQLFetchScroll, SQLExtendedFetch
