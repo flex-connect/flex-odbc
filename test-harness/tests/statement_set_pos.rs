@@ -17,11 +17,12 @@
 
 use std::ffi::c_void;
 
-use flex_odbc::odbc::convert::types::{SQL_C_CHAR, SQL_C_SLONG};
+use flex_odbc::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_SLONG, SQL_C_WCHAR};
 use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 const QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
+const TEXT_QUERY: &[u8] = b"select name from customers order by customer_id\0";
 
 fn connect(dbc: SQLHDBC) {
     let mut input = b"DSN=mock;\0".to_vec();
@@ -119,6 +120,11 @@ fn set_pos(
 
 fn exec_query(stmt: SQLHSTMT) -> SQLRETURN {
     let mut text = QUERY.to_vec();
+    exec_direct(stmt, Some(text.as_mut_slice()), NTS)
+}
+
+fn exec_text_query(stmt: SQLHSTMT) -> SQLRETURN {
+    let mut text = TEXT_QUERY.to_vec();
     exec_direct(stmt, Some(text.as_mut_slice()), NTS)
 }
 
@@ -910,6 +916,153 @@ fn set_pos_update_nts_reads_nul_terminated_text() {
         SQL_SUCCESS
     );
     assert_eq!(get_data_slong(stmt, 1).1, 42);
+
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_update_nts_reads_nul_terminated_wide_text() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    let mut data = [0u16; 16];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_raw(
+            stmt,
+            1,
+            SQL_C_WCHAR,
+            data.as_mut_ptr().cast(),
+            std::mem::size_of_val(&data) as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_text_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+
+    let text: Vec<u16> = "Amy\0".encode_utf16().collect();
+    data[..text.len()].copy_from_slice(&text);
+    indicator = NTS as SQLLEN;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_data(stmt, 1, SQL_C_CHAR, 64).1, Some("Amy".to_owned()));
+
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_update_nts_reads_nul_terminated_binary() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    let mut data = [0u8; 16];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_raw(
+            stmt,
+            1,
+            SQL_C_BINARY,
+            data.as_mut_ptr().cast(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_text_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+
+    data[..4].copy_from_slice(b"Amy\0");
+    indicator = NTS as SQLLEN;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_data(stmt, 1, SQL_C_CHAR, 64).1, Some("Amy".to_owned()));
+
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_update_nts_on_fixed_target_is_hy090() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    lock_concurrency(stmt);
+    let mut data: i32 = 0;
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(bind_slong(stmt, &mut data, &mut indicator), SQL_SUCCESS);
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+
+    indicator = NTS as SQLLEN;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY090", "SQL_NTS on SQL_C_SLONG");
 
     teardown(env, dbc, stmt);
 }
@@ -2049,6 +2202,34 @@ fn set_pos_multirow_update_nts_reads_nul_terminated_text() {
         );
         assert_eq!(get_data_slong(stmt, 1).1, expected);
     }
+    teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_multirow_update_nts_on_fixed_target_is_hy090() {
+    let _sidecar = bulk_mode();
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt, _data, mut indicators, status, fetched) = multirow_setup(dbc, 2);
+    indicators.fill(NTS as SQLLEN);
+    assert_eq!(
+        set_pos(
+            stmt,
+            0,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    assert_eq!(status, [SQL_ROW_ERROR, SQL_ROW_ERROR]);
+    assert_eq!(*fetched, 2);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY090",
+        "multirow NTS on fixed target",
+    );
     teardown(env, dbc, stmt);
 }
 

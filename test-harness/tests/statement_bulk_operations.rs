@@ -10,7 +10,7 @@
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
-use flex_odbc::odbc::convert::types::SQL_C_CHAR;
+use flex_odbc::odbc::convert::types::{SQL_C_BINARY, SQL_C_CHAR, SQL_C_SLONG, SQL_C_WCHAR};
 use flex_odbc_proto::{
     BulkOperation, BulkRequest, BulkRow, HelloRequest, HelloResponse, Operation, Request, request,
 };
@@ -20,6 +20,7 @@ use prost::Message;
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 const SQL_INTEGER: SQLSMALLINT = 4;
 const TEXT_QUERY: &[u8] = b"select name from customers order by customer_id\0";
+const ID_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 const NAME_WIDTH: usize = 32;
 
 fn mock() -> SidecarConfig {
@@ -695,6 +696,219 @@ fn bulk_operations_nts_reads_nul_terminated_text() {
     assert_eq!(bulk(cursor.stmt, SQL_FETCH_BY_BOOKMARK), SQL_SUCCESS);
     assert_eq!(cursor.rows(), ["Amy"]);
     cursor.teardown(env, dbc);
+}
+
+#[test]
+fn bulk_operations_nts_reads_nul_terminated_wide_text() {
+    let sidecar = mock();
+    sidecar.set_mode("bulk");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+    static_cursor(stmt);
+    writable(stmt);
+    variable_bookmarks(stmt);
+    rowset(stmt, 1);
+    let mut bookmarks = [0u64];
+    let mut bookmark_ind = [0 as SQLLEN];
+    assert_eq!(
+        bind_bookmark(stmt, bookmarks.as_mut_ptr(), bookmark_ind.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut data = [0u16; 16];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_column(
+            stmt,
+            1,
+            SQL_C_WCHAR,
+            data.as_mut_ptr().cast(),
+            std::mem::size_of_val(&data) as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    let mut status = [SQL_ROW_NOROW];
+    let mut fetched: SQLULEN = 0;
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, status.as_mut_ptr().cast()),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROWS_FETCHED_PTR,
+            std::ptr::addr_of_mut!(fetched).cast(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_FIRST, 0), SQL_SUCCESS);
+    bookmarks[0] = 1;
+    bookmark_ind[0] = 8;
+    let text: Vec<u16> = "Amy\0".encode_utf16().collect();
+    data[..text.len()].copy_from_slice(&text);
+    indicator = NTS as SQLLEN;
+    assert_eq!(
+        bulk(stmt, SQL_UPDATE_BY_BOOKMARK),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_UPDATED]);
+    assert_eq!(fetched, 1);
+
+    bookmarks[0] = 1;
+    bookmark_ind[0] = 8;
+    data.fill(0);
+    indicator = 0;
+    assert_eq!(bulk(stmt, SQL_FETCH_BY_BOOKMARK), SQL_SUCCESS);
+    let end = data
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(data.len());
+    assert_eq!(String::from_utf16(&data[..end]).unwrap(), "Amy");
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn bulk_operations_nts_reads_nul_terminated_binary() {
+    let sidecar = mock();
+    sidecar.set_mode("bulk");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+    static_cursor(stmt);
+    writable(stmt);
+    variable_bookmarks(stmt);
+    rowset(stmt, 1);
+    let mut bookmarks = [0u64];
+    let mut bookmark_ind = [0 as SQLLEN];
+    assert_eq!(
+        bind_bookmark(stmt, bookmarks.as_mut_ptr(), bookmark_ind.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut data = [0u8; 16];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_column(
+            stmt,
+            1,
+            SQL_C_BINARY,
+            data.as_mut_ptr().cast(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    let mut status = [SQL_ROW_NOROW];
+    let mut fetched: SQLULEN = 0;
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, status.as_mut_ptr().cast()),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROWS_FETCHED_PTR,
+            std::ptr::addr_of_mut!(fetched).cast(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_FIRST, 0), SQL_SUCCESS);
+    bookmarks[0] = 1;
+    bookmark_ind[0] = 8;
+    data[..4].copy_from_slice(b"Amy\0");
+    indicator = NTS as SQLLEN;
+    assert_eq!(
+        bulk(stmt, SQL_UPDATE_BY_BOOKMARK),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_UPDATED]);
+    assert_eq!(fetched, 1);
+
+    bookmarks[0] = 1;
+    bookmark_ind[0] = 8;
+    data.fill(0);
+    indicator = 0;
+    assert_eq!(bulk(stmt, SQL_FETCH_BY_BOOKMARK), SQL_SUCCESS);
+    // The result column is SQL_WVARCHAR, so its binary image is UTF-16LE.
+    assert_eq!(indicator, 6);
+    assert_eq!(&data[..6], &[b'A', 0, b'm', 0, b'y', 0]);
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn bulk_operations_nts_on_fixed_target_is_per_row_hy090() {
+    let sidecar = mock();
+    sidecar.set_mode("bulk");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+    static_cursor(stmt);
+    writable(stmt);
+    variable_bookmarks(stmt);
+    rowset(stmt, 1);
+    let mut bookmarks = [0u64];
+    let mut bookmark_ind = [0 as SQLLEN];
+    assert_eq!(
+        bind_bookmark(stmt, bookmarks.as_mut_ptr(), bookmark_ind.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    let mut data = [0i32; 1];
+    let mut indicator = [0 as SQLLEN];
+    assert_eq!(
+        bind_column(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            data.as_mut_ptr().cast(),
+            0,
+            indicator.as_mut_ptr(),
+        ),
+        SQL_SUCCESS
+    );
+    let mut status = [SQL_ROW_NOROW];
+    let mut fetched: SQLULEN = 0;
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, status.as_mut_ptr().cast()),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROWS_FETCHED_PTR,
+            std::ptr::addr_of_mut!(fetched).cast(),
+        ),
+        SQL_SUCCESS
+    );
+    let mut query = ID_QUERY.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_FIRST, 0), SQL_SUCCESS);
+    assert_eq!(data, [1]);
+    bookmarks[0] = 1;
+    bookmark_ind[0] = 8;
+    indicator[0] = NTS as SQLLEN;
+    assert_eq!(bulk(stmt, SQL_UPDATE_BY_BOOKMARK), SQL_ERROR);
+    assert_eq!(status, [SQL_ROW_ERROR]);
+    assert_eq!(fetched, 1);
+    expect_state(stmt, "HY090", "SQL_NTS on a fixed C target");
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }
 
 #[test]
