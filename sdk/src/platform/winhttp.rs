@@ -541,8 +541,11 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
 
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+
     use super::*;
     use crate::oauth::http::TlsPolicy;
+    use crate::sync::MutexExt;
 
     /// A scripted host-side cancel window.
     struct Window(AtomicBool);
@@ -753,5 +756,391 @@ mod tests {
             .chain(std::iter::once(0))
             .collect();
         assert_eq!(wide.as_slice(), expected.as_slice());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "GH-runner-only real-TLS tier; run with FLEX_ODBC_REAL_TLS=1 and --ignored"]
+    #[allow(clippy::too_many_lines)]
+    fn winhttp_does_not_follow_a_307() {
+        if std::env::var("FLEX_ODBC_REAL_TLS").ok().as_deref() != Some("1") {
+            return;
+        }
+
+        let (ca_der, leaf_der, leaf_key) = mint_loopback_identity();
+        let ca = TestCa::install(&ca_der);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the loopback HTTPS listener");
+        let port = listener.local_addr().expect("listener address").port();
+        let config = server_config(leaf_der, leaf_key);
+        let state = Arc::new(ListenerState::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = spawn_https_listener(
+            listener,
+            port,
+            config,
+            Arc::clone(&state),
+            Arc::clone(&stop),
+        );
+        let mut fixture = RealTlsFixture {
+            stop,
+            thread: Some(thread),
+            _ca: ca,
+        };
+
+        let policy = HttpPolicy {
+            tls: TlsPolicy::System,
+            proxy: ProxyPolicy::None,
+        };
+        let sentinel = b"redirect-307-body-sentinel";
+        let body = b"grant_type=refresh_token&code=redirect-307-body-sentinel";
+        let response = https_request(
+            "POST",
+            &format!("https://127.0.0.1:{port}/first"),
+            &[(
+                Zeroizing::new("Content-Type".to_owned()),
+                Zeroizing::new("application/x-www-form-urlencoded".to_owned()),
+            )],
+            Some(body),
+            &policy,
+            Duration::from_secs(15),
+            None,
+        )
+        .expect("the production https_request completes against the loopback listener");
+        assert_eq!(response.status, 307, "the 307 is returned, not followed");
+
+        fixture.stop();
+        let requests = state.requests.lock_recover();
+        assert_eq!(
+            requests.len(),
+            1,
+            "the listener accepted exactly one request"
+        );
+        assert_eq!(requests[0].path, "/first", "the request path is unchanged");
+        assert!(
+            requests.iter().all(|request| request.path != "/second"),
+            "no request reached the redirect target"
+        );
+        let occurrences: usize = requests
+            .iter()
+            .map(|request| count_occurrences(&request.body, sentinel))
+            .sum();
+        assert_eq!(occurrences, 1, "the body sentinel was sent exactly once");
+    }
+
+    #[cfg(windows)]
+    #[derive(Default)]
+    struct ListenerState {
+        requests: std::sync::Mutex<Vec<RecordedRequest>>,
+    }
+
+    #[cfg(windows)]
+    impl ListenerState {
+        fn new() -> Self {
+            Self::default()
+        }
+
+        fn record(&self, request: RecordedRequest) {
+            self.requests.lock_recover().push(request);
+        }
+    }
+
+    #[cfg(windows)]
+    struct RecordedRequest {
+        path: String,
+        body: Vec<u8>,
+    }
+
+    /// The temporary CA installed in `Cert:\LocalMachine\Root`; dropping it
+    /// removes the exact thumbprint it added.
+    #[cfg(windows)]
+    struct TestCa {
+        _directory: tempfile::TempDir,
+        thumbprint: String,
+    }
+
+    #[cfg(windows)]
+    impl TestCa {
+        fn install(ca_der: &[u8]) -> Self {
+            let directory = tempfile::tempdir().expect("create a temporary CA directory");
+            let path = directory.path().join("flex-odbc-real-tls-ca.cer");
+            std::fs::write(&path, ca_der).expect("write the test CA certificate");
+            let thumbprint = ca_thumbprint(&path);
+            let output = std::process::Command::new("certutil")
+                .args(["-addstore", "-f", "Root"])
+                .arg(&path)
+                .output()
+                .expect("run certutil -addstore");
+            assert!(
+                output.status.success(),
+                "certutil -addstore failed: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Self {
+                _directory: directory,
+                thumbprint,
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for TestCa {
+        fn drop(&mut self) {
+            match std::process::Command::new("certutil")
+                .args(["-delstore", "Root", &self.thumbprint])
+                .output()
+            {
+                Ok(output) if output.status.success() => {}
+                Ok(output) => eprintln!(
+                    "warning: removing the test CA {} failed: {}",
+                    self.thumbprint,
+                    String::from_utf8_lossy(&output.stderr)
+                ),
+                Err(error) => {
+                    eprintln!("warning: running certutil -delstore failed: {error}");
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn ca_thumbprint(path: &std::path::Path) -> String {
+        let output = std::process::Command::new("certutil")
+            .arg("-hashfile")
+            .arg(path)
+            .arg("SHA1")
+            .output()
+            .expect("run certutil -hashfile");
+        assert!(
+            output.status.success(),
+            "certutil -hashfile failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8_lossy(&output.stdout);
+        text.lines()
+            .find_map(|line| {
+                let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+                (compact.len() == 40 && compact.chars().all(|c| c.is_ascii_hexdigit()))
+                    .then_some(compact.to_ascii_uppercase())
+            })
+            .expect("certutil -hashfile printed the SHA-1 thumbprint")
+    }
+
+    #[cfg(windows)]
+    fn mint_loopback_identity() -> (Vec<u8>, CertificateDer<'static>, PrivateKeyDer<'static>) {
+        let mut unique = [0_u8; 8];
+        getrandom::fill(&mut unique).expect("generate a unique test CA name");
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut suffix = String::with_capacity(16);
+        for byte in unique {
+            suffix.push(HEX[(byte >> 4) as usize] as char);
+            suffix.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+
+        let mut ca_params = rcgen::CertificateParams::new(Vec::new())
+            .expect("prepare the test CA certificate parameters");
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+        ];
+        ca_params.distinguished_name.push(
+            rcgen::DnType::CommonName,
+            format!("flex-odbc real-TLS test CA {suffix}"),
+        );
+        let ca_key = rcgen::KeyPair::generate().expect("generate the test CA key");
+        let ca = rcgen::CertifiedIssuer::self_signed(ca_params, ca_key)
+            .expect("mint the test CA certificate");
+
+        let mut leaf_params =
+            rcgen::CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
+                .expect("prepare the test leaf certificate parameters");
+        leaf_params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "localhost");
+        leaf_params.key_usages = vec![
+            rcgen::KeyUsagePurpose::DigitalSignature,
+            rcgen::KeyUsagePurpose::KeyEncipherment,
+        ];
+        leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        let leaf_key = rcgen::KeyPair::generate().expect("generate the test leaf key");
+        let leaf = leaf_params
+            .signed_by(&leaf_key, &ca)
+            .expect("mint the test leaf certificate");
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
+        (ca.der().to_vec(), leaf.der().clone(), key)
+    }
+
+    #[cfg(windows)]
+    #[allow(deprecated)]
+    fn server_config(
+        certificate: CertificateDer<'static>,
+        key: PrivateKeyDer<'static>,
+    ) -> Arc<rustls::ServerConfig> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("the ring provider supports the default protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], key)
+            .expect("the test leaf certificate and key form a server identity");
+        Arc::new(config)
+    }
+
+    #[cfg(windows)]
+    fn spawn_https_listener(
+        listener: TcpListener,
+        port: u16,
+        config: Arc<rustls::ServerConfig>,
+        state: Arc<ListenerState>,
+        stop: Arc<AtomicBool>,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            listener
+                .set_nonblocking(true)
+                .expect("the loopback listener is nonblocking");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((stream, _)) => serve_https_connection(stream, port, &config, &state),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        })
+    }
+
+    #[cfg(windows)]
+    fn serve_https_connection(
+        stream: std::net::TcpStream,
+        port: u16,
+        config: &Arc<rustls::ServerConfig>,
+        state: &ListenerState,
+    ) {
+        drop(stream.set_nonblocking(false));
+        drop(stream.set_read_timeout(Some(Duration::from_secs(5))));
+        drop(stream.set_write_timeout(Some(Duration::from_secs(5))));
+        let Ok(connection) = rustls::ServerConnection::new(Arc::clone(config)) else {
+            return;
+        };
+        let mut tls = rustls::StreamOwned::new(connection, stream);
+        let Ok(request) = read_request(&mut tls) else {
+            return;
+        };
+        let is_redirect_target = request.path == "/second";
+        state.record(request);
+        let response = if is_redirect_target {
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+        } else {
+            format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: https://127.0.0.1:{port}/second\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+        };
+        drop(tls.write_all(response.as_bytes()));
+        drop(tls.flush());
+    }
+
+    #[cfg(windows)]
+    fn read_request(stream: &mut impl Read) -> std::io::Result<RecordedRequest> {
+        const MAX_HEADER: usize = 16 * 1024;
+        const MAX_BODY: usize = 64 * 1024;
+        let mut buffer = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        let header_end = loop {
+            if let Some(index) = find_subslice(&buffer, b"\r\n\r\n") {
+                break index + 4;
+            }
+            if buffer.len() >= MAX_HEADER {
+                return Err(std::io::Error::other("request headers are too large"));
+            }
+            let read = stream.read(&mut chunk)?;
+            if read == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "request headers are incomplete",
+                ));
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+        };
+        let header = std::str::from_utf8(&buffer[..header_end])
+            .map_err(|_| std::io::Error::other("request headers are not UTF-8"))?;
+        let mut lines = header.split("\r\n");
+        let request_line = lines.next().unwrap_or_default();
+        let mut parts = request_line.split_whitespace();
+        let _method = parts.next();
+        let path = parts
+            .next()
+            .ok_or_else(|| std::io::Error::other("request line has no target"))?
+            .to_owned();
+        let mut content_length = 0_usize;
+        for line in lines {
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                content_length = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| std::io::Error::other("invalid Content-Length"))?;
+            }
+        }
+        if content_length > MAX_BODY {
+            return Err(std::io::Error::other("request body is too large"));
+        }
+        let mut body = buffer[header_end..].to_vec();
+        while body.len() < content_length {
+            let read = stream.read(&mut chunk)?;
+            if read == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "request body is incomplete",
+                ));
+            }
+            body.extend_from_slice(&chunk[..read]);
+        }
+        body.truncate(content_length);
+        Ok(RecordedRequest { path, body })
+    }
+
+    #[cfg(windows)]
+    fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+        haystack
+            .windows(needle.len())
+            .position(|window| window == needle)
+    }
+
+    #[cfg(windows)]
+    fn count_occurrences(haystack: &[u8], needle: &[u8]) -> usize {
+        haystack
+            .windows(needle.len())
+            .filter(|window| *window == needle)
+            .count()
+    }
+
+    /// The loopback HTTPS listener plus its installed test CA. Dropping it
+    /// stops and joins the listener thread, then removes the CA.
+    #[cfg(windows)]
+    struct RealTlsFixture {
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+        _ca: TestCa,
+    }
+
+    #[cfg(windows)]
+    impl RealTlsFixture {
+        fn stop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() {
+                drop(thread.join());
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for RealTlsFixture {
+        fn drop(&mut self) {
+            self.stop();
+        }
     }
 }

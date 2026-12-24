@@ -24,11 +24,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: accepted limitation: bearer metadata has no `Zeroize` in tonic; keys drop…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-secrets-auth-hardening-accepted-limitati`
 
-### DEF-2026-12-17-end-to-end-30x-no-resend-over-a-real-htt — End-to-end 30x no-resend over a real HT… — deferred
-- Function: cross-cutting
-- Needed: the GH-runner-only real-TLS tier already recorded (2026-12-07, 2026-12-08) adds…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-end-to-end-30x-no-resend-over-a-real-htt`
-
 ### DEF-2026-12-15-sqlgetdescrec-rejects-populated-implicit — SQLGetDescRec rejects populated implici… — capture deviation
 - Function: SQLGetDescRec
 - Task: sql-documented-deviation-closeout
