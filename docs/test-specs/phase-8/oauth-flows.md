@@ -467,6 +467,12 @@ store, and a supplied `OAuth2CaFile`/`OAuth2CaCert` is `IM001` before any
 request. The proxy cases assert the explicit proxy is used, no
 `Proxy-Authorization` is sent, and a 407 or refused CONNECT is `08001`.
 
+The WinHTTP 307 no-resend real-TLS test `winhttp_does_not_follow_a_307`
+(`docs/test-specs/phase-10/secrets-auth.md`) is now implemented by task
+`real-tls-307-no-resend-tier` (gate `FLEX_ODBC_REAL_TLS=1`, ignored in the
+default gate). The oauth-flows real-TLS and proxy cases below remain a separate
+deferred follow-up.
+
 ## Required tests
 
 All waits are bounded (2 s). Tests that mutate `FLEX_ODBC_CONFIG`,
@@ -663,6 +669,12 @@ Transport policy (`sdk/src/oauth/http.rs`):
 
 ### Real TLS and proxy (GH runner only; not in the default gate)
 
+The WinHTTP 307 no-resend real-TLS test `winhttp_does_not_follow_a_307`
+(`docs/test-specs/phase-10/secrets-auth.md`) is implemented by task
+`real-tls-307-no-resend-tier` (gate `FLEX_ODBC_REAL_TLS=1`, ignored in the
+default gate, GH job `real_tls_307`). The OAuth-flow cases in this table remain
+a separate deferred follow-up.
+
 | Test | Contract |
 |---|---|
 | `system_policy_validates_a_provisioned_test_ca` | The production transport reaches a real HTTPS listener whose CA the runner installed in the machine Root store. |
@@ -670,8 +682,10 @@ Transport policy (`sdk/src/oauth/http.rs`):
 | `supplied_ca_key_is_im001_before_any_request` | A connection string with `OAuth2CaFile` or `OAuth2CaCert` is `IM001` even when a real listener is available. |
 | `explicit_proxy_tunnels_https_without_credentials` | A local CONNECT proxy is used for discovery and token requests; no `Proxy-Authorization` is sent; a 407 is `08001`. |
 
-These cases need a real TLS listener and a provisioned test CA, so they run
-only on a GH runner. The default gate stays hermetic and must not require the
+The `winhttp_does_not_follow_a_307` tier landed under task
+`real-tls-307-no-resend-tier`; the OAuth-flow cases above still need a real TLS
+listener and a provisioned test CA, so they run only on a GH runner as a
+deferred follow-up. The default gate stays hermetic and must not require the
 certificate store.
 
 ## Connect-wiring conformance cases
@@ -816,6 +830,10 @@ the mock sidecar and mock OIDC server:
   expressible through `WINHTTP_OPTION_PROXY` and the
   `WINHTTP_ACCESS_TYPE_*` session types.
 - **Real TLS needs a provisioned test CA.** The default gate is hermetic and
-  installs no trust root (see `docs/deferred.md`). A real HTTPS listener is a
-  GH-runner-only tier that installs the test CA in the machine Root store for
-  the test; the contract is still tested hermetically at the seam.
+  installs no trust root (see `docs/deferred.md`). The WinHTTP 307 no-resend
+  real-TLS tier landed under task `real-tls-307-no-resend-tier`
+  (`winhttp_does_not_follow_a_307` in `docs/test-specs/phase-10/secrets-auth.md`,
+  gate `FLEX_ODBC_REAL_TLS=1`, ignored in the default gate). The OAuth-flow
+  real-TLS and proxy cases above remain a separate deferred GH-runner-only
+  follow-up that installs the test CA in the machine Root store for the test;
+  the contract is still tested hermetically at the seam.

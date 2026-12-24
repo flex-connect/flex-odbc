@@ -502,18 +502,20 @@ https-to-https redirects.
 | unit `sdk/src/oauth/discovery.rs` | `redirect_status_is_protocol_error` | a scripted transport answering `307` to the discovery GET yields `AuthError::protocol`/`HY000`; exactly one request recorded |
 | unit `sdk/src/oauth/device.rs` | `redirect_status_is_protocol_error` | a scripted transport answering `307` with `{"error":"authorization_pending"}` to the device authorization POST and to a device token poll yields `AuthError::protocol`/`HY000` (not `Pending`); one request per exchange |
 | unit `sdk/src/platform/winhttp.rs` (`#[cfg(windows)]`) | `winhttp_sets_disable_redirects_before_send` | the option step sets `WINHTTP_OPTION_DISABLE_FEATURE` to `WINHTTP_DISABLE_REDIRECTS` on the request handle after `WinHttpOpenRequest` and before `WinHttpSendRequest`; the test calls the factored option helper or a test observer, not the live network |
-| GH-runner-only real-TLS tier `sdk/src/platform/winhttp.rs` (ignored by default) | `winhttp_does_not_follow_a_307` | a loopback HTTPS listener with a certificate signed by the provisioned test CA answers the first request with `307 Temporary Redirect` and a `Location` to a second path; the request returns status 307; the listener accepted exactly one request and the body sentinel appears exactly once; bounded accept/read deadline and a drop guard that closes the listener and joins the thread |
+| GH-runner-only real-TLS tier `sdk/src/platform/winhttp.rs` (`#[cfg(windows)]`, `#[ignore]` by default; gate `FLEX_ODBC_REAL_TLS=1`) | `winhttp_does_not_follow_a_307` | runs only when `FLEX_ODBC_REAL_TLS=1` (when the gate is unset the test returns without binding, minting, or touching the trust store); mints a fresh test CA and a `localhost`/`127.0.0.1` leaf certificate with `rcgen`, installs the CA public certificate in `Cert:\LocalMachine\Root` (`certutil -addstore -f Root` or `Import-Certificate`; the GH `windows-latest` runner is elevated as `.github/workflows/ci.yml` asserts) and removes that CA's unique thumbprint in a drop guard; a loopback HTTPS listener (`rustls` on `127.0.0.1:0`) answers the first request with `307 Temporary Redirect` and `Location: https://127.0.0.1:<port>/second`; the production `https_request` with `TlsPolicy::System` and `ProxyPolicy::None` returns status 307; the listener accepted exactly one request and the unique body sentinel appears exactly once, with no request reaching `/second`; bounded accept/read deadline; a drop guard closes the listener, joins the listener thread, and removes the CA; a non-required GH-runner-only CI job `real_tls_307` in `.github/workflows/ci.yml` asserts elevation, runs the test with `FLEX_ODBC_REAL_TLS=1` and `--ignored`, and has an `if: always()` CA-cleanup step that removes any leftover test CA even on an aborted run |
 
-The end-to-end 307 test needs a real HTTPS listener. The repository has no
-custom-root seam for WinHTTP, and a real-TLS tier with a provisioned test CA is
-deferred (`docs/deferred.md`, 2026-12-07 and 2026-12-08); the frozen rule is
-that the host must never set `SECURITY_FLAG_IGNORE_UNKNOWN_CA` or any other
+The end-to-end 307 test needs a real HTTPS listener. `winhttp_does_not_follow_a_307`
+implements that tier (task `real-tls-307-no-resend-tier`) with a generated test
+CA installed for the duration of the test and removed in a drop guard; there is
+no custom-root, skip-verify, or plaintext seam. The frozen rule remains that
+the host must never set `SECURITY_FLAG_IGNORE_UNKNOWN_CA` or any other
 relax-validation flag (`docs/test-specs/phase-8/oauth-flows.md`, conflicts).
-The end-to-end test therefore belongs to that deferred GH-runner-only tier and
-is not part of this task's default gate. The default gate carries the status
-mapping and the option assertion, which together prove the chain hermetically
-without a real network or a trust-store change. No test contacts an external
-host.
+The test is `#[ignore]`d in the default hermetic gate and runs only in the
+GH-runner-only tier (job `real_tls_307`, non-required, following the
+`test-dm.ps1 -Provision` pattern), which also runs an `if: always()` CA-cleanup
+step. The default gate still carries the status-mapping and option assertions
+above, which together prove the chain hermetically without a real network or a
+trust-store change. No test contacts an external host.
 
 ### Files the coder may touch
 
@@ -1004,7 +1006,7 @@ an ADR decision, or the frozen contract above. `Match` is exact unless stated.
 | Connect, material bit advertised, `PWD`/`ApiKey`/`AccessToken` sentinel | `SQL_SUCCESS` | — | no sentinel on the wire |
 | Connect, no material bit, `PWD`/`ApiKey`/`AccessToken` sentinel | `SQL_ERROR` | `IM001` | no `auth_config` and no `connect` frame (the family requires the material bit); the redactor's false branch is unit-only |
 | Cross-mapped token-response name (already satisfied on main) | `SQL_ERROR` | `IM001` | no `connect`, no token request; message names the category |
-| OAuth endpoint answers `307` | `SQL_ERROR` | `HY000` | exactly one request; body not re-sent (seam in the default gate; real-listener row deferred) |
+| OAuth endpoint answers `307` | `SQL_ERROR` | `HY000` | exactly one request; body not re-sent (seam in the default gate; real-listener assertion in `winhttp_does_not_follow_a_307`, GH-runner only) |
 | Any auth `Debug` rendering with a sentinel | — | — | `<redacted>`; sentinel absent |
 | OAuth response body, parsed secret, Basic header copy, or `ConsentGrant.code` with a sentinel | — | — | zeroizing buffer or `Secret<String>`; `Debug` prints only lengths or `***`/`Secret(***)`; sentinel absent |
 | Launch token | — | — | 43 chars, base64url, no `=`, last char in the sixteen-char set above; entropy buffer zeroed |
@@ -1032,6 +1034,13 @@ an ADR decision, or the frozen contract above. `Match` is exact unless stated.
   reviewer does not look for a baseline diff. Part 4a adds only
   `sdk/src/oauth/*` and `sdk/src/platform/winhttp.rs` unit tests; no scenario,
   no `PENDING_REPLAY` entry, and no `REQUIRED_SCENARIOS` change.
+- Deferred sub-item `DEF-2026-12-17-end-to-end-30x-no-resend-over-a-real-htt`:
+  closed by the test `winhttp_does_not_follow_a_307` in
+  `sdk/src/platform/winhttp.rs`. It is `#[ignore]`d in the default hermetic
+  gate and runs only in the GH-runner-only real-TLS tier (gate
+  `FLEX_ODBC_REAL_TLS=1`, job `real_tls_307`), so it adds no
+  `function_baselines.json` scenario, no `PENDING_REPLAY` entry, and no
+  golden-list change.
 - Assertions: exact SQLSTATE and return code; sentinel absence; exact `Debug`
   renderings; exact token alphabet/length; exact gRPC status for the
   `body: None` case. No server message text is matched.
@@ -1048,7 +1057,7 @@ next approved batch.
 | 3 | The session-lifetime `AsciiMetadataValue` cannot be zeroized | accepted | Third-party tonic type has no `Zeroize`; `set_sensitive(true)` marks it, and the `String` it came from is wiped (#595). |
 | 4 | Conditional keys (`PWD`, `ApiKey`, `AccessToken`) stay on the wire when the sidecar does not advertise `supports_auth_material` | accepted | Those families then fail `IM001` before `connect`; the host also leaves them in an unparseable string or when the config bit is absent, where no structured auth is sent. The keys are dropped whenever structured auth is present; the always-drop keys are removed in every case. |
 | 5 | `.claude/rules/wire-protocol.md` still describes the raw connection string on `auth_config`/`connect` | open | Operator-owned file (the lane cannot write `.claude/`); the architect records it for the operator. |
-| 6 | End-to-end 30x no-resend over a real HTTPS listener | deferred | Needs the GH-runner-only real-TLS tier with a provisioned test CA already recorded in `docs/deferred.md` (2026-12-07, 2026-12-08). The default gate proves the status mapping and the option setting at the seam. |
+| 6 | End-to-end 30x no-resend over a real HTTPS listener | resolved (2026-12-24, real-tls-307-no-resend-tier) | Landed `winhttp_does_not_follow_a_307` in `sdk/src/platform/winhttp.rs` (ignored by default, gate `FLEX_ODBC_REAL_TLS=1`): mints a test CA with `rcgen`, installs it in `Cert:\LocalMachine\Root`, serves a real loopback HTTPS listener answering 307, and asserts one request and one body sentinel; the non-required GH job `real_tls_307` runs it with an `if: always()` CA-cleanup step. The default gate still proves the status mapping and the option setting at the seam. The oauth-flows real-TLS/proxy cases remain a separate deferred follow-up. |
 
 ## Conflicts / pending
 
@@ -1086,7 +1095,9 @@ next approved batch.
 - Part 3: a 30x from a token, discovery, or device endpoint is `HY000` with
   exactly one request; no body is re-sent. The default gate proves the status
   mapping and the `WINHTTP_DISABLE_REDIRECTS` setting at the seam; the
-  real-listener assertion is the deferred GH-runner-only real-TLS tier.
+  real-listener assertion is `winhttp_does_not_follow_a_307` in the
+  GH-runner-only real-TLS tier (gate `FLEX_ODBC_REAL_TLS=1`, ignored in the
+  default gate).
 - Part 4: no whole-`Request` clone on the send path (already landed in
   `fdbaccda`); the bearer metadata is sensitive; every listed `Debug` prints
   `<redacted>`; the form secret fields, including `device_code`, are zeroized
