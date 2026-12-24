@@ -160,6 +160,11 @@ No scenario is added by this revision: the host's single-byte active code page
 cannot represent a multibyte character, so a discriminating capture is not
 possible here.
 
+The wide form's host-local direct-FFI test `native_sql_w_invalid_handle_direct_ffi`
+(`sql-native-sql-w.md` Replay plan) pins the stale/freed and never-issued DBC
+behavior that `native_sql_after_free` covers through the Driver Manager,
+bypassing the DM.
+
 ## Conflicts / pending
 - The reference's Comments show a SQL Server driver "might return" a translated
   `CONVERT` for `{ fn CONVERT (...) }`. The captured legacy SQL Server driver

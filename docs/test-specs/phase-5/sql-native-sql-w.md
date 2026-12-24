@@ -190,9 +190,15 @@ an application sees the wide call.
   `BufferLength` -1 with a non-null output is `SQL_ERROR`/`HY090`, both with
   the Driver Manager's "Invalid string or buffer length" message.
 - **Invalid handle:** a null DBC is `SQL_INVALID_HANDLE` (origin `dm`). The
-  wide DM path access-violates on a disconnected-then-freed or never-issued
-  non-null DBC, so the catalog has no wide after-free scenario (see
-  Conflicts).
+  Windows Driver Manager access-violates (`0xC0000005`) on the wide path for a
+  disconnected-then-freed or never-issued non-null DBC because it dereferences
+  the stale handle before calling the driver; that crash is DM-owned, not a
+  host defect, so the catalog has no wide after-free scenario. Direct FFI
+  bypasses the DM: the host's wide path resolves the DBC through the same
+  `DbcCtx::resolve` gate as ANSI and returns `SQL_INVALID_HANDLE` for a
+  disconnected-then-freed DBC and a never-issued token, matching the ANSI form
+  and sending no sidecar request. The host-local test
+  `native_sql_w_invalid_handle_direct_ffi` pins both cases (see Replay plan).
 
 ## Scenarios
 
@@ -275,6 +281,18 @@ see Conflicts).
   the replayable set is acknowledged there, not in this fixture commit).
 - Golden list: unchanged; no wide scenario replays today.
 - Assertions: `step_matches`.
+- Direct-FFI invalid-handle test: `native_sql_w_invalid_handle_direct_ffi` in
+  `test-harness/tests/sql_normalization_passthrough.rs` (host-local, not a
+  baseline scenario; no replay mapping changes). It creates a mock-sidecar
+  environment, allocates and connects a DBC, disconnects and frees it, then
+  calls `SQLNativeSqlW` with that freed handle and asserts
+  `SQL_INVALID_HANDLE`. It also calls `SQLNativeSqlW` with a non-null token
+  the host never issued and asserts `SQL_INVALID_HANDLE`. Both calls pass a
+  valid `SELECT 1` input, `SQL_NTS`, a 64-unit output buffer, and a valid
+  `TextLength2Ptr`, so the shared `DbcCtx::resolve` handle gate is the only
+  rejection; the test captures the mock's reported request log before and
+  after and asserts it is unchanged (no sidecar request). The ANSI form
+  returns the same `SQL_INVALID_HANDLE` for the same handles.
 - Scenario outcomes:
   - 13 flex/portable auto-pending on the missing `SQLNativeSqlW` replay
     mapping: `native_sql_w_passthrough`, `native_sql_w_explicit_length_prefix`,
@@ -303,13 +321,21 @@ see Conflicts).
   ending in the lone high surrogate, `01004`, and 11 units), so the scenario is
   flex/portable and auto-pends only on the missing replay mapping. Recorded as
   resolved in `docs/deferred.md`.
-- **No wide after-free scenario.** Calling the Driver Manager's
-  `SQLNativeSqlW` with a disconnected-then-freed DBC, or a token it never
-  issued, access-violates (`0xC0000005`) during the capture; the ANSI form
-  returns `SQL_INVALID_HANDLE` for the same sequence. The case is undefined
-  behavior and Driver-Manager-screened (reference-only), so it is omitted;
-  `native_sql_w_null_handle` pins `SQL_INVALID_HANDLE`. Recorded in
-  `docs/deferred.md`.
+- **Wide invalid-handle behavior is DM-screened; the host gate is pinned
+  host-locally.** Calling `SQLNativeSqlW` through the Windows Driver Manager
+  with a disconnected-then-freed DBC, or a token it never issued,
+  access-violates (`0xC0000005`) during the capture; the DM dereferences the
+  stale handle before calling the driver, so the crash is DM-owned and not a
+  host defect. The ANSI form returns `SQL_INVALID_HANDLE` for the same
+  sequence through the DM. The case is undefined behavior and
+  Driver-Manager-screened (reference-only), so the catalog keeps no wide
+  after-free scenario and `native_sql_w_null_handle` pins the DM's null-handle
+  `SQL_INVALID_HANDLE`. Direct FFI bypasses the DM: the host's wide path
+  shares the ANSI `DbcCtx::resolve` gate and returns `SQL_INVALID_HANDLE` for
+  a disconnected-then-freed DBC and a never-issued token, sending no sidecar
+  request. The host-local test `native_sql_w_invalid_handle_direct_ffi` (see
+  Replay plan) pins both cases. This closes
+  `DEF-2026-12-05-the-wide-dm-path-access-violates-on-a-no`.
 - **The reference's character wording is now pinned for the wide form.**
   `TextLength1` and `TextLength2Ptr` are SQLWCHAR unit counts in every
   capture, including the non-BMP cases. The ANSI byte-vs-character reading
