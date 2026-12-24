@@ -33,11 +33,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: the host exposes the bookmark record on the implicit and explicit ARD, so recor…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-sqlgetdescrec-rejects-populated-implicit`
 
-### DEF-2026-12-12-queue-proposer-rename-and-claude-caller — Queue proposer rename and `.claude/` ca… — open
-- Function: tooling
-- Needed: a main-session change applying the two exact proposals in the same commit: `doc…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-queue-proposer-rename-and-claude-caller`
-
 ### DEF-2026-12-12-sqlparamdata-with-a-null-valueptrptr-pag — SQLParamData with a null ValuePtrPtr: p… — open (reference gap)
 - Function: SQLParamData, SQLPutData
 - Needed: no host change is implied. The scenario is `flex/dm`: the Driver Manager owns o…
