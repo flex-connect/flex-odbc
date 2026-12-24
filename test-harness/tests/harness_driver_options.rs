@@ -1019,7 +1019,7 @@ fn cli_setup_sql_executes_statements_before_query_tier() {
     );
     let setup_connects = lines
         .iter()
-        .filter(|line| **line == "DSN=setupq;Server=sq;UID=su;PWD=***;")
+        .filter(|line| **line == "DSN=setupq;Server=sq;UID=su;")
         .count();
     assert!(
         setup_connects >= 2,
@@ -1409,7 +1409,7 @@ fn cli_sidecar_env_reaches_every_sidecar_process() {
     let report_text = read_report(&report);
     let lifecycle_lines = report_text
         .lines()
-        .filter(|line| *line == "DSN=mock;UID=user;PWD=***;")
+        .filter(|line| *line == "DSN=mock;UID=user;")
         .count();
     assert!(
         lifecycle_lines >= 4,
@@ -1595,7 +1595,7 @@ fn cli_defaults_unchanged_with_no_new_flags() {
     assert!(
         report_text
             .lines()
-            .filter(|line| *line == "DSN=mock;UID=user;PWD=***;")
+            .filter(|line| *line == "DSN=mock;UID=user;")
             .count()
             >= 2,
         "the default lifecycle connection string changed: {report_text:?}"

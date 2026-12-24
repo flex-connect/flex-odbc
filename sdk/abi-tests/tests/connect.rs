@@ -1085,13 +1085,13 @@ fn connect_w_through_the_dll() {
     let disconnect: Symbol<'_, DisconnectFn> =
         unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
 
-    // The mock appends one line per `connect`; the last line is the request
-    // string it received.
+    // The mock appends one line per `connect`; the last non-auth line is the
+    // request string it received (`auth <kind>` lines follow the wire line).
     let last_report_line = || -> String {
         std::fs::read_to_string(&report)
             .expect("read mock report")
             .lines()
-            .last()
+            .rfind(|line| !line.starts_with("auth "))
             .unwrap_or_default()
             .to_owned()
     };
@@ -1145,7 +1145,7 @@ fn connect_w_through_the_dll() {
         assert_eq!(last_report_line(), "DSN=mock;");
         assert_eq!(disconnect(dbc), SQL_SUCCESS);
 
-        // 3. Credentials become UID=/PWD=; the report redacts the password.
+        // 3. Credentials become UID=/auth material; the wire string omits PWD.
         let mut user = wide("user");
         let mut auth = wide("secret");
         assert_eq!(
@@ -1160,7 +1160,7 @@ fn connect_w_through_the_dll() {
             ),
             SQL_SUCCESS
         );
-        assert_eq!(last_report_line(), "DSN=mock;UID=user;PWD=***;");
+        assert_eq!(last_report_line(), "DSN=mock;UID=user;");
         assert_eq!(disconnect(dbc), SQL_SUCCESS);
 
         // 4. A non-ASCII value survives UTF-16 -> UTF-8.

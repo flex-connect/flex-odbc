@@ -225,9 +225,12 @@ coder; the names below are frozen so the tests and the implementation agree.
 
 ### Mock sidecar auth modes (`test-harness/src/bin/mock_sidecar.rs`)
 
-The default `MOCK_SIDECAR_MODE=ok` advertises neither auth bit, preserving every
-existing test. Auth modes add hello bits, an `auth_config` reply, and connect
-validation; they follow the existing single-mode fault-injection pattern.
+The default (`MOCK_SIDECAR_MODE` unset or `ok`) advertises
+`supports_auth_material` without `supports_auth_config`; `auth-none` is the
+no-bits mode for IM001 tests (see
+`docs/test-specs/phase-10/mock-default-auth-material.md`). Auth modes add hello
+bits, an `auth_config` reply, and connect validation; they follow the existing
+single-mode fault-injection pattern.
 
 | `MOCK_SIDECAR_MODE` | Hello bits | `auth_config` reply | `connect` |
 |---|---|---|---|

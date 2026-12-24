@@ -760,7 +760,7 @@ fn lifecycle_mock_gate_switches_between_mock_and_real_driver_modes() {
     }
 
     // Mock mode checks the exact echo of the configured string and the
-    // redacted report line of that same string.
+    // wire-redacted report line of that same string.
     {
         let mut config = SidecarConfig::new(&mock);
         config.set_connection_string(custom_real);
@@ -920,7 +920,7 @@ fn cli_connection_strings_and_user_dsn_end_to_end() {
     assert!(
         report_text
             .lines()
-            .filter(|line| *line == "DSN=base;Server=basesrv;UID=baseuser;PWD=***;")
+            .filter(|line| *line == "DSN=base;Server=basesrv;UID=baseuser;")
             .count()
             >= 2,
         "lifecycle base string missing from report: {report_text:?}"
@@ -928,7 +928,7 @@ fn cli_connection_strings_and_user_dsn_end_to_end() {
     assert!(
         report_text
             .lines()
-            .any(|line| line == "DSN=qcustom;Server=qsrv;UID=qu;PWD=***;"),
+            .any(|line| line == "DSN=qcustom;Server=qsrv;UID=qu;"),
         "query override missing from report: {report_text:?}"
     );
     assert_no_secret(
@@ -979,13 +979,16 @@ fn cli_connection_strings_and_user_dsn_end_to_end() {
         "DRIVER=flex-odbc",
         "Server=dsnsrv",
         "UID=dsnu",
-        "PWD=***",
     ] {
         assert!(
             dsn_line.contains(needle),
             "resolved DSN line {dsn_line:?} must contain {needle:?}"
         );
     }
+    assert!(
+        !dsn_line.contains("PWD="),
+        "the structured Basic wire string must omit PWD: {dsn_line:?}"
+    );
     assert_no_secret(
         &format!("{stdout}\n{stderr}\n{report_text}"),
         &["dsnpw9x"],
@@ -1063,7 +1066,7 @@ fn cli_connection_strings_and_user_dsn_end_to_end() {
     assert!(
         report_text
             .lines()
-            .any(|line| line == "DSN=rcreplay;Server=rs;UID=ru;PWD=***;"),
+            .any(|line| line == "DSN=rcreplay;Server=rs;UID=ru;"),
         "replay connection string missing from report: {report_text:?}"
     );
     assert_no_secret(
@@ -1110,7 +1113,7 @@ fn cli_connection_precedence_merges_environment_and_flags() {
     assert!(
         report_text
             .lines()
-            .filter(|line| *line == "DSN=clibase;Server=cb;UID=cu;PWD=***;")
+            .filter(|line| *line == "DSN=clibase;Server=cb;UID=cu;")
             .count()
             >= 2,
         "the CLI base must override the env base for lifecycle: {report_text:?}"
@@ -1118,7 +1121,7 @@ fn cli_connection_precedence_merges_environment_and_flags() {
     assert!(
         report_text
             .lines()
-            .any(|line| line == "DSN=envquery;Server=eq;UID=equ;PWD=***;"),
+            .any(|line| line == "DSN=envquery;Server=eq;UID=equ;"),
         "the queries env var must override the base for the query tier: {report_text:?}"
     );
     assert!(
@@ -1165,7 +1168,7 @@ fn cli_connection_precedence_merges_environment_and_flags() {
     assert!(
         report_text
             .lines()
-            .filter(|line| *line == "DSN=clilc;Server=lb;UID=lu;PWD=***;")
+            .filter(|line| *line == "DSN=clilc;Server=lb;UID=lu;")
             .count()
             >= 2,
         "the lifecycle flag must reach the lifecycle: {report_text:?}"
@@ -1173,7 +1176,7 @@ fn cli_connection_precedence_merges_environment_and_flags() {
     assert!(
         report_text
             .lines()
-            .any(|line| line == "DSN=cliquery;Server=cq;UID=cqu;PWD=***;"),
+            .any(|line| line == "DSN=cliquery;Server=cq;UID=cqu;"),
         "the queries flag must override the queries env var: {report_text:?}"
     );
     assert!(
@@ -1257,7 +1260,7 @@ fn cli_defaults_unchanged_with_no_new_flags() {
     assert!(
         report_text
             .lines()
-            .filter(|line| *line == "DSN=mock;UID=user;PWD=***;")
+            .filter(|line| *line == "DSN=mock;UID=user;")
             .count()
             >= 2,
         "the default lifecycle connection string changed: {report_text:?}"
