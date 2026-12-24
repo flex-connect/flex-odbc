@@ -7,12 +7,13 @@ format and rules are in `.claude/skills/backlog-audit/SKILL.md`.
 - Date: 2026-12-24
 - Base: `origin/main` at `e6bbb33e` (worktree `docs/backlog-wont-do-closeout`; verdicts first written at `8964e0f3`)
 - Inputs: `.local/queue/backlog-scan.json` (scan of `8964e0f3`), `docs/deferred/open.md`, `docs/deferred/archive/2026-12.md`, `docs/roadmap.md`, `.local/queue/tasks.json`, owner decision 2026-12-24 (OAuth2 grants won't-do; CSV samples integrated-auth won't-do / by design; DM 01004 won't-do)
-- Counts: 1 open, 8 closed, 3 actionable, 2 conditional, 2 accepted, 0 blocked, 0 needs-human, 0 disputed, 2 G (16 rows: 7 open DEFs, 7 closed DEFs, 2 G)
+- Counts: 1 open, 8 closed, 3 actionable, 2 conditional, 3 accepted, 0 blocked, 0 needs-human, 0 disputed, 2 G (17 rows: 8 open DEFs, 7 closed DEFs, 2 G)
 
 ## Current verdicts
 
 | ID | Kind | Status | Priority | Effort | Rationale | Evidence | Action / Trigger | Task |
 |---|---|---|---|---|---|---|---|---|
+| DEF-2026-12-24-tonic-bearer-metadata-zeroize | DEF | accepted | low | S | accepted limitation: tonic 0.14.11's `AsciiMetadataValue` has no `Zeroize`, so the session-lifetime bearer metadata copy is not wiped on drop; the source `String` is zeroized and `set_sensitive(true)` is set | `docs/deferred/archive/2026-12.md#def-2026-12-24-tonic-bearer-metadata-zeroize`, `sdk/src/ipc/grpc.rs:380-399,493-507` | upstream tonic issue #3170; revisit when tonic adds `Zeroize` | — |
 | DEF-2026-12-24-perf-ci-stage2-compare-enforce | DEF | open | medium | M | Stage 2 landed in `perf-ci-stage2` (runner-captured release baselines, merge-base `-Compare ... -Enforce -RequireMatch`, `commit` and `cpu` ignored in every comparison); the job stays non-required until the Stage 3 evidence rule is met | `.github/workflows/ci.yml` (`perf` job), `.github/workflows/perf-benchmark.yml` (`perf_release_capture`), `docs/performance/agreed-findings.md` P4 Stage 2 line, `docs/adr/0016-performance-benchmarking.md` §4 amendment and §8 Stage 2, `tools/perf/baselines/local-release.json`, `tools/perf/baselines/mock-release.json` | collect 20 green enforced runs across ≥2 runner images; owner decision for the required-check promotion (Stage 3) | — |
 | DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type | DEF | conditional | low | S | fixture-table portability landed (#972); only the Trino sidecar's missing LONGVARCHAR metadata and fixture seed remain | `docs/deferred/archive/2026-12.md:532-566`, #972 (`8964e0f3`), `docs/test-specs/phase-10/longvarchar-20kb.md` | Trino sidecar baseline or documented skip; seed `dbo.longvarchar_fixture` | — |
 | DEF-2026-12-17-secrets-auth-hardening-accepted-limitati | DEF | accepted | low | S | accepted limitation: tonic bearer metadata has no Zeroize and legacy keys cross the wire only when no structured auth is sent | `docs/deferred/archive/2026-12.md:1344-1360` | accepted; revisit if tonic adds Zeroize or structured auth becomes mandatory | — |

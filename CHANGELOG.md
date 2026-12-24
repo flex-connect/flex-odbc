@@ -155,6 +155,12 @@ capability widening) are not implemented.
   published GitHub release.
 - Transactions are autocommit-only; bulk operations, `SQLBrowseConnect`, and
   asynchronous execution are not implemented.
+- The session-lifetime `authorization: Bearer` metadata copy in
+  `sdk/src/ipc/grpc.rs` (`Shared.token`) is not wiped on drop because tonic
+  0.14.11's `AsciiMetadataValue` has no `Zeroize` implementation; the source
+  `String` is zeroized and `set_sensitive(true)` is set. Tracked upstream at
+  <https://github.com/grpc/grpc-rust/issues/3170>; revisit when tonic adds
+  `Zeroize`.
 - Open deferred items are tracked in
   [docs/deferred/open.md](docs/deferred/open.md).
 
