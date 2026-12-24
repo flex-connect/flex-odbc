@@ -5,9 +5,9 @@ Cumulative verdicts for the deferred log and backlog grooming. Run with
 format and rules are in `.claude/skills/backlog-audit/SKILL.md`.
 
 - Date: 2026-12-24
-- Base: `origin/main` at `8964e0f3` (worktree `docs/backlog-ledger-cleanup`)
-- Inputs: `.local/queue/backlog-scan.json` (scan of `8964e0f3`), `docs/deferred/open.md`, `docs/deferred/archive/2026-12.md`, `docs/roadmap.md`, `.local/queue/tasks.json`
-- Counts: 1 open, 5 closed, 3 actionable, 3 conditional, 4 accepted, 0 blocked, 0 needs-human, 0 disputed, 2 G (16 rows: 10 open DEFs, 4 closed DEFs, 2 G)
+- Base: `origin/main` at `e6bbb33e` (worktree `docs/backlog-wont-do-closeout`; verdicts first written at `8964e0f3`)
+- Inputs: `.local/queue/backlog-scan.json` (scan of `8964e0f3`), `docs/deferred/open.md`, `docs/deferred/archive/2026-12.md`, `docs/roadmap.md`, `.local/queue/tasks.json`, owner decision 2026-12-24 (OAuth2 grants won't-do; CSV samples integrated-auth won't-do / by design; DM 01004 won't-do)
+- Counts: 1 open, 8 closed, 3 actionable, 2 conditional, 2 accepted, 0 blocked, 0 needs-human, 0 disputed, 2 G (16 rows: 7 open DEFs, 7 closed DEFs, 2 G)
 
 ## Current verdicts
 
@@ -19,12 +19,12 @@ format and rules are in `.claude/skills/backlog-audit/SKILL.md`.
 | DEF-2026-12-17-end-to-end-30x-no-resend-over-a-real-htt | DEF | conditional | low | M | the real-TLS 30x no-resend tier is GH-runner-only and not in the default gate | `docs/deferred/archive/2026-12.md:1379-1388` | GH-runner-only real-TLS tier | — |
 | DEF-2026-12-15-sqlgetdescrec-rejects-populated-implicit | DEF | actionable | low | S | capture deviation; the host follows the reference (bookmark record 0 on the ARD); queued closeout task | `docs/deferred/archive/2026-12.md:2133-2152`, queue task `sql-documented-deviation-closeout` | — | sql-documented-deviation-closeout |
 | DEF-2026-12-12-sqlparamdata-with-a-null-valueptrptr-pag | DEF | actionable | low | S | reference gap; the Driver Manager owns output-pointer validation; queued closeout task | `docs/deferred/archive/2026-12.md:2759-2775`, queue task `sql-documented-deviation-closeout` | — | sql-documented-deviation-closeout |
-| DEF-2026-12-11-csv-samples-route-integratedauth-but-do | DEF | accepted | low | S | by design: the CSV samples route IntegratedAuth but a real SSPI backend is deployment/backend work | `docs/deferred/archive/2026-12.md:2988-3000` | none for the host; revisit when a real Windows-auth backend exists | — |
-| DEF-2026-12-08-sql-driver-odbc-ver-capture-is-03-52-the | DEF | actionable | low | S | documented deviation; the host reports 03.50 per ODBC 3.5; queued closeout task | `docs/deferred/archive/2026-12.md:4745-4762`, queue task `sql-documented-deviation-closeout` | — | sql-documented-deviation-closeout |
-| DEF-2026-12-08-the-dm-posts-no-01004-for-a-truncated-sq | DEF | accepted | low | S | Driver Manager behavior, not a host defect; the DM tier accepts 01004 or no record | `docs/deferred/archive/2026-12.md:4820-4840` | revisit only if a future DM build posts the record | — |
-| DEF-2026-12-07-oauth2-grants-beyond-code-pkce-client-cr | DEF | conditional | low | L | remaining grants (JWT bearer, token exchange, DPoP, mTLS) are out of v1; a later ADR per grant if a target data source requires it | `docs/deferred/archive/2026-12.md:5399-5411` | a target data source requires a remaining grant | — |
-| DEF-2026-12-05-multibyte-ansi-cursor-name-truncation-is | DEF | closed | — | — | resolved by task sql-get-cursor-name-multibyte-ansi-capture; UTF-8 manifest capture and CP_ACP replay landed | `docs/deferred/archive/2026-12.md:7110-7152`, queue task `sql-get-cursor-name-multibyte-ansi-capture` | — | — |
-| DEF-2026-12-05-the-wide-dm-path-access-violates-on-a-no | DEF | closed | — | — | resolved by task sql-native-sql-w-invalid-handle-direct-ffi; the direct-FFI host-local test pins `SQL_INVALID_HANDLE` for a freed and never-issued DBC and the wide DM crash is DM-owned | `docs/deferred/archive/2026-12.md:7222-7243` | — | — |
+| DEF-2026-12-11-csv-samples-route-integratedauth-but-do | DEF | closed | — | — | owner decision 2026-12-24: the CSV/H2 samples stay accept-and-route only and will not run SSPI; the host contract is verified against the mock sidecar | `docs/deferred/archive/2026-12.md:2988-3006`, ADR 0011 decision 2 | — | — |
+| DEF-2026-12-08-sql-driver-odbc-ver-capture-is-03-52-the | DEF | actionable | low | S | documented deviation; the host reports 03.50 per ODBC 3.5; queued closeout task | `docs/deferred/archive/2026-12.md:4752-4768`, queue task `sql-documented-deviation-closeout` | — | sql-documented-deviation-closeout |
+| DEF-2026-12-08-the-dm-posts-no-01004-for-a-truncated-sq | DEF | closed | — | — | owner decision 2026-12-24: the recordless DM path is a Driver Manager behavior, not a host defect; won't-do | `docs/deferred/archive/2026-12.md:4827-4851` | — | — |
+| DEF-2026-12-07-oauth2-grants-beyond-code-pkce-client-cr | DEF | closed | — | — | owner decision 2026-12-24: JWT bearer, token exchange, DPoP, and OAuth2 over mTLS are explicitly not supported and won't be done | `docs/deferred/archive/2026-12.md:5411-5433`, ADR 0009 decision 10 | — | — |
+| DEF-2026-12-05-multibyte-ansi-cursor-name-truncation-is | DEF | closed | — | — | resolved by task sql-get-cursor-name-multibyte-ansi-capture; UTF-8 manifest capture and CP_ACP replay landed | `docs/deferred/archive/2026-12.md:7133-7175`, queue task `sql-get-cursor-name-multibyte-ansi-capture` | — | — |
+| DEF-2026-12-05-the-wide-dm-path-access-violates-on-a-no | DEF | closed | — | — | resolved by task sql-native-sql-w-invalid-handle-direct-ffi; the direct-FFI host-local test pins `SQL_INVALID_HANDLE` for a freed and never-issued DBC and the wide DM crash is DM-owned | `docs/deferred/archive/2026-12.md:7245-7266` | — | — |
 | DEF-2026-12-24-perf-mock-dm-baseline-stale | DEF | closed | — | — | resolved by #970; `mock-dm.json` refreshed to 28 phases and the legacy-prefix allowance removed | `docs/deferred/archive/2026-12.md:12-40`, #970 (`d3eca0f6`) | — | — |
 | DEF-2026-12-18-sql-normalization-seam-adr | DEF | closed | — | — | ADR 0022 accepted and implemented; seam, capability bit, and tsql/ansi profiles landed | `docs/deferred/archive/2026-12.md:1065-1089`, #876 (`5b56eda9`), #879 (`8e8d13ab`), #969 (`8f4e6b81`) | — | — |
 | G1 | G | closed | — | — | stale-DEF warning for `perf-mock-dm-baseline-stale` is gone after #970 closed the DEF | `scripts/check-backlog.ps1` on `8964e0f3` reports no G1 warning; `docs/deferred/archive/2026-12.md:12-40` | — | — |
@@ -72,3 +72,27 @@ None.
   normalized its `- Resolved:` bullet to
   `- Resolved (2026-12-24, ADR 0022 implementation #876/#879):` so the
   closed-row check passes; absent from `docs/deferred/open.md`.
+- `DEF-2026-12-07-oauth2-grants-beyond-code-pkce-client-cr` — owner decision
+  2026-12-24: the JWT bearer grant (RFC 7523), token exchange (RFC 8693),
+  DPoP/token binding (RFC 9449), and OAuth2 over mutual TLS (RFC 8705) are
+  explicitly not supported and won't be done; archive entry
+  `docs/deferred/archive/2026-12.md:5411-5433` is
+  `resolved (2026-12-24, won't-do)` with a
+  `- Resolved (2026-12-24, won't-do):` bullet; absent from
+  `docs/deferred/open.md`.
+- `DEF-2026-12-11-csv-samples-route-integratedauth-but-do` — owner decision
+  2026-12-24: the CSV/H2 samples stay accept-and-route only and will not run
+  SSPI (won't-do / by design); the host contract is verified against the mock
+  sidecar and the samples' own tests cover accepting and recording the marker;
+  archive entry `docs/deferred/archive/2026-12.md:2988-3006` is
+  `resolved (2026-12-24, won't-do / by design)` with a
+  `- Resolved (2026-12-24, won't-do / by design):` bullet; absent from
+  `docs/deferred/open.md`.
+- `DEF-2026-12-08-the-dm-posts-no-01004-for-a-truncated-sq` — owner decision
+  2026-12-24: the recordless DM path is a Driver Manager behavior, not a host
+  defect (won't-do); the driver's own `01004` stays pinned by the ABI tier and
+  the DM tier keeps accepting `01004` or no record with a `NOTE`; archive entry
+  `docs/deferred/archive/2026-12.md:4827-4851` is
+  `resolved (2026-12-24, won't-do)` with a
+  `- Resolved (2026-12-24, won't-do):` bullet; absent from
+  `docs/deferred/open.md`.

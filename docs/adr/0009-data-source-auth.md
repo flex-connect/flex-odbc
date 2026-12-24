@@ -11,6 +11,9 @@
   is the only supported OAuth2 redirect. The owner decision of 2026-12-17 also
   makes the sidecar the admin-configured source of truth for OAuth2 provider
   and client configuration (decisions 4-6, implemented by `3fdd0ef6`). The
+  owner decision of 2026-12-24 declares the JWT bearer grant, token exchange,
+  DPoP/token binding, and OAuth2 over mutual TLS explicitly not supported and
+  won't-do. The
   remaining v1 limits are listed under [Implementation status](#implementation-status)
   and in [docs/deferred.md](../deferred.md).
 - **Date:** 2026-12-07
@@ -1158,9 +1161,15 @@ implementation, and each remains a v1 limitation:
   lane-1 tasks `8-oauth-refresh-wire` and `8-oauth-refresh-samples` landed
   it. Proactive refresh stays out of v1.
 - JWT bearer grant, token exchange, DPoP/token binding, and OAuth2 over
-  mutual TLS to the data source. The device authorization grant is no longer
-  deferred as a design: decisions 5-9 freeze its contract and the follow-up
-  lane-1 task `8-oauth-device-code` landed it.
+  mutual TLS to the data source are explicitly not supported and won't be done
+  (owner decision 2026-12-24): none can be supported without a host-side
+  change, and the implemented surface stays authorization code + PKCE, client
+  credentials, device code, the refresh grant, and literal access/refresh
+  tokens. Simple JWT bearer-token auth (a JWT access token presented as a
+  bearer token, e.g. Trino's JWT authenticator) is already supported through
+  `AccessToken` and `OAuth2AccessToken`. The device authorization grant is no
+  longer deferred as a design: decisions 5-9 freeze its contract and the
+  follow-up lane-1 task `8-oauth-device-code` landed it.
 - Windows integrated authentication (`Trusted_Connection` / SSPI) and
   certificate-based data-source authentication.
 - Encrypted client secrets, Windows Credential Manager, and certificate-store
@@ -1529,7 +1538,7 @@ server is the in-process `ScriptedTransport` seam, not a real HTTPS listener
 
 Unchanged v1 limits (all recorded in `docs/deferred.md`): vendor OAuth2
 presets, save-password and DSN secret persistence, proactive mid-session token
-refresh near expiry, JWT-bearer/token-exchange/DPoP grants, Windows integrated
+refresh near expiry, Windows integrated
 and certificate data-source authentication (contract proposed in ADR 0011),
 encrypted client secrets and the
 Windows Credential Manager (ADR 0013 keeps both out of v1), OAuth2 proxy
@@ -1541,4 +1550,7 @@ cancel-during-connect, reactive mid-session refresh, the persistent protected
 cache, the bare-value surface, sidecar-driven discovery, the
 discovery-metadata TTL, and sidecar-supplied token-response field names are
 implemented; custom-scheme redirects are removed (owner decision 2026-12-17);
-the sidecar-authoritative provider configuration landed in `3fdd0ef6`.
+the sidecar-authoritative provider configuration landed in `3fdd0ef6`. The
+JWT bearer grant, token exchange, DPoP/token binding, and OAuth2 over mutual
+TLS are explicitly not supported and won't be done (owner decision
+2026-12-24).

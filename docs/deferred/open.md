@@ -35,24 +35,10 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: no host change is implied. The scenario is `flex/dm`: the Driver Manager owns o…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-sqlparamdata-with-a-null-valueptrptr-pag`
 
-### DEF-2026-12-11-csv-samples-route-integratedauth-but-do — CSV samples route `IntegratedAuth` but … — open (by design)
-- Function: docs
-- Needed: none for the host contract. A real Windows-auth backend is deployment/backend w…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-11-csv-samples-route-integratedauth-but-do`
-
 ### DEF-2026-12-08-sql-driver-odbc-ver-capture-is-03-52-the — `SQL_DRIVER_ODBC_VER` capture is "03.52… — documented deviation
 - Function: SQLGetInfo
 - Task: sql-documented-deviation-closeout
 - Needed: no baseline change; `scripts/build-sdk.ps1` registers `DriverODBCVer "03.50"` s…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-sql-driver-odbc-ver-capture-is-03-52-the`
 
-### DEF-2026-12-08-the-dm-posts-no-01004-for-a-truncated-sq — The DM posts no 01004 for a truncated S… — open
-- Function: cross-cutting
-- Needed: none for the host. The DM tier accepts `01004` or no record and prints a `NOTE`…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-the-dm-posts-no-01004-for-a-truncated-sq`
-
-### DEF-2026-12-07-oauth2-grants-beyond-code-pkce-client-cr — OAuth2 grants beyond code+PKCE, client … — open
-- Function: security
-- Needed: a later ADR per remaining grant if a target data source requires it.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-oauth2-grants-beyond-code-pkce-client-cr`
 
