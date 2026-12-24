@@ -1204,7 +1204,7 @@ function Invoke-RepairSelfTests {
         $fetchFail = Get-ReplayMergeCheck 'main'
         Assert-RpTrue (-not [bool]$fetchFail.Ok) 'replay-merge-check' 'a failed fetch is not Ok'
         Assert-RpTrue (-not [bool]$fetchFail.Conflict) 'replay-merge-check' 'a failed fetch is not a conflict'
-        Assert-RpTrue ([string]$fetchFail.Message) 'replay-merge-check' 'a failed fetch reports a message'
+        Assert-RpTrue (-not [string]::IsNullOrWhiteSpace([string]$fetchFail.Message)) 'replay-merge-check' 'a failed fetch reports a message'
 
         # A stale origin/main ref must not be verified against when the refresh
         # fails: break the remote after fetching so origin/main still resolves.
@@ -1230,7 +1230,7 @@ function Invoke-RepairSelfTests {
         $staleFail = Get-ReplayMergeCheck 'fix/stale-fetch'
         Assert-RpTrue (-not [bool]$staleFail.Ok) 'replay-merge-check' 'a stale-ref fetch failure is not Ok'
         Assert-RpTrue (-not [bool]$staleFail.Conflict) 'replay-merge-check' 'a stale-ref fetch failure is not a conflict'
-        Assert-RpTrue ([string]$staleFail.Message -match 'fetch|refresh') 'replay-merge-check' ("a stale-ref fetch failure reports a fetch-failure message (message: {0})" -f $staleFail.Message)
+        Assert-RpTrue (([string]$staleFail.Message) -match 'fetch|refresh') 'replay-merge-check' ("a stale-ref fetch failure reports a fetch-failure message (message: {0})" -f $staleFail.Message)
 
         $noMainRemote = Join-Path $temp 'no-main.git'
         $noMainRepo = Join-Path $temp 'no-main'
@@ -1249,7 +1249,7 @@ function Invoke-RepairSelfTests {
         $unresolved = Get-ReplayMergeCheck 'topic'
         Assert-RpTrue (-not [bool]$unresolved.Ok) 'replay-merge-check' 'an unresolvable origin/main is not Ok'
         Assert-RpTrue (-not [bool]$unresolved.Conflict) 'replay-merge-check' 'an unresolvable origin/main is not a conflict'
-        Assert-RpTrue ([string]$unresolved.Message) 'replay-merge-check' 'an unresolvable origin/main reports a message'
+        Assert-RpTrue (-not [string]::IsNullOrWhiteSpace([string]$unresolved.Message)) 'replay-merge-check' 'an unresolvable origin/main reports a message'
         $script:RepoRoot = $repo
         Write-Host 'PASS replay-merge-check'
     } finally {

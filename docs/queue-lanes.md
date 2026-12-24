@@ -698,10 +698,9 @@ and `task-reviewer`; the tester writes a spec/test case per sub-item and the
 reviewer verifies every sub-item against the diff, tests, and closure.
 
 Closing the parent closes every sub-item: the PR removes each entry from
-`docs/deferred/open.md`, updates its archive status line in
-`docs/deferred/archive/2026-12.md`, and updates the `docs/deferred.md`
-open-item count. `scripts/check-backlog.ps1` makes a done task whose `closes`
-entry is still open an error. If a sub-item is explicitly excluded during
+`docs/deferred/open.md` and updates its archive status line in
+`docs/deferred/archive/2026-12.md`. `scripts/check-backlog.ps1` makes a done
+task whose `closes` entry is still open an error. If a sub-item is explicitly excluded during
 implementation, remove it from the parent before `reviewed` with
 `.\scripts\queue-control.ps1 -ExcludeSubItem <task-id> -DefId <DEF-id> [-Detail '<reason>']`;
 that records a `sub-item-excluded` progress event and leaves the entry open
