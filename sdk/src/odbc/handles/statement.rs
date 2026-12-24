@@ -1,6 +1,6 @@
 //! Statement handle.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -12,7 +12,9 @@ use super::connection::Connection;
 use super::ids::{DescId, StmtId};
 use super::lock;
 use crate::odbc::convert::parameter::ParameterArray;
-use crate::odbc::descriptor::{ColumnBinding, Descriptor, DescriptorKind, ParameterBinding};
+use crate::odbc::descriptor::{
+    ColumnBinding, Descriptor, DescriptorKind, ParameterBinding, ParameterMetadata,
+};
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::result_set::{
     BookmarkMode, CursorType, FetchMode, FetchOrientation, FetchScratch, ReadState, ResultSet,
@@ -792,6 +794,15 @@ struct AsyncOperation {
     status: AsyncStatus,
 }
 
+/// Per-statement cache of successful `SQLDescribeParam` metadata, keyed by
+/// 1-based parameter number for the current prepared or direct-executed query.
+/// The generation rejects a reply that arrives after an invalidation.
+#[derive(Default)]
+struct DescribeParamCache {
+    generation: u64,
+    entries: HashMap<SQLUSMALLINT, ParameterMetadata>,
+}
+
 pub struct Statement {
     connection: Arc<Connection>,
     /// This statement's registry token.
@@ -835,6 +846,9 @@ pub struct Statement {
     /// out, fills it from the ARD, and returns it, so the lock is never held
     /// across the fetch.
     fetch_bindings: Mutex<Vec<(usize, ColumnBinding)>>,
+    /// Successful `SQLDescribeParam` metadata for the current query. The lock
+    /// guards only the map and generation, never a round trip.
+    describe_param_cache: Mutex<DescribeParamCache>,
     /// The `SQL_DIAG_ROW_COUNT` header field: the last execute's row count,
     /// reset to 0 at the start of every nondiagnostic statement call.
     diag_row_count: AtomicIsize,
@@ -871,6 +885,7 @@ impl Statement {
             generated_cursor_name: generated_cursor_name(handle.get()),
             fetch_scratch: Mutex::new(FetchScratch::default()),
             fetch_bindings: Mutex::new(Vec::new()),
+            describe_param_cache: Mutex::new(DescribeParamCache::default()),
             diag_row_count: AtomicIsize::new(0),
             array_batch: Mutex::new(None),
             streamed: Mutex::new(None),
@@ -1609,19 +1624,26 @@ impl Statement {
     }
 
     /// Retain the original text of a successful direct execute so its
-    /// parameter markers stay describable while the cursor is live.
+    /// parameter markers stay describable while the cursor is live. A direct
+    /// execute replaces the prepared query, so it invalidates the
+    /// `SQLDescribeParam` cache (including the all-ignored parameter-array
+    /// path, which sends no execute request and never reaches
+    /// `begin_exec_direct`).
     pub fn mark_direct_executed(&self, query: String) {
-        let mut state = lock(&self.state);
-        update_effective(&mut state, |current| match current {
-            StmtState::Executed {
-                row_count, cursor, ..
-            } => StmtState::Executed {
-                origin: ExecutedOrigin::Direct { query },
-                row_count,
-                cursor,
-            },
-            other => other,
-        });
+        {
+            let mut state = lock(&self.state);
+            update_effective(&mut state, |current| match current {
+                StmtState::Executed {
+                    row_count, cursor, ..
+                } => StmtState::Executed {
+                    origin: ExecutedOrigin::Direct { query },
+                    row_count,
+                    cursor,
+                },
+                other => other,
+            });
+        }
+        self.invalidate_describe_param_cache();
     }
 
     /// Whether `SQLDescribeParam` may run: a successful prepare installed a
@@ -1684,6 +1706,47 @@ impl Statement {
         }
     }
 
+    /// The current `SQLDescribeParam` cache generation. A cache insert is
+    /// accepted only while the generation it was captured at is unchanged.
+    pub fn describe_param_generation(&self) -> u64 {
+        lock(&self.describe_param_cache).generation
+    }
+
+    /// Look up a cached `SQLDescribeParam` record for a 1-based parameter.
+    pub fn cached_describe_param(
+        &self,
+        parameter_number: SQLUSMALLINT,
+    ) -> Option<ParameterMetadata> {
+        lock(&self.describe_param_cache)
+            .entries
+            .get(&parameter_number)
+            .copied()
+    }
+
+    /// Store a successful, well-formed `SQLDescribeParam` record for the
+    /// current query. A record captured at a stale generation is rejected.
+    pub fn cache_describe_param(
+        &self,
+        parameter_number: SQLUSMALLINT,
+        metadata: ParameterMetadata,
+        generation: u64,
+    ) -> bool {
+        let mut cache = lock(&self.describe_param_cache);
+        if cache.generation != generation {
+            return false;
+        }
+        cache.entries.insert(parameter_number, metadata);
+        true
+    }
+
+    /// Drop every cached `SQLDescribeParam` record and bump the generation, so
+    /// a reply that arrived before this transition cannot install stale data.
+    fn invalidate_describe_param_cache(&self) {
+        let mut cache = lock(&self.describe_param_cache);
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.entries.clear();
+    }
+
     /// Record a successful prepare: the query text and the columns the prepare
     /// reply installed. Preparing replaces the statement, so any prior
     /// execution state is cleared.
@@ -1692,10 +1755,12 @@ impl Statement {
         *lock(&self.array_batch) = None;
         self.bulk_position_undefined.store(false, Ordering::Release);
         self.closed_after_execute.store(false, Ordering::Release);
+        self.invalidate_describe_param_cache();
     }
 
     /// Discard the prepared query, returning the statement to the idle state.
     pub fn clear_prepared(&self) {
+        self.invalidate_describe_param_cache();
         let mut state = lock(&self.state);
         update_effective(&mut state, |current| match current {
             StmtState::Prepared { .. } => StmtState::Allocated,
@@ -1724,6 +1789,7 @@ impl Statement {
     /// IRD restored, so it can be executed again; a directly executed
     /// statement becomes idle with no IRD.
     pub fn close_cursor(&self) {
+        self.invalidate_describe_param_cache();
         let was_executed = self.is_executed();
         self.reset_execution();
         if was_executed {
@@ -2306,8 +2372,8 @@ mod tests {
 
     use super::{
         Connection, CursorType, DataAtExecutionState, DataAtExecutionTarget,
-        MAX_CURSOR_NAME_LENGTH, ParamDataStep, ParameterBinding, ResultSet, RowNumberState,
-        RowsetPosition, Statement, UNKNOWN_ROW_COUNT,
+        MAX_CURSOR_NAME_LENGTH, ParamDataStep, ParameterBinding, ParameterMetadata, ResultSet,
+        RowNumberState, RowsetPosition, Statement, UNKNOWN_ROW_COUNT,
     };
     use crate::odbc::handles::ids::{DbcId, StmtId, WireConnId};
 
@@ -2855,5 +2921,109 @@ mod tests {
 
         statement.effective_ard().set_array_size(20_000);
         assert_eq!(statement.page_rows(), flex_odbc_proto::PROTOCOL_MAX_ROWS);
+    }
+
+    #[test]
+    fn a_describe_param_cache_entry_is_reused_and_invalidated() {
+        fn metadata(column_size: isize) -> ParameterMetadata {
+            ParameterMetadata {
+                data_type: 12,
+                column_size,
+                decimal_digits: 0,
+                nullable: 1,
+            }
+        }
+
+        let connection = Connection::for_test(2);
+        connection.mark_connected();
+        let statement = Statement::new(StmtId::from(1), connection);
+
+        assert_eq!(statement.cached_describe_param(1), None);
+        let generation = statement.describe_param_generation();
+        assert!(statement.cache_describe_param(1, metadata(10), generation));
+        assert_eq!(statement.cached_describe_param(1), Some(metadata(10)));
+        assert_eq!(
+            statement.describe_param_generation(),
+            generation,
+            "storing a record does not change the generation"
+        );
+        assert!(statement.cache_describe_param(1, metadata(30), generation));
+        assert_eq!(
+            statement.cached_describe_param(1),
+            Some(metadata(30)),
+            "a newer record replaces the earlier one"
+        );
+
+        // A record captured at a stale generation is rejected.
+        let stale_generation = statement.describe_param_generation();
+        statement.mark_prepared("select ?".to_owned(), Vec::new());
+        assert_eq!(statement.cached_describe_param(1), None);
+        assert!(!statement.cache_describe_param(1, metadata(10), stale_generation));
+        assert_eq!(statement.cached_describe_param(1), None);
+
+        let check_transition = |transition: &dyn Fn(&Statement)| {
+            let generation = statement.describe_param_generation();
+            assert!(statement.cache_describe_param(1, metadata(10), generation));
+            assert_eq!(statement.cached_describe_param(1), Some(metadata(10)));
+            transition(&statement);
+            assert_eq!(
+                statement.describe_param_generation(),
+                generation.wrapping_add(1),
+                "the transition bumps the generation"
+            );
+            assert_eq!(
+                statement.cached_describe_param(1),
+                None,
+                "the transition clears the cache"
+            );
+        };
+        check_transition(&|statement| {
+            statement.mark_prepared("select ?".to_owned(), Vec::new());
+        });
+        check_transition(&|statement| statement.clear_prepared());
+        check_transition(&|statement| statement.close_cursor());
+        check_transition(&|statement| statement.begin_exec_direct(false));
+        check_transition(&|statement| statement.begin_catalog_call());
+        check_transition(&|statement| {
+            statement.mark_executed(0);
+            statement.mark_direct_executed("select ?".to_owned());
+        });
+
+        // Two threads store with captured generations while invalidating and
+        // looking up; a surviving entry always belongs to the current
+        // generation, and a stale insert is rejected after an invalidation.
+        let statement = Arc::new(statement);
+        let writer = Arc::clone(&statement);
+        let writer = std::thread::spawn(move || {
+            for iteration in 0..2_000u64 {
+                let generation = writer.describe_param_generation();
+                writer.cache_describe_param(1, metadata(generation as isize), generation);
+                if iteration % 3 == 0 {
+                    writer.clear_prepared();
+                    assert!(!writer.cache_describe_param(
+                        1,
+                        metadata(generation as isize),
+                        generation
+                    ));
+                }
+            }
+            writer.clear_prepared();
+        });
+        let reader = Arc::clone(&statement);
+        let reader = std::thread::spawn(move || {
+            for _ in 0..2_000 {
+                let _ = reader.cached_describe_param(1);
+                let cache = crate::odbc::handles::lock(&reader.describe_param_cache);
+                for record in cache.entries.values() {
+                    assert_eq!(
+                        record.column_size, cache.generation as isize,
+                        "a record from an old generation must never be visible"
+                    );
+                }
+            }
+        });
+        writer.join().expect("writer thread");
+        reader.join().expect("reader thread");
+        assert_eq!(statement.cached_describe_param(1), None);
     }
 }

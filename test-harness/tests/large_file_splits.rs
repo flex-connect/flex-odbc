@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-const STATEMENT_TEST_COUNT: usize = 88;
+const STATEMENT_TEST_COUNT: usize = 89;
 const CATALOG_TEST_COUNT: usize = 27;
 
 const PARAMETER_PUBLIC_ITEMS: [&str; 14] = [

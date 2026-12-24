@@ -188,6 +188,124 @@ fn bind_parameter_through_the_dll() {
 }
 
 #[test]
+fn describe_param_repeats_identical_metadata_and_reprepare_reasks_through_the_dll() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let report = dir.path().join("report.txt");
+    let report_text = report.display().to_string();
+    with_mock_env(
+        "ok",
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        |library| {
+            // SAFETY: symbols resolved with the signatures the driver exports.
+            let alloc: Symbol<'_, AllocHandleFn> =
+                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+            let free: Symbol<'_, FreeHandleFn> =
+                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+            let driver_connect: Symbol<'_, DriverConnectFn> =
+                unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+            let prepare: Symbol<'_, PrepareFn> =
+                unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+            let describe_param: Symbol<'_, DescribeParamFn> =
+                unsafe { library.get(b"SQLDescribeParam\0") }.expect("SQLDescribeParam");
+            let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+                unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+
+            let describe_param_requests = || {
+                std::fs::read_to_string(&report)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|line| *line == "request describe_param")
+                    .count()
+            };
+
+            let mut env: SqlHandle = std::ptr::null_mut();
+            let mut dbc: SqlHandle = std::ptr::null_mut();
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+
+            // SAFETY: the driver owns whatever it allocates and we free it below.
+            unsafe {
+                assert_eq!(
+                    alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+                    SQL_SUCCESS
+                );
+                assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+                let mut input = b"DSN=mock;\0".to_vec();
+                let mut output = [0u8; 128];
+                let mut output_length: i16 = 0;
+                assert_eq!(
+                    driver_connect(
+                        dbc,
+                        std::ptr::null_mut(),
+                        input.as_mut_ptr(),
+                        -3,
+                        output.as_mut_ptr(),
+                        output.len() as i16,
+                        &mut output_length,
+                        0,
+                    ),
+                    SQL_SUCCESS
+                );
+                assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+                let mut text = b"select * from customers where name = ? and id = ?\0".to_vec();
+                assert_eq!(prepare(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
+
+                let call_describe = |number: u16| {
+                    let mut data_type: i16 = -1;
+                    let mut parameter_size: usize = 0;
+                    let mut decimal_digits: i16 = -1;
+                    let mut nullable: i16 = -1;
+                    let return_code = describe_param(
+                        stmt,
+                        number,
+                        &mut data_type,
+                        &mut parameter_size,
+                        &mut decimal_digits,
+                        &mut nullable,
+                    );
+                    (
+                        return_code,
+                        data_type,
+                        parameter_size,
+                        decimal_digits,
+                        nullable,
+                    )
+                };
+
+                for _ in 0..2 {
+                    assert_eq!(call_describe(1), (SQL_SUCCESS, 12, 10, 0, 1));
+                }
+                for _ in 0..2 {
+                    assert_eq!(call_describe(2), (SQL_SUCCESS, 12, 20, 0, 1));
+                }
+                assert_eq!(describe_param_requests(), 2);
+
+                // A re-prepare invalidates the cache even for identical text.
+                let mut text = b"select * from customers where name = ? and id = ?\0".to_vec();
+                assert_eq!(prepare(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
+                assert_eq!(call_describe(1), (SQL_SUCCESS, 12, 10, 0, 1));
+                assert_eq!(describe_param_requests(), 3);
+
+                // A failure past the markers is not cached.
+                for expected in [4usize, 5] {
+                    assert_eq!(call_describe(3).0, SQL_ERROR);
+                    assert_eq!(
+                        diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                        *b"07009"
+                    );
+                    assert_eq!(describe_param_requests(), expected);
+                }
+
+                assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+                assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+                assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+            }
+        },
+    );
+}
+
+#[test]
 fn descriptor_handles_follow_the_captured_states() {
     let mock = mock_sidecar_path();
     assert!(

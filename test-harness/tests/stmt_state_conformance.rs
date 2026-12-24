@@ -1773,6 +1773,15 @@ fn catalog_uses_query_timeout_and_describe_param_uses_connection_timeout() {
         SQL_SUCCESS
     );
     assert_eq!(set_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 30), SQL_SUCCESS);
+    // The first call cached parameter 1's metadata; re-prepare invalidates the
+    // cache so the next call sends a fresh request under the 1 s connection
+    // deadline (re-prepare is bounded by the query timeout, still 30 s).
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "re-prepare to invalidate the describe cache: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
     let started = std::time::Instant::now();
     let (return_code, _, _, _, _) = describe_param(stmt, 1);
     assert_eq!(

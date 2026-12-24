@@ -1032,9 +1032,11 @@ up.
   (`sdk/src/sidecar.rs:244`) and clones the body (`:332`);
   `sdk/src/odbc/handles/connection.rs` holds no cache.
 - **Scope expansion.** The same class, more frequent, is the forwarded
-  `SQLGetStmtAttr`/`SQLGetConnectAttr` read-back and `SQLDescribeParam`; that is
-  recorded separately as G2-X3 because attribute read-back is by design
-  (ADR 0012) and needs an invalidation design.
+  `SQLGetStmtAttr`/`SQLGetConnectAttr` read-back and `SQLDescribeParam`,
+  recorded separately as G2-X3. Attribute read-back remains uncached by design
+  (ADR 0012): most attributes are mutable, so a cache would need an
+  invalidation-on-set design. `SQLDescribeParam` is now cached per statement
+  (G2-X3).
 - **Correction to the review.** The "BI calls these per query" premise is
   unverified (verifier B); treat the frequency as connect plus occasional
   metadata passes, which is still one RTT saved per repeat and frees the slot.
@@ -1139,15 +1141,34 @@ up.
 ### G2-X3 — low — Immutable forwarded metadata is re-fetched on every call
 
 - **Evidence.** `SQLGetStmtAttr`/`SQLGetConnectAttr` forward every non-host
-  identifier (`sdk/src/odbc/ffi/statement.rs:7483-7510`,
-  `sdk/src/odbc/ffi/connection.rs:1156`), and `SQLDescribeParam` re-asks per
-  call (`sdk/src/odbc/ffi/statement.rs:1966-2045`) even though the prepared
-  statement's parameter metadata is fixed after `SQLPrepare`. Each is a full
-  round trip with no cache.
-- **Disposition.** Recorded, not tasked. Attribute read-back is by design
-  (ADR 0012), and most attributes are mutable, so caching needs an
-  invalidation-on-set design; `SQLDescribeParam` caching is safe but has no
-  phase. Revisit with a phase and an invalidation design, not on a claimed gain.
+  identifier (`sdk/src/odbc/ffi/statement/attributes.rs`,
+  `sdk/src/odbc/ffi/connection.rs`), and `SQLDescribeParam` used to re-ask per
+  call (`sdk/src/odbc/ffi/statement/exec.rs`, `describe_param`) even though the
+  prepared statement's parameter metadata is fixed after `SQLPrepare`. Each was
+  a full round trip with no cache.
+- **Disposition.** Attribute read-back remains uncached by design (ADR 0012):
+  most attributes are mutable, so a cache needs an invalidation-on-set design,
+  and no phase measures a gain. `SQLDescribeParam` is now cached per statement:
+  a host-local cache keyed by 1-based parameter number holds successful,
+  well-formed `ParameterMetadata` records for the current prepared or
+  direct-executed query (`sdk/src/odbc/handles/statement.rs`), consulted before
+  the `DescribeParamRequest` round trip in `sdk/src/odbc/ffi/statement/exec.rs`.
+  The cache is invalidated with a generation bump on `mark_prepared`,
+  `clear_prepared`, `close_cursor`, `begin_exec_direct`, the direct-execute
+  query replacement (`mark_direct_executed`, including the all-ignored
+  parameter-array `SQLExecDirect` path), and the catalog reset
+  (`begin_catalog_call`); a prepared all-ignored `SQLExecute` keeps the query
+  and cache. The generation check rejects a late worker reply. A `Mutex` guards
+  only the map and generation, never the round trip, and failures (`07009`,
+  `HY010`, transport errors, timeouts, malformed or missing records) are never
+  cached. ODBC outputs, SQLSTATEs, and the wire message are unchanged.
+  Tests: the request-count cases in `statement_bind_parameter.rs`, the
+  all-ignored direct-execute and prepared-execute cases in
+  `statement_parameter_arrays.rs`, the revised timeout case in
+  `stmt_state_conformance.rs`, the ABI case in `statement_descriptor.rs`, the
+  stub-counter case in `grpc_conformance.rs`, and the white-box
+  `a_describe_param_cache_entry_is_reused_and_invalidated` unit test in
+  `sdk/src/odbc/handles/statement.rs`.
 
 ### G2-X4 — low — `SQLFreeHandle(ENV)` can block the caller for up to 100 ms
 

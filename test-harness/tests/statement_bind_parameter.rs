@@ -69,6 +69,27 @@ fn bind_text(
     )
 }
 
+/// How many `describe_param` frames the mock reported.
+fn describe_param_request_count(config: &SidecarConfig) -> usize {
+    config
+        .reported()
+        .lines()
+        .filter(|line| *line == "request describe_param")
+        .count()
+}
+
+/// Prepare a SQL text as a NUL-terminated buffer.
+fn prepare_text(stmt: SQLHSTMT, sql: &str) {
+    let mut text = sql.as_bytes().to_vec();
+    text.push(0);
+    assert_eq!(
+        prepare(stmt, Some(text.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare `{sql}`: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+}
+
 #[test]
 fn bind_parameter_is_host_local_across_bind_rebind_and_null() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
@@ -836,6 +857,223 @@ fn describe_param_rejects_malformed_sidecar_metadata() {
     // A successful reply whose SQL type is not a valid ODBC type is malformed.
     assert_eq!(describe_param(stmt, 1).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "malformed metadata");
+}
+
+#[test]
+fn describe_param_reuses_cached_metadata_for_repeated_calls() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+    prepare_text(stmt, "select * from customers where name = ? and id = ?");
+
+    for _ in 0..3 {
+        let (return_code, data_type, column_size, decimal_digits, nullable) =
+            describe_param(stmt, 1);
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "describe_param(1): {}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_eq!(data_type, SQL_TYPE_VARCHAR);
+        assert_eq!(column_size, 10);
+        assert_eq!(decimal_digits, 0);
+        assert_eq!(nullable, SQL_NULLABLE);
+    }
+    assert_eq!(
+        describe_param_request_count(&config),
+        1,
+        "repeated describe_param(1) calls must reuse one cached record"
+    );
+
+    for _ in 0..2 {
+        let (return_code, data_type, column_size, _, _) = describe_param(stmt, 2);
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "describe_param(2): {}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_eq!(data_type, SQL_TYPE_VARCHAR);
+        assert_eq!(column_size, 20);
+    }
+    assert_eq!(describe_param_request_count(&config), 2);
+
+    // A cache hit with every output pointer null succeeds and writes nothing.
+    // SAFETY: the statement is live and every null output pointer is guarded.
+    assert_eq!(
+        unsafe {
+            SQLDescribeParam(
+                stmt,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        },
+        SQL_SUCCESS,
+        "describe_param(1) with null outputs: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(describe_param_request_count(&config), 2);
+}
+
+#[test]
+fn describe_param_reasks_after_reprepare() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+    let two_markers = "select * from customers where name = ? and id = ?";
+    let one_marker = "select * from customers where name = ?";
+
+    prepare_text(stmt, two_markers);
+    let (return_code, _, column_size, _, _) = describe_param(stmt, 2);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(column_size, 20);
+    assert_eq!(describe_param_request_count(&config), 1);
+
+    // A re-prepare to a shorter query clears the cached parameter 2.
+    prepare_text(stmt, one_marker);
+    assert_eq!(describe_param(stmt, 2).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "07009",
+        "parameter 2 after re-preparing one marker",
+    );
+    assert_eq!(describe_param_request_count(&config), 2);
+
+    prepare_text(stmt, two_markers);
+    let (return_code, _, column_size, _, _) = describe_param(stmt, 2);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(column_size, 20);
+    assert_eq!(describe_param_request_count(&config), 3);
+
+    // Re-preparing identical text still replaces the prepared query and
+    // invalidates the cached record.
+    prepare_text(stmt, two_markers);
+    let (return_code, _, column_size, _, _) = describe_param(stmt, 2);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(column_size, 20);
+    assert_eq!(describe_param_request_count(&config), 4);
+}
+
+#[test]
+fn describe_param_reasks_after_exec_direct_and_cursor_close() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+    prepare_text(stmt, "select * from customers where name = ? and id = ?");
+    for (number, expected_size) in [(1u16, 10usize), (2, 20)] {
+        let (return_code, _, column_size, _, _) = describe_param(stmt, number);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(column_size, expected_size);
+    }
+    assert_eq!(describe_param_request_count(&config), 2);
+
+    // A direct execute replaces the prepared query and invalidates the cache.
+    let mut value = b"3\0".to_vec();
+    let mut length: SQLLEN = 1;
+    assert_eq!(bind_text(stmt, 1, &mut value, &mut length), SQL_SUCCESS);
+    let mut direct = b"select name from customers where customer_id = ?\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(direct.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "exec_direct: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(describe_param(stmt, 2).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "07009",
+        "parameter 2 after a one-marker direct execute",
+    );
+    assert_eq!(describe_param_request_count(&config), 3);
+
+    let (return_code, _, column_size, _, _) = describe_param(stmt, 1);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(column_size, 10);
+    assert_eq!(describe_param_request_count(&config), 4);
+
+    // Closing the direct-execute cursor returns the statement to idle; the
+    // host rejects the call before sending a request.
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(describe_param(stmt, 1).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY010",
+        "describe after the direct cursor closes",
+    );
+    assert_eq!(describe_param_request_count(&config), 4);
+
+    // On a prepared statement, execute keeps the query and the cache, while
+    // cursor close invalidates it.
+    prepare_text(stmt, "select name from customers where customer_id = ?");
+    let (return_code, _, column_size, _, _) = describe_param(stmt, 1);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(column_size, 10);
+    assert_eq!(describe_param_request_count(&config), 5);
+
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "execute prepared: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let (return_code, _, column_size, _, _) = describe_param(stmt, 1);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(column_size, 10);
+    assert_eq!(
+        describe_param_request_count(&config),
+        5,
+        "SQLExecute keeps the prepared query and its describe cache"
+    );
+
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    let (return_code, _, column_size, _, _) = describe_param(stmt, 1);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(column_size, 10);
+    assert_eq!(
+        describe_param_request_count(&config),
+        6,
+        "SQLCloseCursor invalidates the describe cache"
+    );
+}
+
+#[test]
+fn describe_param_does_not_cache_failure_replies() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+    prepare_text(stmt, "select * from customers where name = ?");
+
+    // A sidecar failure reply is not cached.
+    for _ in 0..2 {
+        assert_eq!(describe_param(stmt, 2).0, SQL_ERROR);
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "07009", "parameter past the markers");
+    }
+    assert_eq!(describe_param_request_count(&config), 2);
+
+    // A malformed success reply is not cached either.
+    config.set_mode("describe-param-malformed");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (return_code, malformed_stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(return_code, SQL_SUCCESS, "alloc malformed-mode statement");
+    prepare_text(malformed_stmt, "select * from customers where name = ?");
+    for _ in 0..2 {
+        assert_eq!(describe_param(malformed_stmt, 1).0, SQL_ERROR);
+        expect_sqlstate(SQL_HANDLE_STMT, malformed_stmt, "HY000", "malformed reply");
+    }
+    assert_eq!(describe_param_request_count(&config), 4);
 }
 
 #[test]
