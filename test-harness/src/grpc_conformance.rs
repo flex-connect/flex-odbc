@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -23,8 +24,8 @@ use flex_odbc::ipc::trust_roots::TrustRootsGuard;
 use flex_odbc_proto::grpc::sidecar_client::SidecarClient;
 use flex_odbc_proto::tonic::transport::{Certificate, ClientTlsConfig, Endpoint};
 use flex_odbc_proto::{
-    AttributeResponse, HelloRequest, HelloResponse, OperationResponse, Request, Response, request,
-    response,
+    AttributeResponse, DescribeParamResponse, HelloRequest, HelloResponse, OperationResponse,
+    ParameterMetadata, Request, Response, request, response,
 };
 use flex_odbc_rust_sample::{CsvBackend, router};
 use flex_odbc_server::{
@@ -367,6 +368,8 @@ pub enum StubCall {
     FreeConnect,
     ExecDirect,
     Execute,
+    Prepare,
+    DescribeParam,
     Fetch,
     SetAttribute,
     FreeEnv,
@@ -383,6 +386,8 @@ impl StubCall {
             Some(request::Body::FreeConnect(_)) => Self::FreeConnect,
             Some(request::Body::ExecDirect(_)) => Self::ExecDirect,
             Some(request::Body::Execute(_)) => Self::Execute,
+            Some(request::Body::Prepare(_)) => Self::Prepare,
+            Some(request::Body::DescribeParam(_)) => Self::DescribeParam,
             Some(request::Body::Fetch(_)) => Self::Fetch,
             Some(request::Body::SetAttribute(_)) => Self::SetAttribute,
             Some(request::Body::FreeEnv(_)) => Self::FreeEnv,
@@ -431,15 +436,18 @@ impl StubAction {
 
 struct StubState {
     action: Mutex<Option<StubAction>>,
-    /// A `has_more` first page for the `ExecDirect` reply, so a `Fetch` follows.
-    exec_direct_result: Option<OperationResponse>,
+    /// A canned `ExecDirect`/`Execute` reply, so a page or result can follow.
+    operation_result: Option<OperationResponse>,
+    /// How many `DescribeParam` calls the stub answered.
+    describe_param_calls: Arc<AtomicUsize>,
 }
 
 impl StubState {
-    fn new(action: Option<StubAction>, exec_direct_result: Option<OperationResponse>) -> Self {
+    fn new(action: Option<StubAction>, operation_result: Option<OperationResponse>) -> Self {
         Self {
             action: Mutex::new(action),
-            exec_direct_result,
+            operation_result,
+            describe_param_calls: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -509,11 +517,18 @@ impl StubFactory {
         )
     }
 
-    /// Answer `ExecDirect` with `operation` and every other call with the
-    /// default success reply.
+    /// Answer `ExecDirect` and `Execute` with `operation` and every other call
+    /// with the default success reply.
     pub fn exec_direct_operation(operation: OperationResponse) -> Self {
         Self {
             state: Arc::new(StubState::new(None, Some(operation))),
+        }
+    }
+
+    /// A handle that observes how many `DescribeParam` calls the stub answers.
+    pub fn describe_param_counter(&self) -> StubDescribeParamCounter {
+        StubDescribeParamCounter {
+            calls: Arc::clone(&self.state.describe_param_calls),
         }
     }
 
@@ -581,6 +596,17 @@ impl SessionFactory for StubFactory {
     }
 }
 
+/// An observable count of the stub's `DescribeParam` replies.
+pub struct StubDescribeParamCounter {
+    calls: Arc<AtomicUsize>,
+}
+
+impl StubDescribeParamCounter {
+    pub fn count(&self) -> usize {
+        self.calls.load(Ordering::Acquire)
+    }
+}
+
 pub struct StubSession {
     state: Arc<StubState>,
 }
@@ -592,6 +618,11 @@ impl SessionHandler for StubSession {
     fn call(&mut self, request: Request, _token: CancelToken) -> SessionReply {
         let call = StubCall::of(&request.body);
         let action = call.and_then(|call| self.state.take(call));
+        if call == Some(StubCall::DescribeParam) {
+            self.state
+                .describe_param_calls
+                .fetch_add(1, Ordering::AcqRel);
+        }
 
         let mut request_id = request.request_id;
         let mut body = match call {
@@ -628,13 +659,47 @@ impl SessionHandler for StubSession {
                 connection_id: 1,
                 ..Default::default()
             }),
-            Some(StubCall::ExecDirect) => match &self.state.exec_direct_result {
+            Some(StubCall::ExecDirect) => match &self.state.operation_result {
                 Some(operation) => response::Body::Operation(operation.clone()),
                 None => response::Body::Operation(OperationResponse {
                     success: true,
                     ..Default::default()
                 }),
             },
+            Some(StubCall::Execute) => match &self.state.operation_result {
+                Some(operation) => response::Body::Operation(operation.clone()),
+                None => response::Body::Operation(OperationResponse {
+                    success: true,
+                    ..Default::default()
+                }),
+            },
+            Some(StubCall::Prepare) => response::Body::Operation(OperationResponse {
+                success: true,
+                result: Some(flex_odbc_proto::Result {
+                    columns: Vec::new(),
+                }),
+                ..Default::default()
+            }),
+            Some(StubCall::DescribeParam) => {
+                let parameter_number = match &request.body {
+                    Some(request::Body::DescribeParam(describe)) => describe.parameter_number,
+                    _ => 0,
+                };
+                response::Body::DescribeParam(DescribeParamResponse {
+                    success: true,
+                    sql_state: String::new(),
+                    error_message: String::new(),
+                    parameter: Some(ParameterMetadata {
+                        // The same deterministic shape as the mock: parameter
+                        // n is a nullable VARCHAR of size 10 * n.
+                        data_type: 12,
+                        column_size: 10 * u64::from(parameter_number),
+                        decimal_digits: 0,
+                        nullable: 1,
+                    }),
+                    diagnostics: Vec::new(),
+                })
+            }
             Some(StubCall::SetAttribute) => response::Body::Attribute(AttributeResponse {
                 success: true,
                 ..Default::default()

@@ -14,6 +14,7 @@
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use flex_odbc::odbc::convert::types::SQL_VARCHAR;
 use flex_odbc_proto::grpc::sidecar_client::SidecarClient;
 use flex_odbc_proto::tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 use flex_odbc_proto::{
@@ -31,10 +32,11 @@ use flex_odbc_test_harness::grpc_conformance::{
     wait_for_live,
 };
 use flex_odbc_test_harness::{
-    DriverApi, FilterArg, LibraryDriver, SQL_ATTR_LOGIN_TIMEOUT, SQL_ATTR_ODBC_VERSION,
-    SQL_ATTR_QUERY_TIMEOUT, SQL_C_CHAR, SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
-    SQL_NO_DATA, SQL_NTS, SQL_NULL_DATA, SQL_OV_ODBC3, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
-    SQLSetConnectAttr, SQLSetStmtAttr, query_baseline_replay, query_baselines,
+    DriverApi, FilterArg, LibraryDriver, ParameterValuePointer, SQL_ATTR_LOGIN_TIMEOUT,
+    SQL_ATTR_ODBC_VERSION, SQL_ATTR_QUERY_TIMEOUT, SQL_C_CHAR, SQL_ERROR, SQL_HANDLE_DBC,
+    SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NO_DATA, SQL_NTS, SQL_NULL_DATA, SQL_OV_ODBC3,
+    SQL_PARAM_INPUT, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLSetConnectAttr, SQLSetStmtAttr,
+    query_baseline_replay, query_baselines,
 };
 
 const TOKEN: &str = "matrix-token";
@@ -830,6 +832,124 @@ fn statement_cancel_during_fetch_reports_hy008_and_the_session_survives() {
         driver.diagnostics(SQL_HANDLE_STMT, stmt)
     );
     assert_eq!(server.live_connections(), 1);
+
+    free_quietly(&driver, SQL_HANDLE_STMT, stmt);
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    free_quietly(&driver, SQL_HANDLE_ENV, env);
+}
+
+#[test]
+fn describe_param_cache_sends_one_frame_per_current_query_over_grpc() {
+    let pki = Pki::generate();
+    let (result, page) = has_more_integer_page();
+    let stub = StubFactory::exec_direct_operation(flex_odbc_proto::OperationResponse {
+        success: true,
+        result: Some(result),
+        page: Some(page),
+        ..Default::default()
+    });
+    let counter = stub.describe_param_counter();
+    let server = flex_odbc_test_harness::grpc_conformance::GrpcServer::start(
+        flex_odbc_test_harness::grpc_conformance::server_config(&pki, Some(TOKEN), None),
+        stub,
+    );
+    let _config = GrpcConfig::new(server.local_addr(), options(&pki.server_cert, Some(TOKEN)));
+
+    let driver = driver();
+    let (env, dbc) = allocate_and_connect(&driver);
+    let stmt = allocate_stmt(&driver, dbc);
+    let query = "select * from customers where name = ? and id = ?";
+    assert_eq!(
+        prepare(&driver, stmt, query),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let metadata = driver.describe_param(stmt, 1);
+    assert_eq!(
+        metadata,
+        (SQL_SUCCESS, 12, 10, 0, 1),
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        driver.describe_param(stmt, 1),
+        metadata,
+        "the cached metadata is identical"
+    );
+    assert_eq!(counter.count(), 1, "two describes send one frame");
+
+    // Re-preparing invalidates the cached record.
+    assert_eq!(
+        prepare(&driver, stmt, query),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(driver.describe_param(stmt, 1), metadata);
+    assert_eq!(counter.count(), 2);
+
+    // A direct execute replaces the prepared query; its describe sends a
+    // fresh frame.
+    assert_eq!(
+        exec_query(&driver, stmt, "select customer_id from customers"),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(driver.describe_param(stmt, 1), metadata);
+    assert_eq!(counter.count(), 3);
+
+    // Closing the direct-execute cursor returns the statement to idle, so the
+    // host rejects SQLDescribeParam before sending a frame.
+    assert_eq!(driver.close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(driver.describe_param(stmt, 1).0, SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY010",
+        "closed direct-execute cursor",
+    );
+    assert_eq!(counter.count(), 3);
+
+    // SQLExecute keeps the prepared query's cache; cursor close invalidates it.
+    assert_eq!(
+        prepare(&driver, stmt, query),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(driver.describe_param(stmt, 1), metadata);
+    assert_eq!(counter.count(), 4);
+    for parameter in [1, 2] {
+        assert_eq!(
+            driver.bind_parameter(
+                stmt,
+                parameter,
+                SQL_PARAM_INPUT,
+                SQL_C_CHAR,
+                SQL_VARCHAR,
+                10,
+                0,
+                ParameterValuePointer::Buffer,
+                Some(10),
+                Some(0),
+            ),
+            SQL_SUCCESS
+        );
+    }
+    assert_eq!(
+        driver.execute(stmt),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(driver.describe_param(stmt, 1), metadata);
+    assert_eq!(counter.count(), 4, "execute keeps the cache");
+    assert_eq!(driver.close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(driver.describe_param(stmt, 1), metadata);
+    assert_eq!(counter.count(), 5, "cursor close invalidates the cache");
 
     free_quietly(&driver, SQL_HANDLE_STMT, stmt);
     free_quietly(&driver, SQL_HANDLE_DBC, dbc);

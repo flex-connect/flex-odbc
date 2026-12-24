@@ -2834,7 +2834,10 @@ pub unsafe extern "system" fn SQLNumParams(
 /// sidecar does not report is mapped from its reply. The request is bounded by
 /// the connection's `SQL_ATTR_CONNECTION_TIMEOUT` deadline and a missed
 /// deadline is `SQL_ERROR`/`HYT01`. A stale handle or disconnected connection
-/// is `SQL_INVALID_HANDLE`, and null output pointers are guarded.
+/// is `SQL_INVALID_HANDLE`, and null output pointers are guarded. A successful,
+/// well-formed record is cached per statement and parameter number for the
+/// current query, so repeated calls send no request; failures, malformed
+/// replies, and transport errors are never cached.
 /// The `SQLDescribeParam` body, also re-run by the async worker.
 unsafe fn describe_param_entry(
     statement_handle: SQLHSTMT,
@@ -2943,74 +2946,86 @@ fn describe_param(
 
     let env = dbc.env().clone();
 
-    let metadata = match env.request_with_connection(
-        &dbc,
-        |connection_id| {
-            request::Body::DescribeParam(DescribeParamRequest {
-                connection_id,
-                statement_id: WireStmtId::from(stmt_id).get(),
-                parameter_number: u32::from(parameter_number),
-            })
-        },
-        dbc.attributes().connection_timeout(),
-    ) {
-        Ok(response::Body::DescribeParam(reply)) if reply.success => match reply.parameter {
-            Some(parameter) => match parameter_metadata(parameter) {
-                Some(metadata) => metadata,
+    // The prepared statement's parameter metadata is fixed until the query
+    // state changes. A hit writes the same outputs without a round trip; only a
+    // successful, well-formed reply is cached, at the generation captured
+    // before the request so a late reply after an invalidation cannot install
+    // stale metadata.
+    let generation = stmt.describe_param_generation();
+    let metadata = if let Some(metadata) = stmt.cached_describe_param(parameter_number) {
+        metadata
+    } else {
+        let metadata = match env.request_with_connection(
+            &dbc,
+            |connection_id| {
+                request::Body::DescribeParam(DescribeParamRequest {
+                    connection_id,
+                    statement_id: WireStmtId::from(stmt_id).get(),
+                    parameter_number: u32::from(parameter_number),
+                })
+            },
+            dbc.attributes().connection_timeout(),
+        ) {
+            Ok(response::Body::DescribeParam(reply)) if reply.success => match reply.parameter {
+                Some(parameter) => match parameter_metadata(parameter) {
+                    Some(metadata) => metadata,
+                    None => {
+                        stmt.diags().set(
+                            SqlState::GeneralError,
+                            0,
+                            "The sidecar returned malformed parameter metadata",
+                        );
+                        return SQL_ERROR;
+                    }
+                },
                 None => {
                     stmt.diags().set(
                         SqlState::GeneralError,
                         0,
-                        "The sidecar returned malformed parameter metadata",
+                        "The sidecar returned no parameter metadata",
                     );
                     return SQL_ERROR;
                 }
             },
-            None => {
-                stmt.diags().set(
-                    SqlState::GeneralError,
-                    0,
-                    "The sidecar returned no parameter metadata",
+            Ok(response::Body::DescribeParam(reply)) => {
+                let state = if reply.sql_state.is_empty() {
+                    "HY000"
+                } else {
+                    reply.sql_state.as_str()
+                };
+                let message = if reply.error_message.is_empty() {
+                    "The sidecar rejected SQLDescribeParam"
+                } else {
+                    reply.error_message.as_str()
+                };
+                stmt.diags().set_reply(
+                    &reply.diagnostics,
+                    crate::odbc::diag::DiagRecord::new(state, 0, message),
+                    SQL_ERROR,
                 );
                 return SQL_ERROR;
             }
-        },
-        Ok(response::Body::DescribeParam(reply)) => {
-            let state = if reply.sql_state.is_empty() {
-                "HY000"
-            } else {
-                reply.sql_state.as_str()
-            };
-            let message = if reply.error_message.is_empty() {
-                "The sidecar rejected SQLDescribeParam"
-            } else {
-                reply.error_message.as_str()
-            };
-            stmt.diags().set_reply(
-                &reply.diagnostics,
-                crate::odbc::diag::DiagRecord::new(state, 0, message),
-                SQL_ERROR,
-            );
-            return SQL_ERROR;
-        }
-        Ok(_) => {
-            stmt.diags()
-                .unexpected_reply(SqlState::GeneralError, "describe_param");
-            return SQL_ERROR;
-        }
-        Err(error) => {
-            return finish_dbc(
-                stmt.diags(),
-                &env,
-                &dbc,
-                Err(request_failure(
-                    error,
-                    SqlState::ConnectionTimeoutExpired,
-                    SqlState::CommunicationLinkFailure,
-                    "",
-                )),
-            );
-        }
+            Ok(_) => {
+                stmt.diags()
+                    .unexpected_reply(SqlState::GeneralError, "describe_param");
+                return SQL_ERROR;
+            }
+            Err(error) => {
+                return finish_dbc(
+                    stmt.diags(),
+                    &env,
+                    &dbc,
+                    Err(request_failure(
+                        error,
+                        SqlState::ConnectionTimeoutExpired,
+                        SqlState::CommunicationLinkFailure,
+                        "",
+                    )),
+                );
+            }
+        };
+        stmt.cache_describe_param(parameter_number, metadata, generation);
+        metadata
     };
 
     if !data_type_ptr.is_null() {
