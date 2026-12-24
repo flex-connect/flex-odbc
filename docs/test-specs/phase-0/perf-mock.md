@@ -1219,9 +1219,9 @@ shown; `dll_sha256`/`jar_sha256` absent for `--library`):
     { "name": "mock.execute.param", "samples": 3, "p50_ns": 440000.0, "p95_ns": 460000.0, "p99_ns": 470000.0, "throughput_per_sec": 2272727.3 },
     { "name": "mock.fetch.page", "samples": 3, "p50_ns": 460000.0, "p95_ns": 480000.0, "p99_ns": 490000.0, "throughput_per_sec": 2173913.0 },
     { "name": "mock.getdata.small", "samples": 3, "p50_ns": 12500.0, "p95_ns": 13000.0, "p99_ns": 13100.0, "throughput_per_sec": 80000.0 },
-    { "name": "mock.getdata.small.steady", "samples": 3, "p50_ns": 1340000.0, "p95_ns": 1370000.0, "p99_ns": 1380000.0, "throughput_per_sec": 746.3 },
+    { "name": "mock.getdata.small.steady", "samples": 3, "p50_ns": 850000.0, "p95_ns": 875500.0, "p99_ns": 884000.0, "throughput_per_sec": 1176.5 },
     { "name": "mock.bindcol.small", "samples": 3, "p50_ns": 6200.0, "p95_ns": 6600.0, "p99_ns": 6700.0, "throughput_per_sec": 161290.3 },
-    { "name": "mock.bindcol.small.steady", "samples": 3, "p50_ns": 73000.0, "p95_ns": 75000.0, "p99_ns": 76000.0, "throughput_per_sec": 13698.6 },
+    { "name": "mock.bindcol.small.steady", "samples": 3, "p50_ns": 45000.0, "p95_ns": 46800.0, "p99_ns": 47300.0, "throughput_per_sec": 22222.2 },
     { "name": "mock.catalog.tables", "samples": 3, "p50_ns": 450000.0, "p95_ns": 470000.0, "p99_ns": 480000.0, "throughput_per_sec": 2222222.2 },
     { "name": "mock.catalog.tables1000", "samples": 3, "p50_ns": 4200000.0, "p95_ns": 4500000.0, "p99_ns": 4600000.0, "throughput_per_sec": 238095.2 },
     { "name": "mock.info.dbms", "samples": 3, "p50_ns": 420000.0, "p95_ns": 440000.0, "p99_ns": 450000.0, "throughput_per_sec": 2380952.4 },
@@ -1415,9 +1415,9 @@ allocates its own fresh statement where the table says so. Connection string is
 | `mock.execute.param` | one `SQLExecute(stmt)` on the statement prepared with `select n from perf_small where n = ?` and bound with one input parameter (§ P9) | `SQLFreeStmt(stmt, SQL_CLOSE)` |
 | `mock.fetch.page` | one `SQLFetch(stmt)` that consumes the 501st row and so sends the `fetch` request for page 2 of `select n from perf_pages` | `SQLFreeStmt(stmt, SQL_CLOSE)`, `SQLExecute(stmt)`, then 500 `SQLFetch` calls to drain page 1 |
 | `mock.getdata.small` | one `SQLFetch(stmt)` then one `SQLGetData` per column of `select n from perf_row` with the C targets below | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
-| `mock.getdata.small.steady` | the eight `SQLGetData` calls of each middle row of the 100-row window of `perf_scan` (§ P12), summed over the rows | `SQLFreeStmt(stmt, SQL_CLOSE)`, `SQLExecute(stmt)`, drain the first D rows including their eight `SQLGetData` reads (§ P12) |
+| `mock.getdata.small.steady` | the eight `SQLGetData` calls of each timed row (rows 51..=100 at the default window; § P12) of the 100-row window of `perf_scan`, summed over the rows | `SQLFreeStmt(stmt, SQL_CLOSE)`, `SQLExecute(stmt)`, drain the first `head` rows (50 at the default window) including their eight `SQLGetData` reads (§ P12) |
 | `mock.bindcol.small` | one `SQLFetch(stmt)` writing the eight ARD bindings on `select n from perf_row` | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
-| `mock.bindcol.small.steady` | the bound `SQLFetch` calls of each middle row of the 100-row window of `perf_scan` (§ P12), summed over the rows | `SQLFreeStmt(stmt, SQL_CLOSE)`, `SQLExecute(stmt)`, drain the first D rows with bound fetches (§ P12) |
+| `mock.bindcol.small.steady` | the bound `SQLFetch` calls of each timed row (rows 51..=100 at the default window; § P12) of the 100-row window of `perf_scan`, summed over the rows | `SQLFreeStmt(stmt, SQL_CLOSE)`, `SQLExecute(stmt)`, drain the first `head` rows (50 at the default window) with bound fetches (§ P12) |
 | `mock.catalog.tables` | `SQLTables(stmt, NULL, SQL_NTS, NULL, SQL_NTS, NULL, SQL_NTS, NULL, SQL_NTS)`, then one `SQLFetch(stmt)` | `SQLFreeStmt(stmt, SQL_CLOSE)` |
 | `mock.catalog.tables1000` | one `SQLTables(stmt, NULL, SQL_NTS, "perf_bulk", SQL_NTS, NULL, SQL_NTS, NULL, SQL_NTS)` plus draining all 1,000 rows with bound `SQLFetch` (§ P9) | `SQLFreeStmt(stmt, SQL_CLOSE)` |
 | `mock.info.dbms` | `SQLGetInfo(dbc, SQL_DBMS_NAME, buf[256], 256, &len)` on the shared connection | none |
@@ -1528,39 +1528,54 @@ phases: they run `measure(iterations, warmup, reset, timed)` with
 `samples == iterations` (30 default), and honor `--iterations`/`--warmup`. Both
 use the first `window = min(scan_rows, 100)` rows of `select n from perf_scan`
 so the same `scan_rows` tag keys their data size. Let
-`head = min(10, window - 1)` (D = 10 at the default window), and
-`rows_timed = min(80, window - head)`; the timed rows are the 1-based rows
-`head + 1 ..= head + rows_timed` (window 100: head 10, rows_timed 80, rows
-11..=90). Edge cases are deterministic: window 50 times rows 11..=50 (40
-rows); window 10 times row 10 (1 row); window 1 times row 1 (1 row). No phase
-divides by zero.
+`head = min(50, window - 1)` (50 at the default window) and
+`rows_timed = min(50, window - head)`; the timed rows are the 1-based rows
+`head + 1 ..= head + rows_timed` (window 100: head 50, rows_timed 50, rows
+51..=100). The 50-row head keeps the timed rows past the measured
+post-`SQLExecute` cold region: the 2026-12-24 audit-tag probe over the old
+timed loop (rows 11..=90) showed ~31–32 µs/row for rows 11..=26, a decay from
+29.8 to 19.8 µs over rows 27..=36, ~18 µs through row 42, and a flat 16.8–17.3
+µs/row from row 43 onward; page-install/first-touch cost, not RPC or
+`SQLGetData` cost. Edge cases are deterministic and `rows_timed >= 1` for
+every `scan_rows >= 1`: scan_rows 100 (and 250, 1,000,000) → window 100, head
+50, rows_timed 50, rows 51..=100; scan_rows 50 → window 50, head 49,
+rows_timed 1, row 50; scan_rows 10 → window 10, head 9, rows_timed 1, row 10;
+scan_rows 1 → window 1, head 0, rows_timed 1, row 1. No phase divides by zero.
 
 - Reset (outside the clock): `SQLFreeStmt(stmt, SQL_CLOSE)` (§ sends
   `free_cursor`), `SQLExecute(stmt)` to re-run `select n from perf_scan`, then
   advance through the first `head` rows. For `getdata.small.steady` the drain
   reads all eight `SQLGetData` cells of each drained row; for
   `bindcol.small.steady` the drain is bound `SQLFetch` calls (reading the
-  bound cells). The drain includes the first advancing `SQLFetch` and any
-  `fetch` round trip; its purpose is to leave the cursor on row `head` with
-  the IPC stream, host page buffer, and per-row cache warm.
+  bound cells). The drain includes the first advancing `SQLFetch`; its purpose
+  is to leave the cursor on row `head` (row 50 at the default window) with the
+  IPC stream, host page buffer, and per-row cache warm, paying the
+  page-install/first-touch cold cost outside the clock.
 - Timed (inside the clock): for `getdata.small.steady`, advance the `SQLFetch`
-  calls for the middle rows outside the clock, and time only the eight
-  `SQLGetData` calls per middle row (same C targets as the buffer table),
+  calls for the timed rows outside the clock, and time only the eight
+  `SQLGetData` calls per timed row (same C targets as the buffer table),
   summed over the `rows_timed` rows. For `bindcol.small.steady`, time the
-  bound `SQLFetch` calls for the `rows_timed` middle rows (including any
-  `fetch` round trip when a window reaches a new host page). The clock stops
-  after the last middle row; the cursor is closed by the next reset.
+  bound `SQLFetch` calls for the `rows_timed` timed rows. The timed rows are
+  at most rows 51..=100, so they stay inside the first 500-row host page
+  installed by the reset's `SQLExecute` and no `fetch` round trip occurs in
+  the timed window. The clock stops after the last timed row; the cursor is
+  closed by the next reset.
 - Each phase reports the usual sample vector; the per-row value is derived at
   comparison/read time as `p50_ns / rows_timed` (and `p95_ns / rows_timed`);
   no new report field is added.
-- Acceptance: `getdata.small.steady` per-row p50 within 20% of
-  `8 * p50(mock.scan.getdata.call)` (the cold IPC-reset effect: each reset
-  re-executes and drains `head` rows, so the first middle row can see the
-  post-`SQLExecute` page state; the coder documents the observed cold-cache
-  effect per phase). For `bindcol.small.steady`, the coder records the per-row
-  p50 against `p50(mock.scan.bindcol.call)` and the cold `mock.bindcol.small`
-  p50; the steady phase is report-only where no 20% bound is stated, and the
-  coder records the three-run measured values in the implementation commit.
+- Acceptance (unchanged): `getdata.small.steady` per-row p50
+  (`p50_ns / rows_timed`) within 20% of `8 * p50(mock.scan.getdata.call)`.
+  The cold-region evidence behind the 50-row head: at the old head 10 the
+  timed rows 11..=90 had a three-run median p50 of 1,849,700 ns over 80 rows =
+  23,121 ns/row against `8 * 2,100 = 16,800 ns` (+37.6%), because rows 11..~42
+  were still in the cold region; rows 43 onward are flat at 16.8–17.3 µs/row,
+  so the revised timed rows 51..=100 sit past the cold region. For
+  `bindcol.small.steady`, the coder records the per-row p50 against
+  `p50(mock.scan.bindcol.call)` (at the old window: 1,540,200 ns / 80 =
+  19,252 ns/row against 11,500 ns, +67.4%) and the cold `mock.bindcol.small`
+  p50 (old window: 26,700 ns); the steady phase is report-only where no 20%
+  bound is stated, and the coder records the three-run measured values in the
+  implementation commit.
 
 ### Block cursor phases (P8)
 
@@ -1702,8 +1717,8 @@ spawn `env!("CARGO_BIN_EXE_flex-odbc-perf")` or use `GrpcCommandServer`.
 | `mock_phase_table` | unit | `crate::mock::PHASES` has 28 names in the phase-table order (including `mock.execute.param` after `mock.execute`, the two `.steady` phases, `mock.catalog.tables1000`, `mock.columns200.fetch`, the renamed `mock.scan.getdata.page100`/`mock.scan.bindcol.page100`, `mock.block.fetch`/`mock.block.fetch_scroll` before the two `mock.lob.*` phases last), `crate::mock::CALIBRATOR == "mock.calibrate.cpu"`, `crate::mock::workload::PHASES` has 18 names, `crate::mock::convert::PHASES` has 2, `crate::mock::scan::PHASES` has 6 (the four scan names plus the two block names), and `crate::mock::lob::PHASES` has 2 |
 | `mock_mode_mapping` | unit | the shared `mock_mode` mapping (also listed in `perf-local.md`): unset/empty/`"ok"`/other → `"ok"`, `"bench"` → `"bench"`, `"bench-floor"` → `"bench-floor"`; `--local` and `--target sidecar` report/tag `"none"`; the mock report and tag record the effective value |
 | `scan_phase_sample_counts` | integration | `--target mock --library --iterations 2 --warmup 0 --scan-rows 250 --environments 2 --out <temp>` exits 0; `mock.scan.getdata.call` samples `2000`, `mock.scan.bindcol.call` `250`, both `.page100` phases `3`; the four scan phase names are present and ordered as in the phase table, and no `.page` name appears |
-| `steady_state_window_math` | unit | the steady-state window helper: `scan_rows` 100 → `head 10`, `rows_timed 80`, rows `11..=90`; 50 → `head 10`, `rows_timed 40`, rows `11..=50`; 10 → `head 9`, `rows_timed 1`, row `10`; 1 → `head 0`, `rows_timed 1`, row `1`; no zero `rows_timed` for any `scan_rows >= 1` |
-| `steady_phase_sample_counts` | integration | `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` exits 0; `mock.getdata.small.steady` and `mock.bindcol.small.steady` each have `samples == 3` and finite non-negative metrics; with `--scan-rows 50` and `--scan-rows 1` the run still exits 0 (window clamp) |
+| `steady_state_window_math` | unit | the steady-state window helper: `scan_rows` 100 (and 250, 1,000,000; `window = min(scan_rows, 100)`) → `head 50`, `rows_timed 50`, rows `51..=100`; 50 → `head 49`, `rows_timed 1`, row `50`; 10 → `head 9`, `rows_timed 1`, row `10`; 1 → `head 0`, `rows_timed 1`, row `1`; no zero `rows_timed` for any `scan_rows >= 1` |
+| `steady_phase_sample_counts` | integration | `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` exits 0; `mock.getdata.small.steady` and `mock.bindcol.small.steady` each have `samples == 3` and finite non-negative metrics; with `--scan-rows 50` (rows_timed 1, row 50) and `--scan-rows 1` (rows_timed 1, row 1) the run still exits 0 (window clamp) |
 | `block_phase_sample_counts` | integration | `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` exits 0; `mock.block.fetch` and `mock.block.fetch_scroll` each have `samples == 3` and finite non-negative metrics; a `--scan-rows 95 --iterations 2` run also exits 0 (short last rowset: 10 calls, last 5 rows `SQL_ROW_SUCCESS`, 5 `SQL_ROW_NOROW`) |
 | `p9_phase_sample_counts` | integration | the same `--iterations 3 --warmup 1 --scan-rows 250` run's `mock.execute.param`, `mock.catalog.tables1000`, and `mock.columns200.fetch` each have `samples == 3` and finite non-negative metrics; the P9 deterministic checks pass |
 | `server_columns200_result` | unit | `result::result("select * from perf_columns200")` has 200 columns `col_001`..`col_200` with family `(j-1)%8`; `row_count` is 1; `row(1)` cells match the deterministic row-1 values; `page_at` returns one page of 1 row with `has_more false` |
@@ -1939,10 +1954,10 @@ Per-scenario outcome:
   phases fetch `R = min(scan_rows, 100)` rows in `ceil(R / 10)` calls; the
   last rowset marks unused tail elements `SQL_ROW_NOROW` and rows fetched is
   the valid count. The steady phases use `window = min(scan_rows, 100)`,
-  `head = min(10, window - 1)`, `rows_timed = min(80, window - head)`, timed
-  rows `head+1 ..= head+rows_timed`; `scan_rows = 1` times row 1. These edges
-  keep the CI smoke command (`--scan-rows 200 --iterations 1 --skip-lob`)
-  green.
+  `head = min(50, window - 1)`, `rows_timed = min(50, window - head)`, timed
+  rows `head+1 ..= head+rows_timed` (scan_rows 100/250/1,000,000: rows
+  51..=100; 50: row 50; 10: row 10; 1: row 1). These edges keep the CI smoke
+  command (`--scan-rows 200 --iterations 1 --skip-lob`) green.
 - **P9 read paths.** `mock.columns200.fetch` reads the 200 columns with
   `SQLGetData` (one call per column, family C target cycling) rather than 200
   `SQLBindCol` bindings; `mock.catalog.tables1000` binds the five catalog
@@ -1963,14 +1978,27 @@ Per-scenario outcome:
   records the three-run measured values in the implementation commit. The
   historical specs (`perf-page-size.md`, `perf-datatype-conversion.md`,
   `perf-ci-per-push.md`) are not rewritten.
-- **Steady-state cold-cache effect.** Each steady sample's reset re-executes
-  `select n from perf_scan` and drains `head` rows (including reading cells),
-  so the first timed middle row sees the post-`SQLExecute` page state and the
-  IPC stream warm. The acceptance uses `getdata.small.steady` per-row p50
-  against `8 * p50(mock.scan.getdata.call)` within 20%; for
-  `bindcol.small.steady` the coder records the per-row p50 against
-  `p50(mock.scan.bindcol.call)` and the cold `mock.bindcol.small` value, and
-  documents the observed effect per phase.
+- **Steady-state cold-cache effect.** The coder's probe on the audit tag
+  (three default debug runs, `target/perf/mock-phases-{1,2,3}.json`) showed
+  the old head 10 timed rows 11..=90 still inside a post-`SQLExecute`
+  page-install/first-touch cold region, not RPC or `SQLGetData` cost: per-row
+  cost was ~31–32 µs for rows 11..=26, decayed 29.8→19.8 µs over rows 27..=36,
+  ~18 µs through row 42, and was flat 16.8–17.3 µs/row from row 43 onward; the
+  same cold effect appears at the start of a freshly fetched page 2 (rows
+  501..=530), and a 10 ms sleep after execute does not remove it. The old
+  window therefore failed the 20% bound: `getdata.small.steady` p50 median
+  1,849,700 ns / 80 = 23,121 ns/row vs `8 * 2,100 = 16,800 ns` (+37.6%), and
+  `bindcol.small.steady` p50 median 1,540,200 ns / 80 = 19,252 ns/row vs
+  `mock.scan.bindcol.call` 11,500 ns (+67.4%; cold `mock.bindcol.small` p50
+  26,700 ns). The revised window uses `head = min(50, window - 1)` and
+  `rows_timed = min(50, window - head)`, so the timed rows 51..=100 at the
+  default window sit past the cold region (they stay inside the reset's first
+  500-row page, so no `fetch` round trip occurs); the reset drains `head` rows
+  including cell reads outside the clock. The acceptance bound is unchanged:
+  `getdata.small.steady` per-row p50 (`p50_ns / rows_timed`) within 20% of
+  `8 * p50(mock.scan.getdata.call)`; for `bindcol.small.steady` the coder
+  records the per-row p50 against `p50(mock.scan.bindcol.call)` and the cold
+  `mock.bindcol.small` value, and documents the observed effect per phase.
 - **Baselines.** `mock-release.json` is re-captured by the coder with 28 phases
   and the renamed scan keys; `tools/perf/tests/release_baselines.rs` asserts 28
   names, 22 non-scan/non-LOB phases with `samples == 30`, and the scan counts

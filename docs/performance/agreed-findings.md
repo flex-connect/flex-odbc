@@ -632,17 +632,27 @@ scope, and the governing ADR/contract constraint.
   phases are added, `mock.getdata.small.steady` and `mock.bindcol.small.steady`
   (`measure(iterations, warmup, reset, timed)`, `samples == iterations`). They
   use a 100-row window of `perf_scan` (`window = min(scan_rows, 100)`,
-  `head = min(10, window - 1)`, `rows_timed = min(80, window - head)`, timed
-  rows `head+1 ..= head+rows_timed`). Reset closes the cursor, re-executes
-  `perf_scan`, and drains the first `head` rows including cell reads (eight
-  `SQLGetData` calls per row for getdata; bound `SQLFetch` for bindcol). The
-  timed window times the eight `SQLGetData` calls per middle row (fetch outside
-  the clock) for getdata and the bound `SQLFetch` calls for bindcol, summed
-  over the timed rows; the per-row value is `p50_ns / rows_timed` derived at
-  read time, with no new report field. Acceptance: steady getdata per-row p50
-  within 20 % of `8 * p50(mock.scan.getdata.call)`; the coder records steady
-  bindcol per-row p50 against `p50(mock.scan.bindcol.call)` and the cold small
-  values, and documents the IPC-reset cold-cache effect per phase. Spec:
+  `head = min(50, window - 1)`, `rows_timed = min(50, window - head)`, timed
+  rows `head+1 ..= head+rows_timed`: window 100 → head 50, rows_timed 50, rows
+  51..=100; window 50 → head 49, rows_timed 1, row 50; window 10 → head 9,
+  rows_timed 1, row 10; window 1 → head 0, rows_timed 1, row 1). The 50-row
+  head supersedes the initial head 10 (rows 11..=90), which failed the 20 %
+  bound because the timed rows sat inside a post-`SQLExecute` page-install
+  cold region extending to row ~42 (measured on the audit tag: ~31–32 µs/row
+  for rows 11..=26, decaying to ~18 µs through row 42, flat 16.8–17.3 µs/row
+  from row 43 onward; old `getdata.small.steady` p50 1,849,700 ns / 80 =
+  23,121 ns/row vs `8 * 2,100 = 16,800 ns`, +37.6 %). Reset closes the cursor,
+  re-executes `perf_scan`, and drains the first `head` rows including cell
+  reads (eight `SQLGetData` calls per row for getdata; bound `SQLFetch` for
+  bindcol). The timed window times the eight `SQLGetData` calls per timed row
+  (fetch outside the clock) for getdata and the bound `SQLFetch` calls for
+  bindcol, summed over the timed rows; the timed rows stay within the first
+  500-row host page, so no `fetch` round trip occurs. The per-row value is
+  `p50_ns / rows_timed` derived at read time, with no new report field.
+  Acceptance (unchanged): steady getdata per-row p50 within 20 % of
+  `8 * p50(mock.scan.getdata.call)`; the coder records steady bindcol per-row
+  p50 against `p50(mock.scan.bindcol.call)` and the cold small values, and
+  documents the IPC-reset cold-cache effect per phase. Spec:
   `docs/test-specs/phase-0/perf-mock.md` § Steady-state small phases.
 
 ### P13 — A single-row bound fetch clones the row twice and re-collects the bindings (low)
