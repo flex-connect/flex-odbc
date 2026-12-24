@@ -126,6 +126,15 @@ sidecar runs, decision 9) does not match the CPU model, which the calibration
 ratio already accounts for; a mismatch is a report, not a gate failure, unless
 the run passes `--require-match`, which the nightly gate does (decision 9).
 
+Amendment (owner decision, 2026-12-24, Stage 2): `commit` is provenance only
+and is ignored in **every** comparison, absolute and normalized, because the
+git HEAD changes on every push and would otherwise make every per-push run a
+tag mismatch. `cpu`, `dll_sha256`, and `jar_sha256` stay ignored only in a
+normalized comparison. The per-push `--local` comparison remains absolute and
+matches `cpu`, `os_build`, `logical_cores`, `ram_bytes`, `rustc`, and the
+workload keys, so a different runner CPU model is a tag mismatch (exit 4) that
+asks for a baseline refresh rather than a silent comparison across machines.
+
 Checked-in baselines are machine-tagged. The direct-DLL numbers gate. The
 nightly Driver Manager numbers gate against their own machine-tagged baselines
 (decision 9); a baseline is compared only on a matching tag, so DM and machine
@@ -190,7 +199,12 @@ stable:
   `perf` job is non-required and publishes the JSON report as an artifact.
 - **Stage 2 — compare and enforce.** `-Compare` and `-Enforce` run on every
   push against the merge-base baseline with a matching machine tag; the job is
-  still non-required and failures are visible in the report.
+  still non-required and failures are visible in the report. Landed 2026-12-24
+  (`DEF-2026-12-24-perf-ci-stage2-compare-enforce`): the CI `perf` job passes
+  `-Compare <merge-base baseline> -Enforce -RequireMatch` for both `--local`
+  and `--target mock --dll`, and the release baselines are captured on the
+  `windows-latest` runner by the `perf_release_capture` dispatch job in
+  `.github/workflows/perf-benchmark.yml` and committed through a reviewed PR.
 - **Stage 3 — required.** After 20 consecutive green enforced runs across at
   least two runner images, the job is promoted to a required check. Promotion
   is an owner decision recorded in `docs/deferred.md`; the evidence rule and

@@ -1144,19 +1144,21 @@ the mock-specific workload values:
 
 - `matched` is true only when the current and baseline tags are
   **symmetrically equal** (every key present on either side is present and
-  equal on both sides), except the provenance keys ignored when normalized:
-  `UNMATCHED_TAG_KEYS = ["cpu", "commit", "dll_sha256", "jar_sha256"]`. The
-  mock comparison is always normalized (it passes a non-empty calibrator
-  preference list), so a baseline captured on another CPU model or against
-  another commit, DLL digest, or JAR digest still matches, and a provenance key
-  present on only one side also matches. Missing keys on either side and extra
-  keys on either side are mismatches for every other key, including `target`,
-  `transport`, `iterations`, `warmup`, `scan_rows`, `environments`, and
-  `mock_mode`. An absolute comparison (`--local`, no calibrator) ignores
-  nothing and requires every key, including `cpu` and the three identity keys.
-  A local baseline compared against a mock run is therefore a mismatch, and a
-  mock baseline compared against a local run is a mismatch (the keys
-  `target`/`transport` are absent from the local tag). A mismatch never gates.
+  equal on both sides), except the provenance keys: `commit`
+  (`ALWAYS_UNMATCHED_TAG_KEYS`) is ignored in every comparison, and the mock
+  comparison is always normalized (it passes a non-empty calibrator preference
+  list), so `NORMALIZED_UNMATCHED_TAG_KEYS = ["cpu", "dll_sha256",
+  "jar_sha256"]` are also ignored. A baseline captured on another CPU model or
+  against another commit, DLL digest, or JAR digest still matches, and an
+  ignored key present on only one side also matches. Missing keys on either
+  side and extra keys on either side are mismatches for every other key,
+  including `target`, `transport`, `iterations`, `warmup`, `scan_rows`,
+  `environments`, and `mock_mode`. An absolute comparison (`--local`, no
+  calibrator) ignores only `commit` and requires every other key, including
+  `cpu`, `dll_sha256`, and `jar_sha256`. A local baseline compared against a
+  mock run is therefore a mismatch, and a mock baseline compared against a
+  local run is a mismatch (the keys `target`/`transport` are absent from the
+  local tag). A mismatch never gates.
 - For `--target mock`, `compare` takes the calibrator preference list
   `["mock.calibrate.cpu", "mock.env.parallel"]`: it picks the first name
   present in both the run and the baseline, records it as
@@ -1286,37 +1288,39 @@ and `-Profile` is specified in `perf-local.md`. For `-Target mock`:
 
 ### Release baseline (`tools/perf/baselines/mock-release.json`)
 
-One checked-in release baseline, re-captured by the coder with the wrapper
-after the 28 phases land:
+One checked-in release baseline, captured on the GitHub `windows-latest` runner
+by the `perf_release_capture` dispatch job in `.github/workflows/perf-benchmark.yml`
+with the same command the CI `perf` job runs (Stage 2, `perf-ci-stage2`):
 
 ```powershell
-.\scripts\perf.ps1 -Target mock -Profile release -Out tools/perf/baselines/mock-release.json
+.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -Out target\perf\mock-dll.json
 ```
 
-Library transport, defaults: 30 iterations, 5 warmup, `--scan-rows 1000000`,
+DLL transport, defaults: 30 iterations, 5 warmup, `--scan-rows 1000000`,
 `--environments 4`, no `--skip-lob`. Required content: `schema: 1`,
-`mode: "mock"`, `target: "mock"`, `transport: "library"`, `iterations: 30`,
+`mode: "mock"`, `target: "mock"`, `transport: "dll"`, `iterations: 30`,
 `warmup: 5`, `cargo_profile: "release"`, `machine_tag.cargo_profile:
-"release"`, `machine_tag.target: "mock"`, `machine_tag.transport: "library"`,
-and all 28 phase names in `mock::PHASES` order. The 22 non-scan/non-LOB phases
+"release"`, `machine_tag.target: "mock"`, `machine_tag.transport: "dll"`,
+`machine_tag.dll_sha256` (the lowercase hex SHA-256 of the test DLL),
+`machine_tag.commit` (the capture commit; ignored in every comparison), and all
+28 phase names in `mock::PHASES` order. The 22 non-scan/non-LOB phases
 (including `mock.execute.param`, the two steady-state small phases,
 `mock.catalog.tables1000`, `mock.columns200.fetch`, `mock.block.fetch`, and
 `mock.block.fetch_scroll`) have `samples == 30`; the four `mock.scan.*` phases
 have, in phase order, `8_000_000` (`mock.scan.getdata.call`), `10_000`
 (`mock.scan.getdata.page100`), `1_000_000` (`mock.scan.bindcol.call`), and
 `10_000` (`mock.scan.bindcol.page100`) samples; the two `mock.lob.*` phases
-have `[50, 4_000]`. No `dll_sha256`, `jar_sha256`, `dm_version`, or
-`driver_registered` key (the run is library transport); `tolerance_percent` is
-optional (default 200.0). The existing debug baselines (`java-h2.json`,
-`mock-dm.json`, `java-h2-dm.json`) are unchanged by P10
+have `[50, 4_000]`. No `jar_sha256`, `dm_version`, or `driver_registered` key;
+`tolerance_percent` is optional (default 200.0). The existing debug baselines
+(`java-h2.json`, `mock-dm.json`, `java-h2-dm.json`) are unchanged by P10
 (`java-h2.json`'s `tolerance_percent` is raised to 200.0 by P1–P3). The local
 release baseline (`tools/perf/baselines/local-release.json`) is specified in
-`perf-local.md`. The DM baseline `tools/perf/baselines/mock-dm.json` was
-refreshed to the 28 `mock::PHASES` names from the 2026-12-24 nightly artifact
-(`perf-dm-baseline-refresh`); `report::dm_baselines_are_valid` requires the
-exact `mock::PHASES` order, and a phase missing from either side is a hard
-failure (exit 1), never a silent skip. The coder does not hand-edit
-`mock-dm.json`.
+`perf-local.md` and is captured by the same dispatch job. The DM baseline
+`tools/perf/baselines/mock-dm.json` was refreshed to the 28 `mock::PHASES`
+names from the 2026-12-24 nightly artifact (`perf-dm-baseline-refresh`);
+`report::dm_baselines_are_valid` requires the exact `mock::PHASES` order, and a
+phase missing from either side is a hard failure (exit 1), never a silent
+skip. The coder does not hand-edit `mock-dm.json`.
 
 Cross-profile: `cargo_profile` is a machine-tag key, so a debug report
 compared against `mock-release.json` (or a release report against a debug
@@ -2025,10 +2029,12 @@ Per-scenario outcome:
   `matched: false` until re-captured; `perf-mock-phases` re-captures it with
   the 28 phases (see Baselines above), as the existing DM baselines will need
   re-capturing. Not a spec defect.
-- **Release baseline transport.** `mock-release.json` is captured through the
-  library transport (`--library`), so it carries no `dll_sha256`; a future
-  direct-DLL release baseline would be a separate baseline (and needs the
-  test-trust-roots DLL), not a replacement for this one.
+- **Release baseline transport.** Stage 2 (`perf-ci-stage2`) re-captures
+  `mock-release.json` on the `windows-latest` runner through the DLL transport
+  (`-Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release`),
+  matching the CI `perf` job, so it carries `transport: "dll"` and
+  `machine_tag.dll_sha256`; the earlier library-transport baseline is replaced
+  because the CI job compares against it with `-RequireMatch`.
 
 ## Bound fetch allocations (P13)
 

@@ -40,6 +40,16 @@ fn assert_common(name: &str, value: &Value) -> serde_json::Map<String, Value> {
     assert_eq!(value["schema"].as_u64(), Some(1), "{name} schema");
     assert_eq!(value["iterations"].as_u64(), Some(30), "{name} iterations");
     assert_eq!(value["warmup"].as_u64(), Some(5), "{name} warmup");
+    assert_eq!(
+        value["scan_rows"].as_u64(),
+        Some(1_000_000),
+        "{name} scan_rows"
+    );
+    assert_eq!(
+        value["environments"].as_u64(),
+        Some(4),
+        "{name} environments"
+    );
     assert_eq!(value["cargo_profile"], "release", "{name} profile");
 
     let generated_at = value["generated_at"]
@@ -55,7 +65,7 @@ fn assert_common(name: &str, value: &Value) -> serde_json::Map<String, Value> {
         Some("release"),
         "{name} tag profile"
     );
-    for key in ["os", "os_build", "arch", "cpu", "rustc"] {
+    for key in ["os", "os_build", "arch", "cpu", "rustc", "commit"] {
         assert_string_field(tag, name, key);
     }
     assert_eq!(
@@ -74,6 +84,23 @@ fn assert_common(name: &str, value: &Value) -> serde_json::Map<String, Value> {
         tag.get("ram_bytes").and_then(Value::as_u64).unwrap_or(0) > 0,
         "{name} tag ram_bytes"
     );
+    for (key, expected) in [
+        ("iterations", 30u64),
+        ("warmup", 5),
+        ("scan_rows", 1_000_000),
+        ("environments", 4),
+    ] {
+        assert_eq!(
+            tag.get(key).and_then(Value::as_u64),
+            Some(expected),
+            "{name} tag {key}"
+        );
+    }
+    assert_eq!(
+        tag.get("mock_mode").and_then(Value::as_str),
+        value["mock_mode"].as_str(),
+        "{name} tag mock_mode"
+    );
 
     for key in [
         "dll_sha256",
@@ -82,6 +109,8 @@ fn assert_common(name: &str, value: &Value) -> serde_json::Map<String, Value> {
         "driver_registered",
     ] {
         assert!(!object.contains_key(key), "{name} carries top-level {key}");
+    }
+    for key in ["jar_sha256", "dm_version", "driver_registered"] {
         assert!(!tag.contains_key(key), "{name} tag carries {key}");
     }
 
@@ -125,6 +154,11 @@ fn release_baselines_are_valid() {
     let local_tag = assert_common("local-release.json", &local);
     let local_object = local.as_object().expect("a report object");
     assert_eq!(local["mode"], "local");
+    assert_eq!(local["mock_mode"], "none");
+    assert!(
+        !local_tag.contains_key("dll_sha256"),
+        "local-release.json tag carries dll_sha256"
+    );
     for key in ["target", "transport", "sidecar"] {
         assert!(
             !local_object.contains_key(key),
@@ -155,12 +189,19 @@ fn release_baselines_are_valid() {
     let (mock_text, mock) = load_baseline("mock-release.json");
     let mock_tag = assert_common("mock-release.json", &mock);
     assert_eq!(mock["mode"], "mock");
+    assert_eq!(mock["mock_mode"], "ok");
     assert_eq!(mock["target"], "mock");
-    assert_eq!(mock["transport"], "library");
+    assert_eq!(mock["transport"], "dll");
     assert_eq!(mock_tag.get("target").and_then(Value::as_str), Some("mock"));
     assert_eq!(
         mock_tag.get("transport").and_then(Value::as_str),
-        Some("library")
+        Some("dll")
+    );
+    let dll_sha256 = assert_string_field(&mock_tag, "mock-release.json", "dll_sha256");
+    assert_eq!(dll_sha256.len(), 64, "mock-release.json dll_sha256 length");
+    assert!(
+        dll_sha256.chars().all(|c| c.is_ascii_hexdigit()),
+        "mock-release.json dll_sha256 is hex"
     );
     assert_eq!(
         phase_names(&mock),

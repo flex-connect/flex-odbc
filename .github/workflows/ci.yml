@@ -927,7 +927,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
+      # Full history so the merge-base baseline can be read from origin/main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -946,6 +949,31 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      # ADR 0016 §8: the gate compares against the merge-base baseline, never
+      # the PR's own update, so a PR cannot loosen the baseline it is gated by.
+      - name: Resolve the merge-base baselines
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) {
+              throw "fetching origin/main failed: exit $LASTEXITCODE"
+          }
+          $base = git merge-base HEAD origin/main
+          if ($LASTEXITCODE -ne 0 -or -not $base) {
+              throw "no merge base with origin/main"
+          }
+          Write-Host "merge-base baseline commit: $base"
+          New-Item -ItemType Directory -Force -Path target\perf | Out-Null
+          foreach ($name in @('local-release.json', 'mock-release.json')) {
+              $path = "tools/perf/baselines/$name"
+              $content = git show "${base}:$path"
+              if ($LASTEXITCODE -ne 0) {
+                  throw "the merge-base commit $base has no $path"
+              }
+              $content | Set-Content -Path "target\perf\baseline-$name" -Encoding utf8NoBOM
+          }
+
       # The ADR 0008 decision 11 test DLL carries the trust seam for --dll.
       - name: Build test DLL
         run: cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
@@ -955,10 +983,15 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path target\perf | Out-Null
-          & pwsh -NoProfile -File .\scripts\perf.ps1 -Profile release -Out target\perf\local.json 2>&1 |
+          & pwsh -NoProfile -File .\scripts\perf.ps1 -Profile release -Compare target\perf\baseline-local-release.json -Enforce -RequireMatch -Out target\perf\local.json 2>&1 |
               Tee-Object -FilePath target\perf\local.log
           if ($LASTEXITCODE -ne 0) {
-              throw "the local performance run failed: exit $LASTEXITCODE"
+              $why = switch ($LASTEXITCODE) {
+                  3 { "a performance regression against the merge-base local-release.json" }
+                  4 { "the runner's machine tag does not match the merge-base local-release.json; refresh the baseline" }
+                  default { "exit $LASTEXITCODE" }
+              }
+              throw "the local performance run failed: $why"
           }
 
       - name: Benchmark the mock target over the DLL transport
@@ -966,10 +999,15 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path target\perf | Out-Null
-          & pwsh -NoProfile -File .\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -Out target\perf\mock-dll.json 2>&1 |
+          & pwsh -NoProfile -File .\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch -Out target\perf\mock-dll.json 2>&1 |
               Tee-Object -FilePath target\perf\mock-dll.log
           if ($LASTEXITCODE -ne 0) {
-              throw "the mock DLL performance run failed: exit $LASTEXITCODE"
+              $why = switch ($LASTEXITCODE) {
+                  3 { "a performance regression against the merge-base mock-release.json" }
+                  4 { "the runner's machine tag does not match the merge-base mock-release.json; refresh the baseline" }
+                  default { "exit $LASTEXITCODE" }
+              }
+              throw "the mock DLL performance run failed: $why"
           }
 
       - name: Upload the performance reports
@@ -980,5 +1018,6 @@ jobs:
           path: |
             target/perf/local.json
             target/perf/mock-dll.json
+            target/perf/baseline-*.json
             target/perf/*.log
           if-no-files-found: warn
