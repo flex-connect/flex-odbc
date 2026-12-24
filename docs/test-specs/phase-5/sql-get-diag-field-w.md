@@ -511,16 +511,17 @@ the same rule to truncation.
 
 ### 12. `SQL_DIAG_CLASS_ORIGIN` for class `HY` (ADR 0035)
 
-ADR 0035 decides that `SQL_DIAG_CLASS_ORIGIN` for a SQLSTATE in class `HY`
-(including `HYT00`/`HYT01`) is `"ISO 9075"` when the sidecar leaves
-`Diagnostic.class_origin` empty: the reference's class-origin rule names only
-class `IM` as `"ODBC 3.0"`, and ISO/IEC 9075-3 (SQL/CLI) subclause 5.3.7
-defines class `HY` as "CLI-specific condition". The ODBC-specific `HY`
-subclasses keep `"ODBC 3.0"` for `SQL_DIAG_SUBCLASS_ORIGIN` (see
-`sql-get-diag-field-record-fields.md`). The host currently returns `"ODBC 3.0"`
-for class `HY`; the implementation follow-up changes `default_class_origin`
-and the unit test. The wide form mirrors ANSI for this field (byte-counted,
-item 1); this task is docs-only and does not change `CLASS_ORIGIN` values.
+`SQL_DIAG_CLASS_ORIGIN` follows ADR 0035: when the sidecar leaves
+`Diagnostic.class_origin` empty, the host derives `"ODBC 3.0"` only for class
+`IM` and `"ISO 9075"` for every other class, including class `HY` and the
+`HYT00`/`HYT01` subclasses; an explicit sidecar `class_origin` passes through
+unchanged. The reference's class-origin rule names only class `IM` as
+`"ODBC 3.0"`, and ISO/IEC 9075-3 (SQL/CLI) subclause 5.3.7 defines class `HY`
+as "CLI-specific condition". The ODBC-specific `HY` subclasses keep
+`"ODBC 3.0"` for `SQL_DIAG_SUBCLASS_ORIGIN` (see
+`sql-get-diag-field-record-fields.md`). The wide form mirrors ANSI for this
+field (byte-counted, item 1). Implemented by task
+`sql-diag-class-origin-hy-iso`.
 
 ## Host behavior contract
 

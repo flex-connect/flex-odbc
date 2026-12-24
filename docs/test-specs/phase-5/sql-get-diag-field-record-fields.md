@@ -361,20 +361,22 @@ list:
   `22003`, `28000`, and `08003`.
 
 The wire `Diagnostic` message has no `subclass_origin` field and this spec adds
-none; the value is always host-derived. `SQL_DIAG_CLASS_ORIGIN` is **not**
-changed in this task: it keeps the existing derivation (`"ODBC 3.0"` for class
-`IM` or `HY`, including `HYTxx`; `"ISO 9075"` otherwise) and the open owner
-decision `DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin`. ADR 0035
-decides class `HY` → `"ISO 9075"` (ISO/IEC 9075-3 SQL/CLI subclause 5.3.7
-defines class `HY` as "CLI-specific condition"); the implementation follow-up
-changes `default_class_origin` to return `"ODBC 3.0"` for class `IM` only and
-updates the unit test. Until that follow-up lands, the host keeps `"ODBC 3.0"`
-for class `HY`. The two fields can therefore differ for a class-`HY` state
-that is not in the subclass list (for example `HY000`: class origin
-`"ODBC 3.0"` today, `"ISO 9075"` after the follow-up; subclass origin
-`"ISO 9075"`), and for a class-`42S` state (class origin `"ISO 9075"`,
-subclass origin `"ODBC 3.0"`). That is the reference's own split between the
-class and subclass rules.
+none; the value is always host-derived. `SQL_DIAG_CLASS_ORIGIN` follows
+ADR 0035 and the reference's class-origin rule: when the sidecar leaves
+`Diagnostic.class_origin` empty, the host derives `"ODBC 3.0"` only for class
+`IM` and `"ISO 9075"` for every other class, including `HY` and the `HYTxx`
+subclasses (`HY000`, `HY092`, `HY095`, `HYC00`, `HYT00`, `HYT01`); an explicit
+sidecar `class_origin` passes through unchanged. ISO/IEC 9075-3 SQL/CLI
+subclause 5.3.7 defines class `HY` as "CLI-specific condition", while the
+ODBC-specific `HY` subclasses keep `"ODBC 3.0"` for
+`SQL_DIAG_SUBCLASS_ORIGIN`. The two fields can therefore differ for a class-`HY`
+state that is not in the subclass list (for example `HY000`: class origin
+`"ISO 9075"`, subclass origin `"ISO 9075"`), for an ODBC-specific `HY`
+subclass (for example `HYT00` or `HY095`: class origin `"ISO 9075"`, subclass
+origin `"ODBC 3.0"`), and for a class-`42S` state (`42S02`: class origin
+`"ISO 9075"`, subclass origin `"ODBC 3.0"`). That is the reference's own split
+between the class and subclass rules. Implemented by task
+`sql-diag-class-origin-hy-iso`.
 
 ### 2. `SQL_DIAG_CONNECTION_NAME` is the DSN name, else the redacted connection string
 
@@ -588,7 +590,10 @@ Validation and call order:
 5. **Record fields.**
    - `SQL_DIAG_SQLSTATE`, `SQL_DIAG_NATIVE`, `SQL_DIAG_MESSAGE_TEXT`,
      `SQL_DIAG_CLASS_ORIGIN`, `SQL_DIAG_ROW_NUMBER`, `SQL_DIAG_COLUMN_NUMBER`:
-     unchanged from `sql-get-diag-field-w.md`.
+     unchanged from `sql-get-diag-field-w.md`; `SQL_DIAG_CLASS_ORIGIN` derives
+     per ADR 0035 (`"ODBC 3.0"` for class `IM` only, `"ISO 9075"` for every
+     other class including `HY`/`HYTxx`; an explicit sidecar value passes
+     through unchanged).
    - `SQL_DIAG_SUBCLASS_ORIGIN`: derive from the trimmed SQLSTATE with the
      42-code list (item 1); write with the character-field rules.
    - `SQL_DIAG_CONNECTION_NAME`: ENV -> empty; DBC/STMT/DESC -> the
@@ -673,6 +678,7 @@ record; the `28000` record is the failed `SQLDriverConnectW` DBC record.
 
 | Call | Condition | Return | SQLSTATE | Output |
 |---|---|---|---|---|
+| `SQLGetDiagField`/`W` | ENV `HY024` (empty `class_origin`), `SQL_DIAG_CLASS_ORIGIN` | `SQL_SUCCESS` | `HY024` | `"ISO 9075"`; length 8 / 16 |
 | `SQLGetDiagField`/`W` | ENV `HY024`, `SQL_DIAG_SUBCLASS_ORIGIN` | `SQL_SUCCESS` | `HY024` | `"ISO 9075"`; length 8 / 16 |
 | `SQLGetDiagField`/`W` | ENV `HY024`, `SQL_DIAG_CONNECTION_NAME` | `SQL_SUCCESS` | `HY024` | empty; length 0 |
 | `SQLGetDiagField`/`W` | ENV `HY024`, `SQL_DIAG_SERVER_NAME` | `SQL_SUCCESS` | `HY024` | empty; length 0 |
@@ -689,7 +695,9 @@ record; the `28000` record is the failed `SQLDriverConnectW` DBC record.
 | `SQLGetDiagField`/`W` | STMT `42S02`, `SQL_DIAG_CLASS_ORIGIN` | `SQL_SUCCESS` | `42S02` | `"ISO 9075"`; length 8 / 16 |
 | `SQLGetDiagField`/`W` | STMT `42S02`, `SQL_DIAG_CONNECTION_NAME` | `SQL_SUCCESS` | `42S02` | `"mock"`; length 4 / 8 |
 | `SQLGetDiagField`/`W` | STMT `42S02`, `SQL_DIAG_SERVER_NAME` | `SQL_SUCCESS` | `42S02` | `"db.example"`; length 10 / 20 |
+| `SQLGetDiagField`/`W` | STMT `HY092` (empty `class_origin`), `SQL_DIAG_CLASS_ORIGIN` | `SQL_SUCCESS` | `HY092` | `"ISO 9075"`; length 8 / 16 |
 | `SQLGetDiagField`/`W` | STMT `HY092`, `SQL_DIAG_SUBCLASS_ORIGIN` | `SQL_SUCCESS` | `HY092` | `"ISO 9075"` (HY092 is not in the list) |
+| `SQLGetDiagField`/`W` | DBC `HY095` (from `SQLGetFunctions(dbc, 9999, ...)`), `SQL_DIAG_CLASS_ORIGIN` | `SQL_SUCCESS` | `HY095` | `"ISO 9075"`; length 8 / 16 |
 | `SQLGetDiagField`/`W` | DBC `HY095` (from `SQLGetFunctions(dbc, 9999, ...)`), `SQL_DIAG_SUBCLASS_ORIGIN` | `SQL_SUCCESS` | `HY095` | `"ODBC 3.0"` |
 | `SQLGetDiagField`/`W` | STMT, `SQL_DIAG_DYNAMIC_FUNCTION`, `RecNumber` 0/1/-5 | `SQL_SUCCESS` | record state | empty; length 0 |
 | `SQLGetDiagField`/`W` | STMT, `SQL_DIAG_DYNAMIC_FUNCTION_CODE`, `RecNumber` 0/1/-5 | `SQL_SUCCESS` | record state | `SQLINTEGER` 0 |
@@ -730,8 +738,12 @@ Add to the existing `#[cfg(test)] mod tests` (the module already has
   through ANSI and W, and assert `"ODBC 3.0"`; loop over the non-list states
   (`IM009`, `HY000`, `HY092`, `HY096`, `HY104`, `HY106`, `HY108`, `HYC00`,
   `01004`, `22003`, `28000`, `08003`) and assert `"ISO 9075"`. Also assert
-  `SQL_DIAG_CLASS_ORIGIN` is unchanged for `HY000` (`"ODBC 3.0"`) and `42S02`
-  (`"ISO 9075"`).
+  `SQL_DIAG_CLASS_ORIGIN` per ADR 0035: `HY000`, `HYT00`, `HYT01`, `HY092`,
+  and `42S02` derive `"ISO 9075"`; `IM001` derives `"ODBC 3.0"`; an explicit
+  sidecar `Diagnostic.class_origin` passes through unchanged. Update
+  `class_origin_defaults_follow_the_sqlstate_class` in
+  `sdk/src/odbc/ffi/diagnostics.rs` so `HY000`/`HYT00`/`HYT01` expect
+  `"ISO 9075"` while `IM001` stays `"ODBC 3.0"`.
 - `diag_field_reads_connection_and_server_names`: allocate a config-failed ENV
   and DBC, call `connect::connect(&dbc, "DSN=mock;Server=db.example;PWD=secret-sentinel", false)`
   -> `SQL_ERROR`/`IM002`; read `SQL_DIAG_CONNECTION_NAME` (`"mock"`),
@@ -807,7 +819,9 @@ Add two tests:
    `SQLGetDiagFieldW`, `SQLDriverConnectW`, `SQLExecDirectW`, `SQLDisconnect`,
    `SQLGetInfo`, `SQLGetInfoW`, `SQLGetFunctions`, and `SQLGetDescField`.
    Steps:
-   - ENV `HY024` record: `SQL_DIAG_SUBCLASS_ORIGIN` `"ISO 9075"` (ANSI and W),
+   - ENV `HY024` record (host-generated, empty `class_origin`):
+     `SQL_DIAG_CLASS_ORIGIN` `"ISO 9075"` (ANSI and W; length 8 / 16) and
+     `SQL_DIAG_SUBCLASS_ORIGIN` `"ISO 9075"` (ANSI and W),
      `SQL_DIAG_CONNECTION_NAME`/`SERVER_NAME` empty, `SQL_DIAG_DYNAMIC_FUNCTION`
      and `_CODE` `SQL_ERROR`.
    - DBC `08003` record: `SQL_DIAG_SUBCLASS_ORIGIN` `"ISO 9075"`,
@@ -817,7 +831,9 @@ Add two tests:
    - `SQLGetInfo(dbc, SQL_DATA_SOURCE_NAME, ...)` -> `"db.example"`, length 10;
      `SQLGetInfoW` -> UTF-16LE `"db.example"`, length 20 bytes.
    - `SQLGetFunctions(dbc, 9999, ...)` -> `SQL_ERROR`/`HY095`; read
-     `SQL_DIAG_SUBCLASS_ORIGIN` on the DBC -> `"ODBC 3.0"`.
+     `SQL_DIAG_SUBCLASS_ORIGIN` on the DBC -> `"ODBC 3.0"` and
+     `SQL_DIAG_CLASS_ORIGIN` (empty `class_origin`) -> `"ISO 9075"` (ANSI 8
+     bytes / W 16 bytes).
    - Execute `wide("select 1 FAIL")` -> `SQL_ERROR`/`42S02`; read
      `SQL_DIAG_SUBCLASS_ORIGIN` `"ODBC 3.0"`, `SQL_DIAG_CLASS_ORIGIN`
      `"ISO 9075"`, `SQL_DIAG_CONNECTION_NAME` `"mock"`, `SQL_DIAG_SERVER_NAME`
@@ -825,7 +841,9 @@ Add two tests:
      `SQL_DIAG_DYNAMIC_FUNCTION_CODE` 0, `SQL_DIAG_ROW_NUMBER`/`COLUMN_NUMBER`
      -1, `SQL_DIAG_CURSOR_ROW_COUNT` -1, `SQL_DIAG_ROW_COUNT` `SQL_ERROR`.
    - `SQLSetStmtAttr(stmt, SQL_ATTR_ROW_NUMBER, null, 0)` -> `HY092`; read
-     `SQL_DIAG_SUBCLASS_ORIGIN` -> `"ISO 9075"` (HY092 is not in the list).
+     `SQL_DIAG_SUBCLASS_ORIGIN` -> `"ISO 9075"` (HY092 is not in the list) and
+     `SQL_DIAG_CLASS_ORIGIN` (empty `class_origin`) -> `"ISO 9075"` (ANSI 8
+     bytes / W 16 bytes).
    - Stage a DESC record with `SQLGetDescField(desc, 0, 9999, ...)` ->
      `SQL_ERROR`/`HY091`; read `SQL_DIAG_CONNECTION_NAME` `"mock"` and
      `SQL_DIAG_SERVER_NAME` `"db.example"` on the DESC.
@@ -869,6 +887,10 @@ Add two tests:
    - id 11 -> `SQL_SUCCESS`, empty, length 0.
    Assert the state is `28000` and free the pair (`free_pair`). Do not print
    the connection string or credentials.
+
+Related ABI update (ADR 0035): the existing `diag_message_prefix_through_the_dll`
+HY092 `SQL_DIAG_CLASS_ORIGIN` assertion changes from `"ODBC 3.0"` to
+`"ISO 9075"` (ANSI 8 bytes); its message-prefix contract is otherwise unchanged.
 
 ### DM harness updates
 
@@ -938,6 +960,10 @@ Add two tests:
   the coder implements the contract (the fixture commit is red by design,
   test-first). `dm_config_failure_observed` and `dm_diagnostics_new_fields` are
   prepared in the DM harness and handed to the operator/CI for verification.
+- ADR 0035 class-origin assertions are host-local in the unit and ABI tests
+  (`HY000`/`HYT00`/`HYT01`/`HY092`/`HY095` → `"ISO 9075"`, `IM001` →
+  `"ODBC 3.0"`, explicit sidecar passthrough); no scenario, golden-set, or
+  `PENDING_REPLAY` entry changes.
 - Assertions: direct `assert_eq!` in the unit and ABI tests for the return
   code, the exact text, the byte `StringLengthPtr`, the `SQLINTEGER`/`SQLLEN`
   header values, and the untouched sentinels; ANSI `SQLGetDiagRec` proves no
@@ -990,18 +1016,19 @@ Add two tests:
   truncation's `SQL_SUCCESS_WITH_INFO` carry no diagnostic record; there is no
   `HY090`, `HY091`, `HYC00`, or `01004`. This is a property of the reference,
   not a capture conflict.
-- **`SQL_DIAG_CLASS_ORIGIN` HY/HYT deviation (ADR 0035).** The existing
-  derivation returns `"ODBC 3.0"` for class `HY` (including `HYTxx`), while the
-  reference's `SQL_DIAG_CLASS_ORIGIN` row names only class `IM`; ADR 0035
-  decides class `HY` → `"ISO 9075"` (ISO/IEC 9075-3 SQL/CLI subclause 5.3.7
-  defines class `HY` as "CLI-specific condition"). The implementation
-  follow-up changes `default_class_origin` and the unit test; until it lands,
-  the host keeps `"ODBC 3.0"` for class `HY`. `SQL_DIAG_SUBCLASS_ORIGIN`
-  follows the reference's explicit 42-code list, so `HY000`/`HY092` are
-  `"ISO 9075"` there while `SQL_DIAG_CLASS_ORIGIN` stays `"ODBC 3.0"` until the
-  follow-up. Do not change `CLASS_ORIGIN` in this task. The owner decision
+- **`SQL_DIAG_CLASS_ORIGIN` HY/HYT deviation (ADR 0035) — resolved.** The
+  reference's `SQL_DIAG_CLASS_ORIGIN` row names only class `IM` as
+  `"ODBC 3.0"`; ISO/IEC 9075-3 SQL/CLI subclause 5.3.7 defines class `HY` as
+  "CLI-specific condition". ADR 0035 decided class `HY` (including `HYTxx`) →
+  `"ISO 9075"`; task `sql-diag-class-origin-hy-iso` implements it
+  (`default_class_origin` returns `"ODBC 3.0"` only for class `IM` and
+  `"ISO 9075"` for every other class; an explicit sidecar `class_origin`
+  passes through unchanged). `SQL_DIAG_SUBCLASS_ORIGIN` follows the
+  reference's explicit 42-code list, so `HY000`/`HY092` are `"ISO 9075"`
+  there while `HYT00`/`HY095` are `"ODBC 3.0"`; the class origin is
+  `"ISO 9075"` for all of them. The owner decision
   `DEF-2026-12-16-sql-diag-class-origin-for-the-odbc-defin` is resolved by
-  ADR 0035; the owner/lane 2 closes it.
+  ADR 0035.
 - **`SQL_DIAG_ROW_COUNT` in a non-executed state.** The reference's state table
   (Appendix B) and `docs/test-specs/phase-11/stmt-state-conformance.md` pin
   `SQL_ERROR` for `SQL_DIAG_ROW_COUNT` on a statement in S1/S2/S3/S8-S10. The
@@ -1044,9 +1071,10 @@ All decisions resolved 2026-12-21.
 
 1. **Statement classification for `SQL_DIAG_DYNAMIC_FUNCTION(_CODE)`** is out of
    scope; the host returns the Unknown value.
-2. **Changing `SQL_DIAG_CLASS_ORIGIN` for class `HY`/`HYT`** is out of scope
-   for this task; ADR 0035 decides class `HY` → `"ISO 9075"` and the
-   implementation follow-up changes the host.
+2. **`SQL_DIAG_CLASS_ORIGIN` for class `HY`/`HYT`** is resolved by ADR 0035
+   and implemented by task `sql-diag-class-origin-hy-iso`: class `HY` (and
+   `HYT00`/`HYT01`) derives `"ISO 9075"`, class `IM` stays `"ODBC 3.0"`, and
+   an explicit sidecar value passes through unchanged.
 3. **Changing `SQL_DIAG_ROW_COUNT` in a non-executed state** is out of scope;
    the existing Appendix B rule stays.
 4. **Protocol changes** are out of scope; all fields are host-local.
