@@ -40,7 +40,7 @@ const CATALOG_METHODS: [&str; 10] = [
     "get_special_columns",
 ];
 
-const RESPONSE_BODY_VARIANTS: [&str; 9] = [
+const RESPONSE_BODY_VARIANTS: [&str; 10] = [
     "Hello",
     "Operation",
     "GetInfo",
@@ -50,9 +50,10 @@ const RESPONSE_BODY_VARIANTS: [&str; 9] = [
     "Attribute",
     "Enumerate",
     "Cancel",
+    "BrowseConnect",
 ];
 
-const RESPONSE_PROTO_BODY_VARIANTS: [&str; 9] = [
+const RESPONSE_PROTO_BODY_VARIANTS: [&str; 10] = [
     "hello",
     "operation",
     "get_info",
@@ -62,9 +63,10 @@ const RESPONSE_PROTO_BODY_VARIANTS: [&str; 9] = [
     "attribute",
     "enumerate",
     "cancel",
+    "browse_connect",
 ];
 
-const REQUEST_BODY_VARIANTS: [&str; 37] = [
+const REQUEST_BODY_VARIANTS: [&str; 38] = [
     "hello",
     "alloc_env",
     "free_env",
@@ -102,6 +104,7 @@ const REQUEST_BODY_VARIANTS: [&str; 37] = [
     "get_type_info",
     "end_tran",
     "bulk",
+    "browse_connect",
 ];
 
 const CAPABILITIES_FIELDS: [&str; 16] = [
@@ -3084,9 +3087,9 @@ fn check_wire_and_stage_two(root: &Path, server_sources: &[Source], failures: &m
                 ));
             }
             let hello_fields = parse_message_field_names(&text, "HelloResponse");
-            if hello_fields.len() != 24 {
+            if hello_fields.len() != 25 {
                 failures.push(format!(
-                    "proto/driver.proto: HelloResponse must keep 24 fields, found {}",
+                    "proto/driver.proto: HelloResponse must keep 25 fields, found {}",
                     hello_fields.len()
                 ));
             }
@@ -3099,6 +3102,7 @@ fn check_wire_and_stage_two(root: &Path, server_sources: &[Source], failures: &m
                 "supports_transactions",
                 "supports_user_name",
                 "supports_bulk_operations",
+                "supports_browse_connect",
             ] {
                 if !hello_fields.iter().any(|actual| actual == field) {
                     failures.push(format!(

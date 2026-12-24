@@ -2795,6 +2795,6 @@ fn bulk_operations_csharp_java_dispatcher_updates() {
     assert!(java.contains("id(request.getBulk().getConnectionId())"));
     assert!(!java.to_lowercase().contains("supportsbulkoperations"));
     let operation_enum = repo_file("test-harness/tests/server_operation_enum.rs");
-    assert!(operation_enum.contains("const GOVERNED: [&str; 26]"));
+    assert!(operation_enum.contains("const GOVERNED: [&str; 27]"));
     assert!(operation_enum.contains("\"bulk\""));
 }

@@ -289,6 +289,9 @@ const KNOWN_CALLS: &[&str] = &[
     // contain.
     "SQLParamData",
     "SQLPutData",
+    // Browse connect is DM-reference-only for now (the one captured scenario
+    // is flex/dm); known so the catalog stays valid, never replayed.
+    "SQLBrowseConnect",
 ];
 
 /// Every `SQLGetData` target type symbol the capture catalog may contain. A

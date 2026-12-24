@@ -1363,4 +1363,78 @@ mod tests {
             .expect("read");
         assert!(value.is_empty());
     }
+
+    #[test]
+    fn browse_connect_string_lengths_use_shared_helpers() {
+        // Shared ANSI reader: SQL_NTS, explicit prefix, and null.
+        let text = b"DSN=mock;UID=u\0";
+        assert_eq!(
+            unsafe { read_string(text.as_ptr(), SQL_NTS as SQLINTEGER) }.expect("NTS"),
+            "DSN=mock;UID=u"
+        );
+        assert_eq!(
+            unsafe { read_string(text.as_ptr(), 4) }.expect("prefix"),
+            "DSN="
+        );
+        let empty = unsafe { read_string(std::ptr::null(), SQL_NTS as SQLINTEGER) }.expect("null");
+        assert!(empty.is_empty());
+
+        // Shared wide reader: unit counts and SQL_NTS.
+        let wide: Vec<SQLWCHAR> = "SERVER=db\0".encode_utf16().collect();
+        assert_eq!(
+            unsafe { read_wide_string(wide.as_ptr(), 6) }.expect("prefix"),
+            "SERVER"
+        );
+        assert_eq!(
+            unsafe { read_wide_string(wide.as_ptr(), SQL_NTS as SQLINTEGER) }.expect("NTS"),
+            "SERVER=db"
+        );
+
+        // Shared ANSI writer: full byte length and truncation warning.
+        let mut ansi = [0xFFu8; 6];
+        let mut length: SQLSMALLINT = 0;
+        let source = "SERVER:Server={db1,db2};";
+        assert_eq!(
+            unsafe { write_output_string(ansi.as_mut_ptr(), 6, source, &mut length) },
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(length as usize, source.len());
+        assert_eq!(&ansi[..5], &source.as_bytes()[..5]);
+        assert_eq!(ansi[5], 0);
+
+        // Zero length is the no-output-buffer form: no text, full length.
+        let mut untouched = [0xAAu8; 8];
+        assert_eq!(
+            unsafe { write_output_string(untouched.as_mut_ptr(), 0, source, &mut length,) },
+            SQL_SUCCESS
+        );
+        assert_eq!(length as usize, source.len());
+        assert!(untouched.iter().all(|byte| *byte == 0xAA));
+
+        // Shared wide writer: pair-safe truncation and full unit count.
+        let mut wide_out = [0xFFFFu16; 2];
+        let mut wide_length: SQLSMALLINT = 0;
+        assert_eq!(
+            unsafe {
+                write_wide_output_string(wide_out.as_mut_ptr(), 2, "\u{1F600}ab", &mut wide_length)
+            },
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(wide_length, 4);
+        assert_eq!(wide_out, [0, 0xFFFF]);
+
+        let mut wide_pair = [0xFFFFu16; 3];
+        assert_eq!(
+            unsafe {
+                write_wide_output_string(wide_pair.as_mut_ptr(), 3, "\u{1F600}ab", &mut wide_length)
+            },
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(wide_length, 4);
+        assert_eq!(
+            &wide_pair[..3],
+            &[0xD83D, 0xDE00, 0],
+            "the pair is kept whole"
+        );
+    }
 }

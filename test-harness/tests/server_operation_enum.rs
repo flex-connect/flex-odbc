@@ -11,7 +11,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-const GOVERNED: [&str; 26] = [
+const GOVERNED: [&str; 27] = [
     "connect",
     "prepare",
     "execute",
@@ -38,6 +38,7 @@ const GOVERNED: [&str; 26] = [
     "more_results",
     "enumerate",
     "end_tran",
+    "browse_connect",
 ];
 
 const EXEMPT: [&str; 11] = [
@@ -874,9 +875,9 @@ fn operation_enum_is_generated_from_the_request_oneof() {
 
     match request_oneof_fields(&root) {
         Ok(fields) => {
-            if fields.len() != 37 {
+            if fields.len() != 38 {
                 failures.push(format!(
-                    "proto/driver.proto Request.body oneof has {} fields, expected 37",
+                    "proto/driver.proto Request.body oneof has {} fields, expected 38",
                     fields.len()
                 ));
             }
@@ -885,9 +886,9 @@ fn operation_enum_is_generated_from_the_request_oneof() {
                 GOVERNED.iter().map(|name| (*name).to_string()).collect();
             let exempt_set: BTreeSet<String> =
                 EXEMPT.iter().map(|name| (*name).to_string()).collect();
-            if governed_set.len() != 26 || exempt_set.len() != 11 {
+            if governed_set.len() != 27 || exempt_set.len() != 11 {
                 failures.push(
-                    "the governed/exempt lists must contain 26 and 11 distinct names".to_string(),
+                    "the governed/exempt lists must contain 27 and 11 distinct names".to_string(),
                 );
             }
             if governed_set.intersection(&exempt_set).next().is_some() {
@@ -1042,9 +1043,9 @@ fn csharp_dispatcher_is_exhaustive() {
             Vec::new()
         }
     };
-    if fields.len() != 37 {
+    if fields.len() != 38 {
         failures.push(format!(
-            "proto/driver.proto Request.body oneof has {} fields, expected 37",
+            "proto/driver.proto Request.body oneof has {} fields, expected 38",
             fields.len()
         ));
     }
@@ -1090,7 +1091,7 @@ fn csharp_dispatcher_is_exhaustive() {
                 GOVERNED.iter().map(|name| (*name).to_string()).collect();
             if literal_set != governed_set {
                 failures.push(format!(
-                    "samples/csharp-sample/src/Server/GrpcService.cs: GovernedOperation string literals must be exactly the 26 governed names; found {literal_set:?}"
+                    "samples/csharp-sample/src/Server/GrpcService.cs: GovernedOperation string literals must be exactly the 27 governed names; found {literal_set:?}"
                 ));
             }
             for name in GOVERNED {
@@ -1132,9 +1133,9 @@ fn java_dispatcher_is_exhaustive() {
             Vec::new()
         }
     };
-    if fields.len() != 37 {
+    if fields.len() != 38 {
         failures.push(format!(
-            "proto/driver.proto Request.body oneof has {} fields, expected 37",
+            "proto/driver.proto Request.body oneof has {} fields, expected 38",
             fields.len()
         ));
     }
@@ -1181,7 +1182,7 @@ fn java_dispatcher_is_exhaustive() {
                 GOVERNED.iter().map(|name| (*name).to_string()).collect();
             if literal_set != governed_set {
                 failures.push(format!(
-                    "samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcService.java: governedOperation string literals must be exactly the 26 governed names; found {literal_set:?}"
+                    "samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcService.java: governedOperation string literals must be exactly the 27 governed names; found {literal_set:?}"
                 ));
             }
             let compact: String = body.chars().filter(|ch| !ch.is_whitespace()).collect();

@@ -50,6 +50,7 @@ pub use crate::sidecar::AuthCapabilities;
 
 pub(crate) use echo::trace_redact_connection_string;
 pub use echo::{echo_connection_string, wire_connection_string};
+pub(crate) use infer::is_pwd_without_uid_error;
 pub use infer::{Family, infer_family};
 pub use material::{
     CertificateSource, ResolvedAuth, Selection, auth_config_request, build_material,

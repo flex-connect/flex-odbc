@@ -13,9 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flex_odbc_proto::{
-    AllocConnectRequest, AttributeScope, AuthMaterial, ConnectRequest, FreeConnectRequest,
-    OAuth2Provider, OperationResponse, SetAttributeRequest, request, response,
-    set_attribute_request,
+    AllocConnectRequest, AttributeScope, AuthMaterial, BrowseConnectRequest, BrowseConnectResponse,
+    ConnectRequest, FreeConnectRequest, OAuth2Provider, OperationResponse, SetAttributeRequest,
+    request, response, set_attribute_request,
 };
 
 use crate::config::{RegistryLocation, select_driver_identifier};
@@ -25,7 +25,7 @@ use crate::oauth::ConnectCancel;
 use crate::oauth::cache::CacheKey;
 use crate::odbc::attributes::AutocommitMirror;
 use crate::odbc::auth;
-use crate::odbc::diag::{SqlState, unexpected_reply_message};
+use crate::odbc::diag::{DiagRecord, SqlState, StateCode, unexpected_reply_message};
 use crate::odbc::error::{Fate, OdbcError, SqlOk, finish, finish_dbc, finish_session};
 use crate::odbc::handles::{
     self, Connection, DbcId, EnvId, Session, SessionEstablishError, WireConnId,
@@ -180,6 +180,254 @@ pub(in crate::odbc) fn connect(
 ) -> (SQLRETURN, Option<String>) {
     let attempt = connect_attempt(dbc, connection_string, allow_interactive);
     (attempt.return_code, attempt.completed)
+}
+
+/// The shared `SQLBrowseConnect` flow outcome, used by ANSI and wide.
+pub(in crate::odbc) enum BrowseConnectOutcome {
+    /// A browse level is returned and the sequence stays active.
+    NeedData(String),
+    /// The browse sequence completed and the connection is open.
+    Complete {
+        output: String,
+        return_code: SQLRETURN,
+    },
+    /// The browse sequence failed; diagnostics are already posted and no
+    /// output string is written.
+    Failed,
+}
+
+/// Open or continue a browse sequence on an allocated connection object.
+pub(in crate::odbc) fn browse_connect(
+    dbc: &Connection,
+    connection_string: &str,
+) -> BrowseConnectOutcome {
+    if dbc.browse_active() {
+        return send_browse_connect_request(dbc, connection_string);
+    }
+
+    let env = dbc.env().clone();
+    let location = resolve_connection_location(connection_string);
+    if connect_precheck_for_location(dbc, &location).is_some() {
+        return BrowseConnectOutcome::Failed;
+    }
+    if !has_browse_keyword(connection_string) {
+        dbc.diags().set(
+            SqlState::UnableToConnect,
+            0,
+            "The browse request connection string must contain the DSN or DRIVER keyword",
+        );
+        return BrowseConnectOutcome::Failed;
+    }
+
+    let completed = super::setup_glue::resolved_connection_string(connection_string);
+    let forwarded = completed.as_deref().unwrap_or(connection_string);
+    if completed.is_some() {
+        update_server_name(dbc, forwarded);
+    }
+    let login_deadline = dbc.attributes().login_timeout();
+    let target_location = resolve_connection_location(forwarded);
+    let target_session = match session_for_connect(dbc, &env, &target_location) {
+        Ok(session) => session,
+        Err(_) => return BrowseConnectOutcome::Failed,
+    };
+    if ensure_connect_sidecar(dbc, &env, &target_session, login_deadline).is_err() {
+        return BrowseConnectOutcome::Failed;
+    }
+    if !target_session.capabilities().supports_browse_connect {
+        dbc.diags().set(
+            SqlState::OptionalFeatureNotImplemented,
+            0,
+            "Optional feature not implemented: the sidecar does not support SQLBrowseConnect",
+        );
+        return BrowseConnectOutcome::Failed;
+    }
+
+    let current_session = env.session_for_dbc(dbc);
+    let reusing_binding =
+        Arc::ptr_eq(&current_session, &target_session) && dbc.connection_id().get() != 0;
+    if !reusing_binding {
+        dbc.attributes().reset_autocommit();
+        if bind_connection(dbc, &env, &target_session, login_deadline).is_err() {
+            terminate_browse_binding(dbc);
+            return BrowseConnectOutcome::Failed;
+        }
+    }
+    dbc.set_browse_active();
+    send_browse_connect_request(dbc, forwarded)
+}
+
+/// Whether a first-call browse request names a `DSN` (non-blank) or `DRIVER`.
+fn has_browse_keyword(connection_string: &str) -> bool {
+    let parsed = ConnectionString::parse_lenient(connection_string);
+    parsed.get("DSN").is_some_and(|value| {
+        !value
+            .trim_matches(|ch: char| ch.is_ascii_whitespace())
+            .is_empty()
+    }) || parsed.get("DRIVER").is_some()
+}
+
+/// Send one `browse_connect` request on the existing connection binding and
+/// map its reply.
+fn send_browse_connect_request(dbc: &Connection, input: &str) -> BrowseConnectOutcome {
+    let env = dbc.env().clone();
+    let login_deadline = dbc.attributes().login_timeout();
+    let session = env.session_for_dbc(dbc);
+    // Browse carries no structured auth material, so redact only the keys that
+    // never cross the wire (ADR 0009 decision 9); `PWD` stays.
+    let request_string =
+        auth::wire_connection_string(&ConnectionString::parse_lenient(input), false);
+    let result = env.request_with_connection_then(
+        dbc,
+        move |connection_id| {
+            request::Body::BrowseConnect(BrowseConnectRequest {
+                connection_id,
+                in_connection_string: request_string,
+            })
+        },
+        login_deadline,
+        |reply| {
+            if let response::Body::BrowseConnect(reply) = reply
+                && reply.success
+                && reply.complete
+            {
+                dbc.mark_connected();
+                env.connection_connected_on(&session);
+            }
+        },
+    );
+    match result {
+        Ok(response::Body::BrowseConnect(reply)) => map_browse_connect_reply(dbc, &reply),
+        Ok(_) => {
+            dbc.diags()
+                .unexpected_reply(SqlState::GeneralError, "browse_connect");
+            terminate_browse_binding(dbc);
+            BrowseConnectOutcome::Failed
+        }
+        Err(error) => {
+            finish_dbc(
+                dbc.diags(),
+                &env,
+                dbc,
+                Err(request_failure(
+                    error,
+                    SqlState::TimeoutExpired,
+                    SqlState::UnableToConnect,
+                    " during browse_connect",
+                )),
+            );
+            terminate_browse_binding(dbc);
+            BrowseConnectOutcome::Failed
+        }
+    }
+}
+
+/// Map a `BrowseConnectResponse` to diagnostics and an outcome.
+fn map_browse_connect_reply(
+    dbc: &Connection,
+    reply: &BrowseConnectResponse,
+) -> BrowseConnectOutcome {
+    if !reply.success {
+        let state: StateCode = if reply.sql_state.is_empty() {
+            SqlState::GeneralError.into()
+        } else {
+            reply.sql_state.as_str().into()
+        };
+        let message = if reply.error_message.is_empty() {
+            "The sidecar rejected the browse request"
+        } else {
+            reply.error_message.as_str()
+        };
+        dbc.diags().set_reply(
+            &reply.diagnostics,
+            DiagRecord::new(state, 0, message),
+            SQL_ERROR,
+        );
+        terminate_browse_binding(dbc);
+        return BrowseConnectOutcome::Failed;
+    }
+
+    let has_warning = !reply.diagnostics.is_empty()
+        || !reply.sql_state.is_empty()
+        || !reply.error_message.is_empty();
+    if reply.complete {
+        dbc.clear_browse_active();
+        dbc.mark_ever_connected();
+        let return_code = if has_warning {
+            let state: StateCode = if reply.sql_state.is_empty() {
+                SqlState::GeneralWarning.into()
+            } else {
+                reply.sql_state.as_str().into()
+            };
+            let message = if reply.error_message.is_empty() && reply.diagnostics.is_empty() {
+                "The sidecar returned a warning"
+            } else {
+                reply.error_message.as_str()
+            };
+            dbc.diags().set_reply(
+                &reply.diagnostics,
+                DiagRecord::new(state, 0, message),
+                SQL_SUCCESS_WITH_INFO,
+            );
+            SQL_SUCCESS_WITH_INFO
+        } else {
+            dbc.diags().clear();
+            dbc.diags().record_return(SQL_SUCCESS);
+            SQL_SUCCESS
+        };
+        return BrowseConnectOutcome::Complete {
+            output: reply.out_connection_string.clone(),
+            return_code,
+        };
+    }
+
+    dbc.set_browse_active();
+    if has_warning {
+        let state: StateCode = if reply.sql_state.is_empty() {
+            SqlState::GeneralWarning.into()
+        } else {
+            reply.sql_state.as_str().into()
+        };
+        let message = if reply.error_message.is_empty() && reply.diagnostics.is_empty() {
+            "The sidecar returned a browse-time warning"
+        } else {
+            reply.error_message.as_str()
+        };
+        dbc.diags()
+            .push_reply(&reply.diagnostics, DiagRecord::new(state, 0, message));
+        dbc.diags().record_return(SQL_NEED_DATA);
+    } else {
+        dbc.diags().clear();
+        dbc.diags().record_return(SQL_NEED_DATA);
+    }
+    BrowseConnectOutcome::NeedData(reply.out_connection_string.clone())
+}
+
+/// Terminate a browse sequence: release the sidecar binding and return the
+/// connection to the unconnected state. Diagnostics are left untouched.
+pub(in crate::odbc) fn terminate_browse_binding(dbc: &Connection) {
+    let env = dbc.env().clone();
+    let session = env.session_for_dbc(dbc);
+    let connection_id = dbc.connection_id().get();
+    dbc.clear_browse_active();
+    if dbc.attributes().autocommit() != AutocommitMirror::Unknown {
+        dbc.attributes().reset_autocommit();
+    }
+    dbc.set_connection_id(WireConnId::new(0));
+    dbc.bind_session(None);
+    dbc.clear_refresh_context();
+    dbc.clear_dbms_cache();
+    if connection_id != 0 && session.has_sidecar() {
+        let _ = env.notify_on(
+            &session,
+            "free_connect",
+            connection_id,
+            |connection_id| request::Body::FreeConnect(FreeConnectRequest { connection_id }),
+            Some(handles::TEARDOWN_TIMEOUT),
+        );
+    }
+    if dbc.take_connected() {
+        env.connection_disconnected_on(&session);
+    }
 }
 
 /// As [`connect`], keeping the connect reply SQLSTATE and password capability
@@ -1455,6 +1703,7 @@ mod tests {
                             supports_parameter_arrays: false,
                             supports_transactions: false,
                             supports_user_name: false,
+                            supports_browse_connect: false,
                             get_info_values: Vec::new(),
                             unimplemented_functions: Vec::new(),
                         })
@@ -1642,6 +1891,7 @@ mod tests {
                     supports_parameter_arrays: false,
                     supports_transactions: false,
                     supports_user_name: false,
+                    supports_browse_connect: false,
                     get_info_values: Vec::new(),
                     unimplemented_functions: Vec::new(),
                 }),

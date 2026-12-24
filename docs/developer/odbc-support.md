@@ -1,7 +1,7 @@
 # ODBC support matrix
 
 flex-odbc targets **ODBC 3.5** conformance (the Microsoft ODBC 3.5
-Programmer's Reference). The host DLL exports 93 entrypoints; a sidecar
+Programmer's Reference). The host DLL exports 95 entrypoints; a sidecar
 supplies the database-specific work over the configured transport. This page
 groups the entrypoints by use case and records what is supported, partial, or
 not supported. The per-function SQLSTATE rules and test of record are in
@@ -36,7 +36,8 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | Entrypoint | Status | Notes |
 |---|---|---|
 | `SQLConnect`, `SQLConnectW` | Supported | Empty DSN is `IM002`; a registered `DSN` is resolved from HKCU then HKLM ODBC.INI and explicit `UID`/`PWD` values win. |
-| `SQLDriverConnect`, `SQLDriverConnectW` | Supported | Full connection string, DSN merge, `OutConnectionString` echo, and prompting. The Driver Manager tier runs in the CI `abi-test` job (`scripts/test-dm.ps1`), and the `E2E tests` job replays the Power BI fixture over the DM. |
+| `SQLDriverConnect`, `SQLDriverConnectW` | Supported | Full connection string, DSN merge, `OutConnectionString` echo, and prompting. `COMPLETE`/`COMPLETE_REQUIRED` prompt when required schema values or a missing password are needed, when a configured schema declares a user property keyed `UID` and the forwarded merged string has `PWD` without `UID` (the password is prefilled masked and `editable_keys = [schema_user_key, "PWD"]`), or once on a `28000` retry; other inference errors stay non-prompt `IM001`. The Driver Manager tier runs in the CI `abi-test` job (`scripts/test-dm.ps1`), and the `E2E tests` job replays the Power BI fixture over the DM. |
+| `SQLBrowseConnect`, `SQLBrowseConnectW` | Supported | Capability-gated iterative browse sequence over `browse_connect` (`HelloResponse.supports_browse_connect`); exported and reported supported regardless of the capability, and without it returns `HYC00` with no browse-side request. The first call validates and merges the DSN/explicit string, binds a sidecar connection, and sends `browse_connect`; continuations reuse the binding; other connect entrypoints are `HY010` during a sequence and `SQLDisconnect` terminates it with `SQL_SUCCESS`. `complete = false` returns `SQL_NEED_DATA`, `complete = true` connects, failure maps diagnostics and frees the binding, and the shared ANSI/wide output and truncation rules apply (the wide form counts `SQLWCHAR` units and truncates pair-safely). Reference-derived; no full browse capture exists. |
 | `SQLDisconnect` | Supported | Closes the connection and invalidates its statements and explicit descriptors; the session stays up. A `SQL_ATTR_CONNECTION_TIMEOUT` expiry posts `HYT01` and leaves the connection active: the DBC stays connected and its statements and explicit descriptors survive so the application can retry. A transport or sidecar failure after the local teardown posts `01002` with `SQL_SUCCESS_WITH_INFO` (the disconnect still succeeded locally). |
 | `SQLEndTran` | Partial | Autocommit-only no-op. `SQL_COMMIT`/`SQL_ROLLBACK` succeed but there is no transaction support; no wire message. |
 | `SQLGetDiagRec`, `SQLGetDiagRecW` | Supported | Per-handle records starting at 1; `SQL_NO_DATA` past the end; truncation is `SQL_SUCCESS_WITH_INFO`. |
@@ -110,7 +111,7 @@ and `IntegratedAuth` also requires `supports_integrated_auth` while
 | Entrypoint | Status | Notes |
 |---|---|---|
 | `SQLGetInfo`, `SQLGetInfoW` | Partial | Driver identity, concurrency limit, and `SQL_GETDATA_EXTENSIONS` (`SQL_GD_ANY_COLUMN`, `SQL_GD_ANY_ORDER`, `SQL_GD_BLOCK`, and `SQL_GD_OUTPUT_PARAMS`, value 23) are host-local; the cursor surface (`SQL_SCROLL_OPTIONS`, `SQL_SCROLL_CONCURRENCY`, `SQL_FETCH_DIRECTION`, `SQL_STATIC_SENSITIVITY`, `SQL_ROW_UPDATES`, the cursor-attribute bitmasks including `SQL_CA2_CRC_EXACT` on the static pair, `SQL_CA1_BOOKMARK` when the sidecar also advertises bookmarks, and the bulk `SQL_CA1_BULK_*` bits when the sidecar advertises `supports_bulk_operations`, `SQL_FD_FETCH_BOOKMARK` in `SQL_FETCH_DIRECTION`, `SQL_BOOKMARK_PERSISTENCE` (0), and the commit/rollback behaviors) is gated by the connected sidecar's static-cursor capability; `SQL_DBMS_NAME`/`SQL_DBMS_VER` come from the sidecar. The capability group (`SQL_GROUP_BY`, the max-column and max-name limits, `SQL_OJ_CAPABILITIES`, `SQL_COLUMN_ALIAS`, `SQL_IDENTIFIER_QUOTE_CHAR`, `SQL_SQL92_*`, `SQL_CONVERT_*`, the function/interval groups, `SQL_ORDER_BY_COLUMNS_IN_SELECT`, `SQL_SQL_CONFORMANCE`, `SQL_ODBC_INTERFACE_CONFORMANCE`, and the catalog/name/term identities) reports host-designed ANSI-sidecar capability defaults instead of the inapplicable zero; the concrete values are in `docs/test-specs/phase-4/sql-get-info.md`. `SQL_ODBC_VER` is host-local and answerable without an open connection (the reference default empty string, both before connect and after a later disconnect), while the other host-local values, including the capability group, are available only on an allocated-but-never-connected DBC and are `08003` after a later disconnect. Every other ODBC 3.5-defined InfoType returns the reference default at its named width; ODBC-reserved-undefined values are `HY096` and unsupported driver-specific values are `HYC00`. A host-owned value may be overridden per driver by a `SqlGetInfo.<InfoTypeName>` string value on the resolved ODBCINST.INI driver key (for example `SqlGetInfo.SQL_GROUP_BY`); the name matches ASCII case-insensitively, the payload is decoded at the InfoType's format, and a malformed, ambiguous, or non-host-owned entry silently falls back to the built-in default. The override changes only the value, not the connection rule or output format. |
-| `SQLGetFunctions` | Supported | Reports the DLL's supported surface (65 supported ids, 93 exported symbols, 30 wide forms), including the Driver Manager's `SQLDataSources`/`SQLDrivers` and `SQLBulkOperations` (id 24); individual, ODBC 3.x bitmap, and ODBC 2.x array forms. |
+| `SQLGetFunctions` | Supported | Reports the DLL's supported surface (66 supported ids, 95 exported symbols, 31 wide forms), including the Driver Manager's `SQLDataSources`/`SQLDrivers`, `SQLBulkOperations` (id 24), and `SQLBrowseConnect` (id 55); individual, ODBC 3.x bitmap, and ODBC 2.x array forms. |
 | `SQLGetTypeInfo`, `SQLGetTypeInfoW` | Supported | The 19 reference columns and eighteen ANSI-named basic types in `DATA_TYPE` order (`-9` wvarchar, `-8` wchar, `-7` bit, `-5` bigint, `-3` varbinary, `1` char, `3` decimal, `4` integer, `5` smallint, `7` real, `8` double precision, `9`/`10`/`11` date/time/timestamp, `12` varchar, `91`/`92`/`93` date/time/timestamp). `SQLGetTypeInfoW` has no character argument; read text through `SQL_C_WCHAR`. |
 | `SQLTables`, `SQLTablesW` | Supported | Sidecar-backed; four filters forwarded verbatim; five reference columns. With effective `SQL_ATTR_METADATA_ID = SQL_FALSE` (default) catalog/schema/table are patterns and `TableType` a value list; with `SQL_TRUE` they are identifiers (null pointer `HY009`, `%`/`_` literal) and `TableType` is unaffected. |
 | `SQLColumns`, `SQLColumnsW` | Supported | Sidecar-backed; literal catalog plus pattern schema/table/column under `SQL_FALSE` (all four identifiers under `SQL_TRUE`); eighteen reference columns. |
@@ -164,7 +165,7 @@ forms because no accepted statement attribute is character-valued.
 
 ## Wide (`SQL...W`) entrypoints
 
-All 30 wide entrypoints are exported. The count is the host DLL export table
+All 31 wide entrypoints are exported. The count is the host DLL export table
 (`sdk/abi-tests/exported-symbols.txt`) restricted to symbol names ending in
 `W`; a `direct` annotation on a line does not change the count, and the setup
 DLL's `ConfigDSNW` is separate. `SQLSetDescRec` has no wide form because the
@@ -177,7 +178,7 @@ character argument.
 
 | Family | Entrypoints | Status |
 |---|---|---|
-| Connect | `SQLConnectW`, `SQLDriverConnectW` | Supported |
+| Connect | `SQLConnectW`, `SQLDriverConnectW`, `SQLBrowseConnectW` | Supported |
 | Execute and prepare | `SQLExecDirectW`, `SQLPrepareW` | Supported |
 | Diagnostics | `SQLGetDiagRecW`, `SQLGetDiagFieldW` | Supported |
 | Cursor names and native SQL | `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW` | Supported |
@@ -299,7 +300,6 @@ driver.
 
 | Function | Note |
 |---|---|
-| `SQLBrowseConnect` | Not implemented; use `SQLDriverConnect`. |
 | `SQLColAttributes`, `SQLAllocStmt`, `SQLGetStmtOption`, `SQLSetStmtOption`, `SQLGetConnectOption`, `SQLSetConnectOption`, `SQLTransact`, `SQLSetParam` | ODBC 2.x forms; not exported (the Driver Manager maps several to the 3.x entrypoints). |
 | `SQLCreateDataSource`, `SQLReadFileDSN`, `SQLWriteFileDSN` | Installer-DLL (`odbccp32`) functions, not driver entrypoints. File-DSN create/read/write is not a flex-odbc surface (ADR 0014). |
 

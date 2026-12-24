@@ -18,6 +18,8 @@ SQLSetEnvAttr direct
 SQLGetEnvAttr
 SQLConnect
 SQLConnectW
+SQLBrowseConnect
+SQLBrowseConnectW
 SQLDriverConnect direct
 SQLDriverConnectW direct
 SQLDisconnect direct

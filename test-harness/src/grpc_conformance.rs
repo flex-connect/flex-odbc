@@ -619,6 +619,7 @@ impl SessionHandler for StubSession {
                 supports_parameter_arrays: false,
                 supports_transactions: false,
                 supports_user_name: false,
+                supports_browse_connect: false,
                 get_info_values: Vec::new(),
                 unimplemented_functions: Vec::new(),
             }),
@@ -686,6 +687,7 @@ impl SessionHandler for StubSession {
                     supports_parameter_arrays: false,
                     supports_transactions: false,
                     supports_user_name: false,
+                    supports_browse_connect: false,
                     get_info_values: Vec::new(),
                     unimplemented_functions: Vec::new(),
                 });

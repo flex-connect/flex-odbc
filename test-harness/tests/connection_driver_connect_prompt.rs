@@ -113,6 +113,34 @@ const REQUIRED_PWD_SCHEMA: &str = r#"{
   }]
 }"#;
 
+/// Declared user property with non-canonical spelling: the missing-UID prompt
+/// keeps the schema's own key in `editable_keys`.
+const MIXED_CASE_USER_SCHEMA: &str = r#"{
+  "version": 1,
+  "groups": [{
+    "name": "Connection",
+    "properties": [
+      {"key": "Server", "label": "Server", "type": "string", "required": true},
+      {"key": "Uid", "label": "User", "type": "string"},
+      {"key": "PWD", "label": "Password", "type": "password"}
+    ]
+  }]
+}"#;
+
+/// Schema with a password default: a default-only PWD never triggers the
+/// missing-UID prompt because the trigger inspects the forwarded string.
+const DEFAULT_PWD_SCHEMA: &str = r#"{
+  "version": 1,
+  "groups": [{
+    "name": "Connection",
+    "properties": [
+      {"key": "Server", "label": "Server", "type": "string", "required": true},
+      {"key": "UID", "label": "User", "type": "string"},
+      {"key": "PWD", "label": "Password", "type": "password", "default": "schema-default-pw"}
+    ]
+  }]
+}"#;
+
 const THUMBPRINT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// A unique `HKCU\SOFTWARE\FlexOdbcTests\driver-connect-prompt-...` tree.
@@ -3529,6 +3557,625 @@ fn driver_connect_complete_28000_retry_second_28000_returns_error() {
         report_count(&fixture.report(), "request connect"),
         2,
         "the retry must not loop"
+    );
+    free_pair(env, dbc);
+}
+
+// -------------------------------------------------------------------------
+// Missing-UID prompt (task sql-browse-connect)
+// -------------------------------------------------------------------------
+
+#[test]
+fn driver_connect_complete_pwd_without_uid_prompts() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "db"),
+        ("UID", "alice"),
+        ("PWD", "secret-pw"),
+    ])]);
+    let mut out = [0u8; 512];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "Server=db;PWD=secret-pw;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let dialog = take_dialog();
+    assert_eq!(dialog.observed().len(), 1);
+    let plan = &dialog.observed()[0];
+    assert_eq!(plan.values.get("Server").map(String::as_str), Some("db"));
+    assert_eq!(
+        plan.values.get("PWD").map(String::as_str),
+        Some("secret-pw")
+    );
+    assert_eq!(plan.values.get("Port").map(String::as_str), Some("1433"));
+    assert_eq!(plan.values.get("Encrypt").map(String::as_str), Some("true"));
+    assert_eq!(plan.values.get("Timeout").map(String::as_str), Some("30"));
+    assert!(plan.secret_keys.iter().any(|key| key == "PWD"));
+    assert_eq!(plan.editable_keys, vec!["UID".to_owned(), "PWD".to_owned()]);
+    let fields: Vec<_> = DialogModel::new(plan)
+        .tabs()
+        .into_iter()
+        .flat_map(|tab| tab.fields)
+        .collect();
+    let password = fields
+        .iter()
+        .find(|field| field.key == "PWD")
+        .expect("missing PWD field");
+    assert!(password.secret, "the supplied PWD must be masked");
+    assert_eq!(password.text, "secret-pw");
+    let echoed = text(&out);
+    assert!(echoed.contains("Server=db;"), "{echoed}");
+    assert!(echoed.contains("UID=alice;"), "{echoed}");
+    assert!(echoed.contains("PWD=secret-pw;"), "{echoed}");
+    assert_eq!(report_count(&fixture.report(), "request connect"), 1);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_required_pwd_without_uid_prompts() {
+    let _fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "db"),
+        ("UID", "alice"),
+        ("PWD", "secret-pw"),
+    ])]);
+    let mut out = [0u8; 512];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "Server=db;PWD=secret-pw;",
+        &mut out,
+        SQL_DRIVER_COMPLETE_REQUIRED,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let dialog = take_dialog();
+    assert_eq!(dialog.observed().len(), 1);
+    let plan = &dialog.observed()[0];
+    assert!(plan.required_only);
+    assert_eq!(plan.editable_keys, vec!["UID".to_owned(), "PWD".to_owned()]);
+    let fields: Vec<_> = DialogModel::new(plan)
+        .tabs()
+        .into_iter()
+        .flat_map(|tab| tab.fields)
+        .collect();
+    let field = |key: &str| {
+        fields
+            .iter()
+            .find(|field| field.key == key)
+            .unwrap_or_else(|| panic!("missing field {key}"))
+    };
+    assert!(!field("Server").disabled);
+    assert!(!field("UID").disabled, "the user ID must stay editable");
+    assert!(!field("PWD").disabled);
+    assert!(field("Port").disabled);
+    assert!(field("Encrypt").disabled);
+    assert!(field("Timeout").disabled);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_pwd_without_uid_cancel_no_data() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+
+    let return_code = unsafe {
+        let mut text = b"Server=db;PWD=secret-pw;\0".to_vec();
+        SQLDriverConnect(
+            dbc,
+            window(1234),
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+            SQL_DRIVER_COMPLETE,
+        )
+    };
+
+    assert_eq!(return_code, SQL_NO_DATA);
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert_eq!(diag_count(dbc), 0);
+    assert!(!fixture.sent_connect());
+    // SAFETY: the DBC handle is live and was never connected.
+    assert_eq!(unsafe { SQLDisconnect(dbc) }, SQL_ERROR);
+    expect_state(dbc, "08003");
+    let dialog = take_dialog();
+    assert_eq!(dialog.observed().len(), 1);
+    assert_eq!(
+        dialog.observed()[0].editable_keys,
+        vec!["UID".to_owned(), "PWD".to_owned()]
+    );
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_pwd_without_uid_blank_uid_im001() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "db"),
+        ("UID", ""),
+        ("PWD", "secret-pw"),
+    ])]);
+    let mut out = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+
+    let return_code = unsafe {
+        let mut text = b"Server=db;PWD=secret-pw;\0".to_vec();
+        SQLDriverConnect(
+            dbc,
+            window(1234),
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+            SQL_DRIVER_COMPLETE,
+        )
+    };
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "IM001");
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert_eq!(
+        take_dialog().observed().len(),
+        1,
+        "no second prompt may run"
+    );
+    assert_eq!(report_count(&fixture.report(), "request connect"), 0);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_removed_key_no_prompt_im001() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+
+    let return_code = unsafe {
+        let mut text = b"Server=db;PWD=secret-pw;ApiKeyFile=legacy;\0".to_vec();
+        SQLDriverConnect(
+            dbc,
+            window(1234),
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+            SQL_DRIVER_COMPLETE,
+        )
+    };
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "IM001");
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert!(take_dialog().observed().is_empty());
+    assert_eq!(report_count(&fixture.report(), "request connect"), 0);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_contradictory_selector_no_prompt_im001() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+
+    let return_code = unsafe {
+        let mut text =
+            b"Server=db;PWD=secret-pw;Trusted_Connection=yes;Integrated Security=no;\0".to_vec();
+        SQLDriverConnect(
+            dbc,
+            window(1234),
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+            SQL_DRIVER_COMPLETE,
+        )
+    };
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "IM001");
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert!(take_dialog().observed().is_empty());
+    assert_eq!(report_count(&fixture.report(), "request connect"), 0);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_noprompt_pwd_without_uid_im001() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+
+    let return_code = unsafe {
+        let mut text = b"Server=db;PWD=secret-pw;\0".to_vec();
+        SQLDriverConnect(
+            dbc,
+            window(1234),
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+            SQL_DRIVER_NOPROMPT,
+        )
+    };
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "IM001");
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert!(take_dialog().observed().is_empty());
+    assert_eq!(report_count(&fixture.report(), "request connect"), 0);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_pwd_without_uid_prompts() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "db"),
+        ("UID", "alice"),
+        ("PWD", "secret-pw"),
+    ])]);
+    let mut out = [0u8; 512];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "Server=db;PWD=secret-pw;",
+        &mut out,
+        SQL_DRIVER_PROMPT,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let dialog = take_dialog();
+    assert_eq!(dialog.observed().len(), 1);
+    assert!(
+        dialog.observed()[0].editable_keys.is_empty(),
+        "PROMPT keeps its existing editable keys"
+    );
+    let echoed = text(&out);
+    assert!(echoed.contains("UID=alice;"), "{echoed}");
+    assert!(echoed.contains("PWD=secret-pw;"), "{echoed}");
+    assert_eq!(report_count(&fixture.report(), "request connect"), 1);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_w_complete_pwd_without_uid_prompts() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "db"),
+        ("UID", "alice"),
+        ("PWD", "secret-pw"),
+    ])]);
+    let mut out = [0u16; 512];
+
+    let (return_code, length) = connect_wide(
+        dbc,
+        window(1234),
+        "Server=db;PWD=secret-pw;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let echoed = wide_text(&out);
+    assert_eq!(length as usize, echoed.encode_utf16().count());
+    assert!(echoed.contains("Server=db;"), "{echoed}");
+    assert!(echoed.contains("UID=alice;"), "{echoed}");
+    assert!(echoed.contains("PWD=secret-pw;"), "{echoed}");
+    let dialog = take_dialog();
+    assert_eq!(dialog.observed().len(), 1);
+    assert_eq!(report_count(&fixture.report(), "request connect"), 1);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_pwd_without_uid_provider_request_editable_keys() {
+    // Declared schema spelling ("Uid") is preserved in editable_keys and
+    // required_only is set for COMPLETE_REQUIRED.
+    {
+        let recorded = temp_path("missing-uid-provider-request");
+        let log = temp_path("missing-uid-provider-invocations");
+        let provider = format!(
+            "--mode ok --record-request \"{}\" --invocation-log \"{}\"",
+            recorded.display(),
+            log.display()
+        );
+        let _fixture = Fixture::new(
+            SchemaSpec::Valid(MIXED_CASE_USER_SCHEMA),
+            Some(provider.as_str()),
+        );
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        install([DialogOutcome::Cancel]);
+        let mut out = [0u8; 512];
+
+        let (return_code, _) = connect_ansi(
+            dbc,
+            window(1234),
+            "Server=db;PWD=secret-pw;",
+            &mut out,
+            SQL_DRIVER_COMPLETE_REQUIRED,
+        );
+
+        assert_eq!(return_code, SQL_ERROR);
+        expect_state(dbc, "IM001");
+        assert_eq!(invocations(&log), 1);
+        assert!(take_dialog().observed().is_empty());
+        let recorded_text = std::fs::read_to_string(&recorded).expect("read the request");
+        let request: serde_json::Value =
+            serde_json::from_str(&recorded_text).expect("parse the request");
+        assert_eq!(request["contract"].as_str(), Some("flex-odbc-setup/1"));
+        assert_eq!(
+            request["flags"]["editable_keys"],
+            serde_json::json!(["Uid", "PWD"])
+        );
+        assert_eq!(request["flags"]["required_only"].as_bool(), Some(true));
+        assert_eq!(request["values"]["Server"].as_str(), Some("db"));
+        assert_eq!(request["values"]["PWD"].as_str(), Some("secret-pw"));
+        assert_eq!(report_count(&_fixture.report(), "request connect"), 0);
+        drop(std::fs::remove_file(&recorded));
+        drop(std::fs::remove_file(&log));
+        free_pair(env, dbc);
+    }
+    // A schema that declares no user property never prompts.
+    {
+        let log = temp_path("missing-uid-no-user-invocations");
+        let provider = format!("--mode ok --invocation-log \"{}\"", log.display());
+        let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), Some(provider.as_str()));
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        install([DialogOutcome::Cancel]);
+        let mut out = [0xAAu8; 64];
+        let mut length: SQLSMALLINT = 12345;
+
+        let return_code = unsafe {
+            let mut text = b"Server=db;PWD=secret-pw;\0".to_vec();
+            SQLDriverConnect(
+                dbc,
+                window(1234),
+                text.as_mut_ptr(),
+                SQL_NTS_LEN,
+                out.as_mut_ptr(),
+                out.len() as SQLSMALLINT,
+                &mut length,
+                SQL_DRIVER_COMPLETE,
+            )
+        };
+
+        assert_eq!(return_code, SQL_ERROR);
+        expect_state(dbc, "IM001");
+        assert_eq!(invocations(&log), 0);
+        assert!(take_dialog().observed().is_empty());
+        assert_eq!(length, 12345);
+        assert!(out.iter().all(|byte| *byte == 0xAA));
+        assert_eq!(report_count(&fixture.report(), "request connect"), 0);
+        drop(std::fs::remove_file(&log));
+        free_pair(env, dbc);
+    }
+}
+
+#[test]
+fn driver_connect_complete_pwd_without_uid_no_schema_or_user_property_im001() {
+    for schema in [SchemaSpec::None, SchemaSpec::Valid(SCHEMA)] {
+        let log = temp_path("missing-uid-no-schema-invocations");
+        let provider = format!("--mode ok --invocation-log \"{}\"", log.display());
+        let fixture = Fixture::new(schema, Some(provider.as_str()));
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        install([DialogOutcome::Cancel]);
+        let mut out = [0xAAu8; 64];
+        let mut length: SQLSMALLINT = 12345;
+
+        let return_code = unsafe {
+            let mut text = b"Server=db;PWD=secret-pw;\0".to_vec();
+            SQLDriverConnect(
+                dbc,
+                window(1234),
+                text.as_mut_ptr(),
+                SQL_NTS_LEN,
+                out.as_mut_ptr(),
+                out.len() as SQLSMALLINT,
+                &mut length,
+                SQL_DRIVER_COMPLETE,
+            )
+        };
+
+        assert_eq!(return_code, SQL_ERROR);
+        expect_state(dbc, "IM001");
+        assert_eq!(invocations(&log), 0);
+        assert!(take_dialog().observed().is_empty());
+        assert_eq!(length, 12345);
+        assert!(out.iter().all(|byte| *byte == 0xAA));
+        assert_eq!(report_count(&fixture.report(), "request connect"), 0);
+        drop(std::fs::remove_file(&log));
+        free_pair(env, dbc);
+    }
+}
+
+#[test]
+fn driver_connect_complete_dsn_pwd_without_uid_prompts() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    seed(
+        &fixture.ini(),
+        "Sales",
+        &[("Server", "dsn-server"), ("PWD", "dsn-secret")],
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "dsn-server"),
+        ("UID", "alice"),
+        ("PWD", "dsn-secret"),
+    ])]);
+    let mut out = [0u8; 512];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "DSN=Sales;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let dialog = take_dialog();
+    assert_eq!(dialog.observed().len(), 1);
+    let plan = &dialog.observed()[0];
+    assert_eq!(
+        plan.values.get("Server").map(String::as_str),
+        Some("dsn-server")
+    );
+    assert_eq!(
+        plan.values.get("PWD").map(String::as_str),
+        Some("dsn-secret")
+    );
+    assert_eq!(plan.editable_keys, vec!["UID".to_owned(), "PWD".to_owned()]);
+    let echoed = text(&out);
+    assert!(echoed.contains("DSN=Sales;"), "{echoed}");
+    assert!(echoed.contains("UID=alice;"), "{echoed}");
+    assert!(echoed.contains("PWD=dsn-secret;"), "{echoed}");
+    assert_eq!(report_count(&fixture.report(), "request connect"), 1);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_schema_default_pwd_without_uid_does_not_prompt() {
+    let fixture = Fixture::new(SchemaSpec::Valid(DEFAULT_PWD_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0u8; 512];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "Server=db;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert!(
+        take_dialog().observed().is_empty(),
+        "a schema-default password must not trigger the missing-UID prompt"
+    );
+    let echoed = text(&out);
+    assert!(!echoed.contains("schema-default-pw"), "{echoed}");
+    assert_eq!(report_count(&fixture.report(), "request connect"), 1);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_pwd_without_uid_28000_no_second_prompt() {
+    let fixture = Fixture::new(SchemaSpec::Valid(PASSWORD_SCHEMA), None);
+    fixture.sidecar.set_mode("fail");
+    fixture.sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[
+        ("Server", "db"),
+        ("UID", "user"),
+        ("PWD", "secret-pw"),
+    ])]);
+    let mut out = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+
+    let return_code = unsafe {
+        let mut text = b"Server=db;PWD=secret-pw;\0".to_vec();
+        SQLDriverConnect(
+            dbc,
+            window(1234),
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+            SQL_DRIVER_COMPLETE,
+        )
+    };
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "28000");
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert_eq!(
+        take_dialog().observed().len(),
+        1,
+        "a 28000 after the prompt must not prompt again"
+    );
+    assert_eq!(
+        report_count(&fixture.report(), "request connect"),
+        1,
+        "the 28000 retry-once must not run after the missing-UID prompt"
     );
     free_pair(env, dbc);
 }

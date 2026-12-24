@@ -81,10 +81,12 @@
 //!   request, `get-info-malformed` returns a successful reply with no
 //!   value, and `describe-param-malformed` returns a successful
 //!   `describe_param` reply whose SQL type the host cannot accept;
-//!   `exec-direct-wrong-body`, `fetch-wrong-body`, and
-//!   `disconnect-wrong-body` answer the named request with a well-formed
-//!   envelope carrying an unrelated body so the host's protocol-error
-//!   (`HY000`) path runs; `fetch-success-no-page` answers an execute with a
+//!   `exec-direct-wrong-body`, `fetch-wrong-body`,
+//!   `disconnect-wrong-body`, and `browse-wrong-body` answer the named
+//!   request with a well-formed envelope carrying an unrelated body so the
+//!   host's protocol-error (`HY000`) path runs; `browse-die` exits before
+//!   replying to a `browse_connect` request so the host sees a transport
+//!   failure; `fetch-success-no-page` answers an execute with a
 //!   batch that has more rows, then answers the follow-up fetch with a
 //!   successful operation that carries no page; `die-after-prepare` exits
 //!   after the successful prepare reply so the following `execute` fails
@@ -182,17 +184,18 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 use serde::Deserialize;
 
 use flex_odbc_proto::{
-    AttributeResponse, AttributeScope, AuthConfigResponse, AuthMaterial, AuthMethod, BulkOperation,
-    BulkRequest, BulkRowResult, CancelResponse, Cell, CertificateStore, Column, ConnectRequest,
-    DateValue, DecimalValue, DescribeParamResponse, Diagnostic, EndTranOperation, EndTranRequest,
-    EnumerateRequest, EnumerateResponse, EnumerateScope, ExecDirectRequest, GetAttributeRequest,
-    GetInfoResponse, GetInfoValue, HelloResponse, OAuth2ClientAuth, OAuth2ExpiryMode, OAuth2Flow,
-    OAuth2Provider, OAuth2TokenResponseFields, OperationResponse, OperationStatus, OutputParameter,
-    Page, Parameter, ParameterMetadata, ParameterRowResult, RefreshAuthRequest,
-    RefreshAuthResponse, Request, Response, Result as ResultMeta, Row, SetAttributeRequest,
-    SetPosOperation, SetPosRequest, SetPosValue, TimeValue, TimestampValue, Value,
-    attribute_response, auth_material, certificate_auth, get_info_response, get_info_value,
-    request, response, set_attribute_request, value,
+    AttributeResponse, AttributeScope, AuthConfigResponse, AuthMaterial, AuthMethod,
+    BrowseConnectResponse, BulkOperation, BulkRequest, BulkRowResult, CancelResponse, Cell,
+    CertificateStore, Column, ConnectRequest, DateValue, DecimalValue, DescribeParamResponse,
+    Diagnostic, EndTranOperation, EndTranRequest, EnumerateRequest, EnumerateResponse,
+    EnumerateScope, ExecDirectRequest, GetAttributeRequest, GetInfoResponse, GetInfoValue,
+    HelloResponse, OAuth2ClientAuth, OAuth2ExpiryMode, OAuth2Flow, OAuth2Provider,
+    OAuth2TokenResponseFields, OperationResponse, OperationStatus, OutputParameter, Page,
+    Parameter, ParameterMetadata, ParameterRowResult, RefreshAuthRequest, RefreshAuthResponse,
+    Request, Response, Result as ResultMeta, Row, SetAttributeRequest, SetPosOperation,
+    SetPosRequest, SetPosValue, TimeValue, TimestampValue, Value, attribute_response,
+    auth_material, certificate_auth, get_info_response, get_info_value, request, response,
+    set_attribute_request, value,
 };
 use flex_odbc_server::MAX_MESSAGE_SIZE;
 use prost::Message as _;
@@ -1929,6 +1932,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::SetEnvAttr(_) => "set_env_attr",
         request::Body::AllocConnect(_) => "alloc_connect",
         request::Body::Connect(_) => "connect",
+        request::Body::BrowseConnect(_) => "browse_connect",
         request::Body::Disconnect(_) => "disconnect",
         request::Body::FreeConnect(_) => "free_connect",
         request::Body::GetInfo(_) => "get_info",
@@ -2083,6 +2087,8 @@ struct Session {
     connections: HashMap<u64, bool>,
     /// Rows a `fetch-batches` execution still owes on its next `fetch`.
     pending_fetch: HashMap<(u64, u64), Page>,
+    /// Per-connection browse sequence state.
+    browse: HashMap<u64, handlers::browse::BrowseState>,
     /// The remaining catalog rows an initial `get_tables` page did not return.
     catalog_cursors: HashMap<(u64, u64), CatalogCursor>,
     /// A static cursor's full materialized snapshot, retained for the
@@ -2983,6 +2989,7 @@ impl Session {
             next_connection_id: 1,
             connections: HashMap::new(),
             pending_fetch: HashMap::new(),
+            browse: HashMap::new(),
             catalog_cursors: HashMap::new(),
             static_snapshots: HashMap::new(),
             prepared: HashMap::new(),
@@ -4304,6 +4311,7 @@ struct Dispatch {
     reply: Response,
     free_env: bool,
     die_after: bool,
+    die_now: bool,
     skip_reply: bool,
 }
 
@@ -4313,6 +4321,7 @@ impl Dispatch {
             reply,
             free_env: false,
             die_after: false,
+            die_now: false,
             skip_reply: false,
         }
     }
@@ -4468,6 +4477,7 @@ impl MockState {
 
         let mut free_env = false;
         let mut die_after = false;
+        let mut die_now = false;
         let mut skip_reply = false;
         let mut reply = match body {
             request::Body::Hello(hello_request) => {
@@ -4525,6 +4535,9 @@ impl MockState {
                         supports_set_pos: mode == "set-pos"
                             || (mode == "bulk" && !env_flag("MOCK_SIDECAR_BULK_NO_SET_POS")),
                         supports_bulk_operations: mode == "bulk",
+                        // Advertised by default; `MOCK_SIDECAR_BROWSE_CONNECT=0`
+                        // withholds it so the HYC00 gate stays testable.
+                        supports_browse_connect: handlers::browse::browse_connect_advertised(),
                         // Advertised only when a fixture variable opts in.
                         supports_enumeration: enumeration_advertised(),
                         supports_wide_decimal: wide_decimal_advertised(),
@@ -4889,6 +4902,34 @@ impl MockState {
                     }
                 }
             }
+            request::Body::BrowseConnect(browse) => {
+                record_connection_string("browse_connect", &browse.in_connection_string);
+                if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
+                    let logged = redact_connection_string(&browse.in_connection_string);
+                    drop(
+                        std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(report)
+                            .and_then(|mut file| writeln!(file, "{logged}")),
+                    );
+                }
+                if mode == "browse-wrong-body" {
+                    unexpected_body(request_id)
+                } else if mode == "browse-die" {
+                    die_now = true;
+                    unexpected_body(request_id)
+                } else {
+                    handlers::browse::browse_connect_reply(
+                        request_id,
+                        browse.connection_id,
+                        &browse.in_connection_string,
+                        &mode,
+                        &session.connections,
+                        &mut session.browse,
+                    )
+                }
+            }
             request::Body::Disconnect(disconnect) => {
                 if mode == "disconnect-wrong-body" {
                     unexpected_body(request_id)
@@ -4930,6 +4971,7 @@ impl MockState {
                                 )
                             } else {
                                 session.connections.insert(disconnect.connection_id, false);
+                                session.browse.remove(&disconnect.connection_id);
                                 session.clear_prepared_connection(disconnect.connection_id);
                                 session.clear_direct_executed_connection(disconnect.connection_id);
                                 session.clear_batch_results_connection(disconnect.connection_id);
@@ -4961,6 +5003,7 @@ impl MockState {
             }
             request::Body::FreeConnect(free) => {
                 session.connections.remove(&free.connection_id);
+                session.browse.remove(&free.connection_id);
                 session
                     .pending_fetch
                     .retain(|(connection_id, _), _| *connection_id != free.connection_id);
@@ -6685,6 +6728,7 @@ impl MockState {
             reply,
             free_env,
             die_after,
+            die_now,
             skip_reply,
         }
     }
@@ -6719,8 +6763,9 @@ mod grpc_mode {
     };
 
     /// Every governed operation name the authorization policy can deny.
-    const GOVERNED_OPERATIONS: [&str; 26] = [
+    const GOVERNED_OPERATIONS: [&str; 27] = [
         "connect",
+        "browse_connect",
         "prepare",
         "execute",
         "exec_direct",
@@ -7192,6 +7237,9 @@ mod grpc_mode {
                 std::process::exit(0);
             }
             let dispatch = self.state.dispatch(request);
+            if dispatch.die_now {
+                std::process::exit(0);
+            }
             if dispatch.skip_reply {
                 // `cancel-hang` holds the connect. The server SDK intercepts
                 // the cancel, so bound the hold and let teardown proceed.

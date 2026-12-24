@@ -11,17 +11,17 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use flex_odbc_proto::{
-    AttributeResponse, AttributeScope, AuthConfigRequest, AuthConfigResponse, BulkRequest,
-    CancelResponse, ConnectRequest, DescribeParamRequest, DescribeParamResponse, DisconnectRequest,
-    EndTranRequest, EnumerateRequest, EnumerateResponse, ExecDirectRequest, ExecuteRequest,
-    FetchRequest, FreeConnectRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
-    GetColumnPrivilegesRequest, GetColumnsRequest, GetForeignKeysRequest, GetInfoRequest,
-    GetInfoResponse, GetInfoValue, GetPrimaryKeysRequest, GetProcedureColumnsRequest,
-    GetProceduresRequest, GetSpecialColumnsRequest, GetStatisticsRequest,
-    GetTablePrivilegesRequest, GetTablesRequest, GetTypeInfoRequest, HelloResponse,
-    MoreResultsRequest, OperationResponse, OperationStatus, PrepareRequest, RefreshAuthRequest,
-    RefreshAuthResponse, Request, Response, SetAttributeRequest, SetEnvAttrRequest, SetPosRequest,
-    request, response,
+    AttributeResponse, AttributeScope, AuthConfigRequest, AuthConfigResponse,
+    BrowseConnectResponse, BulkRequest, CancelResponse, ConnectRequest, DescribeParamRequest,
+    DescribeParamResponse, DisconnectRequest, EndTranRequest, EnumerateRequest, EnumerateResponse,
+    ExecDirectRequest, ExecuteRequest, FetchRequest, FreeConnectRequest, FreeCursorRequest,
+    FreeStmtRequest, GetAttributeRequest, GetColumnPrivilegesRequest, GetColumnsRequest,
+    GetForeignKeysRequest, GetInfoRequest, GetInfoResponse, GetInfoValue, GetPrimaryKeysRequest,
+    GetProcedureColumnsRequest, GetProceduresRequest, GetSpecialColumnsRequest,
+    GetStatisticsRequest, GetTablePrivilegesRequest, GetTablesRequest, GetTypeInfoRequest,
+    HelloResponse, MoreResultsRequest, OperationResponse, OperationStatus, PrepareRequest,
+    RefreshAuthRequest, RefreshAuthResponse, Request, Response, SetAttributeRequest,
+    SetEnvAttrRequest, SetPosRequest, request, response,
 };
 
 use crate::capability::{
@@ -301,6 +301,7 @@ impl Router {
             supports_bookmarks: self.capabilities.supports_bookmarks,
             supports_set_pos: self.set_pos.is_some(),
             supports_bulk_operations: self.bulk.is_some(),
+            supports_browse_connect: false,
             supports_certificate_auth: self.capabilities.supports_certificate_auth,
             supports_enumeration: self.enumeration.is_some(),
             supports_wide_decimal: self.capabilities.supports_wide_decimal,
@@ -626,6 +627,10 @@ impl SessionHandler for Router {
                 };
                 (response::Body::Operation(reply), false)
             }
+            request::Body::BrowseConnect(_browse) => (
+                response::Body::BrowseConnect(unsupported_browse_connect()),
+                false,
+            ),
         };
         SessionReply {
             response: Response {
@@ -709,6 +714,17 @@ fn unsupported_auth_config() -> AuthConfigResponse {
         sql_state: "HYC00".to_owned(),
         error_message: format!("the sidecar does not support {}", "auth_config"),
         ..AuthConfigResponse::default()
+    }
+}
+
+fn unsupported_browse_connect() -> BrowseConnectResponse {
+    BrowseConnectResponse {
+        success: false,
+        sql_state: "HYC00".to_owned(),
+        error_message: "the sidecar does not support browse_connect".to_owned(),
+        complete: false,
+        out_connection_string: String::new(),
+        diagnostics: Vec::new(),
     }
 }
 
@@ -2234,6 +2250,7 @@ mod tests {
         assert!(!hello.supports_bookmarks);
         assert!(hello.supports_set_pos);
         assert!(hello.supports_bulk_operations);
+        assert!(!hello.supports_browse_connect);
         assert!(hello.supports_certificate_auth);
         assert!(hello.supports_enumeration);
         assert!(!hello.supports_wide_decimal);
@@ -2315,6 +2332,7 @@ mod tests {
         assert!(!hello.supports_auth_refresh);
         assert!(!hello.supports_set_pos);
         assert!(!hello.supports_bulk_operations);
+        assert!(!hello.supports_browse_connect);
         assert!(!hello.supports_enumeration);
         assert!(!hello.supports_type_info);
         assert!(!hello.supports_transactions);
@@ -3546,10 +3564,11 @@ mod tests {
             "Enumerate",
             "GetTypeInfo",
             "EndTran",
+            "BrowseConnect",
         ];
-        assert_eq!(variants.len(), 37);
+        assert_eq!(variants.len(), 38);
         let total = block.matches("request::Body::").count();
-        assert_eq!(total, 37, "expected exactly 37 request::Body arms");
+        assert_eq!(total, 38, "expected exactly 38 request::Body arms");
         for variant in variants {
             let needle = format!("request::Body::{variant}");
             assert_eq!(

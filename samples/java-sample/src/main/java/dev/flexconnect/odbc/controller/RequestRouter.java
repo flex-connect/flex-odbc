@@ -98,6 +98,13 @@ public final class RequestRouter {
                     ConnectionHandler.freeConnect(
                         backend, request.getFreeConnect().getConnectionId()));
                 break;
+            // The starter advertises no browse capability and refuses an
+            // unexpected browse request.
+            case BROWSE_CONNECT:
+                response = ResponseFactory.browseConnect(
+                    request.getRequestId(),
+                    ResponseFactory.browseConnectRefusal());
+                break;
             case REFRESH_AUTH:
                 response = ResponseFactory.refreshAuth(
                     request.getRequestId(),

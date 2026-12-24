@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-23-sql-browse-connect-wire-rule — `.claude/rules/wire-protocol.md` lacks the `browse_connect` envelope entry and `supports_browse_connect` capability — open
+- Function: SQLBrowseConnect, SQLBrowseConnectW
+- Needed: an operator edit to `.claude/rules/wire-protocol.md` for the additive capability-gated `browse_connect = 47` request (`BrowseConnectRequest { connection_id, in_connection_string }`), `browse_connect = 18` reply (`BrowseConnectResponse { success, sql_state, error_message, complete, out_connection_string, diagnostics }`), and `HelloRequest.supports_browse_connect = 19` / `HelloResponse.supports_browse_connect = 26` capability bits (no `PROTOCOL_VERSION` bump); the lane cannot write `.claude/`. Draft: `docs/agent-changes/browse-connect-wire-rule.md`.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sql-browse-connect-wire-rule`
+
 ### DEF-2026-12-23-java-catalog-identity-statistics-privileges — Java sample statistics/special-columns/privileges catalogs keep a catalog-less identity under `SQL_TRUE` — open (deviation)
 - Function: SQLStatistics, SQLSpecialColumns, SQLTablePrivileges, SQLColumnPrivileges (Java sample)
 - Needed: reconcile the Java sample's four catalog identities with the mock: `StatisticsCatalog`, `SpecialColumnsCatalog`, `TablePrivilegesCatalog`, and `ColumnPrivilegesCatalog` use `identifierMatchesAbsent` for the catalog filter under `SQL_TRUE` (and for schema in statistics/special-columns), while the mock sidecar matches `flex_odbc_test`/`dbo`; the pre-existing catalog-less model is kept per `docs/test-specs/phase-0/java-catalog-identity.md`.
@@ -37,11 +42,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLBulkOperations, SQLSetPos
 - Needed: a follow-up implementing the column data-at-execution flow (`SQLParamData`/`SQLPutData` for columns) for `SQLBulkOperations` and `SQLSetPos`; until then this is a documented deviation.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-bulk-data-at-execution-need-data`
-
-### DEF-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt — `SQLDriverConnect` COMPLETE/COMPLETE_REQUIRED does not prompt to collect a missing `UID` when `PWD` is supplied — open
-- Function: SQLDriverConnect
-- Needed: optional follow-up; prompting to collect a missing `UID` is out of scope for `driver-connect-complete-credential-prompt`. The existing ADR 0009 family inference rejects `PWD` without `UID` with `IM001` (and removed credential keys or contradictory selectors keep their inference errors); ADR 0039 decision 1 keeps that error as a non-prompt trigger, so a `COMPLETE`/`COMPLETE_REQUIRED` connection string with `PWD` and no `UID` returns `IM001` rather than opening the setup dialog. A follow-up could define how the dialog collects a missing user ID (or a schema user property) without changing the inference-error contract.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt`
 
 ### DEF-2026-12-22-describe-param-timeout-wire-rule — `.claude/rules/wire-protocol.md` still assigns `SQLDescribeParam` to `SQL_ATTR_QUERY_TIMEOUT` — open
 - Function: docs

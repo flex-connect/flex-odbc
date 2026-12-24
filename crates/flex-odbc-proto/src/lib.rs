@@ -101,6 +101,16 @@ impl std::fmt::Debug for ConnectRequest {
     }
 }
 
+impl std::fmt::Debug for BrowseConnectRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BrowseConnectRequest")
+            .field("connection_id", &self.connection_id)
+            .field("in_connection_string", &"<redacted>")
+            .finish()
+    }
+}
+
 impl std::fmt::Debug for AuthConfigRequest {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -201,6 +211,20 @@ mod tests {
     }
 
     #[test]
+    fn browse_connect_request_debug_redacts_the_connection_string() {
+        let message = BrowseConnectRequest {
+            connection_id: 7,
+            in_connection_string: "DSN=x;PWD=browse-connect-sentinel".to_owned(),
+        };
+        let rendered = format!("{message:?}");
+        assert_eq!(
+            rendered,
+            "BrowseConnectRequest { connection_id: 7, in_connection_string: \"<redacted>\" }"
+        );
+        assert!(!rendered.contains("browse-connect-sentinel"));
+    }
+
+    #[test]
     fn auth_config_request_debug_redacts_the_connection_string() {
         let message = AuthConfigRequest {
             connection_id: 7,
@@ -217,7 +241,7 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn operation_maps_every_request_body_variant() {
-        let cases: [(Operation, request::Body, &str, bool); 37] = [
+        let cases: [(Operation, request::Body, &str, bool); 38] = [
             (
                 Operation::Hello,
                 request::Body::Hello(Default::default()),
@@ -440,6 +464,12 @@ mod tests {
                 "bulk",
                 true,
             ),
+            (
+                Operation::BrowseConnect,
+                request::Body::BrowseConnect(Default::default()),
+                "browse_connect",
+                true,
+            ),
         ];
         for (operation, body, name, governed) in cases {
             assert_eq!(Operation::of(&body), operation);
@@ -450,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn operation_governed_partition_is_26_and_11() {
+    fn operation_governed_partition_is_27_and_11() {
         let operations = [
             Operation::Hello,
             Operation::AllocEnv,
@@ -489,13 +519,14 @@ mod tests {
             Operation::GetTypeInfo,
             Operation::EndTran,
             Operation::Bulk,
+            Operation::BrowseConnect,
         ];
         let governed = operations.iter().filter(|op| op.governed()).count();
-        assert_eq!(governed, 26);
+        assert_eq!(governed, 27);
         assert_eq!(operations.len() - governed, 11);
         let mut names: Vec<&str> = operations.iter().map(|op| op.as_str()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 37);
+        assert_eq!(names.len(), 38);
     }
 }

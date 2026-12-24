@@ -753,7 +753,7 @@ mod tests {
             .collect();
         assert_eq!(
             symbols.len(),
-            93,
+            95,
             "the exported symbol list is the contract"
         );
 

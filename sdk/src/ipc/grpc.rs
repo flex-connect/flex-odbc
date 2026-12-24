@@ -1348,6 +1348,7 @@ mod tests {
             supports_get_info_advertisement: true,
             supports_parameter_arrays: true,
             supports_transactions: true,
+            supports_browse_connect: true,
         })
     }
 
@@ -1386,6 +1387,7 @@ mod tests {
                 supports_parameter_arrays: false,
                 supports_transactions: false,
                 supports_user_name: false,
+                supports_browse_connect: false,
                 get_info_values: Vec::new(),
                 unimplemented_functions: Vec::new(),
             })),

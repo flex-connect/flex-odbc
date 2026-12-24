@@ -314,6 +314,8 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
                 return "enumerate";
             case Request.BodyOneofCase.EndTran:
                 return "end_tran";
+            case Request.BodyOneofCase.BrowseConnect:
+                return "browse_connect";
             case Request.BodyOneofCase.Hello:
                 return null;
             case Request.BodyOneofCase.AllocEnv:
@@ -448,6 +450,10 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
                 break;
             case Request.BodyOneofCase.EndTran:
                 connectionId = Id(request.EndTran.ConnectionId);
+                break;
+            case Request.BodyOneofCase.BrowseConnect:
+                connectionId = Id(request.BrowseConnect.ConnectionId);
+                connectionString = request.BrowseConnect.InConnectionString;
                 break;
         }
         return new RequestContext(

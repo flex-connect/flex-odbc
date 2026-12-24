@@ -1,8 +1,10 @@
 # SQLDriverConnect DriverCompletion modes and prompting (Phase 6, ADR 0005 phase 3b and ADR 0039)
 
-Task: `6-setup-prompt-modes` (original matrix) and fix task
-`driver-connect-complete-credential-prompt` (ADR 0039). Branch:
-`fix/driver-connect-complete-credential-prompt` for the fix.
+Task: `6-setup-prompt-modes` (original matrix), fix task
+`driver-connect-complete-credential-prompt` (ADR 0039), and merged task
+`sql-browse-connect` (missing-UID prompt). Branch:
+`fix/driver-connect-complete-credential-prompt` for the fix; the missing-UID
+change lands on `feat/sql-browse-connect`.
 
 Scope: `driver_connect` and `driver_connect_w` honor all four
 `DriverCompletion` values, the null-`WindowHandle` rule, the shared setup
@@ -192,7 +194,7 @@ the driver-side check is a host choice mirroring the DM.
 | Mode | Dialog | Condition |
 |---|---|---|
 | `SQL_DRIVER_NOPROMPT` | never | existing missing schema-required values after DSN + explicit merge -> `SQL_ERROR`/`08001` naming them in schema order; no sidecar connect request. A supplied `UID` without `PWD` is forwarded and the sidecar's `28000` is returned without prompting when `PWD` is not schema-required; when `PWD` is schema-required the existing `08001` applies. |
-| `SQL_DRIVER_COMPLETE` | when a prompt condition below holds | schema-required values missing (existing rule), OR the missing-password condition (decision 1), OR a sidecar `connect` `28000` retry-once (decision 2). Otherwise connect without a dialog, including other sidecar failures. |
+| `SQL_DRIVER_COMPLETE` | when a prompt condition below holds | schema-required values missing (existing rule), OR the missing-password condition (decision 1), OR the missing-UID condition (task `sql-browse-connect`), OR a sidecar `connect` `28000` retry-once (decision 2). Otherwise connect without a dialog, including other sidecar failures. |
 | `SQL_DRIVER_PROMPT` | always | unchanged: prefilled even when the string is complete; does not apply the `28000` retry-once. |
 | `SQL_DRIVER_COMPLETE_REQUIRED` | same conditions as COMPLETE | same prompt and retry conditions as COMPLETE; the prompt is `required_only` and non-required controls stay disabled except `editable_keys`. |
 
@@ -205,9 +207,12 @@ the driver-side check is a host choice mirroring the DM.
   from that rule (this preserves the shipped `driver.properties` behavior and
   the phase-3a captures). PROMPT always prompts, including with no schema, and
   then fails `IM008` if no schema can be loaded (see the prompt path). The
-  missing-password and `28000` retry rules also require a configured schema
-  with a `PWD` property; without one, the sidecar's `28000` is returned
-  without prompting (no `IM008` on the retry path).
+  missing-password, missing-UID, and `28000` retry rules also require a
+  configured schema: the missing-password and `28000` retry rules need a
+  declared `PWD` property, and the missing-UID rule needs a declared user
+  property (keyed `UID`, ASCII case-insensitive). Without the schema or the
+  required declared property, the existing `IM001` or sidecar `28000` is
+  returned without prompting (no `IM008` on these paths).
 - `NOPROMPT` with no schema keeps the existing behavior: an empty string is
   `08001`, and an absent DSN is the byte-exact raw echo.
 - A null `WindowHandle` in any mode other than `NOPROMPT` is
@@ -238,15 +243,66 @@ driver prompts when all three hold:
 The merged values are the raw resolved DSN values + explicit application
 keywords + schema defaults, not only schema-declared properties, so an
 undeclared `UID` keyword is still seen. A schema without a `PWD` property does
-not trigger the missing-password prompt. An inference error (a removed
-credential key, a contradictory selector, or `PWD` without `UID`) is not a
-prompt trigger; the connect path reports its existing error. Anonymous (no
+not trigger the missing-password prompt. Other inference errors (a removed
+credential key, a contradictory integrated selector, an invalid integrated
+value, a certificate grammar error, an integrated+certificate conflict, a
+sidecar-owned OAuth2 key, or any other non-`PWD`-without-`UID` inference
+error) are not prompt triggers; the connect path reports its existing `IM001`
+error. `PWD` without `UID` is the missing-UID condition below. Anonymous (no
 `UID`/`PWD`) and non-password families never prompt from this rule.
 `SQL_DRIVER_NOPROMPT` never prompts and `SQL_DRIVER_PROMPT` already prompts.
 
 The prompt is the existing `Mode::ConnectPrompt` setup-engine dialog parented
 to the caller's `HWND`, prefilled with the resolved DSN + explicit values +
 schema defaults; the password is blank when missing or empty.
+
+### Missing-UID prompt (task `sql-browse-connect`, closes `DEF-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt`)
+
+Applies only to `SQL_DRIVER_COMPLETE` and `SQL_DRIVER_COMPLETE_REQUIRED`. The
+driver prompts when all of these hold:
+
+- A setup schema is configured and declares a user property (the property
+  keyed `UID`, ASCII case-insensitive). Without a configured schema or
+  without that declared user property, the existing `PWD`-without-`UID`
+  inference error `IM001` is returned: no prompt, no `IM008`, and no `connect`
+  request.
+- The merged connection string the connect path forwards has `PWD` present
+  and `UID` absent. "Forwarded" means the resolved DSN values + explicit
+  application keywords, or explicit-only when an explicit `DRIVER` suppresses
+  the DSN lookup; schema defaults are not part of this trigger decision.
+  `PWD` is present even when its value is empty (`PWD=;`).
+- `infer_family` reports the `PWD`-without-`UID` inference error (the
+  `(uid_present = false, pwd_present = true)` Basic-family inference error).
+  It does not trigger for the removed credential key, a sidecar-owned OAuth2
+  key, a contradictory integrated selector, an invalid integrated value, a
+  certificate grammar error, or an integrated+certificate conflict; those keep
+  their existing non-prompt `IM001`.
+
+Prompt behavior:
+
+- Run `Mode::ConnectPrompt` parented to the caller's `HWND`, prefilled with
+  the resolved DSN + explicit keywords + schema defaults, with the supplied
+  `PWD` prefilled and masked (never logged or echoed raw in diagnostic/error
+  text).
+- `editable_keys = [schema_user_key, "PWD"]`, in that order, where
+  `schema_user_key` is the declared schema property keyed `UID` (ASCII
+  case-insensitive). This keeps the user ID and password editable under
+  `required_only` and in the provider request.
+- Cancel (provider or dialog) returns `SQL_NO_DATA` with no diagnostic,
+  leaves the output buffer and `StringLength2Ptr` untouched, sends no
+  `connect` request, and leaves the connection not open.
+- After the user confirms, the completed prompted string is forwarded and
+  echoed by the existing prompt path. If the user left the user property
+  blank, that property is omitted from the completed string (like a blank
+  `PWD`); the resulting `PWD`-without-`UID` string then reports the existing
+  `IM001` inference error, with no second prompt and no `connect` request.
+- A sidecar rejection after the prompt maps through the operation reply and
+  must not prompt again. The `28000` retry-once does not run after the
+  missing-UID prompt (a rejection, including `28000`, returns the sidecar
+  error without a second dialog or provider invocation).
+- `SQL_DRIVER_NOPROMPT` keeps the existing `IM001` inference error without
+  prompting; `SQL_DRIVER_PROMPT` is unchanged (it already prompts in every
+  case).
 
 ### Sidecar `28000` retry-once (ADR 0039 decision 2)
 
@@ -283,7 +339,8 @@ the connect once after the user confirms.
 - **No second prompt.** A failure after the prompted attempt maps through the
   existing operation reply and must not re-open the dialog or re-invoke the
   provider. A `28000` on an initial connect that already followed a
-  pre-connect prompt (decision 1) does not prompt again.
+  pre-connect prompt (the missing-password or missing-UID prompt, decision 1)
+  does not prompt again.
 - **Other modes.** `SQL_DRIVER_NOPROMPT` returns the sidecar's `28000` without
   prompting; `SQL_DRIVER_PROMPT` already prompted and does not prompt again.
 - **Shared plumbing.** A shared helper (or new `ConnectPlan` variant) returns
@@ -304,6 +361,9 @@ in `docs/setup-dialog-plan.md`.
 
 - The missing-password prompt sets `editable_keys = ["PWD"]` (the user ID is
   already supplied).
+- The missing-UID prompt sets `editable_keys = [schema_user_key, "PWD"]`,
+  where `schema_user_key` is the declared schema property keyed `UID` (ASCII
+  case-insensitive).
 - The `28000` retry prompt sets `editable_keys = ["PWD", "UID"]` (the schema's
   user property key when declared; the user ID may be wrong).
 - The dialog model enables a property when `!required_only ||
@@ -360,8 +420,10 @@ in `docs/setup-dialog-plan.md`.
   next; reserved keys (`DSN`, `DRIVER`, `UID`, `PWD`) upper-cased; values
   case-sensitive.
 - Include `PWD` only when supplied or entered; a blank password is omitted;
-  omit secret keywords when `SAVEFILE` is present; never persist or log
-  secrets. A failed connect writes no output string.
+  include the user property only when supplied or entered, and a blank user
+  property is omitted (including after the missing-UID prompt); omit secret
+  keywords when `SAVEFILE` is present; never persist or log secrets. A failed
+  connect writes no output string.
 - Truncation is the existing `01004`/`SQL_SUCCESS_WITH_INFO` behavior; a null
   `OutConnectionString` returns the untruncated length and writes no text.
 - The wide form mirrors ANSI in UTF-16LE with `SQLWCHAR`-unit counts and
@@ -501,6 +563,26 @@ that seed a DSN without an explicit `DRIVER` are unchanged.
 - `driver_connect_complete_28000_retry_anonymous_prompts` - an anonymous connection that fails `28000` prompts and retries once; the retry can enter `UID`/`PWD` and connects.
 - `driver_connect_complete_28000_retry_second_28000_returns_error` - a second `28000` after the prompted retry returns the sidecar error without re-prompting and writes no output string.
 
+### Missing-UID prompt (task `sql-browse-connect`)
+
+All tests use the same mock/provider/ScriptedDialog fixture in
+`test-harness/tests/connection_driver_connect_prompt.rs`; one line per test.
+
+- `driver_connect_complete_pwd_without_uid_prompts` - COMPLETE with `PWD` present and `UID` absent prompts once, prefills the supplied password (masked) and schema defaults, and after the user enters a user ID connects once and echoes the completed string.
+- `driver_connect_complete_required_pwd_without_uid_prompts` - COMPLETE_REQUIRED triggers the same missing-UID prompt with `required_only` and `editable_keys = [schema_user_key, "PWD"]`; the user ID stays editable.
+- `driver_connect_complete_pwd_without_uid_cancel_no_data` - cancel of the missing-UID prompt returns `SQL_NO_DATA` with no diagnostic, untouched output buffer and length pointer, no `connect` request, and the connection not open.
+- `driver_connect_complete_pwd_without_uid_blank_uid_im001` - leaving the user property blank omits it from the completed string and reports the existing `IM001` inference error with no second prompt and no `connect` request.
+- `driver_connect_complete_removed_key_no_prompt_im001` - a removed credential key combined with the inference error stays non-prompt `IM001`.
+- `driver_connect_complete_contradictory_selector_no_prompt_im001` - a contradictory integrated selector stays non-prompt `IM001`.
+- `driver_connect_noprompt_pwd_without_uid_im001` - NOPROMPT with `PWD` present and `UID` absent returns `IM001` with no prompt and no `connect` request.
+- `driver_connect_prompt_pwd_without_uid_prompts` - PROMPT is unchanged: it prompts once and completes, without applying the missing-UID trigger rule.
+- `driver_connect_w_complete_pwd_without_uid_prompts` - the wide COMPLETE form runs the same missing-UID prompt and returns the completed string in UTF-16LE with `SQLWCHAR`-unit counts.
+- `driver_connect_complete_pwd_without_uid_provider_request_editable_keys` - the provider request carries `flags.editable_keys` as `[schema_user_key, "PWD"]` using the declared schema property key spelling, with `flags.required_only` set for COMPLETE_REQUIRED; a schema with no declared user property does not prompt.
+- `driver_connect_complete_pwd_without_uid_no_schema_or_user_property_im001` - COMPLETE with a configured provider seam but no setup schema, or with a schema that declares no user property keyed `UID`, returns `IM001` with no prompt, no `IM008`, and no `connect` request.
+- `driver_connect_complete_dsn_pwd_without_uid_prompts` - a resolved DSN carrying `PWD` without `UID` triggers the missing-UID prompt.
+- `driver_connect_complete_schema_default_pwd_without_uid_does_not_prompt` - a `PWD` present only in schema defaults does not trigger the prompt (the trigger uses the forwarded merged DSN + explicit string, not schema defaults).
+- `driver_connect_complete_pwd_without_uid_28000_no_second_prompt` - a sidecar `28000` after the missing-UID prompt maps to the sidecar error without re-prompting and without running the `28000` retry-once (provider/dialog invocation count stays 1).
+
 ### Headless ABI tests
 
 The ABI DLL is built without `test-seams`; these tests in
@@ -510,6 +592,8 @@ The ABI DLL is built without `test-seams`; these tests in
 - `driver_connect_complete_complete_string_connects_no_dialog` - COMPLETE with a complete string and no setup schema connects without a dialog.
 - `driver_connect_complete_null_window_im008` - COMPLETE with a null HWND is `SQL_ERROR`/`IM008` unconditionally, even with a complete string.
 - `driver_connect_complete_28000_no_schema_returns_28000` - COMPLETE with no setup schema and a `28000` connect failure returns `SQL_ERROR`/`28000` without prompting.
+- `driver_connect_noprompt_pwd_without_uid_im001` - headless NOPROMPT with `PWD` present and `UID` absent returns `SQL_ERROR`/`IM001` without prompting or sending a `connect` request.
+- `driver_connect_complete_pwd_without_uid_no_schema_or_user_property_im001` - headless COMPLETE with no setup schema and `PWD` without `UID` returns `SQL_ERROR`/`IM001` without prompting or `IM008`; the host test above also covers a configured schema with no declared user property.
 
 ## Replay plan
 
@@ -535,13 +619,14 @@ The ABI DLL is built without `test-seams`; these tests in
   - `driver_connect_noprompt_missing_required` - `capture-only`/`server`: the
     SQL Server driver's own `08001` is server-specific; never replayed. Flex's
     schema-required `08001` is a host test.
-  - All 23 ADR 0039 host scenarios in
-    `test-harness/tests/connection_driver_connect_prompt.rs` and all 4 ADR
-    0039 ABI scenarios in `sdk/abi-tests/tests/connect.rs` are host or ABI
-    conformance tests: not golden scenarios, not `PENDING_REPLAY` entries, and
-    never replayed. They cover a driver-owned prompt, the mock sidecar's
-    fail-once mode, and headless no-schema paths that the SQL Server baseline
-    cannot capture. The existing phase-6 host tests likewise remain host-only.
+  - All ADR 0039 host scenarios in
+    `test-harness/tests/connection_driver_connect_prompt.rs`, the missing-UID
+    scenarios above in that file, and all 6 ADR 0039/missing-UID ABI scenarios
+    in `sdk/abi-tests/tests/connect.rs` are host or ABI conformance tests: not
+    golden scenarios, not `PENDING_REPLAY` entries, and never replayed. They
+    cover a driver-owned prompt, the mock sidecar's fail-once mode, and
+    headless no-schema paths that the SQL Server baseline cannot capture. The
+    existing phase-6 host tests likewise remain host-only.
 - Assertions: `step_matches` with the captured `return` and `sql_state`
   (diagnostic "first"). The full capture produced only insertions; the
   existing phase-3a captures did not move.
@@ -568,20 +653,23 @@ The ABI DLL is built without `test-seams`; these tests in
   a COMPLETE call whose string is complete (ADR 0005 §7), so flex is stricter
   than the DM/SQL Server path above. The driver-side expectations are host
   tests, not replay.
-- **PWD without UID non-prompt deviation (ADR 0039):** the reference's
+- **PWD without UID non-prompt deviation (resolved):** the reference's
   COMPLETE/COMPLETE_REQUIRED rule says missing or incorrect information prompts
-  the user. Flex's existing ADR 0009 inference treats a connection string with
-  `PWD` supplied and no `UID` as an inference error (`IM001`); ADR 0039
-  decision 1 keeps that error as a non-prompt trigger, and prompting to collect
-  a missing `UID` is out of scope for `driver-connect-complete-credential-prompt`.
-  Recorded as open item
-  `DEF-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt` in
-  `docs/deferred/open.md`. The `28000` retry-once also does not run for an
-  inference error because no connect attempt is made.
+  the user. ADR 0039 decision 1 originally kept the ADR 0009 `PWD`-without-`UID`
+  inference error (`IM001`) as a non-prompt trigger;
+  `DEF-2026-12-22-sql-driver-connect-pwd-without-uid-non-prompt` recorded the
+  gap. Task `sql-browse-connect` resolves it: COMPLETE and COMPLETE_REQUIRED
+  prompt for `PWD` present without `UID` under the conditions above (with a
+  configured schema), while every other inference error stays non-prompt
+  `IM001`. The deferred item is closed in `docs/deferred/open.md` and marked
+  resolved in `docs/deferred/archive/2026-12.md` with task
+  `sql-browse-connect`. The `28000` retry-once still does not run after the
+  missing-UID prompt or for any other inference error because no connect
+  attempt is made.
 - **Coverage gap:** the baseline cannot capture a driver-owned prompt, cancel,
-  a completed `OutConnectionString`, or the credential-rejection retry; those
-  are host-conformance and headless ABI assertions. This is a coverage gap,
-  not a reference/capture conflict.
+  a completed `OutConnectionString`, the missing-UID prompt, or the
+  credential-rejection retry; those are host-conformance and headless ABI
+  assertions. This is a coverage gap, not a reference/capture conflict.
 - Phase 3a's `driver_connect_registered_dsn_truncated_output` stays in the
   golden replay set; this spec adds no `PENDING_REPLAY` entry.
 - The explicit-`DRIVER`/DSN suppression and its reference tension are recorded

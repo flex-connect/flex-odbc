@@ -30,7 +30,8 @@ internal static class AuthMethodNames
 /// <summary>
 /// The authenticated identity and the governed request a policy decides.
 /// <see cref="ConnectionString"/> is the raw connection string, present for
-/// <c>connect</c> only; it may contain credentials and is never logged.
+/// <c>connect</c> and <c>browse_connect</c>; it may contain credentials and
+/// is never logged.
 /// </summary>
 internal sealed record RequestContext(
     AuthMethod Method,

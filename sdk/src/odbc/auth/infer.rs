@@ -304,11 +304,22 @@ pub fn infer_family(connection_string: &ConnectionString) -> Result<Family, Auth
     match (uid, pwd) {
         (true, true) => Ok(Family::Basic),
         (true, false) => Ok(Family::UidOnly),
-        (false, true) => Err(AuthError::config(
-            "PWD was supplied without UID; both are required for Basic authentication",
-        )),
+        (false, true) => Err(pwd_without_uid_error()),
         (false, false) => Ok(Family::Anonymous),
     }
+}
+
+const PWD_WITHOUT_UID_MESSAGE: &str =
+    "PWD was supplied without UID; both are required for Basic authentication";
+
+fn pwd_without_uid_error() -> AuthError {
+    AuthError::config(PWD_WITHOUT_UID_MESSAGE)
+}
+
+/// Whether `error` is the Basic-family inference error for a supplied `PWD`
+/// with no `UID`.
+pub(crate) fn is_pwd_without_uid_error(error: &AuthError) -> bool {
+    error.sql_state == super::STATE_CONFIG && error.message == PWD_WITHOUT_UID_MESSAGE
 }
 
 fn has_non_empty(connection_string: &ConnectionString, key: &str) -> bool {

@@ -158,6 +158,7 @@ pub(in crate::odbc) fn plan_connect(
         .collect();
     let prefilled = engine.prefill(Mode::ConnectPrompt, &registry_values, &explicit_values);
     let completed = engine.complete(&prefilled);
+    let forwarded = forwarded_connection_string(&explicit, &stored_values);
     let missing_password = needs_missing_password_prompt(
         &engine,
         &explicit,
@@ -165,6 +166,17 @@ pub(in crate::odbc) fn plan_connect(
         &explicit_values,
         driver_completion,
     );
+    let pwd_without_uid = is_pwd_without_uid_forwarded(&forwarded, driver_completion);
+    let missing_uid = if pwd_without_uid {
+        schema::user_property(engine.schema()).map(|property| property.key.clone())
+    } else {
+        None
+    };
+    if pwd_without_uid && missing_uid.is_none() {
+        // Without a declared schema user property the existing inference error
+        // is reported by the connect path: no prompt, no IM008, no request.
+        return Ok(ConnectPlan::Raw);
+    }
 
     let needs_prompt = match driver_completion {
         SQL_DRIVER_NOPROMPT => {
@@ -178,7 +190,7 @@ pub(in crate::odbc) fn plan_connect(
             false
         }
         SQL_DRIVER_COMPLETE | SQL_DRIVER_COMPLETE_REQUIRED => {
-            !completed.is_complete() || missing_password
+            !completed.is_complete() || missing_password || missing_uid.is_some()
         }
         SQL_DRIVER_PROMPT => true,
         _ => unreachable!("the completion value was validated by the caller"),
@@ -188,10 +200,10 @@ pub(in crate::odbc) fn plan_connect(
     }
 
     let required_only = driver_completion == SQL_DRIVER_COMPLETE_REQUIRED;
-    let editable_keys = if missing_password {
-        vec!["PWD".to_owned()]
-    } else {
-        Vec::new()
+    let editable_keys = match &missing_uid {
+        Some(user_key) => vec![user_key.clone(), "PWD".to_owned()],
+        None if missing_password => vec!["PWD".to_owned()],
+        None => Vec::new(),
     };
     let outcome = run_prompt(
         &engine,
@@ -210,7 +222,12 @@ pub(in crate::odbc) fn plan_connect(
 
     match outcome {
         Outcome::Connected { values, .. } => {
-            let prompted = ordered_values(&engine, &values);
+            let mut prompted = ordered_values(&engine, &values);
+            if let Some(user_key) = &missing_uid {
+                prompted.retain(|(key, value)| {
+                    !(key.eq_ignore_ascii_case(user_key) && blank_value(value))
+                });
+            }
             let completed_string = dsn::complete_prompted_connection_string(
                 &explicit,
                 stored_values
@@ -281,12 +298,7 @@ fn needs_missing_password_prompt(
     // The family is inferred from the merged connection string the connect
     // path forwards: resolved DSN + explicit (explicit-only when an explicit
     // DRIVER suppresses the DSN), never schema defaults.
-    let forwarded = dsn::complete_connection_string(
-        explicit,
-        stored_values
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.as_str())),
-    );
+    let forwarded = forwarded_connection_string(explicit, stored_values);
     let Ok(parsed) = ConnectionString::parse(&forwarded) else {
         return false;
     };
@@ -296,6 +308,41 @@ fn needs_missing_password_prompt(
             | crate::odbc::auth::Family::UidOnly
             | crate::odbc::auth::Family::Anonymous)
     )
+}
+
+/// The merged connection string the connect path forwards: resolved DSN plus
+/// explicit keywords (explicit-only when an explicit DRIVER suppresses the DSN),
+/// never schema defaults.
+#[cfg(windows)]
+fn forwarded_connection_string(
+    explicit: &ConnectionString,
+    stored_values: &[(String, String)],
+) -> String {
+    dsn::complete_connection_string(
+        explicit,
+        stored_values
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+    )
+}
+
+/// Whether the forwarded string hits the COMPLETE/COMPLETE_REQUIRED
+/// PWD-without-UID inference error.
+#[cfg(windows)]
+fn is_pwd_without_uid_forwarded(forwarded: &str, driver_completion: SQLUSMALLINT) -> bool {
+    if !matches!(
+        driver_completion,
+        SQL_DRIVER_COMPLETE | SQL_DRIVER_COMPLETE_REQUIRED
+    ) {
+        return false;
+    }
+    let Ok(parsed) = ConnectionString::parse(forwarded) else {
+        return false;
+    };
+    match crate::odbc::auth::infer_family(&parsed) {
+        Err(error) => crate::odbc::auth::is_pwd_without_uid_error(&error),
+        Ok(_) => false,
+    }
 }
 
 #[cfg(windows)]

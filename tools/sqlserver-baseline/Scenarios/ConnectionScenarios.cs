@@ -485,6 +485,19 @@ internal static partial class Scenarios
                 role: "assert",
                 match: ["return", "sql_state"]);
         }),
+        new("browse_connect_dsn_not_found", 6, "flex", "dm", context =>
+        {
+            // The Driver Manager resolves DSN= before SQLBrowseConnect reaches
+            // the driver; an absent name is IM002 (reference IM002 DM row),
+            // with no dialog or network enumeration.
+            (_, IntPtr dbc) = Setup(context, connect: false);
+            string dsn = "flex_abs_" + Guid.NewGuid().ToString("N")[..8];
+            context.BrowseConnect(
+                dbc,
+                $"DSN={dsn};",
+                role: "assert",
+                match: ["return", "sql_state"]);
+        }),
     ];
 
     internal static IReadOnlyList<ScenarioDefinition> ConnectionTeardown { get; } =
