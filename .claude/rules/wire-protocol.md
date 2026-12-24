@@ -341,27 +341,35 @@ paths:
 - Protobuf `string` fields are UTF-8. ANSI ODBC entrypoints receive characters
   in the active code page; use `platform::decode_ansi`/`encode_ansi` (`CP_ACP`)
   instead of assuming UTF-8.
-- SQL text is normalized host-side before it reaches the wire:
+- SQL text is normalized host-side before it reaches the wire by the
+  connection's `SqlDialect` profile (`tsql` default; `postgres` and `ansi`
+  are registered profiles, stage-1 pass-through with no rewrites):
   `ExecDirectRequest.query` and `PrepareRequest.query` carry the normalized
   ANSI subset in `docs/developer/sidecar-guide.md` §5b, not the application's
-  original text. There is no capability negotiation; `HelloResponse` field 12 (the
-  former `supports_normalized_sql`) is reserved. `SQLNativeSql` returns that
-  same normalized text host-locally, and text the normalizer does not
-  recognize is forwarded unchanged. Normalized SQL stays a UTF-8 `string`:
-  ANSI entrypoints decode `CP_ACP` once with `MB_ERR_INVALID_CHARS` and post
-  `SQL_ERROR`/`22018` on invalid input with no request (`SQLExecDirect`/
-  `SQLPrepare` send the normalized `String` directly; `SQLNativeSql` re-encodes
-  `CP_ACP`); wide wire entrypoints (`SQLExecDirectW`, `SQLPrepareW`) convert
-  with `String::from_utf16` and post `SQL_ERROR`/`22018` on a lone surrogate
-  with no request, while `SQLNativeSqlW` stays host-local and preserves lone
-  surrogates. A `[` starts a bracketed identifier only when the immediately
-  preceding code unit is start-of-input, whitespace, or one of
-  `( , . ; + - * / % = < > ! & | ^ ~ { } :`; otherwise it is a subscript and
-  passes through unchanged. Recursive rewrites are capped at
-  `MAX_ESCAPE_DEPTH` (64): the outermost 64 apply and the 65th and deeper pass
-  through verbatim. The TOP rewrite is disqualified by a top-level `OFFSET`,
-  `FETCH`, `LIMIT`, or a second top-level `TOP` (and by a top-level `;`,
-  `UNION`/`EXCEPT`/`INTERSECT`, `OPTION`, or `FOR`).
+  original text. `HelloResponse.supports_raw_sql = 17` is the sidecar opt-out:
+  when advertised, the host sends the application text unchanged (no rewrites,
+  no translator) while still validating encoding (ANSI entrypoints decode
+  `CP_ACP` once with `MB_ERR_INVALID_CHARS` and post `SQL_ERROR`/`22018` on
+  invalid input with no request; wide wire entrypoints convert with
+  `String::from_utf16` and post `SQL_ERROR`/`22018` on a lone surrogate with no
+  request). Absent/false (the proto3 default) means normalized; field 12 stays
+  reserved; there is no `PROTOCOL_VERSION` bump. `SQLNativeSql`/`SQLNativeSqlW`
+  return the text the host would put on the wire in both modes;
+  `SQLNativeSqlW` stays host-local and preserves lone surrogates. The
+  `SqlDialect` driver key, with a connection-string/DSN override, selects the
+  profile; an unknown value is a configuration error (`SQL_ERROR`/`IM001` on
+  connect with no request). `SQLNumParams` counts `?` markers with the
+  connection profile's preserved-construct rules. Normalized and raw SQL stay
+  a UTF-8 `string`. For the `tsql` profile, text the normalizer does not
+  recognize is forwarded unchanged; a `[` starts a bracketed identifier only
+  when the immediately preceding code unit is start-of-input, whitespace, or
+  one of `( , . ; + - * / % = < > ! & | ^ ~ { } :`; otherwise it is a subscript
+  and passes through unchanged (non-T-SQL profiles treat `[` as ordinary
+  text); recursive rewrites are capped at `MAX_ESCAPE_DEPTH` (64): the
+  outermost 64 apply and the 65th and deeper pass through verbatim; the TOP
+  rewrite is disqualified by a top-level `OFFSET`, `FETCH`, `LIMIT`, or a
+  second top-level `TOP` (and by a top-level `;`, `UNION`/`EXCEPT`/`INTERSECT`,
+  `OPTION`, or `FOR`).
 - A starter declares its gaps in `HelloResponse.unimplemented_functions`. The
   harness skips only a declared function whose call returns `HYC00`/`IM001`,
   never attributes a host-generated `HYC00` to a backend, and fails an
