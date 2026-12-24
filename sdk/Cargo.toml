@@ -32,6 +32,7 @@ test-seams = []
 
 [dependencies]
 base64.workspace = true
+bytes = "1"
 flex-odbc-proto = { path = "../crates/flex-odbc-proto" }
 getrandom.workspace = true
 prost.workspace = true

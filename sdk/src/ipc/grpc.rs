@@ -12,14 +12,15 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use flex_odbc_proto::grpc::sidecar_client::SidecarClient;
 use flex_odbc_proto::tonic::metadata::AsciiMetadataValue;
+use flex_odbc_proto::tonic::metadata::errors::InvalidMetadataValueBytes;
 use flex_odbc_proto::tonic::transport::{
     Certificate, Channel, ClientTlsConfig, Endpoint, Identity,
 };
@@ -33,7 +34,7 @@ use rustls::{CertificateError, DigitallySignedStruct, Error as RustlsError, Sign
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_util::sync::CancellationToken;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::error::{ConfigError, IpcError, ProtocolError, SidecarError, bound_diagnostic_message};
 use crate::ipc::{
@@ -377,15 +378,27 @@ fn tls_config(plan: &GrpcClientPlan) -> Result<ClientTlsConfig, SidecarError> {
     Ok(tls.domain_name(plan.server_name.clone()))
 }
 
+/// Wrap a zeroizing owner's bytes as the `authorization` metadata value.
+///
+/// `AsciiMetadataValue` has no `Zeroize`, but `HeaderValue` stores the
+/// `Bytes` from `Bytes::from_owner` without copying, and every clone shares
+/// it, so the owner's buffer is wiped when the last clone drops.
+fn bearer_metadata<O>(owner: O) -> Result<AsciiMetadataValue, InvalidMetadataValueBytes>
+where
+    O: AsRef<[u8]> + Send + 'static,
+{
+    AsciiMetadataValue::try_from(Bytes::from_owner(owner))
+}
+
 /// The `authorization: Bearer <token>` metadata built once at connect.
 fn token_metadata(plan: &GrpcClientPlan) -> Result<Option<AsciiMetadataValue>, SidecarError> {
     let Some(token) = &plan.token else {
         return Ok(None);
     };
-    let mut value = format!("Bearer {}", token.expose());
-    let parsed = AsciiMetadataValue::from_str(&value);
-    value.zeroize();
-    match parsed {
+    let mut value = Vec::with_capacity("Bearer ".len() + token.expose().len());
+    value.extend_from_slice(b"Bearer ");
+    value.extend_from_slice(token.expose().as_bytes());
+    match bearer_metadata(Zeroizing::new(value)) {
         Ok(mut metadata) => {
             metadata.set_sensitive(true);
             Ok(Some(metadata))
@@ -499,10 +512,9 @@ struct Shared {
     /// `authorization: Bearer <token>`, inserted on every unary call, including
     /// the out-of-band cancel.
     ///
-    /// `AsciiMetadataValue` is a third-party tonic type with no `Zeroize`
-    /// implementation, so this session-lifetime copy is an accepted
-    /// limitation; the per-connect `String` it was parsed from is wiped at
-    /// parse time.
+    /// `AsciiMetadataValue` has no `Zeroize`, so the value is backed by a
+    /// `Bytes` whose owner wipes the header bytes when the last clone drops
+    /// (see [`token_metadata`]).
     token: Option<AsciiMetadataValue>,
 }
 
@@ -1564,6 +1576,47 @@ mod tests {
             .expect("the token is a valid header value")
             .expect("a token file yields metadata");
         assert!(metadata.is_sensitive());
+    }
+
+    #[test]
+    fn bearer_metadata_wipes_its_buffer_when_the_last_clone_drops() {
+        use zeroize::Zeroize;
+
+        struct WipeOnDrop {
+            bytes: Vec<u8>,
+            dropped: Arc<AtomicBool>,
+        }
+
+        impl AsRef<[u8]> for WipeOnDrop {
+            fn as_ref(&self) -> &[u8] {
+                &self.bytes
+            }
+        }
+
+        impl Drop for WipeOnDrop {
+            fn drop(&mut self) {
+                self.bytes.zeroize();
+                self.dropped.store(true, Ordering::Release);
+            }
+        }
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let metadata = bearer_metadata(WipeOnDrop {
+            bytes: b"Bearer test-token".to_vec(),
+            dropped: Arc::clone(&dropped),
+        })
+        .expect("the bearer header is valid ASCII");
+        let clone = metadata.clone();
+        drop(metadata);
+        assert!(
+            !dropped.load(Ordering::Acquire),
+            "a live clone keeps the buffer"
+        );
+        drop(clone);
+        assert!(
+            dropped.load(Ordering::Acquire),
+            "the last clone wipes the buffer"
+        );
     }
 
     #[test]
