@@ -217,10 +217,14 @@ Behavior:
    is absent or `false`, return `Unsupported` without sending a connection
    request or an `EnumerateRequest`.
 3. Otherwise allocate one connection and run the shared connect path with
-   `values` exactly as given (no value is dropped, substituted, or rewritten).
-   `values` may include `PWD` or tokens and is forwarded exactly as a connect
-   would forward it; nothing is logged and no value or secret appears in the
-   outcome, a diagnostic, or a status string.
+   `values` exactly as given: the probe renders every value exactly as given
+   (no value is dropped, substituted, or rewritten). The connect path runs
+   under mandatory structured authentication: it sends `PWD` as Basic
+   `AuthMaterial` and drops it (with every other secret key) from the wire
+   connection string; a sidecar without `supports_auth_material` fails `IM001`
+   (connect/auth failure, mapped to `Failed`). `values` may include `PWD` or
+   tokens; nothing is logged and no value or secret appears in the outcome, a
+   diagnostic, or a status string.
 4. Send `EnumerateRequest { connection_id, scope, max_items }` where
    `max_items == 0` is sent as `0` (the sidecar and host both apply the host
    default) or as `DEFAULT_MAX_ITEMS`; the observable default is 1,024 either
@@ -509,8 +513,8 @@ test may be split further but the named test must exist and pass.
 | `malformed_reply_maps_08s01` | undecodable frame → `08S01` |
 | `unexpected_reply_maps_hy000` | W7: contradictory reply, wrong response variant, or an unknown/unspecified scope → `HY000` |
 | `deadline_maps_hyt00` | W9: a held reply → `HYT00` under a short deadline |
-| `values_are_forwarded_unchanged` | no value is dropped or substituted, secrets included |
-| `outcome_and_status_contain_no_value_or_secret` | no `PWD`/token appears in the outcome, message, or status text |
+| `values_are_forwarded_unchanged` | the probe renders every value exactly as given (none dropped or substituted); `PWD` crosses as Basic material and is dropped from the wire connection string (`Server=db host;UID=user;`); a sidecar without `supports_auth_material` fails `IM001` → `Failed` |
+| `outcome_and_status_contain_no_value_or_secret` | with `supports_auth_material` advertised and Basic material sent, no `PWD`/token appears in the outcome, message, or status text |
 
 ### Dialog seam — `sdk/src/setup_engine/dialog.rs` (`#[cfg(test)]`)
 

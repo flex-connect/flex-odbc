@@ -70,8 +70,8 @@ mod tests {
     use flex_odbc_proto::tonic::codegen::async_trait;
     use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
     use flex_odbc_proto::{
-        EnumerateResponse, EnumerateScope as WireScope, HelloResponse, OperationResponse, Request,
-        Response, request, response,
+        AuthMaterial, EnumerateResponse, EnumerateScope as WireScope, HelloResponse,
+        OperationResponse, Request, Response, auth_material, request, response,
     };
 
     use super::*;
@@ -112,6 +112,7 @@ mod tests {
         frames: Vec<&'static str>,
         hello_enumeration: Vec<bool>,
         connection_strings: Vec<String>,
+        connect_auths: Vec<Option<AuthMaterial>>,
         enumerations: Vec<(u64, i32, u32)>,
     }
 
@@ -145,6 +146,7 @@ mod tests {
                             version: PROTOCOL_VERSION,
                             implementation: "enumerate-test".to_owned(),
                             supports_enumeration: state.supports_enumeration,
+                            supports_auth_material: true,
                             ..Default::default()
                         };
                         (Some(response::Body::Hello(reply)), None)
@@ -162,6 +164,7 @@ mod tests {
                         state
                             .connection_strings
                             .push(connect.connection_string.clone());
+                        state.connect_auths.push(connect.auth.clone());
                         match state.connect {
                             ConnectReply::Success => (
                                 Some(response::Body::Operation(operation(
@@ -258,6 +261,7 @@ mod tests {
                 frames: Vec::new(),
                 hello_enumeration: Vec::new(),
                 connection_strings: Vec::new(),
+                connect_auths: Vec::new(),
                 enumerations: Vec::new(),
             }));
             let server = TestServer::start_tls(
@@ -310,6 +314,10 @@ mod tests {
 
         fn connection_strings(&self) -> Vec<String> {
             self.state.lock_recover().connection_strings.clone()
+        }
+
+        fn connect_auths(&self) -> Vec<Option<AuthMaterial>> {
+            self.state.lock_recover().connect_auths.clone()
         }
     }
 
@@ -821,20 +829,30 @@ mod tests {
         assert!(matches!(outcome, EnumerateOutcome::Enumerated { .. }));
         assert_eq!(
             fixture.connection_strings(),
-            vec!["PWD={p@ss;word};Server=db host;UID=user;".to_owned()]
+            vec!["Server=db host;UID=user;".to_owned()]
         );
+        let auths = fixture.connect_auths();
+        assert_eq!(auths.len(), 1);
+        match auths[0].as_ref().and_then(|auth| auth.kind.as_ref()) {
+            Some(auth_material::Kind::Basic(basic)) => {
+                assert_eq!(basic.user, "user");
+                assert_eq!(basic.password, "p@ss;word");
+            }
+            other => panic!("expected Basic material, got {other:?}"),
+        }
     }
 
     #[test]
     fn outcome_and_status_contain_no_value_or_secret() {
         let fixture = Fixture::new(true, ConnectReply::Success, success_names(&["Sales"]));
-        let values = values(&[("PWD", "hunter2"), ("Server", "db")]);
+        let values = values(&[("PWD", "hunter2"), ("Server", "db"), ("UID", "user")]);
         let outcome = enumerate(
             &fixture.config,
             &values,
             EnumerateScope::Databases,
             EnumerateLimits::default(),
         );
+        assert!(matches!(outcome, EnumerateOutcome::Enumerated { .. }));
         let rendered = format!("{outcome:?}");
         assert!(!rendered.contains("hunter2"), "{rendered}");
         assert!(!rendered.contains("enum-token"), "{rendered}");
@@ -853,6 +871,7 @@ mod tests {
             EnumerateScope::Databases,
             EnumerateLimits::default(),
         );
+        assert_eq!(sql_state(&outcome), Some("28000"));
         let rendered = format!("{outcome:?}");
         assert!(!rendered.contains("hunter2"), "{rendered}");
         assert!(!rendered.contains("enum-token"), "{rendered}");
