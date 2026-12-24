@@ -4,8 +4,8 @@ The operator mutation surface for the flex-odbc task queue.
 
 .DESCRIPTION
 Every queue write outside a lane run goes through this script: add one task
-record, apply a proposal, remove, move a lane, block, unblock, mark done, or
-checkpoint progress. Each command takes the shared queue lock
+record, apply a proposal, remove, move a lane, block, unblock, mark done,
+exclude a grouped-task sub-item, or checkpoint progress. Each command takes the shared queue lock
 (`tasks.json.lock`), re-reads the queue, updates only what it owns, and saves
 through the runner's temp-file-plus-move path. The runner only runs lanes and
 reports; it no longer exposes these switches.
@@ -31,9 +31,15 @@ skips an id that is already live or
 repeated earlier in the proposal; `update` and `remove` refuse an unknown id;
 `remove` refuses a claimed task. `update` accepts only the planning fields
 `title`, `goal`, `phase`, `reference_url`, `spec`, `branch`, `depends_on`,
-`queue`, `touches`, and `notes`; it always preserves `status`, `stage`, `pr`,
+`queue`, `touches`, `closes`, and `notes`; it always preserves `status`, `stage`, `pr`,
 `attempts`, the claimed fields, `progress`, and `finished_at`, and it preserves
 `branch` and `queue` when the live task is not `pending`.
+
+A grouped task lists the deferred entries it must close in its optional
+`closes` array (DEF ids). `-ExcludeSubItem <task-id> -DefId <DEF-id> [-Detail
+'<reason>']` removes one id from that array during implementation and records
+a `sub-item-excluded` progress event; the entry stays open in
+docs/deferred/open.md and is no longer required for the task to close.
 
 .EXAMPLE
 .\scripts\queue-control.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned task-coder'
@@ -45,6 +51,7 @@ repeated earlier in the proposal; `update` and `remove` refuse an unknown id;
 .\scripts\queue-control.ps1 -Done 5-sqlgetcursornamew
 .\scripts\queue-control.ps1 -Remove 5-sqlgetcursornamew
 .\scripts\queue-control.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
+.\scripts\queue-control.ps1 -ExcludeSubItem 5-sqlgetcursornamew -DefId DEF-2026-12-01-alpha-issue -Detail 'stays open as a follow-up'
 .\scripts\queue-control.ps1 -SelfTest
 #>
 [CmdletBinding()]
@@ -63,6 +70,8 @@ param(
     [string]$Unblock,
     [string]$Done,
     [string]$Checkpoint,
+    [string]$ExcludeSubItem,
+    [string]$DefId,
     [string]$Event,
     [string]$Detail,
     [string]$Stage,
@@ -93,6 +102,8 @@ $controlReason = $Reason
 $controlUnblock = $Unblock
 $controlDone = $Done
 $controlCheckpoint = $Checkpoint
+$controlExcludeSubItem = $ExcludeSubItem
+$controlDefId = $DefId
 $controlEvent = $Event
 $controlDetail = $Detail
 $controlStage = $Stage
@@ -118,6 +129,8 @@ $Reason = $controlReason
 $Unblock = $controlUnblock
 $Done = $controlDone
 $Checkpoint = $controlCheckpoint
+$ExcludeSubItem = $controlExcludeSubItem
+$DefId = $controlDefId
 $Event = $controlEvent
 $Detail = $controlDetail
 $Stage = $controlStage
@@ -127,7 +140,7 @@ $script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 
 $script:ProposalUpdateFields = @(
     'title', 'goal', 'phase', 'reference_url', 'spec', 'branch',
-    'depends_on', 'queue', 'touches', 'notes'
+    'depends_on', 'queue', 'touches', 'closes', 'notes'
 )
 
 function New-QueueSkeleton {
@@ -302,6 +315,10 @@ function Invoke-ApplyProposalToQueue([string]$Path) {
                 if ($fields.PSObject.Properties['branch'] -and $fields.branch) {
                     $branchError = Get-TaskBranchError ([string]$fields.branch)
                     if ($branchError) { throw "Operation $index (update) $branchError." }
+                }
+                if ($fields.PSObject.Properties['closes']) {
+                    $closes = ConvertTo-QueueTaskCloses $fields.closes "Operation $index (update) task '$id'"
+                    $fields | Add-Member -NotePropertyName closes -NotePropertyValue @($closes) -Force
                 }
                 # Validate against the task the update would leave behind: new
                 # fields when supplied, otherwise the live ones. The helper
@@ -692,6 +709,27 @@ function Invoke-QueueControlSelfTests {
         Write-Host 'PASS checkpoint'
         Write-Host 'PASS checkpoint-omitted-notes'
 
+        # --- grouped-closes -------------------------------------------------
+        $closesQueue = Join-Path $testDir 'closes.json'
+        Write-QcJson $closesQueue ([pscustomobject]@{
+                version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @(
+                    [pscustomobject]@{
+                        id = 'group'; title = 'Group'; status = 'pending'; stage = 'fixture'; attempts = 0; queue = 1
+                        closes = @('DEF-2026-12-01-alpha-issue', 'DEF-2026-12-01-beta-issue')
+                    }
+                )
+            })
+        & $scriptPath -ExcludeSubItem 'group' -DefId 'DEF-2026-12-01-alpha-issue' -Detail 'follow-up' -QueuePath $closesQueue | Out-Null
+        $queue = Read-QcQueue $closesQueue
+        $group = Get-QcTask $queue 'group'
+        Assert-QcEqual (@($group.closes).Count) 1 'grouped-closes' '-ExcludeSubItem removes the named DEF from closes'
+        Assert-QcEqual $group.closes[0] 'DEF-2026-12-01-beta-issue' 'grouped-closes' 'the remaining closes id is kept'
+        Assert-QcEqual $group.progress[0].event 'sub-item-excluded' 'grouped-closes' 'the exclusion appends a progress event'
+        $threw = $false
+        try { & $scriptPath -ExcludeSubItem 'group' -DefId 'DEF-2026-12-01-alpha-issue' -QueuePath $closesQueue | Out-Null } catch { $threw = $true }
+        Assert-QcTrue $threw 'grouped-closes' 'excluding an id not in closes is refused'
+        Write-Host 'PASS grouped-closes'
+
         # --- checkpoint-fixture-commit --------------------------------------
         $gitRepo = Join-Path $testDir 'gitrepo'
         New-Item -ItemType Directory -Path $gitRepo -Force | Out-Null
@@ -972,6 +1010,34 @@ function Invoke-QueueControl {
         return
     }
 
+    if ($ExcludeSubItem) {
+        if (-not $DefId) { throw '-DefId is required with -ExcludeSubItem.' }
+        $def = $DefId.Trim()
+        $remaining = @()
+        $lock = Enter-QueueLock
+        try {
+            $queue = Read-Queue
+            $task = Find-Task $queue $ExcludeSubItem
+            if (-not $task) { throw "No task with id '$ExcludeSubItem'." }
+            if ($task.status -eq 'done') {
+                throw "Task '$ExcludeSubItem' is done; a closed task cannot exclude a sub-item."
+            }
+            $closes = @(Get-QueueTaskCloses $task)
+            if ($closes -notcontains $def) {
+                throw "Task '$ExcludeSubItem' does not list '$def' in closes."
+            }
+            $remaining = @($closes | Where-Object { $_ -ne $def })
+            $task | Add-Member -NotePropertyName closes -NotePropertyValue @($remaining) -Force
+            $detail = if ($Detail) { "excluded {0}: {1}" -f $def, $Detail } else { "excluded {0}" -f $def }
+            Add-TaskProgressEvent $task 'sub-item-excluded' $detail
+            Save-Queue $queue
+        } finally {
+            $lock.Dispose()
+        }
+        Write-Host ("excluded {0} from {1} (remaining closes: {2})" -f $def, $ExcludeSubItem, $(if ($remaining.Count -gt 0) { $remaining -join ', ' } else { '(none)' }))
+        return
+    }
+
     if ($Checkpoint) {
         $now = Get-UtcNow
         $extra = Get-CheckpointExtra $Event
@@ -990,7 +1056,7 @@ function Invoke-QueueControl {
         return
     }
 
-    throw 'queue-control needs one mode: -AddTask, -ApplyProposal, -Remove, -SetLane, -Block, -Unblock, -Done, -Checkpoint, or -SelfTest.'
+    throw 'queue-control needs one mode: -AddTask, -ApplyProposal, -Remove, -SetLane, -Block, -Unblock, -Done, -ExcludeSubItem, -Checkpoint, or -SelfTest.'
 }
 
 if ($MyInvocation.InvocationName -ne '.') { Invoke-QueueControl }

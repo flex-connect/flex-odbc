@@ -73,6 +73,7 @@ $context
 
 Checkpoint with: .\scripts\queue-control.ps1 -Checkpoint '$($Task.id)' -QueuePath '$QueuePath' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
 Run that from $script:RepoRoot. It takes the shared queue lock and updates only this task. Do not hand-edit tasks.json.
+Grouped task: every DEF id in the task record's closes array is a sub-item this task must fix. Hand each sub-item's full entry text (shown in the context above) to task-tester, task-coder, and task-reviewer; task-tester must add a spec/test case per sub-item and state each sub-item's test in the spec's replay plan; task-reviewer must verify every sub-item against the diff, tests, and docs/deferred/open.md closure. Before checkpointing 'reviewed', every sub-item must be closed: removed from docs/deferred/open.md, its archive status line updated in docs/deferred/archive/2026-12.md, and the docs/deferred.md open-item count updated. If a sub-item is explicitly excluded during implementation, remove it from closes with: .\scripts\queue-control.ps1 -ExcludeSubItem '$($Task.id)' -QueuePath '$QueuePath' -DefId <DEF-id> -Detail '<reason>' and record the reason in notes; never close the task with a sub-item silently dropped.
 Create or resume the feature branch without checking out local main: git fetch origin, then git checkout -b '$($Task.branch)' origin/main (or git checkout '$($Task.branch)' if it already exists). Never run git checkout main or git pull in this worktree.
 Publish progress after every stage transition and subagent spawn through scripts/queue-control.ps1 -Checkpoint; it also refreshes claimed_at in the same locked write.
 Checkpoint 'reviewer-done' when the reviewer returns; checkpoint 'review-fix-start' and 'review-fix-done' around any review fix, naming the fixer (task-coder or architect) and the gate result.
@@ -88,7 +89,7 @@ Spawn only task-tester, task-coder, and task-reviewer; for an ADR task you may a
 
 function Get-TaskCompact($Task) {
     $fields = [ordered]@{}
-    foreach ($name in @('id', 'title', 'goal', 'phase', 'status', 'stage', 'attempts', 'last_error', 'touches', 'depends_on', 'branch', 'pr', 'notes')) {
+    foreach ($name in @('id', 'title', 'goal', 'phase', 'status', 'stage', 'attempts', 'last_error', 'touches', 'closes', 'depends_on', 'branch', 'pr', 'notes')) {
         if (-not $Task.PSObject.Properties[$name]) { continue }
         if ($name -in @('last_error', 'notes')) {
             $fields[$name] = Remove-CredentialText ([string]$Task.$name)
@@ -106,11 +107,46 @@ function Get-TriageTimeline($Task) {
     (@($entries | ForEach-Object { '{0} {1} - {2}' -f ([string]$_.at), ([string]$_.event), (Remove-CredentialText ([string]$_.detail)) }) -join "`n")
 }
 
+# Full text of the open deferred entries a grouped task's `closes` array names,
+# so the architect can hand each sub-item to the tester, coder, and reviewer
+# without re-reading docs/deferred/open.md.
+function Get-DeferredOpenEntryTexts([string[]]$DefIds) {
+    if (-not $DefIds -or $DefIds.Count -eq 0) { return '' }
+    $path = Join-Path $script:RepoRoot 'docs\deferred\open.md'
+    $sections = @{}
+    if (Test-Path -LiteralPath $path) {
+        try {
+            $text = Get-Content -LiteralPath $path -Raw
+            $currentId = ''
+            foreach ($line in @($text -split "`r?`n")) {
+                if ($line -match '^###\s+(DEF-\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*)') {
+                    $currentId = $Matches[1]
+                    $sections[$currentId] = [System.Collections.Generic.List[string]]::new()
+                    $sections[$currentId].Add($line)
+                } elseif ($currentId) {
+                    $sections[$currentId].Add($line)
+                }
+            }
+        } catch { $sections = @{} }
+    }
+    $blocks = @()
+    foreach ($id in $DefIds) {
+        if ($sections.ContainsKey($id)) {
+            $blocks += (($sections[$id] -join "`n").TrimEnd())
+        } else {
+            $blocks += ("### {0}`n(not found in docs/deferred/open.md; already closed or mistyped)" -f $id)
+        }
+    }
+    $blocks -join "`n`n"
+}
+
 # The runner is the information authority: the architect and triage receive
 # the task record, timeline, logs, git state, and CI failure excerpt inline,
 # not a pointer they must re-read from disk.
 function Get-ArchitectContext($Task, [string]$QueuePath) {
     $compact = Get-TaskCompact $Task
+    $closes = @(Get-QueueTaskCloses $Task)
+    $subItems = if ($closes.Count -gt 0) { Get-DeferredOpenEntryTexts $closes } else { '(none)' }
     $timeline = Get-TriageTimeline $Task
     $attemptLog = Get-TaskAttemptLogPath ([string]$Task.id)
     $logTail = ''
@@ -143,6 +179,9 @@ function Get-ArchitectContext($Task, [string]$QueuePath) {
     @"
 Task record (JSON):
 $compact
+
+Sub-items to close (the task's closes DEF entries; each must be fixed and closed by this task):
+$subItems
 
 Queue record: $QueuePath
 Current branch tip: $(if ($tip) { $tip } else { '(unknown)' })
