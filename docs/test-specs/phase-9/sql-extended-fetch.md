@@ -198,40 +198,37 @@ Each is `flex` / `portable`.
 
 ## Replay plan
 
-The replay policy admits every scenario (`flex` / `portable`). The replay needs
-a `DriverApi` method `extended_fetch` (the `SQL` prefix is dropped, like the
-other wrappers). Each one calls
-`SQLExtendedFetch`, which is in `KNOWN_CALLS` but not in `SUPPORTED_CALLS`, so
-seven are **auto-pending** with the runner's standard reason ("call
-'SQLExtendedFetch' has no replay mapping yet"). Those seven are not listed in
-`PENDING_REPLAY`; the mapping lands with the Phase 9 implementation.
+The replay policy admits every scenario (`flex` / `portable`). The replay uses
+the `DriverApi` method `extended_fetch` (the `SQL` prefix is dropped, like the
+other wrappers); the mapping has landed, so the scenarios are classified per
+the lists below.
 
-- Auto-pending (7): `extended_fetch_next`,
+- Golden set (7): `extended_fetch_next`,
   `extended_fetch_partial_rowset`, `extended_fetch_stmt_buffers_not_written`,
   `extended_fetch_orientation_errors`,
-  `extended_fetch_row_warning_status_success`, `extended_fetch_all_rows_error`,
-  `extended_fetch_mixing`.
-- `PENDING_REPLAY` permanent capture deviations (2):
+  `extended_fetch_row_warning_status_success`,
+  `extended_fetch_bookmark_invalid`, and `extended_fetch_mixing`.
+- `PENDING_REPLAY` permanent capture deviations (3):
   `extended_fetch_ard_array_size` (SQLSRV32 keeps `SQL_ROWSET_SIZE` separate
-  and fetches one row; flex aliases the ARD header and fetches two) and
+  and fetches one row; flex aliases the ARD header and fetches two),
   `extended_fetch_bind_offset_ignored` (SQLSRV32 applies the bind offset; flex
-  ignores it). `PENDING_REPLAY` is checked before auto-pending, so both stay
-  pending after the mapping lands.
+  ignores it), and `extended_fetch_all_rows_error` (SQLSRV32 reports `01S01`
+  first for each failed row; flex ranks the row error `22002` before `01S01`).
 - `extended_fetch_row_warning_status_success` matches only `return` and
   `sql_state`; the capture's row statuses ([ERROR, SUCCESS]) are driver-defined,
   so flex's `SQL_ROW_SUCCESS` rule is not asserted by the capture. The
   host-only coverage is recorded in `docs/deferred.md`.
-- `PENDING_REPLAY` (1): `extended_fetch_bookmark_invalid` is pending the
-  Phase 9 bookmark implementation (the mock does not yet advertise
-  `supports_bookmarks`); the capture agrees (`HY111`). SQLSRV32 rejects every
-  fixed-bookmark bind (`HY003`), so the successful fixed-bookmark
-  `SQLExtendedFetch` path has no capture and stays host-only coverage in
-  `docs/deferred.md`.
+- `extended_fetch_bookmark_invalid` replays green with the Phase 9 bookmark
+  implementation (the mock advertises `supports_bookmarks`); the capture agrees
+  (`HY111`). SQLSRV32 rejects every fixed-bookmark bind (`HY003`), so the
+  successful fixed-bookmark `SQLExtendedFetch` path has no capture and stays
+  host-only coverage in `docs/deferred.md`.
 - **Addendum (task `per-row-diagnostic-ordering-beyond-01s01`).** The
   `extended_fetch` mapping has landed. This task adds no scenario and changes
-  no replay classification: `extended_fetch_ard_array_size`,
-  `extended_fetch_bind_offset_ignored`, and `extended_fetch_bookmark_invalid`
-  remain `PENDING_REPLAY` as above, `extended_fetch_all_rows_error` is the
+  no replay classification: `extended_fetch_ard_array_size` and
+  `extended_fetch_bind_offset_ignored` remain `PENDING_REPLAY` as above
+  (`extended_fetch_bookmark_invalid` later moved to the golden set with the
+  Phase 9 bookmark implementation), `extended_fetch_all_rows_error` is the
   explicit `PENDING_REPLAY` capture deviation (SQLSRV32 returns `01S01` first
   per failed row; flex groups each row as `[22002, 01S01]` with the row number),
   and `extended_fetch_row_warning_status_success` still matches return and
