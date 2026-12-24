@@ -1,6 +1,11 @@
 # 0022 — SQL normalization extension seam and sidecar opt-out
 
-- **Status:** Proposed
+- **Status:** Accepted and implemented (2026-12-24, project-owner approval).
+  #876 landed the `Rewrite`/`Normalizer` seam, `HelloResponse` field 17, the
+  `SqlDialect` key, the `tsql` profile, the `SqlTranslator` interface, the raw
+  branch, the mock/sample hello responses, the tests, and the
+  `docs/sidecar-guide.md` §5b update; #879 landed the ANSI/ODBC profile. The
+  PostgreSQL/ODBC profile and an injected parser/translator remain follow-ups.
 - **Date:** 2026-12-18
 - **Deciders:** project owner (direction), task architect (design)
 - **Related:** ADR 0017 (host SQL normalization), `docs/architecture/agreed-findings.md` G8-8 / S2 and G1-9, `docs/sidecar-guide.md` §5b, `proto/driver.proto` `HelloResponse`, `sdk/src/odbc/sql_normalize/`, `docs/deferred/open.md`
@@ -389,8 +394,7 @@ ADR 0017 is superseded; its sections carry forward as follows:
 - The mock and the three samples add the `supports_raw_sql: false` field to
   their hello responses (Rust struct literals; C#/Java default false); the raw
   path is exercised by a mock mode and a handshake-negative test.
-- `docs/sidecar-guide.md` §5b and the wire rule need the new contract; the
-  implementation is a follow-up task.
+- `docs/sidecar-guide.md` §5b and the wire rule carry the new contract (#876).
 - A sidecar that opts out receives raw application SQL and owns its own
   dialect handling; the host makes no guarantee about that text.
 - G1-9 remains for the default `tsql` profile until the default flips or the
@@ -422,12 +426,14 @@ ADR 0017 is superseded; its sections carry forward as follows:
 
 ## Follow-ups
 
-- Implementation task: the `Rewrite`/`Normalizer` seam, `HelloResponse` field
-  17, the `SqlDialect` key (driver key plus connection-string/DSN override),
-  the `tsql` profile as one `Rewrite`, the `SqlTranslator` interface, the raw
-  branch, the exhaustive Rust `HelloResponse` literals, the mock/sample hello
-  responses, the tests, and the `docs/sidecar-guide.md` §5b update.
-- Dialect profile tasks: PostgreSQL/ODBC and ANSI/ODBC rewrites, and an
-  injected parser/translator implementation.
-- `docs/deferred/open.md`: S2 is ADR-pending until the implementation lands.
-- The owner approves this ADR; Status stays `Proposed` until then.
+- Implementation landed in #876: the `Rewrite`/`Normalizer` seam,
+  `HelloResponse` field 17, the `SqlDialect` key (driver key plus
+  connection-string/DSN override), the `tsql` profile as one `Rewrite`, the
+  `SqlTranslator` interface, the raw branch, the exhaustive Rust
+  `HelloResponse` literals, the mock/sample hello responses, the tests, and the
+  `docs/sidecar-guide.md` §5b update. #879 landed the ANSI/ODBC profile.
+- Remaining dialect profile tasks: the PostgreSQL/ODBC rewrite and an injected
+  parser/translator implementation.
+- `docs/deferred/open.md`: `DEF-2026-12-18-sql-normalization-seam-adr` is
+  resolved (2026-12-24).
+- The owner approved this ADR on 2026-12-24; Status is `Accepted`.

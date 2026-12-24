@@ -13,11 +13,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: none while every sidecar backend accepts `varchar(max)`/`text`; if a backend rejects them, capture from a fixture table with a `text` column or drop the case to `SQL_VARCHAR` and revisit the cross-impl row.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-21-longvarchar-200kb-capture-uses-text-type`
 
-### DEF-2026-12-18-sql-normalization-seam-adr — SQL normalization extension seam and si… — open
-- Function: cross-cutting
-- Needed: S2 is ADR-pending: ADR 0022 decides the seam, profiles, and opt-out.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-sql-normalization-seam-adr`
-
 ### DEF-2026-12-17-secrets-auth-hardening-accepted-limitati — Secrets/auth hardening accepted limitat… — accepted
 - Function: cross-cutting
 - Needed: accepted limitation: bearer metadata has no `Zeroize` in tonic; keys drop…
