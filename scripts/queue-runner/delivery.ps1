@@ -578,6 +578,42 @@ function Get-ConflictingPaths([string]$Branch) {
     } catch { @() }
 }
 
+# Verify a local branch still merges cleanly with the refreshed origin/main
+# after a conflict-repair replay. Fetches origin first. A merge-tree failure
+# (exit > 1) or an unresolvable origin/main leaves Ok false and Conflict false
+# so the caller fails closed; exit 1 sets Conflict with the conflicting paths;
+# exit 0 sets Ok with the origin/main tip the branch was verified against.
+function Get-ReplayMergeCheck([string]$Branch) {
+    $result = [pscustomobject]@{ Ok = $false; Conflict = $false; Paths = @(); MainTip = ''; Message = '' }
+    if (-not $Branch) { $result.Message = 'task branch missing'; return $result }
+    try {
+        & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
+        $mainTip = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet origin/main 2>$null) | Select-Object -First 1)).Trim()
+        if (-not $mainTip) { $result.Message = 'could not resolve origin/main'; return $result }
+        $result.MainTip = $mainTip
+        $exitCode = 0
+        $output = Get-GitUtf8Text $script:RepoRoot @('-c', 'core.quotepath=false', 'merge-tree', '--write-tree', '--name-only', '--no-messages', 'origin/main', $Branch) -AllowNonZero -ExitCode ([ref]$exitCode)
+        if ($exitCode -eq 0) { $result.Ok = $true; return $result }
+        if ($exitCode -gt 1) {
+            $firstLine = @(([string]$output) -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
+            $result.Message = if ($firstLine.Count -gt 0) { ([string]$firstLine[0]).Trim() } else { ('git merge-tree exited {0}' -f $exitCode) }
+            return $result
+        }
+        $lines = @(([string]$output) -split "`r?`n")
+        $paths = @(Get-ConflictPathsFromMergeTree $lines $exitCode)
+        if ($paths.Count -eq 0) {
+            $result.Message = 'git merge-tree reported a conflict with no paths'
+            return $result
+        }
+        $result.Conflict = $true
+        $result.Paths = $paths
+        return $result
+    } catch {
+        $result.Message = $_.Exception.Message
+        return $result
+    }
+}
+
 # Commits on the branch that origin/main does not already carry, by patch, as
 # SHA + subject records. A repair replay preserves subjects (cherry-pick keeps
 # the message), so these identify the reviewed commits before and after a
@@ -587,7 +623,7 @@ function Get-ConflictingPaths([string]$Branch) {
 function Get-BranchCommitRecords([string]$Branch) {
     if (-not $Branch) { return @() }
     try {
-        $output = @(& git -C $script:RepoRoot rev-list --cherry-pick --right-only --format='%H%x09%s' "origin/main...$Branch" 2>$null)
+        $output = @(& git -C $script:RepoRoot rev-list --cherry-pick --right-only --no-merges --format='%H%x09%s' "origin/main...$Branch" 2>$null)
         if ($LASTEXITCODE -ne 0) { return @() }
         $records = @()
         foreach ($line in $output) {
@@ -606,6 +642,21 @@ function Get-BranchCommitRecords([string]$Branch) {
 
 function Get-BranchCommitSubjects([string]$Branch) {
     @(Get-BranchCommitRecords $Branch | ForEach-Object { $_.Subject })
+}
+
+# True when the commit has more than one parent (a merge commit). A merge commit
+# is not a reviewed commit: a triage conflict-resolution merge is never
+# cherry-picked, and its subject is not a reviewed subject to preserve.
+function Test-CommitIsMerge([string]$Commit) {
+    if (-not $Commit) { return $false }
+    try {
+        $resolved = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet ("{0}^{{commit}}" -f $Commit) 2>$null) | Select-Object -First 1)).Trim()
+        if (-not $resolved) { return $false }
+        $parentsRaw = ([string](@(& git -C $script:RepoRoot rev-list --parents -n 1 $resolved 2>$null) | Select-Object -First 1)).Trim()
+        if (-not $parentsRaw) { return $false }
+        $parentFields = @($parentsRaw -split '\s+' | Where-Object { $_ })
+        return ($parentFields.Count -gt 2)
+    } catch { return $false }
 }
 
 # True when origin/main already carries every line the commit removed and
@@ -707,6 +758,7 @@ function Get-MissingReplayCommits($ReviewedCommits = @(), [string[]]$Replayed = 
         if (-not $subject) { continue }
         if ($replayedSet -contains $subject) { continue }
         $sha = if ($record.PSObject.Properties['Sha']) { ([string]$record.Sha).Trim() } else { '' }
+        if ($sha -and (Test-CommitIsMerge $sha)) { continue }
         if ($sha -and (Test-CommitUpstreamSubsumed $sha)) { continue }
         $missing += $subject
     }
@@ -727,7 +779,7 @@ function Get-RepairReplayPlan([string]$Branch) {
     if (-not $remoteTip) {
         return [pscustomobject]@{ Ok = $false; Reason = ("could not resolve origin/{0} before repair; refusing to push without a lease" -f $Branch); SourceTip = ''; Subjects = @(); Commits = @() }
     }
-    $commits = @(Get-BranchCommitRecords $remoteTip)
+    $commits = @(Get-BranchCommitRecords $remoteTip | Where-Object { -not (Test-CommitIsMerge $_.Sha) })
     [pscustomobject]@{
         Ok = $true
         Reason = ''
@@ -802,97 +854,156 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
     if (-not $task) { return [pscustomobject]@{ Ok = $false; Reason = 'task missing' } }
     $timeout = Get-StageTimeout $queue
     $branch = [string]$task.branch
-    # Fetch first, then resolve the replay plan. The runner pushes with the
-    # recorded remote tip as an explicit lease, so a branch that moved
-    # meanwhile fails the lease instead of being overwritten.
-    & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
-    $plan = Get-RepairReplayPlan $branch
-    if (-not $plan.Ok) {
-        return [pscustomobject]@{ Ok = $false; Reason = $plan.Reason }
-    }
-    $replaySource = [string]$plan.SourceTip
-    $reviewedCommits = @($plan.Commits)
-    $excerpt = if ($PrNumber) { Get-CiFailureExcerpt $PrNumber } else { '' }
-    $known = Get-KnownReplayFailure $task $excerpt
-    $combine = [bool]$known.Available
-    $brief = Build-ArchitectConflictRepairBrief $task $PrNumber $Paths $replaySource ([string]$known.Excerpt) $combine
-    if (-not (Test-ArchitectConflictRepairBrief $brief)) {
-        return [pscustomobject]@{ Ok = $false; Reason = 'conflict-repair brief is not the task-architect delivery-repair brief' }
-    }
-    $denied = @(Get-ConflictRepairDeniedTools)
-    $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied 'task-architect' 'repair'
-    Write-ProcessOutput $result
-    Write-Tail $result.Stdout
-    if ($result.TimedOut) {
-        return [pscustomobject]@{ Ok = $false; Reason = $result.Reason }
-    }
-    if ($result.ExitCode -ne 0) {
-        $firstError = ($result.Stderr -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1)
-        return [pscustomobject]@{ Ok = $false; Reason = ("repair architect exited {0}: {1}" -f $result.ExitCode, $firstError) }
-    }
-    # A zero exit is not proof the replay kept the reviewed commits. Require a
-    # non-empty replayed range that still contains every pre-repair subject.
-    $replayedSubjects = @(Get-BranchCommitSubjects $branch)
-    if ($replayedSubjects.Count -eq 0) {
-        return [pscustomobject]@{ Ok = $false; Reason = 'reviewed commits missing after replay (branch has no commits over origin/main)' }
-    }
-    $missing = @(Get-MissingReplayCommits -ReviewedCommits $reviewedCommits -Replayed $replayedSubjects)
-    if ($missing.Count -gt 0) {
-        return [pscustomobject]@{ Ok = $false; Reason = ('reviewed commits missing after replay: {0}' -f ($missing -join '; ')) }
-    }
-    $fixApplied = $false
-    if ($combine) {
-        $tip = ([string](& git -C $script:RepoRoot rev-parse --verify --quiet $branch 2>$null)).Trim()
-        $replayedTip = ''
-        $tipSubject = ''
-        $replayTipSubject = ''
-        if ($tip) {
-            $replayedTip = ([string](& git -C $script:RepoRoot rev-parse --verify --quiet ("{0}^" -f $tip) 2>$null)).Trim()
-            $tipSubject = ([string](& git -C $script:RepoRoot log -1 --format=%s $tip 2>$null)).Trim()
+    $raceBound = [int]$script:ConflictRepairRaceRetries
+    $maxAttempts = 1 + $raceBound
+    $attempt = 0
+    $briefPaths = @($Paths)
+    while ($true) {
+        $attempt++
+        # Fetch first, then resolve the replay plan. The runner pushes with the
+        # recorded remote tip as an explicit lease, so a branch that moved
+        # meanwhile fails the lease instead of being overwritten.
+        & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
+        $plan = Get-RepairReplayPlan $branch
+        if (-not $plan.Ok) {
+            return [pscustomobject]@{ Ok = $false; Reason = $plan.Reason }
         }
-        if ($replayedTip) {
-            $replayTipSubject = ([string](& git -C $script:RepoRoot log -1 --format=%s $replayedTip 2>$null)).Trim()
+        $replaySource = [string]$plan.SourceTip
+        $reviewedCommits = @($plan.Commits)
+        $excerpt = if ($PrNumber) { Get-CiFailureExcerpt $PrNumber } else { '' }
+        $known = Get-KnownReplayFailure $task $excerpt
+        $combine = [bool]$known.Available
+        $brief = Build-ArchitectConflictRepairBrief $task $PrNumber $briefPaths $replaySource ([string]$known.Excerpt) $combine
+        if (-not (Test-ArchitectConflictRepairBrief $brief)) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'conflict-repair brief is not the task-architect delivery-repair brief' }
         }
-        $fixPaths = @()
-        if ($replayedTip -and $tip) {
-            $fixPaths = @(Get-CombinedReplayFixPaths $replayedTip $tip)
+        $denied = @(Get-ConflictRepairDeniedTools)
+        $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied 'task-architect' 'repair'
+        Write-ProcessOutput $result
+        Write-Tail $result.Stdout
+        if ($result.TimedOut) {
+            return [pscustomobject]@{ Ok = $false; Reason = $result.Reason }
         }
-        $treeClean = ((@(& git -C $script:RepoRoot status --porcelain --untracked-files=no 2>$null) | Where-Object { $_ }).Count -eq 0)
-        $headBranch = ([string](& git -C $script:RepoRoot symbolic-ref --short -q HEAD 2>$null)).Trim()
-        $headOnTaskBranch = ($headBranch -eq $branch)
-        $commitExists = [bool]$tip
-        $oldTipIsAncestor = $false
-        if ($replayedTip -and $tip) {
-            & git -C $script:RepoRoot merge-base --is-ancestor $replayedTip $tip 2>$null
-            $oldTipIsAncestor = ($LASTEXITCODE -eq 0)
+        if ($result.ExitCode -ne 0) {
+            $firstError = ($result.Stderr -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1)
+            return [pscustomobject]@{ Ok = $false; Reason = ("repair architect exited {0}: {1}" -f $result.ExitCode, $firstError) }
         }
-        $replayedRange = @(Get-BranchCommitSubjects $replayedTip)
-        $effectiveReviewedSubjects = @($reviewedCommits | Where-Object { ($replayedRange -contains $_.Subject) -or -not (Test-CommitUpstreamSubsumed $_.Sha) } | ForEach-Object { $_.Subject })
-        $refusal = Get-CombinedReplayFixRefusal $task $tip $replayedTip $tipSubject $replayTipSubject $effectiveReviewedSubjects $replayedRange $fixPaths $treeClean $commitExists $oldTipIsAncestor $headOnTaskBranch
-        if ($refusal) {
-            return [pscustomobject]@{ Ok = $false; Reason = ('combined replay fix refused: {0}' -f $refusal) }
+        # A zero exit is not proof the replay kept the reviewed commits. Require
+        # a non-empty replayed range that still contains every pre-repair subject.
+        $replayedSubjects = @(Get-BranchCommitSubjects $branch)
+        if ($replayedSubjects.Count -eq 0) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'reviewed commits missing after replay (branch has no commits over origin/main)' }
         }
-        $gateResult = Invoke-TriageFixGate $tip -Paths $fixPaths
-        if (-not $gateResult.Ok) {
-            return [pscustomobject]@{ Ok = $false; Reason = ('combined replay fix gate failed: {0}' -f $gateResult.Message) }
+        $missing = @(Get-MissingReplayCommits -ReviewedCommits $reviewedCommits -Replayed $replayedSubjects)
+        if ($missing.Count -gt 0) {
+            return [pscustomobject]@{ Ok = $false; Reason = ('reviewed commits missing after replay: {0}' -f ($missing -join '; ')) }
         }
-        $fixApplied = $true
+        $fixApplied = $false
+        if ($combine) {
+            $tip = ([string](& git -C $script:RepoRoot rev-parse --verify --quiet $branch 2>$null)).Trim()
+            $replayedTip = ''
+            $tipSubject = ''
+            $replayTipSubject = ''
+            if ($tip) {
+                $replayedTip = ([string](& git -C $script:RepoRoot rev-parse --verify --quiet ("{0}^" -f $tip) 2>$null)).Trim()
+                $tipSubject = ([string](& git -C $script:RepoRoot log -1 --format=%s $tip 2>$null)).Trim()
+            }
+            if ($replayedTip) {
+                $replayTipSubject = ([string](& git -C $script:RepoRoot log -1 --format=%s $replayedTip 2>$null)).Trim()
+            }
+            $fixPaths = @()
+            if ($replayedTip -and $tip) {
+                $fixPaths = @(Get-CombinedReplayFixPaths $replayedTip $tip)
+            }
+            $treeClean = ((@(& git -C $script:RepoRoot status --porcelain --untracked-files=no 2>$null) | Where-Object { $_ }).Count -eq 0)
+            $headBranch = ([string](& git -C $script:RepoRoot symbolic-ref --short -q HEAD 2>$null)).Trim()
+            $headOnTaskBranch = ($headBranch -eq $branch)
+            $commitExists = [bool]$tip
+            $oldTipIsAncestor = $false
+            if ($replayedTip -and $tip) {
+                & git -C $script:RepoRoot merge-base --is-ancestor $replayedTip $tip 2>$null
+                $oldTipIsAncestor = ($LASTEXITCODE -eq 0)
+            }
+            $replayedRange = @(Get-BranchCommitSubjects $replayedTip)
+            $effectiveReviewedSubjects = @($reviewedCommits | Where-Object { ($replayedRange -contains $_.Subject) -or -not (Test-CommitUpstreamSubsumed $_.Sha) } | ForEach-Object { $_.Subject })
+            $refusal = Get-CombinedReplayFixRefusal $task $tip $replayedTip $tipSubject $replayTipSubject $effectiveReviewedSubjects $replayedRange $fixPaths $treeClean $commitExists $oldTipIsAncestor $headOnTaskBranch
+            if ($refusal) {
+                return [pscustomobject]@{ Ok = $false; Reason = ('combined replay fix refused: {0}' -f $refusal) }
+            }
+            $gateResult = Invoke-TriageFixGate $tip -Paths $fixPaths
+            if (-not $gateResult.Ok) {
+                return [pscustomobject]@{ Ok = $false; Reason = ('combined replay fix gate failed: {0}' -f $gateResult.Message) }
+            }
+            $fixApplied = $true
+        }
+        # origin/main can advance while the replay agent runs. Re-fetch and
+        # verify the replayed branch still merges cleanly with the refreshed
+        # origin/main before the leased push; a conflict is a race, so retry the
+        # replay within the same repair cycle instead of spending another
+        # repair attempt.
+        $mergeCheck = Get-ReplayMergeCheck $branch
+        if (-not $mergeCheck.Ok -and -not $mergeCheck.Conflict) {
+            return [pscustomobject]@{ Ok = $false; Reason = ('could not verify the replay merges with origin/main: {0}' -f $mergeCheck.Message) }
+        }
+        if ($mergeCheck.Conflict) {
+            $stillConflicting = @($mergeCheck.Paths)
+            if ($attempt -lt $maxAttempts) {
+                $briefPaths = $stillConflicting
+                Write-RunnerLog ('    PR #{0}: replay conflicts with refreshed origin/main in {1}; race retry {2}/{3}' -f $PrNumber, ($stillConflicting -join ', '), $attempt, $raceBound)
+                continue
+            }
+            return [pscustomobject]@{ Ok = $false; Reason = ('replay still conflicts with origin/main after {0} attempt(s): {1}' -f $maxAttempts, ($stillConflicting -join ', ')) }
+        }
+        if (Sync-TaskReplayProgress $TaskId) {
+            Write-RunnerLog ('    task {0}: re-recorded the replayed fixture/tip commits' -f $TaskId)
+        }
+        $lease = 'refs/heads/{0}:{1}' -f $branch, $replaySource
+        $pushOutput = @(& git -C $script:RepoRoot push "--force-with-lease=$lease" origin $branch 2>&1)
+        if ($LASTEXITCODE -ne 0) {
+            $firstPushError = ($pushOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Select-Object -First 1)
+            return [pscustomobject]@{ Ok = $false; Reason = ('push failed (lease {0}): {1}' -f $replaySource, $firstPushError) }
+        }
+        [pscustomobject]@{
+            Ok          = $true
+            Reason      = if ($fixApplied) { 'conflict repair plus known-failure fix succeeded' } else { 'conflict repair succeeded' }
+            FixApplied  = $fixApplied
+            Fingerprint = [string]$known.Fingerprint
+            BaseMainTip = [string]$mergeCheck.MainTip
+        }
+        return
     }
-    if (Sync-TaskReplayProgress $TaskId) {
-        Write-RunnerLog ('    task {0}: re-recorded the replayed fixture/tip commits' -f $TaskId)
+}
+
+# True when origin/main advanced since the origin/main tip the last successful
+# conflict repair was verified against. Missing tips are not a race.
+function Test-ConflictRepairRace([string]$RepairedMainTip, [string]$CurrentMainTip) {
+    if (-not $RepairedMainTip -or -not $CurrentMainTip) { return $false }
+    return ($RepairedMainTip.Trim() -ne $CurrentMainTip.Trim())
+}
+
+# Decide how a verified conflict consumes the repair budget. A race (origin/main
+# advanced during the check wait since the last successful repair) re-runs the
+# replay without spending a normal attempt while the race-retry bound remains.
+# Past the bound, or for a non-race conflict, it consumes an attempt or is
+# exhausted. Pure; the runner applies the returned counters.
+function Get-ConflictRepairBudgetDecision {
+    param(
+        [int]$Used = 0,
+        [int]$Limit = 0,
+        [bool]$IsRace = $false,
+        [int]$RaceRetriesUsed = 0,
+        [int]$RaceBound = 2
+    )
+    if ($Limit -le 0) {
+        return [pscustomobject]@{ Action = 'exhausted'; Used = $Used; RaceRetriesUsed = $RaceRetriesUsed }
     }
-    $lease = 'refs/heads/{0}:{1}' -f $branch, $replaySource
-    $pushOutput = @(& git -C $script:RepoRoot push "--force-with-lease=$lease" origin $branch 2>&1)
-    if ($LASTEXITCODE -ne 0) {
-        $firstPushError = ($pushOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Select-Object -First 1)
-        return [pscustomobject]@{ Ok = $false; Reason = ('push failed (lease {0}): {1}' -f $replaySource, $firstPushError) }
+    if ($IsRace -and $RaceRetriesUsed -lt $RaceBound) {
+        return [pscustomobject]@{ Action = 'race-retry'; Used = $Used; RaceRetriesUsed = $RaceRetriesUsed + 1 }
     }
-    [pscustomobject]@{
-        Ok          = $true
-        Reason      = if ($fixApplied) { 'conflict repair plus known-failure fix succeeded' } else { 'conflict repair succeeded' }
-        FixApplied  = $fixApplied
-        Fingerprint = [string]$known.Fingerprint
+    if ($Used -ge $Limit) {
+        return [pscustomobject]@{ Action = 'exhausted'; Used = $Used; RaceRetriesUsed = $RaceRetriesUsed }
     }
+    return [pscustomobject]@{ Action = 'attempt'; Used = $Used + 1; RaceRetriesUsed = $RaceRetriesUsed }
 }
 
 function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
@@ -911,14 +1022,27 @@ function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
     $pathText = $paths -join ', '
     $detail = 'PR #{0} conflicts with origin/main in: {1}' -f $PrNumber, $pathText
     Add-DeliveryProgress $TaskId 'pr-conflict' $detail
-    if ($script:ConflictRepairsUsed -ge $limit) {
+    & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
+    $currentMain = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet origin/main 2>$null) | Select-Object -First 1)).Trim()
+    $isRace = Test-ConflictRepairRace ([string]$script:ConflictRepairMainTip) $currentMain
+    $raceBound = [int]$script:ConflictRepairRaceRetries
+    $decision = Get-ConflictRepairBudgetDecision -Used ([int]$script:ConflictRepairsUsed) -Limit $limit -IsRace $isRace -RaceRetriesUsed ([int]$script:ConflictRepairRaceRetriesUsed) -RaceBound $raceBound
+    if ($decision.Action -eq 'exhausted') {
         $message = 'conflict repair attempts exhausted ({0}); {1}' -f $limit, $detail
         Add-DeliveryProgress $TaskId 'pr-repair' $message
         Write-RunnerLog ('    PR #{0}: {1}' -f $PrNumber, $message)
         return $message
     }
-    $script:ConflictRepairsUsed++
-    Write-RunnerLog ('    PR #{0}: conflict repair {1}/{2} for {3}' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $pathText)
+    $raceRetry = ($decision.Action -eq 'race-retry')
+    if ($raceRetry) {
+        $script:ConflictRepairRaceRetriesUsed = $decision.RaceRetriesUsed
+        $raceLabel = 'PR #{0} conflict repair race retry {1}/{2} (origin/main advanced since the last repair)' -f $PrNumber, $decision.RaceRetriesUsed, $raceBound
+        Write-RunnerLog ('    {0} for {1}' -f $raceLabel, $pathText)
+        Add-DeliveryProgress $TaskId 'pr-repair' ($raceLabel + ': ' + $pathText)
+    } else {
+        $script:ConflictRepairsUsed = $decision.Used
+        Write-RunnerLog ('    PR #{0}: conflict repair {1}/{2} for {3}' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $pathText)
+    }
     $result = Invoke-ArchitectConflictRepair $TaskId $PrNumber $paths
     $summary = if ($result.Ok) {
         $base = if ($result.PSObject.Properties['FixApplied'] -and $result.FixApplied) { 'pushed a replay plus the known failure fix' } else { 'pushed a replay of the reviewed commits' }
@@ -926,9 +1050,19 @@ function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
     } else {
         $result.Reason
     }
-    Add-DeliveryProgress $TaskId 'pr-repair' ('PR #{0} repair {1}/{2}: {3}' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $summary)
-    Write-RunnerLog ('    PR #{0}: repair {1}/{2} - {3} (log: {4})' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $summary, $script:LogPath)
-    if ($result.Ok) { return $null }
+    if ($raceRetry) {
+        Add-DeliveryProgress $TaskId 'pr-repair' ('PR #{0} race retry {1}/{2}: {3}' -f $PrNumber, $script:ConflictRepairRaceRetriesUsed, $raceBound, $summary)
+        Write-RunnerLog ('    PR #{0}: race retry {1}/{2} - {3} (log: {4})' -f $PrNumber, $script:ConflictRepairRaceRetriesUsed, $raceBound, $summary, $script:LogPath)
+    } else {
+        Add-DeliveryProgress $TaskId 'pr-repair' ('PR #{0} repair {1}/{2}: {3}' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $summary)
+        Write-RunnerLog ('    PR #{0}: repair {1}/{2} - {3} (log: {4})' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $summary, $script:LogPath)
+    }
+    if ($result.Ok) {
+        if ($result.PSObject.Properties['BaseMainTip'] -and $result.BaseMainTip) {
+            $script:ConflictRepairMainTip = [string]$result.BaseMainTip
+        }
+        return $null
+    }
     return $summary
 }
 
@@ -1235,7 +1369,7 @@ function Invoke-AmendedTipReplay([string]$Branch, $State, [string]$TaskId = '') 
     $reviewedTip = [string]$State.LocalTip
     $leaseTip = [string]$State.RemoteTip
     $reviewedCommits = @(Get-BranchCommitRecords $Branch)
-    $commits = @(& git -C $script:RepoRoot rev-list --reverse "origin/main..$reviewedTip" 2>$null | Where-Object { $_ })
+    $commits = @(& git -C $script:RepoRoot rev-list --reverse --no-merges "origin/main..$reviewedTip" 2>$null | Where-Object { $_ })
     if ($commits.Count -eq 0) {
         return [pscustomobject]@{ Ok = $false; Message = ("the amended tip {0} has no commits over origin/main to replay" -f $reviewedTip) }
     }
@@ -1522,6 +1656,8 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
     $branch = if ($task) { [string]$task.branch } else { '' }
     $n = Get-CheckWaitMinutes $queue
     $script:ConflictRepairsUsed = 0
+    $script:ConflictRepairRaceRetriesUsed = 0
+    $script:ConflictRepairMainTip = ''
     $script:CodeQlDismissalsUsed = $false
 
     $probe = {

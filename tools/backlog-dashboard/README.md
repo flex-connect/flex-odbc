@@ -82,7 +82,7 @@ things in order:
 
 1. Runs the deterministic local reconciliation scan — no LLM and no mutation —
    and writes `.local/queue/backlog-scan.json`. It reports stale DEFs, missing
-   tasks, resolved entries still in `open.md`, the `docs/deferred.md` count,
+   tasks, resolved entries still in `open.md`,
    roadmap ledger drift (an `in progress` branch that is merged into `main`),
    candidate links, and open issues referenced by a task.
 2. Runs `scripts/backlog-consolidate.ps1` in the background. The script reads
@@ -100,8 +100,9 @@ is `.local/queue/backlog-consolidate-status.json` and the log is
 last scan report and the job status.
 
 `scripts/check-backlog.ps1` enforces the durable rules in the gate and CI: an
-open DEF whose `- Task:` names only done tasks fails, a `- PR:` naming a merged
-pull request fails, and the `docs/deferred.md` count must match `open.md`.
+open DEF whose `- Task:` names only done tasks fails, and a `- PR:` naming a
+merged pull request fails. `docs/deferred.md` is an index only and carries no
+open-item counter.
 
 ## Priority
 

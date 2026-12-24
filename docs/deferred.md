@@ -50,8 +50,6 @@ driver behavior to resolve an item silently.
 
 ## Index
 
-| Month | Archive | Items |
-|---|---|---|
-| 2026-12 | `docs/deferred/archive/2026-12.md` | 392 |
-
-Open items: 32 in `docs/deferred/open.md`.
+| Month | Archive |
+|---|---|
+| 2026-12 | `docs/deferred/archive/2026-12.md` |

@@ -78,7 +78,6 @@ ROOT = _find_primary_root()
 QUEUE_DIR = ROOT / ".local" / "queue"
 TASKS_PATH = QUEUE_DIR / "tasks.json"
 DEFERRED_PATH = ROOT / "docs" / "deferred" / "open.md"
-DEFERRED_INDEX_PATH = ROOT / "docs" / "deferred.md"
 ARCHIVE_DIR = ROOT / "docs" / "deferred" / "archive"
 ROADMAP_PATH = ROOT / "docs" / "roadmap.md"
 META_PATH = QUEUE_DIR / "backlog-meta.json"
@@ -92,14 +91,13 @@ INDEX_PATH = Path(__file__).resolve().parent / "index.html"
 
 def _set_root(root: Path) -> None:
     """Point every data path at another checkout (used by --root and tests)."""
-    global ROOT, QUEUE_DIR, TASKS_PATH, DEFERRED_PATH, DEFERRED_INDEX_PATH
+    global ROOT, QUEUE_DIR, TASKS_PATH, DEFERRED_PATH
     global ARCHIVE_DIR, ROADMAP_PATH, META_PATH, SCAN_REPORT_PATH
     global CONSOLIDATE_STATUS_PATH, CONSOLIDATE_LOG_PATH, CONSOLIDATE_OUT_PATH
     ROOT = root
     QUEUE_DIR = ROOT / ".local" / "queue"
     TASKS_PATH = QUEUE_DIR / "tasks.json"
     DEFERRED_PATH = ROOT / "docs" / "deferred" / "open.md"
-    DEFERRED_INDEX_PATH = ROOT / "docs" / "deferred.md"
     ARCHIVE_DIR = ROOT / "docs" / "deferred" / "archive"
     ROADMAP_PATH = ROOT / "docs" / "roadmap.md"
     META_PATH = QUEUE_DIR / "backlog-meta.json"
@@ -495,15 +493,6 @@ def _load_archive_status() -> dict[str, str]:
     return status
 
 
-def _deferred_index_count():
-    try:
-        text = DEFERRED_INDEX_PATH.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    match = re.search(r"Open items:\s*(\d+)\s+in\s+`docs/deferred/open\.md`", text)
-    return int(match.group(1)) if match else None
-
-
 def _roadmap_ledger_rows() -> list[dict]:
     try:
         lines = ROADMAP_PATH.read_text(encoding="utf-8").splitlines()
@@ -664,16 +653,6 @@ def scan_backlog() -> dict:
                     f"Open task '{task['id']}' references a DEF that is already resolved in the archive.",
                     task_ids=[task["id"]],
                 )
-
-    expected_count = _deferred_index_count()
-    if expected_count is not None and expected_count != len(items):
-        add(
-            "count-mismatch",
-            "error",
-            "docs/deferred.md",
-            "Deferred index count",
-            f"docs/deferred.md says {expected_count} open items; open.md has {len(items)}.",
-        )
 
     for row in _roadmap_ledger_rows():
         if "in progress" not in row["status"].lower():
@@ -1493,7 +1472,9 @@ def run_self_tests() -> int:
             encoding="utf-8",
         )
         (root / "docs" / "deferred.md").write_text(
-            "Open items: 99 in `docs/deferred/open.md`.\n", encoding="utf-8"
+            "# Deferred\n\n| Month | Archive |\n|---|---|\n"
+            "| 2026-12 | `docs/deferred/archive/2026-12.md` |\n",
+            encoding="utf-8",
         )
         (root / "docs" / "roadmap.md").write_text(
             "## Ledger\n\n| Phase | Status | Branch | Deferred |\n"
@@ -1535,7 +1516,6 @@ def run_self_tests() -> int:
             kinds
             == [
                 "candidate-link",
-                "count-mismatch",
                 "missing-task",
                 "resolved-in-open",
                 "stale-def",
