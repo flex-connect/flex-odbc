@@ -850,7 +850,8 @@ internal sealed class ScenarioContext
     /// Read back the cursor name on a statement. A <paramref name="nullCursorName"/>
     /// call passes a null <c>CursorName</c>, which the reference defines as
     /// returning the length but no text. A successful call records the text
-    /// that fits (<c>BufferLength - 1</c> characters plus a terminator) and the
+    /// that fits (<c>BufferLength - 1</c> bytes plus a terminator; the buffer
+    /// is bytes, while <c>nameLength</c> is a character count) and the
     /// untruncated <c>nameLength</c>, so a truncation asserts both. Outputs are
     /// recorded only for a successful call; <paramref name="recordResult"/> is
     /// false for a driver-generated default name, whose text is not stable
@@ -906,9 +907,7 @@ internal sealed class ScenarioContext
                 {
                     return;
                 }
-                int stored = name is null
-                    ? 0
-                    : Math.Min(Math.Max((int)nameLength, 0), name.Length - 1);
+                int stored = name is null ? 0 : name.Length - 1;
                 step.Result = new Dictionary<string, object?>
                 {
                     ["name"] = name is null ? null : AnsiString(name, stored),

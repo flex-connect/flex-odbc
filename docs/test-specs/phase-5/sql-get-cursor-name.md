@@ -200,7 +200,9 @@ process-scoped and does not change the server collation.
 - Call decoding: the handle is `"stmt"` / `"null"`; `args.bufferLength` is the
   captured `BufferLength`; `args.cursorName == "null"` passes a null pointer.
   The runner allocates `max(BufferLength, 1)` bytes, passes `BufferLength`
-  unchanged, and reads at most `min(NameLengthPtr, BufferLength - 1)` bytes.
+  unchanged, and reads at most `BufferLength - 1` bytes, stopping at the NUL
+  terminator (the buffer is bytes; `NameLengthPtr` is a character count and is
+  not a byte bound).
 - Replay test location and scenario filter:
   `test-harness/src/function_baseline_replay.rs` (`--replay`), filtering the 17
   `flex`/`portable` scenarios below.
