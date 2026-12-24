@@ -383,13 +383,20 @@ fn report_carries_workload_and_identity_keys() {
 }
 
 #[test]
-fn commit_mismatch_is_a_tag_mismatch() {
+fn commit_mismatch_is_not_a_tag_mismatch() {
     let directory = tempfile::tempdir().expect("a temp directory");
-    let (baseline, _) = run_local_baseline(directory.path(), "baseline.json");
-    let mut mismatched = baseline;
-    mismatched["machine_tag"]["commit"] = Value::from("fedcba9876543210fedcba9876543210fedcba98");
+    let (mut baseline, _) = run_local_baseline(directory.path(), "baseline.json");
+    baseline["tolerance_percent"] = Value::from(50.0);
+    for phase in baseline["phases"]
+        .as_array_mut()
+        .expect("a phase array")
+        .iter_mut()
+    {
+        phase["p95_ns"] = Value::from(1.0e12);
+    }
+    baseline["machine_tag"]["commit"] = Value::from("fedcba9876543210fedcba9876543210fedcba98");
     let baseline_path = directory.path().join("commit-mismatch.json");
-    write_baseline(&baseline_path, &mismatched);
+    write_baseline(&baseline_path, &baseline);
     let out = directory.path().join("mismatch-run.json");
     let output = run(&[
         "--local",
@@ -406,17 +413,21 @@ fn commit_mismatch_is_a_tag_mismatch() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "a tag mismatch never gates: {}",
+        "a commit difference does not gate: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(output.stdout.is_empty(), "--out keeps stdout empty");
     let report = read_report(&out);
-    assert_eq!(report["comparison"]["matched"], false);
-    assert!(
+    assert_eq!(
+        report["comparison"]["matched"], true,
+        "commit is ignored in every comparison"
+    );
+    assert_eq!(
         report["comparison"]["phases"]
             .as_array()
             .expect("a phase array")
-            .is_empty()
+            .len(),
+        PHASES.len()
     );
 }
 

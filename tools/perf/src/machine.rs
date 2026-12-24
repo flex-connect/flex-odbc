@@ -489,7 +489,8 @@ mod tests {
         assert_eq!(sidecar_tag.dll_sha256, None);
         assert_eq!(sidecar_tag.jar_sha256.as_deref(), Some(expected));
 
-        // Changing commit, dll_sha256, or jar_sha256 is a tag mismatch.
+        // Changing dll_sha256 or jar_sha256 is a tag mismatch; `commit` is
+        // provenance and is ignored in every comparison.
         let phases = vec![PhaseReport {
             name: "phase.a".to_owned(),
             samples: 1,
@@ -517,8 +518,15 @@ mod tests {
                 .expect("compared")
                 .matched
         );
-        let changes: [fn(&mut MachineTag); 3] = [
-            |tag| tag.commit = "another commit".to_owned(),
+        let mut changed_commit = full.clone();
+        changed_commit.commit = "another commit".to_owned();
+        assert!(
+            compare(&changed_commit, &phases, &baseline_for(&full), &[])
+                .expect("compared")
+                .matched,
+            "a changed commit still matches"
+        );
+        let changes: [fn(&mut MachineTag); 2] = [
             |tag| tag.dll_sha256 = Some("00".repeat(32)),
             |tag| tag.jar_sha256 = Some("11".repeat(32)),
         ];

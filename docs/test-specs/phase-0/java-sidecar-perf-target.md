@@ -622,12 +622,14 @@ and is not a compared phase. If no candidate is present in both, it is an
 invalid-baseline runtime failure (exit 1), never a gate failure. On a
 machine-tag mismatch, `comparison.calibrator` is the first candidate
 (`sidecar.calibrate.cpu`) and no phases are compared.
-`UNMATCHED_TAG_KEYS = ["cpu", "commit", "dll_sha256", "jar_sha256"]` when
+`commit` is ignored in every comparison (`ALWAYS_UNMATCHED_TAG_KEYS`), and
+`NORMALIZED_UNMATCHED_TAG_KEYS = ["cpu", "dll_sha256", "jar_sha256"]` when
 normalized (the sidecar comparison is always normalized), so a baseline
 captured on another CPU model or against another commit or JAR digest still
 matches, including when a provenance key is absent on one side. `--local`
-passes no calibrator and stays absolute: an absolute comparison requires every
-key, including those four.
+passes no calibrator and stays absolute: an absolute comparison ignores only
+`commit` and requires every other key, including `cpu`, `dll_sha256`, and
+`jar_sha256`.
 
 All other comparison behavior (per-phase `delta_percent`, strict `>`
 tolerance, zero-or-negative baseline p95 → delta 0, `--enforce` exit 3, the

@@ -5,7 +5,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-24-perf-ci-stage2-compare-enforce — CI perf job is report-only; Stage 2 compare/enforce and runner-captured release baselines are not implemented — open
 - Function: ci
-- Needed: capture `local-release.json` and `mock-release.json` on the GitHub `windows-latest` runner (re-capture `local-release.json` for the #953 tag keys), add `-Compare ... -Enforce -RequireMatch` to the CI `perf` job (non-required), and collect 20 green enforced runs across ≥2 runner images before proposing Stage 3; owner decision for the required-check promotion.
+- Needed: Stage 2 landed in `perf-ci-stage2` (runner-captured release baselines, merge-base `-Compare ... -Enforce -RequireMatch` in the non-required CI `perf` job, `commit` ignored in every comparison); remaining: collect 20 green enforced runs across ≥2 runner images before proposing Stage 3, and the owner decision for the required-check promotion.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-24-perf-ci-stage2-compare-enforce`
 
 ### DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type — 200 KB LONGVARCHAR query case captures SQL Server `text`/`varchar(max)` spellings — open

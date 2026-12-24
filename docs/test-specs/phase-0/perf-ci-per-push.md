@@ -20,6 +20,38 @@ resolved line in `docs/performance/agreed-findings.md`. The coder implements
 `tools/perf/`, or `.github/workflows/perf-benchmark.yml` changes, no test code
 is added, and no existing job or required check name changes.
 
+**Revision (Stage 2, DEF-2026-12-24-perf-ci-stage2-compare-enforce).** The
+`perf` job now compares both runs against the merge-base release baselines and
+enforces them, still non-required (ADR 0016 §8 Stage 2):
+
+- Checkout uses `fetch-depth: 0`; a new step `Resolve the merge-base baselines`
+  fetches `origin/main`, computes `git merge-base HEAD origin/main`, and writes
+  `target\perf\baseline-local-release.json` and
+  `target\perf\baseline-mock-release.json` from that commit with `git show`
+  (ADR 0016 §8: the gate compares against the merge-base baseline, never the
+  PR's own update).
+- The local step passes `-Compare target\perf\baseline-local-release.json
+  -Enforce -RequireMatch`; the mock DLL step passes `-Compare
+  target\perf\baseline-mock-release.json -Enforce -RequireMatch`. Exit 3 names
+  a performance regression; exit 4 names a machine-tag mismatch and asks for a
+  baseline refresh.
+- The upload adds `target/perf/baseline-*.json`.
+- `tools/perf/baselines/local-release.json` and `mock-release.json` are
+  re-captured on the `windows-latest` runner by the `perf_release_capture`
+  dispatch job in `.github/workflows/perf-benchmark.yml` (input
+  `perf_release_capture: true`; the nightly DM job is skipped for that
+  dispatch) and committed through a reviewed PR. The mock baseline is the DLL
+  transport (`-Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile
+  release`), matching the job.
+- `commit` is ignored in every comparison (`ALWAYS_UNMATCHED_TAG_KEYS`), so the
+  per-push HEAD does not mismatch the baseline; `--local` stays absolute and
+  matches `cpu`, `os_build`, `logical_cores`, `ram_bytes`, `rustc`, and the
+  workload keys, so a different runner CPU model exits 4 and asks for a
+  refresh. The mock comparison stays normalized by `mock.calibrate.cpu`.
+- The job stays non-required; promotion to a required check remains the owner
+  decision after 20 consecutive green enforced runs across at least two runner
+  images (ADR 0016 §5).
+
 ## Scope
 
 In scope:
