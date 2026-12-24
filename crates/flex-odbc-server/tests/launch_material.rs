@@ -24,7 +24,7 @@ struct Material {
 }
 
 /// A self-signed certificate and its PKCS#8 key. rcgen's default key is
-/// ECDSA P-256 under the workspace's ring backend.
+/// ECDSA P-384 since 0.14.12 (P-256 before).
 fn mint() -> Material {
     let rcgen::CertifiedKey { cert, signing_key } =
         rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
