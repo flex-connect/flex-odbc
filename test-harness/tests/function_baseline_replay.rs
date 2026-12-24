@@ -6,46 +6,86 @@
 //! known calls) is unit-tested in
 //! `test-harness/src/function_baseline_replay.rs`.
 
-#![allow(clippy::too_many_lines)]
+#![allow(clippy::expect_used, clippy::panic, clippy::too_many_lines)]
+
+use std::collections::HashMap;
+use std::process::Command;
 
 use flex_odbc_test_harness::{
     LibraryDriver, SidecarConfig, function_baseline_replay, function_baselines,
 };
 
+fn mock_sidecar() -> &'static str {
+    env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar")
+}
+
+/// Run the harness CLI's replay tier in a child process, which embeds the
+/// UTF-8 active-code-page manifest. The `SidecarConfig` guard keeps the mock
+/// environment variables alive for the child to inherit.
+fn run_replay_cli(extra: &[&str]) -> String {
+    let _config = SidecarConfig::new(std::path::Path::new(mock_sidecar()));
+    let output = Command::new(env!("CARGO_BIN_EXE_flex-odbc-test-harness"))
+        .arg("--library")
+        .arg("--replay")
+        .arg("--sidecar")
+        .arg(mock_sidecar())
+        .args(extra)
+        .output()
+        .expect("spawn the harness CLI");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "harness CLI failed ({}):\n{stdout}\n{stderr}",
+        output.status
+    );
+    stdout
+}
+
+fn summary_counts(stdout: &str) -> HashMap<String, usize> {
+    let line = stdout
+        .lines()
+        .find(|line| line.starts_with("SUMMARY tier=replay "))
+        .unwrap_or_else(|| panic!("no SUMMARY tier=replay line in output:\n{stdout}"));
+    line.split_whitespace()
+        .filter_map(|field| field.split_once('='))
+        .filter_map(|(key, value)| {
+            value
+                .parse::<usize>()
+                .ok()
+                .map(|value| (key.to_owned(), value))
+        })
+        .collect()
+}
+
+fn count(counts: &HashMap<String, usize>, key: &str) -> usize {
+    *counts
+        .get(key)
+        .unwrap_or_else(|| panic!("summary line has no {key}=: {counts:?}"))
+}
+
 #[test]
 fn function_baselines_replay_against_the_mock() {
-    let _config = SidecarConfig::new(std::path::Path::new(env!(
-        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
-    )));
-
-    let document = function_baselines::load(&function_baselines::baselines_path())
-        .expect("the checked-in baselines load");
-    let summary = function_baseline_replay::replay_document(&LibraryDriver::default(), &document);
-
+    let stdout = run_replay_cli(&[]);
+    let counts = summary_counts(&stdout);
     // A failure here means either a real host deviation from the capture
     // (move the scenario to PENDING_REPLAY with the deviation reason, per
     // docs/deferred.md) or a runner bug.
+    assert_eq!(count(&counts, "failed"), 0, "{stdout}");
+    assert!(count(&counts, "passed") > 0, "the replayable set is empty");
     assert!(
-        summary.failed.is_empty(),
-        "replay failures: {}",
-        summary
-            .failed
-            .iter()
-            .map(|(name, error)| format!("{name}: {error}"))
-            .collect::<Vec<_>>()
-            .join("; ")
-    );
-    assert!(
-        summary
-            .passed
-            .iter()
-            .any(|name| name == "connect_truncated_output"),
-        "the replayable set is empty or truncated; the runner regressed"
-    );
-    assert!(
-        !summary.pending.is_empty(),
+        count(&counts, "pending") > 0,
         "every flex/portable scenario replays; PENDING_REPLAY can be pruned"
     );
+}
+
+#[test]
+fn ansi_multibyte_cursor_name_scenario_replays_green() {
+    let stdout = run_replay_cli(&["--scenario", "get_cursor_name_ansi_multibyte_truncation"]);
+    let counts = summary_counts(&stdout);
+    assert_eq!(count(&counts, "passed"), 1, "{stdout}");
+    assert_eq!(count(&counts, "failed"), 0, "{stdout}");
+    assert_eq!(count(&counts, "pending"), 0, "{stdout}");
 }
 
 /// Every explicit `PENDING_REPLAY` entry must still be red. When its scenario
