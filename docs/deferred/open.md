@@ -68,11 +68,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: the host exposes the bookmark record on the implicit and explicit ARD, so recor…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-sqlgetdescrec-rejects-populated-implicit`
 
-### DEF-2026-12-12-claude-agents-architecture-evaluator-md — `.claude/agents/architecture-evaluator.… — open
-- Function: docs
-- Needed: an interactive session outside the queue applies the exact before/after proposa…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-claude-agents-architecture-evaluator-md`
-
 ### DEF-2026-12-12-queue-proposer-rename-and-claude-caller — Queue proposer rename and `.claude/` ca… — open
 - Function: tooling
 - Needed: a main-session change applying the two exact proposals in the same commit: `doc…

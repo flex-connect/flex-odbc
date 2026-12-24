@@ -58,8 +58,8 @@ anti-patterns:
 - Layering: ffi -> handles -> sidecar -> ipc; ADR 0003 ownership/placement;
   CLAUDE.md's OS-code rule: host-core OS-specific code stays in
   `sdk/src/platform.rs` and `sdk/src/ipc/`, with the setup-surface exception
-  (`sdk/src/setup/dialog.rs`, `setup/src/confirm.rs`, `setup/src/installer.rs`;
-  ADR 0005 decision 13).
+  (`sdk/src/setup_engine/dialog.rs`, `setup/src/confirm.rs`,
+  `setup/src/installer.rs`; ADR 0005 decision 13).
 - Tier placement for every unit: SDK driver, sdk/abi-tests, test-harness,
   replay/e2e, sample, or tool. Is each unit in the tier that can test it and
   should own it?
