@@ -48,6 +48,20 @@ entry, never the host expectation. Record the deviation and proceed; escalate
 only when the reference is genuinely ambiguous. Never change a capture or
 driver behavior to resolve an item silently.
 
+## Grooming
+
+`docs/deferred/backlog-audit.md` is the cumulative backlog audit ledger: one
+verdict row per open item and per grooming finding (`G<n>`), with Priority
+(`high`/`medium`/`low`), Effort (`S`/`M`/`L`), a one-line rationale, evidence,
+and an action or trigger. Run the audit on demand with
+`.\scripts\backlog-audit.ps1` (or the dashboard's **Groom** button); it runs
+the deterministic scan (`tools/backlog-dashboard/backlog_scan.py`), then the
+`backlog-audit` skill, and commits only the deferred log, archive, index,
+roadmap, and deliverable. `scripts/check-backlog-audit.ps1` enforces the
+ledger invariants in the gate and CI. The archive remains the canonical
+history; the audit never edits code and adds queue tasks only through
+`scripts/queue-control.ps1 -AddTask`.
+
 ## Index
 
 | Month | Archive |

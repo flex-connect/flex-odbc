@@ -548,33 +548,48 @@ agent to top up only that lane with at most `-Count` add operations (default
 `2`), and refuses a proposal that names another lane or carries an update or a
 remove. The feeder below runs it this way.
 
-### Backlog consolidation
+### Backlog audit (grooming)
 
-`scripts/backlog-consolidate.ps1` is the proposal-only reconciliation pass for
-the deferred log and the queue. It reads the live queue, `docs/deferred/open.md`,
-the archive, the roadmap, and `.local/queue/backlog-scan.json` (when present),
-runs one `claude -p` process, validates the agent's JSON, and writes a standard
-queue proposal under `proposals/` plus a report under `consolidate-reports/`
-with the proposed deferred-log and roadmap actions. It never writes
-`tasks.json` or `docs/`; apply the queue part with
-`scripts/queue-control.ps1 -ApplyProposal`. The backlog dashboard's
-**Consolidate** button runs the deterministic scan first (refreshing
-`.local/queue/backlog-scan.json`), then runs this script and shows the status
-and log.
+`scripts/backlog-audit.ps1` is the on-demand backlog audit. It runs the
+deterministic scan (`tools/backlog-dashboard/backlog_scan.py`, writing
+`.local/queue/backlog-scan.json`), then one `claude -p` process that invokes
+the `backlog-audit` skill: the `backlog-cartographer` maps every open DEF and
+mechanical finding against the code, the `backlog-evaluator` verifies each
+against the current code, design, and git history, and the architect
+reconciles them into the cumulative ledger `docs/deferred/backlog-audit.md`
+with a verdict, Priority (`high`/`medium`/`low`), Effort (`S`/`M`/`L`), a
+one-line rationale, evidence, and an action or trigger for every open item and
+grooming finding (`G<n>`). The write surface is `docs/deferred/backlog-audit.md`,
+`docs/deferred/open.md`, `docs/deferred/archive/*.md`, `docs/deferred.md`, and
+`docs/roadmap.md`; the queue is add-only through
+`scripts/queue-control.ps1 -AddTask`. The wrapper snapshots the write surface,
+runs `scripts/check-backlog-audit.ps1 -RequireAllOpen`, restores the snapshot
+on a lost prior id or broken invariant, commits only the allowlisted paths on
+the audit branch, and never pushes. When the current checkout is the primary
+checkout or on `main`, it runs in `.worktrees/backlog-audit-run` on branch
+`feat/backlog-audit-run`. The backlog dashboard's **Groom** button runs the
+scan, then this script, and shows the status and log.
 
 `scripts/check-backlog.ps1` enforces the durable rules in the gate and CI: an
 open DEF whose `- Task:` names only done tasks fails, and a `- PR:` naming a
 merged pull request fails. `docs/deferred.md` is an index only; it carries no
 hand-maintained open-item counter. When the local queue is available it also
 checks `- Task:` ids against the queue. `-SkipQueue` runs only the docs checks
-(CI has no local queue).
+(CI has no local queue). `scripts/check-backlog-audit.ps1` enforces the audit
+ledger invariants (prior ids preserved, valid verdicts and Priority/Effort,
+closed rows match the archive and `open.md`, actionable rows match the queue
+and `- Task:` field); `-RequireAllOpen` is wrapper-only.
 
 ```powershell
-.\scripts\backlog-consolidate.ps1
-.\scripts\backlog-consolidate.ps1 -SelfTest
+.\scripts\backlog-audit.ps1
+.\scripts\backlog-audit.ps1 -WhatIf
+.\scripts\audit.ps1 -Kind backlog
 .\scripts\check-backlog.ps1
 .\scripts\check-backlog.ps1 -SkipQueue
 .\scripts\check-backlog.ps1 -SelfTest
+.\scripts\check-backlog-audit.ps1
+.\scripts\check-backlog-audit.ps1 -SkipQueue
+.\scripts\check-backlog-audit.ps1 -SelfTest
 ```
 
 ### Queue feeder

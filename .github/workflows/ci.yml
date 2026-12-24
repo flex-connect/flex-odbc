@@ -161,12 +161,14 @@ jobs:
               @('.\scripts\build-dev-bundle.ps1', 'SelfTest'),
               @('.\scripts\test-dev-bundle.ps1', 'SelfTest'),
               @('.\scripts\check-backlog.ps1', 'SelfTest'),
-              @('.\scripts\cleanup-local.ps1', 'SelfTest'),
-              @('.\scripts\backlog-consolidate.ps1', 'SelfTest'))) {
+              @('.\scripts\check-backlog-audit.ps1', 'SelfTest'),
+              @('.\scripts\cleanup-local.ps1', 'SelfTest'))) {
             $params = @{ $command[1] = $true }
             & $command[0] @params
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          python tools/backlog-dashboard/backlog_scan.py --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/backlog-dashboard/server.py --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: PSScriptAnalyzer
@@ -618,6 +620,12 @@ jobs:
         shell: pwsh
         run: |
           .\scripts\check-backlog.ps1 -SkipQueue
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Backlog audit ledger
+        shell: pwsh
+        run: |
+          .\scripts\check-backlog-audit.ps1 -SkipQueue -BaselineRef origin/main
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Secret scan

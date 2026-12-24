@@ -30,6 +30,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import backlog_scan  # noqa: E402 - sibling module
+
 GITHUB_BLOB = "https://github.com/flex-connect/flex-odbc/blob/main/"
 GITHUB_PR = "https://github.com/flex-connect/flex-odbc/pull/"
 
@@ -82,10 +85,10 @@ ARCHIVE_DIR = ROOT / "docs" / "deferred" / "archive"
 ROADMAP_PATH = ROOT / "docs" / "roadmap.md"
 META_PATH = QUEUE_DIR / "backlog-meta.json"
 SCAN_REPORT_PATH = QUEUE_DIR / "backlog-scan.json"
-CONSOLIDATE_STATUS_PATH = QUEUE_DIR / "backlog-consolidate-status.json"
-CONSOLIDATE_LOG_PATH = QUEUE_DIR / "backlog-consolidate.log"
-CONSOLIDATE_OUT_PATH = QUEUE_DIR / "backlog-consolidate.out"
-CONSOLIDATE_SCRIPT = TOOL_ROOT / "scripts" / "backlog-consolidate.ps1"
+GROOM_STATUS_PATH = QUEUE_DIR / "backlog-groom-status.json"
+GROOM_LOG_PATH = QUEUE_DIR / "backlog-groom.log"
+GROOM_OUT_PATH = QUEUE_DIR / "backlog-groom.out"
+GROOM_SCRIPT = TOOL_ROOT / "scripts" / "backlog-audit.ps1"
 INDEX_PATH = Path(__file__).resolve().parent / "index.html"
 
 
@@ -93,7 +96,7 @@ def _set_root(root: Path) -> None:
     """Point every data path at another checkout (used by --root and tests)."""
     global ROOT, QUEUE_DIR, TASKS_PATH, DEFERRED_PATH
     global ARCHIVE_DIR, ROADMAP_PATH, META_PATH, SCAN_REPORT_PATH
-    global CONSOLIDATE_STATUS_PATH, CONSOLIDATE_LOG_PATH, CONSOLIDATE_OUT_PATH
+    global GROOM_STATUS_PATH, GROOM_LOG_PATH, GROOM_OUT_PATH
     ROOT = root
     QUEUE_DIR = ROOT / ".local" / "queue"
     TASKS_PATH = QUEUE_DIR / "tasks.json"
@@ -102,9 +105,9 @@ def _set_root(root: Path) -> None:
     ROADMAP_PATH = ROOT / "docs" / "roadmap.md"
     META_PATH = QUEUE_DIR / "backlog-meta.json"
     SCAN_REPORT_PATH = QUEUE_DIR / "backlog-scan.json"
-    CONSOLIDATE_STATUS_PATH = QUEUE_DIR / "backlog-consolidate-status.json"
-    CONSOLIDATE_LOG_PATH = QUEUE_DIR / "backlog-consolidate.log"
-    CONSOLIDATE_OUT_PATH = QUEUE_DIR / "backlog-consolidate.out"
+    GROOM_STATUS_PATH = QUEUE_DIR / "backlog-groom-status.json"
+    GROOM_LOG_PATH = QUEUE_DIR / "backlog-groom.log"
+    GROOM_OUT_PATH = QUEUE_DIR / "backlog-groom.out"
     with _cache_lock:
         _cache.clear()
     with _issues_lock:
@@ -178,56 +181,9 @@ def load_tasks():
     cached = _cache_get("tasks", stamp)
     if cached is not None:
         return cached
-    try:
-        data = json.loads(TASKS_PATH.read_text(encoding="utf-8"))
-        result = {
-            "tasks": data.get("tasks", []) if isinstance(data, dict) else [],
-            "updated_at": data.get("updated_at") if isinstance(data, dict) else None,
-            "error": None,
-        }
-    except Exception as exc:  # noqa: BLE001 - surface any parse error in the UI
-        result = {"tasks": [], "updated_at": None, "error": str(exc)}
+    result = backlog_scan.load_tasks(TASKS_PATH)
     _cache_put("tasks", stamp, result)
     return result
-
-
-def _github_heading_slug(heading: str) -> str:
-    """Return the anchor GitHub generates for a Markdown heading."""
-    text = re.sub(r"<[^>]+>", "", heading.strip().lower())
-    text = re.sub(r"[^\w\- ]", "", text, flags=re.UNICODE)
-    return text.replace(" ", "-")
-
-
-def _resolve_detail_anchors(items: list[dict]) -> None:
-    """Point each Detail anchor at the archive heading's GitHub slug.
-
-    The deferred log stores the truncated item ID as the anchor, but GitHub
-    derives the anchor from the full heading text (title and state included).
-    """
-    headings_by_path: dict[str, dict[str, str]] = {}
-    for item in items:
-        detail = (item["fields"].get("detail") or "").strip().strip("`").strip()
-        if not detail:
-            continue
-        path_part, _, anchor = detail.partition("#")
-        if not anchor or "://" in path_part:
-            continue
-        headings = headings_by_path.get(path_part)
-        if headings is None:
-            headings = {}
-            try:
-                target = ROOT / path_part
-                for line in target.read_text(encoding="utf-8").splitlines():
-                    if line.startswith("### "):
-                        heading = line[4:].strip()
-                        item_id = heading.split(" — ")[0].strip()
-                        headings[item_id] = _github_heading_slug(heading)
-            except OSError:
-                pass
-            headings_by_path[path_part] = headings
-        resolved = headings.get(item["id"])
-        if resolved:
-            item["fields"]["detail"] = f"{path_part}#{resolved}"
 
 
 def load_deferred():
@@ -237,33 +193,7 @@ def load_deferred():
     cached = _cache_get("deferred", stamp)
     if cached is not None:
         return cached
-    try:
-        text = DEFERRED_PATH.read_text(encoding="utf-8")
-    except Exception as exc:  # noqa: BLE001
-        return {"items": [], "error": str(exc)}
-    items = []
-    for block in re.split(r"(?m)^### ", text)[1:]:
-        lines = block.splitlines()
-        if not lines:
-            continue
-        head = lines[0].strip()
-        parts = head.split(" — ")
-        if len(parts) >= 3:
-            item_id = parts[0].strip()
-            state = parts[-1].strip()
-            title = " — ".join(parts[1:-1]).strip()
-        else:
-            item_id = parts[0].strip()
-            state = "open"
-            title = " — ".join(parts[1:]).strip()
-        fields = {}
-        for line in lines[1:]:
-            match = re.match(r"^- ([A-Za-z ]+):\s*(.*)$", line)
-            if match:
-                fields[match.group(1).strip().lower()] = match.group(2).strip()
-        items.append({"id": item_id, "title": title, "state": state, "fields": fields})
-    _resolve_detail_anchors(items)
-    result = {"items": items, "error": None}
+    result = backlog_scan.load_deferred(ROOT)
     _cache_put("deferred", stamp, result)
     return result
 
@@ -285,146 +215,13 @@ def _deferred_status_group(state: str) -> str:
 
 
 # --------------------------------------------------------------------------
-# Reconciliation: deferred log <-> queue tasks
+# Reconciliation: deferred log <-> queue tasks (shared with backlog_scan.py)
 # --------------------------------------------------------------------------
 
-_DEF_ID_RE = re.compile(r"DEF-\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*")
-
-# Generic words that do not identify a task on their own. A candidate match
-# requires every remaining token of the task id to appear in the DEF id.
-_CANDIDATE_STOP_TOKENS = {
-    "the", "and", "for", "with", "from", "into", "that", "this", "only",
-    "task", "tasks", "fix", "add", "test", "tests", "spec", "specs", "docs",
-    "tooling", "phase", "part", "decision", "implementation", "config",
-    "sample", "samples", "host", "wire", "rule", "rules", "deferred", "entry",
-    "entries", "close", "lane", "lanes", "update", "remove", "support", "adr",
-    "sql", "open", "resolved", "capture", "deviation", "documented",
-    "accepted", "blocked", "reference", "conflict", "limitation", "gap",
-    "issue", "issues", "item", "items", "bug", "bugs", "pr", "prs", "ci",
-    "job", "jobs", "check", "checks", "script", "scripts", "gate", "queue",
-    "runner", "workflow", "workflows", "build", "release", "version",
-    "cleanup", "clean", "fixes", "bugfix", "follow", "followup", "slice",
-}
-
-
-def _task_text(task: dict) -> str:
-    parts = [task.get("goal"), task.get("notes"), task.get("title")]
-    return " ".join(p for p in parts if isinstance(p, str))
-
-
-def _task_id_tokens(task_id: str) -> list[str]:
-    tokens = []
-    for token in re.split(r"[^a-z0-9]+", (task_id or "").lower()):
-        if len(token) >= 3 and token not in _CANDIDATE_STOP_TOKENS:
-            tokens.append(token)
-    return tokens
-
-
-def _token_in_def(token: str, def_id: str) -> bool:
-    if token in def_id:
-        return True
-    for segment in def_id.split("-"):
-        if len(segment) >= 4 and (token.startswith(segment) or segment.startswith(token)):
-            return True
-    return False
-
-
-def _candidate_match(task_id: str, def_id: str) -> bool:
-    tokens = _task_id_tokens(task_id)
-    if not tokens:
-        return False
-    return all(_token_in_def(token, def_id) for token in tokens)
-
-
-def _def_task_ids(fields: dict) -> list[str]:
-    raw = fields.get("task") or ""
-    ids = []
-    for token in re.split(r"[,\s]+", raw):
-        token = token.strip().strip("`.,;").strip()
-        if token:
-            ids.append(token)
-    return ids
-
-
-def reconcile_deferred(deferred_items: list[dict], tasks: list[dict]) -> None:
-    """Annotate each deferred item with its queue-task links and link state.
-
-    Explicit links come from a `- Task: <id>` field on the DEF entry and from
-    DEF ids named in a task's goal/notes/title. A conservative candidate match
-    (every significant token of the task id appears in the DEF id) covers
-    tasks that implement a DEF without naming its id.
-    """
-    task_by_id = {
-        t.get("id"): t for t in tasks if isinstance(t, dict) and t.get("id")
-    }
-    open_tasks = [
-        t for t in tasks
-        if isinstance(t, dict) and t.get("id") and t.get("status") != "done"
-    ]
-    open_ids = {d["id"] for d in deferred_items}
-    links_by_def: dict[str, list[dict]] = {d["id"]: [] for d in deferred_items}
-
-    for task in tasks:
-        if not isinstance(task, dict) or not task.get("id"):
-            continue
-        text = _task_text(task)
-        for def_id in open_ids:
-            if def_id in text:
-                links_by_def[def_id].append(
-                    {
-                        "id": task["id"],
-                        "status": task.get("status") or "pending",
-                        "source": "task-text",
-                    }
-                )
-
-    for item in deferred_items:
-        for task_id in _def_task_ids(item["fields"]):
-            task = task_by_id.get(task_id)
-            links_by_def[item["id"]].append(
-                {
-                    "id": task_id,
-                    "status": (task.get("status") or "pending") if task else "missing",
-                    "source": "def-task-field",
-                }
-            )
-
-    for item in deferred_items:
-        links = links_by_def[item["id"]]
-        if any(l["status"] not in ("done", "missing") for l in links):
-            continue
-        for task in open_tasks:
-            if _candidate_match(task["id"], item["id"]):
-                links.append(
-                    {
-                        "id": task["id"],
-                        "status": task.get("status") or "pending",
-                        "source": "candidate",
-                    }
-                )
-
-    for item in deferred_items:
-        links = links_by_def[item["id"]]
-        seen = set()
-        unique = []
-        for link in links:
-            key = (link["id"], link["source"])
-            if key in seen:
-                continue
-            seen.add(key)
-            unique.append(link)
-        open_links = [l for l in unique if l["status"] not in ("done", "missing")]
-        done_links = [l for l in unique if l["status"] == "done"]
-        if open_links:
-            state = "covered"
-        elif done_links:
-            state = "stale"
-        else:
-            state = "open"
-        item["link_state"] = state
-        item["linked_tasks"] = unique
-        item["reconciled"] = state in ("covered", "stale")
-
+_DEF_ID_RE = backlog_scan._DEF_ID_RE
+_task_text = backlog_scan._task_text
+reconcile_deferred = backlog_scan.reconcile_deferred
+_issue_covered_by_task = backlog_scan._issue_covered_by_task
 
 _issues_lock = threading.Lock()
 _issues_cache = {"at": 0.0, "data": [], "error": None}
@@ -474,252 +271,18 @@ def load_issues(ttl: float = 60.0):
 # --------------------------------------------------------------------------
 
 
-def _load_archive_status() -> dict[str, str]:
-    """Return DEF id -> archive heading state for every archive month file."""
-    status: dict[str, str] = {}
-    if not ARCHIVE_DIR.is_dir():
-        return status
-    for path in sorted(ARCHIVE_DIR.glob("*.md")):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        for block in re.split(r"(?m)^### ", text)[1:]:
-            lines = block.splitlines()
-            head = lines[0].strip() if lines else ""
-            parts = head.split(" — ")
-            if len(parts) >= 3:
-                status[parts[0].strip()] = parts[-1].strip()
-    return status
-
-
-def _roadmap_ledger_rows() -> list[dict]:
-    try:
-        lines = ROADMAP_PATH.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return []
-    rows = []
-    in_ledger = False
-    for line in lines:
-        if line.startswith("## Ledger"):
-            in_ledger = True
-            continue
-        if in_ledger and line.startswith("## "):
-            break
-        if not in_ledger or not line.strip().startswith("|"):
-            continue
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if len(cells) < 4 or not re.match(r"^\d+[a-z]?$", cells[0]):
-            continue
-        rows.append(
-            {
-                "phase": cells[0],
-                "status": cells[1],
-                "branch": cells[2],
-                "deferred": cells[3],
-            }
-        )
-    return rows
-
-
-def _branch_merged(branch: str) -> bool:
-    if not branch:
-        return False
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(ROOT), "merge-base", "--is-ancestor", branch, "main"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        return proc.returncode == 0
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def _issue_covered_by_task(issue: dict, tasks: list[dict]) -> str | None:
-    number = issue.get("number")
-    if number is None:
-        return None
-    pattern = re.compile(rf"(?<!\d)#{number}(?!\d)")
-    for task in tasks:
-        if not isinstance(task, dict) or not task.get("id"):
-            continue
-        blob = " ".join(
-            str(task.get(k) or "") for k in ("goal", "notes", "title", "reference_url")
-        )
-        if pattern.search(blob) or f"/issues/{number}" in blob:
-            return task["id"]
-    return None
-
-
 def scan_backlog() -> dict:
     """Run the deterministic reconciliation scan and write the local report."""
-    now = _now()
-    tasks_data = load_tasks()
-    tasks = tasks_data["tasks"]
-    deferred = load_deferred()
-    items = deferred["items"]
-    reconcile_deferred(items, tasks)
-    archive = _load_archive_status()
-    findings: list[dict] = []
-
-    def add(kind, severity, item_id, title, detail, **extra):
-        finding = {
-            "kind": kind,
-            "severity": severity,
-            "id": item_id,
-            "title": title,
-            "detail": detail,
-        }
-        finding.update(extra)
-        findings.append(finding)
-
-    covered = []
-    stale = []
-    candidates = []
-    for item in items:
-        links = item.get("linked_tasks") or []
-        open_links = [l for l in links if l["status"] not in ("done", "missing")]
-        done_links = [l for l in links if l["status"] == "done"]
-        missing_links = [l for l in links if l["status"] == "missing"]
-        explicit = [l for l in links if l["source"] != "candidate"]
-        if item["link_state"] == "covered":
-            covered.append(
-                {"def_id": item["id"], "title": item["title"], "tasks": open_links}
-            )
-            if not explicit:
-                candidates.append(
-                    {"def_id": item["id"], "title": item["title"], "tasks": open_links}
-                )
-                add(
-                    "candidate-link",
-                    "info",
-                    item["id"],
-                    item["title"],
-                    "No explicit link; matched open task(s) by id: "
-                    + ", ".join(l["id"] for l in open_links)
-                    + ". Add `- Task: <id>` to the DEF entry or name the DEF id in the task goal.",
-                    task_ids=[l["id"] for l in open_links],
-                )
-        elif item["link_state"] == "stale":
-            stale.append(
-                {"def_id": item["id"], "title": item["title"], "tasks": done_links}
-            )
-            add(
-                "stale-def",
-                "warning",
-                item["id"],
-                item["title"],
-                "Linked task(s) are done but the DEF is still open: "
-                + ", ".join(l["id"] for l in done_links)
-                + ". Close it in the archive and remove it from open.md, or record why it is a follow-up.",
-                task_ids=[l["id"] for l in done_links],
-            )
-        for link in missing_links:
-            add(
-                "missing-task",
-                "error",
-                item["id"],
-                item["title"],
-                f"`- Task: {link['id']}` names a task that is not in the queue.",
-                task_ids=[link["id"]],
-            )
-        archive_state = archive.get(item["id"])
-        if archive_state and archive_state.lower().startswith("resolved"):
-            add(
-                "resolved-in-open",
-                "error",
-                item["id"],
-                item["title"],
-                f"The archive entry is '{archive_state}' but the item is still in open.md.",
-            )
-
-    # Open tasks that reference a DEF id that is no longer open.
-    open_def_ids = {item["id"] for item in items}
-    for task in tasks:
-        if not isinstance(task, dict) or not task.get("id") or task.get("status") == "done":
-            continue
-        for def_id in sorted(set(_DEF_ID_RE.findall(_task_text(task)))):
-            if def_id in open_def_ids:
-                continue
-            archive_state = archive.get(def_id)
-            if archive_state and archive_state.lower().startswith("resolved"):
-                add(
-                    "open-task-resolved-def",
-                    "warning",
-                    def_id,
-                    task.get("title") or task["id"],
-                    f"Open task '{task['id']}' references a DEF that is already resolved in the archive.",
-                    task_ids=[task["id"]],
-                )
-
-    for row in _roadmap_ledger_rows():
-        if "in progress" not in row["status"].lower():
-            continue
-        for branch in re.findall(r"`([^`]+)`", row["branch"]):
-            if branch == "main" or "/" not in branch:
-                continue
-            if _branch_merged(branch):
-                add(
-                    "roadmap-drift",
-                    "warning",
-                    f"phase-{row['phase']}",
-                    f"Roadmap phase {row['phase']}",
-                    f"The ledger says 'in progress' on `{branch}`, but that branch is merged into main.",
-                )
-
     issues, issue_error = load_issues()
-    for issue in issues:
-        if not isinstance(issue, dict) or issue.get("number") is None:
-            continue
-        task_id = _issue_covered_by_task(issue, tasks)
-        if task_id:
-            add(
-                "issue-covered",
-                "info",
-                f"#{issue['number']}",
-                issue.get("title") or "",
-                f"Open issue #{issue['number']} is referenced by queue task '{task_id}'.",
-                task_ids=[task_id],
-            )
-
-    severity_counts = {"error": 0, "warning": 0, "info": 0}
-    for finding in findings:
-        severity_counts[finding["severity"]] = severity_counts.get(finding["severity"], 0) + 1
-
-    report = {
-        "generated_at": now.isoformat().replace("+00:00", "Z"),
-        "summary": {
-            "open_defs": len(items),
-            "covered_defs": len(covered),
-            "stale_defs": len(stale),
-            "candidate_links": len(candidates),
-            "unlinked_defs": len(items) - len(covered) - len(stale),
-            "findings": len(findings),
-            "errors": severity_counts["error"],
-            "warnings": severity_counts["warning"],
-            "info": severity_counts["info"],
-            "issues_error": issue_error,
-        },
-        "findings": findings,
-        "reconciliation": {
-            "covered": covered,
-            "stale": stale,
-            "candidates": candidates,
-        },
-    }
-    try:
-        SCAN_REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = SCAN_REPORT_PATH.with_suffix(".json.tmp")
-        tmp.write_text(
-            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
-        os.replace(tmp, SCAN_REPORT_PATH)
-    except OSError:
-        pass
-    return report
-
+    return backlog_scan.scan_backlog(
+        ROOT,
+        TASKS_PATH,
+        SCAN_REPORT_PATH,
+        base_ref="origin/main",
+        include_issues=True,
+        issues=issues,
+        issue_error=issue_error,
+    )
 
 # --------------------------------------------------------------------------
 # Meta overlay
@@ -1088,11 +651,11 @@ def build_backlog() -> dict:
 
 
 # --------------------------------------------------------------------------
-# Consolidation job (proposal-only; the dashboard never mutates the queue)
+# Groom job (deterministic scan, then the on-demand backlog audit)
 # --------------------------------------------------------------------------
 
-_consolidate_lock = threading.Lock()
-_consolidate_proc = None
+_groom_lock = threading.Lock()
+_groom_proc = None
 
 
 def _read_json_file(path: Path):
@@ -1139,44 +702,57 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
-def start_consolidation() -> dict:
-    """Start scripts/backlog-consolidate.ps1 in the background (proposal-only)."""
-    global _consolidate_proc
-    with _consolidate_lock:
-        if _consolidate_proc is not None and _consolidate_proc.poll() is None:
+def start_groom() -> dict:
+    """Run the deterministic scan, then start scripts/backlog-audit.ps1."""
+    global _groom_proc
+    scan = None
+    scan_error = None
+    try:
+        scan = scan_backlog()
+    except Exception as exc:  # noqa: BLE001
+        scan_error = str(exc)
+    with _groom_lock:
+        if _groom_proc is not None and _groom_proc.poll() is None:
             return {
                 "started": False,
                 "running": True,
-                "pid": _consolidate_proc.pid,
-                "error": "a consolidation is already running",
+                "pid": _groom_proc.pid,
+                "error": "a backlog audit is already running",
+                "scan": scan,
             }
-        if not CONSOLIDATE_SCRIPT.exists():
-            return {"started": False, "error": f"script not found: {CONSOLIDATE_SCRIPT}"}
+        if not GROOM_SCRIPT.exists():
+            return {
+                "started": False,
+                "error": f"script not found: {GROOM_SCRIPT}",
+                "scan": scan,
+            }
         pwsh = shutil.which("pwsh") or shutil.which("powershell")
         if not pwsh:
-            return {"started": False, "error": "pwsh was not found on PATH"}
+            return {"started": False, "error": "pwsh was not found on PATH", "scan": scan}
         QUEUE_DIR.mkdir(parents=True, exist_ok=True)
         cmd = [
             pwsh,
             "-NoProfile",
             "-NonInteractive",
             "-File",
-            str(CONSOLIDATE_SCRIPT),
+            str(GROOM_SCRIPT),
+            "-Root",
+            str(ROOT),
             "-QueuePath",
             str(TASKS_PATH),
+            "-LogPath",
+            str(GROOM_LOG_PATH),
         ]
         creationflags = 0
         if os.name == "nt":
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
                 subprocess, "CREATE_NEW_PROCESS_GROUP", 0
             )
-        # The script owns backlog-consolidate.log; capture any pwsh-level
-        # output (startup errors) in a separate .out file.
         try:
-            CONSOLIDATE_LOG_PATH.write_text("", encoding="utf-8")
+            GROOM_LOG_PATH.write_text("", encoding="utf-8")
         except OSError:
             pass
-        log = open(CONSOLIDATE_OUT_PATH, "w", encoding="utf-8")
+        log = open(GROOM_OUT_PATH, "w", encoding="utf-8")
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -1188,47 +764,50 @@ def start_consolidation() -> dict:
             )
         finally:
             log.close()
-        _consolidate_proc = proc
+        _groom_proc = proc
         started_at = _now().isoformat().replace("+00:00", "Z")
         _write_json_atomic(
-            CONSOLIDATE_STATUS_PATH,
+            GROOM_STATUS_PATH,
             {
                 "state": "running",
                 "pid": proc.pid,
                 "started_at": started_at,
                 "finished_at": None,
                 "exit_code": None,
-                "proposal_path": None,
-                "report_path": None,
-                "log_path": str(CONSOLIDATE_LOG_PATH),
+                "deliverable_path": str(ROOT / "docs" / "deferred" / "backlog-audit.md"),
+                "log_path": str(GROOM_LOG_PATH),
             },
         )
-        return {
+        result = {
             "started": True,
             "running": True,
             "pid": proc.pid,
-            "log_path": str(CONSOLIDATE_LOG_PATH),
+            "log_path": str(GROOM_LOG_PATH),
+            "scan": scan,
         }
+        if scan_error:
+            result["scan_error"] = scan_error
+        return result
 
 
-def consolidate_status() -> dict:
-    global _consolidate_proc
-    status = _read_json_file(CONSOLIDATE_STATUS_PATH) or {}
-    with _consolidate_lock:
-        proc = _consolidate_proc
+def groom_job_status() -> dict:
+    global _groom_proc
+    status = _read_json_file(GROOM_STATUS_PATH) or {}
+    with _groom_lock:
+        proc = _groom_proc
         if proc is not None:
             code = proc.poll()
             if code is None:
                 status.update({"state": "running", "running": True, "pid": proc.pid})
             else:
-                _consolidate_proc = None
+                _groom_proc = None
                 if status.get("state") in (None, "running"):
                     status["state"] = "done" if code == 0 else "failed"
                 status["exit_code"] = code
                 status["running"] = False
                 if not status.get("finished_at"):
                     status["finished_at"] = _now().isoformat().replace("+00:00", "Z")
-                _write_json_atomic(CONSOLIDATE_STATUS_PATH, status)
+                _write_json_atomic(GROOM_STATUS_PATH, status)
         else:
             state = status.get("state") or "idle"
             status["state"] = state
@@ -1237,42 +816,26 @@ def consolidate_status() -> dict:
                 if not (isinstance(pid, int) and _pid_alive(pid)):
                     status["state"] = "failed"
                     status["running"] = False
-                    status["error"] = "consolidation process is no longer running"
-                    _write_json_atomic(CONSOLIDATE_STATUS_PATH, status)
+                    status["error"] = "backlog audit process is no longer running"
+                    _write_json_atomic(GROOM_STATUS_PATH, status)
                 else:
                     status["running"] = True
             else:
                 status["running"] = False
-    tail = _tail_text(CONSOLIDATE_LOG_PATH)
+    tail = _tail_text(GROOM_LOG_PATH)
     if not tail:
-        tail = _tail_text(CONSOLIDATE_OUT_PATH)
+        tail = _tail_text(GROOM_OUT_PATH)
     status["log_tail"] = tail
-    status["log_path"] = str(CONSOLIDATE_LOG_PATH)
+    status["log_path"] = str(GROOM_LOG_PATH)
     return status
 
 
 def groom_status() -> dict:
-    """Return the last scan report and the consolidation job status."""
+    """Return the last scan report and the backlog audit job status."""
     return {
         "scan": _read_json_file(SCAN_REPORT_PATH),
-        "consolidate": consolidate_status(),
+        "audit": groom_job_status(),
     }
-
-
-def start_groom() -> dict:
-    """Run the deterministic scan, then start the consolidation proposal."""
-    scan = None
-    scan_error = None
-    try:
-        scan = scan_backlog()
-    except Exception as exc:  # noqa: BLE001
-        scan_error = str(exc)
-    result = start_consolidation()
-    result["scan"] = scan
-    if scan_error:
-        result["scan_error"] = scan_error
-    return result
-
 
 # --------------------------------------------------------------------------
 # HTTP server
@@ -1329,8 +892,6 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 {"report": report, "path": str(SCAN_REPORT_PATH)},
             )
-        elif path == "/api/consolidate/status":
-            self._send_json(200, consolidate_status())
         elif path == "/api/groom/status":
             self._send_json(200, groom_status())
         elif path == "/api/health":
@@ -1348,15 +909,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {"report": report, "path": str(SCAN_REPORT_PATH)})
             except Exception as exc:  # noqa: BLE001
                 self._send_json(500, {"error": str(exc)})
-            return
-        if path == "/api/consolidate":
-            if not self._action_allowed("consolidate"):
-                return
-            result = start_consolidation()
-            if not result.get("started") and not result.get("running"):
-                self._send_json(409, result)
-                return
-            self._send_json(202 if result.get("started") else 200, result)
             return
         if path == "/api/groom":
             if not self._action_allowed("groom"):
@@ -1516,6 +1068,12 @@ def run_self_tests() -> int:
             kinds
             == [
                 "candidate-link",
+                "missing-archive",
+                "missing-archive",
+                "missing-archive",
+                "missing-archive",
+                "missing-archive",
+                "missing-archive",
                 "missing-task",
                 "resolved-in-open",
                 "stale-def",
@@ -1564,14 +1122,14 @@ def run_self_tests() -> int:
             by_id["DEF-2026-12-01-epsilon-issue"]["link_state"] == "open",
         )
 
-        status = consolidate_status()
-        check("consolidate idle", status.get("state") == "idle" and not status.get("running"))
+        status = groom_job_status()
+        check("groom idle", status.get("state") == "idle" and not status.get("running"))
         groom = groom_status()
         check(
             "groom status",
             groom["scan"] is not None
             and groom["scan"]["summary"] == summary
-            and groom["consolidate"].get("state") == "idle",
+            and groom["audit"].get("state") == "idle",
         )
 
     if failures:

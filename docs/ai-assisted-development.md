@@ -93,6 +93,7 @@ not touching CODEOWNERS paths).
 | `workflow-cartographer` / `workflow-evaluator` | Periodic workflow audit: map every documented role, boundary, invariant, rule, stage, status, and log mapping to code and a self-test, find drift in both directions between this guide and the queue code, and reconcile into the cumulative ledger `docs/workflow/agreed-findings.md`. Read-only for source, tests, specs, baselines, configuration, and queue state. | No |
 | `memory-cartographer` / `memory-evaluator` | Periodic memory audit: map every handle, FFI, transport, result-buffer, conversion, and static allocation to its owner, release paths, and bound; evaluate leaks, unbounded growth, and high-water with one proof status per finding; reconcile into the cumulative ledger `docs/memory/agreed-findings.md`. Read-only for source; measurement is queued, never run. | No |
 | `performance-cartographer` / `performance-evaluator` | Periodic performance audit: map the hot paths and the benchmark protocol, measure report-only with `flex-odbc-perf`, and record only numbers a reproducible machine-tagged run supports. The evaluator is the narrow exception to the read-only audit rule: its only non-read commands are the declared benchmark runs, which write `.local/perf/*.json`; it never edits code or a baseline. | No |
+| `backlog-cartographer` / `backlog-evaluator` | Periodic backlog audit (grooming): map every open deferred item and mechanical scan finding against the code, design, and git history, judge a verdict with Priority, Effort, rationale, and evidence, and reconcile into the cumulative ledger `docs/deferred/backlog-audit.md`. Read-only for source, tests, specs, baselines, scripts, `.claude/`, and `.github/`; the queue is add-only through `scripts/queue-control.ps1 -AddTask`. | No |
 
 Two conventions make the cast work:
 
@@ -120,9 +121,9 @@ the harness model aliases in the user-scope `settings.json`:
 
 | Alias | User setting | Preset | Roles |
 |---|---|---|---|
-| `haiku` | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `deepseek-quick` | the six `*-cartographer` agents, `task-pr-watcher`, `task-coder`, `task-triage`, `task-tester` |
+| `haiku` | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `deepseek-quick` | the seven `*-cartographer` agents, `task-pr-watcher`, `task-coder`, `task-triage`, `task-tester` |
 | `sonnet` | `ANTHROPIC_DEFAULT_SONNET_MODEL` | `deepseek-standard` | `queue-planner`, `task-architect`, `task-reviewer` |
-| `opus` | `ANTHROPIC_DEFAULT_OPUS_MODEL` | `deepseek-max` | `adr-griller`, the six `*-evaluator` agents, reconciliation |
+| `opus` | `ANTHROPIC_DEFAULT_OPUS_MODEL` | `deepseek-max` | `adr-griller`, the seven `*-evaluator` agents, reconciliation |
 | `fable` | `ANTHROPIC_DEFAULT_FABLE_MODEL` | `minimax-m4-review` | `second-family-reviewer` (risky diffs only) |
 
 Each agent's `model:` frontmatter names the alias, not the preset id, so the
@@ -133,7 +134,8 @@ with no `model:` line; every agent in `.claude/agents/` sets one.
 Reconciliation is not an agent: it is stage 3 of each `*-audit` skill, run by
 the main session (the scheduler), which is on the `opus` alias. It reads the
 cartographer's map and the evaluator's findings, runs at most two
-counter-rounds between them, and writes `agreed-findings.md`.
+counter-rounds between them, and writes `agreed-findings.md` (or
+`docs/deferred/backlog-audit.md` for the backlog audit).
 
 Rules:
 
@@ -805,6 +807,7 @@ Run these before merging a workflow change; all must exit 0.
 | Workflow audit (docs to code and code to docs) | the functions in the rows above, plus `Format-LogLine`, `Get-EventLogFields`, `Get-ArchitectBlockReason`, `Add-QueueTaskRecord`, `Get-SafeTaskLogId` | `-SelfTestTooling`, `-SelfTestTriage`, `-SelfTestRepair`, `-SelfTestCheckWait`, `queue-control.ps1 -SelfTest`, `check-audit-deliverable.ps1 -Prefix W -SelfTest` | `docs/workflow/agreed-findings.md`, `docs/queue-lanes.md`, `docs/queue-progress.md`, this guide |
 | Performance audit (hot paths, benchmark protocol, and the cumulative ledger) | `tools/perf`, `scripts/perf.ps1`, `scripts/audit.ps1 -Kind performance` | `cargo test -p flex-odbc-perf`, `check-audit-deliverable.ps1 -Prefix P -SelfTest` | `docs/performance/agreed-findings.md`, `DEVELOPMENT.md` performance benchmark section, ADR 0016 |
 | Memory audit (ownership, release paths, bounds, high-water) | `scripts/audit.ps1 -Kind memory`, `.claude/skills/memory-audit`, `memory-cartographer`, `memory-evaluator` | `check-audit-deliverable.ps1 -Prefix M -SelfTest`, `audit.ps1 -Kind memory -WhatIf` | `docs/memory/agreed-findings.md`, `docs/agent-changes/memory-audit-tool.md`, `docs/memory/memory-map.md` (ignored snapshot) |
+| Backlog audit (grooming, verdicts, Priority/Effort) | `scripts/backlog-audit.ps1`, `scripts/audit.ps1 -Kind backlog`, `.claude/skills/backlog-audit`, `backlog-cartographer`, `backlog-evaluator`, `tools/backlog-dashboard/backlog_scan.py`, `scripts/check-backlog-audit.ps1` | `check-backlog-audit.ps1 -SelfTest`, `backlog_scan.py --self-test`, `backlog-audit.ps1 -WhatIf` | `docs/deferred/backlog-audit.md`, `docs/deferred.md` Grooming section, `docs/queue-lanes.md` backlog audit section |
 | ADR grill (draft, three lenses, one counter-round, notes) | `.claude/skills/adr-grill/SKILL.md`, `.claude/agents/adr-griller.md`, `.claude/rules/adr-process.md`, `scripts/check-adr-grill.ps1` | `check-adr-grill.ps1 -SelfTest` | `docs/adr/0015-0017-grill-notes.md`, this guide section 5.2 |
 | Repo hygiene checks (secrets, export surface, Rust line budget, agent docs, code owners) | `scripts/check-secrets.ps1`, `scripts/check-docs-export-surface.ps1`, `scripts/check-rs-line-budget.ps1`, `scripts/check-agent-docs.ps1`, `.github/CODEOWNERS` | `.\scripts\check-secrets.ps1 -SelfTest`, `.\scripts\check-docs-export-surface.ps1 -SelfTest`, `.\scripts\check-rs-line-budget.ps1 -SelfTest`, `.\scripts\check-agent-docs.ps1 -SelfTest` | `docs/developer/conformance-matrix.md`, this guide section 8 |
 | Fixture freeze | `scripts/check-fixture-freeze.ps1` | `check-fixture-freeze.ps1 -SelfTest` | `docs/queue-lanes.md` fixture freeze section |
