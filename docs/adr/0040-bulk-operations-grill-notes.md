@@ -14,13 +14,14 @@ Three independent read-only reviewers, one per lens:
 - adversarial — attacked the ADR's internal consistency,
   capability/concurrency interaction, bounds, and lifecycle rules.
 
-One counter-round; the architect resolved every challenge. The table numbers
-the challenges G1–G33 across the three lenses (code-impact G1–G8, reference
-G1–G11, adversarial G1–G14).
+One counter-round; the architect resolved every challenge. The original grill
+numbers the challenges G1–G33 across the three lenses (code-impact G1–G8,
+reference G1–G11, adversarial G1–G14); G34 records the 2026-12-24
+implementation amendment.
 
 ## Outcome
 
-33 challenges: 33 resolved, 0 partial, 0 open (G34 records the 2026-12-24
+34 challenges: 34 resolved, 0 partial, 0 open (G34 records the 2026-12-24
 implementation amendment).
 
 ## Challenges
