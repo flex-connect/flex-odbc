@@ -516,10 +516,9 @@ the single-column lane N chain.
 taking the lock, runs one `claude -p` process that follows the queue proposer
 agent brief, validates the proposal the agent prints as its final answer (inside
 one ```json fenced block), and writes the proposal file itself under
-`proposals/`; it prints the proposal path. The brief resolves to
-`.claude/agents/queue-proposer.md` when it exists and otherwise the pre-rename
-`.claude/agents/queue-planner.md`; the script throws before starting `claude -p`
-when neither exists. It may write `proposals/` but never writes `tasks.json`;
+`proposals/`; it prints the proposal path. The brief is
+`.claude/agents/queue-proposer.md`; the script throws before starting `claude -p`
+when it is missing. It may write `proposals/` but never writes `tasks.json`;
 apply the proposal with `scripts/queue-control.ps1 -ApplyProposal`. When the
 agent prints no fenced JSON, the run fails with an error naming the log.
 
@@ -661,11 +660,10 @@ Safety rules:
 - One pass runs at a time. A failed proposer or apply is logged in that pass's
   line, recorded against that lane's cooldown, and retried on a later pass only
   after the cooldown.
-- The feeder's proposer path uses whichever agent brief exists: the proposer
-  resolves `.claude/agents/queue-proposer.md` after the main session applies
-  `docs/agent-changes/queue-proposer-agent.md`, and otherwise the pre-rename
-  `.claude/agents/queue-planner.md`. It fails before starting `claude -p` only
-  when neither brief exists.
+- The feeder's proposer path uses the proposer brief
+  `.claude/agents/queue-proposer.md` (the rename in
+  `docs/agent-changes/queue-proposer-agent.md` is applied). It fails before
+  starting `claude -p` when the brief is missing.
 
 ### Proposals
 

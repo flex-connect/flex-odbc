@@ -25,7 +25,7 @@ Scope and method:
   `.claude/agents/task-tester.md`, `.claude/agents/task-coder.md`,
   `.claude/agents/task-reviewer.md`, `.claude/agents/task-triage.md`,
   `.claude/agents/task-pr-watcher.md`,
-  `.claude/agents/queue-planner.md` (or `queue-proposer.md` where present), and
+  `.claude/agents/queue-proposer.md`, and
   the runner briefs in `scripts/queue-runner.ps1`.
 - Read the implementation and its test suites: `scripts/queue-runner.ps1`,
   `scripts/queue-control.ps1`, `scripts/queue-proposer.ps1`, and the
