@@ -2027,3 +2027,180 @@ Per-scenario outcome:
   library transport (`--library`), so it carries no `dll_sha256`; a future
   direct-DLL release baseline would be a separate baseline (and needs the
   test-trust-roots DLL), not a replacement for this one.
+
+## Bound fetch allocations (P13)
+
+This section covers queued task `perf-p13-bound-fetch-clones`. It is a
+**tooling / performance** change, not an ODBC function capture: there is no
+SQL Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change,
+no baseline JSON, no `PENDING_REPLAY` change, and no change under
+`tools/sqlserver-baseline/` or `test-data/expected/`. It adds no ODBC
+entrypoint, return code, or SQLSTATE, so it has no reference digest and the
+coder fetches no reference page. The governing documents are
+`docs/performance/agreed-findings.md` (P13),
+`.claude/rules/odbc-behavior.md` (`SQLFetch`/block/`SQLSetPos`/bookmarks), and
+this file (the mock phases and release baseline).
+
+### Finding, verified against the current tree
+
+The P13 record (`docs/performance/agreed-findings.md:658-688`) was measured at
+commit `58d3b436`. Its row-clone evidence is stale: `Cursor::advance`
+(`sdk/src/odbc/result_set.rs:705`) already takes the page row with
+`std::mem::take`, `next_rowset` (`:848`) moves `self.current.take()`,
+`install_rowset_current` (`:523`) consumes the row, and the fetch paths move
+the first row rather than cloning it (`fetch_forward_only`
+`sdk/src/odbc/ffi/statement/fetch.rs:1457`, `write_forward_rows` `:1600`,
+`fetch_static` `:2164`, `fetch_static_host_local` `:2326`,
+`fetch_static_remote` `:2397`); those moves landed in #748/#799 and must stay.
+
+The remaining P13 cost is the per-fetch binding `Vec`:
+`Descriptor::bound_columns()` (`sdk/src/odbc/descriptor/mod.rs:1066`) allocates
+a fresh `Vec<(usize, ColumnBinding)>`, and `FetchPlan::new`
+(`sdk/src/odbc/ffi/statement/fetch.rs:58-64`) calls it on every fetch. The
+per-statement scratch already exists: `FetchScratch`
+(`sdk/src/odbc/result_set.rs:2191`) holds reusable outcomes/statuses/marks,
+`handles::Statement::fetch_scratch` (`sdk/src/odbc/handles/statement.rs:833`)
+owns it, `fetch_scratch_snapshot` (`:1096`) exposes it to tests,
+`take_fetch_scratch` (`:1112`) and `restore_fetch_scratch` (`:1122`) take and
+restore it around one fetch, and `FetchScratchGuard`
+(`sdk/src/odbc/ffi/statement/fetch.rs:1382`) restores it on every return path
+including early returns.
+
+### Decision
+
+Reuse one binding `Vec` per statement for the duration of a fetch:
+
+- Add a binding buffer to the existing per-fetch scratch (for example
+  `bindings: Vec<(usize, ColumnBinding)>` on `FetchScratch`, or an equivalent
+  statement-cached buffer taken through `take_fetch_scratch` /
+  `restore_fetch_scratch`), cleared on take and restored by
+  `FetchScratchGuard` on every return path (including errors).
+- Add `Descriptor::bound_columns_into(&mut Vec<(usize, ColumnBinding)>)` (or
+  equivalent) that clears and fills the caller's buffer under the same lock and
+  filter order as `bound_columns()`, and keep `bound_columns()` for callers
+  outside the fetch path (for example the `SQLSetPos` `collect_update_values`
+  and `set_pos_refresh_row` calls at `fetch.rs:416` and `:1159`).
+- Have `FetchPlan::new` fill and borrow the cached slice for the fetch instead
+  of allocating a `Vec` (`FetchPlan` holds `&[(usize, ColumnBinding)]` or an
+  equivalent borrow). The coder may choose the exact mechanism (scratch field
+  or separate statement cache) provided the lifetime keeps the scratch taken
+  for the fetch and the buffer restored by the guard on every path.
+- No behavior changes: the binding list order/content, bookmark binding, bind
+  type, bind offset, `SQL_RD_OFF`, extended-fetch rules, and all write/error
+  results stay byte-identical to today.
+
+**Context.** The checked-in release baseline
+`tools/perf/baselines/mock-release.json` records `mock.scan.bindcol.call`
+p95 4,800 ns, p50 2,100 ns (commit `0ec007dc`, release profile, library
+transport). P10 originally captured 3,200 ns p95 at `11fe615e`; the
+`perf-mock-phases` re-capture moved it to 4,800 ns. The P13 acceptance bound is
+90% of the current release baseline: **4,320 ns** median p95.
+
+### Behavior-preservation contract
+
+None of the following may change. In particular, do not re-introduce a row
+clone while touching the fetch plan; the row move is already in place and must
+stay.
+
+| Behavior | Pinned by |
+| --- | --- |
+| ADR 0010 decision 9: only the rowset's first row is retained for `SQLGetData` | `sdk/src/odbc/result_set.rs` `install_rowset_current`/`next_rowset`/`Cursor::advance`; unit `a_static_rowset_does_not_retain_rows_from_earlier_pages` (`:4464`), `advancing_to_a_new_row_resets_the_get_data_offset` (`:2969`), `replacing_a_page_resets_the_get_data_offset` (`:2979`); `statement_get_data.rs` `get_data_block_rowset_reads_positioned_row`, `get_data_block_rowset_partial_rowset_reads_first_row` |
+| Forward-only fetch path (row moved into `first_row`, no clone) | `statement_fetch.rs` `statement_fetch`, `statement_fetch_cursor_state_without_a_result_set`; `fetch_call_cost.rs` `fetch_call_cost`; unit `a_one_row_fetch_reuses_the_scratch_buffers` (`sdk/src/odbc/ffi/statement/mod.rs:1415`), `a_failed_fetch_still_sets_the_fetch_family` |
+| Static cursor paths (host-local and sidecar) | `statement_static_cursor.rs` `statement_static_cursor`, `static_host_catalog_is_served_locally`, `static_sidecar_catalog_is_served_by_the_sidecar`; unit `a_static_cursor_records_the_snapshot_and_pages_by_absolute_row` (`result_set.rs:4198`), `a_forward_only_cursor_ignores_the_snapshot_fields` (`:4309`), `an_empty_static_fetch_page_echoes_the_requested_start` (`:4254`) |
+| Block fetch (`SQL_ATTR_ROW_ARRAY_SIZE`) and rows-fetched/status outputs | `statement_fetch.rs` rowset attribute cases; unit `rowset_stops_at_end_and_marks_norow` (`result_set.rs:3727`), `rowset_counts_rows_fetched` (`:3740`), `max_rows_caps_a_rowset` (`:3749`), `rowset_return_codes_distinguish_all_errors` (`:3758`), `max_rows_stops_the_cursor_within_a_page` (`:2852`); perf `block_phase_sample_counts` |
+| `SQLSetPos` operations and positioned row reads | `statement_set_pos.rs` (`set_pos_update_then_refresh_reads_new_value`, `set_pos_refresh_preserves_value_and_sets_success`, `set_pos_position_succeeds_without_capability`, `set_pos_update_positions_on_row_and_refreshes_buffered_row`, `set_pos_delete_positions_on_deleted_row`, …) |
+| `SQL_RD_OFF` positions without retrieving data | `statement_fetch.rs` `retrieve_data_off_fetch_single_row`, `retrieve_data_on_default_fetch`, `retrieve_data_off_open_cursor_toggle`, `retrieve_data_off_read_back`, `retrieve_data_off_get_data`; `statement_static_cursor.rs` `retrieve_data_off_fetch_scroll`; `statement_extended_fetch.rs` `retrieve_data_off_extended_fetch`; `statement_get_data.rs` `get_data_block_rowset_retrieve_data_off_reads_positioned_row` |
+| Bookmarks (column 0 binding, fixed/variable, `SQL_FETCH_BOOKMARK`) | `statement_bookmarks.rs` `fixed_bookmarks_roundtrip_through_bind_and_fetch_scroll`, `extended_fetch_takes_the_fixed_bookmark_by_value`, `bookmark_descriptor_record_bind_and_fetch_still_work`, `bookmark_record_zero_data_ptr_written_while_off_does_not_fetch`, `bookmark_null_target_releases_the_binding` |
+| Error paths restore the scratch and keep their return/SQLSTATE | `statement_fetch.rs` `statement_fetch_cursor_state_without_a_result_set`; unit `a_failed_fetch_still_sets_the_fetch_family`; `statement_extended_fetch.rs` `fetch_scroll_function_error_keeps_no_row_number`, `extended_fetch_function_error_keeps_no_row_number`; `statement_get_data.rs` `statement_get_data_rejects_a_mismatched_cell` |
+| `SQLGetData` on the first row after a fetch (block and single-row) | `statement_get_data.rs` `get_data_block_rowset_reads_positioned_row`, `get_data_block_rowset_partial_rowset_reads_first_row`, `get_data_block_rowset_consumed_column_is_no_data`; unit `getdata_is_blocked_while_a_rowset_is_positioned` (`result_set.rs:3789`) |
+| `SQL_ATTR_ROW_NUMBER` | `statement_attributes.rs` `statement_row_number` |
+| `SQLFetchScroll` / `SQLExtendedFetch` | `statement_extended_fetch.rs` (`extended_fetch_warning_group_starts_with_01s01`, `extended_fetch_second_rowset_restarts_row_numbers`, `extended_fetch_large_rowset_groups_retained`, `extended_fetch_twenty_bound_columns_keep_the_row_group`); `statement_static_cursor.rs` |
+| Bind offset and row-wise binding | unit `bind_offset_reads_the_current_value_each_fetch` (`result_set.rs:3808`), `row_wise_element_size_does_not_shift_a_single_row_fetch` (`:3669`) |
+
+### Tests the coder must add or update
+
+**The new binding-reuse guard is the white-box red-first evidence.** The return
+codes, SQLSTATEs, and written buffers are identical before and after, so the
+only red test is white-box: `a_bound_fetch_reuses_the_binding_buffer` observes
+the binding buffer reuse (capacity/address snapshot) that does not exist before
+the change, so it is red before (or does not compile until the snapshot method
+exists) and green after. The existing contract tests are green before and after
+and must stay green; the executable form is the acceptance benchmark plus the
+contract tests and this new guard.
+
+| Test | Kind | Assertion |
+| --- | --- | --- |
+| new: `a_bound_fetch_reuses_the_binding_buffer` (name may follow the module convention) | unit (`sdk/src/odbc/ffi/statement/mod.rs`, next to `a_one_row_fetch_reuses_the_scratch_buffers` at `:1415`) | red before the change and green after (white-box red-first evidence): install a result with at least one bound column, `SQLFetch` twice, snapshot the binding buffer as `(capacity, address)` after each fetch through a statement snapshot like `fetch_scratch_snapshot` (`handles/statement.rs:1096`), and assert both are unchanged (capacity and address reused across fetches); a `SQLFetch` error path still restores the buffer so a later fetch reuses it |
+| existing fetch/getdata/block/static/`SQLSetPos`/bookmark/attribute tests above | integration and unit | unchanged and green before and after the change; must stay green |
+| `mock.scan.bindcol.call` phase | perf | unchanged: still asserts 1,000,000 samples at the default `--scan-rows 1000000` and the P7 scan arithmetic (`p50(mock.scan.bindcol.page100)/100` within 20% of `p50(mock.scan.bindcol.call)`); `tools/perf` is not changed |
+
+Run `cargo test -q -p flex-odbc --lib -- --test-threads=1` and the harness
+binaries `statement_fetch`, `statement_get_data`, `statement_extended_fetch`,
+`statement_static_cursor`, `statement_set_pos`, `statement_bookmarks`,
+`statement_attributes`, `fetch_call_cost` before and after; all stay green.
+
+### Acceptance
+
+From the repository root (PowerShell), after implementation:
+
+```powershell
+cargo test -q -p flex-odbc --lib -- --test-threads=1
+cargo test -q -p flex-odbc-test-harness -- --test-threads=1
+cargo test -q -p flex-odbc-perf -- --test-threads=1
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+.\scripts\gate.ps1
+```
+
+Then three consecutive same-session release runs on the implementation commit
+(machine tag recorded by the report), using the canonical wrapper:
+
+```powershell
+.\scripts\perf.ps1 -Target mock -Profile release -Out target\perf\p13-release-1.json
+.\scripts\perf.ps1 -Target mock -Profile release -Out target\perf\p13-release-2.json
+.\scripts\perf.ps1 -Target mock -Profile release -Out target\perf\p13-release-3.json
+```
+
+or equivalently:
+
+```powershell
+cargo run --locked --release -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/p13-release-1.json
+cargo run --locked --release -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/p13-release-2.json
+cargo run --locked --release -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/p13-release-3.json
+```
+
+Pass: median `mock.scan.bindcol.call` p95 **≤ 4,320 ns** (90% of the checked-in
+release baseline p95 4,800 ns; P10 original 3,200 ns at `11fe615e`), spread
+**≤ 1.1×** (max/min of the three p95 values), and the phase still asserts
+1,000,000 samples and the scan arithmetic. Report all three p95 and p50 values
+against the baseline p95 4,800 ns / p50 2,100 ns and the machine tag; if the
+bound is missed, report and do not loosen the bound.
+
+### Docs and one-PR scope
+
+- `docs/performance/agreed-findings.md`: update the P13 status line/record with
+  the resolved paragraph (measured three-run p95/p50 values, baseline 4,800 /
+  2,100 ns at `0ec007dc` and P10 original 3,200 ns at `11fe615e`, implementation
+  commit, machine tag, verified code evidence, and the new unit test), and
+  update the queue-disposition sentence at `:88-90` which still says P13 is
+  `operator-run` until P10 lands.
+- `docs/test-specs/phase-0/perf-mock.md`: this section (the tester's fixture
+  commit stays docs-only).
+- Code files: `sdk/src/odbc/ffi/statement/fetch.rs`,
+  `sdk/src/odbc/result_set.rs`, `sdk/src/odbc/descriptor/mod.rs`, and
+  `sdk/src/odbc/handles/statement.rs` as needed, plus the new unit test in
+  `sdk/src/odbc/ffi/statement/mod.rs`.
+- No `tools/perf` change, no baseline hand-edit, no `test-data/expected/`
+  change, no `sdk/abi-tests` change, no `.claude/` change, and no
+  `docs/deferred.md` / `docs/deferred/open.md` change.
+
+### Replay plan
+
+- No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline JSON, no
+  `PENDING_REPLAY` change, no `docs/deferred.md` change: there is no captured
+  ODBC behavior in this task and `replay`/`portability` classification does not
+  apply.
+- Classification: the new unit test and every affected test are host-only
+  tooling (`replay: none`, `portability: host`). All run green in their own
+  binary before and after implementation; the acceptance benchmark is the
+  three-run release measurement above. No deviation entry is added.
