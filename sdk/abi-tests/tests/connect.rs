@@ -1771,7 +1771,7 @@ fn end_tran_through_the_dll() {
         );
         assert!(sql_func_exists(&bitmap, SQL_API_SQLENDTRAN));
         let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
-        assert_eq!(set_bits, 66, "the supported-function surface drifted");
+        assert_eq!(set_bits, 67, "the supported-function surface drifted");
 
         let mut array = vec![0u16; SQL_API_ALL_FUNCTIONS_SIZE];
         assert_eq!(
@@ -6321,7 +6321,7 @@ fn browse_connect_get_functions_supported() {
         );
         assert!(sql_func_exists(&bitmap, SQL_API_SQLBROWSECONNECT_ABI));
         let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
-        assert_eq!(set_bits, 66);
+        assert_eq!(set_bits, 67);
 
         let mut array = vec![0u16; SQL_API_ALL_FUNCTIONS_SIZE];
         assert_eq!(
