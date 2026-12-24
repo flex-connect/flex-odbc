@@ -225,7 +225,7 @@ fn statement_bind_col() {
             DECIMAL_QUERY,
             SQL_C_NUMERIC,
             0,
-            hex("04000188130000000000000000000000000000"),
+            hex("26000188130000000000000000000000000000"),
         ),
         (
             GUID_QUERY,

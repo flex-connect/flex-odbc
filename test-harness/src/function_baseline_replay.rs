@@ -629,10 +629,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "capture deviation: SQLSRV32 rejects the SQL_TYPE_TIME parameter target with HYC00; the reference and the host implement the pair (docs/deferred.md)",
     ),
     (
-        "bind_parameter_execute_output_numeric",
-        "capture deviation: SQLSRV32 writes SQL_NUMERIC_STRUCT precision 38 for an integer source while the host writes the digit count 1 (driver-defined precision field, DEF-2026-12-23-sql-c-numeric-output-struct-precision in docs/deferred/open.md)",
-    ),
-    (
         "bind_parameter_execute_output_guid",
         "awaited replay data: the mock and Java sample need the usp_parameter_guid_echo procedure and a SQL_GUID output record before this can replay green",
     ),
@@ -4390,6 +4386,7 @@ mod tests {
             "bind_parameter_execute_integer",
             "bind_parameter_execute_null",
             "bind_parameter_execute_output_binary",
+            "bind_parameter_execute_output_numeric",
             "bind_parameter_execute_output_value",
             "bind_parameter_execute_timestamp",
             "bind_parameter_input_character",

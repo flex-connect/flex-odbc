@@ -331,14 +331,14 @@ fn statement_get_data() {
     );
     assert_eq!(indicator, Some(7));
 
-    // SQL_DECIMAL 5000.00 -> SQL_NUMERIC_STRUCT: precision 4, scale 0, sign 1,
-    // 16-byte little-endian magnitude 5000. The fractional part is discarded
-    // with 01S07.
+    // SQL_DECIMAL 5000.00 -> SQL_NUMERIC_STRUCT: default precision 38, scale 0,
+    // sign 1, 16-byte little-endian magnitude 5000. The fractional part is
+    // discarded with 01S07.
     positioned(stmt, DECIMAL_QUERY);
     let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_NUMERIC, 0);
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(indicator, 19);
-    assert_eq!(bytes, hex("04000188130000000000000000000000000000"));
+    assert_eq!(bytes, hex("26000188130000000000000000000000000000"));
 
     // SQL_BINARY part reads: 2 of 3 bytes with the remaining length, then the
     // last byte. Character rendering is uppercase hexadecimal; a numeric
@@ -399,7 +399,7 @@ fn statement_get_data() {
     assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S07", "text numeric fraction");
     assert_eq!(indicator, 19);
-    assert_eq!(bytes, hex("040001d2040000000000000000000000000000"));
+    assert_eq!(bytes, hex("260001d2040000000000000000000000000000"));
     positioned(stmt, BAD_NUM_TEXT_QUERY);
     assert_eq!(get_data_bytes(stmt, 1, SQL_C_SLONG, 0).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "22018", "invalid numeric text");

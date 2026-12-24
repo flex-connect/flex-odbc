@@ -257,10 +257,10 @@ exactly):
   advertised the capability and the value needs it (or always when advertised);
   emit `unscaled` as the fallback (saturating to the i64 value is forbidden).
 - `to_c.rs` / `numeric.rs`: render 38 digits to text; `SQL_C_NUMERIC` writes
-  `SQL_NUMERIC_STRUCT` with precision = digit count (1..=38), scale = 0,
-  sign byte 1 for non-negative and 0 for negative, and a 16-byte little-endian
-  magnitude (`val[16]`). A whole-part loss is `22003`; a fractional loss is
-  `01S07`.
+  `SQL_NUMERIC_STRUCT` with precision = 38 (the driver default, matching the
+  SQLSRV32 capture), scale = 0, sign byte 1 for non-negative and 0 for
+  negative, and a 16-byte little-endian magnitude (`val[16]`). A whole-part
+  loss is `22003`; a fractional loss is `01S07`.
 - `type_info.rs`: no precision change (already 38); `numeric.rs` bounds use
   38-digit magnitude.
 - The mock parses and emits `unscaled_be`; it advertises `supports_wide_decimal`

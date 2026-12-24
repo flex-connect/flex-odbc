@@ -915,7 +915,8 @@ fn output_parameter_write_back_converts_binary_numeric_and_default() {
     assert_eq!(indicator, 2);
 
     // SQL_C_NUMERIC target: the mock returns integer 41, written as a
-    // 19-byte SQL_NUMERIC_STRUCT (precision 2, scale 0, positive, magnitude 41).
+    // 19-byte SQL_NUMERIC_STRUCT (default precision 38, scale 0, positive,
+    // magnitude 41).
     let mut numeric = [0u8; 19];
     let mut indicator: SQLLEN = 0;
     assert_eq!(
@@ -940,7 +941,7 @@ fn output_parameter_write_back_converts_binary_numeric_and_default() {
         "numeric output: {}",
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
-    assert_eq!(&numeric[..4], &[2, 0, 1, 41]);
+    assert_eq!(&numeric[..4], &[38, 0, 1, 41]);
     assert_eq!(indicator, 19);
 
     // SQL_C_DEFAULT resolves to the bound SQL type's default C type:

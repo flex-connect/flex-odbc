@@ -18,11 +18,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: the reference states the `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS`/`SQL_ALL_TABLE_TYPES` enumeration special semantics without saying whether `SQL_ATTR_METADATA_ID = SQL_TRUE` preserves them, while the identifier rule makes `%`/`_` literal. Flex resolves it as: under `SQL_TRUE`, `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS` (`"%"`) in an identifier argument are literal text (so `SQLTables("%", "", "")` does not enumerate and returns zero rows from the fixture catalog), and `TableType`/`SQL_ALL_TABLE_TYPES` is a value list and stays unaffected; the Power BI schema-level empty-string divergence applies only under `SQL_FALSE`. Documented in `docs/test-specs/phase-5/sql-attributes.md`; the architect may confirm or overturn the resolution.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sql-attr-metadata-id-all-special-values`
 
-### DEF-2026-12-23-sql-c-numeric-output-struct-precision — `SQL_C_NUMERIC` output write-back precision byte differs from SQLSRV32 — open (deviation)
-- Function: SQLBindParameter
-- Needed: decide whether to align the host output precision byte with SQLSRV32 (38) or keep the digit-count convention; `bind_parameter_execute_output_numeric` stays `PENDING_REPLAY` until then.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sql-c-numeric-output-struct-precision`
-
 ### DEF-2026-12-23-sqlfetch-bound-interval-ard-precision — SQLFetch bound-column interval conversion ignores the ARD precision overrides — open
 - Function: SQLFetch, SQLBindCol
 - Needed: use the ARD `SQL_DESC_DATETIME_INTERVAL_PRECISION`/`SQL_DESC_PRECISION` overrides for bound-column interval conversion; `SQLFetch`/`SQLBindCol` currently uses the defaults 2/6, while the `SQLGetData` `SQL_ARD_TYPE`/`SQL_C_DEFAULT` path honors them.
@@ -87,11 +82,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: cross-cutting
 - Needed: the GH-runner-only real-TLS tier already recorded (2026-12-07, 2026-12-08) adds…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-end-to-end-30x-no-resend-over-a-real-htt`
-
-### DEF-2026-12-15-sqlsrv32-rejects-the-sql-type-date-sql-t — SQLSRV32 rejects the SQL_TYPE_DATE/SQL_… — open (capture limitation)
-- Function: SQLBindParameter
-- Needed: open as a documented capture limitation.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-sqlsrv32-rejects-the-sql-type-date-sql-t`
 
 ### DEF-2026-12-15-sqlgetdescrec-rejects-populated-implicit — SQLGetDescRec rejects populated implici… — capture deviation
 - Function: SQLGetDescRec
