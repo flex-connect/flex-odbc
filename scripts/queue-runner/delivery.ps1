@@ -731,6 +731,18 @@ function Test-CommitUpstreamSubsumed([string]$Commit) {
                 $found = $false
                 foreach ($mainLine in $mainLines) {
                     if ($mainLine.StartsWith($line, [System.StringComparison]::Ordinal)) { $found = $true; break }
+                    # An upstream rewrite of the same row can shorten the line
+                    # the commit edited (for example, main removed a trailing
+                    # column). Accept a substantial main line that is a prefix
+                    # of both the removed and the added line; requiring the
+                    # removed-line prefix ties it to the row this commit edits
+                    # instead of any unrelated main line that merely prefixes
+                    # an added line.
+                    if ($mainLine.Length -ge 24 -and
+                        $line.StartsWith($mainLine, [System.StringComparison]::Ordinal) -and
+                        @($removed | Where-Object { $_.StartsWith($mainLine, [System.StringComparison]::Ordinal) }).Count -gt 0) {
+                        $found = $true; break
+                    }
                 }
                 if (-not $found) { return $false }
             }

@@ -2251,6 +2251,66 @@ function Invoke-ToolingSelfTests {
         $subsumedShortPrefix = ((& git -C $subsumedRepo rev-parse HEAD) | Select-Object -First 1).Trim()
         Assert-TlTrue (-not (Test-CommitUpstreamSubsumed $subsumedShortPrefix)) 'replay-upstream-subsumed' 'a short prefix line is not upstream-subsumed'
 
+        # An upstream rewrite that trims a trailing column from the same row is
+        # subsumed: main keeps a substantial prefix of both the removed and the
+        # added line. A main line that prefixes only the added line (the removed
+        # line is unrelated) is not evidence the commit landed upstream.
+        $rowUpstream = @(
+            '# Deferred work',
+            '',
+            '| Month | Archive |',
+            '|---|---|',
+            '| 2026-12 | `docs/deferred/archive/2026-12.md` |'
+        ) -join "`n"
+        Set-Content -LiteralPath (Join-Path $subsumedOther 'docs/deferred.md') -Value $rowUpstream -Encoding utf8
+        & git -C $subsumedOther add -- 'docs/deferred.md'
+        & git -C $subsumedOther commit -q -m 'Docs: drop the archive index Items column'
+        & git -C $subsumedOther push --quiet origin main
+        Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git push main row rewrite failed'
+        & git -C $subsumedRepo fetch --quiet origin
+        Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git fetch origin (row rewrite) failed'
+
+        $rowOriginal = @(
+            '# Deferred work',
+            '',
+            '| Month | Archive | Items |',
+            '|---|---|---|',
+            '| 2026-12 | `docs/deferred/archive/2026-12.md` | 393 |'
+        ) -join "`n"
+        $rowEdited = @(
+            '# Deferred work',
+            '',
+            '| Month | Archive | Items |',
+            '|---|---|---|',
+            '| 2026-12 | `docs/deferred/archive/2026-12.md` | 392 |'
+        ) -join "`n"
+        & git -C $subsumedRepo checkout -q -B feat/rewritten-row $subsumedOriginalMain
+        Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git checkout -B feat/rewritten-row failed'
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/deferred.md') -Value $rowOriginal -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/deferred.md'
+        & git -C $subsumedRepo commit -q -m 'index base'
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/deferred.md') -Value $rowEdited -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/deferred.md'
+        & git -C $subsumedRepo commit -q -m 'docs(deferred): keep the pinned 2026-12 archive index count at 392'
+        $rowCommit = ((& git -C $subsumedRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $script:RepoRoot = $subsumedRepo
+        Assert-TlTrue (Test-CommitUpstreamSubsumed $rowCommit) 'replay-upstream-subsumed' 'an upstream rewrite trimming the edited row is upstream-subsumed'
+        $rowMissing = @(Get-MissingReplayCommits -ReviewedCommits @([pscustomobject]@{ Sha = $rowCommit; Subject = 'docs(deferred): keep the pinned 2026-12 archive index count at 392' }) -Replayed @('fixture commit'))
+        Assert-TlEqual $rowMissing.Count 0 'replay-upstream-subsumed' ("the rewritten-row commit is not reported missing; got: $($rowMissing -join '; ')")
+
+        & git -C $subsumedRepo checkout -q -B feat/unrelated-prefix $subsumedOriginalMain
+        Assert-TlEqual $LASTEXITCODE 0 'replay-upstream-subsumed' 'git checkout -B feat/unrelated-prefix failed'
+        $unrelatedDoc = @(
+            '# Deferred',
+            '- Task: old-task',
+            '- Needed: raise or redesign the record cap if a real application needs every per-row detail (follow-up) extra'
+        ) -join "`n"
+        Set-Content -LiteralPath (Join-Path $subsumedRepo 'docs/deferred/open.md') -Value $unrelatedDoc -Encoding utf8
+        & git -C $subsumedRepo add -- 'docs/deferred/open.md'
+        & git -C $subsumedRepo commit -q -m 'unrelated prefix commit'
+        $unrelatedPrefix = ((& git -C $subsumedRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-TlTrue (-not (Test-CommitUpstreamSubsumed $unrelatedPrefix)) 'replay-upstream-subsumed' 'a main line prefixing only the added line is not upstream-subsumed'
+
         # A merge commit whose first-parent diff is main's change is not
         # upstream-subsumed.
         & git -C $subsumedRepo checkout -q -B merge-side $subsumedOriginalMain
