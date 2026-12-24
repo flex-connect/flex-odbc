@@ -4831,21 +4831,23 @@ impl MockState {
                         );
                     }
 
-                    // Auth modes validate the received material and, when
-                    // present, it is authoritative (ADR 0009 decision 3).
-                    if is_auth_mode(&mode) && mode != "auth-none" {
-                        if let Some(material) = &connect.auth {
-                            match validate_auth(material) {
-                                Err(message) => operation(
-                                    request_id,
-                                    false,
-                                    "HY000",
-                                    &message,
-                                    connect.connection_id,
-                                    None,
-                                ),
-                                Ok(kind) => {
-                                    record_auth(material);
+                    // Every mode validates and records received material. In
+                    // auth modes it is authoritative (ADR 0009 decision 3);
+                    // the default and other non-auth modes keep their existing
+                    // connect behavior after recording it.
+                    if let Some(material) = &connect.auth {
+                        match validate_auth(material) {
+                            Err(message) => operation(
+                                request_id,
+                                false,
+                                "HY000",
+                                &message,
+                                connect.connection_id,
+                                None,
+                            ),
+                            Ok(kind) => {
+                                record_auth(material);
+                                if is_auth_mode(&mode) && mode != "auth-none" {
                                     let reject = env_var("MOCK_SIDECAR_AUTH_REJECT_FAMILY")
                                         .unwrap_or_else(|| "*".to_owned());
                                     let outcome = match kind {
@@ -5020,10 +5022,10 @@ impl MockState {
                                             None,
                                         )
                                     }
+                                } else {
+                                    legacy_connect(request_id, &connect, &mode, &mut session)
                                 }
                             }
-                        } else {
-                            legacy_connect(request_id, &connect, &mode, &mut session)
                         }
                     } else {
                         legacy_connect(request_id, &connect, &mode, &mut session)

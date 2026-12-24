@@ -12,6 +12,7 @@ pub(crate) fn is_refresh_mode(mode: &str) -> bool {
 /// The hello capability bits each auth mode advertises (README auth modes).
 pub(crate) fn auth_bits(mode: &str) -> (bool, bool) {
     match mode {
+        "auth-none" => (false, false),
         "auth-material-only" => (true, false),
         "auth-config-only" => (false, true),
         "auth-both"
@@ -23,7 +24,11 @@ pub(crate) fn auth_bits(mode: &str) -> (bool, bool) {
         | "auth-record"
         | "auth-reject-no-refresh" => (true, true),
         mode if is_refresh_mode(mode) => (true, true),
-        _ => (false, false),
+        mode if is_auth_mode(mode) => (true, true),
+        // Every non-auth mode advertises material only; `auth-none` above is
+        // the no-bits mode. Certificate and integrated bits still require an
+        // `auth-*` mode in the hello handler.
+        _ => (true, false),
     }
 }
 

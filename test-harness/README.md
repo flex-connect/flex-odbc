@@ -58,7 +58,7 @@ verbatim and are never logged.
 
 | Family | Connection-string keys | Required sidecar capability |
 | --- | --- | --- |
-| Basic | `UID` + `PWD` | none |
+| Basic | `UID` + `PWD` | `supports_auth_material` |
 | UID-only | `UID` | none |
 | Anonymous | none | none |
 | Bearer | `AccessToken` | `supports_auth_material` |
