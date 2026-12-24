@@ -657,20 +657,23 @@ change the no-live expectation of these scenarios:
 - `fetch_scroll_rows_fetched_zero_no_data` — SQLSRV32 leaves the rows-fetched
   buffer at 2 on `SQL_NO_DATA`; the reference says 0.
 
-### PENDING_REPLAY: until the Phase 9 implementation
+### Replayed green after the Phase 9 implementation (golden set)
 
-The capture agrees with flex; the host does not implement the behavior yet
-(no-live sidecar expectations; unchanged by ADR 0041):
+The capture agrees with flex and the Phase 9 implementation has landed; these
+scenarios are in the expected replayable set (no-live sidecar expectations;
+unchanged by ADR 0041):
 
-- `set_cursor_type_static` — the host substitutes the static type with
-  forward-only and returns `01S02` today.
-- `set_cursor_sensitivity_insensitive` — the host returns `HYC00` today; the
-  capture reads back type 3 and concurrency 1, which flex also produces.
+- `set_cursor_type_static` — the host accepts `SQL_CURSOR_STATIC` with static
+  support and reads the type back; the capture agrees.
+- `set_cursor_sensitivity_insensitive` — the host accepts
+  `SQL_SENSITIVITY_INSENSITIVE` with static support and implies the static
+  type (the scenario starts from the default read-only concurrency), and reads
+  back type 3 and concurrency 1; the capture agrees.
 - `set_concurrency_read_only` — the host reads the implied sensitivity back as
-  0 today; the capture reads 1, which flex also produces.
+  1 (`SQL_INSENSITIVE`); the capture agrees.
 - `set_keyset_size_positive`, `set_keyset_size_zero` — `SQL_ATTR_KEYSET_SIZE`
-  is not implemented in the host yet (`HYC00`/`HY092`); the capture accepts 0,
-  substitutes a positive size with `01S02`, and reads back 0.
+  is host-owned: 0 is accepted and a positive value substitutes the effective
+  0 with `01S02`, reading back 0; the capture agrees.
 
 ### Replayed green today (golden set)
 
@@ -2007,24 +2010,20 @@ the flex mask values are pinned by the SDK test.
 ### Replay plan
 
 - `DriverApi` methods needed: none new. The replay runner's `SQLGetDiagField`
-  arm needs a `SQL_DIAG_CURSOR_ROW_COUNT` identifier that reads the SQLLEN
-  value (the coder adds it with the implementation).
+  arm maps `SQL_DIAG_CURSOR_ROW_COUNT` to a read of the SQLLEN value.
 - Replay test location and scenario filter: `test-harness/tests/function_baseline_replay.rs`
-  over `test-data/expected/function-baselines.json`; the new SDK tests are in
+  over `test-data/expected/function-baselines.json`; the SDK tests are in
   `test-harness/tests/statement_diag_cursor_row_count.rs`.
-- `PENDING_REPLAY` entries this spec adds:
+- `PENDING_REPLAY` entries: none. The Phase 9 implementation has landed and all
+  six scenarios are in the expected replayable set:
   `diag_cursor_row_count_static_exec_direct`,
   `diag_cursor_row_count_static_execute`,
   `diag_cursor_row_count_forward_only`,
-  `diag_cursor_row_count_before_execute`, and
-  `diag_cursor_row_count_after_close` — "until the Phase 9 implementation:
-  SQL_DIAG_CURSOR_ROW_COUNT is not implemented, so SQLGetDiagField returns
-  SQL_ERROR". The coder removes all five and adds them to the golden set when
-  the field and the replay identifier mapping land.
-- Golden set: `get_info_cursor_attributes2_crc_bits` replays green today
-  (return-only match) and is added to the expected replayable set.
-- `REQUIRED_SCENARIOS` gains the six new names; `function-baselines.json`
-  gains the six captured records.
+  `diag_cursor_row_count_before_execute`,
+  `diag_cursor_row_count_after_close`, and
+  `get_info_cursor_attributes2_crc_bits` (return-only match).
+- `REQUIRED_SCENARIOS` includes the six names; `function-baselines.json`
+  includes the six captured records.
 - Assertions: `step_matches` compares the captured return and, for the five
   diagnostic scenarios, the `result.value`; the SDK tests assert the values
   directly.

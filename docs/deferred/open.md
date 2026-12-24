@@ -118,16 +118,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: no host change is implied. The scenario is `flex/dm`: the Driver Manager owns o…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-sqlparamdata-with-a-null-valueptrptr-pag`
 
-### DEF-2026-12-12-sqlsetpos-on-an-unpositioned-forward-onl — SQLSetPos on an unpositioned forward-on… — accepted deviation
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: no code change. `docs/developer/conformance-matrix.md` notes the observed precedence in t…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-sqlsetpos-on-an-unpositioned-forward-onl`
-
-### DEF-2026-12-12-bookmark-capture-deviations-column-0-sho — Bookmark capture deviations: column 0, … — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: nothing for the host's design; flex follows the reference and decision 12. The …
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-bookmark-capture-deviations-column-0-sho`
-
 ### DEF-2026-12-11-csv-samples-route-integratedauth-but-do — CSV samples route `IntegratedAuth` but … — open (by design)
 - Function: docs
 - Needed: none for the host contract. A real Windows-auth backend is deployment/backend w…
@@ -143,36 +133,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: none for the host. The DM tier accepts `01004` or no record and prints a `NOTE`…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-the-dm-posts-no-01004-for-a-truncated-sq`
 
-### DEF-2026-12-08-sqlsrv32-s-default-cursor-sensitivity-is — SQLSRV32's default cursor sensitivity i… — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: nothing; the host behavior is correct and the scenario stays in `PENDING_REPLAY…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-sqlsrv32-s-default-cursor-sensitivity-is`
-
-### DEF-2026-12-08-sqlsrv32-leaves-the-rows-fetched-count-a — SQLSRV32 leaves the rows-fetched count … — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: nothing; the capture is the documented deviation and the scenario is a permanen…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-sqlsrv32-leaves-the-rows-fetched-count-a`
-
-### DEF-2026-12-08-sqlsrv32-accepts-native-keyset-dynamic-c — SQLSRV32 accepts native keyset/dynamic … — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: the keyset/dynamic and updatable-cursor designs recorded above.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-sqlsrv32-accepts-native-keyset-dynamic-c`
-
-### DEF-2026-12-08-sqlsrv32-keeps-sql-rowset-size-separate — SQLSRV32 keeps `SQL_ROWSET_SIZE` separa… — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: nothing for the ADR model; the capture is the documented deviation.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-sqlsrv32-keeps-sql-rowset-size-separate`
-
-### DEF-2026-12-08-sqlextendedfetch-does-not-alias-sql-attr — `SQLExtendedFetch` does not alias `SQL_… — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: nothing for the ADR model; the capture is the documented deviation.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-sqlextendedfetch-does-not-alias-sql-attr`
-
-### DEF-2026-12-08-sqlsrv32-applies-the-bind-offset-on-sqle — SQLSRV32 applies the bind offset on `SQ… — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: nothing; flex follows the reference.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-sqlsrv32-applies-the-bind-offset-on-sqle`
-
 ### DEF-2026-12-07-vendor-oauth2-presets-are-not-built-into — Vendor OAuth2 presets are not built int… — open
 - Function: security
 - Needed: add vendor presets only if a sidecar cannot supply the metadata; they are non-s…
@@ -182,11 +142,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: security
 - Needed: a later ADR per remaining grant if a target data source requires it.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-oauth2-grants-beyond-code-pkce-client-cr`
-
-### DEF-2026-12-07-the-literal-sqlsetstmtoption-sqlsetscrol — The literal `SQLSetStmtOption`/`SQLSetS… — open
-- Function: SQLFetchScroll, SQLExtendedFetch
-- Needed: only if a direct-FFI 2.x caller needs the literal entrypoints; the mapped path …
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-the-literal-sqlsetstmtoption-sqlsetscrol`
 
 ### DEF-2026-12-05-multibyte-ansi-cursor-name-truncation-is — Multibyte ANSI cursor-name truncation i… — open (capture blocked on a DBCS client)
 - Function: SQLGetCursorName
