@@ -103,7 +103,7 @@ deviation (see "Host behavior implied" and "Conflicts / pending").
 All scenarios are Phase 1 and are matched only on their `role: "assert"` steps.
 Setup steps (`alloc_env`, `set_env_attr`, `alloc_dbc`, `connect`, `alloc_stmt`)
 are skipped by the matcher; the SQL Server `connect` warning records are not
-asserted. Appended after `describe_col_double`.
+asserted. Appended after `describe_col_time`.
 
 Existing (Phase 0a), reused by this spec:
 
@@ -155,12 +155,16 @@ Added by this follow-up fixture commit (task
   expected-outcomes note below. Never replayed until the coder implements the
   policy and the replay runner maps the null-output call.
 
-The prepared state is covered by two Phase 0 `SQLPrepare` fixture scenarios,
-both golden: `num_result_cols_after_prepare` (flex/portable:
+The prepared state is covered by three Phase 0 `SQLPrepare` fixture scenarios,
+all golden: `num_result_cols_after_prepare` (flex/portable:
 `SQLPrepare("select customer_id, name from customers order by customer_id")`
-then `SQLNumResultCols` -> `SQL_SUCCESS`, columnCount 2) and
+then `SQLNumResultCols` -> `SQL_SUCCESS`, columnCount 2),
 `num_result_cols_after_prepare_non_query` (flex/portable: `SQLPrepare("")` then
-`SQLNumResultCols` -> `SQL_SUCCESS`, columnCount 0).
+`SQLNumResultCols` -> `SQL_SUCCESS`, columnCount 0), and
+`num_result_cols_after_execute_close` (flex/portable: prepare the two-column
+select, `SQLExecute`, `SQLCloseCursor`, then `SQLNumResultCols` ->
+`SQL_SUCCESS`, columnCount 2, because closing an executed prepared statement's
+cursor restores the prepared IRD).
 
 A stale-after-free handle was not added as a separate scenario: it is the same
 Driver-Manager screen as the null handle and would duplicate a pure-`dm` path;
@@ -183,6 +187,10 @@ From `test-data/expected/function-baselines.json`. `—` means no SQLSTATE and n
 | `num_result_cols_after_prepare` | `num_result_cols` | `SQLNumResultCols(stmt)` | `SQL_SUCCESS` | — | 2 | return, result |
 | `num_result_cols_after_prepare_non_query` | `prepare` | `SQLPrepare(stmt, "")` | `SQL_SUCCESS` | — | — | return |
 | `num_result_cols_after_prepare_non_query` | `num_result_cols` | `SQLNumResultCols(stmt)` | `SQL_SUCCESS` | — | 0 | return, result |
+| `num_result_cols_after_execute_close` | `prepare` | `SQLPrepare(stmt, "select customer_id, name from customers order by customer_id")` | `SQL_SUCCESS` | — | — | return |
+| `num_result_cols_after_execute_close` | `execute` | `SQLExecute(stmt)` | `SQL_SUCCESS` | — | — | return, sql_state |
+| `num_result_cols_after_execute_close` | `close_cursor` | `SQLCloseCursor(stmt)` | `SQL_SUCCESS` | — | — | return, sql_state |
+| `num_result_cols_after_execute_close` | `num_result_cols` | `SQLNumResultCols(stmt)` after close | `SQL_SUCCESS` | — | 2 | return, result |
 | `num_result_cols_after_non_query` | `exec_direct` | `SQLExecDirect(stmt, "update customers set name = name where customer_id <= 2")` | `SQL_SUCCESS` | — | — | return |
 | `num_result_cols_after_non_query` | `num_result_cols` | `SQLNumResultCols(stmt)` | `SQL_SUCCESS` | — | 0 | return, result |
 | `num_result_cols_after_failed_execute` | `exec_direct` | `SQLExecDirect(stmt, "select * from missing_table /* FAIL */")` | `SQL_ERROR` | `42S02` (recorded, not matched) | — | return |
@@ -282,7 +290,7 @@ sidecar and holds no object lock across I/O.
 - `DriverApi` and replay arm: `DriverApi::num_result_cols(stmt: SQLHSTMT) ->
   (SQLRETURN, SQLSMALLINT)` and the `SQLNumResultCols` arm in
   `test-harness/src/function_baseline_replay.rs::execute_step` already exist
-  and replay the eight golden scenarios. The arm reads the `handle` argument
+  and replay the eleven pre-existing golden scenarios. The arm reads the `handle` argument
   through `ReplayState::handle` (`"stmt"`) and produces
   `result = {"columnCount": n}` only when the return is `SQL_SUCCESS` or
   `SQL_SUCCESS_WITH_INFO`, mirroring the `SQLGetData` arm's success-gated
@@ -304,7 +312,7 @@ sidecar and holds no object lock across I/O.
   the replay runner needs a null-output SQLNumResultCols call". It is flex /
   portable, so it must be replayed; until the coder implements the HY009
   policy and the replay runner gains the null-output method/branch it stays in
-  `PENDING_REPLAY` and is expected to fail replay. The eight pre-existing
+  `PENDING_REPLAY` and is expected to fail replay. The eleven pre-existing
   flex/portable `num_result_cols_*` scenarios are already in the golden pin
   (`replayable_scenarios_are_the_expected_set`) and replay green against the
   mock; `SQLNumResultCols` is in `SUPPORTED_CALLS`. The coder moves
@@ -312,7 +320,7 @@ sidecar and holds no object lock across I/O.
   golden pin once the policy and replay call land; the golden set is unchanged
   in this fixture commit.
 - Mock dependencies (implementation-commit harness work, not fixture work):
-  the mock already covers the eight golden scenarios. It handles
+  the mock already covers the eleven golden scenarios. It handles
   `update customers set name = name where customer_id <= 2` as an affected row
   count (`DmlReply::Affected(2)`), returns both columns for
   `select customer_id, name from customers order by customer_id`, handles the
@@ -348,6 +356,7 @@ Per-scenario outcome:
 | `num_result_cols_before_execute` | flex / portable | golden (replayed green): a never-executed statement is `HY010`. |
 | `num_result_cols_after_prepare` | flex / portable | golden (replayed green): a prepared select reports count 2. |
 | `num_result_cols_after_prepare_non_query` | flex / portable | golden (replayed green): a prepared non-query reports count 0. |
+| `num_result_cols_after_execute_close` | flex / portable | golden (replayed green): closing an executed prepared statement's cursor restores the prepared IRD, so the count is 2. |
 | `num_result_cols_after_non_query` | flex / portable | golden (replayed green): the host reports 0 for the non-query (`update customers set name = name where customer_id <= 2`). |
 | `num_result_cols_after_failed_execute` | flex / portable | golden (replayed green): a failed execute leaves the statement unexecuted (`HY010`). |
 | `num_result_cols_after_close_cursor` | flex / portable | golden (replayed green): pre-close count 1, post-close `HY010`. |
@@ -392,7 +401,7 @@ Per-scenario outcome:
 - **Modify the mock only for the null-output call.** The mock already handles
   the non-query (`update customers set name = name where customer_id <= 2` as
   `DmlReply::Affected(2)`, count 0), the two-column select, the aggregate, the
-  `FAIL` marker, and the one-column select, so the eight golden scenarios
+  `FAIL` marker, and the one-column select, so the eleven golden scenarios
   replay green. The only new replay work is the null-output `SQLNumResultCols`
   call for `num_result_cols_null_output_direct`.
 - **No timeout/cancel test.** `SQLNumResultCols` reads host-local metadata and
