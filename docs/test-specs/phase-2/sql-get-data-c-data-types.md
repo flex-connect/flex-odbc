@@ -728,10 +728,11 @@ Applicable rules (from the pages above and the SQLGetData digest):
   `VARCHAR` → `SQL_C_CHAR`, `WVARCHAR` → `SQL_C_WCHAR`, `BINARY` →
   `SQL_C_BINARY`, `TYPE_TIMESTAMP` → `SQL_C_TYPE_TIMESTAMP`, `GUID` →
   `SQL_C_GUID`, and an interval type → the matching interval C type.
-- `SQL_NUMERIC_STRUCT` is 19 bytes: precision (1, driver-defined), signed scale
-  (1), sign (1: 1 positive, 0 negative), and a 16-byte little-endian scaled
-  integer. A target that does not specify a scale uses 0, so a source fraction
-  truncates (`01S07`); a value whose whole part does not fit is `22003`.
+- `SQL_NUMERIC_STRUCT` is 19 bytes: precision (1, driver-defined; this driver
+  writes the default 38), signed scale (1), sign (1: 1 positive, 0 negative),
+  and a 16-byte little-endian scaled integer. A target that does not specify a
+  scale uses 0, so a source fraction truncates (`01S07`); a value whose whole
+  part does not fit is `22003`.
 - `SQL_C_BINARY` is variable length: at most `BufferLength` bytes, no NUL
   terminator, right truncation `01004` with the available length in the
   indicator. Binary data converted to a character target renders as uppercase
@@ -856,7 +857,8 @@ Captured values are from `test-data/expected/function-baselines.json` (31 new
 scenarios). `hex` is the raw C value in native little-endian byte order; the
 repositioning `close_cursor`/`exec_direct`/`fetch` steps are `SQL_SUCCESS` and
 are omitted. A `SQL_C_NUMERIC` result reports `scale`, `sign`, and the 16-byte
-`val`; the precision byte is driver-defined and not matched.
+`val`; the precision byte is driver-defined and not matched (SQLSRV32 writes
+38; the driver default is 38).
 
 | Scenario | Call | Return | SQLSTATE | Result |
 |---|---|---|---|---|
@@ -931,7 +933,7 @@ HOUR_TO_MINUTE 11, HOUR_TO_SECOND 12, MINUTE_TO_SECOND 13):
   `SQL_C_INTERVAL_*` symbols; `KNOWN_TARGET_TYPES` lists them; an unknown
   `SQL_C(n)` parses as a bare identifier for the DM scenario.
   `get_data_result`/`bound_value_result` report the captured shapes:
-  `SQL_C_NUMERIC` → `{indicator, scale, sign, val}` (precision omitted);
+  `SQL_C_NUMERIC` → `{indicator, scale, sign, val}` (precision omitted; SQLSRV32 writes 38 and the driver default is 38);
   `SQL_C_BINARY`/`SQL_C_DEFAULT` → `{indicator, hex}` with the indicator-bounded
   leading bytes; the other fixed targets keep the full-buffer `hex`.
 - `REQUIRED_SCENARIOS` in `test-harness/src/function_baselines.rs` gains the 31
@@ -1116,15 +1118,16 @@ The page's code sample then sets `SQL_DESC_TYPE` to `SQL_C_NUMERIC`,
 `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, and `SQL_DESC_DATA_PTR` through
 `SQLSetDescField`, with the comment "special processing required for NUMERIC
 to get right scale & precision". `SQLGetData` supplies no target precision or
-scale, so the host writes the source's digit count and scale 0.
+scale, so the host writes the driver default precision 38 and scale 0.
 
 Applicable argument rules (from the table, its footnotes, and the SQLGetData
 digest above): `SQL_C_NUMERIC` is in the table's integer-target row;
 `BufferLength` is ignored for it; the indicator is the size of the C data type
 (`SQL_NUMERIC_STRUCT`, 19 bytes); untruncated data is n/a, a discarded fraction
 is `01S07`, and loss of whole digits is `22003`. The struct layout is the one
-already digested above: precision (1, driver-defined), signed scale (1), sign
-(1: 1 positive, 0 negative), and a 16-byte little-endian scaled integer. A
+already digested above: precision (1, driver-defined; the driver writes 38),
+signed scale (1), sign (1: 1 positive, 0 negative), and a 16-byte little-endian
+scaled integer. A
 character source that is not a valid numeric literal is `22018` (SQLGetData
 digest).
 
@@ -1148,7 +1151,7 @@ values.
    current character path: optional `+`/`-`, digits with an optional decimal
    point, and an optional decimal exponent. Only the magnitude width changes.
 3. **Success shape.** A successful conversion returns exactly 19 bytes:
-   precision byte = the decimal digit count of the magnitude (1 for zero),
+   precision byte = 38 (the driver default, matching the SQLSRV32 capture),
    signed scale byte 0 (SQLGetData supplies no target scale), sign byte 1 for
    non-negative and 0 for negative, and bytes 3..19 =
    `magnitude.to_le_bytes()`.
@@ -1161,9 +1164,9 @@ values.
 5. **Invalid text.** Non-numeric text stays SQL_ERROR/`22018`.
 6. **Fraction.** The target scale is 0, so a discarded fraction returns the
    whole part with warning `01S07` (SQL_SUCCESS_WITH_INFO): `"1234.56"` →
-   magnitude 1234, precision 4, sign 1, scale 0, warning `01S07`.
+   magnitude 1234, precision 38, sign 1, scale 0, warning `01S07`.
 7. **Sign.** A negative value keeps the magnitude and sets the sign byte to 0:
-   `"-1234.56"` → magnitude 1234, precision 4, sign 0, scale 0, warning
+   `"-1234.56"` → magnitude 1234, precision 38, sign 0, scale 0, warning
    `01S07`.
 8. **Scope guard.** The `i64`-bounded exact-decimal path stays for the integer
    targets (`SQL_C_STINYINT` … `SQL_C_UBIGINT`) and the approximate targets
@@ -1181,12 +1184,12 @@ scale byte is 0 always, and sign is byte 2.
 
 | Unit test | Input | Expected |
 |---|---|---|
-| `character_text_to_numeric_struct_keeps_full_precision` | `"1234567890123456789"` (19 digits) | SQL_SUCCESS; precision 19, sign 1, `val` = 1234567890123456789 |
-| same | `"12345678901234567890"` (20 digits) | SQL_SUCCESS; precision 20, sign 1, `val` = 12345678901234567890 |
+| `character_text_to_numeric_struct_keeps_full_precision` | `"1234567890123456789"` (19 digits) | SQL_SUCCESS; precision 38, sign 1, `val` = 1234567890123456789 |
+| same | `"12345678901234567890"` (20 digits) | SQL_SUCCESS; precision 38, sign 1, `val` = 12345678901234567890 |
 | same | `"99999999999999999999999999999999999999"` (`10^38 - 1`, 38 digits) | SQL_SUCCESS; precision 38, sign 1, `val` = 10^38 - 1 |
-| same | `"0"` | SQL_SUCCESS; precision 1, sign 1, `val` = 0 |
-| same | `"1234.56"` | SQL_SUCCESS_WITH_INFO/`01S07`; precision 4, sign 1, `val` = 1234 |
-| same | `"-1234.56"` | SQL_SUCCESS_WITH_INFO/`01S07`; precision 4, sign 0, `val` = 1234 |
+| same | `"0"` | SQL_SUCCESS; precision 38, sign 1, `val` = 0 |
+| same | `"1234.56"` | SQL_SUCCESS_WITH_INFO/`01S07`; precision 38, sign 1, `val` = 1234 |
+| same | `"-1234.56"` | SQL_SUCCESS_WITH_INFO/`01S07`; precision 38, sign 0, `val` = 1234 |
 | `character_text_to_numeric_struct_rejects_more_than_38_digits` | `"100000000000000000000000000000000000000"` (`10^38`, 39 digits) | SQL_ERROR/`22003`; no output |
 | same or existing invalid-text test | `"12x"`, `""` | SQL_ERROR/`22018`; no output |
 | existing `character_numeric_text_parses_to_each_target` | `"1234.56"` → `SQL_C_SLONG`; → `SQL_C_STINYINT`; `"12x"` → `SQL_C_SLONG` | unchanged: 1234 + `01S07`; `22003`; `22018` |

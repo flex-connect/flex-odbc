@@ -2314,8 +2314,9 @@ host processes `output_parameters` in ascending `number` order:
   and `SQL_SUCCESS_WITH_INFO` for `01004`/`01S07`; the reply's result and page
   are still installed for a warning. An output conversion into a fixed target
   writes exactly the C type's size; `SQL_C_NUMERIC` writes the 19-byte
-  `SQL_NUMERIC_STRUCT`, `SQL_C_GUID` the 16-byte `SQLGUID`, and an interval C
-  target the 28-byte `SQL_INTERVAL_STRUCT`.
+  `SQL_NUMERIC_STRUCT` with precision 38 (the driver default), scale 0, the
+  sign byte, and the 16-byte little-endian magnitude; `SQL_C_GUID` the 16-byte
+  `SQLGUID`; and an interval C target the 28-byte `SQL_INTERVAL_STRUCT`.
 - A failed reply (`SQL_ERROR`) writes no output parameter: every bound data
   buffer and indicator is left untouched.
 - `SQL_PARAM_OUTPUT` with both pointers null discards the returned value.
@@ -3144,8 +3145,8 @@ the scenario matched it, SQLSTATE.
 | `bind_parameter_execute_double_to_decimal` | flex / portable | `SQL_SUCCESS`; `SQL_C_DOUBLE` 3.4 bound as `SQL_DECIMAL(10,0)` truncates to 3 and fetches `Carol` | golden |
 | `bind_parameter_execute_float` | flex / portable | `SQL_SUCCESS`; `SQL_C_FLOAT` 3.0 bound as `SQL_REAL` executes and fetches `Carol` | golden |
 | `bind_parameter_execute_timestamp` | flex / portable | `SQL_SUCCESS`; `SQL_C_TYPE_TIMESTAMP` 2023-01-15 10:30:00 bound as `SQL_TYPE_TIMESTAMP` executes and fetches `Alice` | golden |
-| `bind_parameter_execute_date` | flex / portable | `SQL_ERROR` / `HYC00` at bind for `SQL_C_TYPE_DATE` → `SQL_TYPE_DATE` (SQLSRV32 limitation); the capture stops there | `PENDING_REPLAY` (capture deviation) |
-| `bind_parameter_execute_time` | flex / portable | `SQL_ERROR` / `HYC00` at bind for `SQL_C_TYPE_TIME` → `SQL_TYPE_TIME` (SQLSRV32 limitation); the capture stops there | `PENDING_REPLAY` (capture deviation) |
+| `bind_parameter_execute_date` | flex / portable | `SQL_ERROR` / `HYC00` at bind for `SQL_C_TYPE_DATE` → `SQL_TYPE_DATE` (SQLSRV32 limitation); the capture stops there | `PENDING_REPLAY` (documented capture limitation) |
+| `bind_parameter_execute_time` | flex / portable | `SQL_ERROR` / `HYC00` at bind for `SQL_C_TYPE_TIME` → `SQL_TYPE_TIME` (SQLSRV32 limitation); the capture stops there | `PENDING_REPLAY` (documented capture limitation) |
 | `bind_parameter_execute_date_to_timestamp` | flex / portable | `SQL_SUCCESS`; `SQL_C_TYPE_DATE` 2023-01-15 bound as `SQL_TYPE_TIMESTAMP` executes and fetches `Alice` | golden |
 | `bind_parameter_execute_null` | flex / portable | `SQL_SUCCESS`; a NULL `SQL_INTEGER` binding executes, `customer_id = NULL` matches no row, fetch `SQL_NO_DATA` | golden |
 | `bind_parameter_execute_input_output_value` | flex / portable | `SQL_SUCCESS`; `SQL_PARAM_INPUT_OUTPUT` parameter 2 against `usp_parameter_echo` returns 4 (`04000000`, indicator 4) | golden |
@@ -3353,8 +3354,8 @@ only on `return`.
 | `bind_parameter_execute_character_varchar` | flex / portable | green in the golden set |
 | `bind_parameter_execute_timestamp` | flex / portable | green in the golden set |
 | `bind_parameter_execute_date_to_timestamp` | flex / portable | green in the golden set |
-| `bind_parameter_execute_date` | flex / portable | `PENDING_REPLAY`: SQLSRV32 `HYC00` at bind, host `SQL_SUCCESS` (capture deviation) |
-| `bind_parameter_execute_time` | flex / portable | `PENDING_REPLAY`: SQLSRV32 `HYC00` at bind, host `SQL_SUCCESS` (capture deviation) |
+| `bind_parameter_execute_date` | flex / portable | `PENDING_REPLAY`: SQLSRV32 `HYC00` at bind, host `SQL_SUCCESS` (documented capture limitation) |
+| `bind_parameter_execute_time` | flex / portable | `PENDING_REPLAY`: SQLSRV32 `HYC00` at bind, host `SQL_SUCCESS` (documented capture limitation) |
 | `bind_parameter_execute_input_output_value` | flex / portable | green in the golden set |
 | `bind_parameter_execute_output_value` | flex / portable | green in the golden set |
 | `bind_parameter_execute_default_integer` | flex / portable | green in the golden set |
@@ -3366,7 +3367,7 @@ only on `return`.
 | `bind_parameter_execute_default_input_output` | flex / portable | green in the golden set |
 | `bind_parameter_execute_default_output` | flex / portable | green in the golden set |
 | `bind_parameter_execute_output_binary` | flex / portable | green in the golden set |
-| `bind_parameter_execute_output_numeric` | flex / portable | `PENDING_REPLAY`: capture deviation: SQLSRV32 writes `SQL_NUMERIC_STRUCT` precision 38 for an integer source while the host writes the digit count 1 (driver-defined precision field, `DEF-2026-12-23-sql-c-numeric-output-struct-precision` in `docs/deferred/open.md`) |
+| `bind_parameter_execute_output_numeric` | flex / portable | green in the golden set (driver-defined output precision 38 matching the SQLSRV32 capture) |
 | `bind_parameter_execute_output_guid` | flex / portable | `PENDING_REPLAY`: awaited replay data: the mock and Java sample need the `usp_parameter_guid_echo` procedure and a `SQL_GUID` output record before it can replay green |
 
 - **Converter component pass capture (2026-12-23).** Eleven new scenarios in
@@ -3378,14 +3379,13 @@ only on `return`.
   scenarios use the echo procedure and a new `usp_parameter_guid_echo`
   procedure; `Odbc32.cs` gains `SQL_GUID` and `ScenarioContext.cs` reads the
   full output buffer length for `SQL_C_DEFAULT`/`SQL_C_BINARY` fixed targets.
-  All eleven are in `REQUIRED_SCENARIOS`; nine are green in the golden set and
-  two remain `PENDING_REPLAY`: `bind_parameter_execute_output_numeric` (capture
-  deviation: SQLSRV32 writes `SQL_NUMERIC_STRUCT` precision 38 for an integer
-  source while the host writes the digit count 1, recorded as
-  `DEF-2026-12-23-sql-c-numeric-output-struct-precision` in
-  `docs/deferred/open.md`) and `bind_parameter_execute_output_guid` (awaited
+  All eleven are in `REQUIRED_SCENARIOS`; ten are green in the golden set and
+  one remains `PENDING_REPLAY`: `bind_parameter_execute_output_guid` (awaited
   replay data: the mock and Java sample need the `usp_parameter_guid_echo`
-  procedure and a `SQL_GUID` output record). No
+  procedure and a `SQL_GUID` output record). The `SQL_C_NUMERIC` output
+  precision is resolved: the struct's precision byte is driver-defined, the
+  driver default is 38 matching the SQLSRV32 capture, and
+  `bind_parameter_execute_output_numeric` replays green. No
   interval C scenario is captured: SQLSRV32 rejects interval SQL targets at
   bind with `HYC00`. No `SQLSetPos` scenario is captured: the baseline tool has
   no wrapper for it. The frozen matrix, expected outcomes, and output
@@ -3640,15 +3640,18 @@ only on `return`.
   replay green against the mock and two (`bind_parameter_execute_date` and
   `bind_parameter_execute_time`) are `PENDING_REPLAY` for the SQLSRV32
   capture deviation. Recorded in `docs/deferred.md`.
-- **SQLSRV32 rejects the date/time SQL parameter targets.** The captured
-  `SQLBindParameter(SQL_C_TYPE_DATE → SQL_TYPE_DATE)` and
-  `(SQL_C_TYPE_TIME → SQL_TYPE_TIME)` return `SQL_ERROR`/`HYC00` ("optional
+- **SQLSRV32 rejects the date/time SQL parameter targets (closed documented
+  capture limitation).** The captured
+  `SQLBindParameter(SQL_C_TYPE_DATE → SQL_TYPE_DATE)` (91) and
+  `(SQL_C_TYPE_TIME → SQL_TYPE_TIME)` (92) return `SQL_ERROR`/`HYC00` ("optional
   feature not implemented"); the ODBC 2.x `SQL_DATE`/`SQL_TIME` spellings are
   rejected the same way, and only `SQL_TYPE_TIMESTAMP` binds. The
   SQLBindParameter reference's `HYC00` covers a valid ODBC SQL type the data
   source does not support, so the rejection is SQLSRV32's limitation; the host
   implements both pairs. The scenarios stop at the failed
-  bind and are `PENDING_REPLAY`; `docs/deferred.md` records the limitation.
+  bind and stay `PENDING_REPLAY`.
+  `DEF-2026-12-15-sqlsrv32-rejects-the-sql-type-date-sql-t` closes as a
+  documented capture limitation with no host change.
 - **APD/ARD/IPD datetime descriptor reporting (resolved, 2026-12-19).** The
   `SQLBindParameter` `ValueType` section says verbatim: "If the *ValueType*
   argument is one of the datetime data types, the SQL_DESC_TYPE field of the
