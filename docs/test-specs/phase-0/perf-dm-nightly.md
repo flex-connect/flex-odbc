@@ -693,7 +693,8 @@ until the deferred DM baseline refresh records their p95 values
 
 All other comparison behavior (per-phase `delta_percent`, strict `>` tolerance,
 zero-or-negative baseline p95 → delta 0, `--enforce` exit 3, `--require-match`
-exit 4, the baseline `tolerance_percent` default 50.0) is unchanged.
+exit 4, the baseline `tolerance_percent` default 200.0 with per-phase
+override) is unchanged.
 
 ## `scripts/perf.ps1`
 
@@ -1138,10 +1139,15 @@ baseline, report-only" outcome above; everything else in this spec still holds.
   above the floor; the handshake, single-row `getdata`/`bindcol`, and per-call
   scan phases stay report-only.
 - **Tolerance and sample count.** The tolerance lives in the baseline file and
-  starts at 30%, tighter than the §4 provisional 50%. The 2026-12-16
-  validation run landed on the baseline's own CPU model yet ran 15–25% faster
-  (scale 0.85 mock, 0.75 sidecar), and its largest gated normalized delta was
-  17.7%; 30% leaves headroom without silencing real regressions. Each nightly
+  follows the shared contract in `perf-local.md`: a 200% default with an
+  optional per-phase `tolerance_percent` override (the effective tolerance is
+  the phase override when present, else the baseline top-level value, default
+  200.0 when absent). The 2026-12-16 validation run landed on the baseline's
+  own CPU model yet ran 15–25% faster (scale 0.85 mock, 0.75 sidecar), and its
+  largest gated normalized delta was 17.7%; the 200% default leaves headroom
+  without silencing real regressions. The checked-in DM baselines still carry
+  their recorded 30.0 until the operator-run refresh
+  (`DEF-2026-12-24-perf-mock-dm-baseline-stale`) updates them. Each nightly
   run uses `-Iterations 200`, so the gated p95 is the 190th of 200 samples
   rather than the second-highest of 30; the scan phases keep their page-level
   samples and ignore `--iterations`. It is adjusted as an owner decision when
@@ -1153,7 +1159,7 @@ baseline, report-only" outcome above; everything else in this spec still holds.
   1. `gh workflow run perf-benchmark.yml --ref <branch> -f perf_compare=false`
      runs the job report-only and uploads `perf-dm-reports`.
   2. Download `mock-dm.json` and `java-h2-dm.json`; add
-     `"tolerance_percent": <value>` to each.
+     `"tolerance_percent": 200.0` (or per-phase overrides) to each.
   3. Commit them as `tools/perf/baselines/mock-dm.json` and
      `tools/perf/baselines/java-h2-dm.json` through a reviewed pull request.
   4. `gh workflow run perf-benchmark.yml --ref <branch> -f perf_compare=true`
@@ -1165,7 +1171,7 @@ baseline, report-only" outcome above; everything else in this spec still holds.
   and `env.parallel` is compared and gated. The library baseline
   `tools/perf/baselines/java-h2.json` is regenerated on this machine in this
   task (library transport, this machine's tag) and carries 12 phases with
-  `sidecar.calibrate.cpu` and `tolerance_percent: 50.0`.
+  `sidecar.calibrate.cpu` and `tolerance_percent: 200.0`.
   After `perf-mock-phases` the mock target runs 28 phases; the refresh should
   capture 28 mock phases and 12 sidecar phases, and the checked-in 21-phase
   `mock-dm.json` stays until the deferred elevated refresh

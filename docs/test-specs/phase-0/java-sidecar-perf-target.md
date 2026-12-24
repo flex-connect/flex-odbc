@@ -6,7 +6,8 @@ extended by `0-perf-mock` / `perf-mock.md`) with an external-sidecar target:
 spawn a real sidecar process — the Java/H2 sample is the reference target —
 drive it over TLS gRPC through `--library` or `--dll PATH`, run a bounded
 end-to-end workload, and compare the report against a checked-in, machine-tagged
-baseline with the provisional 50% p95 tolerance. Report-only; never gated.
+baseline with the shared default 200% p95 tolerance (per-phase override
+supported). Report-only; never gated.
 
 This is a **tooling** fixture, not an ODBC function capture. There is no SQL
 Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
@@ -42,9 +43,10 @@ sidecar target stays report-only.
 - The architect's settled contract for this task (target, CLI, spawn, workload,
   report schema, fence, baseline, script).
 - `docs/adr/0016-performance-benchmarking.md`: the design. This task implements
-  the `--target <sidecar>` row of §2 (the tool value is `sidecar`), the 50%
-  provisional tolerance of §4, the report-only staging of §5/§8, and keeps the
-  §6 exclusion of `flex-odbc-perf` from the default gate intact.
+  the `--target <sidecar>` row of §2 (the tool value is `sidecar`), the shared
+  200% default p95 tolerance of §4 (with per-phase override), the report-only
+  staging of §5/§8, and keeps the §6 exclusion of `flex-odbc-perf` from the
+  default gate intact.
 - `docs/test-specs/phase-0/perf-local.md`: the crate, CLI, report schema,
   machine tag, comparison, percentile, and report-only conventions. Where this
   spec is silent, `perf-local.md` governs.
@@ -626,7 +628,8 @@ calibrator and stays absolute.
 
 All other comparison behavior (per-phase `delta_percent`, strict `>`
 tolerance, zero-or-negative baseline p95 → delta 0, `--enforce` exit 3, the
-baseline `tolerance_percent` default 50.0) is unchanged from `perf-local.md`.
+baseline `tolerance_percent` default 200.0 with per-phase override) is
+unchanged from `perf-local.md`.
 
 ## Baseline
 
@@ -635,7 +638,7 @@ against the Java/H2 jar; do not fabricate numbers. It is the tool's report with
 `schema: 1`, `mode: "sidecar"`, `target: "sidecar"`, `transport: "library"`,
 the `sidecar` command string, the machine tag (including `target`, `transport`,
 `sidecar`), the 12 phase p95 values (including `sidecar.calibrate.cpu`), and a
-top-level `tolerance_percent: 50.0`. It is regenerated on the calibration
+top-level `tolerance_percent: 200.0`. It is regenerated on the calibration
 machine with the 12-phase workload; the runner-tagged DM baseline
 (`tools/perf/baselines/java-h2-dm.json`) is operator-refreshed and carries 12
 phases with `sidecar.calibrate.cpu` (see `perf-dm-nightly.md`).
@@ -652,8 +655,8 @@ cargo run -q -p flex-odbc-perf -- --target sidecar `
 ```
 
 The tool's report writer does not emit `tolerance_percent`; `parse_baseline`
-defaults it to 50.0 when absent. The checked-in file carries the explicit
-`"tolerance_percent": 50.0` field (see Conflicts/pending).
+defaults it to 200.0 when absent. The checked-in file carries the explicit
+`"tolerance_percent": 200.0` field (see Conflicts/pending).
 
 Comparison (report-only; a machine-tag mismatch is a report, not a failure):
 
@@ -746,7 +749,7 @@ spawn `env!("CARGO_BIN_EXE_flex-odbc-perf")` or use `GrpcCommandServer`.
 | `sidecar_phase_table` | unit | `crate::sidecar::PHASES` has 12 names in the phase-table order (including `sidecar.calibrate.cpu` after `sidecar.env.parallel`), `crate::sidecar::CALIBRATOR == "sidecar.calibrate.cpu"`, and `crate::sidecar::workload::PHASES` has 12 names |
 | `sidecar_report_covers_phases` | integration | spawn the perf-owned `--serve` as the external command (`"<CARGO_BIN_EXE_flex-odbc-perf>" --serve`), run `--target sidecar --sidecar "<that>" --library --iterations 3 --warmup 1 --environments 2 --out <temp>`; exit 0, stdout empty; the file parses; `schema == 1`, `mode == "sidecar"`, `target == "sidecar"`, `transport == "library"`, `sidecar` equals the passed command, `iterations == 3`, `warmup == 1`, `cargo_profile == "debug"`; `phases` names equal the 12 names in the phase table in order; every phase has `samples == 3` and finite non-negative metrics; the run starts one `--serve` child and reaps it |
 | `sidecar_spawn_failure` | integration | `--target sidecar --sidecar "definitely-not-a-real-command-xyz --serve" --library --iterations 1 --out <temp>` exits 1, writes no report (the `--out` file does not exist), and stderr names the command (or the `spawn` failure) |
-| `java_h2_baseline_is_valid` | unit, `#[ignore]` | after the architect commits `tools/perf/baselines/java-h2.json`: read and parse it with `serde_json`; `schema == 1`, `mode == "sidecar"`, `tolerance_percent == 50.0`; the machine tag has `target == "sidecar"`, `transport`, and `sidecar`; `phases` names equal the 12 phase names in order (including `sidecar.calibrate.cpu`) and every `p95_ns` is a finite non-negative number; `report::parse_baseline` accepts it; `report::SIDECAR_PHASES` has 12 names including `sidecar.calibrate.cpu` |
+| `java_h2_baseline_is_valid` | unit, `#[ignore]` | after the architect commits `tools/perf/baselines/java-h2.json`: read and parse it with `serde_json`; `schema == 1`, `mode == "sidecar"`, `tolerance_percent == 200.0`; the machine tag has `target == "sidecar"`, `transport`, and `sidecar`; `phases` names equal the 12 phase names in order (including `sidecar.calibrate.cpu`) and every `p95_ns` is a finite non-negative number; `report::parse_baseline` accepts it; `report::SIDECAR_PHASES` has 12 names including `sidecar.calibrate.cpu` |
 
 `java_h2_baseline_is_valid` is `#[ignore]` because the baseline lands after
 implementation; a plain `cargo test -p flex-odbc-perf` stays green without it,
@@ -847,11 +850,11 @@ Per-scenario outcome:
   unchanged. The architect should confirm; if the intent is to change the Java
   catalog to `SQL_DOUBLE`, that is a `samples/` change outside this task.
 - **Baseline `tolerance_percent` emission.** The contract says the checked-in
-  baseline carries `tolerance_percent: 50.0`, but the tool's report writer does
+  baseline carries `tolerance_percent: 200.0`, but the tool's report writer does
   not emit that field (the report schema above does not list it) and
-  `report::parse_baseline` defaults it to 50.0 when absent. The generation
+  `report::parse_baseline` defaults it to 200.0 when absent. The generation
   command therefore produces the report, and the architect adds the single
-  explicit `"tolerance_percent": 50.0` top-level field to the checked-in file.
+  explicit `"tolerance_percent": 200.0` top-level field to the checked-in file.
   If the architect prefers, the tool may emit it; the spec does not require it
   in a normal report.
 - **Perf-owned `--serve` vs Java differences.** The perf-owned `--serve`

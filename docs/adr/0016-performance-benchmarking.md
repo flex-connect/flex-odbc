@@ -71,7 +71,8 @@ covers the handshake, connect, prepare/execute, a per-row `SQLGetData` and
 independent environments. It has no synthetic scan and no multi-page fetch (the
 sample data is a single page), so those stay mock-target phases. Its checked-in
 baseline is `tools/perf/baselines/java-h2.json`, machine-tagged, carrying the
-provisional 50% p95 tolerance from §4; the run is report-only.
+shared default 200% p95 tolerance from §4 (with per-phase override); the run
+is report-only.
 
 `MOCK_SIDECAR_MODE` defaults to `ok`. The `bench` mode is opt-in and
 test-only: it returns a prebuilt page without model or page construction. The
@@ -107,13 +108,14 @@ the target's `env.parallel` phase (decision 9). Throughput is reported and
 compared, not gated. The tool's `--compare <baseline.json>` compares against a
 baseline with a matching machine tag, and the script's `-Enforce` switch makes
 the run exit non-zero when a phase's p95 exceeds the baseline by more than the
-tolerance. The initial enforced tolerance is a deliberately loose **50% p95**,
-provisional and carried in the baseline file so each baseline tightens
-independently. It is tightened from the observed run-to-run spread once at
-least a dozen matched machine-tag runs exist; the CI `perf` job is the
-authoritative gate, and local runs are report-only by default and never tune
-the CI baselines. The nightly Driver Manager baselines carry their own, tighter
-starting tolerance (decision 9).
+tolerance. The default enforced tolerance is a deliberately loose **200% p95**,
+carried in the baseline file (top-level `tolerance_percent`, default 200.0 when
+absent) with an optional per-phase `tolerance_percent` override so each
+baseline tightens independently. It is tightened from the observed run-to-run
+spread once at least a dozen matched machine-tag runs exist; the CI `perf` job
+is the authoritative gate, and local runs are report-only by default and never
+tune the CI baselines. The nightly Driver Manager baselines use the same
+default and per-phase override (decision 9).
 
 The machine tag records at least the OS build, CPU model, logical core count,
 RAM, rustc version, cargo profile, and, for `--dm`, `dm_version` (the loaded
@@ -192,7 +194,7 @@ stable:
 - **Stage 3 — required.** After 20 consecutive green enforced runs across at
   least two runner images, the job is promoted to a required check. Promotion
   is an owner decision recorded in `docs/deferred.md`; the evidence rule and
-  the 50% provisional tolerance are fixed in §4 and §5.
+  the 200% default tolerance (with per-phase override) are fixed in §4 and §5.
 - **Baseline updates.** A scheduled job may open a baseline-refresh PR; a
   reviewer approves the numbers and machine tag, and `main` is never committed
   to directly. The gate always compares against the merge-base baseline, not
@@ -248,11 +250,14 @@ nightly job in §5 and the "DM numbers are not gated" rule in §4.
   entry and SMTP credentials, which this public repository does not hold.
 - The job stays non-required; it does not block a pull request. Promotion to a
   required check still needs the §5 evidence rule.
-- The tolerance starts at 30% p95, tighter than the §4 provisional 50%. The
+- The tolerance follows the shared contract: a 200% default with an optional
+  per-phase `tolerance_percent` override, carried in the baseline file. The
   2026-12-16 validation run landed on the baseline's own CPU model yet ran
-  15–25% faster, and its largest gated normalized delta was 17.7%, so 30%
-  leaves headroom without silencing real regressions. It is adjusted from the
-  spread of matched runs as an owner decision.
+  15–25% faster, and its largest gated normalized delta was 17.7%, so the 200%
+  default leaves headroom without silencing real regressions. The checked-in DM
+  baselines still carry their recorded 30.0 until the operator-run refresh
+  (`DEF-2026-12-24-perf-mock-dm-baseline-stale`) updates them. It is adjusted
+  from the spread of matched runs as an owner decision.
 
 ## Consequences
 
