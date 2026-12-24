@@ -8,6 +8,11 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: refresh the stale tolerance statements outside `perf-local.md`/`perf-mock.md`: `docs/test-specs/phase-0/java-sidecar-perf-target.md` (50% provisional tolerance, default 50.0), `docs/test-specs/phase-0/perf-dm-nightly.md` (default 50.0), and ADR 0016 §4/§8 (30%); the shared contract in `docs/test-specs/phase-0/perf-local.md` now sets the default to 200% with a per-phase override.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-24-perf-tolerance-docs-stale`
 
+### DEF-2026-12-24-claude-rules-odbc-behavior-data-at-execution — `.claude/rules/odbc-behavior.md` still says `SQLSetPos` data-at-execution is `HYC00` and omits the `SQLSetEnvAttr` phase gate — open
+- Function: docs
+- Needed: an operator edit to `.claude/rules/odbc-behavior.md` for the column data-at-execution flow in `SQLSetPos`/`SQLBulkOperations` (`SQL_NEED_DATA`, `SQLParamData` bound-address tokens, `SQLPutData` chunks, final `SQLParamData` performing the operation) and the environment-wide `SQLSetEnvAttr` `HY010` gate during the streamed-output and `SQL_NEED_DATA` phases; the lane cannot write `.claude/`. Draft: `docs/agent-changes/bulk-operations-behavior-rule.md`.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-24-claude-rules-odbc-behavior-data-at-execution`
+
 ### DEF-2026-12-23-sql-browse-connect-wire-rule — `.claude/rules/wire-protocol.md` lacks the `browse_connect` envelope entry and `supports_browse_connect` capability — open
 - Function: SQLBrowseConnect, SQLBrowseConnectW
 - Needed: an operator edit to `.claude/rules/wire-protocol.md` for the additive capability-gated `browse_connect = 47` request (`BrowseConnectRequest { connection_id, in_connection_string }`), `browse_connect = 18` reply (`BrowseConnectResponse { success, sql_state, error_message, complete, out_connection_string, diagnostics }`), and `HelloRequest.supports_browse_connect = 19` / `HelloResponse.supports_browse_connect = 26` capability bits (no `PROTOCOL_VERSION` bump); the lane cannot write `.claude/`. Draft: `docs/agent-changes/browse-connect-wire-rule.md`.
@@ -32,16 +37,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLTables (with SQLSetStmtAttr/SQLSetConnectAttr SQL_ATTR_METADATA_ID)
 - Needed: the reference states the `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS`/`SQL_ALL_TABLE_TYPES` enumeration special semantics without saying whether `SQL_ATTR_METADATA_ID = SQL_TRUE` preserves them, while the identifier rule makes `%`/`_` literal. Flex resolves it as: under `SQL_TRUE`, `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS` (`"%"`) in an identifier argument are literal text (so `SQLTables("%", "", "")` does not enumerate and returns zero rows from the fixture catalog), and `TableType`/`SQL_ALL_TABLE_TYPES` is a value list and stays unaffected; the Power BI schema-level empty-string divergence applies only under `SQL_FALSE`. Documented in `docs/test-specs/phase-5/sql-attributes.md`; the architect may confirm or overturn the resolution.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sql-attr-metadata-id-all-special-values`
-
-### DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate — `SQLSetEnvAttr` is not gated while a streamed output parameter is available — open (deviation)
-- Function: SQLSetEnvAttr
-- Needed: gate `SQLSetEnvAttr` (and consider `SQL_NEED_DATA` parity) with `HY010` while any statement on the environment has a streamed output parameter available, per the `SQL_PARAM_DATA_AVAILABLE` function list; the host currently allows it — `SQL_ATTR_OUTPUT_NTS` succeeds, `SQL_ATTR_ODBC_VERSION` fails `HY010` only because connections exist, `SQL_ATTR_CP_MATCH` is `HYC00`
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sqlsetenvattr-streamed-phase-gate`
-
-### DEF-2026-12-22-bulk-data-at-execution-need-data — `SQLBulkOperations`/`SQLSetPos` data-at-execution columns return `HYC00` instead of `SQL_NEED_DATA` — open (deviation)
-- Function: SQLBulkOperations, SQLSetPos
-- Needed: a follow-up implementing the column data-at-execution flow (`SQLParamData`/`SQLPutData` for columns) for `SQLBulkOperations` and `SQLSetPos`; until then this is a documented deviation.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-bulk-data-at-execution-need-data`
 
 ### DEF-2026-12-22-describe-param-timeout-wire-rule — `.claude/rules/wire-protocol.md` still assigns `SQLDescribeParam` to `SQL_ATTR_QUERY_TIMEOUT` — open
 - Function: docs

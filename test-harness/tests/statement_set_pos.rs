@@ -1152,8 +1152,222 @@ fn set_pos_update_null_data_pointer_rules() {
     teardown(env, dbc, stmt);
 }
 
+const ID_NAME_QUERY: &[u8] = b"select customer_id, name from customers order by customer_id\0";
+const SQL_NEED_LONG_DATA_LEN: SQLUSMALLINT = 111;
+
+fn raw_param_data(stmt: SQLHSTMT, value: *mut SQLPOINTER) -> SQLRETURN {
+    // SAFETY: the statement handle is live and the output cell is either null
+    // (an intentional HY009) or writable.
+    unsafe { SQLParamData(stmt, value) }
+}
+
+fn set_pos_request_count(sidecar: &SidecarConfig) -> usize {
+    sidecar
+        .reported()
+        .lines()
+        .filter(|line| line.contains("request set_pos"))
+        .count()
+}
+
+fn get_data_text(stmt: SQLHSTMT, column: SQLUSMALLINT) -> (SQLRETURN, String, SQLLEN) {
+    let mut buffer = [0u8; 64];
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: the statement handle is live and the buffer is sized for
+    // SQL_C_CHAR.
+    let return_code = unsafe {
+        SQLGetData(
+            stmt,
+            column,
+            SQL_C_CHAR,
+            buffer.as_mut_ptr().cast(),
+            buffer.len() as SQLLEN,
+            &mut indicator,
+        )
+    };
+    let end = buffer
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(buffer.len());
+    (
+        return_code,
+        String::from_utf8_lossy(&buffer[..end]).into_owned(),
+        indicator,
+    )
+}
+
+/// A static, lock-concurrency single-row cursor over `QUERY` with column 1
+/// bound as `SQL_C_CHAR` and a row status pointer.
+struct UpdateRow {
+    stmt: SQLHSTMT,
+    query: &'static [u8],
+    data: [u8; 8],
+    indicator: SQLLEN,
+    status: [SQLUSMALLINT; 1],
+}
+
+impl UpdateRow {
+    fn new(dbc: SQLHDBC, query: &'static [u8]) -> Box<Self> {
+        let stmt = statement(dbc);
+        static_cursor(stmt);
+        lock_concurrency(stmt);
+        let mut row = Box::new(Self {
+            stmt,
+            query,
+            data: [0; 8],
+            indicator: 0,
+            status: [SQL_ROW_NOROW; 1],
+        });
+        assert_eq!(
+            bind_char(
+                stmt,
+                row.data.as_mut_ptr(),
+                row.data.len() as SQLLEN,
+                std::ptr::addr_of_mut!(row.indicator),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_pointer(
+                stmt,
+                SQL_ATTR_ROW_STATUS_PTR,
+                row.status.as_mut_ptr().cast(),
+            ),
+            SQL_SUCCESS
+        );
+        row
+    }
+
+    fn execute(&mut self) {
+        let mut text = self.query.to_vec();
+        assert_eq!(
+            exec_direct(self.stmt, Some(text.as_mut_slice()), NTS),
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_STMT, self.stmt)
+        );
+    }
+
+    fn fetch_first(&mut self) {
+        assert_eq!(
+            fetch(self.stmt),
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_STMT, self.stmt)
+        );
+    }
+
+    fn teardown(&self, env: SQLHENV, dbc: SQLHDBC) {
+        expect_success(free_handle(SQL_HANDLE_STMT, self.stmt), "free STMT");
+        expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+        expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+    }
+}
+
 #[test]
-fn set_pos_update_data_at_execution_length_is_hyc00() {
+fn set_pos_update_data_at_execution_need_data() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let mut row = UpdateRow::new(dbc, TEXT_QUERY);
+    row.execute();
+    row.fetch_first();
+    assert_eq!(row.status, [SQL_ROW_SUCCESS]);
+    let before_row = get_ulen(row.stmt, SQL_ATTR_ROW_NUMBER).1;
+    let before_data = row.data;
+    let before_reports = set_pos_request_count(&sidecar);
+
+    // SQL_LEN_DATA_AT_EXEC(0) (-100).
+    row.indicator = SQL_LEN_DATA_AT_EXEC_OFFSET;
+    assert_eq!(
+        set_pos(
+            row.stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_NEED_DATA,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, row.stmt)
+    );
+    assert_eq!(set_pos_request_count(&sidecar), before_reports);
+    assert_eq!(row.status, [SQL_ROW_SUCCESS]);
+    assert_eq!(row.data, before_data);
+    let (return_code, token) = param_data(row.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, row.data.as_ptr() as usize);
+    assert_eq!(put_data(row.stmt, Some(b"4"), 1), SQL_SUCCESS);
+    assert_eq!(put_data(row.stmt, Some(b"2"), 1), SQL_SUCCESS);
+    let (return_code, _) = param_data(row.stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, row.stmt)
+    );
+    assert_eq!(set_pos_request_count(&sidecar), before_reports + 1);
+    assert_eq!(row.status, [SQL_ROW_UPDATED]);
+    assert_eq!(get_ulen(row.stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 1));
+    let (return_code, text, _) = get_data_text(row.stmt, 1);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, row.stmt)
+    );
+    assert_eq!(text, "42");
+
+    // SQL_DATA_AT_EXEC (-2).
+    row.indicator = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        set_pos(
+            row.stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_NEED_DATA
+    );
+    let (return_code, token) = param_data(row.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, row.data.as_ptr() as usize);
+    assert_eq!(put_data(row.stmt, Some(b"7"), 1), SQL_SUCCESS);
+    let (return_code, _) = param_data(row.stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, row.stmt)
+    );
+    assert_eq!(row.status, [SQL_ROW_UPDATED]);
+    assert_eq!(get_data_text(row.stmt, 1).1, "7");
+
+    // An UPDATE with no data-at-execution cell never returns NEED_DATA.
+    row.data.fill(0);
+    row.data[..2].copy_from_slice(b"8\0");
+    row.indicator = 1;
+    assert_eq!(
+        set_pos(
+            row.stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, row.stmt)
+    );
+    assert_eq!(row.status, [SQL_ROW_UPDATED]);
+    assert_eq!(get_data_text(row.stmt, 1).1, "8");
+    assert_eq!(get_ulen(row.stmt, SQL_ATTR_ROW_NUMBER).1, before_row);
+    row.teardown(env, dbc);
+}
+
+#[test]
+fn set_pos_update_data_at_execution_multiple_columns_and_param_data_rules() {
     let sidecar = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
@@ -1162,37 +1376,406 @@ fn set_pos_update_data_at_execution_length_is_hyc00() {
     let dbc = alloc_connect(env);
     connect(dbc);
     let stmt = statement(dbc);
-
     static_cursor(stmt);
     lock_concurrency(stmt);
-    let mut data = [0u8; 8];
-    let mut indicator: SQLLEN = 0;
+    let mut id: i32 = 0;
+    let mut id_indicator: SQLLEN = 0;
+    let mut name = [0u8; 32];
+    let mut name_indicator: SQLLEN = 0;
+    assert_eq!(bind_slong(stmt, &mut id, &mut id_indicator), SQL_SUCCESS);
     assert_eq!(
-        bind_char(
+        bind_raw(
             stmt,
-            data.as_mut_ptr(),
-            data.len() as SQLLEN,
-            &mut indicator
+            2,
+            SQL_C_CHAR,
+            name.as_mut_ptr().cast(),
+            name.len() as SQLLEN,
+            &mut name_indicator,
         ),
         SQL_SUCCESS
     );
-    assert_eq!(exec_query(stmt), SQL_SUCCESS);
-    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let mut status = [SQL_ROW_NOROW; 1];
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, status.as_mut_ptr().cast()),
+        SQL_SUCCESS
+    );
+    let mut query = ID_NAME_QUERY.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        fetch(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_SUCCESS]);
+    assert_eq!(id, 1);
+    assert_eq!(&name[..6], b"Alice\0");
 
-    // SQL_LEN_DATA_AT_EXEC(0) == -100: data-at-execution columns are deferred.
-    indicator = -100;
+    // Outside a sequence SQLPutData and SQLParamData are HY010.
+    assert_eq!(put_data(stmt, Some(b"x"), 1), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY010", "put_data outside sequence");
+    assert_eq!(param_data(stmt).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY010",
+        "param_data outside sequence",
+    );
+
+    // SQL_NEED_LONG_DATA_LEN reports "N", so the macro length is ignored.
+    let (return_code, bytes, length) = get_info(dbc, SQL_NEED_LONG_DATA_LEN, 16, false);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(length, 1);
+    assert_eq!(bytes[0], b'N');
+
+    id_indicator = SQL_DATA_AT_EXEC;
+    name_indicator = SQL_LEN_DATA_AT_EXEC_OFFSET - 1;
+    let before_reports = set_pos_request_count(&sidecar);
     assert_eq!(
         set_pos(
             stmt,
             1,
             SQL_UPDATE as SQLUSMALLINT,
-            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
         ),
-        SQL_ERROR
+        SQL_NEED_DATA,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
     );
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "data-at-execution length");
+    assert_eq!(set_pos_request_count(&sidecar), before_reports);
+    assert_eq!(status, [SQL_ROW_SUCCESS]);
+    // PutData before the first token is HY010.
+    assert_eq!(put_data(stmt, Some(b"x"), 1), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY010", "put_data before token");
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, std::ptr::addr_of!(id) as usize);
+    // A second SQLParamData without SQLPutData is HY010.
+    assert_eq!(param_data(stmt).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY010", "double param_data");
+    // A null ValuePtrPtr while active is HY009.
+    assert_eq!(raw_param_data(stmt, std::ptr::null_mut()), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY009", "null ValuePtrPtr");
+    assert_eq!(put_data(stmt, Some(&99i32.to_le_bytes()), 4), SQL_SUCCESS);
+    // A fixed-width C type cannot be sent in pieces.
+    assert_eq!(put_data(stmt, Some(&98i32.to_le_bytes()), 4), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY019", "fixed width second chunk");
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, name.as_ptr() as usize);
+    assert_eq!(put_data(stmt, None, SQL_DEFAULT_PARAM), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07S01", "default parameter");
+    assert_eq!(put_data(stmt, None, 1), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY009",
+        "null DataPtr non-zero length",
+    );
+    assert_eq!(put_data(stmt, Some(b"x"), -7), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY090", "negative length");
+    assert_eq!(put_data(stmt, Some(b"Al"), 2), SQL_SUCCESS);
+    assert_eq!(
+        put_data(stmt, Some(b"ice\0"), SQL_NTS as SQLLEN),
+        SQL_SUCCESS
+    );
+    let (return_code, _) = param_data(stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(set_pos_request_count(&sidecar), before_reports + 1);
+    assert_eq!(status, [SQL_ROW_UPDATED]);
+    let (return_code, value, _) = get_data_slong(stmt, 1);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(value, 99);
+    let (return_code, text, _) = get_data_text(stmt, 2);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(text, "Alice");
 
+    // SQL_NULL_DATA sends a null cell; data after NULL is HY020.
+    id = 99;
+    id_indicator = 0;
+    name_indicator = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_NEED_DATA
+    );
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, name.as_ptr() as usize);
+    assert_eq!(put_data(stmt, None, SQL_NULL_DATA), SQL_SUCCESS);
+    assert_eq!(put_data(stmt, Some(b"x"), 1), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY020", "data after null");
+    let (return_code, _) = param_data(stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_UPDATED]);
+    let (return_code, _, indicator) = get_data_text(stmt, 2);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(indicator, SQL_NULL_DATA);
+
+    // NULL after data is HY020; the supplied value still completes.
+    id = 99;
+    id_indicator = 0;
+    name_indicator = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_NEED_DATA
+    );
+    let (return_code, _) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(put_data(stmt, Some(b"Zed"), 3), SQL_SUCCESS);
+    assert_eq!(put_data(stmt, None, SQL_NULL_DATA), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY020", "null after data");
+    let (return_code, _) = param_data(stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let (return_code, text, _) = get_data_text(stmt, 2);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(text, "Zed");
+
+    // SQL_COLUMN_IGNORE is not a data-at-execution cell.
+    id_indicator = SQL_DATA_AT_EXEC;
+    name_indicator = SQL_COLUMN_IGNORE;
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_NEED_DATA
+    );
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, std::ptr::addr_of!(id) as usize);
+    assert_eq!(put_data(stmt, Some(&77i32.to_le_bytes()), 4), SQL_SUCCESS);
+    let (return_code, _) = param_data(stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(status, [SQL_ROW_UPDATED]);
+    assert_eq!(get_data_slong(stmt, 1).1, 77);
+    assert_eq!(get_data_text(stmt, 2).1, "Zed");
     teardown(env, dbc, stmt);
+}
+
+#[test]
+fn set_pos_update_data_at_execution_cancel_and_final_failure() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let mut row = UpdateRow::new(dbc, QUERY);
+    row.execute();
+    row.fetch_first();
+    assert_eq!(row.status, [SQL_ROW_SUCCESS]);
+    let before_row = get_ulen(row.stmt, SQL_ATTR_ROW_NUMBER).1;
+    let before_data = row.data;
+    let before_reports = set_pos_request_count(&sidecar);
+
+    row.indicator = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        set_pos(
+            row.stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_NEED_DATA,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, row.stmt)
+    );
+    assert_eq!(set_pos_request_count(&sidecar), before_reports);
+    assert_eq!(cancel(row.stmt), SQL_SUCCESS);
+    assert_eq!(
+        set_pos_request_count(&sidecar),
+        before_reports,
+        "cancel sends no set_pos request"
+    );
+    assert_eq!(row.status, [SQL_ROW_SUCCESS]);
+    assert_eq!(row.data, before_data);
+    assert_eq!(get_ulen(row.stmt, SQL_ATTR_ROW_NUMBER).1, before_row);
+    assert_eq!(param_data(row.stmt).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        row.stmt,
+        "HY010",
+        "cancel cleared the sequence",
+    );
+
+    // A later UPDATE succeeds.
+    row.data.fill(0);
+    row.data[..2].copy_from_slice(b"5\0");
+    row.indicator = 1;
+    assert_eq!(
+        set_pos(
+            row.stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, row.stmt)
+    );
+    assert_eq!(row.status, [SQL_ROW_UPDATED]);
+    assert_eq!(get_data_slong(row.stmt, 1).1, 5);
+
+    // A conversion error at completion sends no request, sets status ERROR,
+    // and clears the sequence.
+    row.indicator = SQL_DATA_AT_EXEC;
+    let before_conversion = set_pos_request_count(&sidecar);
+    assert_eq!(
+        set_pos(
+            row.stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_NEED_DATA
+    );
+    let (return_code, token) = param_data(row.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, row.data.as_ptr() as usize);
+    assert_eq!(put_data(row.stmt, Some(b"abc"), 3), SQL_SUCCESS);
+    let (return_code, _) = param_data(row.stmt);
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        row.stmt,
+        "22018",
+        "assembled conversion error",
+    );
+    assert_eq!(
+        set_pos_request_count(&sidecar),
+        before_conversion,
+        "conversion error sends no set_pos request"
+    );
+    assert_eq!(row.status, [SQL_ROW_ERROR]);
+    assert_eq!(param_data(row.stmt).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        row.stmt,
+        "HY010",
+        "sequence cleared after failure",
+    );
+    row.teardown(env, dbc);
+}
+
+#[test]
+fn set_pos_refresh_delete_and_position_ignore_data_at_execution_indicator() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let mut row = UpdateRow::new(dbc, QUERY);
+    row.execute();
+    row.fetch_first();
+    let before = set_pos_request_count(&sidecar);
+
+    // SQL_POSITION never reads values and stays host-local.
+    row.indicator = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        set_pos(
+            row.stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(row.status, [SQL_ROW_SUCCESS]);
+    assert_eq!(set_pos_request_count(&sidecar), before);
+
+    // SQL_REFRESH proceeds without NEED_DATA and sends one request.
+    row.indicator = SQL_LEN_DATA_AT_EXEC_OFFSET;
+    assert_eq!(
+        set_pos(
+            row.stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, row.stmt)
+    );
+    assert_eq!(row.status, [SQL_ROW_SUCCESS]);
+    assert_eq!(set_pos_request_count(&sidecar), before + 1);
+    assert_eq!(row.indicator, 1);
+
+    // SQL_DELETE proceeds without NEED_DATA and sends one request.
+    row.indicator = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        set_pos(
+            row.stmt,
+            1,
+            SQL_DELETE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, row.stmt)
+    );
+    assert_eq!(row.status, [SQL_ROW_DELETED]);
+    assert_eq!(set_pos_request_count(&sidecar), before + 2);
+    row.teardown(env, dbc);
 }
 
 #[test]

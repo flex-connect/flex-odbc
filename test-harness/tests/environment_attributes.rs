@@ -459,3 +459,116 @@ fn set_env_attr_unknown_attribute_is_hy092() {
 
     assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
 }
+
+const NULLABLE_QUERY: &[u8] = b"select cast(null as int) as nullable_value where 1 = ?\0";
+const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
+const SQL_C_CHAR: SQLSMALLINT = 1;
+const SQL_INTEGER: SQLSMALLINT = 4;
+
+fn connect_dbc(dbc: SQLHDBC) {
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    expect_success(connected, "connect");
+}
+
+#[test]
+fn set_env_attr_after_phase_restores_behavior() {
+    let _config = SidecarConfig::new(Path::new(env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar")));
+    let env = alloc_env();
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC2 as SQLLEN),
+        SQL_SUCCESS
+    );
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let (return_code, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    expect_success(return_code, "alloc STMT");
+    let mut query = NULLABLE_QUERY.to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let mut indicator: SQLLEN = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_CHAR,
+            SQL_INTEGER,
+            0,
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        execute(stmt),
+        SQL_NEED_DATA,
+        "execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // During the phase every set is HY010 and stores no state.
+    for (attribute, value) in [
+        (SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3 as SQLLEN),
+        (SQL_ATTR_OUTPUT_NTS, SQL_TRUE as SQLLEN),
+        (SQL_ATTR_CP_MATCH, SQL_CP_STRICT_MATCH as SQLLEN),
+        (12_345, SQL_TRUE as SQLLEN),
+    ] {
+        assert_eq!(
+            set_env_attr(env, attribute, value),
+            SQL_ERROR,
+            "attribute {attribute}"
+        );
+        expect_sqlstate(SQL_HANDLE_ENV, env, "HY010", "phase gate");
+    }
+    assert_eq!(get_version(env), (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER));
+    assert_eq!(get_output_nts(env), (SQL_SUCCESS, OUTPUT_NTS_TRUE));
+
+    // Finish the sequence.
+    let (return_code, _token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(put_data(stmt, Some(b"1"), 1), SQL_SUCCESS);
+    let (return_code, _token) = param_data(stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The existing setter behavior returns.
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_OUTPUT_NTS, SQL_TRUE as SQLLEN),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_CP_MATCH, SQL_CP_STRICT_MATCH as SQLLEN),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_ENV, env, "HYC00", "cp match after phase");
+    assert_eq!(set_env_attr(env, 12_345, SQL_TRUE as SQLLEN), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_ENV,
+        env,
+        "HY092",
+        "unknown attribute after phase",
+    );
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3 as SQLLEN),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_ENV, env, "HY010", "version after connection");
+    assert_eq!(get_version(env), (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER));
+    assert_eq!(get_output_nts(env), (SQL_SUCCESS, OUTPUT_NTS_TRUE));
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}

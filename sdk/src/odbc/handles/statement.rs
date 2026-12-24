@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use flex_odbc_proto::{Cell, Column, OutputParameter, Page, Result as ResultMeta, Row};
+use flex_odbc_proto::{
+    Cell, Column, OutputParameter, Page, Result as ResultMeta, Row, SetPosOperation,
+};
 
 use super::connection::Connection;
 use super::ids::{DescId, StmtId};
@@ -18,7 +20,8 @@ use crate::odbc::result_set::{
 };
 use crate::odbc::{
     SQL_ATTR_APP_PARAM_DESC, SQL_ATTR_APP_ROW_DESC, SQL_ATTR_IMP_PARAM_DESC, SQL_ATTR_IMP_ROW_DESC,
-    SQL_ERROR, SQL_SUCCESS, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT,
+    SQL_ERROR, SQL_SUCCESS, SQLINTEGER, SQLLEN, SQLRETURN, SQLSETPOSIROW, SQLSMALLINT,
+    SQLUSMALLINT,
 };
 
 /// The row count reported when the number of affected or returned rows is not
@@ -195,7 +198,54 @@ pub enum DataAtExecutionTarget {
     Direct(String),
     /// `SQLExecute`: the sidecar already holds the prepared text.
     Prepared,
+    /// A bound result column's data-at-execution flow (`SQLBulkOperations` or
+    /// `SQLSetPos`); the operation runs when the last cell's value arrives.
+    Columns(ColumnDaeCompletion),
 }
+
+/// One bound result column carrying a data-at-execution value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataAtExecutionColumn {
+    /// 0-based rowset element index.
+    pub row_index: usize,
+    /// 1-based bound result column number.
+    pub column: usize,
+    /// The bound `TargetValuePtr` token `SQLParamData` reports.
+    pub token: usize,
+    /// The binding snapshot used for `SQLPutData` chunking and conversion.
+    pub binding: ParameterBinding,
+}
+
+/// The operation a column data-at-execution session runs when its last value
+/// arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnDaeCompletion {
+    /// `SQLBulkOperations` with its original operation id.
+    Bulk { operation: SQLUSMALLINT },
+    /// `SQLSetPos(SQL_ADD)` with the original `RowNumber` and `LockType`.
+    SetPosAdd {
+        row_number: SQLSETPOSIROW,
+        lock_type: SQLUSMALLINT,
+    },
+    /// Multirow `SQLSetPos(RowNumber = 0)` with the original operation,
+    /// rowset position, and lock type.
+    SetPosMultirow {
+        operation: SetPosOperation,
+        position: RowsetPosition,
+        lock_type: SQLUSMALLINT,
+    },
+    /// Single-row `SQLSetPos(SQL_UPDATE)` at the resolved target.
+    SetPosUpdate {
+        row_number: SQLSETPOSIROW,
+        index: usize,
+        absolute: usize,
+        lock_type: SQLUSMALLINT,
+    },
+}
+
+/// Assembled column data-at-execution values keyed by
+/// `(0-based rowset element, 1-based column number)`; `None` is `SQL_NULL_DATA`.
+pub type ColumnDaeValues = BTreeMap<(usize, usize), Option<Vec<u8>>>;
 
 /// One data-at-execution target in an array execute: the original set number
 /// and the parameter number.
@@ -222,6 +272,9 @@ pub struct DataAtExecutionState {
     pub array: Option<ParameterArray>,
     /// The original set numbers that proceed, in ascending order.
     pub proceeded: Vec<usize>,
+    /// The bound result columns in data-at-execution order for a column
+    /// session; empty for an execute session.
+    pub columns: Vec<DataAtExecutionColumn>,
     /// The position in `parameters` whose value is being supplied.
     current: usize,
     /// Whether the current parameter's token has been returned.
@@ -290,6 +343,32 @@ impl DataAtExecutionState {
             parameters,
             array,
             proceeded,
+            columns: Vec::new(),
+            current: 0,
+            reported: false,
+            chunks: Vec::new(),
+            null: false,
+            supplied: false,
+            assembled: vec![None; count],
+            assembled_wire: 0,
+            chunks_wire: 0,
+        }
+    }
+
+    /// Start a column data-at-execution session for a bulk or `SQLSetPos`
+    /// operation. `columns` must be non-empty and in token order.
+    pub fn new_columns(
+        completion: ColumnDaeCompletion,
+        columns: Vec<DataAtExecutionColumn>,
+    ) -> Self {
+        let count = columns.len();
+        Self {
+            target: DataAtExecutionTarget::Columns(completion),
+            bindings: Vec::new(),
+            parameters: Vec::new(),
+            array: None,
+            proceeded: Vec::new(),
+            columns,
             current: 0,
             reported: false,
             chunks: Vec::new(),
@@ -305,7 +384,7 @@ impl DataAtExecutionState {
     pub fn advance(&mut self) -> ParamDataStep {
         if !self.reported {
             self.reported = true;
-            return ParamDataStep::NeedData(self.token(self.parameters[self.current]));
+            return ParamDataStep::NeedData(self.current_token());
         }
         // The application signalled that every chunk for the current parameter
         // has been sent. A NULL value assembles as `None`.
@@ -321,11 +400,28 @@ impl DataAtExecutionState {
         self.chunks_wire = 0;
         self.null = false;
         self.supplied = false;
-        if self.current < self.parameters.len() {
-            ParamDataStep::NeedData(self.token(self.parameters[self.current]))
+        if self.current < self.target_count() {
+            ParamDataStep::NeedData(self.current_token())
         } else {
             ParamDataStep::Execute
         }
+    }
+
+    /// The number of values in the session.
+    fn target_count(&self) -> usize {
+        if self.columns.is_empty() {
+            self.parameters.len()
+        } else {
+            self.columns.len()
+        }
+    }
+
+    /// The token for the current target.
+    fn current_token(&self) -> usize {
+        if let Some(column) = self.columns.get(self.current) {
+            return column.token;
+        }
+        self.token(self.parameters[self.current])
     }
 
     /// The application's bound `ParameterValuePtr` token for a target.
@@ -337,6 +433,20 @@ impl DataAtExecutionState {
             .iter()
             .find(|(bound, _)| *bound == parameter.number)
             .map_or(0, |(_, binding)| binding.value)
+    }
+
+    /// Whether this is a bound-column data-at-execution session.
+    pub fn is_column_session(&self) -> bool {
+        !self.columns.is_empty()
+    }
+
+    /// The assembled column values keyed by `(rowset element, column)`.
+    pub fn column_values(&self) -> ColumnDaeValues {
+        self.columns
+            .iter()
+            .zip(self.assembled.iter().cloned())
+            .map(|(column, value)| ((column.row_index, column.column), value))
+            .collect()
     }
 
     /// The original set number of the current target.
@@ -353,6 +463,9 @@ impl DataAtExecutionState {
 
     /// The binding accepted by the `SQLParamData` call just returned, if any.
     pub fn current_binding(&self) -> Option<ParameterBinding> {
+        if let Some(column) = self.columns.get(self.current) {
+            return Some(column.binding);
+        }
         let number = self.parameters.get(self.current)?.number;
         self.bindings
             .iter()
@@ -432,7 +545,7 @@ impl DataAtExecutionState {
 
     /// Whether the current parameter is the last one in the session.
     pub fn is_last_parameter(&self) -> bool {
-        self.current + 1 >= self.parameters.len()
+        self.current + 1 >= self.target_count()
     }
 
     /// The assembled values including the current parameter's pending chunks.
@@ -1332,7 +1445,7 @@ impl Statement {
         let mut current = lock(&self.state);
         let prior = match &state.target {
             DataAtExecutionTarget::Direct(_) => Box::new(StmtState::Allocated),
-            DataAtExecutionTarget::Prepared => {
+            DataAtExecutionTarget::Prepared | DataAtExecutionTarget::Columns(_) => {
                 match std::mem::replace(&mut *current, StmtState::Allocated) {
                     StmtState::NeedData { prior, .. } => prior,
                     other => Box::new(other),

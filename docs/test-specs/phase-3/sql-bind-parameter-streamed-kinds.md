@@ -904,8 +904,14 @@ SQLGetData](../develop-app/retrieving-output-parameters-using-sqlgetdata)."
   `SQLBindCol`, `SQLFetch`, `SQLFetchScroll`, `SQLSetPos`, `SQLBulkOperations`,
   `SQLPutData`, `SQLSetStmtAttr`, `SQLRowCount`, `SQLNumResultCols`,
   `SQLDescribeCol`, `SQLColAttribute`, catalog calls, and `SQLFreeStmt`
-  (`SQL_RESET_PARAMS`). `SQLSetConnectAttr` is not in the reference whitelist
-  and is `HY010`. `SQLCancel`/`SQLCancelHandle` ends the phase with
+  (`SQL_RESET_PARAMS`). `SQLSetConnectAttr` and `SQLSetEnvAttr` are not in the
+  reference whitelist and are `HY010`; the `SQLSetEnvAttr` gate is
+  environment-wide (any live statement under any connection of the
+  environment, after handle validation and diagnostic clear, before
+  attribute/value validation, for every attribute id) and also applies in the
+  `SQL_NEED_DATA` phase (`DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate`;
+  see `docs/test-specs/phase-5/sql-get-env-attr.md`).
+  `SQLCancel`/`SQLCancelHandle` ends the phase with
   `SQL_SUCCESS` and sends no request; `SQLCloseCursor` (normal close return) and
   `SQLFreeStmt(SQL_CLOSE)` discard pending outputs; `SQLFreeStmt(SQL_DROP)` and
   `SQLFreeHandle(SQL_HANDLE_STMT)` are allowed and drop them; `SQLDisconnect` is
@@ -973,7 +979,7 @@ in `test-harness/tests/statement_bind_parameter.rs` (updated existing cases),
 | `bound_output_write_back_is_immediate_without_streamed_kinds` | `SQLExecDirect` | modeled result query with bound kind-4 param 1 only | output written at execute as today; `SQLMoreResults` `SQL_NO_DATA`; `SQLParamData` `HY010` | yes |
 | `streamed_output_cancel_ends_the_phase_without_write_back` | `SQLCancel`/`SQLCancelHandle` | modeled query kind-16 param 1 + bound kind-4 param 2 during phase | cancel `SQL_SUCCESS`, no frame; `SQLParamData` `HY010`; bound output untouched | no for cancel |
 | `streamed_output_close_drop_and_free_discard_without_write_back` | `SQLCloseCursor`/`SQLFreeStmt`/`SQLFreeHandle` | pending outputs with bound output; `SQL_CLOSE`, `SQLCloseCursor`, `SQL_DROP`, `SQLFreeHandle(STMT)`, `SQLDisconnect` | open-cursor `SQLCloseCursor` and `SQL_CLOSE` succeed and discard; no-cursor `SQLCloseCursor` is `24000` and still discards; bound untouched; drop/free succeed and invalidate handle; disconnect succeeds and invalidates statement | yes |
-| `streamed_phase_gate_matrix` | all disallowed entrypoints + allowed whitelist | active `SQL_PARAM_DATA_AVAILABLE` phase | disallowed each `HY010` with no frame; allowed diag/stmt-attr/desc/num-params/describe/get-info/functions/connect-attr/env-attr/native-sql/alloc/describe-param/unbind succeed | yes only for allowed forwarded calls |
+| `streamed_phase_gate_matrix` | all disallowed entrypoints + allowed whitelist | active `SQL_PARAM_DATA_AVAILABLE` phase | disallowed each `HY010` with no frame (including `SQLSetConnectAttr` and `SQLSetEnvAttr`); allowed diag/stmt-attr/desc/num-params/describe/get-info/functions/connect-attr/env-attr/native-sql/alloc/describe-param/unbind succeed | yes only for allowed forwarded calls |
 | `parameter_array_streamed_output_advances_per_set` | `SQLExecute`/`SQLMoreResults`/`SQLParamData` | echo array size 2: input [3,5], kind-16 param 2 | execute `SQL_PARAM_DATA_AVAILABLE`; set 1 token/getdata 4; `SQLMoreResults` `SQL_PARAM_DATA_AVAILABLE`; set 2 token/getdata 6; `SQL_NO_DATA` | yes |
 | `parameter_array_streamed_output_discard_advances_to_next_set` | `SQLMoreResults` | same array setup | `SQLMoreResults` discards set 1 and returns `SQL_PARAM_DATA_AVAILABLE` for set 2; set 2 reads 6; `SQL_NO_DATA` | yes |
 | `parameter_array_deferred_bound_output_write_back_per_set` | `SQLParamData` | echo array size 2: kind-8 param 1 `SQL_NULL_DATA` stream, bound kind-4 param 2 | per-set bound outputs untouched until that set's final `SQLParamData`; each writes 42 at its own completion | yes |
@@ -1104,6 +1110,16 @@ in `test-harness/tests/statement_bind_parameter.rs` (updated existing cases),
   fail red while the old `HYC00` boundary stands and pass once the streaming
   behavior lands. The existing bind-acceptance and `07007` cases stay green
   throughout.
+- **Environment-wide `SQLSetEnvAttr` gate
+  (`DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate`):** no replay scenario;
+  host-local tests `set_env_attr_is_hy010_during_streamed_output_phase` in
+  `test-harness/tests/statement_streamed_output.rs` and
+  `set_env_attr_is_hy010_during_need_data_phase` in
+  `test-harness/tests/need_data_gate.rs` (plus
+  `set_env_attr_after_phase_restores_behavior` in
+  `test-harness/tests/environment_attributes.rs`), named in
+  `docs/test-specs/phase-5/sql-get-env-attr.md`. They fail red until the
+  environment-wide phase gate lands and pass green after it.
 - **Assertions:** bind acceptance asserts `SQL_SUCCESS` and
   `SQL_DESC_PARAMETER_TYPE`; `07007`/`07S01`/missing-capability cases assert
   the exact SQLSTATE and no frame; streamed cases assert the exact return code,
@@ -1193,8 +1209,9 @@ in `test-harness/tests/statement_bind_parameter.rs` (updated existing cases),
   `SQLGetFunctions`, `SQLGetConnectAttr`/`SQLGetEnvAttr`, `SQLNativeSql`,
   `SQLAllocHandle`, `SQLDisconnect`, and the Driver Manager-only
   `SQLDataSources`/`SQLDrivers`). Every other statement/catalog/descriptor
-  entrypoint is `HY010` before any request, including `SQLSetConnectAttr`
-  (not in the reference whitelist) and `SQLFreeStmt(SQL_RESET_PARAMS)`.
+  entrypoint is `HY010` before any request, including `SQLSetConnectAttr` and
+  `SQLSetEnvAttr` (not in the reference whitelist) and
+  `SQLFreeStmt(SQL_RESET_PARAMS)`.
   `SQLCancel`/`SQLCancelHandle` ends the phase with `SQL_SUCCESS` and no
   request; `SQLCloseCursor`/`SQL_CLOSE`/`DROP`/`SQLFreeHandle(STMT)` discard
   pending outputs. `SQLDataSources`/`SQLDrivers` are Driver Manager functions,

@@ -11,6 +11,21 @@ use crate::sidecar::{ENV_HANDSHAKE_TIMEOUT, ENV_HANDSHAKE_TIMEOUT_OVERRIDE};
 
 use super::common::{EnvCtx, guard, guard_with_handle, handle_operation, operation_succeeded};
 
+/// Whether any live statement under any connection of the environment is in a
+/// data-at-execution (`SQL_NEED_DATA`) or streamed-output
+/// (`SQL_PARAM_DATA_AVAILABLE`) phase.
+fn environment_has_active_phase(env: &handles::Environment) -> bool {
+    // Clone the live connections under the registry lock, then drop it before
+    // taking each connection's statement lock.
+    let connections: Vec<std::sync::Arc<handles::Connection>> = handles::lock(env.connections())
+        .values()
+        .filter_map(std::sync::Weak::upgrade)
+        .collect();
+    connections.iter().any(|connection| {
+        connection.has_pending_need_data() || connection.has_pending_streamed_phase()
+    })
+}
+
 /// Set an environment attribute.
 ///
 /// `SQL_ATTR_ODBC_VERSION` must be set before any connection handle is
@@ -46,6 +61,19 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                     return SQL_INVALID_HANDLE;
                 };
                 env.diags().clear();
+
+                // The environment-wide phase gate: any live statement on any
+                // connection in `SQL_NEED_DATA` or a streamed-output phase
+                // makes every attribute set HY010 before value validation or
+                // any request.
+                if environment_has_active_phase(&env) {
+                    env.diags().set(
+                        SqlState::FunctionSequenceError,
+                        0,
+                        "Function sequence error: a statement on the environment is in a data-at-execution or streamed-output phase",
+                    );
+                    return SQL_ERROR;
+                }
 
                 match attribute {
                     SQL_ATTR_ODBC_VERSION => {

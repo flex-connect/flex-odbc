@@ -4,7 +4,10 @@
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetenvattr-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetenvattr-function?view=sql-server-ver17
   (the attribute list, defaults, and setter rules)
-- Both pages were re-fetched 2026-12-10 for the digests below.
+- https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/retrieving-output-parameters-using-sqlgetdata?view=sql-server-ver17
+  (the `SQL_PARAM_DATA_AVAILABLE` function-sequence whitelist)
+- Both syntax pages were re-fetched 2026-12-10; the streamed-output
+  whitelist page was fetched 2026-12-24 for the digest below.
 
 ## Reference digest
 Verbatim from the pages above. Do not paraphrase.
@@ -259,6 +262,38 @@ Driver-Manager-owned attributes differ: `SQL_ATTR_CP_MATCH` is valid for 3.5
 but unsupported (`HYC00`), while `SQL_ATTR_CONNECTION_POOLING` is not valid for
 3.5 (`HY092`).
 
+### `SQL_PARAM_DATA_AVAILABLE` function-sequence whitelist (fetched 2026-12-24)
+
+Verbatim from "Retrieving Output Parameters Using SQLGetData" (the section on
+retrieving streamed output parameters):
+
+> After **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** returns SQL\_PARAM\_DATA\_AVAILABLE, a function sequence error will result if an application calls a function that is not in the following list:
+>
+> - **SQLAllocHandle** / **SQLAllocHandleStd**
+> - **SQLDataSources** / **SQLDrivers**
+> - **SQLGetInfo** / **SQLGetFunctions**
+> - **SQLGetConnectAttr** / **SQLGetEnvAttr** / **SQLGetDescField** / **SQLGetDescRec**
+> - **SQLNumParams**
+> - **SQLDescribeParam**
+> - **SQLNativeSql**
+> - **SQLParamData**
+> - **SQLMoreResults**
+> - **SQLGetDiagField** / **SQLGetDiagRec**
+> - **SQLCancel**
+> - **SQLCancelHandle** (with statement handle)
+> - **SQLFreeStmt** (with Option = SQL\_CLOSE, SQL\_DROP or SQL\_UNBIND)
+> - **SQLCloseCursor**
+> - **SQLDisconnect**
+> - **SQLFreeHandle** (with HandleType = SQL\_HANDLE\_STMT)
+> - **SQLGetStmtAttr**
+
+`SQLGetEnvAttr` is in the list; `SQLSetEnvAttr` is not (nor are
+`SQLSetConnectAttr`/`SQLSetStmtAttr`). The SQLSetEnvAttr `HY010` row's
+"Function sequence error" is the SQLSTATE the reference gives for a function
+called out of sequence; the SQL_NEED_DATA phase uses the same gate (see
+`docs/test-specs/phase-10/call-lifetime.md` and
+`docs/test-specs/phase-3/sql-param-data-put-data.md`).
+
 ## Scope
 
 Host-local: `SQLGetEnvAttr` reads the environment's stored attribute state and
@@ -305,6 +340,27 @@ it. The same holds for `SQLSetEnvAttr`.
   "not valid for the version") falls through the setter's unsupported-id
   `HY092` mapping, checked before the OUTPUT_NTS value. `SQL_ATTR_CP_MATCH` is
   not part of this fall-through.
+- **Phase gate (`DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate`).**
+  `SQLSetEnvAttr` is `SQL_ERROR`/`HY010` on the environment handle while ANY
+  live statement under ANY connection of the environment is in either:
+  - the streamed-output phase — `SQL_PARAM_DATA_AVAILABLE` (101) is available,
+    or `SQLParamData` returned `SQL_PARAM_DATA_AVAILABLE` for a streamed
+    output parameter; or
+  - the `SQL_NEED_DATA` (99) phase — a data-at-execution sequence is active.
+
+  The gate runs after handle validation (a null, stale, or wrong-type handle
+  is still `SQL_INVALID_HANDLE`) and after the environment diagnostic records
+  are cleared, and before attribute/value validation and before any sidecar
+  request or state change. It applies to every attribute id, including
+  `SQL_ATTR_ODBC_VERSION`, `SQL_ATTR_OUTPUT_NTS`, `SQL_ATTR_CP_MATCH`, and an
+  unknown id, so during a phase each of those returns `HY010` (not `HY024`,
+  `HYC00`, `HY092`, or `SQL_SUCCESS`). The gate is environment-wide: a
+  statement on any connection allocated on the environment triggers it, not
+  only a statement on one connection. After the phase ends (the streamed
+  output is consumed or discarded, or the data-at-execution sequence completes
+  or is cancelled), the existing setter behavior above returns unchanged.
+  `SQLGetEnvAttr` stays allowed during both phases (it is in the reference
+  whitelist above) and is never gated.
 - A null, freed (stale), or wrong-type handle is `SQL_INVALID_HANDLE`.
 - The successful `SQL_ATTR_ODBC_VERSION` set still forwards a `set_env_attr`
   request to the sidecar (or stores locally on a host-only environment); the
@@ -369,6 +425,9 @@ it. The same holds for `SQLSetEnvAttr`.
 - `set_env_attr_output_nts_invalid_handle` - a null environment handle, a freed (stale) environment token, and a DBC token passed as the environment handle are all `SQL_INVALID_HANDLE`.
 - `set_env_attr_cp_match_is_hyc00` - `SQL_ATTR_CP_MATCH` (202, ODBC 3.0) is a valid environment attribute the driver does not support: the defined `SQL_CP_STRICT_MATCH`/`SQL_CP_RELAXED_MATCH` values and a null `ValuePtr` are all `SQL_ERROR`/`HYC00`, stores no state, and matches the getter.
 - `set_env_attr_unknown_attribute_is_hy092` - an undeclared id, a connection-attribute id, and the ODBC 3.8 `SQL_ATTR_CONNECTION_POOLING` are `SQL_ERROR`/`HY092`, checked before the OUTPUT_NTS value; `SQL_ATTR_CP_MATCH` is not part of this fall-through.
+- `set_env_attr_is_hy010_during_streamed_output_phase` - while any live statement under any connection of the environment has a streamed output parameter available (`SQL_PARAM_DATA_AVAILABLE` phase), `SQLSetEnvAttr` for `SQL_ATTR_ODBC_VERSION`, `SQL_ATTR_OUTPUT_NTS` (`SQL_TRUE`), `SQL_ATTR_CP_MATCH`, and an unknown id is `SQL_ERROR`/`HY010` with no sidecar request and no state change; `SQLGetEnvAttr` stays allowed; after the phase ends the existing behavior returns.
+- `set_env_attr_is_hy010_during_need_data_phase` - while any statement under any connection of the environment is in `SQL_NEED_DATA` (a data-at-execution parameter or column sequence is active), `SQLSetEnvAttr` for the same attribute ids is `SQL_ERROR`/`HY010` with no sidecar request and no state change; `SQLGetEnvAttr` stays allowed; after the sequence completes or is cancelled the existing behavior returns.
+- `set_env_attr_after_phase_restores_behavior` - after the streamed-output phase or the `SQL_NEED_DATA` phase ends, `SQL_ATTR_OUTPUT_NTS` `SQL_TRUE` is `SQL_SUCCESS`, `SQL_ATTR_CP_MATCH` is `HYC00`, an unknown id is `HY092`, and `SQL_ATTR_ODBC_VERSION` keeps its existing after-connection `HY010` (it is no longer phase-gated); a rejected phase call left the stored version and output-NTS state unchanged.
 
 ## Expected outcomes
 | Scenario | State | Return | SQLSTATE | Output |
@@ -393,6 +452,9 @@ it. The same holds for `SQLSetEnvAttr`.
 | `set_env_attr_output_nts_invalid_handle` | null / stale / DBC handle | `SQL_INVALID_HANDLE` | — | not asserted |
 | `set_env_attr_cp_match_is_hyc00` | CP-match id 202, any value | `SQL_ERROR` | `HYC00` | not asserted; no state change; getter also `HYC00` |
 | `set_env_attr_unknown_attribute_is_hy092` | 12345 / connection-attr id / pooling id 201 | `SQL_ERROR` | `HY092` | not asserted |
+| `set_env_attr_is_hy010_during_streamed_output_phase` | streamed output available on a statement of the environment | `SQL_ERROR` | `HY010` | no request; no state change; every attribute id; `SQLGetEnvAttr` allowed |
+| `set_env_attr_is_hy010_during_need_data_phase` | statement of the environment in `SQL_NEED_DATA` | `SQL_ERROR` | `HY010` | no request; no state change; every attribute id; `SQLGetEnvAttr` allowed |
+| `set_env_attr_after_phase_restores_behavior` | phase ended | `SQL_SUCCESS` / `SQL_ERROR` | — / `HYC00`, `HY092`, `HY010` | OUTPUT_NTS true succeeds; CP_MATCH `HYC00`; unknown `HY092`; version unchanged |
 
 Every scenario above - getter and setter - is `none` / `portable`: host-local,
 no `ScenarioDefinition` and no capture. The output buffer is not asserted on
@@ -406,12 +468,24 @@ sidecar; the getter and the OUTPUT_NTS/CP_MATCH setters never do.
   behavior is host-defined.
 - Replay test location and scenario filter: a new
   `test-harness/tests/environment_attributes.rs` (SDK conformance, direct FFI)
-  covers all twenty scenarios, using the harness FFI the way
+  covers all twenty-three scenarios, using the harness FFI the way
   `connection_attributes.rs` and `statement_attributes.rs` do. The same states
   run through the real DLL and C ABI in `sdk/abi-tests/tests/connect.rs`
   (extend `allocates_sets_env_attr_and_frees_through_the_dll` or add an
   `environment_attributes_through_the_dll` test). No `--replay` scenario filter
   changes.
+- **Phase gate (`DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate`).** No
+  replay scenario; host-local tests
+  `set_env_attr_is_hy010_during_streamed_output_phase` in
+  `test-harness/tests/statement_streamed_output.rs`,
+  `set_env_attr_is_hy010_during_need_data_phase` in
+  `test-harness/tests/need_data_gate.rs`, and
+  `set_env_attr_after_phase_restores_behavior` in
+  `test-harness/tests/environment_attributes.rs`. Each uses the mock sidecar;
+  no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no capture.
+  Outcome: red until the host adds the environment-wide phase gate in
+  `sdk/src/odbc/ffi/env.rs`; green after implementation. Portability: portable
+  (direct FFI and DM).
 - Setter assertions the coder adds to
   `test-harness/tests/environment_attributes.rs` (reuse `set_env_attr(env,
   attribute, value)`, whose `SQLLEN` argument is cast to `SQLPOINTER` - the
@@ -463,7 +537,7 @@ sidecar; the getter and the OUTPUT_NTS/CP_MATCH setters never do.
   output buffer is not asserted because the call errors. The setter's
   `StringLength` is exercised as 0 and a non-zero value to prove it is
   ignored.
-- Scenario outcomes: all twenty are `replay: none` / `portability: portable`
+- Scenario outcomes: all twenty-three are `replay: none` / `portability: portable`
   (host-local, no `ScenarioDefinition`); none is replayed by `--replay` and
   none is pending. Concretely, `set_env_attr_output_nts_true_is_success`,
   `set_env_attr_output_nts_after_connection_is_allowed`, and
@@ -471,9 +545,13 @@ sidecar; the getter and the OUTPUT_NTS/CP_MATCH setters never do.
   assertions; `set_env_attr_output_nts_false_is_hyc00`,
   `set_env_attr_output_nts_other_value_is_hy024`,
   `set_env_attr_output_nts_invalid_handle`, `set_env_attr_cp_match_is_hyc00`,
-  and `set_env_attr_unknown_attribute_is_hy092` are expected-error host
-  assertions; each is covered by the direct-FFI conformance test, not
-  `--replay`. The invalid-handle scenario is a direct-FFI conformance
+  `set_env_attr_unknown_attribute_is_hy092`,
+  `set_env_attr_is_hy010_during_streamed_output_phase`,
+  `set_env_attr_is_hy010_during_need_data_phase`, and
+  `set_env_attr_after_phase_restores_behavior` (expected-error for the
+  phase-gated and rejected calls, expected-success for the restored
+  `SQL_ATTR_OUTPUT_NTS` set) are host assertions; each is covered by the
+  direct-FFI conformance tests, not `--replay`. The invalid-handle scenario is a direct-FFI conformance
   assertion, not a DM-screened capture. Unit tests in
   `sdk/src/odbc/info.rs` and `sdk/src/odbc/ffi/env.rs` follow the same
   expectations, including the `SQL_OV_ODBC3_80` rejection, the CP_MATCH
@@ -516,3 +594,14 @@ sidecar; the getter and the OUTPUT_NTS/CP_MATCH setters never do.
   scenario here replays it.
 - `HY010` (not yet set) is `(DM)` and is not produced; the host defaults to
   `SQL_OV_ODBC3`.
+- **Resolved deviation (`DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate`).**
+  `SQLSetEnvAttr` is no longer callable while a statement of the environment
+  has a streamed output parameter available; the reference's
+  `SQL_PARAM_DATA_AVAILABLE` whitelist above omits it, so the call is
+  `SQL_ERROR`/`HY010` with no request and no state change. The same gate
+  applies in the `SQL_NEED_DATA` phase for parity with the statement,
+  connection, and disconnect gates. The reference is silent on the exact
+  validation order, so the host runs the gate after handle validation and
+  diagnostic clear and before attribute/value validation, for every attribute
+  id. `SQLGetEnvAttr` stays in the whitelist and is never gated. No capture
+  contradicts this, so no `PENDING_REPLAY` entry applies.

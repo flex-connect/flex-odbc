@@ -240,7 +240,10 @@ pub(super) unsafe fn write_row_status(
 /// `SQL_NTS` reads NUL-terminated character/binary data, and a non-negative
 /// length is converted through the parameter path. A data-at-execution marker
 /// is `HYC00`; a null data pointer with a non-zero length is `HY090` and with
-/// length 0 is `HY009`; any other negative length is `HY090`. No updatable
+/// length 0 is `HY009`; any other negative length is `HY090`. A
+/// data-at-execution marker enters the column data-at-execution flow (ADR 0040
+/// decision 8). No updatable column is `21S02`.
+///
 /// Resolve the value and indicator addresses of one bound column at rowset
 /// element `row_index` (0-based).
 fn update_binding_element(
@@ -278,11 +281,137 @@ fn update_binding_element(
     }
 }
 
+/// A rejected `SQLSetPos` UPDATE value collection.
+struct UpdateError {
+    return_code: SQLRETURN,
+    /// A conversion failure sets the target row status `SQL_ROW_ERROR`.
+    mark_row_error: bool,
+}
+
+/// One `SQLSetPos` UPDATE value collection.
+struct UpdateCollection {
+    values: Vec<SetPosValue>,
+    /// Data-at-execution cells awaiting their values, in ascending column
+    /// order.
+    dae: Vec<handles::DataAtExecutionColumn>,
+}
+
+/// Per-column inputs for one `SQLSetPos` UPDATE data-at-execution cell.
+struct UpdateDaeColumn<'a> {
+    stmt: &'a handles::Statement,
+    element: ColumnBinding,
+    column: &'a Column,
+    number: usize,
+    row_index: usize,
+    column_size: SQLLEN,
+    target_decimal_digits: SQLLEN,
+    source_precision: SQLLEN,
+    source_scale: SQLLEN,
+}
+
+/// One data-at-execution `SQLSetPos` UPDATE cell outcome.
+enum UpdateDaeCell {
+    Value(SetPosValue),
+    Pending(handles::DataAtExecutionColumn),
+}
+
+/// Collect or convert one `SQLSetPos` UPDATE data-at-execution cell.
+fn collect_update_dae_cell(
+    context: &UpdateDaeColumn<'_>,
+    assembled: Option<&handles::ColumnDaeValues>,
+) -> Result<UpdateDaeCell, UpdateError> {
+    let parameter_binding = parameter::bound_column_parameter_binding(
+        &context.element,
+        context.column.type_code as SQLSMALLINT,
+        context.column_size,
+        context.target_decimal_digits,
+        context.source_precision,
+        context.source_scale,
+    );
+    let Some(assembled) = assembled else {
+        return Ok(UpdateDaeCell::Pending(handles::DataAtExecutionColumn {
+            row_index: context.row_index,
+            column: context.number,
+            token: context.element.target_value,
+            binding: parameter_binding,
+        }));
+    };
+    let Some(bytes) = assembled.get(&(context.row_index, context.number)) else {
+        context.stmt.diags().set(
+            SqlState::FunctionSequenceError,
+            0,
+            "Function sequence error: missing data-at-execution value",
+        );
+        return Err(UpdateError {
+            return_code: SQL_ERROR,
+            mark_row_error: true,
+        });
+    };
+    // SAFETY: the state machine validated each chunk and the binding contract
+    // keeps fixed-width chunk sizes.
+    match unsafe { parameter::bound_column_assembled_value(&parameter_binding, bytes.as_deref()) } {
+        Ok(cell) => Ok(UpdateDaeCell::Value(SetPosValue {
+            column: context.number as u32,
+            value: Some(cell),
+        })),
+        Err(error) => {
+            context.stmt.diags().set(error.sql_state, 0, error.message);
+            Err(UpdateError {
+                return_code: SQL_ERROR,
+                mark_row_error: true,
+            })
+        }
+    }
+}
+
+/// Validate the value pointer and negative length of one `SQLSetPos` UPDATE
+/// cell before conversion.
+fn validate_update_value_pointer(
+    stmt: &handles::Statement,
+    element: &ColumnBinding,
+    indicator: Option<SQLLEN>,
+) -> Result<(), UpdateError> {
+    if element.target_value == 0 {
+        if matches!(indicator, Some(length) if length != 0) {
+            stmt.diags().invalid_length();
+        } else {
+            stmt.diags().set(
+                SqlState::InvalidUseOfNullPointer,
+                0,
+                "Invalid use of null pointer",
+            );
+        }
+        return Err(UpdateError {
+            return_code: SQL_ERROR,
+            mark_row_error: false,
+        });
+    }
+    if let Some(length) = indicator
+        && length < 0
+    {
+        let nts_allowed = length == SQLLEN::from(SQL_NTS)
+            && matches!(element.target_type, SQL_C_CHAR | SQL_C_WCHAR | SQL_C_BINARY);
+        if !nts_allowed {
+            stmt.diags().invalid_length();
+            return Err(UpdateError {
+                return_code: SQL_ERROR,
+                mark_row_error: false,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Collect the bound column values for one `SQLSetPos` UPDATE row; no updatable
 /// column is `21S02`.
+///
+/// With `assembled` `None` a data-at-execution indicator is collected into the
+/// returned `dae` list; with `Some` the collected bytes are converted instead.
 fn collect_update_values(
     stmt: &handles::Statement,
     row_index: usize,
-) -> Result<Vec<SetPosValue>, SQLRETURN> {
+    assembled: Option<&handles::ColumnDaeValues>,
+) -> Result<UpdateCollection, UpdateError> {
     let ard = stmt.effective_ard();
     let bindings = ard.bound_columns();
     let columns = stmt.result_columns();
@@ -295,6 +424,7 @@ fn collect_update_values(
         unsafe { result_set::bind_offset(bind_type, ard.bind_offset_ptr()) }
     };
     let mut values = Vec::new();
+    let mut dae = Vec::new();
     for (number, binding) in bindings {
         if number == 0 || number > columns.len() {
             stmt.diags().set(
@@ -302,7 +432,10 @@ fn collect_update_values(
                 0,
                 "Invalid descriptor index",
             );
-            return Err(SQL_ERROR);
+            return Err(UpdateError {
+                return_code: SQL_ERROR,
+                mark_row_error: false,
+            });
         }
         // Read the indicator and data from this row's rowset element, matching
         // `write_bound_column`'s address formula.
@@ -315,6 +448,16 @@ fn collect_update_values(
             // live.
             Some(unsafe { *(element.indicator as *const SQLLEN) })
         };
+        let column = &columns[number - 1];
+        let column_size = SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX);
+        let target_decimal_digits = SQLLEN::try_from(column.decimal_digits).unwrap_or(0);
+        let (source_precision, source_scale) = u16::try_from(number)
+            .ok()
+            .and_then(|column| ard.record(column))
+            .map_or(
+                (crate::odbc::descriptor::NUMERIC_SOURCE_PRECISION_DEFAULT, 0),
+                |record| (record.source_precision(), record.source_scale()),
+            );
         match indicator {
             Some(SQL_NULL_DATA) => {
                 values.push(SetPosValue {
@@ -328,47 +471,26 @@ fn collect_update_values(
             }
             Some(SQL_COLUMN_IGNORE) => continue,
             Some(length) if length == SQL_DATA_AT_EXEC || length <= SQL_LEN_DATA_AT_EXEC_OFFSET => {
-                stmt.diags().set(
-                    SqlState::OptionalFeatureNotImplemented,
-                    0,
-                    "Data-at-execution values are not supported by SQLSetPos",
-                );
-                return Err(SQL_ERROR);
+                let context = UpdateDaeColumn {
+                    stmt,
+                    element,
+                    column,
+                    number,
+                    row_index,
+                    column_size,
+                    target_decimal_digits,
+                    source_precision,
+                    source_scale,
+                };
+                match collect_update_dae_cell(&context, assembled)? {
+                    UpdateDaeCell::Value(value) => values.push(value),
+                    UpdateDaeCell::Pending(column) => dae.push(column),
+                }
+                continue;
             }
             _ => {}
         }
-        if element.target_value == 0 {
-            if matches!(indicator, Some(length) if length != 0) {
-                stmt.diags().invalid_length();
-            } else {
-                stmt.diags().set(
-                    SqlState::InvalidUseOfNullPointer,
-                    0,
-                    "Invalid use of null pointer",
-                );
-            }
-            return Err(SQL_ERROR);
-        }
-        if let Some(length) = indicator
-            && length < 0
-        {
-            let nts_allowed = length == SQLLEN::from(SQL_NTS)
-                && matches!(binding.target_type, SQL_C_CHAR | SQL_C_WCHAR | SQL_C_BINARY);
-            if !nts_allowed {
-                stmt.diags().invalid_length();
-                return Err(SQL_ERROR);
-            }
-        }
-        let column = &columns[number - 1];
-        let column_size = SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX);
-        let target_decimal_digits = SQLLEN::try_from(column.decimal_digits).unwrap_or(0);
-        let (source_precision, source_scale) = u16::try_from(number)
-            .ok()
-            .and_then(|column| ard.record(column))
-            .map_or(
-                (crate::odbc::descriptor::NUMERIC_SOURCE_PRECISION_DEFAULT, 0),
-                |record| (record.source_precision(), record.source_scale()),
-            );
+        validate_update_value_pointer(stmt, &element, indicator)?;
         // SAFETY: the binding's target buffer and indicator are the
         // application's live SQLBindCol contract.
         match unsafe {
@@ -387,19 +509,25 @@ fn collect_update_values(
             }),
             Err(error) => {
                 stmt.diags().set(error.sql_state, 0, error.message);
-                return Err(SQL_ERROR);
+                return Err(UpdateError {
+                    return_code: SQL_ERROR,
+                    mark_row_error: true,
+                });
             }
         }
     }
-    if values.is_empty() {
+    if values.is_empty() && dae.is_empty() {
         stmt.diags().set(
             SqlState::DegreeOfDerivedTableDoesNotMatch,
             0,
             "The number of columns does not match the number of updatable columns",
         );
-        return Err(SQL_ERROR);
+        return Err(UpdateError {
+            return_code: SQL_ERROR,
+            mark_row_error: false,
+        });
     }
-    Ok(values)
+    Ok(UpdateCollection { values, dae })
 }
 
 /// Validate and run `SQLSetPos` (ADR 0010 decision 13).
@@ -522,26 +650,94 @@ pub(super) unsafe fn set_pos(
     // 10. `SQL_UPDATE` sends the bound row values at the target rowset element.
     let operation_code = wire_operation.unwrap_or(SetPosOperation::Position);
     let values = if operation_code == SetPosOperation::Update {
-        match collect_update_values(&stmt, index) {
-            Ok(values) => values,
-            Err(return_code) => return return_code,
+        match collect_update_values(&stmt, index, None) {
+            Ok(collection) => {
+                if !collection.dae.is_empty() {
+                    stmt.begin_data_at_execution(handles::DataAtExecutionState::new_columns(
+                        handles::ColumnDaeCompletion::SetPosUpdate {
+                            row_number,
+                            index,
+                            absolute,
+                            lock_type,
+                        },
+                        collection.dae,
+                    ));
+                    return SQL_NEED_DATA;
+                }
+                collection.values
+            }
+            Err(error) => {
+                if error.mark_row_error {
+                    // SAFETY: the status array is the application's contract.
+                    unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
+                }
+                return error.return_code;
+            }
         }
     } else {
         Vec::new()
     };
+    let target = SetPosTarget {
+        row_number,
+        index,
+        absolute,
+        lock_type,
+    };
+    set_pos_execute(&stmt, &dbc, stmt_id, operation_code, target, &values)
+}
 
+/// The target row and lock of one `SQLSetPos` request.
+#[derive(Clone, Copy)]
+pub(super) struct SetPosTarget {
+    pub(super) row_number: SQLSETPOSIROW,
+    pub(super) index: usize,
+    pub(super) absolute: usize,
+    pub(super) lock_type: SQLUSMALLINT,
+}
+
+/// Complete a single-row `SQLSetPos(SQL_UPDATE)` column data-at-execution
+/// session.
+pub(super) fn complete_set_pos_update(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    stmt_id: usize,
+    target: SetPosTarget,
+    assembled: &handles::ColumnDaeValues,
+) -> SQLRETURN {
+    let values = match collect_update_values(stmt, target.index, Some(assembled)) {
+        Ok(collection) => collection.values,
+        Err(error) => {
+            if error.mark_row_error {
+                // SAFETY: the status array is the application's contract.
+                unsafe { write_row_status(stmt, target.row_number, SQL_ROW_ERROR) };
+            }
+            return error.return_code;
+        }
+    };
+    set_pos_execute(stmt, dbc, stmt_id, SetPosOperation::Update, target, &values)
+}
+
+/// Send one `SetPosRequest` and map its reply onto the target row.
+fn set_pos_execute(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    stmt_id: usize,
+    operation_code: SetPosOperation,
+    target: SetPosTarget,
+    values: &[SetPosValue],
+) -> SQLRETURN {
     let env = dbc.env().clone();
     let query_deadline = stmt.attributes().query_timeout();
-    let request_values = values.clone();
+    let request_values = values.to_vec();
     let reply = env.request_with_refresh(
-        &dbc,
+        dbc,
         |connection_id| {
             request::Body::SetPos(SetPosRequest {
                 connection_id,
                 statement_id: WireStmtId::from(stmt_id).get(),
-                row_number: absolute as u64,
+                row_number: target.absolute as u64,
                 operation: operation_code as i32,
-                lock_type: u32::from(lock_type),
+                lock_type: u32::from(target.lock_type),
                 values: request_values,
             })
         },
@@ -549,16 +745,16 @@ pub(super) unsafe fn set_pos(
     );
 
     set_pos_reply(SetPosReply {
-        stmt: &stmt,
+        stmt,
         stmt_id,
         env: &env,
-        dbc: &dbc,
+        dbc,
         reply,
         operation_code,
-        row_number,
-        index,
-        absolute,
-        values: &values,
+        row_number: target.row_number,
+        index: target.index,
+        absolute: target.absolute,
+        values,
     })
 }
 
