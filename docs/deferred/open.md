@@ -13,6 +13,11 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: amend ADR 0002 §8 through the ADR/grill process to record the host-local polling design: async-capable sidecar requests run on a host worker taking the existing per-environment single data round-trip slot (no server streaming, no wire/proto change), `SQLCancel` stays out of band, and the allowed/`HY010` in-flight rules follow the per-connection gate. The implementation and test fixture do not depend on the amendment; no driver behavior is blocked on it.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-odbc-async-adr-0002-amendment`
 
+### DEF-2026-12-23-claude-rules-odbc-behavior-sql-attr-max-length — `.claude/rules/odbc-behavior.md` still says `SQL_ATTR_MAX_LENGTH`/`SQL_ATTR_ASYNC_ENABLE` are sidecar-owned and async on is `HYC00` — open
+- Function: docs
+- Needed: an operator edit to `.claude/rules/odbc-behavior.md` updating the statement-attribute, connection-attribute, and `SQLGetInfo` bullets for host-owned `SQL_ATTR_MAX_LENGTH`, host-owned `SQL_ATTR_ASYNC_ENABLE` at both scopes, statement-level async execution with `SQLCompleteAsync`, and host-local `SQL_ASYNC_MODE = SQL_AM_STATEMENT` (2); the lane cannot write `.claude/`. Draft: `docs/agent-changes/sql-attr-max-length-behavior-rule.md`.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-claude-rules-odbc-behavior-sql-attr-max-length`
+
 ### DEF-2026-12-23-java-catalog-identity-statistics-privileges — Java sample statistics/special-columns/privileges catalogs keep a catalog-less identity under `SQL_TRUE` — open (deviation)
 - Function: SQLStatistics, SQLSpecialColumns, SQLTablePrivileges, SQLColumnPrivileges (Java sample)
 - Needed: reconcile the Java sample's four catalog identities with the mock: `StatisticsCatalog`, `SpecialColumnsCatalog`, `TablePrivilegesCatalog`, and `ColumnPrivilegesCatalog` use `identifierMatchesAbsent` for the catalog filter under `SQL_TRUE` (and for schema in statistics/special-columns), while the mock sidecar matches `flex_odbc_test`/`dbo`; the pre-existing catalog-less model is kept per `docs/test-specs/phase-0/java-catalog-identity.md`.

@@ -404,9 +404,12 @@ per-connection concurrency are not adopted (ADR 0002, #1).
 **D14 — fetch is pull/unary.** The host sends a fetch request only when the
 application calls `SQLFetch`; no server streaming or prefetch (ADR 0002).
 
-**D15 — async execution is tracked, not implemented; idle reuse is
-implemented.** ODBC async (`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`,
-`SQLCompleteAsync`) remains future work (#1). The per-environment channel
+**D15 — statement-level async execution is implemented host-locally; idle
+reuse is implemented.** ODBC async (`SQL_ATTR_ASYNC_ENABLE`,
+`SQL_STILL_EXECUTING`, `SQLCompleteAsync`) landed as host-local statement-level
+polling (`SQL_ASYNC_MODE = SQL_AM_STATEMENT`) over the existing single data
+round-trip slot with no wire change; the ADR 0002 §8 amendment is deferred
+(`DEF-2026-12-23-odbc-async-adr-0002-amendment`). The per-environment channel
 closes after an idle timeout and reopens transparently on the next call
 (#22, ADR 0007 §5).
 
@@ -636,7 +639,7 @@ The setup dialog and connect prompting are implemented per ADR 0005 and
 | Read timeouts and `SQLCancel`/`SQLCancelHandle` | #1, ADR 0002 (landed over gRPC; sidecar interruption deferred) |
 | Idle channel reuse and shutdown | #22 (landed; ADR 0007 §5) |
 | Unix reaping | #4 |
-| ODBC async execution | future ADR; out of scope in #1 |
+| ODBC async execution | Phase 5 statement-level polling landed host-locally; ADR 0002 §8 amendment deferred (`DEF-2026-12-23-odbc-async-adr-0002-amendment`) |
 | gRPC transport and server SDKs | ADR 0007, ADR 0008; gRPC-only transport, the Rust SDK, the full C#/Java conformance matrix, the server-side authorization decision point, and explicit intermediate-chain loading landed (Phase 7); remote audit shipping remains operator-owned |
 | Pull/unary fetch | Phase 2; ADR 0002 |
 | Driver Manager end-to-end conformance (Windows DM now, unixODBC in #4) | "Driver Manager end-to-end testing"; CI provisioning; Phases 4–5 |
