@@ -14,7 +14,13 @@ application, the registry, or the sidecar. It is the reviewer companion to
 2. **Zeroize on token paths.** Access and refresh tokens, bearer metadata, and
    PEM key material live in `Secret`/`Zeroize` types and are wiped when their
    owner drops. Do not copy a token into a `String` that outlives the request
-   or into a log line.
+   or into a log line. Known limitation: tonic 0.14.11's `AsciiMetadataValue`
+   has no `Zeroize` implementation, so the session-lifetime
+   `authorization: Bearer` metadata copy in `sdk/src/ipc/grpc.rs`
+   (`Shared.token`) is not wiped on drop; the source `String` is zeroized and
+   `set_sensitive(true)` is set. Tracked at
+   <https://github.com/grpc/grpc-rust/issues/3170>; revisit when tonic adds
+   `Zeroize`.
 3. **TLS verification is never disabled.** The release client uses the Windows
    system store; hostname verification and the TLS floor are always on. A
    test-only trust-root seam is feature-gated (`test-trust-roots`) and must not
