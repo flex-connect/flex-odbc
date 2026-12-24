@@ -10,8 +10,9 @@
 //! This file keeps the host-defined output contract the mock can exercise
 //! directly: the count comes from the IRD, a successful non-query reports 0,
 //! an unexecuted or closed statement is `HY010`, a stale or disconnected
-//! statement is `SQL_INVALID_HANDLE`, and a null output pointer is not
-//! dereferenced.
+//! statement is `SQL_INVALID_HANDLE`, and a null output pointer is the
+//! host-defined `SQL_ERROR`/`HY009` policy on an executed statement (the
+//! state check runs first, so a never-executed statement is `HY010`).
 
 use flex_odbc_test_harness::*;
 
@@ -129,14 +130,41 @@ fn statement_num_result_cols() {
         "num_result_cols after free_stmt close",
     );
 
-    // A null output pointer is not dereferenced; the executed statement
-    // succeeds. The capture is Driver-Manager/undefined and never replayed.
+    // A null ColumnCountPtr is host-defined `SQL_ERROR`/`HY009` on an executed
+    // statement (the reference is silent; the DM capture's SQL_SUCCESS is a
+    // documented deviation). The state check precedes the argument check: a
+    // never-executed statement with a null pointer is `HY010`.
+    let (fresh_return, fresh) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(fresh_return, SQL_SUCCESS);
+    // SAFETY: the statement is live and the driver must not write through the
+    // null pointer.
+    assert_eq!(
+        unsafe { SQLNumResultCols(fresh, std::ptr::null_mut()) },
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        fresh,
+        "HY010",
+        "num_result_cols null output before execute",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_STMT, fresh),
+        "free the fresh statement",
+    );
+
     execute(stmt, CUSTOMER_QUERY);
     // SAFETY: the statement is live and the driver must not write through the
     // null pointer.
     assert_eq!(
         unsafe { SQLNumResultCols(stmt, std::ptr::null_mut()) },
-        SQL_SUCCESS
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY009",
+        "num_result_cols null output after execute",
     );
 
     // A stale handle is invalid, as is a live statement after SQLDisconnect.

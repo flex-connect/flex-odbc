@@ -3,12 +3,13 @@
 This spec covers `SQLNumResultCols`, the first Phase 1 metadata function
 (ADR 0003 section 6, Sequencing step 2). It reads the statement's implementation
 row descriptor (IRD) and reports its record count; it does not cross the
-transport. The behavior is captured from `odbc32.dll` (the Windows Driver
+transport. Most behavior is captured from `odbc32.dll` (the Windows Driver
 Manager) against the SQL Server driver (`SQLSRV32.DLL` 10.00.26100, DBMS
-16.00.4245); the fixture adds eight scenarios to the end of the `Metadata`
-domain list and widens the two original happy paths to assert the captured
-column count. No flex-odbc implementation exists yet; every outcome below is the
-captured SQL Server / Driver Manager behavior.
+16.00.4245); the fixture adds the Phase 1 scenarios below and widens the two
+original happy paths to assert the captured column count.
+`num_result_cols_null_output_direct` is a host-policy expectation (origin
+`host`, no ODBC call) because the reference is silent on a null `ColumnCountPtr`
+and both the Driver Manager and the SQL Server drivers return `SQL_SUCCESS`.
 
 ## Reference
 
@@ -18,18 +19,57 @@ captured SQL Server / Driver Manager behavior.
   [SQLCloseCursor](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlclosecursor-function?view=sql-server-ver17),
   [SQLFreeStmt](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfreestmt-function?view=sql-server-ver17)
 
-Signature:
+## Reference digest
+Verbatim from the page above. Do not paraphrase.
 
+### Syntax
 ```c
 SQLRETURN SQLNumResultCols(
-     SQLHSTMT      StatementHandle,
-     SQLSMALLINT * ColumnCountPtr);
+     SQLHSTMT        StatementHandle,
+     SQLSMALLINT *   ColumnCountPtr);
 ```
 
-`StatementHandle` is the statement; `ColumnCountPtr` is an output buffer for
-the number of columns in the result set (a bound bookmark column is not
-counted). The reference returns `SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO`,
-`SQL_STILL_EXECUTING`, `SQL_ERROR`, or `SQL_INVALID_HANDLE`.
+### Arguments
+*StatementHandle* [Input] Statement handle.
+
+*ColumnCountPtr* [Output] Pointer to a buffer in which to return the number of columns in the result set. This count does not include a bound bookmark column.
+
+### Returns
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+### SQLSTATE
+When **SQLNumResultCols** returns SQL_ERROR or SQL_SUCCESS_WITH_INFO, an associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a *HandleType* of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*. The following table lists the SQLSTATE values commonly returned by **SQLNumResultCols** and explains each one in the context of this function; the notation "(DM)" precedes the descriptions of SQLSTATEs returned by the Driver Manager. The return code associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY008 | Operation canceled | Asynchronous processing was enabled for the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle*; the function was then called again on the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle* from a different thread in a multithread application. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when the **SQLNumResultsCols** function was called. (DM) **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** was called for the *StatementHandle* and returned SQL_PARAM_DATA_AVAILABLE. This function was called before data was retrieved for all streamed parameters. (DM) The function was called prior to calling **SQLPrepare** or **SQLExecDirect** for the *StatementHandle*. (DM) An asynchronously executing function (not this one) was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL_NEED_DATA. This function was called before data was sent for all data-at-execution parameters or columns. See [SQLPrepare Function](sqlprepare-function) for details on when a statement handle can be freed. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
+| IM018 | **SQLCompleteAsync** has not been called to complete the previous asynchronous operation on this handle. | If the previous function call on the handle returns SQL_STILL_EXECUTING and if notification mode is enabled, **SQLCompleteAsync** must be called on the handle to do post-processing and complete the operation. |
+
+**SQLNumResultCols** can return any SQLSTATE that can be returned by **SQLPrepare** or **SQLExecute** when called after **SQLPrepare** and before **SQLExecute**, depending on when the data source evaluates the SQL statement associated with the statement.
+
+### Comments
+**SQLNumResultCols** can be called successfully only when the statement is in the prepared, executed, or positioned state.
+
+If the statement associated with *StatementHandle* does not return columns, **SQLNumResultCols** sets *\*ColumnCountPtr* to 0.
+
+The number of columns returned by **SQLNumResultCols** is the same value as the SQL_DESC_COUNT field of the IRD.
+
+For more information, see [Was a Result Set Created?](../develop-app/was-a-result-set-created) and [How is Metadata Used?](../develop-app/how-is-metadata-used).
+
+The page is silent on a null `ColumnCountPtr` and lists no `HY009`. The direct-FFI
+host policy for a null output pointer is `SQL_ERROR`/`HY009` (the general ODBC
+null-output rule); the Driver-Manager capture's `SQL_SUCCESS` is a documented
+deviation (see "Host behavior implied" and "Conflicts / pending").
 
 ## Semantics from the reference
 
@@ -46,9 +86,14 @@ counted). The reference returns `SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO`,
   Only `HY010` is reachable in this host slice; async, cancellation, timeout,
   suspended-transaction, memory, and unsupported-function paths do not exist
   here and no capture produced them.
-- The reference does not define behavior for a null `ColumnCountPtr`; that is
-  an application error, captured as Driver-Manager/undefined behavior and kept
-  reference-only (see below).
+- The reference does not define behavior for a null `ColumnCountPtr` and lists
+  no `HY009`. The direct-FFI host policy is `SQL_ERROR`/`HY009` (the general
+  ODBC null-output rule): the state check runs first (a never-executed
+  statement with a null pointer is `HY010`), then the null argument check. The
+  Driver Manager and the SQL Server drivers return `SQL_SUCCESS` with no write;
+  that capture is a documented deviation, kept reference-only as
+  `num_result_cols_null_output` (flex/dm) and never replayed. The host policy is
+  pinned by `num_result_cols_null_output_direct` (flex/portable, origin `host`).
 - After a directly executed statement's cursor is closed, the statement is back
   in its initial state, so a later `SQLNumResultCols` is `HY010`. The capture
   confirms this for both `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)`.
@@ -68,13 +113,14 @@ Existing (Phase 0a), reused by this spec:
   aggregate, then ask for the count; proves the count is independent of the SQL
   shape and is 2.
 
-Added by this fixture commit:
+Added by the original Phase 1 fixture commit:
 
 - `num_result_cols_before_execute` (flex / portable) — allocate a statement but
   never prepare or execute it; proves `SQL_ERROR`/`HY010`.
 - `num_result_cols_after_non_query` (flex / portable) — execute
-  `set nocount on` (no result set), then ask for the count; proves the
-  reference's "returns no columns" rule: `SQL_SUCCESS` with count 0.
+  `update customers set name = name where customer_id <= 2` (no result set),
+  then ask for the count; proves the reference's "returns no columns" rule:
+  `SQL_SUCCESS` with count 0.
 - `num_result_cols_after_failed_execute` (flex / portable) — execute a
   nonexistent table (whose text also contains the mock sidecar's `FAIL`
   marker), then ask for the count; proves a failed execute leaves the statement
@@ -91,16 +137,30 @@ Added by this fixture commit:
   invalidation makes the call `SQL_INVALID_HANDLE`.
 - `num_result_cols_null_output` (flex / dm) — execute a select, then call with
   a null `ColumnCountPtr`; the Driver Manager/SQL Server driver return
-  `SQL_SUCCESS` without writing. The reference does not define this; reference-
-  only and never replayed.
+  `SQL_SUCCESS` without writing. The reference is silent on a null
+  `ColumnCountPtr` and lists no `HY009`; the capture is kept untouched as a
+  documented deviation and is reference-only, never replayed.
 - `num_result_cols_invalid_handle` (flex / dm) — `SQLNumResultCols(NULL, ...)`;
   the Driver Manager returns `SQL_INVALID_HANDLE` before the driver. Reference-
   only and never replayed.
 
-A prepared-but-not-executed case (`SQLPrepare` then `SQLNumResultCols`) is
-reference-defined but not captured: flex does not implement `SQLPrepare` yet,
-so the scenario would add a second pending dependency. It belongs to the
-`SQLPrepare`/`SQLExecute` PR and is recorded in "Conflicts / pending".
+Added by this follow-up fixture commit (task
+`sql-num-result-cols-null-output-policy`):
+
+- `num_result_cols_null_output_direct` (flex / portable) — appended to the
+  Metadata domain list: execute a select, then record the host's direct-FFI
+  policy, `SQL_ERROR`/`HY009` (the general ODBC null-output rule), as an
+  `origin: "host"` assertion step. No ODBC call produces `HY009` (both the DM
+  and the SQL Server driver DLLs return `SQL_SUCCESS`); see the
+  expected-outcomes note below. Never replayed until the coder implements the
+  policy and the replay runner maps the null-output call.
+
+The prepared state is covered by two Phase 0 `SQLPrepare` fixture scenarios,
+both golden: `num_result_cols_after_prepare` (flex/portable:
+`SQLPrepare("select customer_id, name from customers order by customer_id")`
+then `SQLNumResultCols` -> `SQL_SUCCESS`, columnCount 2) and
+`num_result_cols_after_prepare_non_query` (flex/portable: `SQLPrepare("")` then
+`SQLNumResultCols` -> `SQL_SUCCESS`, columnCount 0).
 
 A stale-after-free handle was not added as a separate scenario: it is the same
 Driver-Manager screen as the null handle and would duplicate a pure-`dm` path;
@@ -119,7 +179,11 @@ From `test-data/expected/function-baselines.json`. `—` means no SQLSTATE and n
 | `num_result_cols_country_revenue` | `exec_direct` | `SQLExecDirect(stmt, <country revenue aggregate>)` | `SQL_SUCCESS` | — | — | return |
 | `num_result_cols_country_revenue` | `num_result_cols` | `SQLNumResultCols(stmt)` | `SQL_SUCCESS` | — | 2 | return, result |
 | `num_result_cols_before_execute` | `num_result_cols` | `SQLNumResultCols(stmt)` on a never-executed statement | `SQL_ERROR` | `HY010` | — | return, sql_state |
-| `num_result_cols_after_non_query` | `exec_direct` | `SQLExecDirect(stmt, "set nocount on")` | `SQL_SUCCESS` | — | — | return |
+| `num_result_cols_after_prepare` | `prepare` | `SQLPrepare(stmt, "select customer_id, name from customers order by customer_id")` | `SQL_SUCCESS` | — | — | return |
+| `num_result_cols_after_prepare` | `num_result_cols` | `SQLNumResultCols(stmt)` | `SQL_SUCCESS` | — | 2 | return, result |
+| `num_result_cols_after_prepare_non_query` | `prepare` | `SQLPrepare(stmt, "")` | `SQL_SUCCESS` | — | — | return |
+| `num_result_cols_after_prepare_non_query` | `num_result_cols` | `SQLNumResultCols(stmt)` | `SQL_SUCCESS` | — | 0 | return, result |
+| `num_result_cols_after_non_query` | `exec_direct` | `SQLExecDirect(stmt, "update customers set name = name where customer_id <= 2")` | `SQL_SUCCESS` | — | — | return |
 | `num_result_cols_after_non_query` | `num_result_cols` | `SQLNumResultCols(stmt)` | `SQL_SUCCESS` | — | 0 | return, result |
 | `num_result_cols_after_failed_execute` | `exec_direct` | `SQLExecDirect(stmt, "select * from missing_table /* FAIL */")` | `SQL_ERROR` | `42S02` (recorded, not matched) | — | return |
 | `num_result_cols_after_failed_execute` | `num_result_cols` | `SQLNumResultCols(stmt)` | `SQL_ERROR` | `HY010` | — | return, sql_state |
@@ -136,6 +200,8 @@ From `test-data/expected/function-baselines.json`. `—` means no SQLSTATE and n
 | `num_result_cols_null_output` | `exec_direct` | `SQLExecDirect(stmt, "select customer_id from customers order by customer_id")` | `SQL_SUCCESS` | — | — | return |
 | `num_result_cols_null_output` | `num_result_cols_null_output` | `SQLNumResultCols(stmt, NULL)` | `SQL_SUCCESS` | — | — | return |
 | `num_result_cols_invalid_handle` | `num_result_cols` | `SQLNumResultCols(NULL, ...)` | `SQL_INVALID_HANDLE` | — | — | return |
+| `num_result_cols_null_output_direct` | `exec_direct` | `SQLExecDirect(stmt, "select customer_id from customers order by customer_id")` | `SQL_SUCCESS` | — | — | return |
+| `num_result_cols_null_output_direct` | `num_result_cols_null_output` | `SQLNumResultCols(stmt, NULL)` (host policy, `origin: "host"`, no ODBC call) | `SQL_ERROR` | `HY009` | — | return, sql_state |
 
 Captured (unmatched) detail:
 
@@ -154,6 +220,14 @@ Captured (unmatched) detail:
 - `SQL_INVALID_HANDLE` steps record no diagnostics and no SQLSTATE.
   `num_result_cols_after_disconnect` matches `sql_state` and the capture records
   none, so the host must also leave no diagnostic state for the invalid handle.
+- `num_result_cols_null_output_direct`'s `num_result_cols_null_output` step is a
+  host-policy expectation, not a capture: it carries `origin: "host"`, no
+  result, and no diagnostics, and is produced by the baseline tool's
+  `RecordHostPolicy` path without calling ODBC. The DM and both SQL Server
+  drivers return `SQL_SUCCESS` for a null `ColumnCountPtr` (verified directly
+  against `msodbcsql18.dll` and `SQLSRV32.DLL`), so no ODBC capture can record
+  `HY009`. The existing `num_result_cols_null_output` capture stays unchanged
+  as the documented deviation.
 
 ## Host behavior implied
 
@@ -193,68 +267,95 @@ sidecar and holds no object lock across I/O.
   open."
 - **Disconnected connection:** the D1 invalidation check must run before
   reading the IRD and return `SQL_INVALID_HANDLE`.
-- **Null `ColumnCountPtr`:** the reference does not define it. The capture
-  shows `SQL_SUCCESS` with no write. The host should not dereference a null
-  output pointer (guard the write), but it is not required to match the
-  captured success because the scenario is `dm` and never replayed.
+- **Null `ColumnCountPtr`:** the reference is silent and lists no `HY009`; the
+  host defines direct-FFI policy as `SQL_ERROR`/`HY009` (the general ODBC
+  null-output rule) on an executed statement, without dereferencing the null
+  pointer. The state check precedes the argument check: a never-executed
+  statement with a null pointer is `HY010`. The DM and SQL Server driver
+  captures return `SQL_SUCCESS` with no write; that is a documented deviation
+  (`num_result_cols_null_output`, `flex`/`dm`, reference-only), pinned by
+  `num_result_cols_null_output_direct` for direct-FFI hosts and by the
+  host-local test in `test-harness/tests/statement_num_result_cols.rs`.
 
 ## Replay plan
 
-- `DriverApi` methods needed: a `num_result_cols(stmt: SQLHSTMT) ->
-  (SQLRETURN, SQLSMALLINT)` method on the `DriverApi` trait (named after the
-  entrypoint without the `SQL` prefix), plus a `SQLNumResultCols` arm in
-  `test-harness/src/function_baseline_replay.rs::execute_step`. The arm reads
-  the `handle` argument through `ReplayState::handle` (`"stmt"`) and produces
+- `DriverApi` and replay arm: `DriverApi::num_result_cols(stmt: SQLHSTMT) ->
+  (SQLRETURN, SQLSMALLINT)` and the `SQLNumResultCols` arm in
+  `test-harness/src/function_baseline_replay.rs::execute_step` already exist
+  and replay the eight golden scenarios. The arm reads the `handle` argument
+  through `ReplayState::handle` (`"stmt"`) and produces
   `result = {"columnCount": n}` only when the return is `SQL_SUCCESS` or
   `SQL_SUCCESS_WITH_INFO`, mirroring the `SQLGetData` arm's success-gated
-  `result`. The `dm` scenarios need no null-output path because policy excludes
-  them.
+  `result`. The new work for the host-policy step is a
+  `DriverApi::num_result_cols_null_output(stmt: SQLHSTMT) -> SQLRETURN` method
+  (which passes a null `ColumnCountPtr` to `SQLNumResultCols`) plus an
+  `output: "null"` branch in the `SQLNumResultCols` arm that calls it instead
+  of the non-null `num_result_cols` method. The `dm` scenario
+  `num_result_cols_null_output` still needs no null-output path because policy
+  excludes it.
 - Replay test location and scenario filter: the golden replay in
   `test-harness/tests/function_baseline_replay.rs`
   (`function_baselines_replay_against_the_mock`) drives
   `function_baseline_replay::replay_document` against the mock sidecar; the
   harness CLI runs the same set with `--replay`.
-- `PENDING_REPLAY` entries this spec adds: **none**. Every flex/portable
-  scenario is auto-pending because `SQLNumResultCols` is in `KNOWN_CALLS` but
-  not in `SUPPORTED_CALLS`; `classify_scenario` reports the "no replay mapping"
-  reason. No explicit entry is needed until a mapping exists and behaves
-  differently from the capture.
+- `PENDING_REPLAY` entries this spec adds: **one** — the follow-up scenario
+  `num_result_cols_null_output_direct`, with the reason "awaited
+  implementation: the host returns SQL_SUCCESS until the HY009 policy lands;
+  the replay runner needs a null-output SQLNumResultCols call". It is flex /
+  portable, so it must be replayed; until the coder implements the HY009
+  policy and the replay runner gains the null-output method/branch it stays in
+  `PENDING_REPLAY` and is expected to fail replay. The eight pre-existing
+  flex/portable `num_result_cols_*` scenarios are already in the golden pin
+  (`replayable_scenarios_are_the_expected_set`) and replay green against the
+  mock; `SQLNumResultCols` is in `SUPPORTED_CALLS`. The coder moves
+  `num_result_cols_null_output_direct` out of `PENDING_REPLAY` and into the
+  golden pin once the policy and replay call land; the golden set is unchanged
+  in this fixture commit.
 - Mock dependencies (implementation-commit harness work, not fixture work):
-  - `set nocount on` must return an empty `Result` and an empty page so the
-    non-query count is 0; today `demo_result` returns one column for it.
-  - `select customer_id, name from customers order by customer_id` (the
-    `num_result_cols_after_execute` SQL) must return the two captured columns
-    (`customer_id`, `name`); today it is unrecognized and `demo_result` falls
-    through to one column, so the asserted count 2 would fail.
-  - The `country_revenue` aggregate is already a `GOLDEN_CASES` entry with two
-    columns, the failed execute already fails on the `FAIL` marker, and
-    `select customer_id from customers order by customer_id` already returns
-    one column, so the remaining scenarios need no mock change.
+  the mock already covers the eight golden scenarios. It handles
+  `update customers set name = name where customer_id <= 2` as an affected row
+  count (`DmlReply::Affected(2)`), returns both columns for
+  `select customer_id, name from customers order by customer_id`, handles the
+  `country_revenue` aggregate, the `FAIL` marker, and the one-column select,
+  and the golden replay passes. The only new replay work is the null-output
+  `SQLNumResultCols` call for `num_result_cols_null_output_direct`, which
+  crosses no wire request.
 - Assertions: `step_matches` over the steps above; setup steps are skipped.
-- Fixture-commit totals against the mock over the 105 catalog scenarios:
-  **54 passed, 4 explicit pending, 27 auto-pending, 20 excluded by policy**
-  (capture-only or `dm`). The golden pin in
-  `replayable_scenarios_are_the_expected_set` is unchanged.
-- When the coder adds the mapping and the entrypoint matches the capture, the
-  eight flex/portable `num_result_cols_*` scenarios should replay green and join
-  the golden pin (54 -> 62). If any one deviates, do not delete a matched
-  field: add it to `PENDING_REPLAY` with the deviation reason and record it in
+- Fixture-commit totals: the catalog now holds 1036 scenarios; the golden pin
+  in `replayable_scenarios_are_the_expected_set` is unchanged by this follow-up
+  fixture commit. `num_result_cols_null_output_direct` is the single new
+  explicit `PENDING_REPLAY` entry; it fails replay (awaited implementation)
+  until the coder lands the HY009 policy and the null-output replay call.
+- The closing record for the null-output policy is
+  `DEF-2026-12-02-sqlnumresultcols-with-a-null-columncount` (resolved by this
+  task; see `docs/deferred/archive/2026-12.md`); its host-local test is
+  `test-harness/tests/statement_num_result_cols.rs`
+  (`statement_num_result_cols`, null-output assertions: executed -> `HY009`,
+  never-executed -> `HY010`). The test is red until the coder implements the
+  policy.
+- When the coder implements the HY009 policy and adds the null-output replay
+  call, `num_result_cols_null_output_direct` should replay green and move to
+  the golden pin. If it deviates, do not delete a matched field: add it to
+  `PENDING_REPLAY` with the deviation reason and record it in
   `docs/deferred.md`.
 
 Per-scenario outcome:
 
 | Scenario | Classification | Outcome |
 |---|---|---|
-| `num_result_cols_after_execute` | flex / portable | auto-pending on `SQLNumResultCols`; green once mapped if the executed select reports count 2 (the mock must return both columns). |
-| `num_result_cols_country_revenue` | flex / portable | auto-pending on `SQLNumResultCols`; green once mapped if the aggregate reports count 2 (already a two-column golden case). |
-| `num_result_cols_before_execute` | flex / portable | auto-pending on `SQLNumResultCols`; green once mapped if a never-executed statement is `HY010`. |
-| `num_result_cols_after_non_query` | flex / portable | auto-pending; green once mapped if the host reports 0 and the mock returns a zero-column result for the non-query. |
-| `num_result_cols_after_failed_execute` | flex / portable | auto-pending; green once mapped if a failed execute leaves the statement unexecuted (`HY010`). |
-| `num_result_cols_after_close_cursor` | flex / portable | auto-pending; green once mapped if the pre-close count is 1 and the post-close call is `HY010`. |
-| `num_result_cols_after_free_stmt_close` | flex / portable | auto-pending; green once mapped if the pre-close count is 1 and the post-close call is `HY010`. |
-| `num_result_cols_after_disconnect` | flex / portable | auto-pending; green once mapped if D1 invalidation makes the call `SQL_INVALID_HANDLE`. |
-| `num_result_cols_null_output` | flex / dm | never replayed: the reference does not define a null output pointer; reference-only. |
+| `num_result_cols_after_execute` | flex / portable | golden (replayed green): the executed select reports count 2. |
+| `num_result_cols_country_revenue` | flex / portable | golden (replayed green): the aggregate reports count 2. |
+| `num_result_cols_before_execute` | flex / portable | golden (replayed green): a never-executed statement is `HY010`. |
+| `num_result_cols_after_prepare` | flex / portable | golden (replayed green): a prepared select reports count 2. |
+| `num_result_cols_after_prepare_non_query` | flex / portable | golden (replayed green): a prepared non-query reports count 0. |
+| `num_result_cols_after_non_query` | flex / portable | golden (replayed green): the host reports 0 for the non-query (`update customers set name = name where customer_id <= 2`). |
+| `num_result_cols_after_failed_execute` | flex / portable | golden (replayed green): a failed execute leaves the statement unexecuted (`HY010`). |
+| `num_result_cols_after_close_cursor` | flex / portable | golden (replayed green): pre-close count 1, post-close `HY010`. |
+| `num_result_cols_after_free_stmt_close` | flex / portable | golden (replayed green): pre-close count 1, post-close `HY010`. |
+| `num_result_cols_after_disconnect` | flex / portable | golden (replayed green): D1 invalidation makes the call `SQL_INVALID_HANDLE`. |
+| `num_result_cols_null_output` | flex / dm | never replayed: the reference is silent on a null output pointer; the DM capture records the documented `SQL_SUCCESS` deviation; reference-only. |
 | `num_result_cols_invalid_handle` | flex / dm | never replayed: the Driver Manager screens the null handle; reference-only. |
+| `num_result_cols_null_output_direct` | flex / portable | explicit `PENDING_REPLAY` ("awaited implementation: the host returns SQL_SUCCESS until the HY009 policy lands; the replay runner needs a null-output SQLNumResultCols call"); expected `SQL_ERROR`/`HY009`; green and moved to the golden pin once the coder implements the policy and the replay runner adds `DriverApi::num_result_cols_null_output` plus the `output: "null"` branch. |
 
 ## Conflicts / pending
 
@@ -272,20 +373,28 @@ Per-scenario outcome:
   must implement the sequence rule itself, and the capture's `origin` heuristic
   already mislabels DM diagnostics as `driver`. The scenarios replay against the
   mock and pin the host's own state checks.
-- **Null output pointer is undefined and reference-only.** The reference does
-  not give a SQLSTATE or return code for a null `ColumnCountPtr`; the capture
-  shows `SQL_SUCCESS` with no write. It is `portability: "dm"`, never replayed,
-  and does not pin host behavior.
-- **Prepared-but-not-executed is deferred to `SQLPrepare`.** The reference
-  allows `SQLNumResultCols` in the prepared state, but flex has no
-  `SQLPrepare`/`SQLExecute` yet. Capturing it now would add a second pending
-  entrypoint; the scenario belongs to the query-lifecycle PR (ADR 0003
-  Sequencing step 3).
-- **Non-query replay needs a mock capability.** The mock returns a demo result
-  for unrecognized SQL, so `num_result_cols_after_non_query` requires the
-  implementation commit to model the captured non-query (zero-column result).
-  This is harness work outside a baseline-only fixture commit; until then the
-  scenario stays auto-pending on `SQLNumResultCols`, like the rest.
+- **Null output pointer: host policy `HY009`, DM capture deviation.** The
+  reference is silent on a null `ColumnCountPtr` and lists no `HY009`. The DM
+  and both SQL Server drivers return `SQL_SUCCESS` with no write, so the
+  existing `num_result_cols_null_output` scenario stays `flex`/`dm` and
+  reference-only. The host's direct-FFI policy is `SQL_ERROR`/`HY009` (the
+  general ODBC null-output rule); `num_result_cols_null_output_direct` pins it
+  with an `origin: "host"` assertion step, and the host-local test in
+  `test-harness/tests/statement_num_result_cols.rs` covers it. The state check
+  precedes the argument check (never-executed statement with a null pointer is
+  `HY010`). This resolves
+  `DEF-2026-12-02-sqlnumresultcols-with-a-null-columncount`.
+- **Prepared state is covered by golden scenarios.** The reference allows
+  `SQLNumResultCols` in the prepared state; `num_result_cols_after_prepare`
+  (prepared select, count 2) and `num_result_cols_after_prepare_non_query`
+  (prepared non-query, count 0), from the Phase 0 `SQLPrepare` fixture, are
+  flex/portable golden and replay green.
+- **Modify the mock only for the null-output call.** The mock already handles
+  the non-query (`update customers set name = name where customer_id <= 2` as
+  `DmlReply::Affected(2)`, count 0), the two-column select, the aggregate, the
+  `FAIL` marker, and the one-column select, so the eight golden scenarios
+  replay green. The only new replay work is the null-output `SQLNumResultCols`
+  call for `num_result_cols_null_output_direct`.
 - **No timeout/cancel test.** `SQLNumResultCols` reads host-local metadata and
   sends nothing to the sidecar, so there is no request deadline or cancellation
   path to test; issue #1 and ADR 0002 do not apply to this function.

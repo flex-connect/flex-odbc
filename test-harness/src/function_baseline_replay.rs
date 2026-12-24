@@ -632,6 +632,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "bind_parameter_execute_output_guid",
         "awaited replay data: the mock and Java sample need the usp_parameter_guid_echo procedure and a SQL_GUID output record before this can replay green",
     ),
+    (
+        "num_result_cols_null_output_direct",
+        "awaited implementation: the host returns SQL_SUCCESS until the HY009 policy lands; the replay runner needs a null-output SQLNumResultCols call",
+    ),
 ];
 
 /// Java-only deviations from the strict acceptance run, with the
