@@ -8,11 +8,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: an elevated operator refresh of `tools/perf/baselines/mock-dm.json` to the 28 mock phases (the `perf-mock-phases` additions and renamed scan page phases) via the nightly `perf-benchmark.yml` report-only dispatch and the capture-and-refresh steps in `docs/test-specs/phase-0/perf-dm-nightly.md`; until then `report::dm_baselines_are_valid` accepts the 21-phase baseline as a prefix of `mock::PHASES` and the nightly DM compare reports the missing phases (degraded).
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-24-perf-mock-dm-baseline-stale`
 
-### DEF-2026-12-24-claude-rules-odbc-behavior-host-local-07002 — `.claude/rules/odbc-behavior.md` and `wire-protocol.md` do not state the host-local `07002` rule — open
-- Function: docs
-- Needed: an operator edit to `.claude/rules/odbc-behavior.md` (`SQLExecDirect`/`SQLExecute` bullets) and `.claude/rules/wire-protocol.md` (parameter sentence) for the host-local fewer-bound-than-markers `07002` pre-check (marker scan with `ScanRules`, all distinct APD parameter numbers including data-at-execution and output-only bindings, no request on mismatch, sidecar retains ordering/greater-than/per-parameter-number checks); the lane cannot write `.claude/`. Draft: `docs/agent-changes/host-local-07002-rule.md`.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-24-claude-rules-odbc-behavior-host-local-07002`
-
 ### DEF-2026-12-24-claude-rules-odbc-behavior-data-at-execution — `.claude/rules/odbc-behavior.md` still says `SQLSetPos` data-at-execution is `HYC00` and omits the `SQLSetEnvAttr` phase gate — open
 - Function: docs
 - Needed: an operator edit to `.claude/rules/odbc-behavior.md` for the column data-at-execution flow in `SQLSetPos`/`SQLBulkOperations` (`SQL_NEED_DATA`, `SQLParamData` bound-address tokens, `SQLPutData` chunks, final `SQLParamData` performing the operation) and the environment-wide `SQLSetEnvAttr` `HY010` gate during the streamed-output and `SQL_NEED_DATA` phases; the lane cannot write `.claude/`. Draft: `docs/agent-changes/bulk-operations-behavior-rule.md`.

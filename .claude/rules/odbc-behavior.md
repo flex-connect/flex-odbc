@@ -111,7 +111,19 @@ defines no wide form (`SQLSetDescRec`).
   a null `StatementText` is `HY009`, and a `TextLength` that is zero or negative
   other than `SQL_NTS` is `HY090` (the length is `SQLINTEGER`, so lengths above
   `i16::MAX` are valid). The request carries the query, `max_rows =
-  PAGE_SIZE`, and the current APD bindings as `repeated Parameter`; a bound C
+  PAGE_SIZE`, and the current APD bindings as `repeated Parameter`; a
+  fewer-bound-than-markers count mismatch is `SQL_ERROR`/`07002` before any
+  round trip (markers are counted in the normalized query with the
+  connection's `ScanRules`, like `SQLNumParams`, and every distinct APD
+  parameter number counts — input, input/output, output-only, and
+  data-at-execution bindings; an output-only binding occupies a marker
+  position, and a DAE binding counts as bound, so 1 marker + 1 DAE binding
+  still returns `SQL_NEED_DATA` while 2 markers + 1 DAE binding is `07002`
+  before the DAE sequence starts; a parameter array writes processed count 0
+  and no status entries). The host does not implement the greater-than
+  direction, numbering/order alignment, or contiguity checks; those stay
+  sidecar-owned, and an output-only binding on a marker-free query still
+  succeeds; a bound C
   value that cannot be converted to its SQL type fails before the round trip:
   `HYC00` for a defined conversion this driver does not implement yet
   (`SQL_C_DEFAULT` to any target, and a character, exact-numeric, or
@@ -142,7 +154,9 @@ defines no wide form (`SQLSetDescRec`).
   `SQL_ERROR`/`HY010`, and an open cursor is `SQL_ERROR`/`24000`, both checked
   before any request. The `ExecuteRequest { connection_id, statement_id,
   max_rows: PAGE_SIZE, parameters }` re-runs the prepared query with the
-  current APD bindings (empty when nothing is bound); the host conversion
+  current APD bindings (empty when nothing is bound); the host enforces the
+  same fewer-bound-than-markers `SQL_ERROR`/`07002` rule before the request,
+  counting markers in the stored prepared query, and the host conversion
   errors are the same SQLSTATEs as `SQLExecDirect` and leave the statement
   unchanged. A successful reply installs
   the `Result` and first `Page` like `SQLExecDirect` while keeping the prepared

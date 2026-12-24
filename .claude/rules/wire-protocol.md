@@ -66,8 +66,11 @@ paths:
   adds no frame: the host assembles the chunks from `SQLParamData`/`SQLPutData`
   and sends the assembled value in the same list when the final `SQLParamData`
   executes. The host snapshots the APD at execution and omits unbound
-  numbers; a sidecar that counts markers may reject a count mismatch with
-  `07002`. `SetAttributeRequest` and `GetAttributeRequest` carry an
+  numbers; the host rejects a fewer-bound-than-markers count mismatch with
+  `07002` before the request (every distinct APD parameter number counts,
+  including data-at-execution and output-only bindings), and a sidecar that
+  counts markers may reject the remaining ordering or greater-than count
+  mismatches with `07002`. `SetAttributeRequest` and `GetAttributeRequest` carry an
   `AttributeScope`, the `connection_id`, the `statement_id` (statement scope
   only), and the raw ODBC `SQL_ATTR_*` identifier; a set also carries the
   application's `ValuePtr` as `integer` (the raw pointer/`SQLULEN`/
