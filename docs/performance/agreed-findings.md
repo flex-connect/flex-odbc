@@ -1166,6 +1166,20 @@ up.
   adds the three unit tests (`grpc.rs`: finished-dispatch prompt return,
   stuck-task 1 s bound/detach, close inside a runtime context) and records the
   after-change unit timings and benchmark numbers here.
+  **After-change unit timings** (`cargo test -q -p flex-odbc --lib --
+  --test-threads=1 <name> --exact`): `close_returns_promptly_once_the_dispatch_task_finishes`
+  0.02 s, `close_is_bounded_and_detaches_a_stuck_dispatch_task` 1.02 s (the
+  stuck-task 1 s bound), `close_inside_a_runtime_context_returns_without_blocking_on_the_handle`
+  0.02 s; the three together finish in 1.05 s. **After-change measured
+  teardown** (same release-profile command, worktree with the implementation
+  diff on fixture base `ef71a37b`, `mock.env.handshake` in
+  `target/perf/env-teardown-after-{1,2,3}.json`, 30 iterations / 5 warm-up,
+  26 phases): run 1 p50 3,443,700 ns (3.444 ms), p95 3,956,500 ns (3.957 ms),
+  p99 5,275,300 ns (5.275 ms), 290.39 /s; run 2 p50 3,376,200 ns (3.376 ms),
+  p95 3,702,400 ns (3.702 ms), p99 3,914,800 ns (3.915 ms), 296.19 /s; run 3
+  p50 3,173,400 ns (3.173 ms), p95 3,787,400 ns (3.787 ms), p99 3,940,100 ns
+  (3.940 ms), 315.12 /s; median of the three runs: p50 3,376,200 ns
+  (3.376 ms), p95 3,787,400 ns (3.787 ms), p99 3,940,100 ns (3.940 ms).
 
 ### Accepted by design
 

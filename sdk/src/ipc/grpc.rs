@@ -15,7 +15,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use flex_odbc_proto::grpc::sidecar_client::SidecarClient;
@@ -39,7 +39,7 @@ use crate::error::{ConfigError, IpcError, ProtocolError, SidecarError, bound_dia
 use crate::ipc::{
     PROTOCOL_VERSION, SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport,
 };
-use crate::sync::MutexExt;
+use crate::sync::{CondvarExt, MutexExt};
 use crate::transport::{GrpcClientPlan, LaunchPin};
 
 /// The maximum encoded message size accepted in either direction: 64 MiB.
@@ -211,8 +211,16 @@ impl GrpcTransport {
         // The dispatch task owns the client and with it the channel. Its
         // handle lets a terminal close end that task, dropping the channel so
         // the peer observes the close; the shared runtime itself is never shut
-        // down.
-        let dispatch = runtime.spawn(dispatch_loop(request_rx, client, Arc::clone(&shared)));
+        // down. The done guard signals the close wait once the client is gone.
+        let dispatch_done = Arc::new(DispatchDone::new());
+        let dispatch = runtime.spawn(dispatch_loop(DispatchTask {
+            client,
+            requests: request_rx,
+            shared: Arc::clone(&shared),
+            done: DispatchDoneGuard {
+                done: Arc::clone(&dispatch_done),
+            },
+        }));
 
         Ok(Self {
             state: Arc::new(TransportState {
@@ -220,6 +228,7 @@ impl GrpcTransport {
                 results_rx: Mutex::new(results_rx),
                 shared,
                 dispatch: Mutex::new(Some(dispatch)),
+                dispatch_done,
             }),
         })
     }
@@ -412,6 +421,70 @@ struct TransportState {
     /// The dispatch task. The terminal close aborts it so the task drops the
     /// client and channel before `free_env` returns.
     dispatch: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Signaled by the dispatch task's drop guard once the client and channel
+    /// have been dropped; the bounded close wait parks on it instead of polling.
+    dispatch_done: Arc<DispatchDone>,
+}
+
+/// Completion signal shared between the dispatch task and `close()`.
+struct DispatchDone {
+    finished: Mutex<bool>,
+    condvar: Condvar,
+}
+
+impl DispatchDone {
+    fn new() -> Self {
+        Self {
+            finished: Mutex::new(false),
+            condvar: Condvar::new(),
+        }
+    }
+
+    /// Mark the dispatch task done and wake every waiter.
+    fn signal(&self) {
+        *self.finished.lock_recover() = true;
+        self.condvar.notify_all();
+    }
+
+    /// Wait until the signal fires or `deadline` passes.
+    fn wait_until(&self, deadline: Instant) {
+        let mut finished = self.finished.lock_recover();
+        while !*finished {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let (guard, _) = self.condvar.wait_timeout_recover(finished, deadline - now);
+            finished = guard;
+        }
+    }
+}
+
+/// Drop guard for the dispatch task: signals completion when the task ends.
+///
+/// It must not panic and must not touch any other lock. Field order in
+/// [`DispatchTask`] guarantees the client and channel drop before it fires.
+struct DispatchDoneGuard {
+    done: Arc<DispatchDone>,
+}
+
+impl Drop for DispatchDoneGuard {
+    fn drop(&mut self) {
+        self.done.signal();
+    }
+}
+
+/// State owned by the dispatch task for its whole lifetime.
+///
+/// Fields drop in declaration order, so `client` (and with it the channel) is
+/// released before `done` signals completion.
+struct DispatchTask {
+    client: SidecarClient<Channel>,
+    requests: tokio_mpsc::UnboundedReceiver<(Request, Option<Instant>)>,
+    shared: Arc<Shared>,
+    /// Signals completion on drop; never read directly.
+    #[allow(dead_code)]
+    done: DispatchDoneGuard,
 }
 
 /// State shared with the dispatch and per-call tasks.
@@ -555,13 +628,12 @@ impl SessionAbort for GrpcAbort {
             return;
         };
         dispatch.abort();
-        // `abort` only requests cancellation. Wait, bounded, for the task to
-        // finish and drop its channel; a task that cannot be scheduled is
-        // detached rather than blocking the close forever.
-        let deadline = Instant::now() + DISPATCH_CLOSE_WAIT;
-        while !dispatch.is_finished() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        // `abort` only requests cancellation. Wait, bounded, for the task's
+        // drop guard to fire after it drops its channel; a task that cannot be
+        // scheduled is detached rather than blocking the close forever.
+        self.state
+            .dispatch_done
+            .wait_until(Instant::now() + DISPATCH_CLOSE_WAIT);
         if dispatch.is_finished() && tokio::runtime::Handle::try_current().is_err() {
             // Reap the finished task's result. A finished task has already
             // dropped its channel; never block a runtime worker on its own
@@ -580,17 +652,13 @@ fn cancel_in_flight(shared: &Shared) {
 }
 
 /// Receive requests and spawn exactly one unary call task per request.
-async fn dispatch_loop(
-    mut requests: tokio_mpsc::UnboundedReceiver<(Request, Option<Instant>)>,
-    client: SidecarClient<Channel>,
-    shared: Arc<Shared>,
-) {
-    while let Some((request, deadline)) = requests.recv().await {
+async fn dispatch_loop(mut task: DispatchTask) {
+    while let Some((request, deadline)) = task.requests.recv().await {
         tokio::spawn(run_call(
-            client.clone(),
+            task.client.clone(),
             request,
             deadline,
-            Arc::clone(&shared),
+            Arc::clone(&task.shared),
         ));
     }
 }
@@ -2030,6 +2098,169 @@ mod tests {
             server.live_connections(),
             0,
             "the closed transport's channel ended"
+        );
+    }
+
+    #[test]
+    fn close_returns_promptly_once_the_dispatch_task_finishes() {
+        let server = TestServer::start(Echo);
+        let transport: Box<dyn SessionTransport> =
+            Box::new(GrpcTransport::connect_plaintext(server.endpoint()).expect("transport"));
+        let parts = transport.into_split();
+        let deadline = Instant::now() + WAIT;
+        while server.live_connections() != 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(server.live_connections(), 1, "the channel is open");
+
+        let started = Instant::now();
+        parts.abort.close();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "close returns as soon as the dispatch task signals, elapsed {elapsed:?}"
+        );
+        assert!(
+            elapsed < DISPATCH_CLOSE_WAIT,
+            "close returns before the stuck-task bound, elapsed {elapsed:?}"
+        );
+
+        let deadline = Instant::now() + WAIT;
+        while server.live_connections() != 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            server.live_connections(),
+            0,
+            "the peer observed the channel close"
+        );
+
+        let second = Instant::now();
+        parts.abort.close();
+        assert!(
+            second.elapsed() < Duration::from_millis(250),
+            "a second close returns promptly"
+        );
+    }
+
+    #[test]
+    fn close_is_bounded_and_detaches_a_stuck_dispatch_task() {
+        let (request_tx, _request_rx) = tokio_mpsc::unbounded_channel();
+        let (results_tx, results_rx) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            dead: AtomicBool::new(false),
+            abort_sent: AtomicBool::new(false),
+            close_sent: AtomicBool::new(false),
+            in_flight: Mutex::new(HashMap::new()),
+            results_tx,
+            token: None,
+        });
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let completed = Arc::new(AtomicBool::new(false));
+
+        /// Release the stuck worker even if an assertion panics.
+        struct ReleaseGuard(Option<Sender<()>>);
+
+        impl Drop for ReleaseGuard {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    tx.send(()).unwrap_or(());
+                }
+            }
+        }
+
+        let mut release = ReleaseGuard(Some(release_tx));
+        let dropped_for_task = Arc::clone(&dropped);
+        let completed_for_task = Arc::clone(&completed);
+        let dispatch = shared_runtime().spawn(async move {
+            let _drop = DropFlag(dropped_for_task);
+            started_tx.send(()).unwrap_or(());
+            release_rx.recv_timeout(WAIT).unwrap_or(());
+            completed_for_task.store(true, Ordering::Release);
+        });
+        started_rx
+            .recv_timeout(WAIT)
+            .expect("the stuck dispatch task started");
+
+        let state = Arc::new(TransportState {
+            request_tx,
+            results_rx: Mutex::new(results_rx),
+            shared,
+            dispatch: Mutex::new(Some(dispatch)),
+            dispatch_done: Arc::new(DispatchDone::new()),
+        });
+
+        let started = Instant::now();
+        GrpcAbort { state }.close();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= DISPATCH_CLOSE_WAIT - Duration::from_millis(100),
+            "close waits out the full bound, elapsed {elapsed:?}"
+        );
+        assert!(
+            elapsed <= DISPATCH_CLOSE_WAIT + Duration::from_millis(500),
+            "close returns at the bound, elapsed {elapsed:?}"
+        );
+        assert!(
+            !dropped.load(Ordering::Acquire),
+            "the stuck task is detached, not joined"
+        );
+
+        if let Some(tx) = release.0.take() {
+            tx.send(()).unwrap_or(());
+        }
+        let deadline = Instant::now() + WAIT;
+        while !dropped.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            dropped.load(Ordering::Acquire),
+            "the stuck task finished and dropped"
+        );
+        assert!(
+            completed.load(Ordering::Acquire),
+            "the stuck task ran to completion"
+        );
+    }
+
+    #[test]
+    fn close_inside_a_runtime_context_returns_without_blocking_on_the_handle() {
+        let server = TestServer::start(Echo);
+        let transport: Box<dyn SessionTransport> =
+            Box::new(GrpcTransport::connect_plaintext(server.endpoint()).expect("transport"));
+        let parts = transport.into_split();
+        let deadline = Instant::now() + WAIT;
+        while server.live_connections() != 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(server.live_connections(), 1, "the channel is open");
+
+        let abort = parts.abort;
+        let elapsed = shared_runtime().block_on(async move {
+            let started = Instant::now();
+            abort.close();
+            started.elapsed()
+        });
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "close inside a runtime context returns promptly without panicking, elapsed {elapsed:?}"
+        );
+
+        let deadline = Instant::now() + WAIT;
+        while server.live_connections() != 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            server.live_connections(),
+            0,
+            "the peer observed the channel close"
+        );
+        assert_eq!(
+            shared_runtime().block_on(async { 7 }),
+            7,
+            "the shared runtime remains usable after a close from inside it"
         );
     }
 
