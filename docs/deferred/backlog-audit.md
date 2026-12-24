@@ -7,7 +7,7 @@ format and rules are in `.claude/skills/backlog-audit/SKILL.md`.
 - Date: 2026-12-24
 - Base: `origin/main` at `8964e0f3` (worktree `docs/backlog-ledger-cleanup`)
 - Inputs: `.local/queue/backlog-scan.json` (scan of `8964e0f3`), `docs/deferred/open.md`, `docs/deferred/archive/2026-12.md`, `docs/roadmap.md`, `.local/queue/tasks.json`
-- Counts: 1 open, 3 closed, 5 actionable, 3 conditional, 4 accepted, 0 blocked, 0 needs-human, 0 disputed, 2 G (16 rows: 12 open DEFs, 2 closed DEFs, 2 G)
+- Counts: 1 open, 4 closed, 4 actionable, 3 conditional, 4 accepted, 0 blocked, 0 needs-human, 0 disputed, 2 G (16 rows: 11 open DEFs, 3 closed DEFs, 2 G)
 
 ## Current verdicts
 
@@ -23,7 +23,7 @@ format and rules are in `.claude/skills/backlog-audit/SKILL.md`.
 | DEF-2026-12-08-sql-driver-odbc-ver-capture-is-03-52-the | DEF | actionable | low | S | documented deviation; the host reports 03.50 per ODBC 3.5; queued closeout task | `docs/deferred/archive/2026-12.md:4745-4762`, queue task `sql-documented-deviation-closeout` | — | sql-documented-deviation-closeout |
 | DEF-2026-12-08-the-dm-posts-no-01004-for-a-truncated-sq | DEF | accepted | low | S | Driver Manager behavior, not a host defect; the DM tier accepts 01004 or no record | `docs/deferred/archive/2026-12.md:4820-4840` | revisit only if a future DM build posts the record | — |
 | DEF-2026-12-07-oauth2-grants-beyond-code-pkce-client-cr | DEF | conditional | low | L | remaining grants (JWT bearer, token exchange, DPoP, mTLS) are out of v1; a later ADR per grant if a target data source requires it | `docs/deferred/archive/2026-12.md:5399-5411` | a target data source requires a remaining grant | — |
-| DEF-2026-12-05-multibyte-ansi-cursor-name-truncation-is | DEF | actionable | low | M | capture blocked on a DBCS client; queued task enables and captures the scenario | `docs/deferred/archive/2026-12.md:7110-7140`, queue task `sql-get-cursor-name-multibyte-ansi-capture` | — | sql-get-cursor-name-multibyte-ansi-capture |
+| DEF-2026-12-05-multibyte-ansi-cursor-name-truncation-is | DEF | closed | — | — | resolved by task sql-get-cursor-name-multibyte-ansi-capture; UTF-8 manifest capture and CP_ACP replay landed | `docs/deferred/archive/2026-12.md:7110-7152`, queue task `sql-get-cursor-name-multibyte-ansi-capture` | — | — |
 | DEF-2026-12-05-the-wide-dm-path-access-violates-on-a-no | DEF | actionable | low | S | DM-screened undefined behavior; queued task pins the direct-FFI invalid/freed DBC behavior | `docs/deferred/archive/2026-12.md:7209-7220`, queue task `sql-native-sql-w-invalid-handle-direct-ffi` | — | sql-native-sql-w-invalid-handle-direct-ffi |
 | DEF-2026-12-24-perf-mock-dm-baseline-stale | DEF | closed | — | — | resolved by #970; `mock-dm.json` refreshed to 28 phases and the legacy-prefix allowance removed | `docs/deferred/archive/2026-12.md:12-40`, #970 (`d3eca0f6`) | — | — |
 | DEF-2026-12-18-sql-normalization-seam-adr | DEF | closed | — | — | ADR 0022 accepted and implemented; seam, capability bit, and tsql/ansi profiles landed | `docs/deferred/archive/2026-12.md:1065-1089`, #876 (`5b56eda9`), #879 (`8e8d13ab`), #969 (`8f4e6b81`) | — | — |
