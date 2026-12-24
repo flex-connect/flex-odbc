@@ -155,6 +155,11 @@ function Resolve-QueuePath([string]$RepoRoot, [string]$Explicit) {
     $null
 }
 
+function Get-TaskCloses($Task) {
+    if ($null -eq $Task -or -not $Task.PSObject.Properties['closes'] -or $null -eq $Task.closes) { return @() }
+    @($Task.closes | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+}
+
 function Get-TaskText($Task) {
     $parts = @()
     foreach ($name in @('goal', 'notes', 'title')) {
@@ -162,6 +167,7 @@ function Get-TaskText($Task) {
             $parts += [string]$Task.$name
         }
     }
+    $parts += @(Get-TaskCloses $Task)
     $parts -join ' '
 }
 
@@ -235,6 +241,26 @@ function Invoke-BacklogCheck {
             $openIds = @{}
             foreach ($entry in $open) { $openIds[$entry.Id] = $true }
             $openLinkedDefs = @{}
+            # A grouped task lists the deferred entries it must close in its
+            # optional `closes` array. A done task whose listed entry is still
+            # open is an error; an explicit exclusion removes the id from
+            # closes first (queue-control -ExcludeSubItem).
+            $doneClosedOpen = @{}
+            foreach ($task in $tasks) {
+                if ($null -eq $task -or -not $task.PSObject.Properties['id'] -or -not $task.id) { continue }
+                $taskId = [string]$task.id
+                $closes = @(Get-TaskCloses $task)
+                if ($closes.Count -eq 0) { continue }
+                $status = [string]$task.status
+                foreach ($defId in $closes) {
+                    if ($status -eq 'done' -and $openIds.ContainsKey($defId)) {
+                        $doneClosedOpen["$defId|$taskId"] = $true
+                        $errors.Add("$defId`: done task '$taskId' lists it in closes but it is still open in docs/deferred/open.md; close the entry or remove it from closes before closing the task")
+                    } elseif ($status -ne 'done' -and $openIds.ContainsKey($defId)) {
+                        $openLinkedDefs[$defId] = $true
+                    }
+                }
+            }
 
             foreach ($entry in $open) {
                 $openLinks = @()
@@ -267,7 +293,7 @@ function Invoke-BacklogCheck {
                     $defId = $match.Value
                     $key = "$defId|$($task.id)|$status"
                     if ($seenWarnings.ContainsKey($key)) { continue }
-                    if ($status -eq 'done' -and $openIds.ContainsKey($defId) -and -not $openLinkedDefs.ContainsKey($defId)) {
+                    if ($status -eq 'done' -and $openIds.ContainsKey($defId) -and -not $openLinkedDefs.ContainsKey($defId) -and -not $doneClosedOpen.ContainsKey("$defId|$($task.id)")) {
                         $seenWarnings[$key] = $true
                         $warnings.Add("$defId`: done task '$($task.id)' mentions an open DEF; close it, link it to an open task with `- Task:`, or record why it is a follow-up")
                     } elseif ($status -ne 'done' -and $archive.ContainsKey($defId) -and ([string]$archive[$defId]).ToLowerInvariant().StartsWith('resolved')) {
@@ -347,6 +373,25 @@ function Invoke-BacklogSelfTests {
         $result = Invoke-BacklogCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false
         Assert-BacklogTrue ($result.Errors.Count -eq 0 -and @($result.Warnings | Where-Object { $_ -match 'done-task' }).Count -eq 0) 'covered-by-open-task' 'an open - Task link suppresses the done-task warning'
         Write-Host 'PASS covered-by-open-task'
+
+        # --- done-task-closes-open-def --------------------------------------
+        Set-Fixture $cleanOpen $cleanIndex $cleanArchive '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"},{"id":"group-task","title":"Group","status":"done","goal":"work","closes":["DEF-2026-12-01-alpha-issue"]}]}'
+        $result = Invoke-BacklogCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false
+        Assert-BacklogTrue (@($result.Errors | Where-Object { $_ -match "lists it in closes but it is still open" }).Count -eq 1) 'done-task-closes-open-def' 'a done task whose closes entry is still open is an error'
+        Assert-BacklogTrue (@($result.Warnings | Where-Object { $_ -match "done task 'group-task' mentions an open DEF" }).Count -eq 0) 'done-task-closes-open-def' 'the closes error replaces the generic warning'
+        Write-Host 'PASS done-task-closes-open-def'
+
+        # --- grouped-task-closes-open ---------------------------------------
+        Set-Fixture $cleanOpen $cleanIndex $cleanArchive '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"},{"id":"group-task","title":"Group","status":"pending","goal":"work","closes":["DEF-2026-12-01-alpha-issue"]}]}'
+        $result = Invoke-BacklogCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false
+        Assert-BacklogTrue ($result.Errors.Count -eq 0 -and $result.Warnings.Count -eq 0) 'grouped-task-closes-open' 'a pending grouped task listing an open DEF is clean'
+        Write-Host 'PASS grouped-task-closes-open'
+
+        # --- grouped-task-closes-done-excluded ------------------------------
+        Set-Fixture $cleanOpen $cleanIndex $cleanArchive '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"},{"id":"group-task","title":"Group","status":"done","goal":"work","closes":[]}]}'
+        $result = Invoke-BacklogCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false
+        Assert-BacklogTrue ($result.Errors.Count -eq 0 -and $result.Warnings.Count -eq 0) 'grouped-task-closes-excluded' 'a done task with the excluded DEF removed from closes is clean'
+        Write-Host 'PASS grouped-task-closes-excluded'
 
         # --- task-field-done ------------------------------------------------
         Set-Fixture $cleanOpen $cleanIndex $cleanArchive '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"done","goal":"work"}]}'

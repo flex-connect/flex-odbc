@@ -664,7 +664,7 @@ non-`add` operation.
 skips an id that is already live or repeated earlier in the proposal;
 `update` and `remove` refuse an unknown id; `remove` refuses a claimed task.
 `update` accepts only `title`, `goal`, `phase`, `reference_url`, `spec`,
-`branch`, `depends_on`, `queue`, `touches`, and `notes`; it always preserves
+`branch`, `depends_on`, `queue`, `touches`, `closes`, and `notes`; it always preserves
 `status`, `stage`, `pr`, `attempts`, the claimed fields, `progress`, and
 `finished_at`, and it keeps `branch` and `queue` when the live task is not
 `pending`. The proposal is applied in order under one queue lock and saved
@@ -672,6 +672,27 @@ once.
 
 The proposer never touches the live queue, so it can run while lanes are
 active. Apply the proposal with queue-control, which takes the lock.
+
+### Grouped tasks and `closes`
+
+When grooming, group related deferred entries into one parent task and submit
+only the parent. The parent carries an optional `closes` array of DEF ids (for
+example `["DEF-2026-12-22-bulk-data-at-execution-need-data",
+"DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate"]`). The architect brief
+includes the full text of every listed `docs/deferred/open.md` entry and
+requires the architect to hand each sub-item to `task-tester`, `task-coder`,
+and `task-reviewer`; the tester writes a spec/test case per sub-item and the
+reviewer verifies every sub-item against the diff, tests, and closure.
+
+Closing the parent closes every sub-item: the PR removes each entry from
+`docs/deferred/open.md`, updates its archive status line in
+`docs/deferred/archive/2026-12.md`, and updates the `docs/deferred.md`
+open-item count. `scripts/check-backlog.ps1` makes a done task whose `closes`
+entry is still open an error. If a sub-item is explicitly excluded during
+implementation, remove it from the parent before `reviewed` with
+`.\scripts\queue-control.ps1 -ExcludeSubItem <task-id> -DefId <DEF-id> [-Detail '<reason>']`;
+that records a `sub-item-excluded` progress event and leaves the entry open
+for a later task.
 
 ### Script self-tests
 
