@@ -12,11 +12,11 @@
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
         <!-- Runtime version; the build downloads the matching protoc below. -->
-        <protobuf.version>4.37.0</protobuf.version>
+        <protobuf.version>4.37.1</protobuf.version>
         <!-- gRPC service stubs for proto/service.proto (ADR 0007 section 2). -->
         <grpc.version>1.86.0</grpc.version>
         <!-- In-memory H2 database for the sample's JDBC-backed store. -->
-        <h2.version>2.5.252</h2.version>
+        <h2.version>2.6.260</h2.version>
     </properties>
 
     <dependencies>
