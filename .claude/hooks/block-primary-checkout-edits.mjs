@@ -2,6 +2,8 @@
 //
 // Linked worktrees (.worktrees/<name>) are allowed; their .git is a file.
 // Harness-managed .claude/worktrees/<name> worktrees are refused below.
+// Git-ignored local scheduler state under the primary checkout's .local/ is
+// allowed.
 // The primary checkout's .git is a directory, and every
 // linked worktree shares that directory as its common git dir, so the primary
 // root can be derived even when this script runs from inside a worktree.
@@ -114,6 +116,9 @@ if (
 if (!repoRoot || !gitIsDirectory) process.exit(0);
 // A different clone of the repository: allow.
 if (!samePath(repoRoot, primaryRoot)) process.exit(0);
+// Git-ignored local scheduler state (.local/queue/...) is not repository
+// content; allow edits there from the primary checkout.
+if (isWithin(targetPath, join(primaryRoot, '.local'))) process.exit(0);
 
 process.stderr.write(
   `Blocked: ${targetPath} is in the primary checkout (${primaryRoot}).\n` +
