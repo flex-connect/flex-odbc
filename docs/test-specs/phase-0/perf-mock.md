@@ -893,8 +893,11 @@ flex-odbc-perf --serve --tls-cert PATH --tls-key PATH --bind ADDR --token-file P
 ## Server contract (`--serve`)
 
 The perf sidecar is started once per run by
-`flex_odbc_test_support::GrpcCommandServer::start` with the command
-`"<executable>" --serve`. `GrpcCommandServer` mints a self-signed certificate
+`flex_odbc_test_support::GrpcCommandServer::start_with_env` with the command
+`"<executable>" --serve` and the environment variable
+`MOCK_SIDECAR_SCAN_ROWS` set to the run's `--scan-rows` value (the server
+serves that many `perf_scan` rows; unset or invalid falls back to 1,000,000).
+`GrpcCommandServer` mints a self-signed certificate
 (`localhost`, `127.0.0.1`) and a token, writes both to a temporary directory,
 and appends `--tls-cert <pem> --tls-key <pem> --bind 127.0.0.1:0 --token-file
 <path>`. The executable is `std::env::current_exe()` at runtime and
