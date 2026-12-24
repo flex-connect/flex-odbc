@@ -1,0 +1,390 @@
+# Per-push benchmark CI job: the non-required `perf` job in `ci.yml` (Phase 0)
+
+This spec covers queued task `perf-ci-per-push`, the performance finding P4
+fixture (`docs/performance/agreed-findings.md`). It adds one job to
+`.github/workflows/ci.yml` that runs the two ADR 0016 §5 per-push benchmark
+modes report-only and publishes their reports and logs as an artifact. The
+tooling it drives (`tools/perf`, `scripts/perf.ps1`, the checked-in release
+baselines, and the test-trust-roots DLL) already exists; this task is the CI
+wiring only.
+
+This is a **tooling/CI fixture**, not an ODBC function capture, on the
+precedent of `docs/test-specs/phase-0/perf-mock-bench.md` and
+`docs/test-specs/phase-0/perf-dm-nightly.md`. There is no ODBC reference URL,
+no reference digest, no SQL Server scenario, no `ScenarioDefinition`, no
+`REQUIRED_SCENARIOS` change, no `test-data/expected/` baseline, and no
+`PENDING_REPLAY` work. The tester artifacts are exactly this spec and the P4
+resolved line in `docs/performance/agreed-findings.md`. The coder implements
+`.github/workflows/ci.yml` only. Nothing under `tools/sqlserver-baseline/`,
+`test-data/`, `sdk/`, `proto/`, `samples/`, `test-harness/`, `scripts/`,
+`tools/perf/`, or `.github/workflows/perf-benchmark.yml` changes, no test code
+is added, and no existing job or required check name changes.
+
+## Scope
+
+In scope:
+
+- one new top-level job `perf` in `.github/workflows/ci.yml`, named
+  `Performance benchmark`, with the settled guard, runner, timeout, steps, and
+  artifact upload below;
+- the P4 resolved status line in `docs/performance/agreed-findings.md` (added
+  in the fixture commit, not the implementation commit).
+
+Out of scope:
+
+- `-Compare`, `-Enforce`, `-RequireMatch`, a checked-in per-push baseline, or
+  any gating of the per-push numbers (ADR 0016 §8 Stage 1 is report-only);
+- promotion of `perf` to a required check, branch-protection changes, or
+  CODEOWNERS changes (ADR 0016 §5 makes promotion an owner decision);
+- renaming or changing any existing job, its guard, its steps, or its required
+  status;
+- the nightly Driver Manager job in `.github/workflows/perf-benchmark.yml`,
+  `scripts/perf.ps1`, `tools/perf`, the release baselines, or the test-trust
+  seam;
+- any new test code, baseline, deferred entry, or crate/dependency change.
+
+## Normative sources
+
+- The architect's settled contract for this task (the job shape, guard, step
+  order, exact wrapper commands, artifact paths, and the P4 resolved-line
+  content reproduced below).
+- `docs/adr/0016-performance-benchmarking.md` §5 ("Per push: `--local` and
+  `--target mock --dll`"; "The gate runs `--local` and `--target mock --dll
+  <path>` separately"; "The CI `perf` job starts non-required and is promoted
+  to a required check only after 20 consecutive green enforced runs across at
+  least two runner images") and §8 Stage 1 ("`scripts/perf.ps1` lands
+  report-only. The CI `perf` job is non-required and publishes the JSON report
+  as an artifact.").
+- `docs/performance/agreed-findings.md` P4 ("add a per-push job that runs the
+  two required modes, builds the test-trust-roots DLL for `--target mock
+  --dll`, and uploads the reports; keep it non-required until P1 is settled";
+  acceptance is the job's green run, not a number). P1-P3 are settled.
+- `.github/workflows/ci.yml`: the `changes` job outputs (`docs_only`,
+  `scripts`), the `build` guard and conventions, the Rust/checkout/cache pins,
+  the `test` and `abi_test` cache restore shape, and the existing job names.
+- `.github/workflows/perf-benchmark.yml`: the nightly job's teed-log and
+  `if: always()` upload pattern (the artifact name and paths differ).
+- `docs/test-specs/phase-0/perf-local.md`: the `-Profile` switch, the release
+  baselines, the report schema, and the `--local` workload and defaults.
+- `docs/test-specs/phase-0/perf-mock.md`: the mock target, the `--dll`
+  transport, the test-trust-roots seam, the 21 mock phases, the report fields,
+  and the machine-tag `dll_sha256`/`cargo_profile`.
+- `docs/test-specs/phase-0/perf-dm-nightly.md`: the `scripts/perf.ps1` switch
+  matrix (`-Target`, `-Dll`, `-Out`), the machine tag, and the CI conventions
+  this job follows (`-Profile` is in `perf-local.md`).
+- `scripts/perf.ps1`: the `-Profile debug|release` switch and the
+  `--target mock --dll <path>` invocation; `tools/perf/baselines/`:
+  `local-release.json` and `mock-release.json`.
+
+**The Microsoft ODBC reference is not decisive for this task.** No entrypoint,
+return code, SQLSTATE, argument rule, or timed call changes: the job invokes
+the existing benchmark and the timed calls are the happy paths already frozen
+by `perf-local.md` and `perf-mock.md` (every timed call `SQL_SUCCESS`). The
+reference decides nothing new here, so this spec carries no Reference digest
+and the tester fetches no ODBC page. There is no SQL Server capture and no
+capture question to escalate.
+
+## Settled CI contract
+
+### Job shape
+
+One new top-level job in `.github/workflows/ci.yml`:
+
+```yaml
+  perf:
+    name: Performance benchmark
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+```
+
+- Job key `perf`, display name `Performance benchmark` (no existing job or
+  check uses either; the nightly job is `Performance benchmark (nightly)` in
+  `perf-benchmark.yml`).
+- `needs: changes` reads the existing `changes` job's `docs_only` output.
+- The guard matches the `build` job exactly: it runs on `pull_request` and on
+  `push` to `main`, skips a docs-only diff (`docs_only == 'true'`), and skips
+  the weekly `schedule` run (`github.event_name == 'schedule'`). It does not
+  add `!cancelled()`, matching `build`, not `dependency_scan`/`scripts_selftest`.
+- `runs-on: windows-latest`, `timeout-minutes: 45`.
+- No new workflow trigger, permission, concurrency, or job-level environment
+  is added; the job inherits the workflow's `permissions: contents: read`,
+  concurrency group, and `CARGO_TERM_COLOR`/`CARGO_INCREMENTAL` env.
+- Placement among the existing jobs is free; no existing job's key, name,
+  guard, or steps change.
+
+### Steps, in order
+
+The exact pins are the ones the other jobs use in this tree:
+
+| # | Step | Uses / run | Notes |
+| --- | --- | --- | --- |
+| 1 | Checkout | `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7` | Plain checkout; no `fetch-depth` (no merge-base or tag comparison in Stage 1; `git rev-parse HEAD` works in a shallow clone). |
+| 2 | Install Rust | `dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1` with `toolchain: 1.100.1` | Same pin and toolchain as the other jobs; no `components` (no rustfmt/clippy step). |
+| 3 | Cache Cargo | `actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6` with the `test`/`abi_test` shape: `path` `~/.cargo/registry`, `~/.cargo/git`, `target`; `key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}`; `restore-keys: ${{ runner.os }}-cargo-` | Restore-only; only `build` saves the shared cache. |
+| 4 | Build test DLL | `cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll` | Produces `target\test-dll\debug\flex_odbc.dll` with the ADR 0008 decision 11 trust seam for the `--dll` transport. |
+| 5 | Benchmark the local workload | `shell: pwsh`; create `target\perf`; `& pwsh -NoProfile -File .\scripts\perf.ps1 -Profile release -Out target\perf\local.json 2>&1 \| Tee-Object -FilePath target\perf\local.log`; fail the step on a non-zero exit | Report-only; no `-Compare`/`-Enforce`/`-RequireMatch`. |
+| 6 | Benchmark the mock target over the DLL transport | `shell: pwsh`; create `target\perf`; `& pwsh -NoProfile -File .\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -Out target\perf\mock-dll.json 2>&1 \| Tee-Object -FilePath target\perf\mock-dll.log`; fail the step on a non-zero exit | Separate invocation; report-only. |
+| 7 | Upload the performance reports | `if: always()`; `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7`; `name: perf-reports`; `path` `target/perf/local.json`, `target/perf/mock-dll.json`, `target/perf/*.log`; `if-no-files-found: warn` | Runs even when a benchmark step fails. |
+
+Implementation notes the coder must preserve:
+
+- The two benchmark steps run the two modes as **separate** wrapper
+  invocations (`--local` and `--target mock --dll <path>`), matching ADR 0016
+  §5's amended sentence. They do not combine the modes in one command.
+- Each step sets `$ErrorActionPreference = "Stop"` (mirroring the nightly job),
+  runs `pwsh -NoProfile -File .\scripts\perf.ps1`, redirects the child's
+  stdout and stderr into `Tee-Object` so the wrapper/tool stderr summary is in
+  the log and the job log, and checks `$LASTEXITCODE` after the pipeline; a
+  non-zero exit throws a message naming the mode and the exit code. A
+  successful run writes nothing to stdout and its summary to stderr.
+- Each benchmark step creates `target\perf` before teeing
+  (`New-Item -ItemType Directory -Force -Path target\perf | Out-Null`), as the
+  nightly job does; the tool also creates its `--out` parent, but `Tee-Object`
+  opens the log path before the tool runs.
+- The upload step's paths use forward slashes exactly as written; the artifact
+  is named `perf-reports` (distinct from the nightly `perf-dm-reports`).
+
+### Wrapper invocations, defaults, and report contents
+
+- The local invocation is exactly
+  `.\scripts\perf.ps1 -Profile release -Out target\perf\local.json`. With no
+  `-Target`, it is `-Target local`, and the wrapper passes
+  `--local --iterations 30 --warmup 5 --out <Out>` to the tool, built with
+  `cargo run --locked --release -q -p flex-odbc-perf -- ...`. Defaults are the
+  wrapper's canonical measurement defaults: 30 iterations, 5 warm-up, 1,000,000
+  scan rows, 4 environments, LOB phases included.
+- The mock invocation is exactly
+  `.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -Out target\perf\mock-dll.json`.
+  The script resolves the non-rooted `-Dll` path against the repository root,
+  requires the file to exist, exports `FLEX_ODBC_DLL`, and passes
+  `--target mock --dll <absolute path> --iterations 30 --warmup 5 --out <Out>`
+  to the release tool. No `-ScanRows` or `-Environments` is passed, so the
+  tool defaults (1,000,000 scan rows, 4 environments) apply; no `--skip-lob`,
+  so the two LOB phases run.
+- Neither invocation passes `-Compare`, `-Enforce`, or `-RequireMatch`, so the
+  wrapper passes none of `--compare`/`--enforce`/`--require-match`. The job is
+  report-only per ADR 0016 §8 Stage 1.
+- The release profile matches the checked-in baselines
+  `tools/perf/baselines/local-release.json` and `mock-release.json`: both are
+  release-profile captures at 30 iterations and 5 warm-up, and the mock
+  baseline has the 21-phase order with the LOB phases. The per-push mock report
+  is the `--dll` transport (`transport: "dll"`, `dll_sha256` of the test DLL),
+  while `mock-release.json` is the `library` transport; the job does not
+  compare against either baseline in Stage 1.
+- The uploaded reports are expected to contain:
+  - `local.json`: `schema: 1`, `mode: "local"`, `cargo_profile: "release"`,
+    `machine_tag.cargo_profile: "release"`, `iterations: 30`, `warmup: 5`,
+    `scan_rows: 1000000`, `environments: 4`, `mock_mode: "none"`, all 26
+    `local.*` phases in `local::PHASES` order, `samples == 30` for
+    iteration-counted phases; no top-level `target`/`transport`, no
+    `comparison`.
+  - `mock-dll.json`: `schema: 1`, `mode: "mock"`, `target: "mock"`,
+    `transport: "dll"`, `cargo_profile: "release"`,
+    `machine_tag.target: "mock"`, `machine_tag.transport: "dll"`,
+    `machine_tag.cargo_profile: "release"`, `machine_tag.dll_sha256` equal to
+    the lowercase hex SHA-256 of `target\test-dll\debug\flex_odbc.dll`,
+    `iterations: 30`, `warmup: 5`, `scan_rows: 1000000`, `environments: 4`,
+    `mock_mode: "ok"`, all 21 `mock.*` phases in `mock::PHASES` order including
+    `mock.lob.getdata.page` and `mock.lob.getdata.call`; the scan phases use
+    the default 1,000,000 rows and ignore `iterations` (`mock.scan.getdata.call`
+    8,000,000 samples, `mock.scan.bindcol.call` 1,000,000, and both page phases
+    `P = ceil(1,000,000 / 100) = 10,000`); no `comparison`.
+  - `local.log` and `mock-dll.log`: the wrapper/tool stderr summary (stdout
+    empty), written by `Tee-Object`.
+
+### Report-only and non-required
+
+- The `perf` job is non-required and is not added to branch protection; no
+  existing required check name changes and no CODEOWNERS change is part of
+  this task.
+- Promotion to a required check remains an owner decision under ADR 0016 §5
+  (20 consecutive green enforced runs across at least two runner images), and
+  Stage 2 compare/enforce against a merge-base baseline is not part of this
+  task. The P4 resolved line records this.
+
+### One-PR scope
+
+- The fixture commit (tester) contains this spec and the P4 resolved line in
+  `docs/performance/agreed-findings.md`.
+- The implementation commit (coder) edits `.github/workflows/ci.yml` only. No
+  test code is added. Acceptance is the job's green run on a pull request and
+  the published `perf-reports` artifact; local verification is the checks in
+  the Verification plan.
+
+## Expected outcomes
+
+| Scenario | Expected |
+| --- | --- |
+| Pull request with code changes | `perf` job `Performance benchmark` is scheduled, runs on `windows-latest`, and finishes green. |
+| Push to `main` with code changes | `perf` job runs and finishes green. |
+| Docs-only pull request or push (`changes.outputs.docs_only == 'true'`) | `perf` job is skipped. |
+| Weekly `schedule` run (`17 4 * * 1`) | `perf` job is skipped; `dependency_scan` still runs. |
+| Test DLL build step | `target\test-dll\debug\flex_odbc.dll` exists before either benchmark step. |
+| Local benchmark step | `scripts/perf.ps1 -Profile release -Out target\perf\local.json` exits 0; `target\perf\local.json` and `target\perf\local.log` exist. |
+| Mock DLL benchmark step | `scripts/perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -Out target\perf\mock-dll.json` exits 0; `target\perf\mock-dll.json` and `target\perf\mock-dll.log` exist. |
+| Non-zero exit from either benchmark | That step fails with a message naming the mode and exit code; the job fails; the upload step still runs. |
+| Upload step | Runs `if: always()`; uploads `perf-reports` with `local.json`, `mock-dll.json`, and the logs; a missing file warns (`if-no-files-found: warn`). |
+| Report-only check | Neither benchmark command contains `-Compare`, `-Enforce`, or `-RequireMatch`; no `comparison` object in either report. |
+| Existing checks | `Build`, `Unit tests`, `ABI tests`, `Conformance tests`, `Docs checks`, `Dependency scan`, `Driver Manager tier`, and every other existing job keep their keys, names, and required status; branch protection is untouched. |
+| Timed calls | Unchanged from `perf-local.md`/`perf-mock.md`: every timed call `SQL_SUCCESS`; the job adds no ODBC behavior. |
+
+### Timed calls (unchanged)
+
+The job adds no timed call and changes none. The calls the two modes time are
+the happy paths frozen by `perf-local.md` and `perf-mock.md`; every timed call
+is `SQL_SUCCESS` with no diagnostic, as in those specs:
+
+| Call | Return | SQLSTATE | Match |
+| --- | --- | --- | --- |
+| `--local` timed phases (host-local workload, e.g. `SQLGetData`, `SQLBindCol`, `SQLFetch`, `SQLDescribeCol`, `SQLColAttribute`, `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLGetDiagRec`, `SQLGetDiagField`, descriptor get/set/copy) | `SQL_SUCCESS` | none | n/a (tooling; unchanged from `perf-local.md`) |
+| `--target mock --dll` timed phases (e.g. `SQLAllocHandle`, `SQLSetEnvAttr`, `SQLDriverConnect("DSN=mock;", SQL_DRIVER_NOPROMPT)`, `SQLPrepare`, `SQLExecute`, `SQLExecDirect`/`SQLExecDirectW`, `SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLTables`, `SQLGetInfo`/`SQLGetInfoW`, `SQLDisconnect`, `SQLFreeHandle` through the DLL) | `SQL_SUCCESS` | none | n/a (tooling; unchanged from `perf-mock.md`) |
+
+Any other return from the tool aborts the run with a stderr message and exit 1;
+the wrapper propagates it and the benchmark step fails (the error path is not a
+timed sample).
+
+## Scenarios
+
+- `ci_perf_job_runs_on_pr_and_main_push` — a code-changing pull request and a push to `main` both run the `perf` job named `Performance benchmark`.
+- `ci_perf_job_skips_docs_only` — a docs-only diff (`needs.changes.outputs.docs_only == 'true'`) skips the `perf` job.
+- `ci_perf_job_skips_schedule` — the weekly schedule run skips the `perf` job while `dependency_scan` keeps its weekly guard.
+- `ci_perf_job_builds_test_dll` — the job builds the test-trust-roots DLL at `target\test-dll\debug\flex_odbc.dll` before the benchmark steps.
+- `ci_perf_job_runs_local_release` — the job runs `.\scripts\perf.ps1 -Profile release -Out target\perf\local.json` report-only and tees stdout/stderr to `target\perf\local.log`.
+- `ci_perf_job_runs_mock_dll_release` — the job runs `.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -Out target\perf\mock-dll.json` as a separate invocation, report-only, and tees to `target\perf\mock-dll.log`.
+- `ci_perf_job_fails_on_nonzero` — a non-zero exit from either benchmark step fails that step and the job.
+- `ci_perf_job_uploads_reports` — the `if: always()` upload publishes both JSON reports and logs as the `perf-reports` artifact with `if-no-files-found: warn`.
+- `ci_perf_job_report_only_nonrequired` — the job passes no `-Compare`/`-Enforce`/`-RequireMatch`, renames no existing job, changes no branch protection, and stays non-required.
+
+## Verification plan
+
+This task adds no executable test. The fixture commit's local checks and the
+implementation's local checks:
+
+| Command | Expected |
+| --- | --- |
+| `.\scripts\check-agent-docs.ps1` | exit 0; the spec's paths and the unchanged job names agree with the tree. |
+| `.\scripts\check-audit-deliverable.ps1 -Deliverable docs/performance/agreed-findings.md -Prefix P -BaselineRef origin/main` | exit 0; every prior `P` finding ID is preserved (P4 gains its resolved line; no ID is removed or renumbered). |
+| `.\scripts\check-secrets.ps1` | exit 0; no secret-like content in the spec or ledger line. |
+| YAML parse of `.github/workflows/ci.yml` (any YAML parser; GitHub also rejects invalid workflow YAML on push) | parses; one new `perf` job; no existing job renamed. |
+| Contract grep below (PowerShell, from the repository root) | exit 0; the `perf` job block has the settled shape, steps in order, exact commands, no report-only-forbidden switches, and the artifact settings. |
+
+Contract grep (PowerShell 7):
+
+```powershell
+$ci = Get-Content -Raw -LiteralPath .github\workflows\ci.yml
+$m = [regex]::Match($ci, '(?ms)^  perf:\r?\n(.*?)(?=^  [A-Za-z0-9_-]+:\r?\n|\z)')
+if (-not $m.Success) { throw 'missing perf job' }
+$job = $m.Groups[1].Value
+foreach ($needle in @(
+    'name: Performance benchmark',
+    'needs: changes',
+    'runs-on: windows-latest',
+    'timeout-minutes: 45',
+    "if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'",
+    'toolchain: 1.100.1',
+    'actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9',
+    'cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll',
+    '-Profile release -Out target\perf\local.json',
+    '-Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -Out target\perf\mock-dll.json',
+    'name: perf-reports',
+    'target/perf/local.json',
+    'target/perf/mock-dll.json',
+    'target/perf/*.log',
+    'if-no-files-found: warn',
+    'if: always()',
+    'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9')) {
+    if ($job -notmatch [regex]::Escape($needle)) { throw "perf job missing: $needle" }
+}
+foreach ($forbidden in @('-Compare', '-Enforce', '-RequireMatch')) {
+    if ($job -match [regex]::Escape($forbidden)) { throw "perf job must not pass $forbidden" }
+}
+$last = -1
+foreach ($token in @('actions/checkout@', 'toolchain: 1.100.1', 'actions/cache/restore@',
+    'target-dir target\test-dll', 'local.json', 'mock-dll.json', 'name: perf-reports')) {
+    $i = $job.IndexOf($token)
+    if ($i -le $last) { throw "perf step order wrong at: $token" }
+    $last = $i
+}
+foreach ($existing in @('Change detection', 'Script self-tests', 'Dependency scan', 'Build',
+    'Installer build', 'Installer test', 'Developer bundle build', 'Unit tests', 'Docs checks',
+    'E2E tests', 'ABI tests', 'Conformance tests', 'Rust sample', 'C# sample', 'Java sample')) {
+    if ($ci -notmatch [regex]::Escape("name: $existing")) { throw "renamed or missing job: $existing" }
+}
+```
+
+The implementation's acceptance is the pull request's CI run: the
+`Performance benchmark` check appears and is green, and the run's
+`perf-reports` artifact contains `local.json`, `mock-dll.json`, `local.log`,
+and `mock-dll.log` with the report contents above.
+
+## Tests the coder must write
+
+None. This is a CI-tooling fixture; no Rust, PowerShell, or harness test code
+is added. The acceptance is the job's green run on a pull request and the
+published artifact; the local checks above verify the YAML contract before
+pushing.
+
+## Replay plan
+
+- No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no
+  `test-data/expected/` baseline, no `PENDING_REPLAY` entry, and no capture:
+  there is no captured ODBC behavior in this task.
+- Classification: every scenario is host-only CI tooling (`replay: none`,
+  `portability: host`). None is a `cargo test`; none requires SQL Server, a
+  driver registration, a DSN, or elevation.
+- The timed calls are unchanged happy paths already specified by
+  `perf-local.md`/`perf-mock.md`; the reference is not decisive and there is no
+  deviation to record.
+- Regression is frozen by the existing required checks (the `perf` job does
+  not gate them) and by the contract grep.
+
+Per-scenario outcome:
+
+| Scenario | Classification | Fixture commit (red) | After implementation |
+| --- | --- | --- | --- |
+| `ci_perf_job_runs_on_pr_and_main_push` | host-only tooling (CI) | red: no `perf` job in `ci.yml` | **green** on the PR's CI run |
+| `ci_perf_job_skips_docs_only` | host-only tooling (CI) | red: no `perf` job | **green** (job skipped when `docs_only == 'true'`) |
+| `ci_perf_job_skips_schedule` | host-only tooling (CI) | red: no `perf` job | **green** (job skipped on `schedule`; `dependency_scan` unchanged) |
+| `ci_perf_job_builds_test_dll` | host-only tooling (CI) | red: no `perf` job | **green** (`target\test-dll\debug\flex_odbc.dll` built before the benchmarks) |
+| `ci_perf_job_runs_local_release` | host-only tooling (CI) | red: no `perf` job | **green** (`local.json` + `local.log`, release profile, 26 phases) |
+| `ci_perf_job_runs_mock_dll_release` | host-only tooling (CI) | red: no `perf` job | **green** (`mock-dll.json` + `mock-dll.log`, `transport: "dll"`, `dll_sha256`, 21 phases) |
+| `ci_perf_job_fails_on_nonzero` | host-only tooling (CI) | red: no `perf` job | **green** (a non-zero wrapper exit throws in the step) |
+| `ci_perf_job_uploads_reports` | host-only tooling (CI) | red: no `perf` job | **green** (`perf-reports` artifact with both reports and logs) |
+| `ci_perf_job_report_only_nonrequired` | host-only tooling (CI) | red: no `perf` job | **green** (no compare/enforce/require-match; non-required; no existing job renamed) |
+| `check-agent-docs.ps1` | host-only tooling | green (no agent-facing path changes) | **green** |
+| `check-audit-deliverable.ps1 -Prefix P` | host-only tooling | green (P4 preserved, resolved line added) | **green** |
+| `check-secrets.ps1` | host-only tooling | green | **green** |
+| contract grep / YAML parse | host-only tooling | red: no `perf` job | **green** |
+
+## Conflicts / pending
+
+- **Wrapper default `-Out` is `.local/perf/...` in this tree.** P10 keeps the
+  default `-Out` at `<RepoRoot>/.local/perf/...` (`perf-local.md`), while
+  `perf-dm-nightly.md`'s older prose says `target/perf/...`. The settled job
+  steps pass explicit `-Out target\perf\local.json` and
+  `-Out target\perf\mock-dll.json`, so the default is never used and this is
+  not a defect for this task; no spec or script change is made.
+- **P4's code-evidence line cites are stale.** The finding text cites
+  `perf_dm_nightly` at `ci.yml:555-622`; the nightly job now lives in
+  `.github/workflows/perf-benchmark.yml`. The P4 ID, text, and count are not
+  changed; only the resolved line is added.
+- **No comparison in Stage 1.** The per-push mock run is the `--dll` transport
+  while `tools/perf/baselines/mock-release.json` is `library`, and the
+  checked-in release baselines predate the P1-P3 machine-tag keys (`commit`,
+  `scan_rows`, `environments`, `mock_mode`). Because the job passes no
+  `-Compare`, this does not affect it; a Stage 2 baseline refresh and
+  comparison are deferred.
+- **Deferred item for the architect (not added by the tester).**
+  `DEF-2026-12-24-promote-perf-ci-job-to-required` — promote the per-push
+  `perf` job to a required check and add Stage 2 compare/enforce after the
+  ADR 0016 §5 evidence rule (20 consecutive green enforced runs across at least
+  two runner images); owner decision, out of scope here.
+- **Directory creation before teeing.** The benchmark steps create
+  `target\perf` before `Tee-Object` (mirroring the nightly job), because the
+  tool's own parent-directory creation happens after the pipeline starts.
+  This is an implementation detail consistent with the settled commands.
+- **Guard mirrors `build`.** The guard omits `!cancelled()`, matching the
+  `build` job, so a failed `changes` job skips `perf` rather than running it.
+  This is the settled guard; no defect.
