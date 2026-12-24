@@ -502,7 +502,7 @@ https-to-https redirects.
 | unit `sdk/src/oauth/discovery.rs` | `redirect_status_is_protocol_error` | a scripted transport answering `307` to the discovery GET yields `AuthError::protocol`/`HY000`; exactly one request recorded |
 | unit `sdk/src/oauth/device.rs` | `redirect_status_is_protocol_error` | a scripted transport answering `307` with `{"error":"authorization_pending"}` to the device authorization POST and to a device token poll yields `AuthError::protocol`/`HY000` (not `Pending`); one request per exchange |
 | unit `sdk/src/platform/winhttp.rs` (`#[cfg(windows)]`) | `winhttp_sets_disable_redirects_before_send` | the option step sets `WINHTTP_OPTION_DISABLE_FEATURE` to `WINHTTP_DISABLE_REDIRECTS` on the request handle after `WinHttpOpenRequest` and before `WinHttpSendRequest`; the test calls the factored option helper or a test observer, not the live network |
-| GH-runner-only real-TLS tier `sdk/src/platform/winhttp.rs` (`#[cfg(windows)]`, `#[ignore]` by default; gate `FLEX_ODBC_REAL_TLS=1`) | `winhttp_does_not_follow_a_307` | runs only when `FLEX_ODBC_REAL_TLS=1` (when the gate is unset the test returns without binding, minting, or touching the trust store); mints a fresh test CA and a `localhost`/`127.0.0.1` leaf certificate with `rcgen`, installs the CA public certificate in `Cert:\LocalMachine\Root` (`certutil -addstore -f Root` or `Import-Certificate`; the GH `windows-latest` runner is elevated as `.github/workflows/ci.yml` asserts) and removes that CA's unique thumbprint in a drop guard; a loopback HTTPS listener (`rustls` on `127.0.0.1:0`) answers the first request with `307 Temporary Redirect` and `Location: https://127.0.0.1:<port>/second`; the production `https_request` with `TlsPolicy::System` and `ProxyPolicy::None` returns status 307; the listener accepted exactly one request and the unique body sentinel appears exactly once, with no request reaching `/second`; bounded accept/read deadline; a drop guard closes the listener, joins the listener thread, and removes the CA; a non-required GH-runner-only CI job `real_tls_307` in `.github/workflows/ci.yml` asserts elevation, runs the test with `FLEX_ODBC_REAL_TLS=1` and `--ignored`, and has an `if: always()` CA-cleanup step that removes any leftover test CA even on an aborted run |
+| GH-runner-only real-TLS tier `sdk/src/platform/winhttp.rs` (`#[cfg(windows)]`, `#[ignore]` by default; gate `FLEX_ODBC_REAL_TLS=1`) | `winhttp_does_not_follow_a_307` | runs only when `FLEX_ODBC_REAL_TLS=1` (when the gate is unset the test returns without binding, minting, or touching the trust store); mints a fresh test CA and a `localhost`/`127.0.0.1` leaf certificate with `rcgen`, installs the CA public certificate in `Cert:\LocalMachine\Root` (`certutil -addstore -f Root` or `Import-Certificate`; the GH `windows-latest` runner is elevated as `.github/workflows/ci.yml` asserts) and removes that CA's unique thumbprint in a drop guard; a loopback HTTPS listener (`rustls` on `127.0.0.1:0`) answers the first request with `307 Temporary Redirect` and `Location: https://127.0.0.1:<port>/second`; the production `https_request` with `TlsPolicy::System` and `ProxyPolicy::None` returns status 307; the listener accepted exactly one request and the unique body sentinel appears exactly once, with no request reaching `/second`; bounded accept/read deadline; a drop guard closes the listener, joins the listener thread, and removes the CA; the GH-runner-only `TLS 307 tests` step in the `Unit tests` job of `.github/workflows/ci.yml` asserts elevation, runs the test with `FLEX_ODBC_REAL_TLS=1` and `--ignored`, and has an `if: always()` CA-cleanup step that removes any leftover test CA even on an aborted run |
 
 The end-to-end 307 test needs a real HTTPS listener. `winhttp_does_not_follow_a_307`
 implements that tier (task `real-tls-307-no-resend-tier`) with a generated test
@@ -511,9 +511,9 @@ no custom-root, skip-verify, or plaintext seam. The frozen rule remains that
 the host must never set `SECURITY_FLAG_IGNORE_UNKNOWN_CA` or any other
 relax-validation flag (`docs/test-specs/phase-8/oauth-flows.md`, conflicts).
 The test is `#[ignore]`d in the default hermetic gate and runs only in the
-GH-runner-only tier (job `real_tls_307`, non-required, following the
-`test-dm.ps1 -Provision` pattern), which also runs an `if: always()` CA-cleanup
-step. The default gate still carries the status-mapping and option assertions
+GH-runner-only tier (step `TLS 307 tests` in the `Unit tests` job, following
+the `test-dm.ps1 -Provision` pattern), which also runs an `if: always()`
+CA-cleanup step. The default gate still carries the status-mapping and option assertions
 above, which together prove the chain hermetically without a real network or a
 trust-store change. No test contacts an external host.
 
@@ -1038,7 +1038,7 @@ an ADR decision, or the frozen contract above. `Match` is exact unless stated.
   closed by the test `winhttp_does_not_follow_a_307` in
   `sdk/src/platform/winhttp.rs`. It is `#[ignore]`d in the default hermetic
   gate and runs only in the GH-runner-only real-TLS tier (gate
-  `FLEX_ODBC_REAL_TLS=1`, job `real_tls_307`), so it adds no
+  `FLEX_ODBC_REAL_TLS=1`, step `TLS 307 tests` in the `Unit tests` job), so it adds no
   `function_baselines.json` scenario, no `PENDING_REPLAY` entry, and no
   golden-list change.
 - Assertions: exact SQLSTATE and return code; sentinel absence; exact `Debug`
@@ -1057,7 +1057,7 @@ next approved batch.
 | 3 | The session-lifetime `AsciiMetadataValue` cannot be zeroized | resolved | 2026-12-24 OOB fix: the header bytes are backed by a `Zeroizing<Vec<u8>>` owner via `Bytes::from_owner`, so they are wiped when the last clone drops; `set_sensitive(true)` stays set. |
 | 4 | Conditional keys (`PWD`, `ApiKey`, `AccessToken`) stay on the wire when the sidecar does not advertise `supports_auth_material` | accepted | Those families then fail `IM001` before `connect`; the host also leaves them in an unparseable string or when the config bit is absent, where no structured auth is sent. The keys are dropped whenever structured auth is present; the always-drop keys are removed in every case. |
 | 5 | `.claude/rules/wire-protocol.md` still describes the raw connection string on `auth_config`/`connect` | open | Operator-owned file (the lane cannot write `.claude/`); the architect records it for the operator. |
-| 6 | End-to-end 30x no-resend over a real HTTPS listener | resolved (2026-12-24, real-tls-307-no-resend-tier) | Landed `winhttp_does_not_follow_a_307` in `sdk/src/platform/winhttp.rs` (ignored by default, gate `FLEX_ODBC_REAL_TLS=1`): mints a test CA with `rcgen`, installs it in `Cert:\LocalMachine\Root`, serves a real loopback HTTPS listener answering 307, and asserts one request and one body sentinel; the non-required GH job `real_tls_307` runs it with an `if: always()` CA-cleanup step. The default gate still proves the status mapping and the option setting at the seam. The oauth-flows real-TLS/proxy cases remain a separate deferred follow-up. |
+| 6 | End-to-end 30x no-resend over a real HTTPS listener | resolved (2026-12-24, real-tls-307-no-resend-tier) | Landed `winhttp_does_not_follow_a_307` in `sdk/src/platform/winhttp.rs` (ignored by default, gate `FLEX_ODBC_REAL_TLS=1`): mints a test CA with `rcgen`, installs it in `Cert:\LocalMachine\Root`, serves a real loopback HTTPS listener answering 307, and asserts one request and one body sentinel; the GH-runner-only `TLS 307 tests` step in the `Unit tests` job runs it with an `if: always()` CA-cleanup step. The default gate still proves the status mapping and the option setting at the seam. The oauth-flows real-TLS/proxy cases remain a separate deferred follow-up. |
 
 ## Conflicts / pending
 
