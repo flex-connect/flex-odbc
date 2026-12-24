@@ -433,6 +433,30 @@ scope, and the governing ADR/contract constraint.
   `docs/adr/0016-performance-benchmarking.md` if the ADR must name the profile.
 - **Constraint:** ADR 0016 §4; the FFI guard needs `panic = "unwind"`
   (`Cargo.toml:57-59`, `sdk/src/odbc/ffi/common.rs:17-24`).
+- **Resolved (2026-12-24, `perf-wrapper-and-adr`):** `scripts/perf.ps1` gains
+  `-Profile` (`debug` default, `release`; any other value, including empty or
+  `Release`, is a usage error: exit 2, stdout empty, stderr names `-Profile`,
+  no report). `release` inserts `--release` immediately after `--locked`
+  (`cargo run --locked --release -q -p flex-odbc-perf -- ...`); `debug` leaves
+  argv unchanged; the prebuilt `CARGO_BIN_EXE_flex-odbc-perf` branch runs that
+  binary directly and reports its own cfg; the default `-Out` does not change.
+  `cargo_profile`/`machine_tag.cargo_profile` already come from
+  `cfg!(debug_assertions)` in `tools/perf`, so no Rust change is needed and
+  cross-profile comparison is `matched: false` (`cargo_profile` is a tag key).
+  Two release baselines are checked in: `tools/perf/baselines/local-release.json`
+  (`.\scripts\perf.ps1 -Profile release -Out ...`, 26 phases) and
+  `tools/perf/baselines/mock-release.json`
+  (`.\scripts\perf.ps1 -Target mock -Profile release -Out ...`, library
+  transport, 21 phases; defaults 30 iterations, 5 warmup, 1,000,000 scan rows,
+  4 environments); the existing debug baselines are unchanged. Acceptance:
+  three consecutive release mock runs on the same tag give a median
+  `mock.execute` p95 at most 620,250 ns (50% of the debug median 1,240,500 ns,
+  per P6); the coder records the measured release values. Tests
+  (`perf_script_profile`, `release_baselines_are_valid`) are specified in
+  `docs/test-specs/phase-0/perf-local.md` and `perf-mock.md`. Follow-up: PR
+  #953 (`perf-measurement-integrity`, P1–P3) is not yet on `main`, so the
+  release baselines carry the current tag keys and need re-capture once
+  symmetric tag matching lands, like the DM baselines.
 
 ### P11 — The operator wrapper cannot run the ADR-required DLL mode (low)
 
@@ -455,6 +479,14 @@ scope, and the governing ADR/contract constraint.
   phase-name list and a `transport: "dll"` report.
 - **One-PR scope:** `scripts/perf.ps1`.
 - **Constraint:** ADR 0016 §5.
+- **Resolved (2026-12-24, `perf-wrapper-and-adr`):** already satisfied by PR
+  #812 (commit e79a7873) and verified on `main`: `scripts/perf.ps1` accepts
+  `-Dll` with `-Target mock` (without `-Dm`; `-Dm` stays the DM switch), adds
+  `-ScanRows` and `-Environments`, and runs
+  `cargo run --locked -q -p flex-odbc-perf -- ...`. Pinned by
+  `perf_script_dll_mode`, `perf_script_environments`, and
+  `perf_script_cargo_locked` in `tools/perf/tests/dm_script.rs`; no further
+  code change is needed.
 
 ### P12 — The non-scan phases measure cold-cache work after an IPC reset (low)
 
@@ -532,6 +564,14 @@ scope, and the governing ADR/contract constraint.
   gate run that skips the Rust tier (docs-only diff).
 - **One-PR scope:** the ADR sentence.
 - **Constraint:** the ADR itself.
+- **Resolved (2026-12-24, `perf-wrapper-and-adr`):** already satisfied by PR
+  #812 (commit e79a7873) and verified on `main`: ADR 0016 §5 now reads "The
+  gate runs `--local` and `--target mock --dll <path>` separately."
+  (`docs/adr/0016-performance-benchmarking.md:148`); no `--dll --local` remains.
+  Pinned by the `adr_0016_names_dll_and_local_separately` test specified in
+  `docs/test-specs/phase-0/perf-local.md`. The fixture commit for this task is
+  docs-only (the gate skips the Rust tier); the pinning test lands with the
+  coder's implementation commit.
 
 ### P15 — No phase measures the common non-default conversions or a mixed-type fact query (medium)
 

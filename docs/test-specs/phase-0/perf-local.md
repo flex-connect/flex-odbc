@@ -13,6 +13,14 @@ baseline JSON, and no `PENDING_REPLAY` work. Nothing under
 `proto/`, `test-harness/`, or `samples/` changes. The spec file is the only
 tester artifact.
 
+**Revision (P10/P11/P14, performance findings).** This spec now also carries
+the `scripts/perf.ps1 -Profile` contract, the release-baseline contract, and
+the P11/P14 pinning tests. The fixture commit edits this file,
+`perf-mock.md`, and `docs/performance/agreed-findings.md` only; the coder's
+implementation commit edits `scripts/perf.ps1` and adds tests and the release
+baselines. P11 and P14 were already satisfied by PR #812 (commit e79a7873);
+only P10 needs implementation.
+
 ## Scope
 
 In scope:
@@ -223,7 +231,7 @@ Per phase (all required): `name` (string), `samples` (integer, equals
 `throughput_per_sec` (f64).
 
 Full example (values illustrative; the phase list is truncated here only for
-size — a real report carries all 25 phases in the table order):
+size — a real report carries all 26 phases in the table order):
 
 ```json
 {
@@ -476,6 +484,7 @@ timed call never includes the reset.
 | `local.getdata.time` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_TYPE_TIME` per column in its set | reinstall result+page |
 | `local.getdata.timestamp` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_TYPE_TIMESTAMP` per column in its set | reinstall result+page |
 | `local.getdata.char_parts` | `SQLGetData(1, SQL_C_CHAR, buf[8], &ind)` repeatedly until the return is `SQL_SUCCESS`; all part-reads of one cell | reinstall result+page, then `SQLFetch` four times to position row 3 |
+| `local.getdata.char_parts_probe` | one `SQLGetData(1, SQL_C_CHAR, buf[8], &ind)` probe, then one continuation `SQLGetData(1, SQL_C_CHAR, buf[512], &ind)` | reinstall result+page, then `SQLFetch` four times to position row 3 |
 | `local.bindcol.fetch` | one `SQLFetch` (writes every ARD binding) | reinstall result+page (bindings survive) |
 | `local.descriptor.get` | `SQLGetDescField(ird, 1, SQL_DESC_TYPE, &val, 8, null)` | none (read-only) |
 | `local.descriptor.set` | `SQLSetDescField(ard, 0, SQL_DESC_ARRAY_SIZE, one, 0)` | none (idempotent, fixed value 1) |
@@ -494,6 +503,13 @@ statement and an assertion that it returns `SQL_SUCCESS`.
 There are 43 calls: calls 1-42 return `SQL_SUCCESS_WITH_INFO`/`01004` with the
 indicator decreasing 300, 293, ..., 13, and call 43 returns `SQL_SUCCESS` with
 indicator 6. Reassembling the parts yields the 300 `x` bytes.
+
+`local.getdata.char_parts_probe` reads the same row-3 cell with a changed
+`BufferLength`: the 8-byte probe returns `SQL_SUCCESS_WITH_INFO`/`01004` with
+indicator 300 and the first 7 `x` bytes; the 512-byte continuation returns
+`SQL_SUCCESS` with indicator 293 and the remaining 293 `x` bytes. It was added
+by the read-path task (#748), making the phase list 26 names; `local::PHASES`
+in `tools/perf/src/local.rs` is authoritative.
 
 `local.bindcol.fetch` bindings, one per column, all defined conversions and
 clean on row 0:
@@ -617,29 +633,99 @@ See "Machine-tag matching and `comparison`" for the JSON shape. Behavior:
 
 ## `scripts/perf.ps1`
 
-Report-only by default. PowerShell 7, strict mode. Parameter block:
+Report-only by default. PowerShell 7, strict mode. This spec owns the base
+`local` wrapper contract and the `-Profile` switch; the full switch matrix
+(`-Target` `local`/`java/h2`/`mock`, `-Dm`, `-Dll`, `-Dsn`, `-DriverName`,
+`-Provision`, `-VerifyCleanup`, `-ScanRows`, `-Environments`, `-RequireMatch`,
+and the `cargo run --locked -q -p flex-odbc-perf -- ...` fallback) is frozen in
+`perf-dm-nightly.md` and is not repeated here. P11's wrapper additions (`-Dll`
+with `-Target mock` without `-Dm`, `-ScanRows`, `-Environments`, and
+`--locked`) are already implemented by PR #812 (commit e79a7873) and pinned by
+`perf_script_dll_mode`, `perf_script_environments`, and
+`perf_script_cargo_locked` in `tools/perf/tests/dm_script.rs`; this task does
+not re-spec them.
+
+Parameter additions for P10:
 
 ```powershell
 param(
-    [string]$Compare,
-    [switch]$Enforce,
-    [string]$Out = "target/perf/local.json",
-    [int]$Iterations = 30,
-    [int]$Warmup = 5
+    ...,
+    [string]$Profile = "debug"
 )
 ```
 
-- `-Enforce` without `-Compare` is a usage error (exit 2).
-- `-Iterations` must be `>= 1`; `-Warmup` must be `>= 0`; otherwise usage
-  error (exit 2).
-- Resolve the repository root from `$PSScriptRoot` and run from it:
-  `cargo run -q -p flex-odbc-perf -- --local --iterations <N> --warmup <N> --out <Out>`,
-  adding `--compare <Compare>` and `--enforce` when supplied. Propagate
-  `$LASTEXITCODE` unchanged.
-- The tool creates the `--out` parent directory. The script leaves stdout
-  empty; the tool's summary goes to stderr.
-- `-Warmup` is an addition beyond the four settled parameters so smoke runs
-  mirror the tool. No baseline is checked in by this task.
+- `-Profile` accepts exactly `debug` (default) and `release`, matched
+  case-sensitively. Any other value, including an empty string and `Release`,
+  is a usage error: exit 2, stdout empty, stderr names `-Profile` and the
+  value, no report is written, and no cargo or tool process runs. The check
+  runs with the other parameter validation, before `-Out` resolution or any
+  side effect.
+- `-Profile debug` passes no `--release`: the cargo fallback argv is unchanged
+  from today, `cargo run --locked -q -p flex-odbc-perf -- <toolArguments>`.
+- `-Profile release` inserts `--release` immediately after `--locked`:
+  `cargo run --locked --release -q -p flex-odbc-perf -- <toolArguments>`. The
+  tool arguments after `--` are identical to the `debug` run; exactly one
+  `--release` appears, at 0-based argv index 2 (after `run` and `--locked`).
+- `-Profile` applies to every target (`local`, `mock`, `java/h2`) with or
+  without `-Dm`; it selects only the cargo build profile of the benchmark
+  tool. It does not change the `-Dm` default `-Dll` path
+  (`target\test-dll\debug\flex_odbc.dll`) or the profile of an explicit
+  `--dll` artifact.
+- The prebuilt `CARGO_BIN_EXE_flex-odbc-perf` branch is unchanged: when the
+  variable names an existing file, the script runs that binary directly with
+  the same tool arguments and never invokes cargo, for either profile. The
+  report's `cargo_profile` therefore reflects that binary's own
+  `cfg!(debug_assertions)`; the script does not inspect or override it. (The
+  integration-test prebuilt binary is a debug test build, so a `-Profile
+  release` run through it reports `"debug"`.)
+- The default `-Out` does not change with `-Profile`: it stays
+  `<RepoRoot>/.local/perf/local.json` for `-Target local` (and the
+  `perf-dm-nightly.md` defaults for the other targets). Release baselines are
+  written with an explicit `-Out`.
+- The report's `cargo_profile` and `machine_tag.cargo_profile` are unchanged:
+  both come from `cfg!(debug_assertions)` in `tools/perf`, so no Rust change
+  is part of this task. `cargo_profile` is a machine-tag key, so a debug
+  report compared against a release baseline (or the reverse) is
+  `matched: false` with `comparison.phases = []`, and cross-profile comparison
+  is impossible.
+- `-Enforce` without `-Compare` is a usage error (exit 2); `-Iterations >= 1`
+  and `-Warmup >= 0` are unchanged; the script resolves the repository root
+  from `$PSScriptRoot`, runs from it, leaves stdout empty, and propagates
+  `$LASTEXITCODE` unchanged. The tool creates the `--out` parent directory and
+  writes its summary to stderr.
+
+### Release baselines (P10)
+
+One release baseline per canonical target, captured by the coder with the
+wrapper and committed in the implementation commit:
+
+- `tools/perf/baselines/local-release.json`:
+  `.\scripts\perf.ps1 -Profile release -Out tools/perf/baselines/local-release.json`
+  (defaults: 30 iterations, 5 warmup; all 26 `local.*` phases in
+  `local::PHASES` order, `samples == 30`).
+- `tools/perf/baselines/mock-release.json`:
+  `.\scripts\perf.ps1 -Target mock -Profile release -Out tools/perf/baselines/mock-release.json`
+  (library transport; defaults: 30 iterations, 5 warmup, `--scan-rows
+  1000000`, `--environments 4`; all 21 `mock.*` phases in `mock::PHASES`
+  order, no `--skip-lob`).
+
+Required content: `schema: 1`, `mode`, `target`/`transport` for the mock
+baseline, `cargo_profile: "release"`, `machine_tag.cargo_profile: "release"`,
+and the full ordered phase list. The local baseline has no top-level or tag
+`target`/`transport`/`sidecar`; the mock baseline has `target: "mock"`,
+`transport: "library"`, `machine_tag.target: "mock"`,
+`machine_tag.transport: "library"`. Neither carries `dll_sha256`, `jar_sha256`,
+`dm_version`, or `driver_registered` (library/local runs). `tolerance_percent`
+is optional (the comparison default is 50.0). The existing debug baselines
+(`java-h2.json`, `mock-dm.json`, `java-h2-dm.json`) are unchanged.
+
+P10 acceptance: three consecutive release runs of
+`.\scripts\perf.ps1 -Target mock -Profile release -Out target\perf\release-mock-<n>.json`
+on the same tag give a median `mock.execute` p95 of at most 620,250 ns (50% of
+the debug audit median 1,240,500 ns, per P6's acceptance); the coder cites the
+three values and their median. The release report's tag differs from a debug
+baseline in `cargo_profile`, so the comparison is `matched: false` and never
+gates.
 
 ## Tests the coder must write
 
@@ -665,7 +751,7 @@ One end-to-end acceptance test (integration test spawning
 
 | Test | Assertion |
 | --- | --- |
-| `local_report_covers_phases` | `--local --iterations 3 --warmup 1 --out <temp>` exits 0; the file parses; `schema == 1`, `mode == "local"`, `iterations == 3`, `warmup == 1`, `cargo_profile == "debug"` (the spawned binary is a test build); machine tag `os == "windows"`, `logical_cores >= 1`, `ram_bytes > 0`; `phases` names equal the 25 names in the phase table, in order; every phase has `samples == 3` and finite non-negative metrics |
+| `local_report_covers_phases` | `--local --iterations 3 --warmup 1 --out <temp>` exits 0; the file parses; `schema == 1`, `mode == "local"`, `iterations == 3`, `warmup == 1`, `cargo_profile == "debug"` (the spawned binary is a test build); machine tag `os == "windows"`, `logical_cores >= 1`, `ram_bytes > 0`; `phases` names equal the 26 names in the phase table, in order; every phase has `samples == 3` and finite non-negative metrics |
 | `local_fixture_sanity` | driving the same setup in-process: row 0 `SQLGetData(1, SQL_C_CHAR)` is `"Alice"`; row 1 `SQLGetData(6, SQL_C_SLONG)` is `SQL_SUCCESS` with indicator `SQL_NULL_DATA`; row 2 `SQLGetData(1, SQL_C_CHAR)` is `SQL_SUCCESS` with indicator 0; row 3 `char_parts` needs 43 calls as specified and reassembles 300 `x` bytes; `SQLGetTypeInfo(SQL_ALL_TYPES)` then seven fetches all succeed |
 
 The same integration test also writes two temporary baselines from its own
@@ -679,6 +765,18 @@ measured p95 to exceed the baseline). A third
 baseline with one changed machine-tag field expects `matched = false` and exit
 0 even with `--enforce`. These are temp files under the test's `tempfile`
 directory, never `test-data/expected/`.
+
+### Profile, release-baseline, and ADR pin tests (P10, P11, P14)
+
+The coder adds these in the implementation commit, red-first. They are
+host-only tooling tests (`replay: none`, `portability: host`).
+
+| Test | Kind | Assertion |
+| --- | --- | --- |
+| `perf_script_profile` | script (`tools/perf/tests/dm_script.rs` or a sibling `profile_script.rs`) | usage: `-Profile bogus`, `-Profile ''`, and `-Profile Release` (case-sensitive) each exit 2, stdout empty, stderr names `-Profile`, no report is written, and a stub `cargo` is never invoked; stub-cargo argv (a stub `cargo.cmd` first on `PATH`, `CARGO_BIN_EXE_flex-odbc-perf` unset): no `-Profile` and `-Profile debug` record `["run", "--locked", "-q", "-p", "flex-odbc-perf", "--", ...]` with no `--release`, while `-Profile release` records `["run", "--locked", "--release", "-q", "-p", "flex-odbc-perf", "--", ...]` with exactly one `--release` at index 2 and the tool arguments after `--` identical to the debug run (cover `-Target local` and `-Target mock`); prebuilt branch: with `CARGO_BIN_EXE_flex-odbc-perf` set to the test binary, `-Profile release` never invokes the stub cargo, exits 0, writes the report, and the report's `cargo_profile` equals that binary's own cfg (`"debug"` for the test build), not `"release"`; `-Profile release` without `-Out` leaves the default `-Out` unchanged |
+| `release_baselines_are_valid` | integration (`tools/perf/tests/`) | reads `tools/perf/baselines/local-release.json` and `tools/perf/baselines/mock-release.json` (never writes them): both parse, `schema == 1`, `iterations == 30`, `warmup == 5`, `cargo_profile == "release"`, `machine_tag.cargo_profile == "release"`, `generated_at` is a non-empty string, `machine_tag` has non-empty `os`/`os_build`/`arch`/`cpu`/`rustc` with `os == "windows"`, `logical_cores >= 1`, `ram_bytes > 0`, and neither baseline nor tag carries `dll_sha256`, `jar_sha256`, `dm_version`, or `driver_registered`; `local-release.json` has `mode == "local"`, no top-level `target`/`transport`/`sidecar`, no tag `target`/`transport`, phase names equal `local::PHASES` (26) in order, and `samples == 30` for every phase; `mock-release.json` has `mode == "mock"`, `target == "mock"`, `transport == "library"`, `machine_tag.target == "mock"`, `machine_tag.transport == "library"`, phase names equal `mock::PHASES` (21) in order, the 15 non-scan/non-LOB phases have `samples == 30`, the four `mock.scan.*` phases have `[8_000_000, 10_000, 1_000_000, 10_000]` samples at the default `--scan-rows 1000000`, and the two `mock.lob.*` phases have `[50, 4_000]`; every `p50_ns`, `p95_ns`, `p99_ns`, and `throughput_per_sec` is a finite non-negative JSON number; `report::compare` reports `matched == false` and an empty `phases` for two otherwise identical tags differing only in `cargo_profile` (both directions), and a debug-tag mock report compared against `mock-release.json` is `matched == false` |
+| `adr_0016_names_dll_and_local_separately` | integration (`tools/perf/tests/`) | reads `docs/adr/0016-performance-benchmarking.md` from the crate's `../..`, collapses whitespace, asserts the §5 sentence `The gate runs --local and --target mock --dll <path> separately.` is present, and asserts the file contains neither `--dll --local` nor `--local --dll` (P14, satisfied by e79a7873) |
+| P11 re-assertion (no new test) | existing script tests | `perf_script_dll_mode`, `perf_script_environments`, and `perf_script_cargo_locked` in `tools/perf/tests/dm_script.rs` stay green: `-Dll` with `-Target mock`, `-ScanRows`, `-Environments`, and the `--locked` cargo fallback are already pinned by e79a7873 |
 
 ## Acceptance commands
 
@@ -696,9 +794,18 @@ After implementation, from the repository root:
 cargo run -q -p flex-odbc-perf -- --local
 .\scripts\perf.ps1
 .\scripts\perf.ps1 -Compare <baseline.json> -Enforce
+.\scripts\perf.ps1 -Profile release -Out target\perf\local-release.json
+.\scripts\perf.ps1 -Target mock -Profile release -Out target\perf\mock-release.json
+.\scripts\perf.ps1 -Target mock -Profile debug -Compare tools/perf/baselines/mock-release.json -Out target\perf\mock-debug-vs-release.json
 cargo test -p flex-odbc-perf
 cargo clippy -p flex-odbc-perf --all-targets -- -D warnings
 ```
+
+The two release-baseline captures are run once by the coder with
+`-Out tools/perf/baselines/local-release.json` and
+`-Out tools/perf/baselines/mock-release.json` to commit the baselines. The
+debug-vs-release compare exits 0 with `comparison.matched == false` and
+`comparison.phases == []` (cross-profile comparison is impossible).
 
 And the gate exclusion must stay green:
 
@@ -713,9 +820,13 @@ Acceptance matrix:
 
 | Command | Expected |
 | --- | --- |
-| `cargo run -q -p flex-odbc-perf -- --local` | exit 0; stdout is one JSON report with all 25 phases; stderr carries the summary; no sidecar, TLS, IPC, or benchmark-spawned process (the `rustc -vV` machine-tag subprocess is the only one and runs outside timing) |
-| `.\scripts\perf.ps1` | exit 0; `target/perf/local.json` written and parses; stdout empty |
+| `cargo run -q -p flex-odbc-perf -- --local` | exit 0; stdout is one JSON report with all 26 phases; stderr carries the summary; no sidecar, TLS, IPC, or benchmark-spawned process (the `rustc -vV` machine-tag subprocess is the only one and runs outside timing) |
+| `.\scripts\perf.ps1` | exit 0; `.local/perf/local.json` written and parses; stdout empty |
 | `.\scripts\perf.ps1 -Compare <baseline.json> -Enforce` | exit 0 when no phase exceeds its baseline tolerance; exit 3 on a matched regression; exit 0 on a machine-tag mismatch |
+| `.\scripts\perf.ps1 -Profile bogus` (also `-Profile ''`, `-Profile Release`) | exit 2; stderr names `-Profile`; stdout empty; no report; no cargo invocation |
+| `.\scripts\perf.ps1 -Profile release` | exit 0; report `cargo_profile: "release"` and `machine_tag.cargo_profile: "release"`; default `-Out` `.local/perf/local.json` unchanged; cargo fallback `cargo run --locked --release -q -p flex-odbc-perf -- ...` |
+| `.\scripts\perf.ps1 -Target mock -Profile release -Out tools/perf/baselines/mock-release.json` | exit 0; baseline parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "library"`, `cargo_profile "release"`, 21 phases in order, no digest or DM keys |
+| `.\scripts\perf.ps1 -Target mock -Profile debug -Compare tools/perf/baselines/mock-release.json` | exit 0; `comparison.matched == false`, `comparison.phases == []` (cross-profile tag mismatch never gates) |
 | `cargo test -p flex-odbc-perf` | all unit and integration tests green |
 | gate commands above | green, and the benchmark crate is not built by the workspace clippy/test invocations |
 
@@ -748,11 +859,37 @@ Per-scenario outcome:
 | `local_fixture_sanity` | host-only tooling | red: `cargo run -p flex-odbc-perf` reports no such package | **green** |
 | `.\scripts\perf.ps1` (report-only) | host-only tooling | red: script absent | **green** |
 | `.\scripts\perf.ps1 -Compare -Enforce` | host-only tooling | red: script absent | **green** |
+| `perf_script_profile` | host-only tooling (`replay: none`, `portability: host`) | red: `-Profile` is an unknown parameter | **green** |
+| `release_baselines_are_valid` | host-only tooling (`replay: none`, `portability: host`) | red: the release baselines do not exist | **green** |
+| `adr_0016_names_dll_and_local_separately` | host-only tooling (`replay: none`, `portability: host`) | red: the test does not exist (the ADR sentence landed in e79a7873) | **green** |
+| `perf_script_dll_mode` / `perf_script_environments` / `perf_script_cargo_locked` (P11 re-assertion) | host-only tooling (`replay: none`, `portability: host`) | already green since e79a7873 | **green** |
+| `.\scripts\perf.ps1 -Profile release` / `-Profile bogus` | host-only tooling (`replay: none`, `portability: host`) | red: `-Profile` is an unknown parameter | **green** |
 
 ## Conflicts / pending
 
-- None. This is a tooling contract; the reference is silent on benchmark CLI
-  and report shape, and no capture contradicts it.
+- None on the ODBC side. This is a tooling contract; the reference is silent
+  on benchmark CLI and report shape, and no capture contradicts it.
+- **P11/P14 already satisfied.** `-Dll` with `-Target mock`, `-ScanRows`,
+  `-Environments`, and `--locked` are on `origin/main` from PR #812 (commit
+  e79a7873), pinned by `perf_script_dll_mode`, `perf_script_environments`, and
+  `perf_script_cargo_locked`; ADR 0016 §5 already reads "The gate runs
+  `--local` and `--target mock --dll <path>` separately." (`docs/adr/0016-performance-benchmarking.md:148`).
+  No new implementation is spec'd for them, only the pinning tests above. P14's
+  finding acceptance was a docs-only diff; the ADR change landed inside #812,
+  while this task's fixture commit is docs-only (the gate skips the Rust tier)
+  and the coder's implementation commit adds the ADR pin test (a Rust test).
+- **Baseline-refresh follow-up (P1–P3, PR #953 not on `origin/main`).** The
+  release baselines are captured against the current tag keys only: no
+  `commit`, `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`,
+  or `dll_sha256`/`jar_sha256`. When `perf-measurement-integrity` (#953) lands,
+  symmetric tag matching will make `local-release.json` and `mock-release.json`
+  report `matched: false` until re-captured, exactly as the existing DM
+  baselines will. Re-capture after #953; this is a baseline-refresh follow-up,
+  not a spec defect.
+- **Phase count.** The task brief says 25 `local.*` phases; the tree has 26
+  because `local.getdata.char_parts_probe` landed in #748. The spec, the
+  release baseline, and `release_baselines_are_valid` use the 26-name
+  `local::PHASES` order.
 - Documentation follow-up for the architect: ADR 0016 §4 and §8 record a 30%
   p95 tolerance, while this task settles a provisional 50% p95 tolerance (the
   task brief is authoritative). The spec follows the task. Amend §4/§8 as well
