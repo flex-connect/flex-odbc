@@ -273,6 +273,27 @@ scope, and the governing ADR/contract constraint.
   number.
 - **One-PR scope:** `.github/workflows/ci.yml` only.
 - **Constraint:** ADR 0016 §5 (`:126-139`).
+- **Resolved (2026-12-24, `perf-ci-per-push`):** `.github/workflows/ci.yml`
+  gains the non-required `perf` job (`Performance benchmark`, `needs: changes`,
+  `runs-on: windows-latest`, `timeout-minutes: 45`, guarded by
+  `github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'`,
+  so it runs on pull requests and pushes to `main` and skips docs-only diffs
+  and the weekly schedule). It builds the test-trust-roots DLL
+  (`target\test-dll\debug\flex_odbc.dll`) and runs both ADR 0016 §5 per-push
+  modes separately and report-only through `scripts/perf.ps1` in the release
+  profile, with no `-Compare`/`-Enforce`/`-RequireMatch`:
+  `-Profile release -Out target\perf\local.json` and `-Target mock -Dll
+  target\test-dll\debug\flex_odbc.dll -Profile release -Out
+  target\perf\mock-dll.json`, teeing stdout/stderr to `target\perf\local.log`
+  and `target\perf\mock-dll.log` and failing the step on a non-zero exit. An
+  `if: always()` `actions/upload-artifact` step publishes both reports and logs
+  as the `perf-reports` artifact (`if-no-files-found: warn`). No existing job is
+  renamed, no branch protection or required check changes, and the job stays
+  non-required. Acceptance: the job's green run on a pull request with both
+  reports published as artifacts; promotion to a required check remains an
+  owner decision under ADR 0016 §5 (20 consecutive green enforced runs across
+  at least two runner images), and Stage 2 compare/enforce is not part of this
+  task. Spec: `docs/test-specs/phase-0/perf-ci-per-push.md`.
 
 ### P5 — Chunked `SQLGetData` re-decodes and re-encodes the whole value on every call (medium)
 

@@ -919,3 +919,66 @@ jobs:
           sidecar-prefix: 'java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar'
           sidecar-path: 'samples\java-sample\target\java-sidecar.jar'
           strict-acceptance: 'true'
+
+  perf:
+    name: Performance benchmark
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+
+      # Restore-only: only Build saves the shared cache.
+      - name: Cache Cargo
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      # The ADR 0008 decision 11 test DLL carries the trust seam for --dll.
+      - name: Build test DLL
+        run: cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
+
+      - name: Benchmark the local workload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path target\perf | Out-Null
+          & pwsh -NoProfile -File .\scripts\perf.ps1 -Profile release -Out target\perf\local.json 2>&1 |
+              Tee-Object -FilePath target\perf\local.log
+          if ($LASTEXITCODE -ne 0) {
+              throw "the local performance run failed: exit $LASTEXITCODE"
+          }
+
+      - name: Benchmark the mock target over the DLL transport
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path target\perf | Out-Null
+          & pwsh -NoProfile -File .\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -Out target\perf\mock-dll.json 2>&1 |
+              Tee-Object -FilePath target\perf\mock-dll.log
+          if ($LASTEXITCODE -ne 0) {
+              throw "the mock DLL performance run failed: exit $LASTEXITCODE"
+          }
+
+      - name: Upload the performance reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: perf-reports
+          path: |
+            target/perf/local.json
+            target/perf/mock-dll.json
+            target/perf/*.log
+          if-no-files-found: warn
