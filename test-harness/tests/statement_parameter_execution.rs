@@ -113,6 +113,13 @@ fn bind(
     )
 }
 
+/// `SQLParamData` with a caller-supplied `ValuePtrPtr`.
+fn raw_param_data(stmt: SQLHSTMT, value: *mut SQLPOINTER) -> SQLRETURN {
+    // SAFETY: the statement handle is live and the output cell is either null
+    // (an intentional HY009) or writable.
+    unsafe { SQLParamData(stmt, value) }
+}
+
 /// Bind one output-capable parameter (`SQL_PARAM_INPUT_OUTPUT` or
 /// `SQL_PARAM_OUTPUT`) with a raw value buffer and indicator.
 #[allow(clippy::too_many_arguments)]
@@ -422,6 +429,74 @@ fn execute_rejects_deferred_and_unconvertible_parameter_values() {
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
     assert_eq!(first_text(stmt), "Dan");
+}
+
+#[test]
+fn param_data_null_value_ptr_is_hy009_during_data_at_execution() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut query = LOOKUP.to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut data_at_exec: SQLLEN = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            SQL_INTEGER,
+            std::ptr::null_mut(),
+            0,
+            &mut data_at_exec,
+        ),
+        SQL_SUCCESS
+    );
+    let before = config.reported();
+    assert_eq!(execute(stmt), SQL_NEED_DATA);
+    assert_eq!(
+        config.reported(),
+        before,
+        "a data-at-execution parameter must not reach the sidecar before its value"
+    );
+
+    // A null ValuePtrPtr during the parameter data-at-execution phase is HY009,
+    // sends no request, and leaves the phase active.
+    assert_eq!(raw_param_data(stmt, std::ptr::null_mut()), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY009",
+        "SQLParamData with a null ValuePtrPtr during parameter DAE",
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "a rejected SQLParamData must not reach the sidecar"
+    );
+
+    // The phase recovers: the token (the bound null ParameterValuePtr) is
+    // reported, a chunk completes the value, and the final call executes.
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, 0, "the bound ParameterValuePtr is the null token");
+    let chunk = b"3".to_vec();
+    assert_eq!(put_data(stmt, Some(&chunk), 1), SQL_SUCCESS);
+    let (return_code, _token) = param_data(stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "assembled data-at-execution value: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 }
 
 #[test]

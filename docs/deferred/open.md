@@ -18,22 +18,5 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: accepted limitation: legacy keys cross the wire only when no structured auth is sent…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-secrets-auth-hardening-accepted-limitati`
 
-### DEF-2026-12-15-sqlgetdescrec-rejects-populated-implicit — SQLGetDescRec rejects populated implici… — capture deviation
-- Function: SQLGetDescRec
-- Task: sql-documented-deviation-closeout
-- Needed: the host exposes the bookmark record on the implicit and explicit ARD, so recor…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-sqlgetdescrec-rejects-populated-implicit`
-
-### DEF-2026-12-12-sqlparamdata-with-a-null-valueptrptr-pag — SQLParamData with a null ValuePtrPtr: p… — open (reference gap)
-- Function: SQLParamData, SQLPutData
-- Task: sql-documented-deviation-closeout
-- Needed: no host change is implied. The scenario is `flex/dm`: the Driver Manager owns o…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-12-sqlparamdata-with-a-null-valueptrptr-pag`
-
-### DEF-2026-12-08-sql-driver-odbc-ver-capture-is-03-52-the — `SQL_DRIVER_ODBC_VER` capture is "03.52… — documented deviation
-- Function: SQLGetInfo
-- Task: sql-documented-deviation-closeout
-- Needed: no baseline change; `scripts/build-sdk.ps1` registers `DriverODBCVer "03.50"` s…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-sql-driver-odbc-ver-capture-is-03-52-the`
 
 
