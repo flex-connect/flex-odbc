@@ -121,8 +121,18 @@ function Test-LinkedWorktree([string]$Repo) {
         $gitDir = & git -C $Repo rev-parse --git-dir 2>$null
         $commonDir = & git -C $Repo rev-parse --git-common-dir 2>$null
         if ($LASTEXITCODE -ne 0 -or -not $gitDir -or -not $commonDir) { return $false }
-        $gitPath = [System.IO.Path]::GetFullPath((Join-Path $Repo ([string]$gitDir)))
-        $commonPath = [System.IO.Path]::GetFullPath((Join-Path $Repo ([string]$commonDir)))
+        $gitText = ([string]($gitDir | Select-Object -First 1)).Trim()
+        $commonText = ([string]($commonDir | Select-Object -First 1)).Trim()
+        $gitPath = if ([System.IO.Path]::IsPathRooted($gitText)) {
+            [System.IO.Path]::GetFullPath($gitText)
+        } else {
+            [System.IO.Path]::GetFullPath((Join-Path $Repo $gitText))
+        }
+        $commonPath = if ([System.IO.Path]::IsPathRooted($commonText)) {
+            [System.IO.Path]::GetFullPath($commonText)
+        } else {
+            [System.IO.Path]::GetFullPath((Join-Path $Repo $commonText))
+        }
         return ($gitPath -ne $commonPath)
     } catch {
         return $false
