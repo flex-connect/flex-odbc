@@ -6,12 +6,24 @@ mode: the real host over TLS gRPC against a perf-owned sidecar implemented in
 the same binary, driven either through the linked SDK (`--library`) or the
 built DLL (`--dll PATH`), plus a 1,000,000-row synthetic scan.
 
+Task `perf-measurement-integrity` (performance findings P1, P2, P3) revises
+the shared contract recorded here and in `perf-local.md`: the default p95
+tolerance is 200% with an optional per-phase override, every benchmark run
+does one discarded warm-up process run, the report and machine tag record the
+workload keys (`iterations`, `warmup`, `scan_rows`, `environments`,
+`mock_mode`) and artifact identity (`commit`, optional `dll_sha256`), and
+comparison requires symmetric tag equality and rejects a phase missing from
+either side.
+
 This is a **tooling** fixture, not an ODBC function capture. There is no SQL
 Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
-baseline JSON, no `PENDING_REPLAY` work, and no change under `tools/sqlserver-baseline/`,
-`test-data/expected/`, `docs/deferred.md`, `sdk/`, `proto/`, `samples/`, or the
-conformance mock (`test-harness/`). The spec file is the only tester artifact.
-The coder implements the spec; this spec does not implement it.
+new baseline JSON, no `PENDING_REPLAY` work, and no change under
+`tools/sqlserver-baseline/`, `test-data/expected/`, `docs/deferred.md`, `sdk/`,
+`proto/`, `samples/`, or the conformance mock (`test-harness/`). The tester
+artifacts for the measurement-integrity revision are this spec,
+`perf-local.md`, and the P1/P2/P3 resolved lines in
+`docs/performance/agreed-findings.md`. The coder implements the spec; this
+spec does not implement it.
 
 ## Scope
 
@@ -24,18 +36,28 @@ In scope:
 - the new CLI flags `--scan-rows N` and `--environments N`;
 - the report additions: top-level `mode: "mock"`, `target: "mock"`,
   `transport`, and optional `machine_tag.target`/`machine_tag.transport`;
+- the shared measurement-integrity contract from `perf-local.md` as it applies
+  to mock runs: 200% default and per-phase tolerance, the discarded warm-up
+  process run, top-level `scan_rows`/`environments`/`mock_mode`, tag
+  `iterations`/`warmup`/`scan_rows`/`environments`/`mock_mode`/`commit` and
+  optional `dll_sha256`, symmetric tag matching, and the missing-phase error;
 - the phases and tests below.
 
-Out of scope (later tasks): `--target <sidecar>` (Java/H2), `MOCK_SIDECAR_MODE=bench`,
-`--dm`, the scheduled Driver Manager job, and any change to the conformance
+Out of scope (later tasks): `--target <sidecar>` (Java/H2), the scheduled
+Driver Manager job (`perf-dm-nightly.md`), and any change to the conformance
 mock's behavior. `--local` is unchanged by this task except that the shared
-crate still builds it.
+crate still builds it; the shared report/tag/comparison rules live in
+`perf-local.md`.
 
 ## Normative sources
 
 - The architect's settled contract for this task (target mock, transports,
   fixture reuse, server protocol subset, scan, report fields, CLI, workloads,
   tests, dependency policy).
+- The settled contract for task `perf-measurement-integrity`: the raised stock
+  tolerance and per-phase override, the warm-up process run, the completed
+  report comparison key, the artifact identity keys, and the comparison and
+  test requirements below.
 - `docs/adr/0016-performance-benchmarking.md`: the design. This task implements
   the `--target mock` row of ADR 0016 §2 and the direct-DLL half of §5; it does
   not implement `--dm`, the sidecar target, or a scheduled job.
@@ -322,6 +344,7 @@ flex-odbc-server = { path = "../../crates/flex-odbc-server" }
 flex-odbc-test-support = { path = "../../crates/flex-odbc-test-support" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 libloading.workspace = true
@@ -340,7 +363,9 @@ minted certificate through `flex_odbc::ipc::trust_roots::TrustRootsGuard::instal
 `flex-odbc-server` supplies the sidecar SDK; `flex-odbc-test-support` supplies
 `GrpcCommandServer`, `DriverConfigFixture`, and `DllTrustRootsGuard`. Both are
 `publish = false` workspace crates. `libloading` resolves the `--dll` export
-table; `windows-sys` already backs the machine tag. `tempfile` is already a
+table; `windows-sys` already backs the machine tag; `sha2.workspace = true` is
+added by `perf-measurement-integrity` for the lowercase hex SHA-256 artifact
+digests and is already a workspace dependency. `tempfile` is already a
 dev-dependency. The perf-owned sidecar is a mode of the same binary, not a
 second binary and not a new crate.
 
@@ -564,29 +589,46 @@ is unchanged (`name`, `samples`, `p50_ns`, `p95_ns`, `p99_ns`,
 
 Top level (all required): `schema` (integer, `1`), `mode` (`"mock"`),
 `target` (`"mock"`), `transport` (`"library"` or `"dll"`), `generated_at`
-(RFC3339 UTC), `iterations` (integer), `warmup` (integer), `cargo_profile`,
-`machine_tag` (object), `phases` (array). With `--compare` only: `comparison`.
+(RFC3339 UTC), `iterations` (integer), `warmup` (integer), `scan_rows`
+(integer; `options.scan_rows`, default `1,000,000` or `--scan-rows`),
+`environments` (integer; `options.environments`, default `4` or
+`--environments`), `mock_mode` (string; effective `MOCK_SIDECAR_MODE`: `"ok"`
+when unset or empty, `"bench"`, `"bench-floor"`, and any other value maps to
+`"ok"`), `cargo_profile`, `machine_tag` (object), `phases` (array). With
+`--compare` only: `comparison`. `--local` and `--target sidecar` report
+`mock_mode: "none"`.
 
-`machine_tag` keeps the eight `perf-local.md` keys and adds two optional
-members, serialized only when present:
+`machine_tag` keeps the 0-perf-core keys, the shared measurement-integrity keys
+from `perf-local.md` (`iterations`, `warmup`, `scan_rows`, `environments`,
+`mock_mode`, `commit`, and optional `dll_sha256`/`jar_sha256`), and adds two
+optional members, serialized only when present:
 
 | Key | Type | Mock-mode source |
 | --- | --- | --- |
 | `target` | string | `"mock"` |
-| `transport` | string | `"library"` or `"dll"` |
+| `transport` | string | `"library"`, `"dll"`, or `"dm"` |
 
-`--local` leaves both absent, so a local report's JSON keys are exactly the eight
-from `perf-local.md` (`skip_serializing_if = "Option::is_none"`).
+For `--target mock`: `iterations`, `warmup`, `scan_rows`, `environments`, and
+`mock_mode` equal the report's top-level values; `commit` is resolved as in
+`perf-local.md`; `dll_sha256` is present for `--dll PATH` (hash `PATH`) and
+`--dm` (hash `FLEX_ODBC_DLL`), and absent for `--library`; `jar_sha256` is
+absent (no JAR is used). `--local` leaves `target`/`transport` absent, so its
+JSON keys are the base keys plus the shared measurement-integrity keys.
 
-Comparison is `perf-local.md`'s plus a transport fence and the mock calibrator
-preference list:
+Comparison is `perf-local.md`'s plus the mock calibrator preference list and
+the mock-specific workload values:
 
-- `matched` is true only when every key the baseline `machine_tag` records
-  equals the current tag's value **and** every optional key the current tag
-  records (`target`, `transport`) is present and equal in the baseline tag.
-  A local baseline compared against a mock run is therefore a mismatch, and a
-  mock baseline compared against a local run is a mismatch (the baseline keys
-  `target`/`transport` are absent from the local tag). A mismatch never gates.
+- `matched` is true only when the current and baseline tags are
+  **symmetrically equal** (every key present on either side is present and
+  equal on both sides), except `cpu` when normalized; `UNMATCHED_TAG_KEYS =
+  ["cpu"]` because the mock comparison is always normalized, so a baseline
+  captured on another CPU model still matches. Missing keys on either side and
+  extra keys on either side are mismatches. This includes `target`,
+  `transport`, `iterations`, `warmup`, `scan_rows`, `environments`,
+  `mock_mode`, `commit`, `dll_sha256`, and `jar_sha256`. A local baseline
+  compared against a mock run is therefore a mismatch, and a mock baseline
+  compared against a local run is a mismatch (the keys `target`/`transport`
+  are absent from the local tag). A mismatch never gates.
 - For `--target mock`, `compare` takes the calibrator preference list
   `["mock.calibrate.cpu", "mock.env.parallel"]`: it picks the first name
   present in both the run and the baseline, records it as
@@ -595,16 +637,27 @@ preference list:
   scale and is not a compared phase. If no candidate is present in both, it is
   an invalid-baseline runtime failure (exit 1), never a gate failure. On a
   machine-tag mismatch, `comparison.calibrator` is the first candidate
-  (`mock.calibrate.cpu`) and no phases are compared. `UNMATCHED_TAG_KEYS =
-  ["cpu"]` when normalized (the mock comparison is always normalized), so a
-  baseline captured on another CPU model still matches. `--local` passes no
+  (`mock.calibrate.cpu`) and no phases are compared. `--local` passes no
   calibrator and stays absolute.
-- All other comparison and enforcement behavior (per-phase delta, strict `>`
-  tolerance, zero-or-negative baseline p95, `--enforce` exit 3, baseline
-  `tolerance_percent` default 50.0) is unchanged.
+- With matched tags, every current phase except the chosen calibrator must have
+  a baseline entry and every baseline phase except the chosen calibrator must
+  have a current entry; otherwise `compare` returns `Err` naming the missing
+  phase and side (`baseline` or `run`), exits 1, writes no report, and is never
+  a gate verdict. In particular a `--skip-lob` run compared against a baseline
+  that includes the LOB phases (or the reverse) is a missing-phase error, not
+  a silently shorter comparison. The legacy calibrator fallback
+  (`mock.env.parallel`) applies only when both sides lack
+  `mock.calibrate.cpu`.
+- Per-phase and default tolerance are `perf-local.md`'s: the effective
+  tolerance is the baseline phase's optional `tolerance_percent` override when
+  present, else the baseline top-level `tolerance_percent` (default `200.0`);
+  `regressed = gated && delta_percent > tolerance_percent` (strict `>`). All
+  other comparison and enforcement behavior (per-phase delta, zero-or-negative
+  baseline p95, `--enforce` exit 3, report-only exit 0) is unchanged.
 
-Full example (`--scan-rows 250`, `--iterations 3`, `--warmup 1`,
-`--transport library`; values illustrative, all 21 phases shown):
+Full example (`--scan-rows 250`, `--environments 2`, `--iterations 3`,
+`--warmup 1`, `--transport library`; values illustrative, all 21 phases
+shown; `dll_sha256`/`jar_sha256` absent for `--library`):
 
 ```json
 {
@@ -612,9 +665,12 @@ Full example (`--scan-rows 250`, `--iterations 3`, `--warmup 1`,
   "mode": "mock",
   "target": "mock",
   "transport": "library",
-  "generated_at": "2026-12-13T14:05:09Z",
+  "generated_at": "2026-12-23T14:05:09Z",
   "iterations": 3,
   "warmup": 1,
+  "scan_rows": 250,
+  "environments": 2,
+  "mock_mode": "ok",
   "cargo_profile": "debug",
   "machine_tag": {
     "os": "windows",
@@ -625,6 +681,12 @@ Full example (`--scan-rows 250`, `--iterations 3`, `--warmup 1`,
     "ram_bytes": 34359738368,
     "rustc": "rustc 1.100.1 (f9d1c9b0f 2025-11-14)",
     "cargo_profile": "debug",
+    "iterations": 3,
+    "warmup": 1,
+    "scan_rows": 250,
+    "environments": 2,
+    "mock_mode": "ok",
+    "commit": "0123456789abcdef0123456789abcdef01234567",
     "target": "mock",
     "transport": "library"
   },
@@ -700,10 +762,11 @@ and all 21 phase names in `mock::PHASES` order. The 15 non-scan/non-LOB phases
 have `samples == 30`; the four `mock.scan.*` phases have `[8_000_000, 10_000,
 1_000_000, 10_000]` samples; the two `mock.lob.*` phases have `[50, 4_000]`.
 No `dll_sha256`, `jar_sha256`, `dm_version`, or `driver_registered` key (the
-run is library transport); `tolerance_percent` is optional (default 50.0). The
-existing debug baselines (`java-h2.json`, `mock-dm.json`, `java-h2-dm.json`)
-are unchanged. The local release baseline (`tools/perf/baselines/local-release.json`)
-is specified in `perf-local.md`.
+run is library transport); `tolerance_percent` is optional (default 200.0).
+The existing debug baselines (`java-h2.json`, `mock-dm.json`, `java-h2-dm.json`)
+are unchanged by P10 (`java-h2.json`'s `tolerance_percent` is raised to 200.0
+by P1–P3). The local release baseline
+(`tools/perf/baselines/local-release.json`) is specified in `perf-local.md`.
 
 Cross-profile: `cargo_profile` is a machine-tag key, so a debug report
 compared against `mock-release.json` (or a release report against a debug
@@ -724,6 +787,20 @@ stored in nanoseconds. Scan and LOB phases run once (no warm-up) and their
 samples are per call or per page. The two `mock.convert.*` phases are specified
 in `perf-datatype-conversion.md`: they honor `--iterations`/`--warmup` and
 allocate their own environment and connection like the scan phases.
+
+Every `--target mock` benchmark run (`Parsed::Run`) first performs the
+discarded warm-up process run specified in `perf-local.md` ("Warm-up process
+run"): `lib.rs::run` spawns `current_exe()` once with the same arguments minus
+`--out <path>`, `--compare <path>`, `--enforce`, and `--require-match`, with
+`FLEX_ODBC_PERF_WARMUP_CHILD=1`; the child runs the same mock workload
+(including its own `--serve` sidecar), writes no `--out` file, and does no
+comparison, and the parent then runs the recorded workload with its own
+`--serve` sidecar. The warm-up child's stdout is discarded and its stderr is
+captured; a failing warm-up child aborts the parent with an error containing
+the child's stderr and exit 1. A process that sees
+`FLEX_ODBC_PERF_WARMUP_CHILD=1` skips spawning a warm-up child, and `--serve`
+never spawns one. Parent and child read the same inherited `MOCK_SIDECAR_MODE`,
+so `mock_mode` is identical in both; only the parent's report is written.
 
 `mock.calibrate.cpu` is host-side: fixed CPU work in the benchmark process with
 no driver call, no I/O, and no allocation, deterministic, using
@@ -862,15 +939,19 @@ spawn `env!("CARGO_BIN_EXE_flex-odbc-perf")` or use `GrpcCommandServer`.
 | `cli_mock_matrix` | integration | `--target mock` with neither/both transports → exit 2 naming the missing/duplicate flag; `--local --target mock` → exit 2; `--local --library` → exit 2; `--local --scan-rows 5`, `--local --environments 2`, and `--local --skip-lob` → exit 2 naming the flag; `--target sidecar ... --skip-lob` → exit 2 naming `--skip-lob`; `--target other` → exit 2 naming `--target`; `--dm` → exit 2; `--scan-rows 0`, `--environments 0`, `--iterations 0`, `--warmup -1` → exit 2; duplicate `--target`, `--library`, `--scan-rows`, `--skip-lob` → exit 2; `--enforce` without `--compare` → exit 2; unknown flag → exit 2; `--help` exits 0 and does not mention `--serve`; every usage error writes nothing to stdout |
 | `server_page_boundaries` | unit | with `scan_rows = 1250`, execute page 1 is `first_row 1`, `row_count 500`, `has_more true`; fetch page 2 is `first_row 501`, `row_count 500`, `has_more true`; fetch page 3 is `first_row 1001`, `row_count 250`, `has_more false`; row 1 is exactly the deterministic values above and row 1250 too |
 | `server_echoes_request_id` | unit | every reply's `request_id` equals its request's, for `hello`, `alloc_env`, `alloc_connect`, `connect`, `prepare`, `execute`, `exec_direct`, `fetch`, `free_stmt`, `free_cursor`, `get_info`, `get_tables`, and `free_env`; the reply's `protocol_version` is 1 |
-| `mock_report_round_trip` | unit | a report with `mode "mock"`, `target "mock"`, `transport "library"` (and with `"dll"`) serializes and deserializes; the JSON has exactly the required top-level keys plus optional `comparison`; `machine_tag` carries `target`/`transport`; a `--local` report's `machine_tag` has neither key; comparison matches only a baseline with the same `target`/`transport` and mismatches a local baseline |
+| `mock_report_round_trip` | unit | a report with `mode "mock"`, `target "mock"`, `transport "library"` (and with `"dll"`) serializes and deserializes; the JSON has exactly the required top-level keys (`cargo_profile`, `generated_at`, `iterations`, `machine_tag`, `mode`, `phases`, `schema`, `scan_rows`, `environments`, `mock_mode`, `target`, `transport`, `warmup`) plus optional `comparison`; `machine_tag` carries `target`/`transport`, `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`, `commit`, and (for `"dll"` only) `dll_sha256`, never `jar_sha256`; a `--local` report's `machine_tag` has no `target`/`transport`, has `mock_mode: "none"`, `scan_rows: 1000000`, `environments: 4`, a `commit`, and no digest keys; comparison matches only a baseline with the same symmetric tag and mismatches a local baseline |
 | `mock_phase_table` | unit | `crate::mock::PHASES` has 21 names in the phase-table order (including `mock.calibrate.cpu` after `mock.env.parallel` and the two `mock.lob.*` phases last), `crate::mock::CALIBRATOR == "mock.calibrate.cpu"`, and `crate::mock::workload::PHASES` has 13 names |
+| `mock_mode_mapping` | unit | the shared `mock_mode` mapping (also listed in `perf-local.md`): unset/empty/`"ok"`/other → `"ok"`, `"bench"` → `"bench"`, `"bench-floor"` → `"bench-floor"`; `--local` and `--target sidecar` report/tag `"none"`; the mock report and tag record the effective value |
 | `scan_phase_sample_counts` | integration | `--target mock --library --iterations 2 --warmup 0 --scan-rows 250 --environments 2 --out <temp>` exits 0; `mock.scan.getdata.call` samples `2000`, `mock.scan.bindcol.call` `250`, both `.page` phases `3`; the four scan phase names are present and ordered as in the phase table |
 | `parallel_environments` | integration | the same run's `mock.env.parallel` and `mock.calibrate.cpu` each have `samples == 2` and finite non-negative metrics; with `--environments 1` it also succeeds |
 | `skip_lob_omits_the_lob_phases` | integration | `--target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob --out <temp>` exits 0; the report's phase names are the 19 non-LOB names in order (including `mock.calibrate.cpu`) and contain no `mock.lob.*` phase |
 | `wide_phases_succeed` | integration | the same run's `mock.wide.exec_direct` and `mock.wide.info` are present with finite non-negative metrics (the run asserts their `SQL_SUCCESS`) |
-| `mock_report_covers_phases` | integration | a `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` report parses; `schema == 1`, `mode == "mock"`, `target == "mock"`, `transport == "library"`, `iterations == 3`, `warmup == 1`, `cargo_profile == "debug"`; `phases` names equal the 21 names in the phase table in order; every phase outside the four scan phases and the two LOB phases (including `mock.calibrate.cpu`) has `samples == 3`; every metric is a finite non-negative JSON number |
-| `dll_without_trust_seam_is_rejected` | integration | `--target mock --dll <System32>\kernel32.dll --iterations 1` exits 1, writes no report, and its stderr contains `test trust seam absent` (the `--dll` transport must refuse a DLL without the ADR 0008 decision 11 seam instead of silently trusting the system store) |
-| `dll_transport_parity` | integration, `#[ignore]` | with `FLEX_ODBC_DLL` naming the `test-trust-roots` DLL, the same small workload (`--scan-rows 250 --iterations 1`) via `--library` and via `--dll` returns identical rows for the deterministic queries; requires the explicit DLL build below |
+| `mock_report_covers_phases` | integration | a `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` report parses; `schema == 1`, `mode == "mock"`, `target == "mock"`, `transport == "library"`, `iterations == 3`, `warmup == 1`, `scan_rows == 250`, `environments == 2`, `mock_mode == "ok"` (with `MOCK_SIDECAR_MODE` unset), `cargo_profile == "debug"`; `machine_tag` carries `target`, `transport`, `iterations == 3`, `warmup == 1`, `scan_rows == 250`, `environments == 2`, `mock_mode == "ok"`, and non-empty `commit`, and no `dll_sha256`/`jar_sha256` for `--library`; `phases` names equal the 21 names in the phase table in order; every phase outside the four scan phases and the two LOB phases (including `mock.calibrate.cpu`) has `samples == 3`; every metric is a finite non-negative JSON number; the run exits 0 with stdout empty and writes exactly one report file (the warm-up child does not overwrite it) |
+| `mock_report_carries_workload_and_identity_keys` | integration | `--target mock --library --iterations 2 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` exits 0; the report carries `scan_rows: 250`, `environments: 2`, `mock_mode: "ok"` (and with `MOCK_SIDECAR_MODE=bench` in the environment, both report and tag carry `"bench"`), and `commit`; the tag carries the same `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`, `commit` |
+| `mock_scan_rows_mismatch_is_a_tag_mismatch` | integration | a baseline built from a `--scan-rows 1000` mock run compared against a `--scan-rows 1000000` run gives `comparison.matched == false` with no compared phases and exits 0 even with `--enforce` (the two runs differ in the tag's `scan_rows` key) |
+| `mock_missing_phase_exits_1` | integration | with otherwise matching tags, a baseline missing a non-calibrator mock phase (or a baseline phase the run does not have, e.g. a full baseline against `--skip-lob`) makes the binary exit 1, write no report, and name the missing phase and side on stderr; never a gate verdict |
+| `dll_without_trust_seam_is_rejected` | integration | `--target mock --dll <System32>\kernel32.dll --iterations 1` exits 1, writes no report, and its stderr contains `test trust seam absent` (the `--dll` transport must refuse a DLL without the ADR 0008 decision 11 seam; the warm-up child fails with this error and the parent propagates the child's stderr) |
+| `dll_transport_parity` | integration, `#[ignore]` | with `FLEX_ODBC_DLL` naming the `test-trust-roots` DLL, the same small workload (`--scan-rows 250 --iterations 1`) via `--library` and via `--dll` returns identical rows for the deterministic queries; requires the explicit DLL build below; the `--dll` report carries `dll_sha256` equal to the lowercase hex SHA-256 of that DLL and the `--library` report has no `dll_sha256` |
 | `perf_script_profile` | script (spec in `perf-local.md`) | `-Target mock -Profile release` records `["run", "--locked", "--release", "-q", "-p", "flex-odbc-perf", "--", "--target", "mock", "--library", ...]` via the stub cargo and leaves the tool arguments unchanged from debug; `-Profile bogus`/`''`/`Release` exit 2 naming `-Profile`; the prebuilt branch never invokes cargo and reports the binary's own cfg |
 | `release_baselines_are_valid` | integration (spec in `perf-local.md`) | `tools/perf/baselines/mock-release.json` parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "library"`, `cargo_profile "release"`, tag profile `"release"` and tag target/transport, 21 phases in order, `samples == 30` for the 15 non-scan/non-LOB phases, `[8_000_000, 10_000, 1_000_000, 10_000]` for `mock.scan.*`, `[50, 4_000]` for `mock.lob.*`, finite non-negative metrics, no `dll_sha256`/`jar_sha256`/`dm_version`/`driver_registered`; a debug-tag mock report compared against it is `matched == false` with no compared phases; the same test also validates `local-release.json` |
 | `adr_0016_names_dll_and_local_separately` | integration (spec in `perf-local.md`) | ADR 0016 §5 names `--local` and `--target mock --dll <path>` separately and contains no `--dll --local` or `--local --dll` (P14) |
@@ -920,11 +1001,11 @@ Acceptance matrix:
 
 | Command | Expected |
 | --- | --- |
-| `--target mock --library ... --out target/perf/mock.json` | exit 0; stdout empty; the file parses with `mode "mock"`, `target "mock"`, `transport "library"`, all 21 phases in order, `mock.scan.*` sample counts per `--scan-rows`; stderr carries the summary; one `--serve` child process is started by the run and reaped at exit |
-| `--target mock --dll %FLEX_ODBC_DLL% ...` | exit 0; same schema with `transport "dll"` |
-| `--target mock --dll <release DLL>` | exit 1; stderr names the path and `test trust seam absent`; no report |
+| `--target mock --library ... --out target/perf/mock.json` | exit 0; stdout empty; the file parses with `mode "mock"`, `target "mock"`, `transport "library"`, top-level `scan_rows`/`environments`/`mock_mode`/`commit`, tag `iterations`/`warmup`/`scan_rows`/`environments`/`mock_mode`/`commit`, all 21 phases in order, `mock.scan.*` sample counts per `--scan-rows`; stderr carries the summary; one discarded warm-up child runs first (each of the warm-up child and the recorded run starts and reaps its own `--serve` sidecar sequentially) |
+| `--target mock --dll %FLEX_ODBC_DLL% ...` | exit 0; same schema with `transport "dll"` and `dll_sha256` equal to the DLL's SHA-256 (no `jar_sha256`) |
+| `--target mock --dll <release DLL>` | exit 1; stderr names the path and `test trust seam absent` (propagated from the warm-up child); no report |
 | `--target mock` with neither/both transports | exit 2; stderr names the flag; no report |
-| `--local` (unchanged) | exit 0; the JSON keys and 26 phases are exactly `perf-local.md`'s; `machine_tag` has no `target`/`transport` |
+| `--local` (shared contract from `perf-local.md`) | exit 0; the JSON keys and 26 phases are exactly `perf-local.md`'s, including `scan_rows: 1000000`, `environments: 4`, `mock_mode: "none"`, and the new tag keys; `machine_tag` has no `target`/`transport` and no digest keys |
 | `.\scripts\perf.ps1 -Target mock -Profile release -Out tools/perf/baselines/mock-release.json` | exit 0; baseline parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "library"`, `cargo_profile "release"`, 21 phases in order, no digest or DM keys |
 | `.\scripts\perf.ps1 -Target mock -Profile debug -Compare tools/perf/baselines/mock-release.json` | exit 0; `comparison.matched == false`, `comparison.phases == []` |
 | `cargo test -p flex-odbc-perf` | all non-ignored tests green |
@@ -934,17 +1015,19 @@ Acceptance matrix:
 
 ## Replay plan
 
-- No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline JSON, no
-  `PENDING_REPLAY` entry, and no `docs/deferred.md` change: there is no
+- No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no new baseline JSON,
+  no `PENDING_REPLAY` entry, and no `docs/deferred.md` change: there is no
   captured ODBC behavior in this task.
 - Classification: every phase and every test is a host-only tooling fixture
   (`replay: none`, `portability: host`). All run green in their own binary
   after implementation; the two that need a built DLL are explicit acceptance
   runs (`dll_transport_parity` is `#[ignore]`; the release-DLL rejection needs
   the production DLL only for the manual acceptance command).
-- No SQL Server capture, no baseline JSON, no deviation entry. Regression is
-  frozen by `cargo test -p flex-odbc-perf`, the explicit `--ignored` parity run,
-  and the gate exclusion, all of which must stay green.
+- No SQL Server capture, no new baseline JSON, no deviation entry. Regression
+  is frozen by `cargo test -p flex-odbc-perf`, the explicit `--ignored` parity
+  run, and the gate exclusion, all of which must stay green. Temp comparison
+  baselines live under each test's `tempfile` directory, never
+  `test-data/expected/`.
 
 Per-scenario outcome:
 
@@ -953,14 +1036,18 @@ Per-scenario outcome:
 | `cli_mock_matrix` | host-only tooling | red: `--target mock` errors "not implemented" | **green** |
 | `server_page_boundaries` | host-only tooling | red: no server module | **green** |
 | `server_echoes_request_id` | host-only tooling | red: no server module | **green** |
-| `mock_report_round_trip` | host-only tooling | red: report lacks `mode`/`target`/`transport` | **green** |
+| `mock_report_round_trip` | host-only tooling | red: report lacks `mode`/`target`/`transport` and new keys | **green** (updated) |
 | `mock_phase_table` | host-only tooling | red: `PHASES` has 20 names and `CALIBRATOR` is `mock.env.parallel` | **green** |
+| `mock_mode_mapping` | host-only tooling | red: `mock_mode` absent | **green** |
 | `scan_phase_sample_counts` | host-only tooling | red: no scan | **green** |
 | `parallel_environments` | host-only tooling | red: no `--environments` | **green** |
 | `skip_lob_omits_the_lob_phases` | host-only tooling | red: no `--skip-lob` | **green** |
 | `wide_phases_succeed` | host-only tooling | red: no mock target | **green** |
-| `mock_report_covers_phases` | host-only tooling | red: no mock target | **green** |
-| `dll_without_trust_seam_is_rejected` | host-only tooling | red: no `--dll` | **green** |
+| `mock_report_covers_phases` | host-only tooling | red: no mock target | **green** (updated) |
+| `mock_report_carries_workload_and_identity_keys` | host-only tooling | red: workload/identity fields absent | **green** |
+| `mock_scan_rows_mismatch_is_a_tag_mismatch` | host-only tooling | red: scan_rows absent / tags compared one way | **green** |
+| `mock_missing_phase_exits_1` | host-only tooling | red: missing phase silently skipped | **green** |
+| `dll_without_trust_seam_is_rejected` | host-only tooling | red: no `--dll` | **green** (warm-up child failure propagates) |
 | `dll_transport_parity` | host-only tooling | red: no `--dll` | **green** with `FLEX_ODBC_DLL` |
 | `perf_script_profile` | host-only tooling (`replay: none`, `portability: host`) | red: `-Profile` is an unknown parameter | **green** |
 | `release_baselines_are_valid` | host-only tooling (`replay: none`, `portability: host`) | red: `mock-release.json` and `local-release.json` do not exist | **green** |
@@ -978,7 +1065,9 @@ Per-scenario outcome:
   must reject a DLL without the seam with a clear `test trust seam absent`
   error. `DllTrustRootsGuard::install_for` already produces that message; the
   perf crate calls it before any phase and exits 1 on failure. Do not edit
-  `docs/deferred.md`.
+  `docs/deferred.md`. With the measurement-integrity warm-up process run, the
+  warm-up child fails first with this error and the parent propagates the
+  child's stderr (same exit 1, no report).
 - **SDK fact: `supports_cancel` cannot be advertised false.** The brief asks
   the perf sidecar to advertise neither `supports_cancel` nor
   `supports_static_cursor`. `flex-odbc-server`'s service forces
@@ -1002,6 +1091,28 @@ Per-scenario outcome:
   the reference documents the wide forms on the ANSI pages, whose Returns and
   SQLSTATE tables are reproduced above. The `SQLGetInfoW` `BufferLength`
   even-number rule is quoted from the SQLGetInfo page.
+- **Measurement-integrity baseline and warm-up consequences.**
+  - Existing checked-in DM baseline tags (`mock-dm.json`, `java-h2-dm.json`)
+    predate the P2/P3 tag keys (`iterations`, `warmup`, `scan_rows`,
+    `environments`, `mock_mode`, `commit`, `dll_sha256`/`jar_sha256`) and keep
+    their recorded `tolerance_percent` of 30.0 in this task; with symmetric tag
+    matching they report `matched: false` against new runs until re-captured.
+    Recorded for the architect as a baseline-refresh follow-up, not a spec
+    defect.
+  - Comparison now treats a phase missing from either side as a runtime error
+    (exit 1). A `--skip-lob` run against a full mock baseline (or a full run
+    against a `--skip-lob` baseline) therefore errors naming the missing LOB
+    phases; baseline and run phase sets must match.
+  - The warm-up process run doubles benchmark execution and sequentially
+    starts the perf sidecar twice (warm-up child, then recorded parent run).
+    The recorded report and its sample counts are unchanged; only elapsed wall
+    time grows.
+  - `mock_mode` is read from the inherited `MOCK_SIDECAR_MODE` by both the
+    parent and the warm-up child with the same mapping (unset/empty/other →
+    `"ok"`), so the recorded value stays consistent with the sidecar that
+    answered the run.
+  - `jar_sha256` is absent for `--target mock` by contract; only
+    `--target sidecar` records it (documented in `perf-local.md`).
 - **No capture questions.** This is tooling with no SQL Server capture; the
   reference digests above are complete for the happy paths asserted, so there
   is no open capture question to escalate.
