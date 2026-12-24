@@ -174,9 +174,9 @@ fn release_baselines_are_valid() {
         let samples = phase["samples"].as_u64().expect("a sample count");
         let expected = match name {
             "mock.scan.getdata.call" => Some(8_000_000),
-            "mock.scan.getdata.page" => Some(10_000),
+            "mock.scan.getdata.page100" => Some(10_000),
             "mock.scan.bindcol.call" => Some(1_000_000),
-            "mock.scan.bindcol.page" => Some(10_000),
+            "mock.scan.bindcol.page100" => Some(10_000),
             "mock.lob.getdata.page" => Some(50),
             "mock.lob.getdata.call" => Some(4_000),
             _ => None,
@@ -189,7 +189,7 @@ fn release_baselines_are_valid() {
             }
         }
     }
-    assert_eq!(non_scan_non_lob, 15, "non-scan/non-LOB phase count");
+    assert_eq!(non_scan_non_lob, 22, "non-scan/non-LOB phase count");
     let parsed_mock = parse_baseline(&mock_text).expect("mock-release.json parses");
     assert_eq!(parsed_mock.phases.len(), flex_odbc_perf::mock::PHASES.len());
 

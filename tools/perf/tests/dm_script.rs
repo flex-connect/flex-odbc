@@ -168,8 +168,8 @@ fn perf_script_validation() {
             .as_u64()
             .expect("a sample count")
     };
-    assert_eq!(samples("mock.scan.getdata.page"), 2);
-    assert_eq!(samples("mock.scan.bindcol.page"), 2);
+    assert_eq!(samples("mock.scan.getdata.page100"), 2);
+    assert_eq!(samples("mock.scan.bindcol.page100"), 2);
 }
 
 #[test]

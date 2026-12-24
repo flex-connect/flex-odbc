@@ -25,26 +25,33 @@ use crate::machine;
 use crate::report::{self, PhaseReport, PhaseSamples};
 
 /// Every mock phase name, in report order.
-pub const PHASES: [&str; 21] = [
+pub const PHASES: [&str; 28] = [
     "mock.env.handshake",
     "mock.connect",
     "mock.prepare",
     "mock.execute",
+    "mock.execute.param",
     "mock.fetch.page",
     "mock.getdata.small",
+    "mock.getdata.small.steady",
     "mock.bindcol.small",
+    "mock.bindcol.small.steady",
     "mock.catalog.tables",
+    "mock.catalog.tables1000",
     "mock.info.dbms",
     "mock.wide.exec_direct",
     "mock.wide.info",
+    "mock.columns200.fetch",
     "mock.env.parallel",
     "mock.calibrate.cpu",
     "mock.convert.query",
     "mock.convert.page",
     "mock.scan.getdata.call",
-    "mock.scan.getdata.page",
+    "mock.scan.getdata.page100",
     "mock.scan.bindcol.call",
-    "mock.scan.bindcol.page",
+    "mock.scan.bindcol.page100",
+    "mock.block.fetch",
+    "mock.block.fetch_scroll",
     "mock.lob.getdata.page",
     "mock.lob.getdata.call",
 ];
@@ -149,6 +156,7 @@ pub fn run(options: &Options) -> Result<u8, String> {
         let mut samples = workload::run(
             transport.as_ref(),
             &connection_text,
+            options.scan_rows,
             options.iterations,
             options.warmup,
             options.environments,
@@ -163,6 +171,8 @@ pub fn run(options: &Options) -> Result<u8, String> {
             transport.as_ref(),
             &connection_text,
             options.scan_rows,
+            options.iterations,
+            options.warmup,
         ));
         if !options.skip_lob {
             samples.extend(lob::run(transport.as_ref(), &connection_text));
@@ -265,9 +275,12 @@ mod tests {
 
     #[test]
     fn mock_phase_table() {
-        assert_eq!(crate::mock::PHASES.len(), 21);
+        assert_eq!(crate::mock::PHASES.len(), 28);
         assert_eq!(crate::mock::CALIBRATOR, "mock.calibrate.cpu");
-        assert_eq!(crate::mock::workload::PHASES.len(), 13);
+        assert_eq!(crate::mock::workload::PHASES.len(), 18);
+        assert_eq!(crate::mock::convert::PHASES.len(), 2);
+        assert_eq!(crate::mock::scan::PHASES.len(), 6);
+        assert_eq!(crate::mock::lob::PHASES.len(), 2);
         assert_eq!(
             crate::mock::PHASES,
             [
@@ -275,21 +288,28 @@ mod tests {
                 "mock.connect",
                 "mock.prepare",
                 "mock.execute",
+                "mock.execute.param",
                 "mock.fetch.page",
                 "mock.getdata.small",
+                "mock.getdata.small.steady",
                 "mock.bindcol.small",
+                "mock.bindcol.small.steady",
                 "mock.catalog.tables",
+                "mock.catalog.tables1000",
                 "mock.info.dbms",
                 "mock.wide.exec_direct",
                 "mock.wide.info",
+                "mock.columns200.fetch",
                 "mock.env.parallel",
                 "mock.calibrate.cpu",
                 "mock.convert.query",
                 "mock.convert.page",
                 "mock.scan.getdata.call",
-                "mock.scan.getdata.page",
+                "mock.scan.getdata.page100",
                 "mock.scan.bindcol.call",
-                "mock.scan.bindcol.page",
+                "mock.scan.bindcol.page100",
+                "mock.block.fetch",
+                "mock.block.fetch_scroll",
                 "mock.lob.getdata.page",
                 "mock.lob.getdata.call",
             ]
@@ -300,7 +320,7 @@ mod tests {
             .expect("mock.env.parallel is present");
         assert_eq!(crate::mock::PHASES[parallel + 1], "mock.calibrate.cpu");
         assert_eq!(
-            &crate::mock::PHASES[19..],
+            &crate::mock::PHASES[26..],
             ["mock.lob.getdata.page", "mock.lob.getdata.call"]
         );
     }

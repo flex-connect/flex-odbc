@@ -8,7 +8,7 @@ use std::path::Path;
 
 use flex_odbc::odbc::{
     SQLCHAR, SQLHANDLE, SQLHDBC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLPOINTER, SQLRETURN,
-    SQLSMALLINT, SQLUSMALLINT, SQLWCHAR,
+    SQLSMALLINT, SQLULEN, SQLUSMALLINT, SQLWCHAR,
 };
 
 /// The ODBC entrypoints the workload drives. The raw-pointer arguments mirror
@@ -42,6 +42,33 @@ pub trait Transport: Send + Sync {
     fn exec_direct(&self, stmt: SQLHSTMT, text: *mut SQLCHAR, length: SQLINTEGER) -> SQLRETURN;
     fn exec_direct_w(&self, stmt: SQLHSTMT, text: *mut SQLWCHAR, length: SQLINTEGER) -> SQLRETURN;
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN;
+    fn fetch_scroll(
+        &self,
+        stmt: SQLHSTMT,
+        fetch_orientation: SQLSMALLINT,
+        fetch_offset: SQLLEN,
+    ) -> SQLRETURN;
+    fn set_stmt_attr(
+        &self,
+        stmt: SQLHSTMT,
+        attribute: SQLINTEGER,
+        value: SQLPOINTER,
+        string_length: SQLINTEGER,
+    ) -> SQLRETURN;
+    #[allow(clippy::too_many_arguments)]
+    fn bind_parameter(
+        &self,
+        stmt: SQLHSTMT,
+        parameter_number: SQLUSMALLINT,
+        input_output_type: SQLSMALLINT,
+        value_type: SQLSMALLINT,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLULEN,
+        decimal_digits: SQLSMALLINT,
+        parameter_value: SQLPOINTER,
+        buffer_length: SQLLEN,
+        indicator: *mut SQLLEN,
+    ) -> SQLRETURN;
     fn get_data(
         &self,
         stmt: SQLHSTMT,
@@ -178,6 +205,60 @@ impl Transport for Linked {
         unsafe { flex_odbc::odbc::ffi::SQLFetch(stmt) }
     }
 
+    fn fetch_scroll(
+        &self,
+        stmt: SQLHSTMT,
+        fetch_orientation: SQLSMALLINT,
+        fetch_offset: SQLLEN,
+    ) -> SQLRETURN {
+        // SAFETY: the caller passes an executed statement handle.
+        unsafe { flex_odbc::odbc::ffi::SQLFetchScroll(stmt, fetch_orientation, fetch_offset) }
+    }
+
+    fn set_stmt_attr(
+        &self,
+        stmt: SQLHSTMT,
+        attribute: SQLINTEGER,
+        value: SQLPOINTER,
+        string_length: SQLINTEGER,
+    ) -> SQLRETURN {
+        // SAFETY: the caller passes a live statement handle and the value the
+        // attribute names.
+        unsafe { flex_odbc::odbc::ffi::SQLSetStmtAttr(stmt, attribute, value, string_length) }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bind_parameter(
+        &self,
+        stmt: SQLHSTMT,
+        parameter_number: SQLUSMALLINT,
+        input_output_type: SQLSMALLINT,
+        value_type: SQLSMALLINT,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLULEN,
+        decimal_digits: SQLSMALLINT,
+        parameter_value: SQLPOINTER,
+        buffer_length: SQLLEN,
+        indicator: *mut SQLLEN,
+    ) -> SQLRETURN {
+        // SAFETY: the caller passes a live statement handle and the bound
+        // parameter value and indicator buffers.
+        unsafe {
+            flex_odbc::odbc::ffi::SQLBindParameter(
+                stmt,
+                parameter_number,
+                input_output_type,
+                value_type,
+                parameter_type,
+                column_size,
+                decimal_digits,
+                parameter_value,
+                buffer_length,
+                indicator,
+            )
+        }
+    }
+
     fn get_data(
         &self,
         stmt: SQLHSTMT,
@@ -297,6 +378,21 @@ type ExecuteFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
 type ExecDirectFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLCHAR, SQLINTEGER) -> SQLRETURN;
 type ExecDirectWFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLWCHAR, SQLINTEGER) -> SQLRETURN;
 type FetchFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
+type FetchScrollFn = unsafe extern "system" fn(SQLHSTMT, SQLSMALLINT, SQLLEN) -> SQLRETURN;
+type SetStmtAttrFn =
+    unsafe extern "system" fn(SQLHSTMT, SQLINTEGER, SQLPOINTER, SQLINTEGER) -> SQLRETURN;
+type BindParameterFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    SQLUSMALLINT,
+    SQLSMALLINT,
+    SQLSMALLINT,
+    SQLSMALLINT,
+    SQLULEN,
+    SQLSMALLINT,
+    SQLPOINTER,
+    SQLLEN,
+    *mut SQLLEN,
+) -> SQLRETURN;
 type GetDataFn = unsafe extern "system" fn(
     SQLHSTMT,
     SQLUSMALLINT,
@@ -345,6 +441,9 @@ pub struct Dll {
     exec_direct: ExecDirectFn,
     exec_direct_w: ExecDirectWFn,
     fetch: FetchFn,
+    fetch_scroll: FetchScrollFn,
+    set_stmt_attr: SetStmtAttrFn,
+    bind_parameter: BindParameterFn,
     get_data: GetDataFn,
     bind_col: BindColFn,
     tables: TablesFn,
@@ -391,6 +490,9 @@ impl Dll {
                 exec_direct: resolve!(b"SQLExecDirect\0", ExecDirectFn),
                 exec_direct_w: resolve!(b"SQLExecDirectW\0", ExecDirectWFn),
                 fetch: resolve!(b"SQLFetch\0", FetchFn),
+                fetch_scroll: resolve!(b"SQLFetchScroll\0", FetchScrollFn),
+                set_stmt_attr: resolve!(b"SQLSetStmtAttr\0", SetStmtAttrFn),
+                bind_parameter: resolve!(b"SQLBindParameter\0", BindParameterFn),
                 get_data: resolve!(b"SQLGetData\0", GetDataFn),
                 bind_col: resolve!(b"SQLBindCol\0", BindColFn),
                 tables: resolve!(b"SQLTables\0", TablesFn),
@@ -482,6 +584,58 @@ impl Transport for Dll {
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN {
         // SAFETY: the caller passes an executed statement handle.
         unsafe { (self.fetch)(stmt) }
+    }
+
+    fn fetch_scroll(
+        &self,
+        stmt: SQLHSTMT,
+        fetch_orientation: SQLSMALLINT,
+        fetch_offset: SQLLEN,
+    ) -> SQLRETURN {
+        // SAFETY: the function pointer came from the loaded DLL.
+        unsafe { (self.fetch_scroll)(stmt, fetch_orientation, fetch_offset) }
+    }
+
+    fn set_stmt_attr(
+        &self,
+        stmt: SQLHSTMT,
+        attribute: SQLINTEGER,
+        value: SQLPOINTER,
+        string_length: SQLINTEGER,
+    ) -> SQLRETURN {
+        // SAFETY: the function pointer came from the loaded DLL.
+        unsafe { (self.set_stmt_attr)(stmt, attribute, value, string_length) }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bind_parameter(
+        &self,
+        stmt: SQLHSTMT,
+        parameter_number: SQLUSMALLINT,
+        input_output_type: SQLSMALLINT,
+        value_type: SQLSMALLINT,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLULEN,
+        decimal_digits: SQLSMALLINT,
+        parameter_value: SQLPOINTER,
+        buffer_length: SQLLEN,
+        indicator: *mut SQLLEN,
+    ) -> SQLRETURN {
+        // SAFETY: the function pointer came from the loaded DLL.
+        unsafe {
+            (self.bind_parameter)(
+                stmt,
+                parameter_number,
+                input_output_type,
+                value_type,
+                parameter_type,
+                column_size,
+                decimal_digits,
+                parameter_value,
+                buffer_length,
+                indicator,
+            )
+        }
     }
 
     fn get_data(

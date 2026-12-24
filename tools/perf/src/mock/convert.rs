@@ -240,26 +240,33 @@ pub fn run(
 mod tests {
     use super::PHASES;
 
-    const ALL: [&str; 21] = [
+    const ALL: [&str; 28] = [
         "mock.env.handshake",
         "mock.connect",
         "mock.prepare",
         "mock.execute",
+        "mock.execute.param",
         "mock.fetch.page",
         "mock.getdata.small",
+        "mock.getdata.small.steady",
         "mock.bindcol.small",
+        "mock.bindcol.small.steady",
         "mock.catalog.tables",
+        "mock.catalog.tables1000",
         "mock.info.dbms",
         "mock.wide.exec_direct",
         "mock.wide.info",
+        "mock.columns200.fetch",
         "mock.env.parallel",
         "mock.calibrate.cpu",
         "mock.convert.query",
         "mock.convert.page",
         "mock.scan.getdata.call",
-        "mock.scan.getdata.page",
+        "mock.scan.getdata.page100",
         "mock.scan.bindcol.call",
-        "mock.scan.bindcol.page",
+        "mock.scan.bindcol.page100",
+        "mock.block.fetch",
+        "mock.block.fetch_scroll",
         "mock.lob.getdata.page",
         "mock.lob.getdata.call",
     ];
@@ -267,7 +274,7 @@ mod tests {
     #[test]
     fn convert_phase_names() {
         assert_eq!(PHASES, ["mock.convert.query", "mock.convert.page"]);
-        assert_eq!(crate::mock::PHASES.len(), 21);
+        assert_eq!(crate::mock::PHASES.len(), 28);
         assert_eq!(crate::mock::PHASES, ALL);
     }
 }

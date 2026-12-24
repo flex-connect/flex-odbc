@@ -7,7 +7,7 @@ use std::path::Path;
 
 use flex_odbc::odbc::{
     SQLCHAR, SQLHANDLE, SQLHDBC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLPOINTER, SQLRETURN,
-    SQLSMALLINT, SQLUSMALLINT, SQLWCHAR,
+    SQLSMALLINT, SQLULEN, SQLUSMALLINT, SQLWCHAR,
 };
 
 use crate::mock::client::{Dll, Transport};
@@ -87,6 +87,55 @@ impl Transport for Dm {
 
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN {
         self.inner.fetch(stmt)
+    }
+
+    fn fetch_scroll(
+        &self,
+        stmt: SQLHSTMT,
+        fetch_orientation: SQLSMALLINT,
+        fetch_offset: SQLLEN,
+    ) -> SQLRETURN {
+        self.inner
+            .fetch_scroll(stmt, fetch_orientation, fetch_offset)
+    }
+
+    fn set_stmt_attr(
+        &self,
+        stmt: SQLHSTMT,
+        attribute: SQLINTEGER,
+        value: SQLPOINTER,
+        string_length: SQLINTEGER,
+    ) -> SQLRETURN {
+        self.inner
+            .set_stmt_attr(stmt, attribute, value, string_length)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bind_parameter(
+        &self,
+        stmt: SQLHSTMT,
+        parameter_number: SQLUSMALLINT,
+        input_output_type: SQLSMALLINT,
+        value_type: SQLSMALLINT,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLULEN,
+        decimal_digits: SQLSMALLINT,
+        parameter_value: SQLPOINTER,
+        buffer_length: SQLLEN,
+        indicator: *mut SQLLEN,
+    ) -> SQLRETURN {
+        self.inner.bind_parameter(
+            stmt,
+            parameter_number,
+            input_output_type,
+            value_type,
+            parameter_type,
+            column_size,
+            decimal_digits,
+            parameter_value,
+            buffer_length,
+            indicator,
+        )
     }
 
     fn get_data(
