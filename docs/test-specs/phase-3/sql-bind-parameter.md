@@ -2215,7 +2215,11 @@ string literal, a double-quoted or bracketed identifier, a `--` line comment, or
 a `/* */` block comment; `SQLDescribeParam` returns `07009` past the markers; a
 direct execute of a marker with nothing bound is `07002`; and a following
 `SQLNumParams` is `HY010` (the reference's "only after `SQLPrepare`" rule, which
-the Driver Manager screens).
+the Driver Manager screens). The host enforces the reference's
+fewer-bound-than-markers `07002` locally before any request on `SQLExecDirect`
+and `SQLExecute`, including the array path (see "`07002` and `HY000` rules");
+the sidecar retains the ordering/greater-than and per-parameter-number-array
+checks.
 
 ## Output and input/output parameter write-back (this slice)
 
@@ -2335,7 +2339,10 @@ do not run the function replay.
   (`SQL_PARAM_OUTPUT`) carries no input value and leaves its marker as `?`.
   Otherwise, only input-capable parameters (`SQL_PARAM_INPUT`, absent/`0`, or
   `SQL_PARAM_INPUT_OUTPUT`) take part in `?` marker substitution and the
-  marker-count check, and a mismatch is `07002`.
+  marker-count check, and a mismatch is `07002`. The fewer-bound-than-markers
+  single-row case is now enforced host-locally before any request (see
+  "`07002` and `HY000` rules"); the sidecar's check is retained for the
+  ordering/greater-than cases and the array per-parameter-number mismatch.
 - After a successful execute reply, the mock and the Java sample return one
   `OutputParameter` per output-capable parameter, in ascending number order. A
   failed reply carries none.
@@ -2717,12 +2724,28 @@ applies to execution errors the sidecar reports.
 
 ### `07002` and `HY000` rules
 
-- **`07002` (COUNT field incorrect).** The sidecar checks the number of
-  parameter numbers (records with `value` or `values`) against the `?` marker
-  count before executing any set; a mismatch is `07002` with no
-  `parameter_rows` (no set executed). The host writes no status entries and
-  sets the processed count to 0. This is the existing single-row rule extended
-  to the array: the count is per parameter number, not per set.
+- **`07002` (COUNT field incorrect).** The host enforces the reference's
+  fewer-bound-than-markers direction locally before any round trip on
+  `SQLExecDirect`/`SQLExecDirectW` and `SQLExecute`, including the array path:
+  it counts `?` markers in the normalized query with the connection's
+  `ScanRules` (literals, quoted/bracketed identifiers, and `--`/`/* */`
+  comments skipped) and compares against the distinct APD parameter numbers
+  (all kinds, including output-only and data-at-execution bindings; an
+  output-only binding occupies a marker position, as in
+  `{call usp_parameter_echo(?, ?)}`). When bound count < marker count the call
+  is `SQL_ERROR`/`07002` with no request, the statement execution state
+  unchanged, no status entries written, and the processed count set to 0 (a
+  pre-execution error). A data-at-execution binding counts as bound: 1 marker
+  + 1 DAE binding still returns `SQL_NEED_DATA`; 2 markers + 1 DAE binding is
+  `07002` before the DAE sequence starts. An output-only binding on a query
+  with no markers still succeeds (the reference's `07002` "greater than" clause
+  excludes `SQL_PARAM_OUTPUT`). The sidecar keeps the ordering/greater-than and
+  per-parameter-number checks (the number of parameter numbers carrying
+  `value` or `values` against the `?` marker count) before executing any set; a
+  sidecar mismatch is `07002` with no `parameter_rows` (no set executed), no
+  status entries, and processed count 0. The count is per parameter number, not
+  per set. The host does not implement the greater-than direction,
+  numbering/order alignment, or contiguity checks.
 - **`HY000` (malformed request).** The sidecar rejects with `HY000` before
   executing any set when a `Parameter` carries both `value` and `values`;
   `values` is present on a sidecar that did not advertise
@@ -2891,7 +2914,10 @@ Deterministic multi-row modeling (mock and Java sample):
   `values` is present without the capability; `values` lists have differing
   lengths across parameter numbers; `values` is present on an output-only
   parameter; or a `values` list is empty. A marker-count mismatch is `07002`
-  per parameter number, with no `parameter_rows`.
+  per parameter number, with no `parameter_rows`. The fewer-bound-than-markers
+  single-row case is now host-local (no request reaches the mock); the mock's
+  own `07002` remains reachable for the ordering/greater-than cases and the
+  array per-parameter-number mismatch.
 - Reply-size bound: the mock and Java sample cap each
   `ParameterRowResult.diagnostics` at 16 records and stop before the set whose
   record would exceed `MAX_MESSAGE_SIZE`, returning a partial array with the
@@ -2970,7 +2996,7 @@ literal selects the row):
 | `execute_sends_the_current_apd_snapshot_each_time` | mock sidecar | A prepared statement executes with `1` (`Alice`), then a rebind to `2` is sent by the next `SQLExecute` (`Bob`). |
 | `a_null_parameter_is_sent_as_a_null_cell` | mock sidecar | A NULL binding arrives as a NULL cell; the substituted `= NULL` matches no row (empty page, row count 0). |
 | `execute_rejects_deferred_and_unconvertible_parameter_values` | mock sidecar / host-local | Data-at-execution enters `SQL_NEED_DATA` with no frame sent, then the assembled chunk executes on the final `SQLParamData`; `SQL_C_DOUBLE` to `SQL_INTEGER` truncates to a whole number and succeeds; non-numeric text is `22018`; text losing whole digits is `22001`; `SQL_C_WCHAR` converts like `SQL_C_CHAR`. The SDK unit tests also pin the `ColumnSize` truncation `22001`, the fractional `22001`, and `SQL_DEFAULT_PARAM` `07S01`. |
-| `the_mock_rejects_a_marker_count_mismatch` | mock sidecar | One binding for two markers, and no bindings after `SQL_RESET_PARAMS`, are the mock's `07002`. |
+| `the_mock_rejects_a_marker_count_mismatch` | mock sidecar | One binding for two markers, and no bindings after `SQL_RESET_PARAMS`, are now the host-local `07002` (no request reaches the mock); the mock's own `07002` remains reachable only for the ordering/greater-than cases. |
 | `exec_direct_writes_back_a_character_output_parameter` | mock sidecar | A character `SQL_PARAM_OUTPUT` binding receives `output-1` and the indicator is its untruncated byte length (8). |
 | `output_parameter_null_writes_sql_null_data_and_leaves_the_buffer_untouched` | mock sidecar | The `OUTPUT_NULL` convention returns a NULL cell: the indicator is `SQL_NULL_DATA` and the data buffer keeps its sentinel. |
 | `output_parameter_null_with_a_null_indicator_is_22002` | mock sidecar | An `SQL_PARAM_OUTPUT` binding with a non-null value buffer and a null `StrLen_or_IndPtr` receives a NULL cell (`OUTPUT_NULL`): `SQL_ERROR`/`22002`, buffer untouched. |
@@ -3202,6 +3228,10 @@ only on `return`.
 | `SQLBindParameter(stmt, 1, ..., ColumnSize` that does not fit `SQLLEN`, `ParameterType = SQL_VARCHAR)` | `SQL_ERROR` | `HY104` | the captured SQLSRV32 agrees (invalid precision) |
 | `SQLBindParameter(stmt, 1, ..., ColumnSize` that does not fit `SQLLEN`, `ParameterType = SQL_INTEGER)` | `SQL_SUCCESS` | — | ignored for an unmapped type; the host records a representable APD placeholder; the capture binds |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = SQL_DATA_AT_EXEC)` | `SQL_SUCCESS` | — | a data-at-execution parameter is bound; executing it enters `SQL_NEED_DATA` |
+| execute with 1 marker and 1 data-at-execution binding | `SQL_NEED_DATA` | — | the DAE binding counts as bound |
+| execute with 2 markers and 1 data-at-execution binding | `SQL_ERROR` | `07002` | host-local before the DAE sequence starts; no request |
+| execute with an `SQL_PARAM_OUTPUT` binding on a query with no markers | execute code | — | the `07002` "greater than" clause excludes `SQL_PARAM_OUTPUT`; the output write-back still runs |
+| execute with an `SQL_PARAM_OUTPUT` binding aligned to a marker in `{call usp_parameter_echo(?, ?)}` | `SQL_SUCCESS` | — | an output-only binding occupies a marker position |
 | `SQLNumParams(stmt)` | `SQL_ERROR` | `HY010` | before a successful prepare |
 | `SQLNumParams(stmt)` | `SQL_SUCCESS`, count = the prepared text's marker count | — | prepared |
 | `SQLDescribeParam(stmt, 1)` | `SQL_ERROR` | `HY010` | before any prepare or direct execute |
@@ -3215,7 +3245,7 @@ only on `return`.
 | `SQLDescribeParam(stmt, n)` past the markers after a successful direct execute | `SQL_ERROR` | `07009` | directly executed (sidecar reply) |
 | `SQLDescribeParam(stmt, 1)` after `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)` of a direct execute | `SQL_ERROR` | `HY010` | direct execution state discarded |
 | `SQLDescribeParam(stmt, 1)` after a failed `SQLExecDirect` | `SQL_ERROR` | `HY010` | no successful direct execute |
-| `SQLExecDirect`/`SQLExecute` with fewer bindings than markers | `SQL_ERROR` | `07002` | before the round trip |
+| `SQLExecDirect`/`SQLExecute` with fewer bindings than markers | `SQL_ERROR` | `07002` | host-local before the round trip; every distinct APD parameter number counts (input, input/output, output-only, DAE); array processed count 0, no status entries; `?` inside a literal or comment is not a marker |
 | `SQL_C_CHAR` `"3.5"` bound as `SQL_INTEGER` | `SQL_ERROR` | `22001` | fractional truncation (reference character table) |
 | `SQL_C_CHAR` `"9999999999"` bound as `SQL_INTEGER` | `SQL_ERROR` | `22001` | whole-digit truncation (reference character table) |
 | `SQL_C_CHAR` `"x"` bound as `SQL_INTEGER` | `SQL_ERROR` | `22018` | not a numeric literal |
@@ -3293,7 +3323,7 @@ only on `return`.
 | Processed count on a host conversion error in set k | — | — | k (the failing set's original set number) |
 | Null processed/status pointer | `SQL_SUCCESS` | — | writes nothing |
 | Conversion error in set k | `SQL_ERROR` | conversion SQLSTATE | `SQL_DIAG_ROW_NUMBER` = k; no request; processed count k; status array not written |
-| Marker-count mismatch | `SQL_ERROR` | `07002` | per parameter number; no `parameter_rows`; processed count 0; no status entries |
+| Marker-count mismatch | `SQL_ERROR` | `07002` | fewer-than host-local before any request; ordering/greater-than and per-parameter-number sidecar-owned; no `parameter_rows`; processed count 0; no status entries |
 | Malformed request (both `value` and `values`, `values` without capability, ragged lengths, `values` on output-only, empty `values`) | `SQL_ERROR` | `HY000` | before any set executes; processed count 0; no status entries |
 | Oversize parameter budget | `SQL_ERROR` | `HY090` (per-set budget) / `HY000` (final encoded length) | before enqueue |
 | Malformed reply (`parameter_rows` on non-array execute, `row_number` 0/out of range/duplicate, invalid `status`, list longer than sets sent, top-level success with short list) | `SQL_ERROR` | `HY000` | statement state unchanged |
@@ -3622,6 +3652,22 @@ only on `return`.
   the mock's deterministic `output-<n>`/`40 + n` values, and compare the report
   file to prove the capability rejection and the failed-reply path sent no
   write-back-producing frame.
+- **Deferred closeout: host-local `07002` (2026-12-24, task
+  `sqlprepare-deferred-closeout`, DEF-1
+  `DEF-2026-12-02-parameter-markers-are-captured-bind-exec`).** No capture,
+  `ScenarioDefinition`, `REQUIRED_SCENARIOS` entry, baseline change,
+  golden-list entry, or `PENDING_REPLAY` entry. The new direct SDK tests (the
+  coder implements them) are: host-local `07002` with no request for
+  `SQLExecDirect` and for `SQLExecute` on a prepared marker statement with
+  fewer bindings; data-at-execution and output-only bindings counted as bound
+  (1 marker + 1 DAE → `SQL_NEED_DATA`, 2 markers + 1 DAE → `07002`; output-only
+  on a marker-free query and on `{call usp_parameter_echo(?, ?)}` succeed); a
+  `?` inside a literal or comment does not trigger `07002`; and the existing
+  parameter-array `07002` tests (processed count 0, no status entries, no
+  request). The existing `the_mock_rejects_a_marker_count_mismatch` test now
+  hits the host-local path for its fewer-than cases; the mock's own `07002`
+  stays reachable for the ordering/greater-than cases and the array
+  per-parameter-number mismatch. No scenario classification changes.
 
 ## Conflicts / pending
 

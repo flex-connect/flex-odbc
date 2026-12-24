@@ -148,6 +148,19 @@ fn skip_block_comment(units: &[u16], start: usize) -> usize {
     units.len()
 }
 
+/// Whether the statement has more `?` markers than distinct bound parameter
+/// numbers: the reference's `07002` fewer-bound-than-markers condition.
+///
+/// The host enforces only this direction locally; the greater-than direction
+/// and parameter-number ordering stay sidecar-owned.
+pub(crate) fn fewer_bindings_than_markers(
+    query: &str,
+    bound_count: usize,
+    rules: &ScanRules,
+) -> bool {
+    bound_count < parameter_marker_count_with_rules(query, rules)
+}
+
 /// Report the parameter count the prepared statement should answer.
 ///
 /// The count is the prepared text's marker count under `rules`, clamped to the
@@ -220,6 +233,16 @@ mod tests {
         assert_eq!(parameter_marker_count("select [unterminated ?"), 0);
         assert_eq!(parameter_marker_count("select /* unterminated ?"), 0);
         assert_eq!(parameter_marker_count("select \"unterminated ?"), 0);
+    }
+
+    #[test]
+    fn fewer_bindings_than_markers_compares_the_marker_count() {
+        assert!(fewer_bindings_than_markers("select ?", 0, &tsql()));
+        assert!(fewer_bindings_than_markers("select ?, ?", 1, &tsql()));
+        assert!(!fewer_bindings_than_markers("select ?, ?", 2, &tsql()));
+        assert!(!fewer_bindings_than_markers("select ?, ?", 3, &tsql()));
+        assert!(!fewer_bindings_than_markers("select 1", 1, &tsql()));
+        assert!(!fewer_bindings_than_markers("select '?' -- ?", 0, &tsql()));
     }
 
     #[test]

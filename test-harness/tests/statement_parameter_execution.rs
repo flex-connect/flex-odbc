@@ -426,7 +426,10 @@ fn execute_rejects_deferred_and_unconvertible_parameter_values() {
 
 #[test]
 fn the_mock_rejects_a_marker_count_mismatch() {
-    let _config = SidecarConfig::new(std::path::Path::new(env!(
+    // Fewer bound parameters than markers is now host-local `07002` before any
+    // round trip; the mock's own `07002` remains reachable for the ordering and
+    // greater-than cases and the array per-parameter-number mismatch.
+    let config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
     let stmt = statement();
@@ -446,6 +449,7 @@ fn the_mock_rejects_a_marker_count_mismatch() {
         SQL_SUCCESS
     );
 
+    let before = config.reported();
     let mut query = b"select * from customers where name = ? and id = ?\0".to_vec();
     assert_eq!(
         exec_direct(stmt, Some(query.as_mut_slice()), NTS),
@@ -457,16 +461,433 @@ fn the_mock_rejects_a_marker_count_mismatch() {
         "07002",
         "one binding for two markers",
     );
+    assert_eq!(
+        config.reported(),
+        before,
+        "the host-local 07002 check must send no request"
+    );
 
     // Clearing the APD sends no parameters, which the two-marker query rejects
     // the same way.
     assert_eq!(free_stmt(stmt, SQL_RESET_PARAMS), SQL_SUCCESS);
+    let before = config.reported();
     let mut query = b"select * from customers where name = ? and id = ?\0".to_vec();
     assert_eq!(
         exec_direct(stmt, Some(query.as_mut_slice()), NTS),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "07002", "reset parameters");
+    assert_eq!(
+        config.reported(),
+        before,
+        "the host-local 07002 check must send no request after reset"
+    );
+}
+
+#[test]
+fn host_local_07002_rejects_fewer_bindings_on_exec_direct_without_a_request() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut one = b"1\0".to_vec();
+    let mut indicator: SQLLEN = 1;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            SQL_INTEGER,
+            one.as_mut_ptr().cast(),
+            one.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+
+    // ANSI SQLExecDirect: two markers, one binding.
+    let before = config.reported();
+    let mut query = b"select * from customers where name = ? and id = ?\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "07002",
+        "fewer bindings than markers",
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "the host-local 07002 check must send no exec_direct request"
+    );
+    // The failed call installs no executed state.
+    assert_eq!(num_result_cols(stmt).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY010",
+        "no executed state after 07002",
+    );
+    assert_eq!(row_count(stmt).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY010", "no row count after 07002");
+
+    // SQLExecDirectW follows the same host-local path.
+    let wide: Vec<u16> = "select * from customers where name = ? and id = ?"
+        .encode_utf16()
+        .collect();
+    let before = config.reported();
+    assert_eq!(exec_direct_w(stmt, &wide, NTS), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "07002",
+        "wide fewer bindings than markers",
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "the host-local 07002 check must send no wide exec_direct request"
+    );
+}
+
+#[test]
+fn host_local_07002_rejects_fewer_bindings_on_execute_without_a_request() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut query = b"select name from customers where customer_id = ? and name = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut one = b"1\0".to_vec();
+    let mut indicator: SQLLEN = 1;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            SQL_INTEGER,
+            one.as_mut_ptr().cast(),
+            one.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+
+    let before = config.reported();
+    assert_eq!(execute(stmt), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "07002",
+        "prepared fewer bindings than markers",
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "the host-local 07002 check must send no execute request"
+    );
+    // The prepared state is unchanged: the marker count and prepared IRD are
+    // still available, and no executed state was installed.
+    assert_eq!(num_params(stmt), (SQL_SUCCESS, 2));
+    assert_eq!(
+        num_result_cols(stmt).0,
+        SQL_SUCCESS,
+        "the prepared state is retained after 07002"
+    );
+    assert_eq!(row_count(stmt).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY010",
+        "no executed state after 07002",
+    );
+
+    // Binding the second parameter lets the execute proceed.
+    let mut two = b"Carol\0".to_vec();
+    let mut two_indicator: SQLLEN = 5;
+    assert_eq!(
+        bind(
+            stmt,
+            2,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            two.as_mut_ptr().cast(),
+            two.len() as SQLLEN,
+            &mut two_indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "execute after binding: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+}
+
+#[test]
+fn a_data_at_execution_binding_counts_as_bound_for_07002() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    // One marker and one data-at-execution binding: SQL_NEED_DATA.
+    let stmt = statement();
+    let mut query = LOOKUP.to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let mut dae: SQLLEN = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_CHAR,
+            SQL_INTEGER,
+            10,
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut dae,
+        ),
+        SQL_SUCCESS,
+        "bind data-at-execution: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let before = config.reported();
+    assert_eq!(execute(stmt), SQL_NEED_DATA);
+    assert_eq!(
+        config.reported(),
+        before,
+        "a data-at-execution binding must not send a request before its value"
+    );
+    let (return_code, _token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    let chunk = b"3".to_vec();
+    assert_eq!(put_data(stmt, Some(&chunk), 1), SQL_SUCCESS);
+    let (return_code, _token) = param_data(stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "assembled data-at-execution execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // Two markers and one data-at-execution binding: 07002 before the DAE
+    // sequence starts.
+    let stmt2 = statement();
+    let mut query = b"select name from customers where customer_id = ? and name = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt2, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare two markers: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt2)
+    );
+    let mut dae2: SQLLEN = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        bind_parameter(
+            stmt2,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut dae2,
+        ),
+        SQL_SUCCESS,
+        "bind data-at-execution: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt2)
+    );
+    let before = config.reported();
+    assert_eq!(execute(stmt2), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt2,
+        "07002",
+        "two markers with one data-at-execution binding",
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "the host-local 07002 check must send no execute request"
+    );
+    let (return_code, _token) = param_data(stmt2);
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt2,
+        "HY010",
+        "no data-at-execution sequence was started",
+    );
+}
+
+#[test]
+fn a_question_mark_in_a_literal_or_comment_is_not_a_marker_for_07002() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    for (label, query) in [
+        (
+            "string literal",
+            b"select '?' as literal_marker\0".as_slice(),
+        ),
+        ("block comment", b"select 1 /* ? */\0".as_slice()),
+        ("line comment", b"select 1 -- ?\n\0".as_slice()),
+        ("quoted identifier", b"select 1 as \"?\"\0".as_slice()),
+        ("bracketed identifier", b"select 1 as [?]\0".as_slice()),
+    ] {
+        let mut text = query.to_vec();
+        let before = config.reported();
+        assert_eq!(
+            exec_direct(stmt, Some(text.as_mut_slice()), NTS),
+            SQL_SUCCESS,
+            "{label}: {}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_ne!(
+            config.reported(),
+            before,
+            "{label}: the execute must reach the sidecar"
+        );
+        assert_eq!(
+            close_cursor(stmt),
+            SQL_SUCCESS,
+            "{label}: close cursor after execute"
+        );
+    }
+
+    // A prepared statement follows the same scan on SQLExecute.
+    let stmt2 = statement();
+    let mut query = b"select name from customers where name = '?' -- ?\n\0".to_vec();
+    assert_eq!(
+        prepare(stmt2, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare literal and comment markers: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt2)
+    );
+    assert_eq!(
+        execute(stmt2),
+        SQL_SUCCESS,
+        "prepared literal and comment markers: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt2)
+    );
+}
+
+#[test]
+fn output_only_bindings_still_succeed_under_the_host_local_07002_rule() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // A marker-free query with an output-only binding still succeeds: the
+    // reference's `07002` greater-than clause excludes `SQL_PARAM_OUTPUT`.
+    let mut query = b"select name from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare marker-free query: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let mut output = [0u8; 32];
+    let mut indicator: SQLLEN = -1;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            output.as_mut_ptr().cast(),
+            output.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "marker-free output execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(&output[..8], b"output-1");
+    assert_eq!(indicator, 8);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // An output-only binding occupies a marker position in the echo procedure.
+    let mut create = CREATE_ECHO_PROCEDURE.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(create.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "create procedure: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let mut input: i32 = 3;
+    let mut input_indicator: SQLLEN = 4;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            (&mut input as *mut i32).cast(),
+            4,
+            &mut input_indicator,
+        ),
+        SQL_SUCCESS,
+        "bind input: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let mut out_value: i32 = 0;
+    let mut out_indicator: SQLLEN = 4;
+    assert_eq!(
+        bind_output(
+            stmt,
+            2,
+            SQL_PARAM_OUTPUT,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            10,
+            (&mut out_value as *mut i32).cast(),
+            4,
+            &mut out_indicator,
+        ),
+        SQL_SUCCESS,
+        "bind output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let mut call = CALL_ECHO_PROCEDURE.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(call.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "echo procedure execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(out_value, 4, "output parameter 2 is input 3 + 1");
+    assert_eq!(out_indicator, 4);
 }
 
 // The output write-back half. The mock and the samples return one

@@ -50,7 +50,9 @@ Key reference points used here:
   succeeds).
 - Parameter markers (`?`) are allowed in `StatementText`; parameter information
   may be checked at prepare or execute. This fixture captures the marker
-  scenarios below; binding and parameter execution remain the Phase 3 slice.
+  scenarios below; binding and parameter execution are the Phase 3 slice. The
+  host enforces the reference's `07002` fewer-bound-than-markers rule locally at
+  execute; see "Host-local `07002` rule" below.
 - The ANSI entrypoint is implemented; the wide `SQLPrepareW` form is Phase 5.
   The host sends the existing `prepare` request (`connection_id`,
   `statement_id`, `query`) and the sidecar stores the query keyed by
@@ -295,8 +297,9 @@ Parameter-marker capture (this fixture commit). SQL Server, through
 - `prepare_marker_in_block_comment` (flex / portable) — `?` inside `/* ? */` is
   comment text: the count is 0, `07009`.
 - `exec_direct_unbound_parameter_marker` (flex / portable) — `SQLExecDirect` of
-  a one-marker statement with nothing bound is `SQL_ERROR`/`07002` from the
-  driver; a following `SQLNumParams` is `SQL_ERROR`/`HY010`.
+  a one-marker statement with nothing bound is `SQL_ERROR`/`07002`; the host
+  now produces it locally with no request, and a following `SQLNumParams` is
+  `SQL_ERROR`/`HY010`.
 
 ## Expected outcomes
 
@@ -442,6 +445,75 @@ The setup `connect` step in every scenario returns `SQL_SUCCESS_WITH_INFO` with
 the SQL Server `01000` informational records; it is `role: "setup"` and matched
 only on `return`. No SQL Server message text or native error is asserted.
 
+## Deferred closeout rules
+
+These two rules close the 2026-12-02 deferred items recorded for this spec.
+Neither adds a capture, `ScenarioDefinition`, `REQUIRED_SCENARIOS` entry,
+baseline change, golden-list entry, or `PENDING_REPLAY` entry.
+
+### Host-local `07002` rule (DEF-2026-12-02-parameter-markers-are-captured-bind-exec)
+
+The SQLExecDirect and SQLExecute references return `07002` when the number of
+parameters specified in `SQLBindParameter` is less than the number of markers
+in the SQL statement. The host enforces that direction locally, before any
+round trip, on `SQLExecDirect`/`SQLExecDirectW` and `SQLExecute`, including the
+parameter-array path:
+
+- **Marker count.** Count `?` markers in the normalized query with the
+  connection's `ScanRules` — the same scan `SQLNumParams` uses; string
+  literals, double-quoted and bracketed identifiers, and `--` / `/* */`
+  comments are skipped.
+- **Bound count.** The number of distinct APD parameter numbers, counting every
+  kind — input, input/output, output-only, and data-at-execution bindings. An
+  output-only binding occupies a marker position, as in the captured
+  `{call usp_parameter_echo(?, ?)}` procedure.
+- **Fewer bound than markers.** `SQL_ERROR`/`07002`, no request sent, and the
+  statement execution state unchanged (no executed state installed, no
+  `SQL_NEED_DATA` entered). For a parameter array the processed count is
+  written as 0 and no status entries are written (a pre-execution error).
+- **Data-at-execution.** A DAE binding counts as bound: 1 marker + 1 DAE
+  binding still returns `SQL_NEED_DATA`; 2 markers + 1 DAE binding is `07002`
+  before the DAE sequence starts.
+- **Output-only on a marker-free query.** An output-only binding on a query
+  with no markers (the existing output write-back test) still succeeds; the
+  reference's `07002` "greater than" clause excludes `SQL_PARAM_OUTPUT`.
+- **Sidecar-owned remainder.** The host does **not** implement the
+  greater-than direction, parameter numbering/order alignment, or contiguity
+  checks; those stay sidecar-owned (the mock and the Java sample keep their
+  existing checks), as does the array per-parameter-number mismatch. The
+  existing sidecar checks are not dropped.
+
+Direct SDK tests that must stay or land (the coder implements them; this
+fixture adds none):
+
+- host-local `07002` for `SQLExecDirect` with fewer bindings than markers, with
+  the mock request log proving no request was sent;
+- `SQLExecute` on a prepared marker statement with fewer bindings, with no
+  execute request;
+- a data-at-execution binding counted as bound (1 marker → `SQL_NEED_DATA`,
+  2 markers → `07002`);
+- an output-only binding with no markers still succeeds;
+- an output-only binding aligned to a marker in
+  `{call usp_parameter_echo(?, ?)}` succeeds;
+- a `?` inside a literal or comment does not trigger `07002`;
+- the existing parameter-array `07002` tests (processed count 0, no status
+  entries, no request).
+
+The existing `the_mock_rejects_a_marker_count_mismatch` test in
+`test-harness/tests/statement_parameter_execution.rs` now hits the host-local
+path for its fewer-than cases; the mock's own `07002` remains reachable only
+for the ordering/greater-than cases (and the array per-parameter-number
+mismatch).
+
+### Accepted sidecar-deferred prepare validation (DEF-2026-12-02-server-side-prepare-validation-is-deferr)
+
+Server-side prepare validation is accepted sidecar-deferred behavior, not an
+open host gap. `SQLPrepare` stores the query and installs the sidecar's result
+metadata with no host prepare-time validation; `SQLExecute` surfaces the
+sidecar's deferred `42S02`/`42000` error. `prepare_invalid_sql` and
+`execute_prepared_invalid_sql` stay capture-only/server, and no host test
+fabricates a prepare-time error.
+
 ## Replay plan
 
 - Current state: `SQLPrepare` and `SQLExecute` are both in `SUPPORTED_CALLS`
@@ -492,12 +564,29 @@ No `PENDING_REPLAY` entry is added and the golden
 | `prepare_marker_in_quoted_identifiers` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
 | `prepare_marker_in_line_comment` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
 | `prepare_marker_in_block_comment` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
-| `exec_direct_unbound_parameter_marker` | flex / portable | auto-pending: `SQLNumParams` has no replay mapping (the `SQLExecDirect` step and the mock's `07002` are already available). |
+| `exec_direct_unbound_parameter_marker` | flex / portable | auto-pending: `SQLNumParams` has no replay mapping (the `SQLExecDirect` step is now the host-local `07002` with no sidecar request). |
 
 When the two mappings land, the count scenarios replay against the host's
 marker parser and the mock's `describe_param` records. The describe records are
 data-source-defined, so only `return` is matched; the mock's `VARCHAR(10 * n)`
 nullable convention need not equal SQL Server's `SQL_INTEGER`/`SQL_BIT` records.
+
+### Deferred closeout tests (2026-12-24, task `sqlprepare-deferred-closeout`)
+
+- **DEF-1 (`DEF-2026-12-02-parameter-markers-are-captured-bind-exec`):** the
+  new host-local direct SDK tests named under "Host-local `07002` rule" above
+  (no-request `07002` for `SQLExecDirect` and `SQLExecute`, DAE and output-only
+  counting, array processed count 0/no statuses, literal/comment marker scan)
+  plus the existing `exec_direct_unbound_parameter_marker` scenario, which
+  stays flex/portable: the host now produces the `07002` without the sidecar.
+  No capture, `ScenarioDefinition`, `REQUIRED_SCENARIOS` entry, baseline
+  change, golden-list entry, or `PENDING_REPLAY` entry.
+- **DEF-2 (`DEF-2026-12-02-server-side-prepare-validation-is-deferr`):** the
+  existing capture-only/server `prepare_invalid_sql` +
+  `execute_prepared_invalid_sql` pair (no replay test; the server decides the
+  deferred error) and the existing prepare scenarios that prove the query is
+  stored (`prepare_twice` and `prepare_execute_valid_select`). No replay test
+  is added; the pair is not replayed.
 
 ## Conflicts / pending
 
@@ -509,26 +598,29 @@ nullable convention need not equal SQL Server's `SQL_INTEGER`/`SQL_BIT` records.
   captured, reclassified flex/dm per the 24000 policy, and does not pin
   replacement. The replacement path is observed by
   `prepare_after_close_cursor` (execute, close, then prepare succeeds).
-- **Server-side prepare validation is deferred.** `prepare_invalid_sql`
-  succeeds and `execute_prepared_invalid_sql` fails with `42S02` at
-  `SQLExecute`, matching the reference's warning that some drivers cannot
-  return syntax/access errors at prepare. The SQLPrepare slice must store the
-  query without fabricating a prepare-time error; the SQLExecute PR surfaces the
-  deferred error. Recorded as a `docs/deferred.md` item.
-- **Parameter markers are now captured; binding/execution stays Phase 3.**
-  The seven marker scenarios record what SQL Server's driver does with `?`:
-  `SQLNumParams` counts real markers and ignores markers inside string
-  literals, double-quoted and bracketed identifiers, and `--`/`/* */` comments
-  (counts 1, 3, and 0), matching the host parser in
-  `sdk/src/odbc/parameters.rs`; `SQLDescribeParam` reports data-source-defined
-  records (`SQL_INTEGER` 10, `SQL_BIT` 1, `SQL_NO_NULLS`) and `07009` past the
-  markers; a directly executed marker with nothing bound is `07002`, and a
-  following `SQLNumParams` is `HY010` (Driver-Manager-screened). Binding and
-  parameterized execution remain the Phase 3 slice
-  (`docs/test-specs/phase-3/sql-bind-parameter.md`), which reconciles the
-  mock's `VARCHAR(10 * n)` nullable record with this SQL Server evidence. The
-  `docs/deferred.md` 2026-12-02 entry carries the evidence and the remaining
-  gap.
+- **Server-side prepare validation is accepted sidecar-deferred behavior**
+  (`DEF-2026-12-02-server-side-prepare-validation-is-deferr`).
+  `prepare_invalid_sql` succeeds and `execute_prepared_invalid_sql` fails with
+  `42S02` at `SQLExecute`, matching the reference's warning that some drivers
+  cannot return syntax/access errors at prepare. `SQLPrepare` stores the query
+  and installs the sidecar's result metadata with no host prepare-time
+  validation; `SQLExecute` surfaces the sidecar's `42S02`/`42000`. The pair
+  stays capture-only/server; no host test fabricates the error.
+- **Parameter markers and the host-local `07002` rule**
+  (`DEF-2026-12-02-parameter-markers-are-captured-bind-exec`). The seven marker
+  scenarios record what SQL Server's driver does with `?`: `SQLNumParams`
+  counts real markers and ignores markers inside string literals,
+  double-quoted and bracketed identifiers, and `--`/`/* */` comments (counts
+  1, 3, and 0), matching the host parser in `sdk/src/odbc/parameters.rs`;
+  `SQLDescribeParam` reports data-source-defined records (`SQL_INTEGER` 10,
+  `SQL_BIT` 1, `SQL_NO_NULLS`) and `07009` past the markers; a directly
+  executed marker with nothing bound is `07002`, and a following `SQLNumParams`
+  is `HY010` (Driver-Manager-screened). Binding and parameterized execution are
+  the Phase 3 slice (`docs/test-specs/phase-3/sql-bind-parameter.md`), which
+  reconciles the mock's `VARCHAR(10 * n)` nullable record with this SQL Server
+  evidence. The host now enforces the reference's fewer-bound-than-markers
+  `07002` locally before any round trip (see "Host-local `07002` rule"); the
+  sidecar retains the ordering/greater-than/array per-parameter-number checks.
 - **The describe record is not asserted.** `SQLDescribeParam`'s type, size,
   decimal digits, and nullability are "as defined by the data source"
   (reference), so the steps match only `return`; the captured SQL Server record

@@ -667,6 +667,10 @@ fn streamed_input_output_default_parameter_is_07s01() {
         "bind kind 8 default: {}",
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
+    // The echo call has two markers; bind the second input so the host-local
+    // fewer-bindings `07002` check does not preempt the default-parameter rule.
+    let mut input_2: i32 = 0;
+    bind_integer_input(stmt, 2, &mut input_2);
     let before = config.reported();
     assert_eq!(execute(stmt), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "07S01", "kind 8 SQL_DEFAULT_PARAM");
