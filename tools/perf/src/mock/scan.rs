@@ -8,7 +8,7 @@ use flex_odbc::odbc::convert::types::{
     SQL_C_BIT, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
 };
 use flex_odbc::odbc::{
-    SQL_ATTR_MAX_ROWS, SQL_ATTR_ROW_ARRAY_SIZE, SQL_ATTR_ROW_BIND_TYPE, SQL_ATTR_ROW_STATUS_PTR,
+    SQL_ATTR_ROW_ARRAY_SIZE, SQL_ATTR_ROW_BIND_TYPE, SQL_ATTR_ROW_STATUS_PTR,
     SQL_ATTR_ROWS_FETCHED_PTR, SQL_BIND_BY_COLUMN, SQL_FETCH_NEXT, SQL_ROW_NOROW, SQL_ROW_SUCCESS,
     SQLHDBC, SQLHSTMT, SQLLEN, SQLPOINTER, SQLSMALLINT, SQLULEN, SQLUSMALLINT,
 };
@@ -244,12 +244,6 @@ fn block_phase(
     let mut buffers = BlockBuffers::new();
     buffers.configure(transport, stmt);
     let rows = scan_rows.min(BLOCK_ROWS);
-    // Cap the result set at the rows this phase reads so a short final rowset
-    // ends the cursor at `rows` (the sidecar serves the full scan).
-    check(
-        transport.set_stmt_attr(stmt, SQL_ATTR_MAX_ROWS, rows as SQLPOINTER, 0),
-        "SQLSetStmtAttr(SQL_ATTR_MAX_ROWS)",
-    );
     let mut text = SCAN_QUERY.as_bytes().to_vec();
     prepare(transport, stmt, &mut text);
     let calls = block_calls(scan_rows);

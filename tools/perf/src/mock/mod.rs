@@ -89,7 +89,13 @@ pub fn run(options: &Options) -> Result<u8, String> {
     let exe = std::env::current_exe()
         .map_err(|error| format!("could not locate the benchmark binary: {error}"))?;
     let command = format!("\"{}\" --serve", exe.display());
-    let server = GrpcCommandServer::start(&command)?;
+    let server = GrpcCommandServer::start_with_env(
+        &command,
+        &[(
+            "MOCK_SIDECAR_SCAN_ROWS".to_owned(),
+            options.scan_rows.to_string(),
+        )],
+    )?;
     let certificate = fs::read(server.ca_path()).map_err(|error| {
         format!(
             "could not read the fixture certificate {}: {error}",

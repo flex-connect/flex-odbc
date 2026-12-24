@@ -8,7 +8,9 @@
 //! constructs each result and page per request, `bench` clones a prebuilt
 //! result and first page from a per-session cache, and `bench-floor` answers
 //! the query-execution requests with an empty success (no result, no page).
-//! `get_info` and the catalog requests are the same in every mode.
+//! `get_info` and the catalog requests are the same in every mode. `--serve`
+//! also honors `MOCK_SIDECAR_SCAN_ROWS` (default [`SCAN_ROWS`]) for the
+//! `perf_scan` row count, so the client's `--scan-rows` bounds the result.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -102,14 +104,14 @@ pub fn serve(options: &ServeOptions) -> Result<(), String> {
             .as_deref()
             .unwrap_or("ok"),
     );
-    let bound = flex_odbc_server::bind(
-        config,
-        PerfFactory {
-            scan_rows: SCAN_ROWS,
-            mode,
-        },
-    )
-    .map_err(|error| error.to_string())?;
+    let scan_rows = std::env::var("MOCK_SIDECAR_SCAN_ROWS")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .and_then(|value| value.parse().ok())
+        .filter(|rows: &usize| *rows > 0)
+        .unwrap_or(SCAN_ROWS);
+    let bound = flex_odbc_server::bind(config, PerfFactory { scan_rows, mode })
+        .map_err(|error| error.to_string())?;
     eprintln!("grpc listening on {}", bound.local_addr());
     bound.serve_blocking().map_err(|error| error.to_string())
 }
@@ -994,7 +996,7 @@ mod tests {
                     kind: Some(value::Kind::Integer(1)),
                 }),
             }),
-            input_output_type: 1,
+            input_output_type: 0,
             ..Default::default()
         };
         for (request_id, parameters) in [(4, Vec::new()), (5, vec![parameter])] {

@@ -1029,6 +1029,7 @@ fn mock_report_covers_phases() {
         "the mock run succeeds: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(output.stdout.is_empty(), "stdout is empty with --out");
 
     let report = read_report(&out);
     assert_eq!(report["schema"].as_u64(), Some(1));
