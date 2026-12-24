@@ -77,6 +77,15 @@ fn function_baselines_replay_against_the_mock() {
         count(&counts, "pending") > 0,
         "every flex/portable scenario replays; PENDING_REPLAY can be pruned"
     );
+
+    let guard = summary_counts(&run_replay_cli(&["--scenario", "connect_truncated_output"]));
+    assert_eq!(
+        count(&guard, "passed"),
+        1,
+        "the replayable set is empty or truncated; the runner regressed"
+    );
+    assert_eq!(count(&guard, "failed"), 0);
+    assert_eq!(count(&guard, "pending"), 0);
 }
 
 #[test]
