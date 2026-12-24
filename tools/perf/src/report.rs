@@ -1140,75 +1140,34 @@ mod tests {
         assert!(mismatched.phases.is_empty());
     }
 
-    /// The 21-phase mock DM baseline captured before the P7/P8/P9/P12 phase
-    /// insertions and scan renames (`DEF-2026-12-24-perf-mock-dm-baseline-stale`).
-    const LEGACY_MOCK_DM_PHASES: [&str; 21] = [
-        "mock.env.handshake",
-        "mock.connect",
-        "mock.prepare",
-        "mock.execute",
-        "mock.fetch.page",
-        "mock.getdata.small",
-        "mock.bindcol.small",
-        "mock.catalog.tables",
-        "mock.info.dbms",
-        "mock.wide.exec_direct",
-        "mock.wide.info",
-        "mock.env.parallel",
-        "mock.calibrate.cpu",
-        "mock.convert.query",
-        "mock.convert.page",
-        "mock.scan.getdata.call",
-        "mock.scan.getdata.page",
-        "mock.scan.bindcol.call",
-        "mock.scan.bindcol.page",
-        "mock.lob.getdata.page",
-        "mock.lob.getdata.call",
-    ];
-
-    /// Whether a mock DM baseline's phase names are accepted: the stale
-    /// checked-in 21-phase list, or a prefix of the current 28 phases.
-    fn mock_dm_names_accepted(names: &[&str]) -> bool {
-        names == LEGACY_MOCK_DM_PHASES || crate::mock::PHASES.starts_with(names)
-    }
-
     #[test]
     fn dm_baselines_are_valid() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("baselines");
-        for (name, target, expected_phases, calibrator, allow_legacy) in [
+        for (name, target, expected_phases, calibrator) in [
             (
                 "mock-dm.json",
                 "mock",
                 &crate::mock::PHASES[..],
                 "mock.calibrate.cpu",
-                true,
             ),
             (
                 "java-h2-dm.json",
                 "sidecar",
                 &crate::sidecar::PHASES[..],
                 "sidecar.calibrate.cpu",
-                false,
             ),
         ] {
             let path = root.join(name);
             let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
             let baseline = parse_baseline(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
-            assert_eq!(baseline.tolerance_percent, 30.0, "{name} tolerance");
+            assert_eq!(baseline.tolerance_percent, 200.0, "{name} tolerance");
             let names: Vec<&str> = baseline
                 .phases
                 .iter()
                 .map(|phase| phase.name.as_str())
                 .collect();
-            if allow_legacy {
-                assert!(
-                    mock_dm_names_accepted(&names),
-                    "{name} phase order (legacy prefix or current phases)"
-                );
-            } else {
-                assert_eq!(names, expected_phases, "{name} phase order");
-            }
+            assert_eq!(names, expected_phases, "{name} phase order");
             assert!(
                 baseline.phases.iter().any(|phase| phase.name == calibrator),
                 "{name} has no {calibrator} phase"
@@ -1244,18 +1203,6 @@ mod tests {
                 "{name} dm_version"
             );
         }
-
-        // The deferral accepts the stale checked-in list; a true prefix of the
-        // current phases and a full 28-phase baseline are accepted; anything
-        // else is rejected.
-        assert!(mock_dm_names_accepted(&LEGACY_MOCK_DM_PHASES));
-        assert!(mock_dm_names_accepted(&crate::mock::PHASES[..21]));
-        assert!(mock_dm_names_accepted(&crate::mock::PHASES));
-        let mut reordered = crate::mock::PHASES;
-        reordered.swap(1, 2);
-        assert!(!mock_dm_names_accepted(&reordered));
-        assert!(!mock_dm_names_accepted(&crate::mock::PHASES[1..]));
-        assert!(!mock_dm_names_accepted(&["mock.unknown"]));
     }
 
     const SIDECAR_COMMAND: &str = "java -jar samples/java-sample/target/java-sidecar.jar";

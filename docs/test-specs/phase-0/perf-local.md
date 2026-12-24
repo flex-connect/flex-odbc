@@ -922,7 +922,7 @@ that spawns `env!("CARGO_BIN_EXE_flex-odbc-perf")`), all run with
 | `comparison_match_and_mismatch` | equal tags → `matched = true` and per-phase `delta_percent`; one changed tag field → `matched = false`, `phases` empty, and `--enforce` still exits 0; `delta > effective tolerance` → `regressed = true`, equality → false; `delta = 0` for a zero baseline p95; default with no top-level tolerance is 200.0 |
 | `cli_parsing_errors` | no args; `--enforce` without `--compare`; `--iterations 0`; `--warmup -1`; `--target mock`; `--dm`; `--library`; `--dll`; an unknown flag — each exits 2, names the offending flag, writes nothing to stdout, and writes the reason to stderr; `--help` exits 0 |
 | `generated_at_is_rfc3339_utc` | the string matches `YYYY-MM-DDTHH:MM:SSZ` and parses as a UTC instant (no date crate; assert the shape and the trailing `Z`) |
-| `java_h2_baseline_is_valid` (ignored) | `tools/perf/baselines/java-h2.json` has `tolerance_percent == 200.0` and `parse_baseline` returns 200.0; `mock-dm.json` and `java-h2-dm.json` keep 30.0 (`dm_baselines_are_valid`) |
+| `java_h2_baseline_is_valid` (ignored) | `tools/perf/baselines/java-h2.json` has `tolerance_percent == 200.0` and `parse_baseline` returns 200.0; `mock-dm.json` and `java-h2-dm.json` carry 200.0 (`dm_baselines_are_valid`) |
 
 `normalized_ignores_identity_keys` assertions, one per line (unit test in
 `tools/perf/src/report.rs`, using a non-empty calibrator list such as `["cal"]`
@@ -1118,8 +1118,8 @@ Per-scenario outcome:
   `dll_sha256`/`jar_sha256`). With symmetric tag matching they report
   `matched: false` against new runs until re-captured. This task changes only
   `java-h2.json`'s `tolerance_percent` to 200.0; `mock-dm.json` and
-  `java-h2-dm.json` keep their recorded 30.0 and are not re-captured here.
-  Recorded for the architect as a baseline-refresh follow-up.
+  `java-h2-dm.json` were re-captured from the 2026-12-24 nightly artifact by
+  `perf-dm-baseline-refresh` (28/12 phases, `tolerance_percent: 200.0`).
 - The legacy calibrator fallback is narrowed as specified: it succeeds only
   when both sides lack the new calibrator. The existing
   `comparison_normalizes_by_the_calibrator` test case where the run has the
