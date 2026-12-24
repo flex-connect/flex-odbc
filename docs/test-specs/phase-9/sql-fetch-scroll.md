@@ -666,9 +666,9 @@ unchanged by ADR 0041):
 - `set_cursor_type_static` — the host accepts `SQL_CURSOR_STATIC` with static
   support and reads the type back; the capture agrees.
 - `set_cursor_sensitivity_insensitive` — the host accepts
-  `SQL_SENSITIVITY_INSENSITIVE` with static support, implies the static type
-  and read-only concurrency, and reads back type 3 and concurrency 1; the
-  capture agrees.
+  `SQL_SENSITIVITY_INSENSITIVE` with static support and implies the static
+  type (the scenario starts from the default read-only concurrency), and reads
+  back type 3 and concurrency 1; the capture agrees.
 - `set_concurrency_read_only` — the host reads the implied sensitivity back as
   1 (`SQL_INSENSITIVE`); the capture agrees.
 - `set_keyset_size_positive`, `set_keyset_size_zero` — `SQL_ATTR_KEYSET_SIZE`
