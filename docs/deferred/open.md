@@ -138,16 +138,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: no wide after-free scenario; `native_sql_w_null_handle` pins `SQL_INVALID_HANDL…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-05-the-wide-dm-path-access-violates-on-a-no`
 
-### DEF-2026-12-05-sqlsrv32-reports-utf-16-byte-lengths-fro — SQLSRV32 reports UTF-16 byte lengths fr… — open
-- Function: SQLGetDescField
-- Needed: none unless the user prefers mirroring SQLSRV32; then the host would double the…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-05-sqlsrv32-reports-utf-16-byte-lengths-fro`
-
-### DEF-2026-12-05-unknown-non-null-descriptor-handles-cann — Unknown non-null descriptor handles can… — open
-- Function: SQLGetDescField
-- Needed: none.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-05-unknown-non-null-descriptor-handles-cann`
-
 ### DEF-2026-12-02-parameter-markers-are-captured-bind-exec — Parameter markers are captured; bind/ex… — sidecar-dependent `07002` open
 - Function: SQLPrepare
 - Needed: the `SQLBindParameter`/`SQLExecute` capture is resolved; the sidecar-dependent …
@@ -157,11 +147,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLPrepare
 - Needed: the `SQLPrepare` slice stores the query and must not fabricate a prepare-time v…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-02-server-side-prepare-validation-is-deferr`
-
-### DEF-2026-12-02-a-freed-connection-handle-as-an-sql-hand — A freed connection handle as an SQL_HAN… — open
-- Function: SQLGetDescField, SQLSetDescField, SQLGetDescRec, SQLSetDescRec, SQLCopyDesc
-- Needed: no driver behavior change. Keep the defined invalid-parent cases; if the freed-…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-02-a-freed-connection-handle-as-an-sql-hand`
 
 ### DEF-2026-12-02-sqlnumresultcols-with-a-null-columncount — SQLNumResultCols with a null ColumnCoun… — open
 - Function: SQLNumResultCols
