@@ -136,7 +136,11 @@ Guardrails:
   per-sample follow-up tasks `sample-csharp-<fn>` and `sample-java-<fn>` that
   depend on the function task.
 - Worktrees: every agent uses its own worktree and branch; see
-  `docs/queue-lanes.md` (D5).
+  `docs/queue-lanes.md` (D5). Never edit the primary checkout directly; create
+  a worktree under `.worktrees/<slug>` first. `.worktrees/lane1` and
+  `.worktrees/lane2` belong to the runner. An agent that creates any other
+  worktree removes it with `git worktree remove .worktrees/<slug>` and deletes
+  its branch after its PR merges or closes.
 - The architect approves once the gate is green, review findings are resolved
   or explicitly deferred, and the branch is clean. Do not ask for a merge
   go-ahead. Outside the queue, the agent that opened the PR opens it and

@@ -97,7 +97,9 @@ Rules:
 - One task, one branch, one PR. Never push to `main`. Never run two
   `task-tester`/`task-coder`/`task-reviewer` children at once for this task.
 - Work only in the task's lane worktree (`.worktrees\lane<N>`); never use the
-  primary checkout.
+  primary checkout. A temporary worktree created outside the lanes under
+  `.worktrees\<slug>` is removed with `git worktree remove` (and its merged
+  branch deleted) once its PR merges or closes.
 - Spawn one child at a time and do not continue until its completion
   notification arrives. Do not spawn a child in the background and exit. The
   one exception is the ADR grill's read-only fan-out: for an ADR task, spawn

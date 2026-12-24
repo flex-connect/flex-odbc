@@ -161,6 +161,7 @@ jobs:
               @('.\scripts\build-dev-bundle.ps1', 'SelfTest'),
               @('.\scripts\test-dev-bundle.ps1', 'SelfTest'),
               @('.\scripts\check-backlog.ps1', 'SelfTest'),
+              @('.\scripts\cleanup-local.ps1', 'SelfTest'),
               @('.\scripts\backlog-consolidate.ps1', 'SelfTest'))) {
             $params = @{ $command[1] = $true }
             & $command[0] @params

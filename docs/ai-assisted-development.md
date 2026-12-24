@@ -910,6 +910,12 @@ done.
     PR; run section 10.2.
 14. Run the lane runners from the primary checkout on `main`; each lane uses
     its own worktree. Restart the lanes after merging a runner change.
+15. Never edit the primary checkout directly; create a worktree under
+    `.worktrees\<slug>` first. `.worktrees\lane1` and `.worktrees\lane2` belong
+    to the runner. An agent that creates any other worktree under `.worktrees\`
+    removes it with `git worktree remove .worktrees\<slug>` and deletes its
+    branch after the PR merges or closes; `scripts\cleanup-local.ps1` removes
+    merged, clean ad-hoc worktrees as a backstop.
 
 ## 13. What this demonstrates
 

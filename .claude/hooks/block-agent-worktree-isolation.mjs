@@ -23,6 +23,7 @@ process.stderr.write(
     '.claude/worktrees/agent-<id>, outside this repository\'s convention.\n' +
     'Create the task worktree under .worktrees/<slug> with ' +
     '`git worktree add .worktrees/<slug> -b <feat|fix>/<slug>` and run the ' +
-    'task there.\n',
+    'task there. Remove it with `git worktree remove .worktrees/<slug>` and ' +
+    'delete its branch once the PR merges or closes.\n',
 );
 process.exit(2);

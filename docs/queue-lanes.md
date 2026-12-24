@@ -226,6 +226,18 @@ operator mutations and `PowerShell(.\scripts\queue-proposer.ps1:*)` with
 file live beside that queue (`logs/`, `tasks.json.lock`), so both lanes share
 them.
 
+### Ad-hoc worktrees
+
+Agents outside the queue create a temporary worktree under `.worktrees\<slug>`
+with `git worktree add .worktrees\<slug> -b <feat|fix>/<slug>` from
+`origin/main`; never edit files in the primary checkout. `.worktrees\lane1` and
+`.worktrees\lane2` belong to the runner and are not ad-hoc. The agent that
+creates an ad-hoc worktree owns its cleanup: after its PR merges (or is
+closed), remove it with `git worktree remove .worktrees\<slug>` and delete the
+branch. `scripts\cleanup-local.ps1` removes merged, clean ad-hoc worktrees and
+their branches as a backstop, and skips a merged worktree with uncommitted
+changes.
+
 A long-running lane keeps itself current without an operator restart. At
 startup, after every task, and periodically while idle (every 60 seconds), it
 fast-forwards the primary checkout's `main` branch to `origin/main`: when the

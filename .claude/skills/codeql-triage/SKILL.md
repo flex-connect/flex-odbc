@@ -48,7 +48,9 @@ are test-only and must not be weakened.
 
 - One rule class per branch and PR (`fix/codeql-<slug>`), not one PR for every
   alert.
-- Work in a worktree; run `.\scripts\gate.ps1` before handoff.
+- Work in a worktree under `.worktrees/<slug>`; run `.\scripts\gate.ps1` before
+  handoff, and remove the worktree with `git worktree remove` (and delete its
+  branch) after the PR merges.
 - Never dismiss an alert through the API without explicit approval. Dismissal
   is a security decision; report the proposed reason first.
 - Do not change expected ODBC behavior, baselines, or test expectations to
