@@ -1144,15 +1144,19 @@ the mock-specific workload values:
 
 - `matched` is true only when the current and baseline tags are
   **symmetrically equal** (every key present on either side is present and
-  equal on both sides), except `cpu` when normalized; `UNMATCHED_TAG_KEYS =
-  ["cpu"]` because the mock comparison is always normalized, so a baseline
-  captured on another CPU model still matches. Missing keys on either side and
-  extra keys on either side are mismatches. This includes `target`,
-  `transport`, `iterations`, `warmup`, `scan_rows`, `environments`,
-  `mock_mode`, `commit`, `dll_sha256`, and `jar_sha256`. A local baseline
-  compared against a mock run is therefore a mismatch, and a mock baseline
-  compared against a local run is a mismatch (the keys `target`/`transport`
-  are absent from the local tag). A mismatch never gates.
+  equal on both sides), except the provenance keys ignored when normalized:
+  `UNMATCHED_TAG_KEYS = ["cpu", "commit", "dll_sha256", "jar_sha256"]`. The
+  mock comparison is always normalized (it passes a non-empty calibrator
+  preference list), so a baseline captured on another CPU model or against
+  another commit, DLL digest, or JAR digest still matches, and a provenance key
+  present on only one side also matches. Missing keys on either side and extra
+  keys on either side are mismatches for every other key, including `target`,
+  `transport`, `iterations`, `warmup`, `scan_rows`, `environments`, and
+  `mock_mode`. An absolute comparison (`--local`, no calibrator) ignores
+  nothing and requires every key, including `cpu` and the three identity keys.
+  A local baseline compared against a mock run is therefore a mismatch, and a
+  mock baseline compared against a local run is a mismatch (the keys
+  `target`/`transport` are absent from the local tag). A mismatch never gates.
 - For `--target mock`, `compare` takes the calibrator preference list
   `["mock.calibrate.cpu", "mock.env.parallel"]`: it picks the first name
   present in both the run and the baseline, records it as

@@ -623,9 +623,14 @@ true only when every key the baseline `machine_tag` records equals the current
 tag's value **and** every optional key the current tag records is present and
 equal in the baseline tag. The required optional-key list becomes
 `["target", "transport", "sidecar", "dm_version", "driver_registered"]`. The
-`cpu` key is the one exception for these targets: the mock and sidecar
-comparisons are machine-normalized (see below), so `cpu` is recorded for
-provenance and not matched; an absolute `--local` comparison still matches it.
+provenance keys `cpu`, `commit`, `dll_sha256`, and `jar_sha256` are the
+exceptions for these targets: the mock and sidecar comparisons are
+machine-normalized (see below), so
+`UNMATCHED_TAG_KEYS = ["cpu", "commit", "dll_sha256", "jar_sha256"]` — the CPU
+model and the artifact identity — are recorded for provenance only and ignored
+entirely (value, presence, and absence) when normalized. An absolute `--local`
+comparison ignores nothing and requires every key, including `cpu` and the
+three identity keys, to be present and equal.
 
 Consequences:
 
@@ -636,7 +641,8 @@ Consequences:
   DM run, and a DM baseline never matches those runs;
 - a DM baseline with a different `dm_version` or `driver_registered` is a
   mismatch;
-- a baseline captured on another CPU model still matches;
+- a baseline captured on another CPU model, commit, DLL digest, or JAR digest
+  still matches when normalized;
 - a mismatch produces no `comparison.phases` entries and exits 0 even with
   `--enforce`; it is a gate failure only under `--require-match` (exit 4),
   which the nightly job passes (see the addendum).
@@ -652,10 +658,12 @@ an invalid-baseline runtime failure (exit 1), never a gate failure. On a
 machine-tag mismatch, `comparison.calibrator` is the first candidate (or absent
 for `--local`) and no phases are compared. `--local` passes no calibrator and
 stays absolute. `comparison` gains `calibrator` (the chosen phase name, absent
-for `--local`) and `scale` (1.0 when absolute). `UNMATCHED_TAG_KEYS = ["cpu"]`
-when normalized (a non-empty preference list), so a baseline captured on
-another CPU model still matches; an absolute `--local` comparison still
-matches `cpu`.
+for `--local`) and `scale` (1.0 when absolute).
+`UNMATCHED_TAG_KEYS = ["cpu", "commit", "dll_sha256", "jar_sha256"]` when
+normalized (a non-empty preference list), so a baseline captured on another CPU
+model or against another `commit`, `dll_sha256`, or `jar_sha256` still matches
+(a missing or different provenance key on either side matches); an absolute
+`--local` comparison requires every key, including those four.
 
 The new host-side calibration phases are `mock.calibrate.cpu` and
 `sidecar.calibrate.cpu`, inserted immediately after `mock.env.parallel` /
@@ -905,7 +913,7 @@ driver registration or DSN.
 | `perf_script_dll_mode` | script | `-Target mock -Dll <missing>` (an absolute missing path under the temp directory) exits 1, stdout empty, stderr names the resolved path, and no report is written; `-Target mock -Dll <existing non-seam DLL>` (an absolute path such as `C:\Windows\System32\kernel32.dll`) exits 1, stdout empty, stderr contains `test trust seam absent`, and no report is written (proves `--dll` was passed instead of `--library`); `-Target java/h2 -Dll p` (without `-Dm`) exits 2, stdout empty, and stderr names `-Dll` |
 | `perf_script_environments` | script | `-Target mock -Environments 0`, `-Environments 0`, and `-Target local -Environments 2` each exit 2, stdout empty, and stderr names `-Environments`; `-Target mock -Iterations 2 -Warmup 0 -ScanRows 200 -Environments 2 -Out <temp>` exits 0 and the report's `mock.env.parallel` and `mock.calibrate.cpu` phases each have `samples == 2` (each phase records one sample per iteration; a stub `cargo` on `PATH` with `CARGO_BIN_EXE_flex-odbc-perf` unset records `--environments 2` on the tool command line) |
 | `perf_script_cargo_locked` | script | the script's cargo fallback is `cargo run --locked -q -p flex-odbc-perf -- ...` (a static check of the script text, or a stub `cargo` on `PATH` with `CARGO_BIN_EXE_flex-odbc-perf` unset records the arguments); the prebuilt `CARGO_BIN_EXE_flex-odbc-perf` branch is unchanged |
-| `comparison_normalizes_by_the_calibrator` | unit | with a calibrator preference list, the first candidate present in both the run and the baseline is chosen and recorded as `calibrator` with `scale`; a machine 1.6x slower with the same ratios reports every phase at a 0% delta and no regression; a phase 40% slower relative to the calibrator reports a 40% delta and exits 3 under `--enforce`; the chosen calibrator is not a compared phase and a sub-floor phase stays ungated; a legacy baseline lacking the new calibrator falls back to the next candidate (`env.parallel`); when no candidate is present in both, it is a runtime error (exit 1) naming the side; on a machine-tag mismatch, `calibrator` is the first candidate and no phases are compared; a different CPU model still matches when normalized (`UNMATCHED_TAG_KEYS = ["cpu"]`) |
+| `comparison_normalizes_by_the_calibrator` | unit | with a calibrator preference list, the first candidate present in both the run and the baseline is chosen and recorded as `calibrator` with `scale`; a machine 1.6x slower with the same ratios reports every phase at a 0% delta and no regression; a phase 40% slower relative to the calibrator reports a 40% delta and exits 3 under `--enforce`; the chosen calibrator is not a compared phase and a sub-floor phase stays ungated; a legacy baseline lacking the new calibrator falls back to the next candidate (`env.parallel`); when no candidate is present in both, it is a runtime error (exit 1) naming the side; on a machine-tag mismatch, `calibrator` is the first candidate and no phases are compared; a different CPU model, `commit`, `dll_sha256`, or `jar_sha256` still matches when normalized (`UNMATCHED_TAG_KEYS = ["cpu", "commit", "dll_sha256", "jar_sha256"]`), while an absolute comparison still requires every key |
 | `dm_baselines_are_valid` | unit | both checked-in DM baselines parse; each carries tolerance 30.0, the target's phase count and order (`mock-dm.json` has the 21 mock names including `mock.calibrate.cpu`, `mock.convert.query`, `mock.convert.page`, `mock.lob.getdata.page`, and `mock.lob.getdata.call`, accepted as a prefix of `mock::PHASES` while `DEF-2026-12-24-perf-mock-dm-baseline-stale` is open; a 28-phase mock DM baseline is also accepted; a baseline whose names are not a prefix of `mock::PHASES` is rejected; 12 sidecar names including `sidecar.calibrate.cpu`), the target's calibrator phase (`mock.calibrate.cpu` / `sidecar.calibrate.cpu`), at least one phase at or above the gate floor, `target`/`transport "dm"`/`driver_registered true`/a non-empty `dm_version`; the DM baselines are operator-refreshed and the preference-list normalizes by the new calibrator |
 | `dm_mock_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out target\perf\mock-dm.json` (elevated) exits 0; the file parses with `mode "mock"`, `target "mock"`, `transport "dm"`, the 28 phase names in order (including `mock.calibrate.cpu`, the renamed `mock.scan.getdata.page100`/`mock.scan.bindcol.page100`, the steady-state, block, and P9 phases), `samples == iterations` for the 22 iteration-counted phases; the machine tag has a non-empty `dm_version` and `driver_registered == true`; `-VerifyCleanup` confirms the driver key, `ODBC Drivers` value, DSN key, and `ODBC Data Sources` value are gone; the stderr summary is captured |
 | `dm_java_h2_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup -Out target\perf\java-h2-dm.json` (elevated, jar built) exits 0; the file parses with `mode "sidecar"`, `target "sidecar"`, `transport "dm"`, the `--Sidecar` string, the 12 phase names in order (including `sidecar.calibrate.cpu`), `samples == iterations`; the machine tag has the DM fields with `driver_registered == true`; cleanup verified |
@@ -1100,11 +1108,20 @@ baseline, report-only" outcome above; everything else in this spec still holds.
   empty comparison, so a runner-image or toolchain change would have disabled
   the gate without a signal. The nightly now fails instead, and the response
   is a baseline refresh.
-- **Tag matching keeps every field except the CPU model.** A baseline entry
-  records OS build, CPU model, core count, RAM, rustc version, cargo profile,
-  and the DM fields. Matching on OS/CPU/RAM alone would compare numbers
+- **Tag matching keeps every field except the provenance keys when normalized.**
+  A baseline entry records OS build, CPU model, core count, RAM, rustc version,
+  cargo profile, the DM fields, and the artifact identity (`commit`, optional
+  `dll_sha256`/`jar_sha256`). A normalized comparison (the mock and sidecar
+  targets, which pass a non-empty calibrator preference list) ignores `cpu` and
+  the identity keys —
+  `UNMATCHED_TAG_KEYS = ["cpu", "commit", "dll_sha256", "jar_sha256"]`: the
+  calibrator already accounts for machine speed and the identity keys are
+  provenance recorded in the report, not comparison inputs, so a different
+  value or a key absent on either side still matches. An absolute comparison
+  (`--local`, no calibrator) requires every key, including those four, to be
+  present and equal. Matching on OS/rustc/RAM alone would compare numbers
   produced by different toolchains or Driver Manager versions; a change in any
-  of them is a change of measurement environment, and the run asks for a
+  matched field is a change of measurement environment, and the run asks for a
   refresh rather than comparing across it.
 - **The comparison is machine-normalized.** The hosted `windows-latest` pool
   mixes CPU models: the 2026-12-16 captures found Intel Family 6, AMD
