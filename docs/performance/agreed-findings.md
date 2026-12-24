@@ -1154,16 +1154,21 @@ up.
   direct-executed query (`sdk/src/odbc/handles/statement.rs`), consulted before
   the `DescribeParamRequest` round trip in `sdk/src/odbc/ffi/statement/exec.rs`.
   The cache is invalidated with a generation bump on `mark_prepared`,
-  `clear_prepared`, `close_cursor`, `begin_exec_direct`, and the catalog reset
-  (`begin_catalog_call`); the generation check rejects a late worker reply. A
-  `Mutex` guards only the map and generation, never the round trip, and failures
-  (`07009`, `HY010`, transport errors, timeouts, malformed or missing records)
-  are never cached. ODBC outputs, SQLSTATEs, and the wire message are unchanged.
-  Tests: the request-count cases in `statement_bind_parameter.rs`, the revised
-  timeout case in `stmt_state_conformance.rs`, the ABI case in
-  `statement_descriptor.rs`, the stub-counter case in `grpc_conformance.rs`, and
-  the white-box `a_describe_param_cache_entry_is_reused_and_invalidated` unit
-  test in `sdk/src/odbc/handles/statement.rs`.
+  `clear_prepared`, `close_cursor`, `begin_exec_direct`, the direct-execute
+  query replacement (`mark_direct_executed`, including the all-ignored
+  parameter-array `SQLExecDirect` path), and the catalog reset
+  (`begin_catalog_call`); a prepared all-ignored `SQLExecute` keeps the query
+  and cache. The generation check rejects a late worker reply. A `Mutex` guards
+  only the map and generation, never the round trip, and failures (`07009`,
+  `HY010`, transport errors, timeouts, malformed or missing records) are never
+  cached. ODBC outputs, SQLSTATEs, and the wire message are unchanged.
+  Tests: the request-count cases in `statement_bind_parameter.rs`, the
+  all-ignored direct-execute and prepared-execute cases in
+  `statement_parameter_arrays.rs`, the revised timeout case in
+  `stmt_state_conformance.rs`, the ABI case in `statement_descriptor.rs`, the
+  stub-counter case in `grpc_conformance.rs`, and the white-box
+  `a_describe_param_cache_entry_is_reused_and_invalidated` unit test in
+  `sdk/src/odbc/handles/statement.rs`.
 
 ### G2-X4 — low — `SQLFreeHandle(ENV)` can block the caller for up to 100 ms
 

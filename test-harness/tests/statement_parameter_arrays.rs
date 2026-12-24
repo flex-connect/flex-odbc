@@ -97,6 +97,14 @@ fn exec_query(stmt: SQLHSTMT, query: &[u8]) -> SQLRETURN {
     exec_direct(stmt, Some(text.as_mut_slice()), NTS)
 }
 
+fn describe_param_request_count(config: &SidecarConfig) -> usize {
+    config
+        .reported()
+        .lines()
+        .filter(|line| *line == "request describe_param")
+        .count()
+}
+
 fn first_text(stmt: SQLHSTMT) -> String {
     assert_eq!(
         fetch(stmt),
@@ -787,6 +795,145 @@ fn parameter_array_all_sets_ignored_sends_no_request() {
     );
     assert_eq!(statuses, [SQL_PARAM_UNUSED; 3]);
     assert_eq!(processed, 0);
+    free_statement(env, dbc, stmt);
+}
+
+#[test]
+fn describe_param_reasks_after_an_all_ignored_direct_execute() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let (env, dbc, stmt) = statement_with_env();
+
+    let mut two_markers = b"select * from customers where name = ? and id = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(two_markers.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let initial = describe_param(stmt, 2);
+    assert_eq!(
+        initial.0,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(initial.1, SQL_TYPE_VARCHAR);
+    assert_eq!(initial.2, 20);
+    assert_eq!(initial.3, 0);
+    assert_eq!(initial.4, SQL_NULLABLE);
+    assert_eq!(describe_param_request_count(&config), 1);
+
+    let mut values: [i32; 3] = [1, 2, 3];
+    let mut indicators: [SQLLEN; 3] = [4, 4, 4];
+    assert_eq!(
+        bind_int_array(stmt, &mut values, &mut indicators),
+        SQL_SUCCESS
+    );
+    assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 3), SQL_SUCCESS);
+    let mut operations: [SQLUSMALLINT; 3] = [SQL_PARAM_IGNORE; 3];
+    assert_eq!(set_operation(stmt, &mut operations), SQL_SUCCESS);
+    let mut statuses: [SQLUSMALLINT; 3] = [99; 3];
+    assert_eq!(set_status(stmt, &mut statuses), SQL_SUCCESS);
+    let mut processed: SQLULEN = 99;
+    assert_eq!(set_processed(stmt, &mut processed), SQL_SUCCESS);
+
+    let before_direct = config.reported();
+    assert_eq!(
+        exec_query(stmt, LOOKUP),
+        SQL_SUCCESS,
+        "all-ignored direct execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        config.reported(),
+        before_direct,
+        "all-ignored direct execute sends no request"
+    );
+    assert_eq!(statuses, [SQL_PARAM_UNUSED; 3]);
+    assert_eq!(processed, 0);
+
+    // The mock still holds the prepared query because the all-ignored direct
+    // execute sent nothing, so the refreshed request returns the same metadata.
+    let refreshed = describe_param(stmt, 2);
+    assert_eq!(refreshed, initial);
+    assert_eq!(
+        describe_param_request_count(&config),
+        2,
+        "the all-ignored direct execute invalidates the cache"
+    );
+    assert_eq!(describe_param(stmt, 2), refreshed);
+    assert_eq!(
+        describe_param_request_count(&config),
+        2,
+        "the refreshed record is cached"
+    );
+
+    // The prepared all-ignored SQLExecute keeps the prepared query and cache.
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    let (return_code, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(return_code, SQL_SUCCESS, "alloc second statement");
+    let mut one_marker = LOOKUP.to_vec();
+    assert_eq!(
+        prepare(stmt, Some(one_marker.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare second statement: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let prepared = describe_param(stmt, 1);
+    assert_eq!(
+        prepared.0,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(prepared.1, SQL_TYPE_VARCHAR);
+    assert_eq!(prepared.2, 10);
+    assert_eq!(prepared.3, 0);
+    assert_eq!(prepared.4, SQL_NULLABLE);
+    let after_prepared_describe = describe_param_request_count(&config);
+    assert_eq!(after_prepared_describe, 3);
+
+    let mut values: [i32; 3] = [1, 2, 3];
+    let mut indicators: [SQLLEN; 3] = [4, 4, 4];
+    assert_eq!(
+        bind_int_array(stmt, &mut values, &mut indicators),
+        SQL_SUCCESS
+    );
+    assert_eq!(set_attribute(stmt, SQL_ATTR_PARAMSET_SIZE, 3), SQL_SUCCESS);
+    let mut operations: [SQLUSMALLINT; 3] = [SQL_PARAM_IGNORE; 3];
+    assert_eq!(set_operation(stmt, &mut operations), SQL_SUCCESS);
+    let mut statuses: [SQLUSMALLINT; 3] = [99; 3];
+    assert_eq!(set_status(stmt, &mut statuses), SQL_SUCCESS);
+    let mut processed: SQLULEN = 99;
+    assert_eq!(set_processed(stmt, &mut processed), SQL_SUCCESS);
+
+    let before_prepared = config.reported();
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "all-ignored prepared execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        config.reported(),
+        before_prepared,
+        "all-ignored prepared execute sends no request"
+    );
+    assert_eq!(statuses, [SQL_PARAM_UNUSED; 3]);
+    assert_eq!(processed, 0);
+    assert_eq!(
+        describe_param(stmt, 1),
+        prepared,
+        "prepared execute keeps the cached metadata"
+    );
+    assert_eq!(
+        describe_param_request_count(&config),
+        after_prepared_describe,
+        "prepared execute does not invalidate the cache"
+    );
+
     free_statement(env, dbc, stmt);
 }
 

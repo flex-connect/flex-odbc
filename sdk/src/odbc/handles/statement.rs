@@ -1624,19 +1624,26 @@ impl Statement {
     }
 
     /// Retain the original text of a successful direct execute so its
-    /// parameter markers stay describable while the cursor is live.
+    /// parameter markers stay describable while the cursor is live. A direct
+    /// execute replaces the prepared query, so it invalidates the
+    /// `SQLDescribeParam` cache (including the all-ignored parameter-array
+    /// path, which sends no execute request and never reaches
+    /// `begin_exec_direct`).
     pub fn mark_direct_executed(&self, query: String) {
-        let mut state = lock(&self.state);
-        update_effective(&mut state, |current| match current {
-            StmtState::Executed {
-                row_count, cursor, ..
-            } => StmtState::Executed {
-                origin: ExecutedOrigin::Direct { query },
-                row_count,
-                cursor,
-            },
-            other => other,
-        });
+        {
+            let mut state = lock(&self.state);
+            update_effective(&mut state, |current| match current {
+                StmtState::Executed {
+                    row_count, cursor, ..
+                } => StmtState::Executed {
+                    origin: ExecutedOrigin::Direct { query },
+                    row_count,
+                    cursor,
+                },
+                other => other,
+            });
+        }
+        self.invalidate_describe_param_cache();
     }
 
     /// Whether `SQLDescribeParam` may run: a successful prepare installed a
@@ -2977,6 +2984,10 @@ mod tests {
         check_transition(&|statement| statement.close_cursor());
         check_transition(&|statement| statement.begin_exec_direct(false));
         check_transition(&|statement| statement.begin_catalog_call());
+        check_transition(&|statement| {
+            statement.mark_executed(0);
+            statement.mark_direct_executed("select ?".to_owned());
+        });
 
         // Two threads store with captured generations while invalidating and
         // looking up; a surviving entry always belongs to the current
