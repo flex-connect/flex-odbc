@@ -1120,6 +1120,33 @@ in `test-harness/tests/statement_bind_parameter.rs` (updated existing cases),
   `test-harness/tests/environment_attributes.rs`), named in
   `docs/test-specs/phase-5/sql-get-env-attr.md`. They fail red until the
   environment-wide phase gate lands and pass green after it.
+- **Closeout `DEF-2026-12-12-sqlparamdata-with-a-null-valueptrptr-pag`
+  (null `ValuePtrPtr`, reference gap).** The SQLParamData page's SQLSTATE table
+  does not name a null `ValuePtrPtr`; the general ODBC output-pointer rule makes
+  it `HY009`. The host returns `SQL_ERROR`/`HY009` while the streamed-output
+  phase (or a parameter/column data-at-execution phase) is active, leaving the
+  phase unchanged and sending no request, and `SQL_ERROR`/`HY010` outside both
+  phases. The streamed phase is pinned by the existing case
+  `sql_param_data_token_pointer_and_phase_errors` in
+  `test-harness/tests/statement_streamed_output.rs` (null `ValuePtrPtr` `HY009`,
+  phase recovers, outside-phase `HY010`); column data-at-execution is pinned by
+  `bulk_operations_data_at_execution_chunking_and_param_data_rules`
+  (`test-harness/tests/statement_bulk_operations.rs`) and
+  `set_pos_update_data_at_execution_multiple_columns_and_param_data_rules`
+  (`test-harness/tests/statement_set_pos.rs`); parameter DAE state/no-request
+  checks are `param_data_twice_in_a_row_is_hy010` and
+  `param_data_validation_does_not_mutate_need_data`
+  (`test-harness/tests/stmt_state_conformance.rs`) plus
+  `execute_rejects_deferred_and_unconvertible_parameter_values` and
+  `a_data_at_execution_binding_counts_as_bound_for_07002`
+  (`test-harness/tests/statement_parameter_execution.rs`). The coder adds
+  `param_data_null_value_ptr_is_hy009_during_data_at_execution` in
+  `test-harness/tests/statement_parameter_execution.rs` (parameter DAE phase:
+  null `ValuePtrPtr` `HY009`, no request, phase recovers). No scenario,
+  capture, or baseline changes; `bind_parameter_streamed_output_kinds` keeps
+  its `PENDING_REPLAY` reason and no new entry is added. The
+  `param_data_null_value_ptr` scenario remains `flex`/`dm` and not replayed in
+  `docs/test-specs/phase-3/sql-param-data-put-data.md`.
 - **Assertions:** bind acceptance asserts `SQL_SUCCESS` and
   `SQL_DESC_PARAMETER_TYPE`; `07007`/`07S01`/missing-capability cases assert
   the exact SQLSTATE and no frame; streamed cases assert the exact return code,
@@ -1188,7 +1215,9 @@ in `test-harness/tests/statement_bind_parameter.rs` (updated existing cases),
   unread remainder; the call after the last parameter writes deferred bound
   outputs and returns `SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO`/`SQL_ERROR`.
   Completion does not write `ValuePtrPtr`. A null `ValuePtrPtr` in the phase
-  is `HY009`; outside the phase `SQLParamData` is `HY010`. `SQLMoreResults`
+  is `HY009`; outside the phase `SQLParamData` is `HY010`. (The reference page
+  is silent on the null pointer; the general ODBC output-pointer rule decides,
+  `DEF-2026-12-12-sqlparamdata-with-a-null-valueptrptr-pag`.) `SQLMoreResults`
   during the phase discards remaining streamed outputs and advances arrays or
   returns `SQL_NO_DATA`.
 - **(i) Deferred bound write-back.** With any streamed-kind binding present,
@@ -1240,6 +1269,13 @@ in `test-harness/tests/statement_bind_parameter.rs` (updated existing cases),
 - **No new capture.** The capture tool's legacy Driver Manager cannot drive the
   streamed kinds, so this fixture adds no scenario, baseline,
   `REQUIRED_SCENARIOS`, or `PENDING_REPLAY` entry.
+- **Null `ValuePtrPtr` reference gap
+  (`DEF-2026-12-12-sqlparamdata-with-a-null-valueptrptr-pag`).** The
+  SQLParamData page does not name the null-pointer row, so the general ODBC
+  output-pointer rule decides `HY009`; the streamed phase returns `HY009` and
+  recovers (pinned by `sql_param_data_token_pointer_and_phase_errors`). No
+  capture or `PENDING_REPLAY` change here; the `flex`/`dm` scenario stays
+  non-replay in `docs/test-specs/phase-3/sql-param-data-put-data.md`.
 - **Deferred-open entry to retire.** `docs/deferred/open.md`
   (`DEF-2026-12-02-output-parameters-and-data-at-execution`) still describes the
   streaming slice as open. The coder/architect should retire or narrow it once

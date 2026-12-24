@@ -2721,6 +2721,20 @@ Values recorded for reference only (never matched):
   is `["return"]` only, so the host's new `"03.50"` answer does not disturb the
   captured `"03.52"` (SQL Server's value); the client-simulator also does not
   compare `SQLGetInfo` text. No `PENDING_REPLAY` entry is added.
+- **Closeout `DEF-2026-12-08-sql-driver-odbc-ver-capture-is-03-52-the`
+  (reference-first).** The reference makes `SQL_DRIVER_ODBC_VER`
+  driver-defined and requires 3.8+ only for a driver with C data type
+  extensibility; this driver targets ODBC 3.5, so the host answers `"03.50"`
+  (length 5). The SQLSRV32 `"03.52"` capture stays as a documented deviation in
+  `get_info_driver_odbc_ver` (match `["return"]` only); no scenario, capture,
+  `PENDING_REPLAY`, or baseline changes. Pinned by
+  `test-harness/tests/connection_get_info.rs` `connection_get_info` (exact ANSI
+  `"03.50"`/length 5, pre-connect answer, `08003` after disconnect),
+  `sdk/abi-tests/tests/connect.rs` `get_info_w_through_the_dll` (exact wide
+  `"03.50"`), `sdk/src/odbc/info.rs`
+  `host_values_cover_the_implemented_information_types`, the DM check in
+  `test-harness/src/dm.rs` `run_with_baselines`, and the installed driver key
+  `DriverODBCVer = '03.50'` in `scripts/build-sdk.ps1`. No new test is needed.
 - **The earlier catalog audit added no scenario and no `PENDING_REPLAY`
   entry.** That slice (122/125/126, landed in #682) was host-local: there is no
   capture for those three ids, and the catalog is pinned by the unit and ABI
@@ -3039,7 +3053,8 @@ existing `catalog_matches_the_odbc_35_table` and
 
 ## Conflicts / pending
 
-- **`SQL_DRIVER_ODBC_VER`: capture is `"03.52"`, host is `"03.50"`.** The
+- **`SQL_DRIVER_ODBC_VER`: capture is `"03.52"`, host is `"03.50"`
+  (`DEF-2026-12-08-sql-driver-odbc-ver-capture-is-03-52-the`).** The
   reference makes the driver choose the value and requires 3.8 (or higher) only
   for a driver that supports C data type extensibility; this driver targets ODBC
   3.5, so the host-owned value is `"03.50"`. The SQL Server capture (SQLSRV32)

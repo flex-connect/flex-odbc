@@ -2412,7 +2412,7 @@ No SQL Server scenario or capture exists for this record (SQLSRV32 has no
 bookmark descriptor record to capture, and the host is the oracle). Proven by
 these tests; the implementation commit adds them and moves nothing else.
 
-Unit tests in `sdk/src/odbc/descriptor.rs`:
+Unit tests in `sdk/src/odbc/descriptor/mod.rs`:
 
 - `bookmark_record_shape_follows_the_use_bookmarks_mode` - the IRD record 0 for
   variable reads TYPE/CONCISE_TYPE `SQL_BINARY` (-2), OCTET_LENGTH 8,
@@ -2445,7 +2445,7 @@ Unit tests in `sdk/src/odbc/descriptor.rs`:
   back; an implicit APD and an implicit IPD reject record 0 with
   `InvalidIndex` (07009); a negative record number is `InvalidIndex`.
 
-ABI tests in `sdk/abi-tests/tests/statement.rs` (through the DLL):
+ABI tests in `sdk/abi-tests/tests/statement_descriptor.rs` (through the DLL):
 
 - `describe_col_bookmark_record_through_the_dll` - open the mock static cursor
   with `SQL_UB_VARIABLE`; `SQLDescribeCol(0)` is `SQL_SUCCESS` with `ColumnName`
@@ -2499,6 +2499,28 @@ Harness tests in `test-harness/tests/statement_bookmarks.rs` (mock sidecar):
   implicit ARD record 0, read them back, execute and `SQLFetchScroll`, and
   assert the fetch succeeds and writes no column-0 cell (the buffer and
   indicator are unchanged); the count is unchanged.
+
+Closeout `DEF-2026-12-15-sqlgetdescrec-rejects-populated-implicit` (record 0,
+reference-first per ADR 0010 decision 14). SQLSRV32 returns `07009` for the
+populated implicit ARD record 0 with bookmarks off; the host accepts it with
+`SQL_SUCCESS` and rejects implicit APD/IPD record 0 with `07009`. Both
+phase-5 scenarios (`get_desc_rec_bookmark_rec_number_application` and
+`get_desc_rec_w_bookmark_rec_number_application`) keep the capture as a
+documented deviation and stay explicit `PENDING_REPLAY`; no scenario, capture,
+or baseline changes. In addition to the existing ABI tests listed above
+(`describe_col_bookmark_record_through_the_dll`,
+`col_attribute_bookmark_record_through_the_dll`,
+`get_desc_bookmark_record_through_the_dll`,
+`set_desc_bookmark_record_through_the_dll`), `get_desc_rec_through_the_dll` and
+`get_desc_rec_w_through_the_dll` in the same file cover explicit-descriptor and
+IRD record 0; the coder adds
+`get_desc_rec_bookmark_record_through_the_dll` in
+`sdk/abi-tests/tests/statement_descriptor.rs` pinning, for both
+`SQLGetDescRec` and `SQLGetDescRecW` on a statement with `SQLBindCol(1)` and
+bookmarks off: implicit ARD record 0 `SQL_SUCCESS` (default TYPE
+`SQL_C_DEFAULT` 99, OCTET_LENGTH 0), implicit APD/IPD record 0
+`SQL_ERROR`/`07009` (SQLSTATE on `SQL_HANDLE_DESC`), explicit descriptor
+record 0 `SQL_SUCCESS`, and IRD record 0 `SQL_ERROR`/`07009`.
 
 Reference (fetched for this section):
 
@@ -2782,6 +2804,15 @@ the host expectation:
 `PENDING_REPLAY` is checked before the call-mapping and capture policy, so
 these stay pending deliberately; none is an expected-outcome change to make
 code pass.
+
+- **Bookmark descriptor record closeout
+  (`DEF-2026-12-15-sqlgetdescrec-rejects-populated-implicit`).** No scenario
+  or capture exists for the record; the reference-first record-0 contract and
+  its host-only tests are in "Bookmark descriptor record" -> "Host-only
+  coverage" below (existing ABI tests plus the new
+  `get_desc_rec_bookmark_record_through_the_dll`). This replay plan's golden
+  and `PENDING_REPLAY` sets, and the phase-5 `get_desc_rec_bookmark_rec_number_application`
+  / `get_desc_rec_w_bookmark_rec_number_application` entries, are unchanged.
 
 ### Conflicts and coverage gaps
 

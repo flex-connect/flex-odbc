@@ -539,10 +539,43 @@ specs (`docs/test-specs/phase-10/sql-bulk-operations.md`,
   (replacing the existing `HYC00` assertions), green after implementation.
   Portability: portable (direct FFI and DM).
 
+- **Closeout `DEF-2026-12-12-sqlparamdata-with-a-null-valueptrptr-pag`
+  (null `ValuePtrPtr`, reference gap).** The SQLParamData page's SQLSTATE table
+  does not name a null `ValuePtrPtr`; the general ODBC output-pointer rule makes
+  it `HY009`. The host returns `SQL_ERROR`/`HY009` while the data-at-execution
+  parameter or streamed-output phase is active, leaving the phase unchanged and
+  sending no request, and `SQL_ERROR`/`HY010` when no such phase is active. The
+  SQLSRV32 capture's `SQL_NEED_DATA` stays a reference gap in
+  `param_data_null_value_ptr`, which remains `flex`/`dm` and not replayed (no
+  scenario, capture, or baseline change). Existing host-local coverage:
+  `sql_param_data_token_pointer_and_phase_errors` in
+  `test-harness/tests/statement_streamed_output.rs` (streamed-output phase
+  `HY009`, phase recovers, outside-phase `HY010`);
+  `bulk_operations_data_at_execution_chunking_and_param_data_rules` in
+  `test-harness/tests/statement_bulk_operations.rs` and
+  `set_pos_update_data_at_execution_multiple_columns_and_param_data_rules` in
+  `test-harness/tests/statement_set_pos.rs` (column data-at-execution phase);
+  `param_data_twice_in_a_row_is_hy010` and
+  `param_data_validation_does_not_mutate_need_data` in
+  `test-harness/tests/stmt_state_conformance.rs`, and
+  `execute_rejects_deferred_and_unconvertible_parameter_values` /
+  `a_data_at_execution_binding_counts_as_bound_for_07002` in
+  `test-harness/tests/statement_parameter_execution.rs` (parameter DAE phase
+  and no-request checks). The coder adds
+  `param_data_null_value_ptr_is_hy009_during_data_at_execution` in
+  `test-harness/tests/statement_parameter_execution.rs`: bind a parameter with
+  `SQL_DATA_AT_EXEC`, execute to `SQL_NEED_DATA`, call `SQLParamData` with a
+  null `ValuePtrPtr`, assert `SQL_ERROR`/`HY009` and no new request
+  (`config.reported()` unchanged), then confirm the phase is still active and
+  recovers (a non-null `SQLParamData` reports the token, `SQLPutData` supplies
+  the chunk, the final `SQLParamData` executes).
+
 ## Conflicts / pending
 
-- **Null `ValuePtrPtr` — reference gap (flex/dm).** The SQLParamData page's
-  SQLSTATE table does not name a null `ValuePtrPtr`; the general ODBC output-
+- **Null `ValuePtrPtr` — reference gap (flex/dm)
+  (`DEF-2026-12-12-sqlparamdata-with-a-null-valueptrptr-pag`).** The
+  SQLParamData page's SQLSTATE table does not name a null `ValuePtrPtr`; the
+  general ODBC output-
   pointer rule makes it `HY009`. The SQLSRV32 capture returns `SQL_NEED_DATA`
   for `param_data_null_value_ptr`. Because the page is silent, this is a
   reference gap, not a contradiction; the scenario is flex/dm and is not
