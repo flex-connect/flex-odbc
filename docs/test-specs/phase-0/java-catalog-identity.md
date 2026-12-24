@@ -755,7 +755,7 @@ One line per scenario. All are in-process JUnit 5 tests; none is a captured
 | 34 | `tablePrivilegesTrueMatchesTheReconciledIdentity` (new) | `model/CatalogIdentityTest` | `SQLTablePrivileges` under `SQL_TRUE` matches the same reconciled identity; quoted wrong case, `%`/`_`, empty/null identifiers return no rows; rows keep NULL catalog and `dbo` schema; `SQL_FALSE` unchanged |
 | 35 | `columnPrivilegesTrueMatchesTheReconciledIdentity` (new) | `model/CatalogIdentityTest` | `SQLColumnPrivileges` under `SQL_TRUE` matches the same reconciled identity on all four names; quoted wrong case, `%`/`_`, empty/null identifiers return no rows; rows keep NULL catalog and `dbo` schema; `SQL_FALSE` unchanged |
 | 36 | `remainingCatalogsApplyIdentifierSemantics` (revised) | `backend/CatalogMetadataIdTest` | the four reconciled catalogs match `flex_odbc_test`/`dbo` and identifier table/column names, reject wrong-quoted/`%`/`_`/empty values, and keep `SQL_FALSE`; primary/foreign keys, procedures, and procedure columns keep their prior identifier rules |
-| 37 | `reconciledCatalogsServeMockRowsUnderTrue` (new) | `backend/CatalogMetadataIdTest` | the full Java backend returns mock-identical row counts and cell values for the four catalogs under `SQL_TRUE` (2/1/5/4 rows), zero rows for empty/quoted-empty/`%` queries, and keeps the `SQL_FALSE` catalog-less sample |
+| 37 | `reconciledCatalogsServeMockRowsUnderTrue` (new) | `backend/CatalogMetadataIdTest` | the full Java backend returns mock-identical row counts and cell values for the four catalogs under `SQL_TRUE` (2/1/5/4 rows); statistics (2) and special columns (1) fit one page, while the table-privilege, column-privilege, and `SQL_FALSE` table-privilege results assert a 2-row first page with `hasMore` (the Java `PagePolicy.PAGE_ROWS` page size) and drain the remaining pages with `backend.fetch` before asserting 5/4/5 rows; zero rows for empty/quoted-empty/`%` queries; keeps the `SQL_FALSE` catalog-less sample and cell assertions |
 | 38 | `backendResolvesScopeAndRejectsNullIdentifiersUnderTrue` (revised) | `backend/CatalogMetadataIdTest` | every null identifier argument position of the four reconciled catalogs (and the other catalogs) is `HY009` under `SQL_TRUE`; statement override/inheritance behavior unchanged |
 
 Unchanged and kept green: `getTablesPagesWithFetch`,
@@ -809,7 +809,7 @@ the controller/server tests.
 | 34 | case-insensitive/trailing-trim and quoted identifiers return 5 privilege rows (`DELETE` through `UPDATE`) with NULL catalog and `dbo` schema/grantor/grantee; wrong quoted case, `%`, `c%`, `customer_`, empty/null identifiers return 0; `SQL_FALSE` null/`d%`/`customer_` returns 5 |
 | 35 | case-insensitive/trailing-trim and quoted identifiers return 4 privilege rows (`INSERT` through `UPDATE`) with NULL catalog, `dbo` schema, and the matched column; `"ACTIVE"`, `"CUSTOMERS"`, `"DBO"`, wildcards, empty, and null identifiers return 0; `SQL_FALSE` null/`dbo`/`customers`/`name` returns 4 |
 | 36 | the four catalogs match `flex_odbc_test`/`dbo` under `SQL_TRUE` and reject wrong-quoted, wildcard, and empty values; primary/foreign keys, procedures, and procedure columns keep the previously pinned identifier results; each `SQL_FALSE` contrast returns the catalog-less sample |
-| 37 | backend returns 2 statistics rows, 1 special-column row (`customer_id`), 5 table-privilege rows (NULL catalog, `dbo`), and 4 column-privilege rows (NULL catalog, `dbo`, `customer_id`); empty, quoted-empty, and `%` queries return 0; `SQL_FALSE` null/null statistics and null/`d%`/`customer_` privileges still return 2 and 5 |
+| 37 | backend returns 2 statistics rows and 1 special-column row (`customer_id`) from their single page; the table-privilege, column-privilege, and `SQL_FALSE` table-privilege responses start with a 2-row page and `hasMore`, then drain via `backend.fetch` to 5 rows (NULL catalog, `dbo`), 4 rows (NULL catalog, `dbo`, `customer_id`), and 5 `SQL_FALSE` rows; empty, quoted-empty, and `%` queries return 0; `SQL_FALSE` null/null statistics returns 2 |
 | 38 | each null catalog/schema/table (and column) identifier for statistics, special columns, table privileges, and column privileges returns `HY009` under `SQL_TRUE`; the statement override, connection override, and child-statement inheritance checks stay green |
 
 ## Test pin (normative)
@@ -939,6 +939,15 @@ CatalogMetadataIdTest.reconciledCatalogsServeMockRowsUnderTrue
 Scenarios 1-31 and 38, the existing `SQL_FALSE` tests in
 `H2WireBackendTest`, and the HY009/override tests are green before the
 four-model change. After the coder's change all 38 scenarios run green.
+
+Round 1 fixture revision (coder-raised test staging defect): the Java backend
+pages at `PagePolicy.PAGE_ROWS` = 2 regardless of a larger `MAX_ROWS`, so
+scenario 37's `reconciledCatalogsServeMockRowsUnderTrue` now asserts the first
+2-row page with `hasMore` for the table-privilege, column-privilege, and
+`SQL_FALSE` table-privilege results and drains the rest with `backend.fetch`
+before asserting the 5/4/5 totals; statistics (2 rows) and special columns
+(1 row) remain single-page. Cell assertions and the `SQL_FALSE` contrast are
+unchanged, and no model, host, mock, or replay baseline changes.
 
 ## Replay plan
 

@@ -23,6 +23,8 @@ import dev.flexconnect.odbc.model.TablePrivilegesCatalog;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Row;
 import dev.flexconnect.odbc.support.TestData;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -364,12 +366,16 @@ class CatalogMetadataIdTest {
             assertTrue(noSpecialColumns.getPage().getRowsList().isEmpty());
             assertTrue(backend.freeCursor(connectionId, STATEMENT_ID).getSuccess());
 
-            OperationResponse tablePrivileges = backend.getTablePrivileges(
+            OperationResponse tablePrivilegesResponse = backend.getTablePrivileges(
                 connectionId, STATEMENT_ID,
                 "flex_odbc_test", "dbo", "CUSTOMERS  ", MAX_ROWS);
-            assertTrue(tablePrivileges.getSuccess());
-            assertEquals(5, tablePrivileges.getPage().getRowsCount());
-            Row tablePrivilege = tablePrivileges.getPage().getRows(0);
+            assertTrue(tablePrivilegesResponse.getSuccess());
+            assertEquals(2, tablePrivilegesResponse.getPage().getRowsCount());
+            assertTrue(tablePrivilegesResponse.getPage().getHasMore());
+            List<Row> tablePrivileges = drainCatalog(
+                backend, connectionId, STATEMENT_ID, tablePrivilegesResponse);
+            assertEquals(5, tablePrivileges.size());
+            Row tablePrivilege = tablePrivileges.get(0);
             assertTrue(tablePrivilege.getCells(0).getNull());
             assertEquals("dbo", tablePrivilege.getCells(1).getValue().getText());
             assertEquals("customers", tablePrivilege.getCells(2).getValue().getText());
@@ -382,12 +388,16 @@ class CatalogMetadataIdTest {
             assertTrue(noTablePrivileges.getPage().getRowsList().isEmpty());
             assertTrue(backend.freeCursor(connectionId, STATEMENT_ID).getSuccess());
 
-            OperationResponse columnPrivileges = backend.getColumnPrivileges(
+            OperationResponse columnPrivilegesResponse = backend.getColumnPrivileges(
                 connectionId, STATEMENT_ID,
                 "FLEX_ODBC_TEST  ", "DBO  ", "CUSTOMERS  ", "CUSTOMER_ID  ", MAX_ROWS);
-            assertTrue(columnPrivileges.getSuccess());
-            assertEquals(4, columnPrivileges.getPage().getRowsCount());
-            Row columnPrivilege = columnPrivileges.getPage().getRows(0);
+            assertTrue(columnPrivilegesResponse.getSuccess());
+            assertEquals(2, columnPrivilegesResponse.getPage().getRowsCount());
+            assertTrue(columnPrivilegesResponse.getPage().getHasMore());
+            List<Row> columnPrivileges = drainCatalog(
+                backend, connectionId, STATEMENT_ID, columnPrivilegesResponse);
+            assertEquals(4, columnPrivileges.size());
+            Row columnPrivilege = columnPrivileges.get(0);
             assertTrue(columnPrivilege.getCells(0).getNull());
             assertEquals("dbo", columnPrivilege.getCells(1).getValue().getText());
             assertEquals("customers", columnPrivilege.getCells(2).getValue().getText());
@@ -414,12 +424,31 @@ class CatalogMetadataIdTest {
             OperationResponse falseTablePrivileges = backend.getTablePrivileges(
                 connectionId, STATEMENT_ID, null, "d%", "customer_", MAX_ROWS);
             assertTrue(falseTablePrivileges.getSuccess());
-            assertEquals(5, falseTablePrivileges.getPage().getRowsCount());
+            assertEquals(2, falseTablePrivileges.getPage().getRowsCount());
+            assertTrue(falseTablePrivileges.getPage().getHasMore());
+            assertEquals(5, drainCatalog(
+                backend, connectionId, STATEMENT_ID, falseTablePrivileges).size());
             assertTrue(backend.freeCursor(connectionId, STATEMENT_ID).getSuccess());
 
             backend.freeConnect(connectionId);
         } finally {
             backend.close();
         }
+    }
+
+    private static List<Row> drainCatalog(
+            H2Backend backend,
+            long connectionId,
+            long statementId,
+            OperationResponse first) {
+        List<Row> rows = new ArrayList<>(first.getPage().getRowsList());
+        boolean hasMore = first.getPage().getHasMore();
+        while (hasMore) {
+            OperationResponse next = backend.fetch(connectionId, statementId, 0);
+            assertTrue(next.getSuccess(), next.getErrorMessage());
+            rows.addAll(next.getPage().getRowsList());
+            hasMore = next.getPage().getHasMore();
+        }
+        return rows;
     }
 }
