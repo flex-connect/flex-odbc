@@ -598,12 +598,11 @@ asynchronous execution (`SQL_ASYNC_MODE` = `SQL_AM_STATEMENT`), with the new
 `SQLCompleteAsync` entrypoint. Neither value crosses the wire as
 `SetAttributeRequest`/`GetAttributeRequest`, and no proto, sidecar, or
 SQL Server capture changes for them. Async execution is host-local and maps
-polling onto the existing sidecar round trips without server streaming, which
-is the design ADR 0002 §8 anticipated (see "Asynchronous execution semantics").
-Because ADR 0002 §8 currently says asynchronous execution is out of scope, the
-architect records a deferred item for the ADR amendment
-(`DEF-2026-12-23-odbc-async-adr-0002-amendment`); the ADR process requires a new
-ADR/grill, which is outside this task.
+polling onto the existing sidecar round trips without server streaming; the
+design is recorded in ADR 0002 §8 as amended (2026-12-24), with the accompanying
+grill notes in
+`docs/adr/0002-ipc-concurrency-cancellation-grill-notes.md` (see "Asynchronous
+execution semantics").
 
 **`SQL_ATTR_METADATA_ID` (phase 5).** The attribute is a forwarded attribute in
 ADR 0012 decision 3 and is now supported at both statement and connection scope
@@ -790,9 +789,8 @@ statement's effective value and applies it to the forwarded filters:
 - **Enumeration special values.** The reference states the `SQL_ALL_CATALOGS` /
   `SQL_ALL_SCHEMAS` / `SQL_ALL_TABLE_TYPES` special semantics without saying
   whether `SQL_ATTR_METADATA_ID = SQL_TRUE` preserves them, while the identifier
-  rule says `%` is a literal character under `SQL_TRUE`. Flex resolves the
-  ambiguity as follows (recorded in `docs/deferred/open.md`,
-  `DEF-2026-12-23-sql-attr-metadata-id-all-special-values`): because
+  rule says `%` is a literal character under `SQL_TRUE`. The architect confirmed
+  flex's resolution on 2026-12-24 (no deferred item remains): because
   `SQL_ALL_CATALOGS` and `SQL_ALL_SCHEMAS` are the string `"%"` in the
   `CatalogName`/`SchemaName` identifier argument, under `SQL_TRUE` they are
   literal identifier text, not enumerations, so `SQLTables("%", "", "")` seeks a
@@ -801,7 +799,13 @@ statement's effective value and applies it to the forwarded filters:
   unaffected. The sample backends' Power BI schema-level divergence (empty
   schema together with empty table under a concrete catalog) is a `SQL_FALSE`
   pattern-mode behavior; under `SQL_TRUE` empty strings are empty identifiers
-  and return no rows.
+  and return no rows. The existing tests prove this resolution:
+  `sdk/abi-tests/tests/catalog_tables_columns.rs::tables_metadata_id_true_all_catalogs_literal`
+  and `::tables_metadata_id_true_table_type_unaffected`,
+  `test-harness/src/bin/mock_sidecar/handlers/catalog.rs::tables_metadata_id_true_disables_special_enumerations`,
+  and `test-harness/tests/statement_tables.rs::tables_metadata_id_true_all_catalogs_literal`,
+  `::tables_metadata_id_true_table_type_unaffected`, and
+  `::tables_metadata_id_schema_enumeration_false_only`.
 - **Error source.** With effective `SQL_TRUE` the sidecar returns `HY009` for a
   null identifier before matching; the host maps the reply's SQLSTATE/message.
   For a required table name the existing host/required-argument path may still
@@ -1254,13 +1258,12 @@ is capped only by the normal `BufferLength` rules below.
 
 This slice implements statement-level asynchronous execution
 (`SQL_ASYNC_MODE` returns `SQL_AM_STATEMENT`) host-locally, with no wire
-protocol change. It is the design ADR 0002 §8 anticipated: polling maps onto the
-existing sidecar round trips without server streaming, the per-environment
+protocol change. The design is recorded in ADR 0002 §8 as amended (2026-12-24),
+with the accompanying grill notes in
+`docs/adr/0002-ipc-concurrency-cancellation-grill-notes.md`: polling maps onto
+the existing sidecar round trips without server streaming, the per-environment
 single data round-trip slot (ADR 0002) is preserved, and `SQLCancel` remains an
-out-of-band control request. ADR 0002 §8 still says asynchronous execution is
-out of scope; the required ADR amendment is deferred as
-`DEF-2026-12-23-odbc-async-adr-0002-amendment` (the ADR process needs a new
-ADR/grill, outside this task).
+out-of-band control request. No ADR amendment remains deferred.
 
 ### `SQL_ASYNC_MODE` info type
 
@@ -1464,10 +1467,11 @@ SQLRETURN SQLCompleteAsync(
   `SQLFreeStmt`, `SQLFreeHandle` of the statement, `SQLCloseCursor`,
   `SQLDisconnect`, and `SQLTransact`/`SQLEndTran` on that connection. Calls on
   other connections in the environment are not blocked by this gate (they still
-  serialize through the single data slot). This is the architect's
-  per-connection gate; the reference prose's "other statements" sentence and
-  its example's `hstmt2`-on-the-same-connection line differ, and flex chooses
-  the per-connection gate with the allowed list above.
+  serialize through the single data slot). This is the architect's deliberate
+  stricter per-connection gate: the reference's polling page allows calls on
+  other statements of the same connection (its prose says "any other
+  statements" and its example runs `SQLExecDirect(hstmt2, ...)` on `hdbc1`),
+  while flex returns `HY010` for them and allows only the list above.
 
 ### Mock sidecar long-running mode (coder adds; contract)
 
@@ -1643,6 +1647,7 @@ both modes); the sidecar returns `HY009`, not the host.
 | `column_privileges_metadata_id_true_null_identifiers` | `SQLColumnPrivileges` under `SQL_TRUE`: null CatalogName, SchemaName, or ColumnName is `HY009`; null TableName stays `HY009` in both modes. | none / portable | SDK + ABI + samples |
 | `metadata_id_scope_inherit_and_override_in_catalog` | A catalog call uses the connection-level `SQL_TRUE` on a statement that has no statement-level set; a statement-level `SQL_FALSE` overrides it and returns the `SQL_FALSE` pattern rows; a statement-level `SQL_TRUE` overrides a `SQL_FALSE` connection; changing the connection does not change an overridden statement. | none / portable | SDK + ABI + samples |
 | `wide_metadata_id_true_identifier_semantics` | Representative wide forms (`SQLTablesW`, `SQLColumnsW`, `SQLPrimaryKeysW`) under `SQL_TRUE`: UTF-16LE identifiers use the same sidecar folding/quoted/`%`-literal rules and null identifier `HY009`; the host does not normalize wide text. | none / portable | ABI + samples |
+| `java_catalog_identity_reconciled_true` | The Java sample's `SQLStatistics`, `SQLSpecialColumns`, `SQLTablePrivileges`, and `SQLColumnPrivileges` under `SQL_TRUE` match catalog `flex_odbc_test` and schema `dbo` through `TableCatalog.identifierMatches` (case-insensitive/trailing-space, quoted literal, `%`/`_` literal, empty identifier matches only the empty name), keep the mock's row values, keep `SQL_FALSE` unchanged, and the full backend returns `HY009` for null identifier arguments. | n/a (Java JUnit; not replay) | `CatalogIdentityTest` + `CatalogMetadataIdTest` (phase-0 spec scenarios 32-38) |
 
 ## Expected outcomes
 
@@ -1803,6 +1808,31 @@ both modes); the sidecar returns `HY009`, not the host.
   `set_stmt_attr_app_desc_revert_to_implicit`,
   `free_desc_dissociates_app_descriptors`), and
   `set_stmt_attr_app_row_desc_implicit_apd` stays `dm`.
+- Grouped closeout `sql-attr-metadata-id-async-adr-closeout` DEF test mapping:
+  - `DEF-2026-12-23-java-catalog-identity-statistics-privileges` →
+    `samples/java-sample/src/test/java/dev/flexconnect/odbc/model/CatalogIdentityTest.java`
+    (phase-0 spec scenarios 32-35) and
+    `samples/java-sample/src/test/java/dev/flexconnect/odbc/backend/CatalogMetadataIdTest.java`
+    (scenarios 36-38). These are Java sample JUnit tests, not replay scenarios
+    (`n/a` classification); nothing enters the golden replay set or
+    `PENDING_REPLAY`.
+  - `DEF-2026-12-23-sql-attr-metadata-id-all-special-values` → existing tests
+    `sdk/abi-tests/tests/catalog_tables_columns.rs::tables_metadata_id_true_all_catalogs_literal`,
+    `::tables_metadata_id_true_table_type_unaffected`,
+    `test-harness/src/bin/mock_sidecar/handlers/catalog.rs::tables_metadata_id_true_disables_special_enumerations`,
+    and `test-harness/tests/statement_tables.rs::tables_metadata_id_true_all_catalogs_literal`,
+    `::tables_metadata_id_true_table_type_unaffected`,
+    `::tables_metadata_id_schema_enumeration_false_only`. No scenario, golden
+    entry, or `PENDING_REPLAY` changes for this closure.
+  - `DEF-2026-12-23-odbc-async-adr-0002-amendment` → ADR 0002 §8 as amended
+    (2026-12-24) and the grill notes in
+    `docs/adr/0002-ipc-concurrency-cancellation-grill-notes.md`; the existing
+    async scenarios/tests listed above (`stmt_attr_async_enable_inherit_and_override`,
+    `async_*`, `stmt_attr_forwarded_async_enable_on`,
+    `stmt_attr_forwarded_unsupported`, `stmt_attr_forwarded_invalid_discrete`,
+    `connect_attr_forwarded_async_enable`, and `get_info_default_async_mode`)
+    are unchanged with their existing classifications. Validation command:
+    `.\scripts\check-adr-grill.ps1 -BaselineRef origin/main`.
 - Scenario outcomes: the five captured scenarios keep their existing
   classifications (four golden, one `dm`); every forwarded-policy row for
   statement scope and every connection-scope row is `replay: none` /
@@ -1993,10 +2023,10 @@ both modes); the sidecar returns `HY009`, not the host.
   function/`SQLCompleteAsync`/`SQLCancel` and the allowed list is `HY010`; the
   allowed host-local calls succeed, and any allowed call that needs the
   occupied single data round-trip slot returns `HY010`. No server streaming or
-  protocol change is introduced; ADR 0002 §8 ("asynchronous execution is out of
-  scope") is superseded in implementation by this host-local polling design
-  and needs a new ADR/grill amendment, recorded as the open deferred item
-  `DEF-2026-12-23-odbc-async-adr-0002-amendment`.
+  protocol change is introduced. The host-local polling design is recorded in
+  ADR 0002 §8 as amended (2026-12-24), with the accompanying grill notes in
+  `docs/adr/0002-ipc-concurrency-cancellation-grill-notes.md`; no amending ADR
+  item remains open.
 - **Async-capable set is driver-defined.** The reference says whether a
   function executes synchronously or asynchronously is driver-specific, so
   keeping the host-local functions, `SQLSetPos` wire operations,
@@ -2030,14 +2060,15 @@ both modes); the sidecar returns `HY009`, not the host.
   `SQLColumnPrivileges` `TableName`; `SQLForeignKeys` both table names null,
   with a single null table a mode selector only under `SQL_FALSE`). There is no
   contradiction to defer.
-- **`SQL_ALL_*` interaction is genuinely ambiguous** and is recorded in
-  `docs/deferred/open.md` (`DEF-2026-12-23-sql-attr-metadata-id-all-special-values`):
-  the reference states the `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS`/
+- **`SQL_ALL_*` interaction is genuinely ambiguous; flex resolution confirmed.**
+  The reference states the `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS`/
   `SQL_ALL_TABLE_TYPES` special semantics without saying whether `SQL_TRUE`
-  preserves them, while the identifier rule makes `%` literal. Flex resolves it
-  as documented in "SQL_ATTR_METADATA_ID semantics": `%` in a `SQL_TRUE`
-  identifier argument is literal (so `("%", "", "")` does not enumerate under
-  `SQL_TRUE`), and the `TableType` value list is unaffected.
+  preserves them, while the identifier rule makes `%` literal. The architect
+  confirmed flex's resolution on 2026-12-24 (no deferred item remains): `%` in
+  a `SQL_TRUE` identifier argument is literal (so `("%", "", "")` does not
+  enumerate under `SQL_TRUE`), and the `TableType` value list is unaffected;
+  Power BI schema enumeration applies only under `SQL_FALSE`. The existing
+  tests named in "SQL_ATTR_METADATA_ID semantics" and the replay plan prove it.
 - **The two-scope width wording differs in the reference itself**: the
   statement page says `SQLULEN`, the connection page says `SQLUINTEGER`; the
   `SQLGetStmtAttr` argument rule permits writing only the lower 32 bits, so the
@@ -2153,7 +2184,7 @@ both modes); the sidecar returns `HY009`, not the host.
   the old `HYC00` assertions for `METADATA_ID` are replaced.
 - `test-harness/tests/statement_{tables,columns,foreign_keys,statistics,procedures,procedure_columns,table_privileges,column_privileges}.rs`
   and the special-columns/primary-keys mock tests (extended or new cases) —
-  the 25 catalog scenarios in the "Catalog functions (SQL_ATTR_METADATA_ID)"
+  the 26 catalog scenarios in the "Catalog functions (SQL_ATTR_METADATA_ID)"
   table: each function's identifier semantics under `SQL_TRUE` (folding,
   trailing spaces, quoted literal, `%`/`_` literal), null identifier `HY009`
   under `SQL_TRUE`, and the `SQL_FALSE` unchanged behavior; `SQLTables`
@@ -2270,17 +2301,23 @@ both modes); the sidecar returns `HY009`, not the host.
   `samples/java-sample/src/test/java/dev/flexconnect/odbc/controller/AttributePolicyTest.java`
   and `ConnectionPolicyTest.java` replace the `METADATA_ID` `HYC00` expectations
   with the 0/1 store, `HY024`, and effective-value policy;
+  `samples/java-sample/src/test/java/dev/flexconnect/odbc/model/CatalogIdentityTest.java`
+  (revised) adds the four `SQL_TRUE` reconciled-identity tests and keeps the
+  `SQL_FALSE` expectations;
   `samples/java-sample/src/test/java/dev/flexconnect/odbc/backend/CatalogMetadataIdTest.java`
-  (new) covers identifier normalization/quoted/literal-wildcard/null `HY009`,
-  `SQLTables` `TableType`/enumeration/schema-enumeration rules, and
-  scope inheritance/override through the Java catalog model (`TableCatalog`,
-  `ColumnCatalog`, `PrimaryKeyCatalog`, `ForeignKeyCatalog`,
+  (revised) covers identifier normalization/quoted/literal-wildcard/null
+  `HY009`, `SQLTables` `TableType`/enumeration/schema-enumeration rules,
+  scope inheritance/override, the four reconciled catalogs' `SQL_TRUE`
+  identity matching against `flex_odbc_test`/`dbo` with mock-identical rows,
+  and the null `HY009` arguments through the Java catalog model
+  (`TableCatalog`, `ColumnCatalog`, `PrimaryKeyCatalog`, `ForeignKeyCatalog`,
   `StatisticsCatalog`, `SpecialColumnsCatalog`, `ProceduresCatalog`,
   `ProcedureColumnsCatalog`, `TablePrivilegesCatalog`,
-  `ColumnPrivilegesCatalog`, and the corresponding filter classes).
-  `WireBackend.java` resolves the stored attribute for each catalog request.
-  The Rust and C# starters keep `HYC00` for forwarded attributes and catalog
-  calls (ADR 0015).
+  `ColumnPrivilegesCatalog`, and the corresponding filter classes). These two
+  tests close `DEF-2026-12-23-java-catalog-identity-statistics-privileges`
+  (phase-0 spec scenarios 32-38). `WireBackend.java` resolves the stored
+  attribute for each catalog request. The Rust and C# starters keep `HYC00`
+  for forwarded attributes and catalog calls (ADR 0015).
 - `sdk/src/odbc/attributes.rs` unit tests pin the host-owned tables and the
   output widths. Statement lifetime unit tests: extend
   `statement_max_rows_is_stored_and_negative_is_rejected` with the
@@ -2343,9 +2380,10 @@ both modes); the sidecar returns `HY009`, not the host.
   asynchronous execution, server streaming, and making `SQLSetPos` wire
   operations/`SQLBulkOperations`/`SQLParamData` asynchronous.
   `SQL_ATTR_QUERY_TIMEOUT` remains the request deadline (async requests keep
-  it). The ADR 0002 §8 amendment for the async design is deferred as
-  `DEF-2026-12-23-odbc-async-adr-0002-amendment` in `docs/deferred/open.md`;
-  no driver behavior is blocked on it.
+  it). The async design is recorded in ADR 0002 §8 as amended (2026-12-24),
+  with the grill notes in
+  `docs/adr/0002-ipc-concurrency-cancellation-grill-notes.md`; no amending ADR
+  item remains open, and no driver behavior is blocked on it.
 - `SQL_ATTR_KEYSET_SIZE` is host-owned (moved out of the forwarded set) so the
   host can observe its own cursor close: it stores the requested value, applies
   the 0 substitute while a cursor is open, and restores the request on
@@ -2355,8 +2393,10 @@ both modes); the sidecar returns `HY009`, not the host.
 - `SQL_ATTR_METADATA_ID` is implemented (no longer deferred): statement and
   connection store, effective-value resolution, `HY024`, and identifier
   semantics in the sidecar and the Java sample (the mock is the SDK backend).
-  The only open item is the reference ambiguity for the `SQL_ALL_*` special
-  values under `SQL_TRUE`, recorded as
-  `DEF-2026-12-23-sql-attr-metadata-id-all-special-values` in
-  `docs/deferred/open.md`; no driver behavior or capture is blocked on it. The
-  other `HYC00` attributes remain deferred as listed above.
+  The reference ambiguity for the `SQL_ALL_*` special values under `SQL_TRUE`
+  is resolved by the architect's 2026-12-24 confirmation (`%` is a literal
+  identifier under `SQL_TRUE`; `TableType` is unaffected; Power BI schema
+  enumeration applies only under `SQL_FALSE`) and proved by the existing
+  host/mock tests named in "SQL_ATTR_METADATA_ID semantics" and the replay
+  plan; no open item remains. The other `HYC00` attributes remain deferred as
+  listed above.

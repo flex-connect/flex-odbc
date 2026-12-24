@@ -60,8 +60,8 @@ public final class StatisticsCatalog {
     public static List<DataRow> rows(StatisticsFilters filters, boolean metadataId) {
         if (metadataId) {
             if (filters.catalog() == null || filters.schema() == null || filters.table() == null
-                    || !TableCatalog.identifierMatchesAbsent(filters.catalog())
-                    || !TableCatalog.identifierMatchesAbsent(filters.schema())) {
+                    || !TableCatalog.identifierMatches(filters.catalog(), TableCatalog.CATALOG)
+                    || !TableCatalog.identifierMatches(filters.schema(), TableCatalog.SCHEMA)) {
                 return List.of();
             }
             return rowsFor(

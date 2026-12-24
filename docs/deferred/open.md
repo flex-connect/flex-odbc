@@ -18,25 +18,10 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: an operator edit to `.claude/rules/wire-protocol.md` for the additive capability-gated `browse_connect = 47` request (`BrowseConnectRequest { connection_id, in_connection_string }`), `browse_connect = 18` reply (`BrowseConnectResponse { success, sql_state, error_message, complete, out_connection_string, diagnostics }`), and `HelloRequest.supports_browse_connect = 19` / `HelloResponse.supports_browse_connect = 26` capability bits (no `PROTOCOL_VERSION` bump); the lane cannot write `.claude/`. Draft: `docs/agent-changes/browse-connect-wire-rule.md`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sql-browse-connect-wire-rule`
 
-### DEF-2026-12-23-odbc-async-adr-0002-amendment — ADR 0002 §8 says asynchronous execution is out of scope; Phase 5 implements statement-level polling — open (process)
-- Function: SQLSetStmtAttr/SQLGetStmtAttr/SQLSetConnectAttr/SQLGetConnectAttr (SQL_ATTR_ASYNC_ENABLE), SQLGetInfo (SQL_ASYNC_MODE), SQLCompleteAsync, SQLCancel/SQLCancelHandle
-- Needed: amend ADR 0002 §8 through the ADR/grill process to record the host-local polling design: async-capable sidecar requests run on a host worker taking the existing per-environment single data round-trip slot (no server streaming, no wire/proto change), `SQLCancel` stays out of band, and the allowed/`HY010` in-flight rules follow the per-connection gate. The implementation and test fixture do not depend on the amendment; no driver behavior is blocked on it.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-odbc-async-adr-0002-amendment`
-
 ### DEF-2026-12-23-claude-rules-odbc-behavior-sql-attr-max-length — `.claude/rules/odbc-behavior.md` still says `SQL_ATTR_MAX_LENGTH`/`SQL_ATTR_ASYNC_ENABLE` are sidecar-owned and async on is `HYC00` — open
 - Function: docs
 - Needed: an operator edit to `.claude/rules/odbc-behavior.md` updating the statement-attribute, connection-attribute, and `SQLGetInfo` bullets for host-owned `SQL_ATTR_MAX_LENGTH`, host-owned `SQL_ATTR_ASYNC_ENABLE` at both scopes, statement-level async execution with `SQLCompleteAsync`, and host-local `SQL_ASYNC_MODE = SQL_AM_STATEMENT` (2); the lane cannot write `.claude/`. Draft: `docs/agent-changes/sql-attr-max-length-behavior-rule.md`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-claude-rules-odbc-behavior-sql-attr-max-length`
-
-### DEF-2026-12-23-java-catalog-identity-statistics-privileges — Java sample statistics/special-columns/privileges catalogs keep a catalog-less identity under `SQL_TRUE` — open (deviation)
-- Function: SQLStatistics, SQLSpecialColumns, SQLTablePrivileges, SQLColumnPrivileges (Java sample)
-- Needed: reconcile the Java sample's four catalog identities with the mock: `StatisticsCatalog`, `SpecialColumnsCatalog`, `TablePrivilegesCatalog`, and `ColumnPrivilegesCatalog` use `identifierMatchesAbsent` for the catalog filter under `SQL_TRUE` (and for schema in statistics/special-columns), while the mock sidecar matches `flex_odbc_test`/`dbo`; the pre-existing catalog-less model is kept per `docs/test-specs/phase-0/java-catalog-identity.md`.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-java-catalog-identity-statistics-privileges`
-
-### DEF-2026-12-23-sql-attr-metadata-id-all-special-values — `SQL_ATTR_METADATA_ID = SQL_TRUE` vs `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS`/`SQL_ALL_TABLE_TYPES` special values — open (reference ambiguity)
-- Function: SQLTables (with SQLSetStmtAttr/SQLSetConnectAttr SQL_ATTR_METADATA_ID)
-- Needed: the reference states the `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS`/`SQL_ALL_TABLE_TYPES` enumeration special semantics without saying whether `SQL_ATTR_METADATA_ID = SQL_TRUE` preserves them, while the identifier rule makes `%`/`_` literal. Flex resolves it as: under `SQL_TRUE`, `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS` (`"%"`) in an identifier argument are literal text (so `SQLTables("%", "", "")` does not enumerate and returns zero rows from the fixture catalog), and `TableType`/`SQL_ALL_TABLE_TYPES` is a value list and stays unaffected; the Power BI schema-level empty-string divergence applies only under `SQL_FALSE`. Documented in `docs/test-specs/phase-5/sql-attributes.md`; the architect may confirm or overturn the resolution.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sql-attr-metadata-id-all-special-values`
 
 ### DEF-2026-12-22-describe-param-timeout-wire-rule — `.claude/rules/wire-protocol.md` still assigns `SQLDescribeParam` to `SQL_ATTR_QUERY_TIMEOUT` — open
 - Function: docs
