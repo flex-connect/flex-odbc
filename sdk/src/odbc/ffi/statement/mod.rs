@@ -1480,6 +1480,118 @@ mod tests {
         free_connected_statement(env, dbc, stmt);
     }
 
+    /// The per-fetch bound-column list is reused across fetches, including
+    /// after a failed fetch restores it.
+    #[test]
+    fn a_bound_fetch_reuses_the_binding_buffer() {
+        use flex_odbc_proto::Value;
+
+        let (env, dbc, stmt) = connected_statement();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let result = flex_odbc_proto::Result {
+            columns: vec![Column {
+                name: "id".to_owned(),
+                type_code: 4,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+                nullability: None,
+                detail: None,
+            }],
+        };
+        let row = |value| Row {
+            bookmark: 0,
+            cells: vec![Cell {
+                null: false,
+                value: Some(Value {
+                    kind: Some(flex_odbc_proto::value::Kind::Integer(value)),
+                }),
+            }],
+        };
+        let malformed = Row {
+            bookmark: 0,
+            cells: vec![Cell {
+                null: false,
+                value: None,
+            }],
+        };
+        let page = Page {
+            rows: vec![row(1), row(2), malformed, row(4)],
+            has_more: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            install_result(&statement, result, page, 0, CursorType::ForwardOnly),
+            SQL_SUCCESS
+        );
+
+        let mut value: i32 = 0;
+        let mut indicator: SQLLEN = 0;
+        // SAFETY: the statement token is live and connected, and the bound
+        // buffers outlive every fetch below.
+        assert_eq!(
+            unsafe {
+                SQLBindCol(
+                    handles::to_handle(stmt.get()),
+                    1,
+                    SQL_C_SLONG,
+                    (&mut value as *mut i32).cast(),
+                    std::mem::size_of::<i32>() as SQLLEN,
+                    &mut indicator,
+                )
+            },
+            SQL_SUCCESS
+        );
+
+        // SAFETY: the statement token is live and connected.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        let first = statement.fetch_bindings_snapshot();
+        assert!(
+            first.0 > 0,
+            "the bound-column buffer is restored to the statement"
+        );
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        let second = statement.fetch_bindings_snapshot();
+        assert_eq!(first.0, second.0, "the binding capacity is reused");
+        assert_eq!(first.1, second.1, "the binding buffer is reused");
+
+        // A malformed cell fails the fetch; the error path still restores the
+        // buffer, so a later fetch reuses it.
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_ERROR
+        );
+        let failed = statement.fetch_bindings_snapshot();
+        assert!(failed.0 > 0, "the bound-column buffer survives an error");
+        assert_eq!(first.0, failed.0, "the binding capacity survives an error");
+        assert_eq!(first.1, failed.1, "the binding buffer survives an error");
+
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        let last = statement.fetch_bindings_snapshot();
+        assert_eq!(
+            first.0, last.0,
+            "the binding capacity is reused after an error"
+        );
+        assert_eq!(
+            first.1, last.1,
+            "the binding buffer is reused after an error"
+        );
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
     /// A failed fetch still records its family, so the other family is HY010
     /// until the cursor is closed.
     #[test]

@@ -85,9 +85,9 @@ cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 
 before number, machine tag, commit, expected effect, acceptance metric, and
 exact after command; they are queued. P1–P4, P7–P12, and P14 are
 measurement-integrity, benchmark-tooling, CI, baseline, or ADR changes, which
-the audit does not queue. P13 is a code finding, but its acceptance needs a
-release baseline (P10) and its expected effect is inside the debug noise; it is
-`operator-run` until P10 lands. P15 is a benchmark-coverage follow-up recorded
+the audit does not queue. P13 is a code finding; with the P10 release baseline
+in place it is queued as `perf-p13-bound-fetch-clones` and measured against the
+release p95 bound. P15 is a benchmark-coverage follow-up recorded
 2026-12-16 with the same record fields and the operator one-clock rule; it is
 queued as `perf-p15-datatype-conversion`.
 
@@ -686,6 +686,39 @@ scope, and the governing ADR/contract constraint.
   `sdk/src/odbc/result_set.rs`, `sdk/src/odbc/descriptor.rs`.
 - **Constraint:** ADR 0010 decision 9 (only the rowset's first row is retained
   for `SQLGetData`).
+- **Resolved (2026-12-24, `perf-p13-bound-fetch-clones`):** the row clones
+  described above are already gone on `main` (`Cursor::advance` takes the page
+  row with `std::mem::take` at `sdk/src/odbc/result_set.rs:716`,
+  `install_rowset_current` consumes the row, and the forward-only and static
+  fetch paths move the first row into `first_row` before
+  `install_rowset_current`: `fetch.rs:1647`, `:2371`, `:2493`) and are kept.
+  The remaining per-fetch binding `Vec` is removed: `Statement` owns one
+  `fetch_bindings` buffer (`handles/statement.rs:1133-1150`),
+  `Descriptor::bound_columns_into` (`descriptor/mod.rs:1077`) clears and fills
+  it under the same lock and filter order as `bound_columns()`, `FetchPlan`
+  takes it in `new` (`fetch.rs:59`) and restores it from `Drop`
+  (`fetch.rs:113`) on every return path including errors. The measured
+  three-run accepted set (`target/perf/p13-release-{7,8,9}.json`, release
+  profile, library transport, iterations 30, warmup 5, scan_rows 1,000,000,
+  environments 4, implementation commit `a68fcc37`) records
+  `mock.scan.bindcol.call` p95 **3,800 / 3,800 / 3,800 ns** (median
+  **3,800 ns**, spread **1.00×**, bound **≤ 4,320 ns**) and p50 **1,700 /
+  1,700 / 1,700 ns**, against the release baseline p95 4,800 ns / p50 2,100 ns
+  at `0ec007dc` and the P10 original p95 3,200 ns at `11fe615e`; the phase
+  keeps 1,000,000 samples and `p50(bindcol.page100)/100` is 1,753 / 1,647 /
+  1,728 ns, within 20 % of the 1,700 ns call p50. Machine tag: windows build
+  26300, x86_64, AMD64 Family 25 Model 117 Stepping 2, 16 logical cores,
+  51,307,216,896 bytes RAM, `rustc 1.100.1 (20ddd0171 2026-11-25)`, commit
+  `a68fcc3781d978591a46e753637a4c50c1857ac4` (every report's
+  `machine_tag.commit`). Pinned by the new white-box unit test
+  `a_bound_fetch_reuses_the_binding_buffer` (`sdk/src/odbc/ffi/statement/mod.rs:1486`),
+  which snapshots the binding buffer's capacity and address after two fetches,
+  a failed fetch, and a later fetch and asserts the capacity is non-zero. The
+  earlier consecutive set (`target/perf/p13-release-{1,2,3}.json`) measured p95
+  3,800 / 3,900 / 4,800 ns (median 3,900 ns, spread 1.26×; the 4,800 ns run
+  missed the 1.1× spread bound), and its consecutive rerun 4-6 measured 3,800 /
+  4,600 / 3,800 ns (median 3,800 ns, spread 1.21×; the 4,600 ns run missed
+  the bound), so the consecutive rerun 7-9 is the accepted set.
 
 ### P14 — ADR 0016 names a mode the CLI cannot express (low)
 

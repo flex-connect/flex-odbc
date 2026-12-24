@@ -12,7 +12,7 @@ use super::connection::Connection;
 use super::ids::{DescId, StmtId};
 use super::lock;
 use crate::odbc::convert::parameter::ParameterArray;
-use crate::odbc::descriptor::{Descriptor, DescriptorKind, ParameterBinding};
+use crate::odbc::descriptor::{ColumnBinding, Descriptor, DescriptorKind, ParameterBinding};
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::result_set::{
     BookmarkMode, CursorType, FetchMode, FetchOrientation, FetchScratch, ReadState, ResultSet,
@@ -831,6 +831,10 @@ pub struct Statement {
     /// fetch takes them out for its duration and returns them, so the lock is
     /// never held across I/O.
     fetch_scratch: Mutex<FetchScratch>,
+    /// The per-fetch bound-column list, reused across calls. A fetch takes it
+    /// out, fills it from the ARD, and returns it, so the lock is never held
+    /// across the fetch.
+    fetch_bindings: Mutex<Vec<(usize, ColumnBinding)>>,
     /// The `SQL_DIAG_ROW_COUNT` header field: the last execute's row count,
     /// reset to 0 at the start of every nondiagnostic statement call.
     diag_row_count: AtomicIsize,
@@ -866,6 +870,7 @@ impl Statement {
             cursor_name: Mutex::new(None),
             generated_cursor_name: generated_cursor_name(handle.get()),
             fetch_scratch: Mutex::new(FetchScratch::default()),
+            fetch_bindings: Mutex::new(Vec::new()),
             diag_row_count: AtomicIsize::new(0),
             array_batch: Mutex::new(None),
             streamed: Mutex::new(None),
@@ -1121,6 +1126,27 @@ impl Statement {
     /// Return the scratch buffers after a fetch so a later fetch reuses them.
     pub(crate) fn restore_fetch_scratch(&self, scratch: FetchScratch) {
         *lock(&self.fetch_scratch) = scratch;
+    }
+
+    /// The capacity and address of the reused per-fetch binding buffer. A test
+    /// observes that a later fetch keeps both.
+    pub fn fetch_bindings_snapshot(&self) -> (usize, usize) {
+        let bindings = lock(&self.fetch_bindings);
+        (bindings.capacity(), bindings.as_ptr() as usize)
+    }
+
+    /// Take the per-fetch binding buffer for one fetch, clearing it for reuse.
+    /// The caller returns it with [`Self::restore_fetch_bindings`].
+    pub(crate) fn take_fetch_bindings(&self) -> Vec<(usize, ColumnBinding)> {
+        let mut bindings = lock(&self.fetch_bindings);
+        let mut taken = std::mem::take(&mut *bindings);
+        taken.clear();
+        taken
+    }
+
+    /// Return the binding buffer after a fetch so a later fetch reuses it.
+    pub(crate) fn restore_fetch_bindings(&self, bindings: Vec<(usize, ColumnBinding)>) {
+        *lock(&self.fetch_bindings) = bindings;
     }
 
     /// The implicit descriptor token for `SQL_ATTR_APP_ROW_DESC`,
