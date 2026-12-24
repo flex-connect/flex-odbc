@@ -103,3 +103,4 @@ SQLGetConnectAttr
 SQLGetConnectAttrW
 SQLSetPos
 SQLBulkOperations
+SQLCompleteAsync

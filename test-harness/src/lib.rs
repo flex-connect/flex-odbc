@@ -507,6 +507,8 @@ impl SidecarConfig {
             "MOCK_SIDECAR_AUTH_CERTIFICATE_BIT_WITHOUT_MATERIAL",
             "MOCK_SIDECAR_AUTH_CERTIFICATE_OUTCOME",
             "MOCK_SIDECAR_WITHHOLD_CANCEL",
+            "MOCK_SIDECAR_ASYNC_RELEASE",
+            "MOCK_SIDECAR_ASYNC_DELAY_MS",
             "MOCK_SIDECAR_WITHHOLD_PARAMETER_ARRAYS",
             "MOCK_SIDECAR_PARAMETER_ARRAY_MALFORMED_REPLY",
             "MOCK_SIDECAR_PARAMETER_ARRAY_REPLY_LIMIT",
@@ -2034,6 +2036,15 @@ pub trait DriverApi {
     /// `SQLCancel`: the statement form of `SQLCancelHandle`.
     fn cancel(&self, statement: SQLHANDLE) -> SQLRETURN;
 
+    /// `SQLCompleteAsync`: poll an asynchronous operation. A null
+    /// `async_ret_code` passes a null `AsyncRetCodePtr`.
+    fn complete_async(
+        &self,
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+        async_ret_code: Option<&mut SQLRETURN>,
+    ) -> SQLRETURN;
+
     /// The first diagnostic record as `SQLSTATE: message`.
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String;
 
@@ -2927,6 +2938,15 @@ impl DriverApi for LibraryDriver {
         cancel(statement)
     }
 
+    fn complete_async(
+        &self,
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+        async_ret_code: Option<&mut SQLRETURN>,
+    ) -> SQLRETURN {
+        complete_async(handle_type, handle, async_ret_code)
+    }
+
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
         diagnostics(handle_type, handle)
     }
@@ -2957,6 +2977,8 @@ type AllocHandleFn = unsafe extern "system" fn(SQLSMALLINT, SQLHANDLE, *mut SQLH
 type FreeHandleFn = unsafe extern "system" fn(SQLSMALLINT, SQLHANDLE) -> SQLRETURN;
 type CancelHandleFn = unsafe extern "system" fn(SQLSMALLINT, SQLHANDLE) -> SQLRETURN;
 type CancelFn = unsafe extern "system" fn(SQLHANDLE) -> SQLRETURN;
+type CompleteAsyncFn =
+    unsafe extern "system" fn(SQLSMALLINT, SQLHANDLE, *mut SQLRETURN) -> SQLRETURN;
 type SetEnvAttrFn =
     unsafe extern "system" fn(SQLHENV, SQLINTEGER, SQLPOINTER, SQLINTEGER) -> SQLRETURN;
 type SetConnectAttrFn =
@@ -3303,6 +3325,7 @@ pub struct DllDriver {
     free: FreeHandleFn,
     cancel_handle: CancelHandleFn,
     cancel: CancelFn,
+    complete_async: CompleteAsyncFn,
     set_env_attr: SetEnvAttrFn,
     set_connect_attr: SetConnectAttrFn,
     driver_connect: DriverConnectFn,
@@ -3381,6 +3404,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLCancelHandle: {error}"))?;
         let cancel = *unsafe { library.get::<CancelFn>(b"SQLCancel\0") }
             .map_err(|error| format!("missing SQLCancel: {error}"))?;
+        let complete_async = *unsafe { library.get::<CompleteAsyncFn>(b"SQLCompleteAsync\0") }
+            .map_err(|error| format!("missing SQLCompleteAsync: {error}"))?;
         let set_env_attr = *unsafe { library.get::<SetEnvAttrFn>(b"SQLSetEnvAttr\0") }
             .map_err(|error| format!("missing SQLSetEnvAttr: {error}"))?;
         let set_connect_attr = *unsafe { library.get::<SetConnectAttrFn>(b"SQLSetConnectAttr\0") }
@@ -3508,6 +3533,7 @@ impl DllDriver {
             free,
             cancel_handle,
             cancel,
+            complete_async,
             set_env_attr,
             set_connect_attr,
             driver_connect,
@@ -5137,6 +5163,17 @@ impl DriverApi for DllDriver {
     fn cancel(&self, statement: SQLHANDLE) -> SQLRETURN {
         // SAFETY: the handle is live.
         unsafe { (self.cancel)(statement) }
+    }
+
+    fn complete_async(
+        &self,
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+        async_ret_code: Option<&mut SQLRETURN>,
+    ) -> SQLRETURN {
+        let pointer = async_ret_code.map_or(std::ptr::null_mut(), |code| code as *mut SQLRETURN);
+        // SAFETY: the handle is live and the optional output cell is writable.
+        unsafe { (self.complete_async)(handle_type, handle, pointer) }
     }
 
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
@@ -7101,6 +7138,16 @@ pub fn cancel_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
 pub fn cancel(statement: SQLHANDLE) -> SQLRETURN {
     // SAFETY: the handle is live.
     unsafe { SQLCancel(statement) }
+}
+
+pub fn complete_async(
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    async_ret_code: Option<&mut SQLRETURN>,
+) -> SQLRETURN {
+    let pointer = async_ret_code.map_or(std::ptr::null_mut(), |code| code as *mut SQLRETURN);
+    // SAFETY: the handle is live and the optional output cell is writable.
+    unsafe { SQLCompleteAsync(handle_type, handle, pointer) }
 }
 
 /// ODBC 2.x entrypoints the driver retains for back-compat. The Driver Manager

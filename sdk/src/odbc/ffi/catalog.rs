@@ -9,6 +9,8 @@
 //! `install_catalog_reply`/`handle_statement_operation` mapping every catalog
 //! call used before the fold.
 
+use std::sync::Arc;
+
 use flex_odbc_proto::{
     GetColumnPrivilegesRequest, GetColumnsRequest, GetForeignKeysRequest, GetPrimaryKeysRequest,
     GetProcedureColumnsRequest, GetProceduresRequest, GetSpecialColumnsRequest,
@@ -387,20 +389,41 @@ pub(super) unsafe fn read_filters<C: CatalogCall, E: OdbcText>(
 /// and read the filters. This resolves the environment, begins the catalog
 /// call, sends the request built by `C::body`, and maps the reply through
 /// `install_catalog_reply`/`handle_statement_operation`.
-pub(super) fn run_catalog<C: CatalogCall>(cx: StmtCtx, filters: C::Filters) -> SQLRETURN {
+pub(super) fn run_catalog<C: CatalogCall + 'static>(cx: StmtCtx, filters: C::Filters) -> SQLRETURN
+where
+    C::Filters: Send + 'static,
+{
     let StmtCtx { stmt_id, stmt, dbc } = cx;
     let env = match resolve_env(&dbc) {
         Ok(env) => env,
         Err(return_code) => return return_code,
     };
+    if crate::odbc::async_exec::should_start(&stmt, &dbc) {
+        let tag = crate::odbc::async_exec::current_function().unwrap_or(C::NAME);
+        let worker_stmt = Arc::clone(&stmt);
+        let worker_dbc = Arc::clone(&dbc);
+        let worker_env = Arc::clone(&env);
+        return crate::odbc::async_exec::start_worker(&stmt, tag, move || {
+            run_catalog_request::<C>(stmt_id, &worker_stmt, &worker_dbc, &worker_env, filters)
+        });
+    }
+    run_catalog_request::<C>(stmt_id, &stmt, &dbc, &env, filters)
+}
 
+fn run_catalog_request<C: CatalogCall>(
+    stmt_id: usize,
+    stmt: &Arc<handles::Statement>,
+    dbc: &Arc<handles::Connection>,
+    env: &Arc<handles::Environment>,
+    filters: C::Filters,
+) -> SQLRETURN {
     // A catalog call replaces the statement's query and result state. A
     // request failure leaves the statement idle; a validation failure
     // leaves the previous state unchanged.
     stmt.begin_catalog_call();
 
     match env.request_with_refresh(
-        &dbc,
+        dbc,
         |connection_id| {
             C::body(
                 filters,
@@ -413,9 +436,9 @@ pub(super) fn run_catalog<C: CatalogCall>(cx: StmtCtx, filters: C::Filters) -> S
         stmt.attributes().query_timeout(),
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            install_catalog_reply(&stmt, &env, operation, C::NAME)
+            install_catalog_reply(stmt, env, operation, C::NAME)
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
         Ok(_) => {
             stmt.diags()
                 .unexpected_reply(SqlState::GeneralError, C::NAME);
@@ -423,8 +446,8 @@ pub(super) fn run_catalog<C: CatalogCall>(cx: StmtCtx, filters: C::Filters) -> S
         }
         Err(error) => finish_dbc(
             stmt.diags(),
-            &env,
-            &dbc,
+            env,
+            dbc,
             Err(request_failure(
                 error,
                 SqlState::TimeoutExpired,

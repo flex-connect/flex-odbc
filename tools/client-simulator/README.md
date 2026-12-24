@@ -313,7 +313,7 @@ checked-in `sdk/abi-tests/exported-symbols.txt`, which the ABI export test and
 optional second token `direct` marks a call direct replay dispatches. Blank lines and `#` comment lines are ignored. The
 simulator derives:
 
-- ANSI exports — every symbol not ending in `W` (62 of 92).
+- ANSI exports — every symbol not ending in `W` (64 of 94).
 - Dispatch calls — every symbol marked `direct` (33).
 
 PENDING reasons are reported against this checked-in list, not a runtime DLL

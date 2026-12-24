@@ -116,6 +116,7 @@ pub fn value_width(attribute: SQLINTEGER) -> usize {
         | SQL_ATTR_QUERY_TIMEOUT
         | SQL_ATTR_ROW_ARRAY_SIZE
         | SQL_ATTR_KEYSET_SIZE
+        | SQL_ATTR_MAX_LENGTH
         | SQL_ATTR_ROW_NUMBER
         | SQL_ATTR_USE_BOOKMARKS
         | SQL_ATTR_APP_ROW_DESC
@@ -332,6 +333,12 @@ pub struct StatementAttributes {
     /// `SQL_ATTR_FETCH_BOOKMARK_PTR`, the application's bookmark cell address;
     /// 0 is the default null pointer.
     fetch_bookmark_ptr: AtomicUsize,
+    /// `SQL_ATTR_MAX_LENGTH`: the pre-conversion source-byte cap; 0 means
+    /// unlimited.
+    max_length: AtomicUsize,
+    /// The statement-level `SQL_ATTR_ASYNC_ENABLE` override, or -1 when the
+    /// statement inherits the connection value.
+    async_enable: AtomicIsize,
 }
 
 impl StatementAttributes {
@@ -351,6 +358,8 @@ impl StatementAttributes {
             query_timeout: AtomicIsize::new(0),
             bookmark_mode: AtomicIsize::new(SQL_UB_OFF),
             fetch_bookmark_ptr: AtomicUsize::new(0),
+            max_length: AtomicUsize::new(0),
+            async_enable: AtomicIsize::new(-1),
         }
     }
 
@@ -361,6 +370,8 @@ impl StatementAttributes {
             attribute,
             SQL_ATTR_MAX_ROWS
                 | SQL_ATTR_KEYSET_SIZE
+                | SQL_ATTR_MAX_LENGTH
+                | SQL_ATTR_ASYNC_ENABLE
                 | SQL_ATTR_QUERY_TIMEOUT
                 | SQL_ATTR_RETRIEVE_DATA
                 | SQL_ATTR_CURSOR_TYPE
@@ -393,6 +404,28 @@ impl StatementAttributes {
     /// The `SQL_ATTR_MAX_ROWS` limit; 0 means unlimited.
     pub fn max_rows(&self) -> usize {
         self.max_rows.load(Ordering::Acquire)
+    }
+
+    /// `SQL_ATTR_MAX_LENGTH`; 0 means unlimited.
+    pub fn max_length(&self) -> usize {
+        self.max_length.load(Ordering::Acquire)
+    }
+
+    /// The statement-level `SQL_ATTR_ASYNC_ENABLE` override, if one was set.
+    pub fn async_enable_override(&self) -> Option<isize> {
+        let value = self.async_enable.load(Ordering::Acquire);
+        (value >= 0).then_some(value)
+    }
+
+    /// The effective `SQL_ATTR_ASYNC_ENABLE` value: the statement override
+    /// when set, otherwise the connection value.
+    pub fn effective_async_enable(&self, connection_value: isize) -> isize {
+        self.async_enable_override().unwrap_or(connection_value)
+    }
+
+    /// The effective `SQL_ATTR_ASYNC_ENABLE` boolean.
+    pub fn async_enabled(&self, connection_value: isize) -> bool {
+        self.effective_async_enable(connection_value) == SQL_ASYNC_ENABLE_ON
     }
 
     /// The effective bookmark mode. A non-OFF mode is stored only when the
@@ -633,6 +666,21 @@ impl StatementAttributes {
                     ))
                 }
             }
+            SQL_ATTR_MAX_LENGTH => {
+                // This driver defines no data-source bounds: any value is
+                // stored and read back at SQLULEN width.
+                self.max_length.store(value as usize, Ordering::Release);
+                Ok(AttributeSet::Applied)
+            }
+            SQL_ATTR_ASYNC_ENABLE => match value {
+                SQL_ASYNC_ENABLE_OFF | SQL_ASYNC_ENABLE_ON => {
+                    self.async_enable.store(value, Ordering::Release);
+                    Ok(AttributeSet::Applied)
+                }
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_ASYNC_ENABLE does not accept {value}"
+                ))),
+            },
             SQL_ATTR_RETRIEVE_DATA => match value {
                 SQL_RD_OFF | SQL_RD_ON => {
                     self.retrieve_data.store(value, Ordering::Release);
@@ -802,6 +850,10 @@ impl StatementAttributes {
         match attribute {
             SQL_ATTR_MAX_ROWS => integer(self.max_rows.load(Ordering::Acquire) as isize),
             SQL_ATTR_KEYSET_SIZE => integer(self.keyset_size.load(Ordering::Acquire) as isize),
+            SQL_ATTR_MAX_LENGTH => integer(self.max_length.load(Ordering::Acquire) as isize),
+            SQL_ATTR_ASYNC_ENABLE => {
+                integer(self.async_enable_override().unwrap_or(SQL_ASYNC_ENABLE_OFF))
+            }
             SQL_ATTR_RETRIEVE_DATA => integer(self.retrieve_data.load(Ordering::Acquire)),
             SQL_ATTR_QUERY_TIMEOUT => integer(self.query_timeout.load(Ordering::Acquire)),
             SQL_ATTR_CURSOR_TYPE => integer(self.cursor_type.load(Ordering::Acquire)),
@@ -879,6 +931,7 @@ pub struct ConnectionAttributes {
     login_timeout: AtomicIsize,
     connection_timeout: AtomicIsize,
     autocommit: AtomicU8,
+    async_enable: AtomicIsize,
 }
 
 impl ConnectionAttributes {
@@ -887,7 +940,18 @@ impl ConnectionAttributes {
             login_timeout: AtomicIsize::new(0),
             connection_timeout: AtomicIsize::new(0),
             autocommit: AtomicU8::new(AutocommitMirror::On.code()),
+            async_enable: AtomicIsize::new(SQL_ASYNC_ENABLE_OFF),
         }
+    }
+
+    /// The connection-level `SQL_ATTR_ASYNC_ENABLE` value; default OFF.
+    pub fn async_enable(&self) -> isize {
+        self.async_enable.load(Ordering::Acquire)
+    }
+
+    /// Store a validated connection-level `SQL_ATTR_ASYNC_ENABLE` value.
+    pub fn set_async_enable(&self, value: isize) {
+        self.async_enable.store(value, Ordering::Release);
     }
 
     /// The autocommit mirror. Defaults to `On`; never read for
@@ -1000,6 +1064,95 @@ mod tests {
             attributes.get(SQL_ATTR_CONCURRENCY),
             Ok(AttributeValue::Integer(SQL_CONCUR_READ_ONLY))
         );
+        assert_eq!(attributes.max_length(), 0);
+        assert_eq!(
+            attributes.get(SQL_ATTR_MAX_LENGTH),
+            Ok(AttributeValue::Integer(0))
+        );
+        assert_eq!(attributes.async_enable_override(), None);
+        assert_eq!(
+            attributes.get(SQL_ATTR_ASYNC_ENABLE),
+            Ok(AttributeValue::Integer(SQL_ASYNC_ENABLE_OFF))
+        );
+    }
+
+    #[test]
+    fn statement_max_length_accepts_any_ulen_and_ignores_cursor_state() {
+        let attributes = StatementAttributes::new();
+        for value in [0, 1, 17, 4096] {
+            assert_eq!(
+                set(&attributes, SQL_ATTR_MAX_LENGTH, value, false),
+                Ok(AttributeSet::Applied)
+            );
+            assert_eq!(attributes.max_length(), value as usize);
+            assert_eq!(
+                attributes.get(SQL_ATTR_MAX_LENGTH),
+                Ok(AttributeValue::Integer(value))
+            );
+        }
+        // A set while a cursor reports open still stores the value without a
+        // substitution (it is not an open-cursor option).
+        assert_eq!(
+            set(&attributes, SQL_ATTR_MAX_LENGTH, 7, true),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_MAX_LENGTH),
+            Ok(AttributeValue::Integer(7))
+        );
+    }
+
+    #[test]
+    fn statement_async_enable_override_and_effective_value() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(attributes.async_enable_override(), None);
+        assert_eq!(
+            attributes.effective_async_enable(SQL_ASYNC_ENABLE_OFF),
+            SQL_ASYNC_ENABLE_OFF
+        );
+        assert_eq!(
+            attributes.effective_async_enable(SQL_ASYNC_ENABLE_ON),
+            SQL_ASYNC_ENABLE_ON
+        );
+        assert!(!attributes.async_enabled(SQL_ASYNC_ENABLE_OFF));
+        assert!(attributes.async_enabled(SQL_ASYNC_ENABLE_ON));
+
+        for value in [SQL_ASYNC_ENABLE_OFF, SQL_ASYNC_ENABLE_ON] {
+            assert_eq!(
+                set(&attributes, SQL_ATTR_ASYNC_ENABLE, value, false),
+                Ok(AttributeSet::Applied)
+            );
+            assert_eq!(attributes.async_enable_override(), Some(value));
+            assert_eq!(
+                attributes.effective_async_enable(SQL_ASYNC_ENABLE_OFF),
+                value
+            );
+            assert_eq!(
+                attributes.effective_async_enable(SQL_ASYNC_ENABLE_ON),
+                value
+            );
+        }
+        for invalid in [2, -1, 100] {
+            assert!(matches!(
+                set(&attributes, SQL_ATTR_ASYNC_ENABLE, invalid, false),
+                Err(AttributeError::InvalidValue(_))
+            ));
+            // The rejected value leaves the previous override in place.
+            assert_eq!(
+                attributes.async_enable_override(),
+                Some(SQL_ASYNC_ENABLE_ON)
+            );
+        }
+    }
+
+    #[test]
+    fn connection_async_enable_defaults_off_and_round_trips() {
+        let attributes = ConnectionAttributes::new();
+        assert_eq!(attributes.async_enable(), SQL_ASYNC_ENABLE_OFF);
+        attributes.set_async_enable(SQL_ASYNC_ENABLE_ON);
+        assert_eq!(attributes.async_enable(), SQL_ASYNC_ENABLE_ON);
+        attributes.set_async_enable(SQL_ASYNC_ENABLE_OFF);
+        assert_eq!(attributes.async_enable(), SQL_ASYNC_ENABLE_OFF);
     }
 
     #[test]
@@ -1216,10 +1369,8 @@ mod tests {
         // to the sidecar.
         for attribute in [
             SQL_ATTR_NOSCAN,
-            SQL_ATTR_ASYNC_ENABLE,
             SQL_ATTR_ENABLE_AUTO_IPD,
             SQL_ATTR_METADATA_ID,
-            SQL_ATTR_MAX_LENGTH,
             SQL_ATTR_SIMULATE_CURSOR,
         ] {
             assert!(!StatementAttributes::owns(attribute), "{attribute}");
@@ -1234,6 +1385,8 @@ mod tests {
         }
         for attribute in [
             SQL_ATTR_MAX_ROWS,
+            SQL_ATTR_MAX_LENGTH,
+            SQL_ATTR_ASYNC_ENABLE,
             SQL_ATTR_KEYSET_SIZE,
             SQL_ATTR_QUERY_TIMEOUT,
             SQL_ATTR_RETRIEVE_DATA,

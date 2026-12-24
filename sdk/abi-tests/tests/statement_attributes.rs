@@ -50,6 +50,12 @@ fn attributes_through_the_dll() {
     let free_stmt: Symbol<'_, FreeStmtFn> =
         unsafe { library.get(b"SQLFreeStmt\0") }.expect("SQLFreeStmt");
     let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let get_data: Symbol<'_, GetDataFn> =
+        unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
+    let bind_col: Symbol<'_, BindColFn> =
+        unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+    let get_info: Symbol<'_, GetInfoFn> =
+        unsafe { library.get(b"SQLGetInfo\0") }.expect("SQLGetInfo");
     let set_stmt_attr: Symbol<'_, SetAttrFn> =
         unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
     let get_stmt_attr: Symbol<'_, GetAttrFn> =
@@ -250,6 +256,216 @@ fn attributes_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(query_timeout, 0, "0 is stored and reads back");
+
+        // SQL_ASYNC_MODE is host-owned, 4 bytes, and sends no get_info frame.
+        let info_before = attribute_frames("request get_info");
+        let mut async_mode: u32 = u32::MAX;
+        let mut info_length: i16 = -1;
+        assert_eq!(
+            get_info(
+                dbc,
+                SQL_ASYNC_MODE,
+                std::ptr::addr_of_mut!(async_mode).cast(),
+                4,
+                &mut info_length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(async_mode, SQL_AM_STATEMENT);
+        assert_eq!(info_length, 4);
+        assert_eq!(attribute_frames("request get_info"), info_before);
+
+        // SQL_ATTR_ASYNC_ENABLE is host-owned at statement and connection
+        // scope: 4-byte OFF/ON round-trip, HY024 on other values, effective
+        // connection inheritance/override, and no attribute frames.
+        let set_before = attribute_frames("request set_attribute");
+        let get_before = attribute_frames("request get_attribute");
+        let mut async_enable: u32 = u32::MAX;
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_ASYNC_ENABLE,
+                std::ptr::addr_of_mut!(async_enable).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(async_enable, SQL_ASYNC_ENABLE_OFF as u32);
+        assert_eq!(
+            set_connect_attr(
+                dbc,
+                SQL_ATTR_ASYNC_ENABLE,
+                SQL_ASYNC_ENABLE_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        async_enable = 0;
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_ASYNC_ENABLE,
+                std::ptr::addr_of_mut!(async_enable).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            async_enable, SQL_ASYNC_ENABLE_ON as u32,
+            "a statement without an override inherits the connection value"
+        );
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_ASYNC_ENABLE,
+                SQL_ASYNC_ENABLE_OFF as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        async_enable = u32::MAX;
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_ASYNC_ENABLE,
+                std::ptr::addr_of_mut!(async_enable).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(async_enable, SQL_ASYNC_ENABLE_OFF as u32);
+        assert_eq!(
+            set_connect_attr(
+                dbc,
+                SQL_ATTR_ASYNC_ENABLE,
+                SQL_ASYNC_ENABLE_OFF as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        for invalid in [2usize, usize::MAX] {
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ASYNC_ENABLE, invalid as *mut c_void, 0),
+                SQL_ERROR
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                *b"HY024"
+            );
+        }
+        assert_eq!(attribute_frames("request set_attribute"), set_before);
+        assert_eq!(attribute_frames("request get_attribute"), get_before);
+
+        // SQL_ATTR_MAX_LENGTH is host-owned, reads back at SQLULEN width, and
+        // applies to the first SQLGetData and to bound fetches.
+        let mut max_length: u64 = u64::MAX;
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_MAX_LENGTH,
+                std::ptr::addr_of_mut!(max_length).cast(),
+                std::mem::size_of::<u64>() as i32,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(max_length, 0);
+        let set_before = attribute_frames("request set_attribute");
+        let get_before = attribute_frames("request get_attribute");
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_MAX_LENGTH,
+                5_000_000_000usize as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        let mut max_length_width = [0xAAu8; 8];
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_MAX_LENGTH,
+                max_length_width.as_mut_ptr().cast(),
+                std::mem::size_of::<SQLULEN>() as i32,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(u64::from_ne_bytes(max_length_width), 5_000_000_000);
+        assert_eq!(attribute_frames("request set_attribute"), set_before);
+        assert_eq!(attribute_frames("request get_attribute"), get_before);
+        assert_eq!(
+            set_connect_attr(dbc, SQL_ATTR_MAX_LENGTH, 3usize as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY092"
+        );
+        assert_eq!(
+            get_connect_attr(
+                dbc,
+                SQL_ATTR_MAX_LENGTH,
+                std::ptr::addr_of_mut!(async_enable).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY092"
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_MAX_LENGTH, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        let mut name_query = b"select name from customers order by customer_id\0".to_vec();
+        assert_eq!(exec_direct(stmt, name_query.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        let mut data = [0xAAu8; 16];
+        let mut indicator: isize = 0;
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                data.as_mut_ptr().cast(),
+                data.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(indicator, 3);
+        assert_eq!(&data[..4], b"Ali\0");
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut bound = [0xAAu8; 16];
+        let mut bound_indicator: isize = 0;
+        assert_eq!(
+            bind_col(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                bound.as_mut_ptr().cast(),
+                bound.len() as isize,
+                &mut bound_indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(exec_direct(stmt, name_query.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(bound_indicator, 3);
+        assert_eq!(&bound[..4], b"Ali\0");
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(free_stmt(stmt, SQL_UNBIND), SQL_SUCCESS);
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_MAX_LENGTH, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
 
         // The forwarded attributes round-trip through the sidecar policy
         // (ADR 0012 decision 3).
@@ -956,6 +1172,270 @@ fn attributes_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
+}
+
+/// Statement-level asynchronous execution through the real DLL: the
+/// `SQLCompleteAsync` export, polling, the in-flight `HY010` gate, and
+/// out-of-band `SQLCancel` against the mock's `async-hold-exec-direct` mode.
+#[test]
+fn async_execution_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let report = temp.path().join("report.log");
+    let release_file = temp.path().join("async-release");
+    let env_guard = EnvGuard::new();
+    env_guard.set("MOCK_SIDECAR_MODE", "async-hold-exec-direct");
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
+    env_guard.set(
+        "MOCK_SIDECAR_ASYNC_RELEASE",
+        release_file.to_str().expect("UTF-8 release path"),
+    );
+
+    let library = library();
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let free_stmt: Symbol<'_, FreeStmtFn> =
+        unsafe { library.get(b"SQLFreeStmt\0") }.expect("SQLFreeStmt");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+    let get_functions: Symbol<'_, GetFunctionsFn> =
+        unsafe { library.get(b"SQLGetFunctions\0") }.expect("SQLGetFunctions");
+    let get_connect_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetConnectAttr\0") }.expect("SQLGetConnectAttr");
+    let cancel: Symbol<'_, CancelFn> = unsafe { library.get(b"SQLCancel\0") }.expect("SQLCancel");
+    let complete_async: Symbol<'_, CompleteAsyncFn> =
+        unsafe { library.get(b"SQLCompleteAsync\0") }.expect("SQLCompleteAsync");
+
+    let report_count = |line: &str| -> usize {
+        std::fs::read_to_string(&report)
+            .unwrap_or_default()
+            .lines()
+            .filter(|candidate| *candidate == line)
+            .count()
+    };
+    let wait_for_count = |line: &str, count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if report_count(line) >= count {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!(
+            "mock never reported {line:?} {count} times:\n{}",
+            std::fs::read_to_string(&report).unwrap_or_default()
+        );
+    };
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut other_stmt: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut other_stmt), SQL_SUCCESS);
+
+        // SQLGetFunctions reports SQLCompleteAsync (1551) supported, and the
+        // export is callable.
+        let mut supported: u16 = 0;
+        assert_eq!(
+            get_functions(dbc, SQL_API_SQLCOMPLETEASYNC, &mut supported),
+            SQL_SUCCESS
+        );
+        assert_eq!(supported, SQL_TRUE);
+
+        let mut async_code: SqlReturn = -99;
+        // A null AsyncRetCodePtr is SQL_ERROR with no diagnostic; async OFF is
+        // SQL_ERROR; a valid DBC handle is SQL_ERROR.
+        assert_eq!(
+            complete_async(SQL_HANDLE_STMT, stmt, std::ptr::null_mut()),
+            SQL_ERROR
+        );
+        assert_eq!(
+            complete_async(SQL_HANDLE_STMT, stmt, &mut async_code),
+            SQL_ERROR
+        );
+        assert_eq!(
+            complete_async(SQL_HANDLE_DBC, dbc, &mut async_code),
+            SQL_ERROR
+        );
+        assert_eq!(
+            complete_async(SQL_HANDLE_ENV, env, &mut async_code),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            complete_async(SQL_HANDLE_STMT, other_stmt, &mut async_code),
+            SQL_ERROR
+        );
+
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_ASYNC_ENABLE,
+                SQL_ASYNC_ENABLE_ON as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            complete_async(SQL_HANDLE_STMT, stmt, &mut async_code),
+            SQL_NO_DATA
+        );
+
+        let mut query = b"select 1\0".to_vec();
+        assert_eq!(
+            exec_direct(stmt, query.as_mut_ptr(), -3),
+            SQL_STILL_EXECUTING
+        );
+        wait_for_count("async-hold entered exec_direct", 1);
+
+        // Allowed calls keep working while the operation is in flight.
+        assert_eq!(
+            complete_async(SQL_HANDLE_STMT, stmt, &mut async_code),
+            SQL_SUCCESS
+        );
+        assert_eq!(async_code, SQL_STILL_EXECUTING);
+        assert_ne!(
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            SQL_ERROR,
+            "SQLGetDiagRec is allowed while the operation is in flight"
+        );
+        // Another call on the in-flight connection is HY010.
+        assert_eq!(exec_direct(other_stmt, query.as_mut_ptr(), -3), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, other_stmt),
+            *b"HY010"
+        );
+        assert_eq!(fetch(stmt), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+        // A forwarded connection attribute would need the occupied data slot.
+        let mut access_mode: u32 = 0;
+        let mut length: i32 = 0;
+        assert_eq!(
+            get_connect_attr(
+                dbc,
+                SQL_ATTR_ACCESS_MODE,
+                (&mut access_mode as *mut u32).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY010"
+        );
+
+        // Release the hold and complete through SQLCompleteAsync.
+        std::fs::write(&release_file, b"release").expect("write release");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let final_code = loop {
+            let rc = complete_async(SQL_HANDLE_STMT, stmt, &mut async_code);
+            assert_eq!(rc, SQL_SUCCESS, "SQLCompleteAsync return");
+            if async_code != SQL_STILL_EXECUTING {
+                break async_code;
+            }
+            assert!(Instant::now() < deadline, "async exec did not complete");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            final_code,
+            SQL_SUCCESS,
+            "async exec completed with {final_code}; diag return {:?}",
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_STMT, stmt)
+        );
+        assert_eq!(
+            complete_async(SQL_HANDLE_STMT, stmt, &mut async_code),
+            SQL_NO_DATA
+        );
+        drop(std::fs::remove_file(&release_file));
+        assert_eq!(free_stmt(stmt, SQL_CLOSE), SQL_SUCCESS);
+
+        // A cancel during the hold completes the original operation with
+        // SQL_ERROR/HY008 while the session stays usable.
+        assert_eq!(
+            exec_direct(stmt, query.as_mut_ptr(), -3),
+            SQL_STILL_EXECUTING
+        );
+        wait_for_count("async-hold entered exec_direct", 2);
+        assert_eq!(cancel(stmt), SQL_SUCCESS);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let cancelled_code = loop {
+            let rc = complete_async(SQL_HANDLE_STMT, stmt, &mut async_code);
+            assert_eq!(rc, SQL_SUCCESS, "cancelled SQLCompleteAsync return");
+            if async_code != SQL_STILL_EXECUTING {
+                break async_code;
+            }
+            assert!(Instant::now() < deadline, "cancel did not complete");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(cancelled_code, SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY008"
+        );
+
+        assert_eq!(free(SQL_HANDLE_STMT, other_stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    env_guard.remove("MOCK_SIDECAR_MODE");
+    env_guard.remove("MOCK_SIDECAR_REPORT");
+    env_guard.remove("MOCK_SIDECAR_ASYNC_RELEASE");
 }
 
 /// `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC` accept an explicitly

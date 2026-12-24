@@ -89,6 +89,7 @@ pub(crate) fn traced_handle(
     body: impl FnOnce() -> SQLRETURN,
     format_args: impl FnOnce() -> String,
 ) -> SQLRETURN {
+    let _function = crate::odbc::async_exec::enter_function(function);
     let Some(kind) = handle_kind(handle_type) else {
         return body();
     };
@@ -753,7 +754,7 @@ mod tests {
             .collect();
         assert_eq!(
             symbols.len(),
-            95,
+            96,
             "the exported symbol list is the contract"
         );
 

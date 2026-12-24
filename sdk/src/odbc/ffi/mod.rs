@@ -18,6 +18,7 @@ mod allocation;
 mod cancel;
 mod catalog;
 mod common;
+mod complete_async;
 mod connection;
 mod diagnostics;
 mod env;
@@ -35,6 +36,7 @@ pub use allocation::{SQLAllocHandle, SQLFreeHandle};
 #[allow(unused_imports)]
 pub(crate) use cancel::cancel_sql_state;
 pub use cancel::{SQLCancel, SQLCancelHandle};
+pub use complete_async::SQLCompleteAsync;
 pub use connection::{
     SQLAllocConnect, SQLBrowseConnect, SQLBrowseConnectW, SQLConnect, SQLConnectW, SQLDisconnect,
     SQLDriverConnect, SQLDriverConnectW, SQLEndTran, SQLFreeConnect, SQLGetConnectAttr,

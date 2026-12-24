@@ -235,11 +235,22 @@ fn connection_attributes() {
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "serializable isolation");
-    assert_eq!(
-        set_attribute(dbc, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON),
-        SQL_ERROR
+    // SQL_ATTR_MAX_LENGTH is statement-scoped only: at connection scope it is
+    // an invalid attribute identifier.
+    assert_eq!(set_attribute(dbc, SQL_ATTR_MAX_LENGTH, 10), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "HY092",
+        "max length at connection scope",
     );
-    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "asynchronous execution");
+    assert_eq!(get_uinteger(dbc, SQL_ATTR_MAX_LENGTH).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "HY092",
+        "max length get at connection scope",
+    );
     assert_eq!(set_attribute(dbc, 9999, 0), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY092", "unknown attribute");
     assert_eq!(get_uinteger(dbc, 9999).0, SQL_ERROR);
@@ -418,14 +429,27 @@ fn connection_attributes_forwarded_policy() {
         (SQL_SUCCESS, SQL_TXN_READ_COMMITTED as SQLUINTEGER)
     );
 
-    // Async enable and disconnect behavior accept only their default value.
+    // Async enable is host-owned: OFF/ON round-trip, any other value is HY024
+    // and leaves the stored value unchanged; disconnect behavior accepts only
+    // its default value.
     assert_eq!(
         set_attribute(dbc, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON),
-        SQL_ERROR
+        SQL_SUCCESS
     );
-    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "async on");
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_ON as SQLUINTEGER)
+    );
     assert_eq!(set_attribute(dbc, SQL_ATTR_ASYNC_ENABLE, 2), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY024", "invalid async enable");
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_ON as SQLUINTEGER)
+    );
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_OFF),
+        SQL_SUCCESS
+    );
     assert_eq!(
         get_uinteger(dbc, SQL_ATTR_ASYNC_ENABLE),
         (SQL_SUCCESS, SQL_ASYNC_ENABLE_OFF as SQLUINTEGER)

@@ -14,7 +14,10 @@ use crate::odbc::convert::TargetData;
 use crate::odbc::convert::interval::IntervalPrecision;
 use crate::odbc::convert::text::ansi_part_boundary;
 use crate::odbc::convert::to_c::convert_with_interval_precision;
-use crate::odbc::convert::types::CType;
+use crate::odbc::convert::types::{
+    CType, SQL_BINARY, SQL_CHAR, SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_VARBINARY, SQL_VARCHAR,
+    SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
+};
 use crate::odbc::convert::{
     Conversion, SQL_STATE_FRACTIONAL_TRUNCATION, SqlValue, convert, value_from_cell,
 };
@@ -53,6 +56,10 @@ pub struct ReadState {
     pub length_independent: bool,
     /// The cached value's unit width in bytes: 1 for ANSI, 2 for UTF-16LE.
     pub unit: usize,
+    /// The `SQL_ATTR_MAX_LENGTH` cap selected on the first read of this
+    /// column, when the source is character or binary. `None` means the
+    /// source is not capped; `Some(0)` means the first read was uncapped.
+    pub source_cap: Option<usize>,
 }
 
 impl ReadState {
@@ -69,7 +76,69 @@ impl ReadState {
             validated_buffer_length: 0,
             length_independent: false,
             unit: 0,
+            source_cap: None,
         }
+    }
+}
+
+/// Whether `type_code` names a character (`Some(true)`) or binary
+/// (`Some(false)`) source column that `SQL_ATTR_MAX_LENGTH` truncates.
+fn max_length_source_kind(type_code: i32) -> Option<bool> {
+    let code = i16::try_from(type_code).ok()?;
+    match code {
+        SQL_CHAR | SQL_VARCHAR | SQL_LONGVARCHAR | SQL_WCHAR | SQL_WVARCHAR | SQL_WLONGVARCHAR => {
+            Some(true)
+        }
+        SQL_BINARY | SQL_VARBINARY | SQL_LONGVARBINARY => Some(false),
+        _ => None,
+    }
+}
+
+/// The effective source cap for one read: the first read's recorded cap is
+/// reused for later target changes, otherwise the current attribute applies.
+fn source_cap_for(
+    read_state: Option<&ReadState>,
+    column: usize,
+    type_code: i32,
+    max_length: usize,
+) -> Option<usize> {
+    max_length_source_kind(type_code)?;
+    let prior_cap = read_state
+        .filter(|state| state.column == column)
+        .and_then(|state| state.source_cap);
+    Some(prior_cap.unwrap_or(max_length))
+}
+
+/// Apply a `SQL_ATTR_MAX_LENGTH` source-byte cap before conversion. Returns
+/// the possibly truncated value and the cap when truncation happened.
+fn apply_max_length(
+    value: SqlValue,
+    type_code: i32,
+    max_length: usize,
+) -> (SqlValue, Option<usize>) {
+    if max_length == 0 {
+        return (value, None);
+    }
+    match (max_length_source_kind(type_code), value) {
+        (Some(true), SqlValue::Text(text)) => {
+            if text.len() <= max_length {
+                return (SqlValue::Text(text), None);
+            }
+            let mut end = max_length;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            let truncated = text[..end].to_owned();
+            (SqlValue::Text(truncated), Some(max_length))
+        }
+        (Some(false), SqlValue::Binary(mut bytes)) => {
+            if bytes.len() <= max_length {
+                return (SqlValue::Binary(bytes), None);
+            }
+            bytes.truncate(max_length);
+            (SqlValue::Binary(bytes), Some(max_length))
+        }
+        (_, value) => (value, None),
     }
 }
 
@@ -1032,7 +1101,8 @@ impl ResultSet {
     /// `target_value` must be writable for the bytes the chosen C target writes
     /// (the C type's size for fixed targets, `buffer_length` for character
     /// targets), and `length_or_indicator` must be null or writable.
-    pub(crate) unsafe fn get_data(
+    #[cfg(test)]
+    pub(crate) unsafe fn get_data_defaults(
         &mut self,
         diags: &DiagSink,
         column_number: SQLUSMALLINT,
@@ -1043,7 +1113,7 @@ impl ResultSet {
     ) -> SQLRETURN {
         // SAFETY: forwarded from the caller with the same buffer contract.
         unsafe {
-            self.get_data_with_interval_precision(
+            self.get_data(
                 diags,
                 column_number,
                 ParameterReadTarget {
@@ -1053,6 +1123,7 @@ impl ResultSet {
                     length_or_indicator,
                 },
                 IntervalPrecision::default(),
+                0,
             )
         }
     }
@@ -1061,13 +1132,14 @@ impl ResultSet {
     ///
     /// # Safety
     ///
-    /// Same buffer contract as [`Self::get_data`].
-    pub(crate) unsafe fn get_data_with_interval_precision(
+    /// Same buffer contract as the `SQLGetData` entrypoint.
+    pub(crate) unsafe fn get_data(
         &mut self,
         diags: &DiagSink,
         column_number: SQLUSMALLINT,
         target: ParameterReadTarget,
         interval_precision: IntervalPrecision,
+        max_length: usize,
     ) -> SQLRETURN {
         let ParameterReadTarget {
             target_type,
@@ -1075,22 +1147,9 @@ impl ResultSet {
             buffer_length,
             length_or_indicator,
         } = target;
-        let Some(row) = self.cursor.current_row() else {
-            diags.set(
-                SqlState::InvalidCursorState,
-                0,
-                "Invalid cursor state: SQLFetch has not positioned the cursor on a row",
-            );
+        let Some(row) = self.current_row_for_get_data(diags) else {
             return SQL_ERROR;
         };
-        if !self.cursor.current_is_valid() || self.cursor.current_deleted() {
-            diags.set(
-                SqlState::InvalidCursorPosition,
-                0,
-                "Invalid cursor position: the positioned row was deleted or could not be fetched",
-            );
-            return SQL_ERROR;
-        }
 
         let column = usize::from(column_number);
         if column == 0 {
@@ -1168,7 +1227,18 @@ impl ResultSet {
             return self.get_data_null(diags, column, target_type, length_or_indicator);
         }
 
-        let conversion = match convert_with_interval_precision(
+        // The cap is chosen on the first read of the column and reused for
+        // later target changes so a changed attribute never re-truncates.
+        let source_cap = source_cap_for(
+            self.cursor.read_state.as_ref(),
+            column - 1,
+            column_metadata.type_code,
+            max_length,
+        );
+        let (value, truncated_cap) =
+            apply_max_length(value, column_metadata.type_code, source_cap.unwrap_or(0));
+
+        let mut conversion = match convert_with_interval_precision(
             &value,
             column_metadata,
             target_type,
@@ -1181,15 +1251,22 @@ impl ResultSet {
                 return SQL_ERROR;
             }
         };
+        if truncated_cap.is_some() {
+            conversion.warning = None;
+        }
 
         if fresh {
-            self.cursor.read_state = Some(ReadState::new(column - 1, target_type));
+            let mut state = ReadState::new(column - 1, target_type);
+            state.source_cap = source_cap;
+            self.cursor.read_state = Some(state);
+        } else if let Some(state) = self.cursor.read_state.as_mut() {
+            state.source_cap = source_cap;
         }
 
         // SAFETY: forwarded from the caller; the target buffer contract is the
         // same as the full path.
-        unsafe {
-            write_get_data_conversion(
+        let result = unsafe {
+            write_get_data_conversion_inner(
                 &mut self.cursor.read_state,
                 diags,
                 target_value,
@@ -1198,7 +1275,12 @@ impl ResultSet {
                 fresh,
                 conversion,
             )
+        };
+        if let Some(cap) = truncated_cap {
+            // SAFETY: the caller supplies a writable SQLLEN when non-null.
+            unsafe { write_indicator_override(length_or_indicator, cap as SQLLEN) };
         }
+        result
     }
 
     /// Answer a `SQLGetData` read of a NULL cell, consuming the column.
@@ -1228,6 +1310,28 @@ impl ResultSet {
             ..ReadState::new(column - 1, target_type)
         });
         SQL_SUCCESS
+    }
+
+    /// The positioned row for a `SQLGetData` read, or a diagnostic when the
+    /// cursor is unpositioned or the row was deleted or could not be fetched.
+    fn current_row_for_get_data(&self, diags: &DiagSink) -> Option<&Row> {
+        let Some(row) = self.cursor.current_row() else {
+            diags.set(
+                SqlState::InvalidCursorState,
+                0,
+                "Invalid cursor state: SQLFetch has not positioned the cursor on a row",
+            );
+            return None;
+        };
+        if !self.cursor.current_is_valid() || self.cursor.current_deleted() {
+            diags.set(
+                SqlState::InvalidCursorPosition,
+                0,
+                "Invalid cursor position: the positioned row was deleted or could not be fetched",
+            );
+            return None;
+        }
+        Some(row)
     }
 
     /// Validate the column, C target, buffer length, and target pointer of one
@@ -1391,7 +1495,7 @@ impl ResultSet {
         // SAFETY: forwarded from the caller; the target buffer contract is the
         // same as the full path.
         unsafe {
-            write_get_data_conversion(
+            write_get_data_conversion_inner(
                 read_state,
                 diags,
                 target_value,
@@ -1584,6 +1688,7 @@ impl ResultSet {
         bindings: &[(usize, ColumnBinding)],
         bookmark: Option<ColumnBinding>,
         layout: BoundRowLayout,
+        max_length: usize,
     ) -> BoundRow {
         let mut outcome = RowOutcome::Success;
         // Column 0 is written first when it is bound. A forward-only row has no
@@ -1598,7 +1703,9 @@ impl ResultSet {
         for (column_number, binding) in bindings {
             // SAFETY: forwarded from the caller; each binding's target buffer
             // and indicator are the application's SQLBindCol contract.
-            match unsafe { self.write_bound_column(diags, row, *column_number, binding, layout) } {
+            match unsafe {
+                self.write_bound_column(diags, row, *column_number, binding, layout, max_length)
+            } {
                 Ok(column_outcome) => {
                     if column_outcome == RowOutcome::SuccessWithInfo {
                         outcome = RowOutcome::SuccessWithInfo;
@@ -1756,6 +1863,7 @@ impl ResultSet {
         column_number: usize,
         binding: &ColumnBinding,
         layout: BoundRowLayout,
+        max_length: usize,
     ) -> Result<RowOutcome, BoundRow> {
         if column_number == 0 || column_number > self.result.columns.len() {
             diags.set(
@@ -1835,13 +1943,18 @@ impl ResultSet {
             return Ok(RowOutcome::Success);
         }
 
-        let conversion = match convert(&value, column, binding.target_type, binding.buffer_length) {
-            Ok(conversion) => conversion,
-            Err(error) => {
-                diags.push(Severity::Error, error.sql_state, 0, error.message);
-                return Err(BoundRow::Row(RowOutcome::Error));
-            }
-        };
+        let (value, truncated_cap) = apply_max_length(value, column.type_code, max_length);
+        let mut conversion =
+            match convert(&value, column, binding.target_type, binding.buffer_length) {
+                Ok(conversion) => conversion,
+                Err(error) => {
+                    diags.push(Severity::Error, error.sql_state, 0, error.message);
+                    return Err(BoundRow::Row(RowOutcome::Error));
+                }
+            };
+        if truncated_cap.is_some() {
+            conversion.warning = None;
+        }
 
         // An indicator-only binding has a null target address; the write path
         // skips the data buffer. Otherwise the target address is non-null and
@@ -1857,6 +1970,7 @@ impl ResultSet {
                 indicator,
                 octet_length,
                 conversion,
+                truncated_cap.map(|cap| cap as SQLLEN),
             )
         })
     }
@@ -1889,9 +2003,11 @@ unsafe fn write_bound_conversion(
     indicator: usize,
     octet_length: usize,
     conversion: Conversion,
+    indicator_override: Option<SQLLEN>,
 ) -> RowOutcome {
     let mut outcome = RowOutcome::Success;
     let indicator_only = binding.is_indicator_only();
+    let reported = |len: usize| indicator_override.unwrap_or(len as SQLLEN);
     match conversion.data {
         TargetData::Fixed(bytes) => {
             if !indicator_only {
@@ -1905,7 +2021,7 @@ unsafe fn write_bound_conversion(
                 // SAFETY: as above, for the writable length cells. A bind
                 // offset may leave them unaligned.
                 unsafe {
-                    write_bound_lengths(indicator, octet_length, bytes.len() as SQLLEN, false)
+                    write_bound_lengths(indicator, octet_length, reported(bytes.len()), false)
                 };
             }
             if let Some(warning) = conversion.warning {
@@ -1919,7 +2035,7 @@ unsafe fn write_bound_conversion(
                     // SAFETY: as above, for the writable length cells. A bind
                     // offset may leave them unaligned.
                     unsafe {
-                        write_bound_lengths(indicator, octet_length, bytes.len() as SQLLEN, false)
+                        write_bound_lengths(indicator, octet_length, reported(bytes.len()), false)
                     };
                 }
                 if let Some(warning) = conversion.warning {
@@ -1940,7 +2056,7 @@ unsafe fn write_bound_conversion(
                     // SAFETY: as above, for the writable length cells. A bind
                     // offset may leave them unaligned.
                     unsafe {
-                        write_bound_lengths(indicator, octet_length, bytes.len() as SQLLEN, false)
+                        write_bound_lengths(indicator, octet_length, reported(bytes.len()), false)
                     };
                 }
                 if let Some(warning) = conversion.warning {
@@ -1960,7 +2076,7 @@ unsafe fn write_bound_conversion(
                     // SAFETY: as above, for the writable length cells. A bind
                     // offset may leave them unaligned.
                     unsafe {
-                        write_bound_lengths(indicator, octet_length, encoded.len() as SQLLEN, false)
+                        write_bound_lengths(indicator, octet_length, reported(encoded.len()), false)
                     };
                 }
             } else {
@@ -1974,6 +2090,7 @@ unsafe fn write_bound_conversion(
                         octet_length,
                         &encoded,
                         1,
+                        indicator_override,
                     )
                 };
                 if truncated {
@@ -1992,7 +2109,7 @@ unsafe fn write_bound_conversion(
                     // SAFETY: as above, for the writable length cells. A bind
                     // offset may leave them unaligned.
                     unsafe {
-                        write_bound_lengths(indicator, octet_length, bytes.len() as SQLLEN, false)
+                        write_bound_lengths(indicator, octet_length, reported(bytes.len()), false)
                     };
                 }
             } else {
@@ -2005,6 +2122,7 @@ unsafe fn write_bound_conversion(
                         octet_length,
                         &bytes,
                         2,
+                        indicator_override,
                     )
                 };
                 if truncated {
@@ -2267,6 +2385,7 @@ unsafe fn write_bound_character(
     octet_length: usize,
     encoded: &[u8],
     unit: usize,
+    indicator_override: Option<SQLLEN>,
 ) -> bool {
     let capacity_units = if buffer_length >= unit as SQLLEN {
         (buffer_length as usize / unit) - 1
@@ -2291,7 +2410,14 @@ unsafe fn write_bound_character(
     if indicator != 0 || octet_length != 0 {
         // SAFETY: as above, for the writable length cells. A bind offset may
         // leave them unaligned.
-        unsafe { write_bound_lengths(indicator, octet_length, encoded.len() as SQLLEN, false) };
+        unsafe {
+            write_bound_lengths(
+                indicator,
+                octet_length,
+                indicator_override.unwrap_or(encoded.len() as SQLLEN),
+                false,
+            )
+        };
     }
 
     copied < encoded.len() || buffer_length < unit as SQLLEN
@@ -2304,7 +2430,26 @@ unsafe fn write_bound_character(
 /// `target_value` must be writable for the bytes the chosen C target writes
 /// (the C type's size for fixed targets, `buffer_length` for character
 /// targets), and `length_or_indicator` must be null or writable.
-unsafe fn write_get_data_conversion(
+/// Replace a `SQLGetData` indicator with an attribute- or cap-driven value.
+///
+/// # Safety
+///
+/// `length_or_indicator` must be null or writable as a `SQLLEN`.
+unsafe fn write_indicator_override(length_or_indicator: *mut SQLLEN, value: SQLLEN) {
+    if !length_or_indicator.is_null() {
+        // SAFETY: the caller supplies a writable SQLLEN when non-null.
+        unsafe { *length_or_indicator = value };
+    }
+}
+
+/// Write a converted `SQLGetData` value into the application's target.
+///
+/// # Safety
+///
+/// `target_value` must be writable for the bytes the chosen C target writes
+/// (the C type's size for fixed targets, `buffer_length` for character
+/// targets), and `length_or_indicator` must be null or writable.
+unsafe fn write_get_data_conversion_inner(
     read_state: &mut Option<ReadState>,
     diags: &DiagSink,
     target_value: SQLPOINTER,
@@ -2787,6 +2932,7 @@ mod tests {
             validated_buffer_length: 0,
             length_independent: false,
             unit: 0,
+            source_cap: None,
         }
     }
 
@@ -2880,6 +3026,7 @@ mod tests {
                     offset,
                     row_index: 0,
                 },
+                0,
             )
         } {
             BoundRow::Row(RowOutcome::Success) => SQL_SUCCESS,
@@ -3729,7 +3876,7 @@ mod tests {
         // SAFETY: the fixed target is writable for its C type's size and the
         // indicator is a live SQLLEN.
         let return_code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_SLONG,
@@ -3743,7 +3890,7 @@ mod tests {
 
         // SAFETY: as above; the repeated read returns before writing.
         let return_code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_SLONG,
@@ -3759,7 +3906,7 @@ mod tests {
         let mut text = [0xFFu8; 8];
         // SAFETY: the character target holds 8 bytes and the indicator is live.
         let return_code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_CHAR,
@@ -3795,7 +3942,7 @@ mod tests {
         // SAFETY: the character target holds 8 bytes; the indicator pointer is
         // intentionally null, which the reference rejects for NULL data.
         let return_code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_CHAR,
@@ -3813,7 +3960,7 @@ mod tests {
         let mut indicator: SQLLEN = 0;
         // SAFETY: the character target and indicator are live.
         let return_code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_CHAR,
@@ -3834,7 +3981,7 @@ mod tests {
 
         // SAFETY: the character target and indicator are live.
         let return_code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_CHAR,
@@ -3849,7 +3996,7 @@ mod tests {
         // indicator is SQL_NO_DATA rather than 22002.
         // SAFETY: the target is writable; the indicator is intentionally null.
         let return_code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_CHAR,
@@ -3870,7 +4017,7 @@ mod tests {
             // SAFETY: the target pointer is intentionally null; the driver
             // rejects it before writing.
             let return_code = unsafe {
-                result_set.get_data(
+                result_set.get_data_defaults(
                     &diags,
                     1,
                     SQL_C_CHAR,
@@ -3898,7 +4045,7 @@ mod tests {
         let diags = DiagSink::new();
         // SAFETY: the target holds 8 bytes and the indicator is live.
         let return_code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_WCHAR,
@@ -3916,7 +4063,7 @@ mod tests {
         let diags = DiagSink::new();
         // SAFETY: as above.
         let return_code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_WCHAR,
@@ -3933,7 +4080,7 @@ mod tests {
         let diags = DiagSink::new();
         // SAFETY: as above.
         let return_code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_WCHAR,
@@ -3961,7 +4108,7 @@ mod tests {
         let diags = DiagSink::new();
         // SAFETY: the target holds 4 bytes and the indicator is live.
         let return_code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_WCHAR,
@@ -3980,7 +4127,7 @@ mod tests {
         let diags = DiagSink::new();
         // SAFETY: the target holds 6 bytes and the indicator is live.
         let return_code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_WCHAR,
@@ -4458,7 +4605,7 @@ mod tests {
         // SAFETY: the buffer holds `buffer_length` bytes and the indicator is a
         // live SQLLEN.
         let return_code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 diags,
                 1,
                 SQL_C_CHAR,
@@ -4619,7 +4766,7 @@ mod tests {
         // SAFETY: the fixed target is writable for its C type's size and the
         // indicator is a live SQLLEN.
         let code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_SLONG,
@@ -4637,7 +4784,7 @@ mod tests {
 
         // SAFETY: as above; the consumed path returns before writing.
         let code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_SLONG,
@@ -4672,7 +4819,7 @@ mod tests {
         // SAFETY: the fixed target is writable for its C type's size and the
         // indicator is a live SQLLEN.
         let code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_SLONG,
@@ -4689,7 +4836,7 @@ mod tests {
 
         // SAFETY: as above; the consumed path returns before writing.
         let code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_SLONG,

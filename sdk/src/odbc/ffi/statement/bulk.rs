@@ -718,6 +718,7 @@ fn write_fetched_row(
                     offset: bind_offset,
                     row_index: element_index,
                 },
+                stmt.attributes().max_length(),
             )
         }
     };

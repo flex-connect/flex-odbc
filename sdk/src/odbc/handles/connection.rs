@@ -231,6 +231,18 @@ impl Connection {
         })
     }
 
+    /// Whether any live statement on this connection has an asynchronous
+    /// operation in flight.
+    pub(crate) fn has_async_in_flight(&self) -> bool {
+        let statements: Vec<Weak<Statement>> =
+            self.statements.lock_recover().values().cloned().collect();
+        statements.into_iter().any(|weak| {
+            weak.upgrade().is_some_and(|stmt| {
+                super::is_live(stmt.handle().get()) && stmt.has_async_in_flight()
+            })
+        })
+    }
+
     /// The bound session's unimplemented functions.
     #[cfg(test)]
     pub(crate) fn unimplemented_functions(&self) -> Vec<String> {

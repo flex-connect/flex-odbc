@@ -139,6 +139,30 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
     }
 }
 
+/// Whether resolving `info_type` on this connection would send a sidecar
+/// `get_info` request. Used by the asynchronous in-flight gate so host-local
+/// values remain callable while the data round-trip slot is occupied.
+pub fn would_request(dbc: &Connection, info_type: SQLUSMALLINT) -> bool {
+    if cursor_value(dbc, info_type).is_some() || parameter_array_value(dbc, info_type).is_some() {
+        return false;
+    }
+    match info_type {
+        SQL_DBMS_NAME => dbc.cached_dbms_name().is_none(),
+        SQL_DBMS_VER => dbc.cached_dbms_version().is_none(),
+        SQL_TXN_CAPABLE => {
+            dbc.info_override(SQL_TXN_CAPABLE).is_none()
+                && dbc.capabilities().supports_txn_capable
+                && dbc.cached_txn_capable().is_none()
+        }
+        SQL_USER_NAME => {
+            dbc.info_override(SQL_USER_NAME).is_none()
+                && dbc.capabilities().supports_user_name
+                && dbc.cached_user_name().is_none()
+        }
+        _ => false,
+    }
+}
+
 /// The `SQL_CA2_*` mask a forward-only cursor reports. Positioned updates need
 /// a static snapshot, so it never advertises `SQL_CA2_LOCK_CONCURRENCY`
 /// (ADR 0010 decision 13).
@@ -426,6 +450,7 @@ pub(crate) const INFO_OVERRIDE_NAMES: &[(&str, SQLUSMALLINT)] = &[
     ("SQL_MULT_RESULT_SETS", SQL_MULT_RESULT_SETS),
     ("SQL_SEARCH_PATTERN_ESCAPE", SQL_SEARCH_PATTERN_ESCAPE),
     ("SQL_MAX_STATEMENT_LEN", SQL_MAX_STATEMENT_LEN),
+    ("SQL_ASYNC_MODE", SQL_ASYNC_MODE),
     ("SQL_SQL92_PREDICATES", SQL_SQL92_PREDICATES),
     ("SQL_TXN_CAPABLE", SQL_TXN_CAPABLE),
     ("SQL_USER_NAME", SQL_USER_NAME),
@@ -518,6 +543,8 @@ fn host_value(info_type: SQLUSMALLINT) -> Option<InfoValue> {
         SQL_GETDATA_EXTENSIONS => InfoValue::Integer(
             SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER | SQL_GD_BLOCK | SQL_GD_OUTPUT_PARAMS,
         ),
+        // Statement-level asynchronous execution (polling and SQLCompleteAsync).
+        SQL_ASYNC_MODE => InfoValue::Integer(SQL_AM_STATEMENT),
         _ => return capability_value(info_type),
     })
 }
@@ -1523,8 +1550,8 @@ mod tests {
         expected.insert(SQL_TXN_CAPABLE);
         expected.insert(SQL_USER_NAME);
         assert_eq!(spelled, expected);
-        assert_eq!(spelled.len(), 73);
-        assert_eq!(INFO_OVERRIDE_NAMES.len(), 78);
+        assert_eq!(spelled.len(), 74);
+        assert_eq!(INFO_OVERRIDE_NAMES.len(), 79);
         assert_eq!(override_info_type("SQL_USER_NAME"), Some(SQL_USER_NAME));
 
         for name in [
@@ -1632,7 +1659,7 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(host_owned.len(), 71);
+            assert_eq!(host_owned.len(), 72);
             assert_eq!(
                 get_info(connection, SQL_DRIVER_NAME).unwrap(),
                 InfoValue::Text("flex_odbc.dll".to_owned())

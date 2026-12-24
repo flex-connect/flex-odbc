@@ -951,6 +951,7 @@ impl Environment {
         body: request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
+        crate::odbc::async_exec::probe_check();
         let deadline = self.call_deadline_on(session, deadline);
         let active = self.acquire_on(session, deadline.at)?;
         let request_id = session.next_request_id();
@@ -997,6 +998,7 @@ impl Environment {
         deadline: Option<Duration>,
         then: impl FnOnce(&response::Body),
     ) -> Result<response::Body, IpcError> {
+        crate::odbc::async_exec::probe_check();
         let deadline = self.call_deadline_on(session, deadline);
         let active = self.acquire_on(session, deadline.at)?;
         let body = build(dbc.connection_id().get());
@@ -1074,6 +1076,7 @@ impl Environment {
         build: impl FnOnce(u64) -> request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
+        crate::odbc::async_exec::probe_check();
         let deadline = self.call_deadline_on(session, deadline);
         let active = self.acquire_on(session, deadline.at)?;
         let connection_id = dbc.connection_id().get();

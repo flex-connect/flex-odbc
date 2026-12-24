@@ -108,6 +108,7 @@ fn connection_get_functions() {
         SQL_API_SQLGETCURSORNAME,
         SQL_API_SQLNATIVESQL,
         SQL_API_SQLTABLEPRIVILEGES,
+        SQL_API_SQLCOMPLETEASYNC,
         // The Driver Manager implements these, so the driver reports them.
         SQL_API_SQLDATASOURCES,
         SQL_API_SQLDRIVERS,
@@ -153,19 +154,22 @@ fn connection_get_functions() {
         SQL_API_SQLMORERESULTS,
         SQL_API_SQLPARAMDATA,
         SQL_API_SQLPUTDATA,
+        SQL_API_SQLCOMPLETEASYNC,
     ] {
         assert!(
             sql_func_exists(&bitmap, supported),
             "SQL_FUNC_EXISTS failed for {supported}"
         );
     }
-    // The whole bitmap pins the host surface: the supported ids of the 95
+    // The whole bitmap pins the host surface: the supported ids of the 96
     // exported symbols (the wide symbols share their ANSI ids), plus the two
     // Driver Manager functions SQLDataSources and SQLDrivers.
     let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
-    assert_eq!(set_bits, 66, "the supported-function surface drifted");
+    assert_eq!(set_bits, 67, "the supported-function surface drifted");
     // SQL_API_SQLCANCELHANDLE (1550) is word 96, bit 14, which must be set.
     assert_eq!(bitmap[96] & (1 << 14), 1 << 14);
+    // SQL_API_SQLCOMPLETEASYNC (1551) is word 96, bit 15, which must be set.
+    assert_eq!(bitmap[96] & (1 << 15), 1 << 15);
 
     // --- The ODBC2 100-element array, indexed by id ---
     let (return_code, array) = get_functions(dbc, SQL_API_ALL_FUNCTIONS);

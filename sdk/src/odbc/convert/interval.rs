@@ -777,7 +777,7 @@ mod tests {
             let mut indicator = sentinel_indicator;
             // SAFETY: the 28-byte interval target and the indicator are live.
             let return_code = unsafe {
-                result_set.get_data(
+                result_set.get_data_defaults(
                     &diags,
                     1,
                     target,
@@ -811,7 +811,7 @@ mod tests {
             let mut indicator: SQLLEN = 0;
             // SAFETY: the 28-byte interval target and the indicator are live.
             let return_code = unsafe {
-                result_set.get_data(
+                result_set.get_data_defaults(
                     &diags,
                     1,
                     target,
@@ -991,7 +991,7 @@ mod tests {
             let mut indicator = sentinel_indicator;
             // SAFETY: the 28-byte interval target and the indicator are live.
             let return_code = unsafe {
-                result_set.get_data(
+                result_set.get_data_defaults(
                     &diags,
                     1,
                     target,
@@ -1070,7 +1070,7 @@ mod tests {
             let mut indicator: SQLLEN = 0;
             // SAFETY: the 28-byte interval target and the indicator are live.
             let return_code = unsafe {
-                result_set.get_data(
+                result_set.get_data_defaults(
                     &diags,
                     1,
                     target,
@@ -1186,7 +1186,7 @@ mod tests {
         let mut indicator: SQLLEN = 0;
         // SAFETY: the 28-byte target and indicator are live.
         let code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_INTERVAL_YEAR_TO_MONTH,
@@ -1212,7 +1212,7 @@ mod tests {
         let mut indicator: SQLLEN = 0;
         // SAFETY: the 28-byte target and indicator are live.
         let code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_INTERVAL_YEAR,
@@ -1236,7 +1236,7 @@ mod tests {
         let mut indicator: SQLLEN = 0;
         // SAFETY: the 28-byte target and indicator are live.
         let code = unsafe {
-            result_set.get_data(
+            result_set.get_data_defaults(
                 &diags,
                 1,
                 SQL_C_INTERVAL_YEAR,

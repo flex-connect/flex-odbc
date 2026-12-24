@@ -191,8 +191,10 @@ internal static partial class Scenarios
         new("get_info_default_async_mode", 4, "flex", "portable", context =>
         {
             // Plain SQLUINTEGER category: SQL_ASYNC_MODE is a defined ODBC 3.0
-            // information type. It is not in the reference's fallback table,
-            // so the architect decision is 0 at the 4-byte C width.
+            // information type. Phase 5 implements statement-level async, so
+            // the host-local value is SQL_AM_STATEMENT (2) at the 4-byte C
+            // width (the captured SQLSRV32 value is also 2). No recapture is
+            // needed; only the return is asserted.
             (_, IntPtr dbc) = Setup(context);
             context.GetInfo(dbc, Odbc.SQL_ASYNC_MODE, sizeof(uint));
         }),

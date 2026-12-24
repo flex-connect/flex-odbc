@@ -137,7 +137,7 @@ const STATEMENT_TESTS: [&str; 36] = [
     "bulk_request_reserve_and_row_lengths_match_the_encoded_envelope",
 ];
 
-const EXPORTED_SYMBOL_COUNT: usize = 95;
+const EXPORTED_SYMBOL_COUNT: usize = 96;
 
 fn repo_root() -> PathBuf {
     match PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent() {

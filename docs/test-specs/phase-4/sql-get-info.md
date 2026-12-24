@@ -362,7 +362,7 @@ the same 4-byte zero as for an unsigned bitmask).
 | `SQL_AGGREGATE_FUNCTIONS` | 169 | 3.0 | UINTEGER bitmask |
 | `SQL_ALTER_DOMAIN` | 117 | 3.0 | UINTEGER bitmask |
 | `SQL_ALTER_TABLE` | 86 | 2.0 | UINTEGER bitmask |
-| `SQL_ASYNC_MODE` | 10021 | 3.0 | plain UINTEGER |
+| `SQL_ASYNC_MODE` | 10021 | 3.0 | plain UINTEGER (`SQL_AM_STATEMENT` = 2, host-local) |
 | `SQL_BATCH_ROW_COUNT` | 120 | 3.0 | UINTEGER bitmask |
 | `SQL_BATCH_SUPPORT` | 121 | 3.0 | UINTEGER bitmask |
 | `SQL_BOOKMARK_PERSISTENCE` | 82 | 2.0 | UINTEGER bitmask |
@@ -607,7 +607,11 @@ host-owned set with the reference's inapplicable defaults (empty string / 0 /
 host built-in defaults stay 0/0/empty. The three-way classification above still
 applies to every other InfoType, and `SQL_GROUP_BY` (88) moves from the default
 to the capability value. `SQL_DRIVER_ODBC_VER`, the cursor values, and the
-forwarded `SQL_DBMS_*` values are unchanged.
+forwarded `SQL_DBMS_*` values are unchanged. Phase 5 (merged async slice) moves
+`SQL_ASYNC_MODE` (10021) to a host-owned capability value: `SQL_AM_STATEMENT`
+(2) at 4 bytes, available pre-connect and `08003` after a later disconnect, no
+`get_info` request. See `docs/test-specs/phase-5/sql-attributes.md`
+("Asynchronous execution semantics").
 
 ## Capability defaults (this slice)
 
@@ -1148,6 +1152,9 @@ inapplicable default and a sidecar can state environment-wide:
 `SQL_UNION` (96), `SQL_BATCH_SUPPORT` (121), `SQL_ASYNC_MODE` (10021), and
 `SQL_DESCRIBE_PARAMETER` (10002). A widening ADR extends the host's
 advertisable-set predicate and the sidecar contract; the wire does not change.
+Phase 5 makes `SQL_ASYNC_MODE` a host-owned capability value (2) rather than a
+sidecar-advertised default; it remains non-advertisable (the driver decides
+statement-level async mode).
 
 **Effective with Slice 1 (ADR 0031), the set widens from 61 to 64 ids:**
 `SQL_SUBQUERIES` (95), `SQL_UNION` (96), and `SQL_KEYWORDS` (89) join the
@@ -1160,7 +1167,9 @@ when the keyword list holds for every connection the environment serves; a
 multi-data-source sidecar omits it). The other named candidates
 (`SQL_PROCEDURES` 21, `SQL_CONCAT_NULL_BEHAVIOR` 22, `SQL_BATCH_SUPPORT` 121,
 `SQL_ASYNC_MODE` 10021, `SQL_DESCRIBE_PARAMETER` 10002) remain
-non-advertisable for a later widening ADR. The wire does not change: the wire
+non-advertisable for a later widening ADR; `SQL_ASYNC_MODE` is host-owned with
+the fixed value `SQL_AM_STATEMENT` (2) in Phase 5 (see
+`docs/test-specs/phase-5/sql-attributes.md`). The wire does not change: the wire
 already carries numeric `info_type` ids and typed `GetInfoValue` values; the
 host's advertisable-set predicate and validation bounds change host-side only.
 
@@ -2366,7 +2375,7 @@ and are appended to `Catalog.All` after `Bind`.
 - `get_info_default_search_pattern_escape` - `SQL_SEARCH_PATTERN_ESCAPE` (14), other-character category; the host reports `"\"` with length 1 (Phase 10).
 - `get_info_default_max_driver_connections` - `SQL_MAX_DRIVER_CONNECTIONS` (0), `SQLUSMALLINT` category; inapplicable default is 0 at 2 bytes.
 - `get_info_default_string_functions` - `SQL_STRING_FUNCTIONS` (50), `SQLUINTEGER` bitmask; retained as the former default-category capture. The same InfoType is captured again as the capability scenario `get_info_string_functions`; only the return is asserted in both.
-- `get_info_default_async_mode` - `SQL_ASYNC_MODE` (10021, ODBC 3.0), plain `SQLUINTEGER` (not in the fallback table); architect default 0 at 4 bytes.
+- `get_info_default_async_mode` - `SQL_ASYNC_MODE` (10021, ODBC 3.0), plain `SQLUINTEGER` (not in the fallback table); Phase 5 host-local value `SQL_AM_STATEMENT` (2) at 4 bytes (`StringLengthPtr` 4), available pre-connect and `08003` after disconnect, no `get_info` request. The captured value is 2 and the scenario matches only the return; no recapture.
 - `get_info_default_driver_hdbc` - `SQL_DRIVER_HDBC` (3, ODBC 1.0), `SQLULEN` (not in the fallback table); architect default 0 at 8 bytes. The Driver Manager implements this type alone, so the capture never reaches the driver and the scenario never replays; the host direct-FFI default is pinned by the host-only test.
 - `get_info_reserved_undefined_info_type` - 999, a literal value in the ODBC-reserved low block 0-999 (`SQL_INFO_LAST` is 114 and `SQL_INFO_DRIVER_START` is 1000), undefined by ODBC 3.5; the reference requires `SQL_ERROR`/`HY096`.
 - `get_info_driver_specific_info_type` - `SQL_INFO_DRIVER_START` (1000), the first driver-specific value, unsupported; `SQL_ERROR`/`HYC00`.
@@ -2643,8 +2652,9 @@ Values recorded for reference only (never matched):
   `SQL_DBMS_VER`, and `SQL_DRIVER_ODBC_VER` are null-terminated character
   strings. `SQL_MAX_CONCURRENT_ACTIVITIES` and `SQL_ACTIVE_STATEMENTS` are
   `SQLUSMALLINT`. `SQL_GETDATA_EXTENSIONS` is an `SQLUINTEGER` bitmask.
-  `SQL_ASYNC_MODE` is a plain `SQLUINTEGER` value. `SQL_DRIVER_HDBC` is
-  `SQLULEN`. Effective with Slice 1 (ADR 0031), `SQL_KEYWORDS` is a
+  `SQL_ASYNC_MODE` is a plain `SQLUINTEGER` value; in Phase 5 it is
+  host-owned and returns `SQL_AM_STATEMENT` (2) with `StringLengthPtr` 4.
+  `SQL_DRIVER_HDBC` is `SQLULEN`. Effective with Slice 1 (ADR 0031), `SQL_KEYWORDS` is a
   null-terminated character string and `SQL_SUBQUERIES`/`SQL_UNION` are
   `SQLUINTEGER` bitmasks.
 - **BufferLength.** Used only for character output; must not be negative.
@@ -2798,7 +2808,7 @@ Per-scenario replay outcome:
 | `get_info_default_search_pattern_escape` | green | green; the reference `""` is unchanged |
 | `get_info_default_max_driver_connections` | green | green; the reference 0 is unchanged |
 | `get_info_default_string_functions` | green | green; InfoType 50 now reports the capability value, which is not matched |
-| `get_info_default_async_mode` | green | green; the reference 0 is unchanged |
+| `get_info_default_async_mode` | green | green; Phase 5 host-local value `SQL_AM_STATEMENT` (2) matches the captured value 2, and the scenario matches only the return |
 | `get_info_default_driver_hdbc` | never replays (dm) | never replays; host-only test pins the `SQLULEN` default |
 | `get_info_reserved_undefined_info_type` (999) | green (`HYC00` matched the capture before the range rule) | permanent `PENDING_REPLAY`: the host follows the reference `HY096`; the SQLSRV32 `HYC00` capture is the documented deviation |
 | `get_info_driver_specific_info_type` (1000) | green | green (`HYC00`) |
@@ -2911,7 +2921,9 @@ capture cannot portably assert:
 - Defaults per category: `SQL_ROW_UPDATES` -> `"N"` with `StringLengthPtr` 1;
   `SQL_SEARCH_PATTERN_ESCAPE` -> `"\"` with length 1;
   `SQL_MAX_DRIVER_CONNECTIONS` -> `SQLUSMALLINT` 0 with length 2;
-  `SQL_ASYNC_MODE` -> plain `SQLUINTEGER` 0 with length 4;
+  `SQL_ASYNC_MODE` -> plain `SQLUINTEGER` `SQL_AM_STATEMENT` (2) with length 4
+  (Phase 5 host-owned capability value, not the inapplicable default 0; see
+  `docs/test-specs/phase-5/sql-attributes.md`);
   `SQL_DRIVER_HDBC` -> `SQLULEN` 0 with length 8 (direct FFI; the DM intercepts
   this type in the DM path).
 - **Phase 10 capability additions.** Eight defined InfoTypes now report the
@@ -3060,9 +3072,11 @@ existing `catalog_matches_the_odbc_35_table` and
 - **Plain `SQLUINTEGER` and `SQLULEN` defaults are an architect decision.**
   The reference's fallback table covers only Y/N character, other character,
   `SQLUSMALLINT`, and `SQLUINTEGER` bitmask/binary. `SQL_ASYNC_MODE`
-  (`SQLUINTEGER`, ODBC 3.0) defaults to 0 at 4 bytes by decision;
-  `SQL_DRIVER_HDBC` (`SQLULEN`) defaults to 0 at 8 bytes by decision and is
-  DM-only, so only the host-only test can pin it.
+  (`SQLUINTEGER`, ODBC 3.0) was previously an architect default 0 at 4 bytes;
+  Phase 5 makes it the host-owned value `SQL_AM_STATEMENT` (2) at 4 bytes (the
+  reference's statement-level async mode; `SQL_AM_CONNECTION`/`SQL_AM_NONE` are
+  not returned). `SQL_DRIVER_HDBC` (`SQLULEN`) defaults to 0 at 8 bytes by
+  decision and is DM-only, so only the host-only test can pin it.
 - **Numeric InfoType values in the original plan were wrong.**
   `SQL_MAX_CONCURRENT_ACTIVITIES` is 1 (not 23) and `SQL_ACTIVE_STATEMENTS`
   is 1 (not 0) in the Windows SDK headers; 0 is
@@ -3099,7 +3113,9 @@ existing `catalog_matches_the_odbc_35_table` and
   DBMS name, `SQL_GETDATA_EXTENSIONS` value 4, `SQL_ROW_UPDATES` `"N"`,
   `SQL_SEARCH_PATTERN_ESCAPE` `\`, `SQL_MAX_DRIVER_CONNECTIONS` 0,
   `SQL_STRING_FUNCTIONS` 5242879, `SQL_ASYNC_MODE` 2, and `SQL_DRIVER_HDBC`
-  2689641324720 are recorded but never asserted. The same holds for every
+  2689641324720 are recorded but never asserted. `SQL_ASYNC_MODE` 2 now also
+  matches the Phase 5 host-local value, but the scenario still matches only the
+  return and does not assert the captured number. The same holds for every
   capability capture: `SQL_GROUP_BY` 2, `SQL_MAX_COLUMNS_IN_SELECT` 4096,
   `SQL_OJ_CAPABILITIES` 127, `SQL_CONVERT_DATE`/`_TIME`/`_DOUBLE` 0,
   `SQL_CONVERT_CHAR` 31883135, `SQL_STRING_FUNCTIONS` 5242879,

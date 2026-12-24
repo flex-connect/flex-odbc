@@ -11,6 +11,7 @@
 
 use std::ffi::c_void;
 
+pub mod async_exec;
 pub mod attributes;
 pub mod auth;
 pub mod connect;
@@ -57,6 +58,9 @@ pub const SQL_NULL_HANDLE: SQLHANDLE = std::ptr::null_mut();
 pub const SQL_SUCCESS: SQLRETURN = 0;
 pub const SQL_SUCCESS_WITH_INFO: SQLRETURN = 1;
 pub const SQL_NO_DATA: SQLRETURN = 100;
+/// The asynchronous operation is still executing; poll it with the original
+/// function or `SQLCompleteAsync` (reference value 2).
+pub const SQL_STILL_EXECUTING: SQLRETURN = 2;
 pub const SQL_ERROR: SQLRETURN = -1;
 pub const SQL_INVALID_HANDLE: SQLRETURN = -2;
 /// The execute needs data-at-execution values: the application must supply
@@ -466,6 +470,10 @@ pub const SQL_USER_NAME: SQLUSMALLINT = 47;
 pub const SQL_DRIVER_ODBC_VER: SQLUSMALLINT = 77;
 pub const SQL_GETDATA_EXTENSIONS: SQLUSMALLINT = 81;
 pub const SQL_ASYNC_MODE: SQLUSMALLINT = 10021;
+/// The `SQL_ASYNC_MODE` `SQLGetInfo` values.
+pub const SQL_AM_NONE: SQLUINTEGER = 0;
+pub const SQL_AM_CONNECTION: SQLUINTEGER = 1;
+pub const SQL_AM_STATEMENT: SQLUINTEGER = 2;
 
 /// Capability information types the host answers from its ANSI-sidecar
 /// capability defaults. The ids are the Windows SDK `um/sql.h`/`um/sqlext.h`

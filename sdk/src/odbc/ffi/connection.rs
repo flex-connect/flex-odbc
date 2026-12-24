@@ -894,6 +894,16 @@ unsafe fn get_info<E: OdbcText>(
             .set(SqlState::ConnectionNotOpen, 0, "Connection not open");
         return SQL_ERROR;
     }
+    if info::would_request(&dbc, info_type)
+        && crate::odbc::async_exec::connection_has_async_in_flight(&dbc)
+    {
+        dbc.diags().set(
+            SqlState::FunctionSequenceError,
+            0,
+            "Function sequence error: an asynchronous operation is in flight",
+        );
+        return SQL_ERROR;
+    }
 
     match info::get_info(&dbc, info_type) {
         Ok(InfoValue::Text(text)) => {
@@ -1588,6 +1598,53 @@ fn autocommit_off_refused(dbc: &Connection) -> bool {
 /// For `SQL_ATTR_CURRENT_CATALOG`, `value_pointer` must be null or point at
 /// `string_length` readable units (wide) or bytes (ANSI), or at a
 /// NUL-terminated string when the length is `SQL_NTS`.
+/// Answer the connection attributes the host owns without sending a request.
+fn set_host_owned_connect_attr(
+    dbc: &handles::Connection,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+) -> Option<SQLRETURN> {
+    match attribute {
+        // `SQL_ATTR_ASYNC_ENABLE` is host-owned at connection scope: OFF/ON
+        // only, no sidecar frame, valid before connect and after disconnect.
+        SQL_ATTR_ASYNC_ENABLE => {
+            let value = value_pointer as usize as isize;
+            if value != SQL_ASYNC_ENABLE_OFF && value != SQL_ASYNC_ENABLE_ON {
+                dbc.diags().set(
+                    SqlState::InvalidAttributeValue,
+                    0,
+                    format!(
+                        "Invalid attribute value: SQL_ATTR_ASYNC_ENABLE does not accept {value}"
+                    ),
+                );
+                return Some(SQL_ERROR);
+            }
+            dbc.attributes().set_async_enable(value);
+            Some(SQL_SUCCESS)
+        }
+        // `SQL_ATTR_MAX_LENGTH` is a statement attribute only; at connection
+        // scope it is an unknown forwarded identifier.
+        SQL_ATTR_MAX_LENGTH => {
+            dbc.diags().set(
+                SqlState::InvalidAttributeIdentifier,
+                0,
+                "Invalid attribute/option identifier: SQL_ATTR_MAX_LENGTH is a statement attribute",
+            );
+            Some(SQL_ERROR)
+        }
+        // `SQL_ATTR_CONNECTION_DEAD` is read-only and answered by the host.
+        SQL_ATTR_CONNECTION_DEAD => {
+            dbc.diags().set(
+                SqlState::InvalidAttributeIdentifier,
+                0,
+                "Invalid attribute/option identifier: the attribute is read-only",
+            );
+            Some(SQL_ERROR)
+        }
+        _ => None,
+    }
+}
+
 unsafe fn set_connect_attr<E: OdbcText>(
     connection_handle: SQLHDBC,
     attribute: SQLINTEGER,
@@ -1626,14 +1683,8 @@ unsafe fn set_connect_attr<E: OdbcText>(
         );
         return SQL_ERROR;
     }
-    // `SQL_ATTR_CONNECTION_DEAD` is read-only and answered by the host.
-    if attribute == SQL_ATTR_CONNECTION_DEAD {
-        dbc.diags().set(
-            SqlState::InvalidAttributeIdentifier,
-            0,
-            "Invalid attribute/option identifier: the attribute is read-only",
-        );
-        return SQL_ERROR;
+    if let Some(return_code) = set_host_owned_connect_attr(&dbc, attribute, value_pointer) {
+        return return_code;
     }
     // `SQL_AUTOCOMMIT_OFF` requires a transaction-capable sidecar session
     // (ADR 0036).
@@ -1843,7 +1894,24 @@ unsafe fn get_connect_attr<E: OdbcText>(
         } else {
             SQL_CD_TRUE
         })
+    } else if attribute == SQL_ATTR_ASYNC_ENABLE {
+        AttributeValue::Integer(dbc.attributes().async_enable())
+    } else if attribute == SQL_ATTR_MAX_LENGTH {
+        dbc.diags().set(
+            SqlState::InvalidAttributeIdentifier,
+            0,
+            "Invalid attribute/option identifier: SQL_ATTR_MAX_LENGTH is a statement attribute",
+        );
+        return SQL_ERROR;
     } else {
+        if crate::odbc::async_exec::connection_has_async_in_flight(&dbc) {
+            dbc.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: an asynchronous operation is in flight",
+            );
+            return SQL_ERROR;
+        }
         let env = dbc.env().clone();
         let reply = match request_attribute(
             &env,

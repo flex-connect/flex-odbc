@@ -165,7 +165,7 @@ function_table! {
     SQL_API_SQLSETSTMTATTR = 1020, "SQL_API_SQLSETSTMTATTR", true;
     SQL_API_SQLFETCHSCROLL = 1021, "SQL_API_SQLFETCHSCROLL", true;
     SQL_API_SQLCANCELHANDLE = 1550, "SQL_API_SQLCANCELHANDLE", true;
-    SQL_API_SQLCOMPLETEASYNC = 1551, "SQL_API_SQLCOMPLETEASYNC", false;
+    SQL_API_SQLCOMPLETEASYNC = 1551, "SQL_API_SQLCOMPLETEASYNC", true;
 }
 
 /// The table entry for an individual function id.
@@ -396,6 +396,7 @@ mod tests {
             "SQL_API_SQLGETCURSORNAME",
             "SQL_API_SQLNATIVESQL",
             "SQL_API_SQLMORERESULTS",
+            "SQL_API_SQLCOMPLETEASYNC",
         ] {
             let id = id(name).unwrap_or_else(|| panic!("{name} is not in the table"));
             assert!(is_supported(id), "{name} must be supported");
@@ -492,6 +493,7 @@ mod tests {
             "SQL_API_SQLSETENVATTR",
             "SQL_API_SQLCANCEL",
             "SQL_API_SQLCANCELHANDLE",
+            "SQL_API_SQLCOMPLETEASYNC",
         ] {
             assert!(
                 sql_func_exists(&words, id(supported).unwrap()),
@@ -507,6 +509,8 @@ mod tests {
         assert_eq!(words[0] & (1 << 13), 1 << 13);
         // SQL_API_SQLCANCELHANDLE is 1550: word 96, bit 14, which is set.
         assert_eq!(words[96] & (1 << 14), 1 << 14);
+        // SQL_API_SQLCOMPLETEASYNC is 1551: word 96, bit 15, also set.
+        assert_eq!(words[96] & (1 << 15), 1 << 15);
     }
 
     #[test]
