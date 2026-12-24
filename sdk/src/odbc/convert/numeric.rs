@@ -273,23 +273,19 @@ fn numeric_struct(
     if magnitude > MAX_NUMERIC_MAGNITUDE {
         return Err(range_error());
     }
-    let precision = digit_count(magnitude);
     let mut bytes = vec![0_u8; 19];
-    bytes[0] = precision;
+    // The precision byte is driver-defined; the driver writes the default 38
+    // for every output, matching SQLSRV32 and `NUMERIC_SOURCE_PRECISION_DEFAULT`.
+    bytes[0] = OUTPUT_PRECISION_DEFAULT;
     // The target scale is 0; byte 1 is the signed scale.
     bytes[2] = u8::from(!negative);
     bytes[3..19].copy_from_slice(&magnitude.to_le_bytes());
     Ok(fixed(bytes, warning))
 }
 
-fn digit_count(mut value: u128) -> u8 {
-    let mut digits = 1_u8;
-    while value >= 10 {
-        value /= 10;
-        digits += 1;
-    }
-    digits
-}
+/// The driver-defined default precision byte written into every output
+/// `SQL_NUMERIC_STRUCT` (matches `NUMERIC_SOURCE_PRECISION_DEFAULT`).
+const OUTPUT_PRECISION_DEFAULT: u8 = 38;
 
 /// Convert character numeric text to an exact or approximate numeric target.
 /// `SQL_C_NUMERIC` parses the magnitude into `u128` so its 16-byte field holds
@@ -937,21 +933,20 @@ mod tests {
 
     #[test]
     fn character_text_to_numeric_struct_keeps_full_precision() {
-        for (text, magnitude, precision) in [
-            ("1234567890123456789", 1_234_567_890_123_456_789_u128, 19_u8),
-            ("12345678901234567890", 12_345_678_901_234_567_890_u128, 20),
+        for (text, magnitude) in [
+            ("1234567890123456789", 1_234_567_890_123_456_789_u128),
+            ("12345678901234567890", 12_345_678_901_234_567_890_u128),
             (
                 "99999999999999999999999999999999999999",
                 MAX_NUMERIC_MAGNITUDE,
-                38,
             ),
-            ("0", 0, 1),
+            ("0", 0),
         ] {
             let conversion = text_to_fixed(text, SQL_C_NUMERIC).unwrap();
             assert_eq!(conversion.warning, None, "{text}");
             let encoded = bytes(conversion);
             assert_eq!(encoded.len(), 19, "{text}");
-            assert_eq!(encoded[0], precision, "{text}");
+            assert_eq!(encoded[0], OUTPUT_PRECISION_DEFAULT, "{text}");
             assert_eq!(encoded[1], 0, "{text}");
             assert_eq!(encoded[2], 1, "{text}");
             assert_eq!(
@@ -965,7 +960,7 @@ mod tests {
             let conversion = text_to_fixed(text, SQL_C_NUMERIC).unwrap();
             assert_eq!(conversion.warning, Some("01S07"), "{text}");
             let encoded = bytes(conversion);
-            assert_eq!(encoded[0], 4, "{text}");
+            assert_eq!(encoded[0], OUTPUT_PRECISION_DEFAULT, "{text}");
             assert_eq!(encoded[1], 0, "{text}");
             assert_eq!(encoded[2], sign, "{text}");
             assert_eq!(
@@ -980,7 +975,7 @@ mod tests {
             to_numeric_struct(&SqlValue::Text("12345678901234567890".to_owned())).unwrap();
         assert_eq!(conversion.warning, None);
         let encoded = bytes(conversion);
-        assert_eq!(encoded[0], 20);
+        assert_eq!(encoded[0], OUTPUT_PRECISION_DEFAULT);
         assert_eq!(encoded[2], 1);
         assert_eq!(
             encoded[3..19].to_vec(),

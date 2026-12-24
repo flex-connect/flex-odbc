@@ -1301,7 +1301,7 @@ fn streamed_parameter_sql_get_data_conversion_matrix() {
             assert_eq!(indicator, 19);
             assert_eq!(
                 bytes.as_slice(),
-                &[2, 0, 1, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+                &[38, 0, 1, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
             );
         },
     );

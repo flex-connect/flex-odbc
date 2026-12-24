@@ -2739,7 +2739,7 @@ mod tests {
             None
         );
         assert_eq!(indicator, 19);
-        assert_eq!(&numeric[..4], &[1, 0, 1, 7]);
+        assert_eq!(&numeric[..4], &[38, 0, 1, 7]);
 
         // SQL_C_GUID writes the 16-byte SQLGUID struct.
         let mut guid = [0xAAu8; 16];
