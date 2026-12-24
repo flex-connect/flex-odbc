@@ -29,35 +29,52 @@ fn omits_from_savefile(key: &str, schema: Option<&Schema>) -> bool {
 
 /// The connection-string text the sidecar receives: secret segments removed.
 ///
-/// Every `OAuth2ClientSecret`, `OAuth2RefreshToken`, `OAuth2AccessToken`, and
-/// `CertificatePassword` segment is dropped. `PWD`, `ApiKey`, and `AccessToken`
-/// are dropped when `auth_is_structured` is true, because the credential then
-/// crosses the wire only as structured authentication material. A dropped pair
-/// removes its key, `=`, value (including braces), and its own trailing `;`;
-/// every other pair and bare segment keeps its original text, order, and
-/// separator (ADR 0009 decision 9).
-pub fn wire_connection_string(completed: &ConnectionString, auth_is_structured: bool) -> String {
-    const ALWAYS_DROPPED: [&str; 4] = [
+/// Every `OAuth2ClientSecret`, `OAuth2RefreshToken`, `OAuth2AccessToken`,
+/// `CertificatePassword`, `PWD`, `ApiKey`, and `AccessToken` segment is dropped
+/// unconditionally; structured authentication is mandatory, so no secret key
+/// ever crosses the wire in the connection string. A dropped pair removes its
+/// key, `=`, value (including braces), and its own trailing `;`; every other
+/// pair and bare segment keeps its original text, order, and separator
+/// (ADR 0009 decision 9).
+pub fn wire_connection_string(completed: &str) -> String {
+    const DROPPED: [&str; 7] = [
+        "OAuth2ClientSecret",
+        "OAuth2RefreshToken",
+        "OAuth2AccessToken",
+        "CertificatePassword",
+        "PWD",
+        "ApiKey",
+        "AccessToken",
+    ];
+    drop_connection_segments(completed, &DROPPED)
+}
+
+/// The `browse_connect` request text: only the four OAuth2/certificate secrets
+/// are removed; `PWD`, `ApiKey`, and `AccessToken` stay (the browse residual,
+/// `DEF-2026-12-24-browse-connect-pwd-residual`).
+pub fn browse_wire_connection_string(completed: &str) -> String {
+    const DROPPED: [&str; 4] = [
         "OAuth2ClientSecret",
         "OAuth2RefreshToken",
         "OAuth2AccessToken",
         "CertificatePassword",
     ];
-    const CONDITIONAL_DROPPED: [&str; 3] = ["PWD", "ApiKey", "AccessToken"];
+    drop_connection_segments(completed, &DROPPED)
+}
 
+/// Parse `completed` leniently and copy every segment whose pair key is not in
+/// `dropped_keys`, preserving order, text, and separators.
+fn drop_connection_segments(completed: &str, dropped_keys: &[&str]) -> String {
+    let completed = ConnectionString::parse_lenient(completed);
     let mut wire = String::with_capacity(completed.text().len());
     for segment in completed.segments() {
         if !segment.pair {
             wire.push_str(&segment.verbatim);
             continue;
         }
-        let dropped = ALWAYS_DROPPED
+        let dropped = dropped_keys
             .iter()
-            .any(|key| segment.key.eq_ignore_ascii_case(key))
-            || (auth_is_structured
-                && CONDITIONAL_DROPPED
-                    .iter()
-                    .any(|key| segment.key.eq_ignore_ascii_case(key)));
+            .any(|key| segment.key.eq_ignore_ascii_case(key));
         if dropped {
             continue;
         }
@@ -210,64 +227,103 @@ mod tests {
         echo_connection_string(&ConnectionString::parse_lenient(text))
     }
 
-    fn wire_of(text: &str, auth_is_structured: bool) -> String {
-        wire_connection_string(&ConnectionString::parse_lenient(text), auth_is_structured)
+    fn wire_of(text: &str) -> String {
+        wire_connection_string(text)
+    }
+
+    fn browse_wire_of(text: &str) -> String {
+        browse_wire_connection_string(text)
     }
 
     #[test]
     fn wire_connection_string_drops_always_secret_keys() {
-        assert_eq!(wire_of("OAuth2ClientSecret=s", true), "");
-        assert_eq!(wire_of("OAuth2RefreshToken=s", true), "");
-        assert_eq!(wire_of("OAuth2AccessToken=s", true), "");
-        assert_eq!(wire_of("CertificatePassword=s", true), "");
-        assert_eq!(wire_of("OAuth2ClientSecret=s", false), "");
-        assert_eq!(wire_of("OAuth2AccessToken={a;b};DSN=d", true), "DSN=d");
+        assert_eq!(wire_of("OAuth2ClientSecret=s"), "");
+        assert_eq!(wire_of("OAuth2RefreshToken=s"), "");
+        assert_eq!(wire_of("OAuth2AccessToken=s"), "");
+        assert_eq!(wire_of("CertificatePassword=s"), "");
+        assert_eq!(wire_of("OAuth2ClientSecret=s"), "");
+        assert_eq!(wire_of("OAuth2AccessToken={a;b};DSN=d"), "DSN=d");
     }
 
     #[test]
-    fn wire_connection_string_drops_conditional_keys_only_when_structured() {
+    fn wire_connection_string_drops_remaining_secret_keys_unconditionally() {
         for key in ["PWD", "ApiKey", "AccessToken"] {
             let text = format!("{key}=s");
-            assert_eq!(wire_of(&text, true), "", "{text}");
-            assert_eq!(wire_of(&text, false), text);
+            assert_eq!(wire_of(&text), "", "{text}");
         }
+        assert_eq!(wire_of("PWD=s;DSN=d"), "DSN=d");
+        assert_eq!(wire_of("ApiKey=s;DSN=d"), "DSN=d");
+        assert_eq!(wire_of("AccessToken=s;DSN=d"), "DSN=d");
     }
 
     #[test]
     fn wire_connection_string_key_match_is_ascii_case_insensitive() {
-        assert_eq!(wire_of("pWd=s;Pwd=s;PWD=s", true), "");
-        assert_eq!(wire_of("oAuTh2ClIeNtSeCrEt=s", true), "");
+        assert_eq!(wire_of("pWd=s;Pwd=s;PWD=s"), "");
+        assert_eq!(wire_of("oAuTh2ClIeNtSeCrEt=s"), "");
     }
 
     #[test]
     fn wire_connection_string_preserves_order_and_separators() {
-        assert_eq!(wire_of("DRIVER=x;PWD=s;UID=u", true), "DRIVER=x;UID=u");
-        assert_eq!(wire_of("PWD=s;UID=u", true), "UID=u");
-        assert_eq!(wire_of("UID=u;PWD=s", true), "UID=u;");
-        assert_eq!(wire_of(" PWD = s ;UID=u", true), "UID=u");
+        assert_eq!(wire_of("DRIVER=x;PWD=s;UID=u"), "DRIVER=x;UID=u");
+        assert_eq!(wire_of("PWD=s;UID=u"), "UID=u");
+        assert_eq!(wire_of("UID=u;PWD=s"), "UID=u;");
+        assert_eq!(wire_of(" PWD = s ;UID=u"), "UID=u");
         assert_eq!(
-            wire_of("DSN=d;Database=app;UID=u", true),
+            wire_of("DSN=d;Database=app;UID=u"),
             "DSN=d;Database=app;UID=u"
         );
-        assert_eq!(wire_of("bare text;UID=u", true), "bare text;UID=u");
+        assert_eq!(wire_of("bare text;UID=u"), "bare text;UID=u");
     }
 
     #[test]
     fn wire_connection_string_preserves_brace_quoted_segments() {
-        assert_eq!(wire_of("PWD={a;b};UID=u", true), "UID=u");
-        assert_eq!(wire_of("PWD={a}}b};UID=u", true), "UID=u");
-        assert_eq!(wire_of("OAuth2AccessToken={a;b};DSN=d", true), "DSN=d");
+        assert_eq!(wire_of("PWD={a;b};UID=u"), "UID=u");
+        assert_eq!(wire_of("PWD={a}}b};UID=u"), "UID=u");
+        assert_eq!(wire_of("OAuth2AccessToken={a;b};DSN=d"), "DSN=d");
     }
 
     #[test]
     fn wire_connection_string_empty_and_no_match() {
-        assert_eq!(wire_of("", true), "");
-        assert_eq!(wire_of("bare text;UID=u", true), "bare text;UID=u");
+        assert_eq!(wire_of(""), "");
+        assert_eq!(wire_of("bare text;UID=u"), "bare text;UID=u");
     }
 
     #[test]
     fn wire_connection_string_duplicate_key_drops_every_occurrence() {
-        assert_eq!(wire_of("PWD=s;PWD=t", true), "");
+        assert_eq!(wire_of("PWD=s;PWD=t"), "");
+    }
+
+    #[test]
+    fn browse_wire_connection_string_drops_the_four_always_secret_keys() {
+        assert_eq!(browse_wire_of("OAuth2ClientSecret=s"), "");
+        assert_eq!(browse_wire_of("OAuth2RefreshToken=s"), "");
+        assert_eq!(browse_wire_of("OAuth2AccessToken=s"), "");
+        assert_eq!(browse_wire_of("CertificatePassword=s"), "");
+        assert_eq!(
+            browse_wire_of("DSN=d;PWD=s;OAuth2RefreshToken=r;UID=u"),
+            "DSN=d;PWD=s;UID=u"
+        );
+        assert_eq!(
+            browse_wire_of("OAuth2ClientSecret=s;OAuth2ClientSecret=t;DSN=d"),
+            "DSN=d"
+        );
+    }
+
+    #[test]
+    fn browse_wire_connection_string_keeps_pwd_api_key_and_access_token() {
+        assert_eq!(browse_wire_of("PWD=s;UID=u"), "PWD=s;UID=u");
+        assert_eq!(
+            browse_wire_of("ApiKey=s;AccessToken=t;DSN=d"),
+            "ApiKey=s;AccessToken=t;DSN=d"
+        );
+        assert_eq!(
+            browse_wire_of("DSN=d;PWD=s;OAuth2RefreshToken=r;UID=u"),
+            "DSN=d;PWD=s;UID=u"
+        );
+        assert_eq!(
+            browse_wire_of("PWD={a;b};ApiKey={c;d};DSN=d"),
+            "PWD={a;b};ApiKey={c;d};DSN=d"
+        );
     }
 
     #[test]

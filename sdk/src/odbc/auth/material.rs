@@ -832,16 +832,33 @@ mod tests {
     }
 
     #[test]
-    fn ignored_pwd_stays_in_the_forwarded_connection_string_and_is_not_used() {
-        let text = format!("CertificateThumbprint={THUMBPRINT};PWD=ignored-pwd-sentinel");
+    fn ignored_pwd_is_dropped_from_the_forwarded_connection_string_and_is_not_used() {
+        let text = format!(
+            "CertificateThumbprint={THUMBPRINT};CertificateStore=LocalMachine;\
+             PWD=ignored-pwd-sentinel;OAuth2ClientSecret=ignored-secret-sentinel;\
+             ApiKey=ignored-api-sentinel"
+        );
         let connection = cs(&text);
         assert_eq!(infer_family(&connection), Ok(Family::Certificate));
         let material =
             build_validated_material(Family::Certificate, &connection).expect("certificate");
         assert_eq!(material_kind(&material), "certificate");
-        assert!(!format!("{material:?}").contains("ignored-pwd-sentinel"));
-        // The raw string is forwarded unchanged; the host never rewrites it.
-        assert!(text.contains("PWD=ignored-pwd-sentinel"));
+        let debug = format!("{material:?}");
+        // The wire string drops PWD and every other secret key; only the
+        // non-secret certificate keys remain and no secret is logged.
+        let wire = wire_connection_string(&text);
+        assert_eq!(
+            wire,
+            format!("CertificateThumbprint={THUMBPRINT};CertificateStore=LocalMachine;")
+        );
+        for sentinel in [
+            "ignored-pwd-sentinel",
+            "ignored-secret-sentinel",
+            "ignored-api-sentinel",
+        ] {
+            assert!(!debug.contains(sentinel), "{sentinel} leaked: {debug}");
+            assert!(!wire.contains(sentinel), "{sentinel} leaked: {wire}");
+        }
     }
 
     // --- Certificate wire shape and capability (ADR 0011 decisions 3-4) ---
@@ -1259,8 +1276,14 @@ mod tests {
             "the echo is byte-identical with no supplied secret"
         );
         assert!(echo.contains("PWD=pwd-sentinel"));
-        // The connection string is forwarded verbatim; the certificate keys do
-        // not rewrite it.
+        // The echo is unchanged, while the wire string drops PWD; the
+        // certificate keys do not rewrite it.
+        let wire = wire_connection_string(&text);
+        assert_eq!(
+            wire,
+            format!("DSN=mock;CertificateFile={CERT_FILE};CertificateKeyFile={KEY_FILE};")
+        );
+        assert!(!wire.contains("pwd-sentinel"));
         assert_eq!(infer_family(&cs(&text)), Ok(Family::Certificate));
     }
 
@@ -1804,15 +1827,16 @@ mod tests {
     }
 
     #[test]
-    fn sidecar_with_neither_bit_keeps_the_legacy_path() {
+    fn sidecar_with_neither_bit_makes_material_families_im001() {
         let capabilities = AuthCapabilities::default();
         assert!(!capabilities.sends_connect_auth());
         assert!(!capabilities.sends_auth_config());
+        assert!(Family::Basic.requires_auth_material());
         assert!(Family::Integrated.requires_auth_material());
+        assert!(Family::Certificate.requires_auth_material());
+        assert!(Family::OAuth2.requires_auth_material());
         assert!(Family::Bearer.requires_auth_material());
         assert!(Family::ApiKey.requires_auth_material());
-        assert!(Family::OAuth2.requires_auth_material());
-        assert!(!Family::Basic.requires_auth_material());
         assert!(!Family::UidOnly.requires_auth_material());
         assert!(!Family::Anonymous.requires_auth_material());
     }

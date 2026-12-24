@@ -272,10 +272,11 @@ fn send_browse_connect_request(dbc: &Connection, input: &str) -> BrowseConnectOu
     let env = dbc.env().clone();
     let login_deadline = dbc.attributes().login_timeout();
     let session = env.session_for_dbc(dbc);
-    // Browse carries no structured auth material, so redact only the keys that
-    // never cross the wire (ADR 0009 decision 9); `PWD` stays.
-    let request_string =
-        auth::wire_connection_string(&ConnectionString::parse_lenient(input), false);
+    // Browse carries no structured auth material, so only the four OAuth2/
+    // certificate secrets are removed (ADR 0009 decision 9; residual
+    // `DEF-2026-12-24-browse-connect-pwd-residual`): `PWD`, `ApiKey`, and
+    // `AccessToken` stay.
+    let request_string = auth::browse_wire_connection_string(input);
     let result = env.request_with_connection_then(
         dbc,
         move |connection_id| {
@@ -887,8 +888,9 @@ fn connect_forwarded_inner_result(
     // (ADR 0009 decision 11).
     let cancel = dbc.connect_cancel();
 
-    // An unparseable connection string keeps the legacy path; it carries no
-    // family the host can infer and no `SqlDialect` override.
+    // An unparseable connection string is inferred as anonymous; it carries no
+    // family the host can infer, sends no auth material, and its lenient wire
+    // string is still redacted by `wire_connection_string`.
     let parsed = ConnectionString::parse(forwarded).ok();
     let dialect_override = match sql_dialect_override(parsed.as_ref()) {
         Ok(dialect) => dialect,
@@ -898,7 +900,6 @@ fn connect_forwarded_inner_result(
             return Err(SQL_ERROR);
         }
     };
-    let wire_connection = ConnectionString::parse_lenient(forwarded);
     let inferred = match parsed.as_ref() {
         Some(connection_string) => match auth::infer_family(connection_string) {
             Ok(family) => family,
@@ -911,8 +912,7 @@ fn connect_forwarded_inner_result(
     };
 
     let input = ConnectAuthInput {
-        parsed: parsed.as_ref(),
-        wire_connection: &wire_connection,
+        forwarded,
         inferred,
     };
     let selection =
@@ -942,7 +942,7 @@ fn connect_forwarded_inner_result(
     let sent = send_connect(
         dbc,
         &env,
-        &wire_connection,
+        forwarded,
         connect_auth,
         login_deadline,
         dialect_override,
@@ -1237,8 +1237,7 @@ fn ensure_connect_sidecar(
 
 /// The parsed connection-string views used to resolve the connect auth family.
 struct ConnectAuthInput<'a> {
-    parsed: Option<&'a ConnectionString>,
-    wire_connection: &'a ConnectionString,
+    forwarded: &'a str,
     inferred: auth::Family,
 }
 
@@ -1261,8 +1260,7 @@ fn resolve_auth_selection(
             .set(SqlState::OperationCanceled, 0, "Operation canceled");
         return Err(SQL_ERROR);
     }
-    let auth_is_structured = capabilities.sends_connect_auth() && input.parsed.is_some();
-    let wire_string = auth::wire_connection_string(input.wire_connection, auth_is_structured);
+    let wire_string = auth::wire_connection_string(input.forwarded);
     match env.request_with_connection(
         dbc,
         |connection_id| {
@@ -1420,13 +1418,13 @@ struct SendConnectResult {
 fn send_connect(
     dbc: &Connection,
     env: &handles::Environment,
-    wire_connection: &ConnectionString,
+    forwarded: &str,
     connect_auth: ConnectAuth,
     login_deadline: Option<Duration>,
     dialect_override: Option<SqlDialect>,
 ) -> SendConnectResult {
     let (auth, cache_key, refresh_context) = connect_auth;
-    let wire_string = auth::wire_connection_string(wire_connection, auth.is_some());
+    let wire_string = auth::wire_connection_string(forwarded);
     let session = env.session_for_dbc(dbc);
     match env.request_with_connection_then(
         dbc,

@@ -21,12 +21,20 @@ pub enum Family {
 }
 
 impl Family {
-    /// Whether the family needs a secret or exchange the legacy
-    /// connection-string path cannot deliver without `supports_auth_material`.
+    /// Whether the family needs a secret or exchange that must cross the wire
+    /// as structured authentication material. Structured authentication is
+    /// mandatory, so a material family against a sidecar without
+    /// `supports_auth_material` is `IM001`; only the UID-only/anonymous
+    /// carve-out carries no secret.
     pub fn requires_auth_material(self) -> bool {
         matches!(
             self,
-            Self::Integrated | Self::Certificate | Self::OAuth2 | Self::ApiKey | Self::Bearer
+            Self::Integrated
+                | Self::Certificate
+                | Self::OAuth2
+                | Self::ApiKey
+                | Self::Bearer
+                | Self::Basic
         )
     }
 
