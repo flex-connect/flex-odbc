@@ -166,17 +166,32 @@ push (the agent's allowlist does not cover the force-push form). Before
 spawning it, the runner resolves the remote tip (`git rev-parse origin/<branch>`
 after a fetch), records the reviewed commit subjects from that tip, and tells
 the agent to replay from it rather than from the local branch tip, so a commit
-that exists only on the remote branch is never dropped. When the task also has
-a known deterministic `checks-failed` fingerprint and a bounded CI excerpt (and
-the evidence is not substantive), the agent adds one fix commit on top of the
-replay; the runner validates that single commit, its paths, and the worktree,
-runs the full gate, and the same force-push carries the replay plus the fix.
-After a zero exit it requires a non-empty replay that still contains every
-recorded subject, then force-pushes with the remote tip as an explicit lease. A failed lease is a
-failed repair, never a plain push. Repair is bounded by
-`conflict_repair_attempts` (default 1, per delivery attempt). An exhausted or
-failed repair blocks the task immediately, regardless of remaining attempts,
-and the triage pass decides what happens next.
+that exists only on the remote branch is never dropped. Merge commits are not
+reviewed commits: a triage conflict-resolution merge commit is excluded from
+the recorded subjects and skipped by the replay
+(`git rev-list --reverse --no-merges origin/main..<replay source>`). When the
+task also has a known deterministic `checks-failed` fingerprint and a bounded
+CI excerpt (and the evidence is not substantive), the agent adds one fix commit
+on top of the replay; the runner validates that single commit, its paths, and
+the worktree, runs the full gate, and the same force-push carries the replay
+plus the fix. After a zero exit it requires a non-empty replay that still
+contains every recorded subject, then re-fetches `origin` and verifies with
+`git merge-tree --write-tree --name-only --no-messages` (UTF-8,
+`core.quotepath=false`) that the replayed local branch still merges cleanly
+with the refreshed `origin/main`. A conflict means `origin/main` advanced
+during the repair: the replay agent re-runs within the same repair cycle,
+rebuilding the plan and brief from the refreshed `origin/main` (the remote
+branch tip lease source stays the fetched `origin/<branch>`), up to two race
+retries (three replay attempts). Exhausted retries fail naming the
+still-conflicting paths; a merge-tree exit above 1 fails closed. It then
+force-pushes with the remote tip as an explicit lease. A failed lease is a
+failed repair, never a plain push. A conflict seen during the check wait after
+a successful repair is a race when `origin/main` advanced since the repair's
+verified base tip: the replay re-runs without spending an attempt up to the
+same two-retry bound and records a distinct race-retry progress/log detail.
+Repair is bounded by `conflict_repair_attempts` (default 3, per delivery
+attempt). An exhausted or failed repair blocks the task immediately, regardless
+of remaining attempts, and the triage pass decides what happens next.
 
 Delivery also tolerates a reviewed tip rewritten after the early PR push. The
 architect amends the implementation commit when a review fix lands, so the
@@ -197,15 +212,17 @@ lane-rebalance self-tests the same way, `-SelfTestLaneWorktree` runs the
 lane-worktree self-tests against a throwaway repo under `%TEMP%`,
 `-SelfTestRepair` runs the repair-replay and delivery-push self-tests against a
 throwaway repo under `%TEMP%`, including a remote-only commit ahead of the
-local branch, an amended reviewed tip, a genuine divergence, and a stale lease,
+local branch, an amended reviewed tip, a genuine divergence, a stale lease, and
+a triage-style merge commit excluded from the reviewed commits,
 `-SelfTestTooling` covers the diagram, attempt-summary, claude usage parsing
 and accumulation, delivery-checks
 classification, CodeQL test-alert dismissal, delivery follow-up repair routing
 (`Invoke-ArchitectRepairRoute`, the parser's `substantive` flag, and the
 brief's repair route), the path-scoped triage gate (`Get-TriageGatePlan`), the
 triage fix refusal detail (`Format-TriageFixRefusalDetail`), conflict-path,
-conflict-state, task-branch-gate, replay-subject-gate,
-architect-repair distinct-signature budget and failure-signal precondition,
+conflict-state, conflict-repair race budget and detection, task-branch-gate,
+replay-subject-gate, architect-repair distinct-signature budget and
+failure-signal precondition,
 triage-fix gate, identical-delivery guard, runner-script reload,
 sensitive-deliverable, credential-hygiene, and normal-mode-denylist helpers.
 `-SelfTestTriage` runs the blocked-task-recovery and PR-follow-up self-tests
@@ -375,6 +392,11 @@ $script:FlexJobObjectTypeLoaded = $false
 # fixed script constants, not queue settings.
 $script:MergeConflictWaitSeconds = 60
 $script:MergeConflictPollSeconds = 10
+# A conflict repair replay is re-run within the same repair cycle when
+# origin/main advanced during the replay or the check wait. Fixed constant, not
+# a queue setting; the race retry does not spend a conflict_repair_attempts
+# attempt until the bound is exhausted.
+$script:ConflictRepairRaceRetries = 2
 
 # Delivery-check classification for `-Progress`. It reads only the task's
 # progress events (no network, no gh). Each checks-failed event falls into one

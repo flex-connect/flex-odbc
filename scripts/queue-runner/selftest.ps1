@@ -1120,6 +1120,138 @@ function Invoke-RepairSelfTests {
         Assert-RpTrue (-not [bool](Sync-TaskReplayProgress 'missing-task-id')) 'replay-commit-resolution' 'a missing task id returns false'
         Assert-RpTrue (-not [bool](Sync-TaskReplayProgress 'replay-unresolved-branch')) 'replay-commit-resolution' 'an unresolvable branch returns false'
         Write-Host 'PASS replay-commit-resolution'
+
+        # --- merge-commit-not-reviewed --------------------------------------
+        # A triage conflict-resolution merge commit is not a reviewed commit:
+        # the reviewed-commit records and the replay plan exclude it, and the
+        # replay verification does not report its subject missing.
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/merge origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'merge-commit-not-reviewed' 'git checkout -B fix/merge failed'
+        New-RpCommit $repo 'merge-a.txt' 'a' 'merge reviewed one'
+        New-RpCommit $repo 'merge-b.txt' 'b' 'merge reviewed two'
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B main origin/main
+        New-RpCommit $other 'merge-main.txt' 'main' 'merge main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'merge-commit-not-reviewed' 'git push main advance failed'
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q fix/merge
+        & git -C $repo -c user.name=test -c user.email=test@example.com merge -q --no-ff origin/main -m 'Merge conflict resolution for main' 2>&1 | Out-Null
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'merge-commit-not-reviewed' 'the triage-style merge commit is created'
+        $mergeTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo push --quiet -u origin fix/merge
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'merge-commit-not-reviewed' 'git push fix/merge failed'
+        & git -C $repo fetch --quiet origin
+        $mergeRecords = @(Get-BranchCommitRecords 'fix/merge')
+        $mergeSubjects = @($mergeRecords | ForEach-Object { $_.Subject })
+        Assert-RpTrue ($mergeSubjects -contains 'merge reviewed one') 'merge-commit-not-reviewed' 'the first reviewed commit is recorded'
+        Assert-RpTrue ($mergeSubjects -contains 'merge reviewed two') 'merge-commit-not-reviewed' 'the second reviewed commit is recorded'
+        Assert-RpTrue (-not ($mergeSubjects -contains 'Merge conflict resolution for main')) 'merge-commit-not-reviewed' 'the merge commit subject is not a reviewed subject'
+        Assert-RpEqual (@($mergeRecords | Where-Object { $_.Sha -eq $mergeTip }).Count) 0 'merge-commit-not-reviewed' 'the merge commit is not a reviewed commit record'
+        $mergePlan = Get-RepairReplayPlan 'fix/merge'
+        Assert-RpTrue ([bool]$mergePlan.Ok) 'merge-commit-not-reviewed' ("the merge branch plan resolves (reason: {0})" -f $mergePlan.Reason)
+        Assert-RpEqual @($mergePlan.Commits).Count 2 'merge-commit-not-reviewed' 'the replay plan carries only the non-merge commits'
+        Assert-RpTrue (-not (@($mergePlan.Subjects) -contains 'Merge conflict resolution for main')) 'merge-commit-not-reviewed' 'the replay plan excludes the merge subject'
+        & git -C $repo checkout -q -B fix/merge-replay origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'merge-commit-not-reviewed' 'git checkout -B fix/merge-replay failed'
+        foreach ($commit in @($mergePlan.Commits)) {
+            & git -C $repo -c user.name=test -c user.email=test@example.com cherry-pick $commit.Sha 2>&1 | Out-Null
+            Assert-RpTrue ($LASTEXITCODE -eq 0) 'merge-commit-not-reviewed' ("git cherry-pick {0} failed" -f $commit.Sha)
+        }
+        $mergeReplayed = @(Get-BranchCommitSubjects 'fix/merge-replay')
+        $mergeReviewed = @($mergeRecords) + @([pscustomobject]@{ Sha = $mergeTip; Subject = 'Merge conflict resolution for main' })
+        $mergeMissing = @(Get-MissingReplayCommits -ReviewedCommits $mergeReviewed -Replayed $mergeReplayed)
+        Assert-RpEqual $mergeMissing.Count 0 'merge-commit-not-reviewed' 'the merge commit is not a missing reviewed subject'
+        Write-Host 'PASS merge-commit-not-reviewed'
+
+        # --- replay-merge-check ---------------------------------------------
+        # Get-ReplayMergeCheck refreshes origin/main, then verifies the branch
+        # merges cleanly with it. A clean merge reports the refreshed tip; a
+        # conflict reports its paths; an unrefreshable or unresolvable
+        # origin/main fails closed with a message.
+        & git -C $repo fetch --quiet origin
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B main origin/main
+        New-RpCommit $other 'merge-check-main.txt' 'main' 'merge check main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git push main advance failed'
+        $refreshedMain = ((& git -C $other rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo checkout -q -B fix/merge-check-clean origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git checkout -B fix/merge-check-clean failed'
+        New-RpCommit $repo 'merge-check-clean.txt' 'clean' 'merge check clean change'
+        $cleanCheck = Get-ReplayMergeCheck 'fix/merge-check-clean'
+        Assert-RpTrue ([bool]$cleanCheck.Ok) 'replay-merge-check' ("a clean branch verifies (message: {0})" -f $cleanCheck.Message)
+        Assert-RpTrue (-not [bool]$cleanCheck.Conflict) 'replay-merge-check' 'a clean branch is not a conflict'
+        Assert-RpEqual $cleanCheck.MainTip $refreshedMain 'replay-merge-check' 'the clean check reports the refreshed origin/main tip'
+        Assert-RpEqual @($cleanCheck.Paths).Count 0 'replay-merge-check' 'a clean branch reports no conflict paths'
+
+        & git -C $repo checkout -q -B fix/merge-check-conflict 'origin/main~1'
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git checkout -B fix/merge-check-conflict failed'
+        New-RpCommit $repo 'merge-check-main.txt' 'branch' 'merge check conflicting change'
+        $conflictCheck = Get-ReplayMergeCheck 'fix/merge-check-conflict'
+        Assert-RpTrue (-not [bool]$conflictCheck.Ok) 'replay-merge-check' 'a conflicting branch is not Ok'
+        Assert-RpTrue ([bool]$conflictCheck.Conflict) 'replay-merge-check' 'a conflicting branch sets Conflict'
+        Assert-RpTrue (@($conflictCheck.Paths) -contains 'merge-check-main.txt') 'replay-merge-check' 'the conflicting path is reported'
+
+        $noOriginRepo = Join-Path $temp 'no-origin'
+        & git init --quiet $noOriginRepo
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git init no-origin failed'
+        & git -C $noOriginRepo config user.name test
+        & git -C $noOriginRepo config user.email test@example.com
+        New-RpCommit $noOriginRepo 'a.txt' 'a' 'no origin init'
+        $script:RepoRoot = $noOriginRepo
+        $fetchFail = Get-ReplayMergeCheck 'main'
+        Assert-RpTrue (-not [bool]$fetchFail.Ok) 'replay-merge-check' 'a failed fetch is not Ok'
+        Assert-RpTrue (-not [bool]$fetchFail.Conflict) 'replay-merge-check' 'a failed fetch is not a conflict'
+        Assert-RpTrue (-not [string]::IsNullOrWhiteSpace([string]$fetchFail.Message)) 'replay-merge-check' 'a failed fetch reports a message'
+
+        # A stale origin/main ref must not be verified against when the refresh
+        # fails: break the remote after fetching so origin/main still resolves.
+        $staleRemote = Join-Path $temp 'stale-origin.git'
+        $staleRepo = Join-Path $temp 'stale-origin'
+        & git init --bare --quiet $staleRemote
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git init --bare stale-origin failed'
+        & git init --quiet $staleRepo
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git init stale-origin failed'
+        & git -C $staleRepo config user.name test
+        & git -C $staleRepo config user.email test@example.com
+        & git -C $staleRepo symbolic-ref HEAD refs/heads/main
+        New-RpCommit $staleRepo 'a.txt' 'a' 'stale origin init'
+        & git -C $staleRepo remote add origin $staleRemote
+        & git -C $staleRepo push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git push stale origin main failed'
+        & git -C $staleRepo fetch --quiet origin
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git fetch stale origin failed'
+        Assert-RpTrue ([bool]((& git -C $staleRepo rev-parse --verify --quiet origin/main 2>$null) | Select-Object -First 1)) 'replay-merge-check' 'the stale origin/main ref exists'
+        & git -C $staleRepo checkout -q -b fix/stale-fetch
+        & git -C $staleRepo remote set-url origin (Join-Path $temp 'missing-origin.git')
+        $script:RepoRoot = $staleRepo
+        $staleFail = Get-ReplayMergeCheck 'fix/stale-fetch'
+        Assert-RpTrue (-not [bool]$staleFail.Ok) 'replay-merge-check' 'a stale-ref fetch failure is not Ok'
+        Assert-RpTrue (-not [bool]$staleFail.Conflict) 'replay-merge-check' 'a stale-ref fetch failure is not a conflict'
+        Assert-RpTrue (([string]$staleFail.Message) -match 'fetch|refresh') 'replay-merge-check' ("a stale-ref fetch failure reports a fetch-failure message (message: {0})" -f $staleFail.Message)
+
+        $noMainRemote = Join-Path $temp 'no-main.git'
+        $noMainRepo = Join-Path $temp 'no-main'
+        & git init --bare --quiet $noMainRemote
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git init --bare no-main failed'
+        & git init --quiet $noMainRepo
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git init no-main failed'
+        & git -C $noMainRepo config user.name test
+        & git -C $noMainRepo config user.email test@example.com
+        New-RpCommit $noMainRepo 'a.txt' 'a' 'no main init'
+        & git -C $noMainRepo checkout -q -b topic
+        & git -C $noMainRepo remote add origin $noMainRemote
+        & git -C $noMainRepo push --quiet origin topic
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git push topic failed'
+        $script:RepoRoot = $noMainRepo
+        $unresolved = Get-ReplayMergeCheck 'topic'
+        Assert-RpTrue (-not [bool]$unresolved.Ok) 'replay-merge-check' 'an unresolvable origin/main is not Ok'
+        Assert-RpTrue (-not [bool]$unresolved.Conflict) 'replay-merge-check' 'an unresolvable origin/main is not a conflict'
+        Assert-RpTrue (-not [string]::IsNullOrWhiteSpace([string]$unresolved.Message)) 'replay-merge-check' 'an unresolvable origin/main reports a message'
+        $script:RepoRoot = $repo
+        Write-Host 'PASS replay-merge-check'
     } finally {
         $script:RepoRoot = $savedRoot
         $QueuePath = $savedQueuePath
@@ -1817,12 +1949,63 @@ function Invoke-ToolingSelfTests {
 
     # --- conflict-repair-setting -------------------------------------------
     $queue = [pscustomobject]@{ tasks = @() }
-    Assert-TlEqual (Get-ConflictRepairAttempts $queue) 1 'conflict-repair-setting' 'default when absent'
+    Assert-TlEqual (Get-ConflictRepairAttempts $queue) 3 'conflict-repair-setting' 'default when absent'
     $queue = [pscustomobject]@{ tasks = @(); conflict_repair_attempts = 2 }
     Assert-TlEqual (Get-ConflictRepairAttempts $queue) 2 'conflict-repair-setting' 'queue conflict_repair_attempts'
     $queue = [pscustomobject]@{ tasks = @(); conflict_repair_attempts = 0 }
     Assert-TlEqual (Get-ConflictRepairAttempts $queue) 0 'conflict-repair-setting' 'an explicit zero disables repair'
     Write-Host 'PASS conflict-repair-setting'
+
+    # --- conflict-repair-race-budget --------------------------------------
+    Assert-TlTrue (-not (Test-ConflictRepairRace '' 'abc')) 'conflict-repair-race-budget' 'no previous repair base is not a race'
+    Assert-TlTrue (-not (Test-ConflictRepairRace 'abc' '')) 'conflict-repair-race-budget' 'a missing current main tip is not a race'
+    Assert-TlTrue (-not (Test-ConflictRepairRace 'abc' 'abc')) 'conflict-repair-race-budget' 'an unchanged origin/main is not a race'
+    Assert-TlTrue (Test-ConflictRepairRace 'abc' 'def') 'conflict-repair-race-budget' 'origin/main advanced since the last repair is a race'
+    $raceDecision = Get-ConflictRepairBudgetDecision -Used 1 -Limit 3 -IsRace $true -RaceRetriesUsed 0 -RaceBound 2
+    Assert-TlEqual $raceDecision.Action 'race-retry' 'conflict-repair-race-budget' 'a race within the bound retries'
+    Assert-TlEqual $raceDecision.Used 1 'conflict-repair-race-budget' 'a race retry does not spend an attempt'
+    Assert-TlEqual $raceDecision.RaceRetriesUsed 1 'conflict-repair-race-budget' 'a race retry increments the race counter'
+    $nonRaceDecision = Get-ConflictRepairBudgetDecision -Used 1 -Limit 3 -IsRace $false -RaceRetriesUsed 0 -RaceBound 2
+    Assert-TlEqual $nonRaceDecision.Action 'attempt' 'conflict-repair-race-budget' 'a non-race conflict consumes an attempt'
+    Assert-TlEqual $nonRaceDecision.Used 2 'conflict-repair-race-budget' 'a non-race conflict increments used'
+    $racePastBound = Get-ConflictRepairBudgetDecision -Used 1 -Limit 3 -IsRace $true -RaceRetriesUsed 2 -RaceBound 2
+    Assert-TlEqual $racePastBound.Action 'attempt' 'conflict-repair-race-budget' 'a race past the bound falls through to a normal attempt'
+    Assert-TlEqual $racePastBound.Used 2 'conflict-repair-race-budget' 'a race past the bound consumes an attempt'
+    $racePastBoundExhausted = Get-ConflictRepairBudgetDecision -Used 3 -Limit 3 -IsRace $true -RaceRetriesUsed 2 -RaceBound 2
+    Assert-TlEqual $racePastBoundExhausted.Action 'exhausted' 'conflict-repair-race-budget' 'a race past the bound can exhaust the budget'
+    $raceOverLimit = Get-ConflictRepairBudgetDecision -Used 3 -Limit 3 -IsRace $true -RaceRetriesUsed 0 -RaceBound 2
+    Assert-TlEqual $raceOverLimit.Action 'race-retry' 'conflict-repair-race-budget' 'a race within the bound retries without spending the exhausted budget'
+    $disabledDecision = Get-ConflictRepairBudgetDecision -Used 0 -Limit 0 -IsRace $false -RaceRetriesUsed 0 -RaceBound 2
+    Assert-TlEqual $disabledDecision.Action 'exhausted' 'conflict-repair-race-budget' 'zero attempts disables repair'
+    Write-Host 'PASS conflict-repair-race-budget'
+
+    # --- conflict-repair-state-update -------------------------------------
+    # The cycle applies a budget decision through Get-ConflictRepairStateUpdate:
+    # a race retry leaves the attempt counter unchanged, increments the race
+    # counter, and records the origin/main tip a successful repair was verified
+    # against; a non-race consumes an attempt; a race past the bound falls
+    # through to a normal attempt.
+    $raceState = Get-ConflictRepairStateUpdate -Decision $raceDecision -Used 1 -RaceRetriesUsed 0 -RepairOk $true -BaseMainTip 'main-tip-1'
+    Assert-TlEqual $raceState.Used 1 'conflict-repair-state-update' 'a race retry leaves the attempt counter unchanged'
+    Assert-TlEqual $raceState.RaceRetriesUsed 1 'conflict-repair-state-update' 'a race retry increments the race counter'
+    Assert-TlEqual $raceState.BaseMainTip 'main-tip-1' 'conflict-repair-state-update' 'a successful race retry records the verified main tip'
+    $raceApplied = Get-ConflictRepairStateUpdate -Decision $raceDecision -Used $raceState.Used -RaceRetriesUsed $raceState.RaceRetriesUsed -RepairOk $true -BaseMainTip 'main-tip-1'
+    Assert-TlEqual $raceApplied.Used 1 'conflict-repair-state-update' 're-applying the race state leaves the attempt counter unchanged'
+    Assert-TlEqual $raceApplied.RaceRetriesUsed 1 'conflict-repair-state-update' 're-applying the race state keeps the race counter'
+    $raceFailed = Get-ConflictRepairStateUpdate -Decision $raceDecision -Used 1 -RaceRetriesUsed 0 -RepairOk $false -BaseMainTip 'main-tip-1'
+    Assert-TlEqual $raceFailed.BaseMainTip '' 'conflict-repair-state-update' 'a failed repair does not record a main tip'
+    $nonRaceState = Get-ConflictRepairStateUpdate -Decision $nonRaceDecision -Used 1 -RaceRetriesUsed 0 -RepairOk $true -BaseMainTip 'main-tip-2'
+    Assert-TlEqual $nonRaceState.Used 2 'conflict-repair-state-update' 'a non-race conflict consumes an attempt'
+    Assert-TlEqual $nonRaceState.RaceRetriesUsed 0 'conflict-repair-state-update' 'a non-race conflict leaves the race counter unchanged'
+    Assert-TlEqual $nonRaceState.BaseMainTip 'main-tip-2' 'conflict-repair-state-update' 'a successful non-race repair records the verified main tip'
+    $pastBoundState = Get-ConflictRepairStateUpdate -Decision $racePastBound -Used 1 -RaceRetriesUsed 2 -RepairOk $false
+    Assert-TlEqual $pastBoundState.Action 'attempt' 'conflict-repair-state-update' 'a race past the bound falls through to an attempt'
+    Assert-TlEqual $pastBoundState.Used 2 'conflict-repair-state-update' 'a race past the bound consumes an attempt'
+    Assert-TlEqual $pastBoundState.RaceRetriesUsed 2 'conflict-repair-state-update' 'a race past the bound does not increment the race counter'
+    $exhaustedState = Get-ConflictRepairStateUpdate -Decision $disabledDecision -Used 0 -RaceRetriesUsed 0
+    Assert-TlEqual $exhaustedState.Action 'exhausted' 'conflict-repair-state-update' 'an exhausted budget stays exhausted'
+    Assert-TlEqual $exhaustedState.Used 0 'conflict-repair-state-update' 'an exhausted budget leaves the attempt counter unchanged'
+    Write-Host 'PASS conflict-repair-state-update'
 
     # --- architect-repair-budget ------------------------------------------
     Assert-TlEqual $script:ArchitectRepairLimit 3 'architect-repair-budget' 'the hard cap is three'
@@ -4922,10 +5105,11 @@ function Invoke-SplitSelfTests {
             'Get-RequiredCheckContexts', 'Get-ReportedCheckNames', 'Get-MissingRequiredChecks',
             'Wait-ForCheckRegistration', 'Get-MergeConflictState', 'Resolve-MergeConflictState',
             'Test-PrConflicting', 'Get-ConflictMergeRef', 'Get-ConflictPathsFromMergeTree',
-            'Get-ConflictingPaths', 'Get-BranchCommitRecords', 'Get-BranchCommitSubjects',
-            'Test-CommitUpstreamSubsumed', 'Get-MissingReplaySubjects', 'Get-MissingReplayCommits',
+            'Get-ConflictingPaths', 'Get-ReplayMergeCheck', 'Get-BranchCommitRecords', 'Get-BranchCommitSubjects',
+            'Test-CommitIsMerge', 'Test-CommitUpstreamSubsumed', 'Get-MissingReplaySubjects', 'Get-MissingReplayCommits',
             'Get-RepairReplayPlan', 'Get-KnownReplayFailure', 'Get-CombinedReplayFixPaths', 'Get-CombinedReplayFixRefusal',
-            'Invoke-ArchitectConflictRepair', 'Invoke-ConflictRepairCycle', 'Get-CommitRewriteKey',
+            'Invoke-ArchitectConflictRepair', 'Test-ConflictRepairRace', 'Get-ConflictRepairBudgetDecision',
+            'Get-ConflictRepairStateUpdate', 'Invoke-ConflictRepairCycle', 'Get-CommitRewriteKey',
             'Get-CommitSubject', 'Get-ReplayedCommit', 'Update-TaskReplayRecords',
             'Sync-TaskReplayProgress', 'Sync-ReplayedTaskProgress', 'Get-UpstreamEquivalentCommits', 'Get-DeliveryPushState',
             'Invoke-PlainDeliveryPush', 'Push-BranchWithLease', 'Invoke-AmendedTipReplay',
@@ -5007,7 +5191,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 233'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 238'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })
@@ -5063,6 +5247,7 @@ function Invoke-SplitSelfTests {
         '$script:FlexJobObjectTypeLoaded = $false',
         '$script:MergeConflictWaitSeconds = 60',
         '$script:MergeConflictPollSeconds = 10',
+        '$script:ConflictRepairRaceRetries = 2',
         "`$script:RetiredCheckContexts = @('build-test', 'rust-sample', 'csharp-sample', 'java-sample')"
     )
     foreach ($assignment in $stateAssignments) {

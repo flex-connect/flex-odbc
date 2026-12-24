@@ -563,10 +563,11 @@ with the proposed deferred-log and roadmap actions. It never writes
 and log.
 
 `scripts/check-backlog.ps1` enforces the durable rules in the gate and CI: an
-open DEF whose `- Task:` names only done tasks fails, a `- PR:` naming a merged
-pull request fails, and the `docs/deferred.md` count must match `open.md`. When
-the local queue is available it also checks `- Task:` ids against the queue.
-`-SkipQueue` runs only the docs checks (CI has no local queue).
+open DEF whose `- Task:` names only done tasks fails, and a `- PR:` naming a
+merged pull request fails. `docs/deferred.md` is an index only; it carries no
+hand-maintained open-item counter. When the local queue is available it also
+checks `- Task:` ids against the queue. `-SkipQueue` runs only the docs checks
+(CI has no local queue).
 
 ```powershell
 .\scripts\backlog-consolidate.ps1
@@ -697,10 +698,9 @@ and `task-reviewer`; the tester writes a spec/test case per sub-item and the
 reviewer verifies every sub-item against the diff, tests, and closure.
 
 Closing the parent closes every sub-item: the PR removes each entry from
-`docs/deferred/open.md`, updates its archive status line in
-`docs/deferred/archive/2026-12.md`, and updates the `docs/deferred.md`
-open-item count. `scripts/check-backlog.ps1` makes a done task whose `closes`
-entry is still open an error. If a sub-item is explicitly excluded during
+`docs/deferred/open.md` and updates its archive status line in
+`docs/deferred/archive/2026-12.md`. `scripts/check-backlog.ps1` makes a done
+task whose `closes` entry is still open an error. If a sub-item is explicitly excluded during
 implementation, remove it from the parent before `reviewed` with
 `.\scripts\queue-control.ps1 -ExcludeSubItem <task-id> -DefId <DEF-id> [-Detail '<reason>']`;
 that records a `sub-item-excluded` progress event and leaves the entry open
@@ -765,7 +765,11 @@ paths is not a conflict and keeps waiting, so it never consumes
 `conflict_repair_attempts`. A conflict seen between that check and the repair
 records a `pr-conflict-unverified` event, waits one poll interval, and
 re-samples without spending an attempt. A verified conflict records a
-`pr-conflict` event naming the paths and repairs the branch. A mergeability
+`pr-conflict` event naming the paths and repairs the branch. When `origin/main`
+advanced since the last successful repair's verified base tip, the conflict is
+a race: the runner re-runs the replay without consuming a `conflict_repair_attempts`
+attempt, up to the fixed race-retry bound of two, and records a distinct
+race-retry progress and log detail (not `repair i/limit`). A mergeability
 sample that stays UNKNOWN can add up to the fixed poll window of latency; the
 configured `check_wait_minutes` budgets are unchanged.
 
@@ -778,10 +782,13 @@ non-ASCII conflicting path is not quoted, and merge-tree's non-zero conflict
 exit still yields its stdout. `--no-messages` keeps `Auto-merging` and
 `CONFLICT` diagnostics out of the path list. Repair is bounded by the queue
 setting `conflict_repair_attempts`
-(integer, `1` when absent, `0` disables), counted per delivery attempt. A failed
-or exhausted repair blocks the task immediately instead of retrying; the
-blocked-task recovery pass then decides what to do. Each repair attempt works
-like this:
+(integer, `3` when absent, `0` disables), counted per delivery attempt. A
+conflict that is a race — `origin/main` advanced during the check wait since the
+last successful repair, or during a replay before the push — is re-run within
+the same repair cycle without spending a normal attempt, bounded by the fixed
+race-retry bound of two. A failed or exhausted repair blocks the task
+immediately instead of retrying; the blocked-task recovery pass then decides
+what to do. Each repair attempt works like this:
 
 - before spawning the architect, the runner records the reviewed commit subjects
   and the current remote tip of the branch (`git rev-parse origin/<branch>`,
@@ -803,9 +810,13 @@ like this:
   code. A substantive conflict (spec, baseline, or protocol change) is reported
   instead of resolved;
 - the runner verifies the replay before it pushes: the range
-  `git rev-list --cherry-pick --right-only origin/main...<branch>` must be
-  non-empty and contain every recorded subject (cherry-pick preserves
-  subjects). The same patch-equivalent range records the subjects before the
+  `git rev-list --cherry-pick --right-only --no-merges origin/main...<branch>`
+  must be non-empty and contain every recorded subject (cherry-pick preserves
+  subjects). Merge commits are never reviewed commits: a triage
+  conflict-resolution merge commit is excluded from the recorded subjects and
+  skipped by the replay (`git rev-list --reverse --no-merges
+  origin/main..<replay source>`), and a merge record is never reported missing.
+  The same patch-equivalent range records the subjects before the
   repair, so a reviewed commit whose patch already landed upstream is not
   required: its replay is an empty pick that drops it. A reviewed commit whose
   changes `origin/main` already carries is upstream-subsumed: every line the
@@ -828,6 +839,16 @@ like this:
   non-ASCII or renamed forbidden path is refused. The single force-push then carries the replay
   plus the fix, saving one full CI round. A failed combined fix or gate leaves
   the task blocked for triage and is not pushed;
+- before the leased push, the runner re-fetches `origin` and verifies with
+  `git merge-tree --write-tree --name-only --no-messages` (UTF-8,
+  `core.quotepath=false`) that the replayed local branch still merges cleanly
+  with the refreshed `origin/main`. A conflict means `origin/main` advanced
+  during the repair: the runner re-runs the replay agent within the same repair
+  cycle, rebuilding the plan and brief from the refreshed `origin/main` (the
+  remote branch tip lease source stays the fetched `origin/<branch>`), up to
+  two race retries (three replay attempts). Exhausted retries fail naming the
+  still-conflicting paths; a merge-tree exit above 1 fails closed. A successful
+  repair records the verified `origin/main` tip as its base;
 - only after that verification does the runner push, with the recorded remote
   tip as an explicit lease:
   `git push --force-with-lease=refs/heads/<branch>:<recorded tip> origin <branch>`.
@@ -835,8 +856,10 @@ like this:
   instead of being overwritten; a failed lease is a failed repair and never
   drops reviewed code;
 - a successful repair appends a `pr-repair` event and the attempt log, and the
-  runner re-polls checks. An exhausted or failed repair records the reason and
-  blocks the task.
+  runner re-polls checks. A race retry records a distinct `pr-repair` detail
+  (not `repair i/limit`); only non-race conflicts, or races past the bound,
+  consume a `conflict_repair_attempts` attempt. An exhausted or failed repair
+  records the reason and blocks the task.
 
 Delivery also tolerates a reviewed tip that was rewritten after the early PR
 push. The architect amends the implementation commit when a review fix lands,
@@ -884,7 +907,7 @@ up to date rather than as an update attempt.
 
 The skeleton created by `scripts/queue-control.ps1 -AddTask` or
 `-ApplyProposal` writes `check_wait_minutes = 15` and
-`conflict_repair_attempts = 1`; an absent `conflict_repair_attempts` means `1`.
+`conflict_repair_attempts = 3`; an absent `conflict_repair_attempts` means `3`.
 There is no per-run CLI override; change the queue settings instead. The
 deterministic helper self-tests need no queue file or network:
 

@@ -151,7 +151,7 @@ function New-QueueSkeleton {
         task_timeout_minutes     = 150
         stage_timeout_minutes    = 60
         check_wait_minutes       = 15
-        conflict_repair_attempts = 1
+        conflict_repair_attempts = 3
         max_attempts             = 3
         tasks                    = @()
     }
@@ -456,7 +456,7 @@ function Invoke-QueueControlSelfTests {
         Assert-QcEqual $queue.task_timeout_minutes 150 'add' 'the skeleton carries task_timeout_minutes'
         Assert-QcEqual $queue.stage_timeout_minutes 60 'add' 'the skeleton carries stage_timeout_minutes'
         Assert-QcEqual $queue.check_wait_minutes 15 'add' 'the skeleton carries check_wait_minutes'
-        Assert-QcEqual $queue.conflict_repair_attempts 1 'add' 'the skeleton carries conflict_repair_attempts'
+        Assert-QcEqual $queue.conflict_repair_attempts 3 'add' 'the skeleton carries conflict_repair_attempts'
         Assert-QcEqual $queue.max_attempts 3 'add' 'the skeleton carries max_attempts'
         $task = Get-QcTask $queue 'add-one'
         Assert-QcEqual $task.status 'pending' 'add' 'the added task is pending'

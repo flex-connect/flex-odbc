@@ -295,7 +295,7 @@ function Get-ConsolidateBrief {
     @"
 You are consolidating the flex-odbc backlog. Read these files read-only:
 - docs/deferred/open.md (open deferred items)
-- docs/deferred.md (index and open-item count)
+- docs/deferred.md (index without a hand-maintained counter)
 - docs/deferred/archive/*.md (closed items)
 - docs/roadmap.md (ledger)
 - $QueuePath (live queue; it currently holds $liveCount task(s))

@@ -489,7 +489,7 @@ function Get-ConflictRepairAttempts($queue) {
     if ($queue.PSObject.Properties['conflict_repair_attempts'] -and $null -ne $queue.conflict_repair_attempts) {
         return [Math]::Max(0, [int]$queue.conflict_repair_attempts)
     }
-    return 1
+    return 3
 }
 
 function Get-LeaseMinutes($queue) {

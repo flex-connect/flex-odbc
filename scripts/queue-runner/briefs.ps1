@@ -73,7 +73,7 @@ $context
 
 Checkpoint with: .\scripts\queue-control.ps1 -Checkpoint '$($Task.id)' -QueuePath '$QueuePath' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
 Run that from $script:RepoRoot. It takes the shared queue lock and updates only this task. Do not hand-edit tasks.json.
-Grouped task: every DEF id in the task record's closes array is a sub-item this task must fix. Hand each sub-item's full entry text (shown in the context above) to task-tester, task-coder, and task-reviewer; task-tester must add a spec/test case per sub-item and state each sub-item's test in the spec's replay plan; task-reviewer must verify every sub-item against the diff, tests, and docs/deferred/open.md closure. Before checkpointing 'reviewed', every sub-item must be closed: removed from docs/deferred/open.md, its archive status line updated in docs/deferred/archive/2026-12.md, and the docs/deferred.md open-item count updated. If a sub-item is explicitly excluded during implementation, remove it from closes with: .\scripts\queue-control.ps1 -ExcludeSubItem '$($Task.id)' -QueuePath '$QueuePath' -DefId <DEF-id> -Detail '<reason>' and record the reason in notes; never close the task with a sub-item silently dropped.
+Grouped task: every DEF id in the task record's closes array is a sub-item this task must fix. Hand each sub-item's full entry text (shown in the context above) to task-tester, task-coder, and task-reviewer; task-tester must add a spec/test case per sub-item and state each sub-item's test in the spec's replay plan; task-reviewer must verify every sub-item against the diff, tests, and docs/deferred/open.md closure. Before checkpointing 'reviewed', every sub-item must be closed: removed from docs/deferred/open.md and its archive status line updated in docs/deferred/archive/2026-12.md. If a sub-item is explicitly excluded during implementation, remove it from closes with: .\scripts\queue-control.ps1 -ExcludeSubItem '$($Task.id)' -QueuePath '$QueuePath' -DefId <DEF-id> -Detail '<reason>' and record the reason in notes; never close the task with a sub-item silently dropped.
 Create or resume the feature branch without checking out local main: git fetch origin, then git checkout -b '$($Task.branch)' origin/main (or git checkout '$($Task.branch)' if it already exists). Never run git checkout main or git pull in this worktree.
 Publish progress after every stage transition and subagent spawn through scripts/queue-control.ps1 -Checkpoint; it also refreshes claimed_at in the same locked write.
 Checkpoint 'reviewer-done' when the reviewer returns; checkpoint 'review-fix-start' and 'review-fix-done' around any review fix, naming the fixer (task-coder or architect) and the gate result.
@@ -413,12 +413,13 @@ Give task-coder these steps in $script:RepoRoot:
 2. The replay base is the remote tip $ReplaySource. Do not replay from the
    local branch tip: it can lag origin/$branch and omit a remote-only commit.
 3. git checkout -B $branch origin/main
-4. Cherry-pick the commits $ReplaySource that origin/main does not have, oldest
-   first (git rev-list --reverse origin/main..$ReplaySource), resolving each
-   conflict as above. A commit whose changes origin/main already carries (for
-   example an upstream rewrite of the same lines) is upstream work, not lost
-   work: resolve it to main's version and, if the pick is empty, skip it with
-   git cherry-pick --skip.
+4. Cherry-pick the non-merge commits $ReplaySource that origin/main does not
+   have, oldest first (git rev-list --reverse --no-merges origin/main..$ReplaySource),
+   resolving each conflict as above. A triage conflict-resolution merge commit is
+   not a reviewed commit and is skipped. A commit whose changes origin/main
+   already carries (for example an upstream rewrite of the same lines) is
+   upstream work, not lost work: resolve it to main's version and, if the pick
+   is empty, skip it with git cherry-pick --skip.
 5. Verify with: cargo fmt --all -- --check and a targeted cargo check for the
    crates touched by the replay.
 6. If a known failure is listed above, add exactly one fix commit on top of the

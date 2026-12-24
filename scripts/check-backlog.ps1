@@ -1,13 +1,12 @@
 <#
 .SYNOPSIS
-Check that the deferred log, its index, and the local queue agree.
+Check that the deferred log and the local queue agree.
 
 .DESCRIPTION
 Runs in the gate and in CI. The docs checks need only the repository:
 
   * every open DEF entry in `docs/deferred/open.md` must not already be
     `resolved` in `docs/deferred/archive/*.md`;
-  * `docs/deferred.md` must report the same open-item count as `open.md`;
   * open DEF ids must be unique and their `- Task:` / `- PR:` fields must be
     well formed;
   * an open DEF whose `- PR:` names a merged pull request (a commit on HEAD
@@ -93,15 +92,6 @@ function Get-ArchiveStates([string]$ArchiveDirectory) {
     $states
 }
 
-function Get-DeferredIndexCount([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { return $null }
-    $text = Get-Content -LiteralPath $Path -Raw
-    if ($text -match 'Open items:\s*(\d+)\s+in\s+`docs/deferred/open\.md`') {
-        return [int]$Matches[1]
-    }
-    $null
-}
-
 function Get-TaskFieldIds($Entry) {
     $raw = [string]$Entry.Fields['task']
     if (-not $raw) { return @() }
@@ -180,7 +170,6 @@ function Invoke-BacklogCheck {
     $errors = [System.Collections.Generic.List[string]]::new()
     $warnings = [System.Collections.Generic.List[string]]::new()
     $openPath = Join-Path $RepoRoot 'docs\deferred\open.md'
-    $indexPath = Join-Path $RepoRoot 'docs\deferred.md'
     $archiveDir = Join-Path $RepoRoot 'docs\deferred\archive'
 
     if (-not (Test-Path -LiteralPath $openPath)) {
@@ -213,13 +202,6 @@ function Invoke-BacklogCheck {
                 $errors.Add("$($entry.Id): - PR field names merged PR #$number; close the item")
             }
         }
-    }
-
-    $expected = Get-DeferredIndexCount $indexPath
-    if ($null -eq $expected) {
-        $errors.Add('docs/deferred.md: missing "Open items: <n> in `docs/deferred/open.md`" line')
-    } elseif ($expected -ne $open.Count) {
-        $errors.Add("docs/deferred.md says $expected open items; open.md has $($open.Count)")
     }
 
     if (-not $SkipQueue) {
@@ -342,7 +324,7 @@ function Invoke-BacklogSelfTests {
 - Function: SQLAlpha
 - Task: open-task
 "@
-        $cleanIndex = "Open items: 1 in ``docs/deferred/open.md``.`n"
+        $cleanIndex = "# Deferred`n`n| Month | Archive |`n|---|---|`n| 2026-12 | ``docs/deferred/archive/2026-12.md`` |`n"
         $cleanArchive = "### DEF-2026-12-01-alpha-issue — Alpha — open`n"
         $cleanTasks = '{"version":1,"tasks":[{"id":"open-task","title":"Open","status":"pending","goal":"work"}]}'
         Set-Fixture $cleanOpen $cleanIndex $cleanArchive $cleanTasks
@@ -350,11 +332,13 @@ function Invoke-BacklogSelfTests {
         Assert-BacklogTrue ($result.Errors.Count -eq 0) 'clean' ("expected no errors, got: " + ($result.Errors -join '; '))
         Write-Host 'PASS clean'
 
-        # --- count mismatch -------------------------------------------------
-        Set-Fixture $cleanOpen "Open items: 2 in ``docs/deferred/open.md``.`n" $cleanArchive $cleanTasks
+        # --- index-counter-not-required -------------------------------------
+        # docs/deferred.md is an index only; an absent or stale hand-maintained
+        # open-item counter is not an error.
+        Set-Fixture $cleanOpen "Open items: 99 in ``docs/deferred/open.md``.`n" $cleanArchive $cleanTasks
         $result = Invoke-BacklogCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false
-        Assert-BacklogTrue (@($result.Errors | Where-Object { $_ -match 'says 2 open items' }).Count -eq 1) 'count-mismatch' 'a wrong index count is an error'
-        Write-Host 'PASS count-mismatch'
+        Assert-BacklogTrue ($result.Errors.Count -eq 0) 'index-counter-not-required' 'a stale counter line is not checked'
+        Write-Host 'PASS index-counter-not-required'
 
         # --- resolved-in-open ----------------------------------------------
         Set-Fixture $cleanOpen $cleanIndex "### DEF-2026-12-01-alpha-issue — Alpha — resolved (2026-12-02)`n" $cleanTasks
