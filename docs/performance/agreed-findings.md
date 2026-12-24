@@ -929,7 +929,7 @@ up.
 | X1 | Accepted (stale page-size rule) | `10-wire-evolution` |
 | X2 | Accepted (per-byte / per-cell render allocations) | `10-read-path-cost` |
 | X3 | Accepted (uncached immutable forwarded reads), not tasked | — |
-| X4 | Accepted (environment-teardown stall), not tasked | — |
+| X4 | Accepted (environment-teardown stall); resolved by event-driven close | `perf-env-teardown-stall` |
 
 ### G2-1 — high for LOB/wide, medium otherwise — Byte-budgeted pages and a non-fatal oversized-reply path
 
@@ -1118,11 +1118,54 @@ up.
 
 ### G2-X4 — low — `SQLFreeHandle(ENV)` can block the caller for up to 100 ms
 
-- **Evidence.** `sdk/src/ipc/grpc.rs:458-460` calls
-  `runtime.shutdown_timeout` with a 100 ms budget when the environment is freed.
-- **Disposition.** Recorded, not tasked. It is a cold, one-time teardown stall,
-  no phase measures it, and shortening the timeout risks leaving tasks running
-  in the host process. Revisit only with a measured teardown path.
+- **Evidence (updated 2026-12-24, `perf-env-teardown-stall`).** The original
+  cite is stale: `sdk/src/ipc/grpc.rs:458-460` is now the end of the dead check
+  and the `encoded_len` read in `GrpcSender::send` (the request-size check at
+  `:460-464`), and the production teardown path has no
+  `runtime.shutdown_timeout`. The host uses one process-wide shared Tokio
+  runtime that is never shut down (`grpc.rs:76-86`, `shared_runtime`, four
+  `flex-odbc-grpc` workers; module contract `:9-11`, `:68-72`; the only
+  `shutdown_timeout` is the test server's own runtime at `:913`). The
+  environment-free path (`Environment::dissolve`,
+  `sdk/src/odbc/handles/env.rs:1162-1179`, then `Sidecar::terminate`,
+  `sdk/src/sidecar.rs:1280-1290`) reaches `GrpcAbort::close`
+  (`sdk/src/ipc/grpc.rs:535-571`). `close` aborts the dispatch task
+  (`dispatch_loop`, `grpc.rs:583-596`; handle stored in `TransportState`,
+  `grpc.rs:408-415`) and then polls `dispatch.is_finished()` in 5 ms
+  `std::thread::sleep` increments up to `DISPATCH_CLOSE_WAIT` (1 s,
+  `grpc.rs:66`) (`:561-564`), reaping with
+  `shared_runtime().block_on(dispatch)` only when finished and outside a
+  runtime context (`:565-570`). The normal abort cancels the loop's
+  `requests.recv()` await, but the caller waits up to a 5 ms tick after the
+  task finishes, and a task that cannot be scheduled costs the full 1 s.
+  **Measured teardown** (the existing `mock.env.handshake` phase, which times
+  `SQLAllocHandle(ENV)` then `SQLFreeHandle(ENV)` and so bounds the
+  channel/`free_env`/close path; `perf-mock.md:1414`): three consecutive
+  release-profile runs on this worktree's HEAD `7f3e8094`, 30 iterations / 5
+  warm-up, `--target mock --library --scan-rows 1000 --skip-lob`
+  (`target/perf/env-teardown-before-{1,2,3}.json`) give p50
+  9.554 / 9.116 / 9.533 ms, p95 16.475 / 9.981 / 10.369 ms, p99 16.708 /
+  10.155 / 10.541 ms (median of the three runs: p50 9.533 ms, p95 10.369 ms,
+  p99 10.541 ms; 104.67–109.70 env allocations/s). The checked-in canonical
+  release baseline `tools/perf/baselines/mock-release.json` (30/5, 1,000,000
+  scan rows, 4 environments, 28 phases, commit `0ec007dc`) records p50
+  9.614 ms, p95 23.316 ms, p99 35.372 ms. The phase includes channel connect
+  and `hello`/`alloc_env`, so its p50 is dominated by setup; the close path is
+  timed by the unit tests in the spec.
+- **Disposition (2026-12-24, `perf-env-teardown-stall`): resolved by an
+  event-driven bounded wait.** A drop guard in the dispatch task signals a
+  `Condvar` (with the dispatch client/channel dropped first), and
+  `GrpcAbort::close` waits on it with `DISPATCH_CLOSE_WAIT` (1 s) using
+  `CondvarExt::wait_timeout_recover` (`sdk/src/sync.rs:44-70`), returning as
+  soon as the task finishes, detaching the `JoinHandle` at the 1 s bound, and
+  reaping a finished handle with `shared_runtime().block_on(dispatch)` only
+  when `tokio::runtime::Handle::try_current().is_err()`. The shared runtime is
+  never shut down and no runtime `shutdown_timeout` is introduced. No wire,
+  proto, or ODBC behavior change. Spec:
+  `docs/test-specs/phase-0/perf-env-teardown.md`; the implementation commit
+  adds the three unit tests (`grpc.rs`: finished-dispatch prompt return,
+  stuck-task 1 s bound/detach, close inside a runtime context) and records the
+  after-change unit timings and benchmark numbers here.
 
 ### Accepted by design
 
@@ -1226,6 +1269,7 @@ up.
 - `10-read-path-cost` → G2-3, 4.4.
 - `10-read-path-cost` → G2-4.
 - `10-read-path-cost` → G2-X2.
+- `perf-env-teardown-stall` → G2-X4.
 
 Merge note (scheduler, 2026-12-16): the page/request byte budget was proposed twice, once from the architecture intake and once here; it is one task, `10-wire-evolution`, and this ledger's references were remapped to it. Its dependents in this intake remain `10-read-path-cost` and `10-read-path-cost`.
 
