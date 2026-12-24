@@ -668,8 +668,9 @@ fractional digits.
   Character](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-character?view=sql-server-ver17)
   appendix names `22018` for the same case. The two pages conflict; the
   SQLGetData-specific `22007` is kept (malformed or out-of-range text is
-  `22007`; a valid literal of the wrong temporal kind is `22018`). Recorded in
-  `docs/deferred.md`; no behavior change unless the reference is clarified.
+  `22007`; a valid literal of the wrong temporal kind is `22018`). Recorded as
+  a resolved reference conflict in `docs/deferred.md`; no behavior change
+  unless the reference is clarified.
 - **ODBC 2.x datetime C targets — resolved by contract.** The dated
   `docs/deferred.md` 2026-12-15 entry "ODBC 2.x C identifiers bind but the
   SQL-to-C output path does not alias them" is resolved by the "ODBC 2.x
@@ -951,8 +952,8 @@ Per-scenario classification:
 | `bind_col_null_new_targets` | flex / portable | **green**; added to the golden set | stays green |
 | `get_data_read_state_fixed` | flex / portable | **green**; added to the golden set | stays green |
 | `get_data_default_targets` | flex / portable | `PENDING_REPLAY` — `SQL_C_DEFAULT` conversion not implemented (HYC00) | **green**; remove the entry |
-| `get_data_default_wvarchar_deviation` | flex / portable | `PENDING_REPLAY` — capture deviation (SQL_C_CHAR vs SQL_C_WCHAR) | **green** once the host resolves `SQL_WVARCHAR` to `SQL_C_WCHAR`; remove the entry |
-| `get_data_default_guid_deviation` | flex / portable | `PENDING_REPLAY` — capture deviation (SQL_C_CHAR vs SQL_C_GUID) | **green** once the host resolves GUID to `SQL_C_GUID`; remove the entry |
+| `get_data_default_wvarchar_deviation` | flex / portable | `PENDING_REPLAY` — capture deviation (SQL_C_CHAR vs SQL_C_WCHAR) | stays `PENDING_REPLAY` with the deviation reason (`docs/deferred.md`) |
+| `get_data_default_guid_deviation` | flex / portable | `PENDING_REPLAY` — capture deviation (SQL_C_CHAR vs SQL_C_GUID) | stays `PENDING_REPLAY` with the deviation reason (`docs/deferred.md`) |
 | `get_data_numeric_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_NUMERIC` not implemented (HYC00) | **green**; remove the entry |
 | `get_data_binary_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_BINARY` not implemented (HYC00) | **green**; remove the entry |
 | `get_data_binary_to_character` | flex / portable | `PENDING_REPLAY` — BINARY → character not implemented | **green**; remove the entry |
@@ -965,10 +966,10 @@ Per-scenario classification:
 | `get_data_char_to_temporal` | flex / portable | `PENDING_REPLAY` — character → temporal not implemented | **green**; remove the entry |
 | `get_data_char_to_temporal_invalid` | flex / portable | `PENDING_REPLAY` — character → temporal not implemented | **green**; remove the entry |
 | `get_data_null_new_targets` | flex / portable | `PENDING_REPLAY` — capture deviation: SQLSRV32 validates `SQL_C_GUID` against the INTEGER source before the NULL check and returns `07006`; the host handles NULL first and returns `SQL_SUCCESS` | stays `PENDING_REPLAY` with the deviation reason (`docs/deferred.md`) |
-| `get_data_read_state_column_switch` | flex / portable | `PENDING_REPLAY` — capture deviation (SQLSRV32 07009 vs ANY_ORDER reset) | **green** once the host implements the reset; remove the entry |
-| `get_data_read_state_character_targets` | flex / portable | `PENDING_REPLAY` — capture deviation (cross-target continuation) | **green** once the host implements the per-target restart; remove the entry |
+| `get_data_read_state_column_switch` | flex / portable | `PENDING_REPLAY` — capture deviation (SQLSRV32 07009 vs ANY_ORDER reset) | stays `PENDING_REPLAY` with the deviation reason (`docs/deferred.md`) |
+| `get_data_read_state_character_targets` | flex / portable | `PENDING_REPLAY` — capture deviation (cross-target continuation) | stays `PENDING_REPLAY` with the deviation reason (`docs/deferred.md`) |
 | `bind_col_default_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_DEFAULT` fetch conversion not implemented | **green**; remove the entry |
-| `bind_col_default_wvarchar_deviation` | flex / portable | `PENDING_REPLAY` — capture deviation | **green** once the host resolves `SQL_WVARCHAR` to `SQL_C_WCHAR`; remove the entry |
+| `bind_col_default_wvarchar_deviation` | flex / portable | `PENDING_REPLAY` — capture deviation | stays `PENDING_REPLAY` with the deviation reason (`docs/deferred.md`) |
 | `bind_col_numeric_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_NUMERIC` fetch conversion not implemented | **green**; remove the entry |
 | `bind_col_binary_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_BINARY` fetch conversion not implemented | **green**; remove the entry |
 | `bind_col_binary_to_char` | flex / portable | `PENDING_REPLAY` — BINARY → character not implemented | **green**; remove the entry |
@@ -1017,21 +1018,22 @@ in `sdk/src/odbc/convert/to_c.rs` (added by the coder).
 - **`SQL_WVARCHAR` default C type.** The appendix maps `SQL_WVARCHAR` to
   `SQL_C_WCHAR`; SQLSRV32 resolves `SQL_C_DEFAULT` to ANSI `SQL_C_CHAR`
   (`get_data_default_wvarchar_deviation`, `bind_col_default_wvarchar_deviation`).
-  The host follows the reference; recorded in `docs/deferred.md`.
+  The host follows the reference; accepted as a permanent documented deviation
+  in `docs/deferred.md`.
 - **`uniqueidentifier` default C type.** The appendix maps `SQL_GUID` to
   `SQL_C_GUID`; SQLSRV32 resolves `SQL_C_DEFAULT` to the 36-character
   `SQL_C_CHAR` text (`get_data_default_guid_deviation`). The host follows the
-  reference; recorded in `docs/deferred.md`.
+  reference; accepted as a permanent documented deviation in `docs/deferred.md`.
 - **Character part read across targets.** SQLSRV32 continues a `SQL_C_CHAR`
   part read when the next call uses `SQL_C_WCHAR` (`get_data_read_state_character_targets`
   returns `"ice"`); the reference keys the unread part by the call's
-  `TargetType`, and the host restarts per (column, target). Recorded in
-  `docs/deferred.md`.
+  `TargetType`, and the host restarts per (column, target). Accepted as a
+  permanent documented deviation in `docs/deferred.md`.
 - **Returning to an earlier column.** SQLSRV32 returns `07009` on a return to
   column 1 after reading column 2 (it does not advertise `SQL_GD_ANY_ORDER`);
   the host advertises `SQL_GD_ANY_ORDER` and follows the reference's
-  column-switch reset (`get_data_read_state_column_switch`). Recorded in
-  `docs/deferred.md`.
+  column-switch reset (`get_data_read_state_column_switch`). Accepted as a
+  permanent documented deviation in `docs/deferred.md`.
 
 ## Character source → SQL_C_NUMERIC full precision (Phase 2, host-local)
 
