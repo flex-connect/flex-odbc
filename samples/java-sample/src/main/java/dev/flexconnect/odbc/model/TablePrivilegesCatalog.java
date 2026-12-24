@@ -46,7 +46,7 @@ public final class TablePrivilegesCatalog {
     public static List<DataRow> rows(TablePrivilegeFilters filters, boolean metadataId) {
         if (metadataId) {
             if (filters.catalog() == null || filters.schema() == null || filters.table() == null
-                    || !TableCatalog.identifierMatchesAbsent(filters.catalog())
+                    || !TableCatalog.identifierMatches(filters.catalog(), TableCatalog.CATALOG)
                     || !TableCatalog.identifierMatches(filters.schema(), SAMPLE_SCHEMA)) {
                 return List.of();
             }
