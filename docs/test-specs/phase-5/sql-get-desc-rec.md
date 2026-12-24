@@ -181,6 +181,29 @@ The detail fields are observable through `SQLGetDescField`/`SQLColAttribute`.
   - conflict 2 (a not-prepared/executed IRD has no SQLSTATE in the capture; the host returns HY007): `get_desc_rec_ird_before_prepare`, `get_desc_rec_ird_after_close_cursor`;
   - conflict 3 (a negative BufferLength is HY009 in the capture; the host returns HY090, the SQLGetDescField parity rule): `get_desc_rec_negative_buffer_length`;
   - conflict 9 (record 0 on the populated implicit ARD is 07009 in the capture; the host accepts the bookmark record with SQL_SUCCESS per ADR 0010 decision 14): `get_desc_rec_bookmark_rec_number_application`. The APD record-0 (`07009`) and explicit-descriptor record-0 (`SQL_SUCCESS`) legs still match the capture, and they remain host-only covered by the ABI test `set_desc_bookmark_record_through_the_dll` (APD/IPD record 0 `07009`, explicit record 0 accepted) plus `get_desc_bookmark_record_through_the_dll` (IRD/ARD record 0 read), so coverage does not silently vanish.
+- **Closeout `DEF-2026-12-15-sqlgetdescrec-rejects-populated-implicit`
+  (record 0, reference-first).** ODBC 3.5 makes record 0 the bookmark record
+  and its `07009` text names only the IPD and the bookmarks-off IRD, so the
+  host accepts implicit/explicit ARD record 0 with `SQL_SUCCESS` (ADR 0010
+  decision 14) and rejects implicit APD/IPD record 0 with `SQL_ERROR`/`07009`;
+  SQLSRV32's `07009` on the populated implicit ARD stays a documented deviation
+  in both `get_desc_rec_bookmark_rec_number_application` and the wide twin
+  `get_desc_rec_w_bookmark_rec_number_application` (spec
+  `docs/test-specs/phase-5/sql-get-desc-rec-w.md`), which stay explicit
+  `PENDING_REPLAY` entries; no scenario, capture, or baseline changes. Existing
+  ABI coverage in `sdk/abi-tests/tests/statement_descriptor.rs`:
+  `get_desc_rec_through_the_dll` and `get_desc_rec_w_through_the_dll` (explicit
+  descriptor record 0 `SQL_SUCCESS`, IRD record 0 `SQL_ERROR`),
+  `get_desc_bookmark_record_through_the_dll` (bookmarks-on IRD/ARD record 0),
+  and `set_desc_bookmark_record_through_the_dll` (SET path: implicit ARD and
+  explicit record 0 accepted, APD/IPD `07009`). The coder adds
+  `get_desc_rec_bookmark_record_through_the_dll` in
+  `sdk/abi-tests/tests/statement_descriptor.rs` pinning, for both
+  `SQLGetDescRec` and `SQLGetDescRecW` on a statement with a bound column
+  (`SQLBindCol(1)`) and bookmarks off: implicit ARD record 0 `SQL_SUCCESS`
+  (default TYPE `SQL_C_DEFAULT` 99, OCTET_LENGTH 0), implicit APD and IPD
+  record 0 `SQL_ERROR`/`07009` (SQLSTATE read on `SQL_HANDLE_DESC`), explicit
+  descriptor record 0 `SQL_SUCCESS`, and IRD record 0 `SQL_ERROR`/`07009`.
 - When the replay arm lands, add `SQLGetDescRec` to `SUPPORTED_CALLS` (it stays in `KNOWN_CALLS`), implement `DriverApi::get_desc_rec`, and add only the 13 golden names below to `replayable_scenarios_are_the_expected_set`. The eight explicit entries stay pending on the recorded deviations.
 - Assertions: `step_matches` (exact `result` JSON, exact return code, exact SQLSTATE when matched). Never drop a `match` field to make a deviation pass.
 - Per-scenario outcome (21 flex/portable; the other 2 are `dm`):
@@ -257,12 +280,13 @@ or are host rules, and item 9 records the bookmark-record capture deviation.
    posts SQLGetDescRec SQLSTATEs on SQL_HANDLE_DESC/the descriptor handle; the
    replay reads diagnostics from the descriptor. This matches the recorded
    SQLGetDescField decision.
-9. Populated implicit ARD record 0 - **capture deviation (reference-first).**
+9. Populated implicit ARD record 0 - **capture deviation (reference-first)**
+   (`DEF-2026-12-15-sqlgetdescrec-rejects-populated-implicit`).
    Found by the coder while reinterpreting the record model for task
    `9-bookmark-descriptor-record`. SQLSRV32 returns SQL_ERROR/07009 for
    `SQLGetDescRec(ARD, 0)` with bookmarks off, but ODBC 3.5 makes record 0 the
    bookmark record and the host accepts it with SQL_SUCCESS (ADR 0010 decision
    14); the APD record 0 stays 07009 and an explicitly allocated descriptor
-   record 0 is accepted. `get_desc_rec_bookmark_rec_number_application` is an
-   explicit `PENDING_REPLAY` entry; the deviation is recorded in
-   `docs/deferred.md`.
+   record 0 is accepted. `get_desc_rec_bookmark_rec_number_application` and
+   its wide twin are explicit `PENDING_REPLAY` entries; the deviation is
+   recorded in `docs/deferred.md`.
