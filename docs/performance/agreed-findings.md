@@ -1152,8 +1152,8 @@ up.
   9.614 ms, p95 23.316 ms, p99 35.372 ms. The phase includes channel connect
   and `hello`/`alloc_env`, so its p50 is dominated by setup; the close path is
   timed by the unit tests in the spec.
-- **Disposition (2026-12-24, `perf-env-teardown-stall`): resolved by an
-  event-driven bounded wait.** A drop guard in the dispatch task signals a
+- **Resolved (2026-12-24, `perf-env-teardown-stall`):** an event-driven
+  bounded wait. A drop guard in the dispatch task signals a
   `Condvar` (with the dispatch client/channel dropped first), and
   `GrpcAbort::close` waits on it with `DISPATCH_CLOSE_WAIT` (1 s) using
   `CondvarExt::wait_timeout_recover` (`sdk/src/sync.rs:44-70`), returning as
