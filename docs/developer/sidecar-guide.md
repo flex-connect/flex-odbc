@@ -1239,11 +1239,10 @@ single `sql_state`/`error_message` record and is posted oldest first; the host
 retains at most 16 records, evicting the oldest, and answers
 `SQLGetDiagField(SQL_DIAG_NATIVE)` from `native_error`,
 `SQL_DIAG_ROW_NUMBER`/`SQL_DIAG_COLUMN_NUMBER` from the record (or -1 when 0),
-and `SQL_DIAG_CLASS_ORIGIN` from `class_origin` (or derived from the SQLSTATE
-class: `ODBC 3.0` for class `IM`, and `ISO 9075` for every other class,
-including the `01S`/`07S`/`08S`/`21S`/`25S`/`42S` subclasses. Class `HY`,
-including `HYTxx`, is retained as `ODBC 3.0`; the reference is ambiguous there
-and the value is a documented deviation). The same field exists on `AttributeResponse`,
+and `SQL_DIAG_CLASS_ORIGIN` from `class_origin` (or derived per ADR 0035 from
+the SQLSTATE class: `ODBC 3.0` for class `IM` only, and `ISO 9075` for every
+other class, including class `HY`/`HYTxx` and the
+`01S`/`07S`/`08S`/`21S`/`25S`/`42S` subclasses). The same field exists on `AttributeResponse`,
 `CancelResponse`, `DescribeParamResponse`, `GetInfoResponse`,
 `AuthConfigResponse`, and `RefreshAuthResponse`; the legacy
 `sql_state`/`error_message` stay the fallback. An error reply keeps

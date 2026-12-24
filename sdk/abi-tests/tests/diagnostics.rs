@@ -2061,6 +2061,28 @@ fn get_diag_field_record_fields_through_the_dll() {
         assert_eq!(rc, SQL_SUCCESS);
         assert_eq!(text, "ISO 9075");
         assert_eq!(length, 16);
+        // ADR 0035: an empty class_origin on a class-HY record derives
+        // ISO 9075 (ANSI and W).
+        let (rc, text, length) = dll_read_ansi(
+            *get_diag_field,
+            SQL_HANDLE_ENV,
+            env,
+            1,
+            SQL_DIAG_CLASS_ORIGIN,
+        );
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "ISO 9075");
+        assert_eq!(length, 8);
+        let (rc, text, length) = dll_read_wide(
+            *get_diag_field_w,
+            SQL_HANDLE_ENV,
+            env,
+            1,
+            SQL_DIAG_CLASS_ORIGIN,
+        );
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "ISO 9075");
+        assert_eq!(length, 16);
         for identifier in [SQL_DIAG_CONNECTION_NAME, SQL_DIAG_SERVER_NAME] {
             let (rc, text, length) =
                 dll_read_ansi(*get_diag_field, SQL_HANDLE_ENV, env, 1, identifier);
@@ -2236,6 +2258,27 @@ fn get_diag_field_record_fields_through_the_dll() {
         assert_eq!(rc, SQL_SUCCESS);
         assert_eq!(text, "ODBC 3.0");
         assert_eq!(length, 16);
+        // ADR 0035: empty class_origin on the HY095 record derives ISO 9075.
+        let (rc, text, length) = dll_read_ansi(
+            *get_diag_field,
+            SQL_HANDLE_DBC,
+            dbc,
+            1,
+            SQL_DIAG_CLASS_ORIGIN,
+        );
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "ISO 9075");
+        assert_eq!(length, 8);
+        let (rc, text, length) = dll_read_wide(
+            *get_diag_field_w,
+            SQL_HANDLE_DBC,
+            dbc,
+            1,
+            SQL_DIAG_CLASS_ORIGIN,
+        );
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "ISO 9075");
+        assert_eq!(length, 16);
 
         // STMT 42S02 record: subclass origin ODBC 3.0, class origin ISO 9075,
         // connection name "mock", server name "db.example", Unknown dynamic
@@ -2407,6 +2450,27 @@ fn get_diag_field_record_fields_through_the_dll() {
         assert_eq!(rc, SQL_SUCCESS);
         assert_eq!(text, "ISO 9075");
         assert_eq!(length, 8);
+        // ADR 0035: empty class_origin on the HY092 record derives ISO 9075.
+        let (rc, text, length) = dll_read_ansi(
+            *get_diag_field,
+            SQL_HANDLE_STMT,
+            stmt,
+            1,
+            SQL_DIAG_CLASS_ORIGIN,
+        );
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "ISO 9075");
+        assert_eq!(length, 8);
+        let (rc, text, length) = dll_read_wide(
+            *get_diag_field_w,
+            SQL_HANDLE_STMT,
+            stmt,
+            1,
+            SQL_DIAG_CLASS_ORIGIN,
+        );
+        assert_eq!(rc, SQL_SUCCESS);
+        assert_eq!(text, "ISO 9075");
+        assert_eq!(length, 16);
 
         // DESC HY091 record: the explicit descriptor inherits the connection's
         // name and server name.
@@ -3349,7 +3413,7 @@ fn diag_message_prefix_through_the_dll() {
             SQL_DIAG_CLASS_ORIGIN,
         );
         assert_eq!(rc, SQL_SUCCESS);
-        assert_eq!(text, "ODBC 3.0");
+        assert_eq!(text, "ISO 9075");
         assert_eq!(length, 8);
         let (rc, text, length) = dll_read_ansi(
             *get_diag_field,

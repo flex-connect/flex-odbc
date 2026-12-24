@@ -119,15 +119,15 @@ fn composed_message(object: &HandleObject, record: &DiagRecord) -> String {
 }
 
 /// The document ODBC 3.0 names as the class origin when the sidecar does not
-/// supply one: class `IM` is `ODBC 3.0` and every other class is `ISO 9075`,
-/// including the `01S`/`07S`/`08S`/`21S`/`25S`/`42S` subclasses (their class
-/// portion is an Open Group/ISO class). Class `HY` (which covers `HYTxx`) is
-/// retained as `ODBC 3.0`; the reference is ambiguous there and the value is a
-/// documented deviation.
+/// supply one (ADR 0035): `"ODBC 3.0"` only for class `IM` (the ODBC-specific
+/// SQLSTATEs); every other class is `"ISO 9075"`, including class `HY` and the
+/// `HYTxx` subclasses (ISO/IEC 9075-3 SQL/CLI subclause 5.3.7 defines class
+/// `HY` as "CLI-specific condition") and the `01S`/`07S`/`08S`/`21S`/`25S`/`42S`
+/// subclasses (their class portion is an Open Group/ISO class).
 fn default_class_origin(sql_state: &str) -> &'static str {
     let bytes = sql_state.as_bytes();
     let class = &bytes[..2.min(bytes.len())];
-    if class == b"IM" || class == b"HY" {
+    if class == b"IM" {
         "ODBC 3.0"
     } else {
         "ISO 9075"
@@ -1019,10 +1019,11 @@ mod tests {
     #[test]
     fn class_origin_defaults_follow_the_sqlstate_class() {
         assert_eq!(default_class_origin("IM001"), "ODBC 3.0");
-        // Class HY, including the HYTxx subclasses, is retained as ODBC 3.0
-        // (documented deviation).
-        assert_eq!(default_class_origin("HY000"), "ODBC 3.0");
-        assert_eq!(default_class_origin("HYT00"), "ODBC 3.0");
+        // ADR 0035: class HY is an ISO/IEC 9075-3 (SQL/CLI) class, so its
+        // class origin is ISO 9075, including the HYTxx subclasses.
+        assert_eq!(default_class_origin("HY000"), "ISO 9075");
+        assert_eq!(default_class_origin("HYT00"), "ISO 9075");
+        assert_eq!(default_class_origin("HYT01"), "ISO 9075");
         // The ODBC subclasses belong to an ISO class, so the class origin is
         // ISO 9075.
         assert_eq!(default_class_origin("01S02"), "ISO 9075");
@@ -1751,16 +1752,18 @@ mod tests {
             assert_eq!(length, 16, "{code}");
         }
 
-        // The class origin derivation is unchanged: class HY stays ODBC 3.0
-        // (the open owner decision) while the subclass origin follows the list.
-        env_object.diags().set("HY000", 0, "message");
+        // ADR 0035: class HY (including HYTxx) and every non-IM class derive
+        // ISO 9075; IM001 stays ODBC 3.0.
+        for code in ["HY000", "HYT00", "HYT01", "HY092", "42S02"] {
+            env_object.diags().set(code, 0, "message");
+            let (rc, text, _) = read_ansi(SQL_HANDLE_ENV, handle, 1, SQL_DIAG_CLASS_ORIGIN);
+            assert_eq!(rc, SQL_SUCCESS, "{code}");
+            assert_eq!(text, "ISO 9075", "{code}");
+        }
+        env_object.diags().set("IM001", 0, "message");
         let (rc, text, _) = read_ansi(SQL_HANDLE_ENV, handle, 1, SQL_DIAG_CLASS_ORIGIN);
         assert_eq!(rc, SQL_SUCCESS);
         assert_eq!(text, "ODBC 3.0");
-        env_object.diags().set("42S02", 0, "message");
-        let (rc, text, _) = read_ansi(SQL_HANDLE_ENV, handle, 1, SQL_DIAG_CLASS_ORIGIN);
-        assert_eq!(rc, SQL_SUCCESS);
-        assert_eq!(text, "ISO 9075");
 
         assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
     }

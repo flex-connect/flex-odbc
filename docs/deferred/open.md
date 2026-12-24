@@ -53,11 +53,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: an operator edit to `.claude/rules/odbc-behavior.md` replacing the `SQLSetPos` bullet's open-positioning fragment with the implemented behavior (every operation positions on `RowNumber`; UPDATE refreshes the buffered row from the updated rowset element); the lane cannot write `.claude/`. Draft: `docs/agent-changes/sqlsetpos-positioning-rule.md`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-claude-rules-odbc-behavior-sqlsetpos-positioning`
 
-### DEF-2026-12-22-sql-diag-class-origin-implementation — ADR 0035 owner approval and `default_class_origin` implementation follow-up — open
-- Function: SQLGetDiagField
-- Needed: none — the owner approved ADR 0035 (`docs/adr/0035-sql-diag-class-origin.md`, accepted 2026-12-23); follow-up task `sql-diag-class-origin-hy-iso` is queued to change `default_class_origin` in `sdk/src/odbc/ffi/diagnostics.rs`, its unit test, and the specs so class `HY` (including `HYT00`/`HYT01`) derives `"ISO 9075"` and only class `IM` derives `"ODBC 3.0"`.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-sql-diag-class-origin-implementation`
-
 ### DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type — 200 KB LONGVARCHAR query case captures SQL Server `text`/`varchar(max)` spellings — open
 - Function: cross-cutting
 - Needed: none while every sidecar backend accepts `varchar(max)`/`text`; if a backend rejects them, capture from a fixture table with a `text` column or drop the case to `SQL_VARCHAR` and revisit the cross-impl row.
