@@ -18,11 +18,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: an operator edit to `.claude/rules/wire-protocol.md` for the additive capability-gated `browse_connect = 47` request (`BrowseConnectRequest { connection_id, in_connection_string }`), `browse_connect = 18` reply (`BrowseConnectResponse { success, sql_state, error_message, complete, out_connection_string, diagnostics }`), and `HelloRequest.supports_browse_connect = 19` / `HelloResponse.supports_browse_connect = 26` capability bits (no `PROTOCOL_VERSION` bump); the lane cannot write `.claude/`. Draft: `docs/agent-changes/browse-connect-wire-rule.md`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sql-browse-connect-wire-rule`
 
-### DEF-2026-12-23-claude-rules-odbc-behavior-sql-attr-max-length — `.claude/rules/odbc-behavior.md` still says `SQL_ATTR_MAX_LENGTH`/`SQL_ATTR_ASYNC_ENABLE` are sidecar-owned and async on is `HYC00` — open
-- Function: docs
-- Needed: an operator edit to `.claude/rules/odbc-behavior.md` updating the statement-attribute, connection-attribute, and `SQLGetInfo` bullets for host-owned `SQL_ATTR_MAX_LENGTH`, host-owned `SQL_ATTR_ASYNC_ENABLE` at both scopes, statement-level async execution with `SQLCompleteAsync`, and host-local `SQL_ASYNC_MODE = SQL_AM_STATEMENT` (2); the lane cannot write `.claude/`. Draft: `docs/agent-changes/sql-attr-max-length-behavior-rule.md`.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-claude-rules-odbc-behavior-sql-attr-max-length`
-
 ### DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type — 200 KB LONGVARCHAR query case captures SQL Server `text`/`varchar(max)` spellings — open
 - Function: cross-cutting
 - Needed: none while every sidecar backend accepts `varchar(max)`/`text`; if a backend rejects them, capture from a fixture table with a `text` column or drop the case to `SQL_VARCHAR` and revisit the cross-impl row.
