@@ -953,7 +953,7 @@ Per-scenario classification:
 | `get_data_read_state_fixed` | flex / portable | **green**; added to the golden set | stays green |
 | `get_data_default_targets` | flex / portable | `PENDING_REPLAY` — `SQL_C_DEFAULT` conversion not implemented (HYC00) | **green**; remove the entry |
 | `get_data_default_wvarchar_deviation` | flex / portable | `PENDING_REPLAY` — capture deviation (SQL_C_CHAR vs SQL_C_WCHAR) | stays `PENDING_REPLAY` with the deviation reason (`docs/deferred.md`) |
-| `get_data_default_guid_deviation` | flex / portable | `PENDING_REPLAY` — capture deviation (SQL_C_CHAR vs SQL_C_GUID) | stays `PENDING_REPLAY` with the deviation reason (`docs/deferred.md`) |
+| `get_data_default_guid_deviation` | flex / portable | dropped with the vendor-construct scenarios (phase-0 `sql-normalization.md`) | host-local row; the host follows the reference (`docs/deferred.md`) |
 | `get_data_numeric_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_NUMERIC` not implemented (HYC00) | **green**; remove the entry |
 | `get_data_binary_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_BINARY` not implemented (HYC00) | **green**; remove the entry |
 | `get_data_binary_to_character` | flex / portable | `PENDING_REPLAY` — BINARY → character not implemented | **green**; remove the entry |
@@ -1022,8 +1022,10 @@ in `sdk/src/odbc/convert/to_c.rs` (added by the coder).
   in `docs/deferred.md`.
 - **`uniqueidentifier` default C type.** The appendix maps `SQL_GUID` to
   `SQL_C_GUID`; SQLSRV32 resolves `SQL_C_DEFAULT` to the 36-character
-  `SQL_C_CHAR` text (`get_data_default_guid_deviation`). The host follows the
-  reference; accepted as a permanent documented deviation in `docs/deferred.md`.
+  `SQL_C_CHAR` text. The former `get_data_default_guid_deviation` scenario was
+  dropped with the vendor-construct scenarios (phase-0 `sql-normalization.md`),
+  so the row is host-local; the host follows the reference and the deviation is
+  accepted as permanent in `docs/deferred.md`.
 - **Character part read across targets.** SQLSRV32 continues a `SQL_C_CHAR`
   part read when the next call uses `SQL_C_WCHAR` (`get_data_read_state_character_targets`
   returns `"ice"`); the reference keys the unread part by the call's
@@ -1034,6 +1036,11 @@ in `sdk/src/odbc/convert/to_c.rs` (added by the coder).
   the host advertises `SQL_GD_ANY_ORDER` and follows the reference's
   column-switch reset (`get_data_read_state_column_switch`). Accepted as a
   permanent documented deviation in `docs/deferred.md`.
+- **NULL with `SQL_C_GUID` on a non-GUID source.** SQLSRV32 validates the
+  `SQL_C_GUID` target against the INTEGER source before the NULL check and
+  returns `07006` (`get_data_null_new_targets`); the reference handles NULL
+  data first, so the host returns `SQL_SUCCESS` with `SQL_NULL_DATA`. Accepted
+  as a permanent documented deviation in `docs/deferred.md`.
 
 ## Character source → SQL_C_NUMERIC full precision (Phase 2, host-local)
 
