@@ -251,9 +251,9 @@ paths:
   does not matter and a response whose request already gave up is dropped. Each
   request carries its own deadline derived from the ODBC attribute that governs
   it (`None` waits without a deadline): `SQL_ATTR_LOGIN_TIMEOUT` for connect and
-  authentication, `SQL_ATTR_QUERY_TIMEOUT` for query operations, catalog
-  functions, and `SQLDescribeParam`, and `SQL_ATTR_CONNECTION_TIMEOUT` for
-  information calls (`SQLGetInfo`), connection attribute pass-through, and
+  authentication, `SQL_ATTR_QUERY_TIMEOUT` for query operations and catalog
+  functions, and `SQL_ATTR_CONNECTION_TIMEOUT` for information calls
+  (`SQLGetInfo`), `SQLDescribeParam`, connection attribute pass-through, and
   disconnect; the environment handshake is bounded by a fixed 30-second host
   constant. The host attaches the remaining deadline to the outgoing call as
   the gRPC `grpc-timeout` metadata (whole milliseconds, clamped to at least
