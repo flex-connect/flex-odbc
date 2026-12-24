@@ -410,6 +410,19 @@ scope, and the governing ADR/contract constraint.
 - **One-PR scope:** `tools/perf/src/mock/scan.rs` and the report docs.
 - **Constraint:** ADR 0016 §4 (`:98-101`): the fixed iteration count is the
   sample.
+- **Resolved (2026-12-24, `perf-mock-phases`):** the two page phases are
+  renamed `mock.scan.getdata.page100` and `mock.scan.bindcol.page100`
+  (`SCAN_PAGE_ROWS = 100`); the call phases keep one sample per call
+  (`getdata.call` = `scan_rows * 8`, `bindcol.call` = `scan_rows`) and the
+  report records the sample count per phase. `getdata.page100` advances
+  `SQLFetch` outside the clock and times only the eight `SQLGetData` calls per
+  row summed over the 100-row window (`ceil(scan_rows / 100)` samples);
+  `bindcol.page100` times the bound `SQLFetch` calls over the window. The
+  acceptance is the arithmetic: `p50(bindcol.page100) / 100` within 20 % of
+  `p50(bindcol.call)`, and `p50(getdata.page100) / 100` within 20 % of
+  `8 * p50(getdata.call)`, from one run's values. The coder records the
+  three-run measured values in the implementation commit. Spec:
+  `docs/test-specs/phase-0/perf-mock.md` § Scan contract.
 
 ### P8 — No phase measures a block cursor or a positioned rowset (medium)
 
@@ -443,6 +456,24 @@ scope, and the governing ADR/contract constraint.
   `SQL_GD_BLOCK`, so a block-rowset `SQLGetData` is `HY109`/`HYC00`
   (`sdk/src/odbc/result_set.rs:1052-1059`); the phase must read through bound
   columns.
+- **Resolved (2026-12-24, `perf-mock-phases`):** two non-scan phases,
+  `mock.block.fetch` and `mock.block.fetch_scroll`, are added (after the four
+  scan phases, before LOB; `samples == iterations`). Setup sets
+  `SQL_ATTR_ROW_ARRAY_SIZE` to 10, the row-status and rows-fetched pointers,
+  and column-wise array-mode bindings for the eight columns; reset closes and
+  re-executes `select n from perf_scan`; one sample is one 100-row block page
+  (10 `SQLFetch` or 10 `SQLFetchScroll(SQL_FETCH_NEXT)` calls at row array size
+  10). Bound columns only; static/scroll, `SQLSetPos`, and bookmarks are out
+  of scope (the mock hello advertises no static cursor, set-pos, or bookmarks).
+  `client.rs` gains `set_stmt_attr`, `fetch_scroll`, and `bind_parameter`
+  transport methods and the `Recorder` test double implements them. Acceptance:
+  three-run median p95 for each new phase on the audit tag (debug, default
+  command) plus the per-row ratio to `mock.scan.bindcol.call`
+  (`(p95(block) / 100) / p95(bindcol.call)`, recording both p50 and p95). Note:
+  the host actually advertises `SQL_GETDATA_EXTENSIONS` 23 including
+  `SQL_GD_BLOCK` (`sdk/src/odbc/info.rs`); forward-only block `SQLGetData` is
+  `HY109` per ADR 0010 decision 15, so bound columns only still holds. Spec:
+  `docs/test-specs/phase-0/perf-mock.md` § Block cursor phases.
 
 ### P9 — LOB, wide-table, parameter-array, catalog-scale, and per-function paths have no phase (medium)
 
@@ -470,6 +501,19 @@ scope, and the governing ADR/contract constraint.
   tag and becomes the acceptance metric for the matching fix.
 - **One-PR scope:** `tools/perf/src/mock/*` (workload, result, server, client).
 - **Constraint:** none; the wire protocol already carries these shapes.
+- **Resolved (2026-12-24, `perf-mock-phases`):** the mock target gains three
+  P9 phases alongside the existing LOB coverage: `mock.execute.param` (prepare
+  `select n from perf_small where n = ?`, one `SQL_PARAM_INPUT` `SQL_C_SLONG`
+  parameter bound outside the clock, timed `SQLExecute`), `mock.catalog.tables1000`
+  (`SQLTables` with `SchemaName = "perf_bulk"` draining a 1,000-row 5-column
+  reply in two pages of 500 with bound `SQLFetch`), `mock.columns200.fetch`
+  (`SQLFetch` plus 200 `SQLGetData` reads of `select * from perf_columns200`,
+  columns `col_001`..`col_200` cycling the eight families), and
+  `mock.catalog.tables` stays the 1-row `perf_table` reply. P9's LOB family was
+  already covered by `mock.lob.getdata.page`/`.call`; no new LOB phase is
+  added. Each new phase gets a baseline on the audit tag (three-run median p95,
+  debug, default command) recorded in the implementation commit; no speed
+  change. Spec: `docs/test-specs/phase-0/perf-mock.md` § P9 phases.
 
 ### P10 — Every canonical run is the debug profile; no release evidence exists (medium)
 
@@ -584,6 +628,22 @@ scope, and the governing ADR/contract constraint.
 - **One-PR scope:** `tools/perf/src/mock/workload.rs`.
 - **Constraint:** ADR 0016 §4 (outliers kept, the iteration count is the
   sample).
+- **Resolved (2026-12-24, `perf-mock-phases`):** two non-scan steady-state
+  phases are added, `mock.getdata.small.steady` and `mock.bindcol.small.steady`
+  (`measure(iterations, warmup, reset, timed)`, `samples == iterations`). They
+  use a 100-row window of `perf_scan` (`window = min(scan_rows, 100)`,
+  `head = min(10, window - 1)`, `rows_timed = min(80, window - head)`, timed
+  rows `head+1 ..= head+rows_timed`). Reset closes the cursor, re-executes
+  `perf_scan`, and drains the first `head` rows including cell reads (eight
+  `SQLGetData` calls per row for getdata; bound `SQLFetch` for bindcol). The
+  timed window times the eight `SQLGetData` calls per middle row (fetch outside
+  the clock) for getdata and the bound `SQLFetch` calls for bindcol, summed
+  over the timed rows; the per-row value is `p50_ns / rows_timed` derived at
+  read time, with no new report field. Acceptance: steady getdata per-row p50
+  within 20 % of `8 * p50(mock.scan.getdata.call)`; the coder records steady
+  bindcol per-row p50 against `p50(mock.scan.bindcol.call)` and the cold small
+  values, and documents the IPC-reset cold-cache effect per phase. Spec:
+  `docs/test-specs/phase-0/perf-mock.md` § Steady-state small phases.
 
 ### P13 — A single-row bound fetch clones the row twice and re-collects the bindings (low)
 

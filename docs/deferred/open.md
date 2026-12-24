@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-24-perf-mock-dm-baseline-stale — checked-in `mock-dm.json` still has the 21-phase mock list after the mock target grew to 28 phases — open
+- Function: perf tooling (`tools/perf/baselines/mock-dm.json`, nightly DM compare)
+- Needed: an elevated operator refresh of `tools/perf/baselines/mock-dm.json` to the 28 mock phases (the `perf-mock-phases` additions and renamed scan page phases) via the nightly `perf-benchmark.yml` report-only dispatch and the capture-and-refresh steps in `docs/test-specs/phase-0/perf-dm-nightly.md`; until then `report::dm_baselines_are_valid` accepts the 21-phase baseline as a prefix of `mock::PHASES` and the nightly DM compare reports the missing phases (degraded).
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-24-perf-mock-dm-baseline-stale`
+
 ### DEF-2026-12-24-perf-tolerance-docs-stale — other perf specs and ADR 0016 still state the old 50%/30% p95 tolerance — open
 - Function: docs
 - Needed: refresh the stale tolerance statements outside `perf-local.md`/`perf-mock.md`: `docs/test-specs/phase-0/java-sidecar-perf-target.md` (50% provisional tolerance, default 50.0), `docs/test-specs/phase-0/perf-dm-nightly.md` (default 50.0), and ADR 0016 §4/§8 (30%); the shared contract in `docs/test-specs/phase-0/perf-local.md` now sets the default to 200% with a per-phase override.
