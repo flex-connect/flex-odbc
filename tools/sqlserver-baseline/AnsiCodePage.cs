@@ -4,11 +4,17 @@ namespace SqlServerBaseline;
 
 /// <summary>
 /// The active ANSI code page used by the ANSI ODBC entrypoints. The Driver
-/// Manager and drivers expect CP_ACP, not UTF-8 or Latin1.
+/// Manager and drivers expect CP_ACP, not UTF-8 or Latin1. The application
+/// manifest sets the process active code page to UTF-8 (65001), so
+/// <see cref="System.Text.Encoding.GetEncoding(int)"/> with code page 0
+/// resolves to UTF-8 for every ANSI scenario.
 /// </summary>
 internal static class AnsiCodePage
 {
     private static readonly Encoding Active = Create();
+
+    /// <summary>The process CP_ACP reported by the manifest-selected code page.</summary>
+    internal static int CodePage => Active.CodePage;
 
     internal static byte[] Encode(string value)
     {

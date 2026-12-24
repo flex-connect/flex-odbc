@@ -6929,7 +6929,7 @@ pub fn get_cursor_name(
 
 /// Run one `SQLGetCursorName` call, allocating `max(BufferLength, 1)` bytes so
 /// a zero or negative length still has a pointer, and reading at most
-/// `min(NameLengthPtr, BufferLength - 1)` characters back.
+/// `BufferLength - 1` bytes back, stopping at the NUL terminator.
 fn get_cursor_name_with(
     buffer_length: SQLSMALLINT,
     null_name: bool,
@@ -6949,11 +6949,10 @@ fn get_cursor_name_with(
     {
         None
     } else {
-        let reported = usize::try_from(name_length).unwrap_or(0);
         let capacity = usize::try_from(buffer_length)
             .unwrap_or(0)
             .saturating_sub(1);
-        let read = reported.min(capacity).min(buffer.len());
+        let read = capacity.min(buffer.len());
         let end = buffer[..read]
             .iter()
             .position(|byte| *byte == 0)

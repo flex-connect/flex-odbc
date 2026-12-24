@@ -2,6 +2,7 @@
 
 ## Reference
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetcursorname-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetcursorname-function?view=sql-server-ver17
 
 ## Reference digest
 Verbatim from the page above. Do not paraphrase.
@@ -80,9 +81,14 @@ A cursor name that is set either explicitly or implicitly remains set until the
 **SQLFreeHandle** with a *HandleType* of SQL_HANDLE_STMT.
 
 ## Captured driver-defined rules
-SQL Server ODBC driver 10.00.26100 (SQLSRV32.DLL), DBMS 16.00.4245, database
-`flex_odbc_test`, ODBC 3 mode. Captured through the Windows Driver Manager, as an
-application sees the call.
+The original ANSI scenarios were captured with the SQL Server ODBC driver
+10.00.26100 (SQLSRV32.DLL). `get_cursor_name_ansi_multibyte_truncation` was
+captured with ODBC Driver 18 for SQL Server 18.07.0001 (`msodbcsql18.dll`), DBMS
+16.00.4245, database `flex_odbc_test`, ODBC 3 mode, through the Windows Driver
+Manager as an application sees the call. The capture tool embeds `app.manifest`
+with `<activeCodePage>UTF-8</activeCodePage>`, so its `capturedWith` header
+records the most recent environment (`msodbcsql18.dll` 18.07.0001,
+`activeCodePage` 65001).
 
 - **Round-trip:** a name set with `SQLSetCursorName` (SQL_NTS) reads back
   unchanged. `NameLengthPtr` is the character count (14 for `read_back_name`).
@@ -111,27 +117,38 @@ application sees the call.
 - **Invalid buffer lengths:** `BufferLength` -1 and `SQL_NTS` (-3) are
   `SQL_ERROR`/`HY090` with the Driver Manager's "Invalid string or buffer
   length" message; the reference marks this (DM), so both are reference-only.
-- **Name length:** `NameLengthPtr` counts characters, not bytes; the ANSI name
-  is encoded in the active code page. The captured explicit names are ASCII.
-- **Active code page (capture environment):** the client's `GetACP()` is 1252
-  (en-US, single-byte) and both the server and the `flex_odbc_test` database
-  collation are `SQL_Latin1_General_CP1_CI_AS` (CP1252, single-byte). The ANSI
-  entrypoint therefore cannot receive or return a multibyte (DBCS) name here,
-  so the truncation rule below is oracle-backed for single-byte text only; a
-  multibyte `BufferLength - 1` boundary that straddles an encoded character
-  stays uncaptured.
+- **Name length:** `NameLengthPtr` counts characters, not bytes (`5` for
+  `"ab中cd"`). The ANSI name is encoded in the active code page. Earlier
+  captures ran under CP1252 with ASCII names only; the multibyte scenario runs
+  under CP_ACP 65001, where `"ab中cd"` is 7 ANSI bytes.
+- **Multibyte truncation:** under the UTF-8 manifest (CP_ACP 65001), a name
+  `"ab中cd"` (5 characters, 7 UTF-8 bytes: `ab` + 3-byte `中` + `cd`) read back
+  with `BufferLength` 4 returns `SQL_SUCCESS_WITH_INFO`/`01004`, text `"ab"`,
+  and `NameLengthPtr` 5. The 3-byte character does not fit the 3-byte text
+  capacity (`BufferLength - 1` bytes), so truncation stops at the
+  whole-character boundary while `NameLengthPtr` reports the untruncated
+  character count. This backs the host's whole-character byte-truncation rule.
+  A feasibility probe also saw Driver Manager behavior at `BufferLength` 5
+  (splits the 3-byte UTF-8 sequence), 6, and 7 (`SQL_SUCCESS` with a partial
+  name); those lengths are DM-owned and are not captured or replayed.
+- **Active code page (capture environment):** the capture tool embeds
+  `app.manifest` (`<activeCodePage>UTF-8</activeCodePage>`), so the tool
+  process's `GetACP()` is 65001 and the ANSI ODBC entrypoints pass and return
+  UTF-8 bytes in `CP_ACP`. The server and `flex_odbc_test` database collation
+  remain `SQL_Latin1_General_CP1_CI_AS`; the client-side `CP_ACP` governs the
+  ANSI conversion. Earlier captures recorded `GetACP()` 1252 under the legacy
+  driver.
 
 ### Capture check
-Checked with a probe built against the same ODBC connection the baseline tool
-uses. `GetACP()` (not the .NET `Encoding.Default`, which is UTF-8 on .NET 10)
-is 1252; the only installed SQL Server driver is the legacy `SQL Server`
-(SQLSRV32), `SERVERPROPERTY('Collation')` and
-`DATABASEPROPERTYEX('flex_odbc_test','Collation')` are both
-`SQL_Latin1_General_CP1_CI_AS`, and the container sets no `MSSQL_COLLATION`.
-The reference's character wording and the host's byte-capacity rule coincide
-in every captured call, so no baseline scenario was added merely to record
-single-byte non-ASCII text; the multibyte scenario below waits for a
-DBCS-capable client.
+The manifest-selected code page was probed with a .NET test application:
+`Encoding.GetEncoding(0).CodePage` and `GetACP()` were 65001, and the baseline
+tool's `capturedWith.activeCodePage` records 65001. The tool detects ODBC
+Driver 18 for SQL Server (`msodbcsql18.dll` 18.07.0001), DBMS 16.00.4245,
+database `flex_odbc_test`. The earlier 2026-12-11 attempt ran under the legacy
+SQL Server driver with `GetACP()` 1252 and the same
+`SQL_Latin1_General_CP1_CI_AS` server/database, which could not carry a
+multibyte name across the ANSI boundary; the manifest setting is
+process-scoped and does not change the server collation.
 
 ## Scenarios
 - `get_cursor_name_after_set` - a name set with `SQLSetCursorName` (SQL_NTS) reads back unchanged with `NameLengthPtr` 14.
@@ -154,7 +171,7 @@ DBCS-capable client.
 - `get_cursor_name_after_free` - a stale statement handle is `SQL_INVALID_HANDLE` (DM-screened).
 - `get_cursor_name_negative_buffer_length` - `BufferLength` -1 is `HY090` (DM-screened).
 - `get_cursor_name_sql_nts_buffer_length` - `BufferLength` `SQL_NTS` (-3) is `HY090` (DM-screened).
-- `get_cursor_name_ansi_multibyte_truncation` - planned, **not captured**: a name `"ab"` + one DBCS character + `"cd"` read back with `BufferLength` 4, whose 3-byte capacity straddles the encoded character; it distinguishes whole-character byte truncation (text `"ab"`, `NameLengthPtr` 5) from the reference's `BufferLength - 1` character count (text three characters). Blocked: no DBCS client code page in this environment (see Capture check and Conflicts / pending).
+- `get_cursor_name_ansi_multibyte_truncation` - under the UTF-8 manifest (CP_ACP 65001), a name `"ab中cd"` read back with `BufferLength` 4 truncates at the whole-character byte boundary to `"ab"` with `NameLengthPtr` 5 and `01004`.
 
 ## Expected outcomes
 | Call | Return | SQLSTATE | Match |
@@ -172,52 +189,52 @@ DBCS-capable client.
 | `get_cursor_name_null_handle` / `after_free` | SQL_INVALID_HANDLE | - | return |
 | `get_cursor_name_negative_buffer_length` | SQL_ERROR | HY090 (DM) | return, sql_state |
 | `get_cursor_name_sql_nts_buffer_length` | SQL_ERROR | HY090 (DM) | return, sql_state |
-| `get_cursor_name_ansi_multibyte_truncation` | (not captured — capture blocker; expected `SQL_SUCCESS_WITH_INFO`/`01004`) | 01004 | return, sql_state, result |
+| `get_cursor_name_ansi_multibyte_truncation` | SQL_SUCCESS_WITH_INFO | 01004 | return, sql_state, result |
 
 ## Replay plan
-- `DriverApi` methods needed: add
+- `DriverApi` methods used: `set_cursor_name` and
   `get_cursor_name(&self, stmt: SQLHSTMT, buffer_length: SQLSMALLINT,
   null_name: bool) -> (SQLRETURN, Option<String>, SQLSMALLINT)` — the return
   code, the decoded text (`None` for a null `CursorName`), and the untruncated
-  `NameLengthPtr`, mirroring `describe_col`'s shape.
+  `NameLengthPtr`.
 - Call decoding: the handle is `"stmt"` / `"null"`; `args.bufferLength` is the
   captured `BufferLength`; `args.cursorName == "null"` passes a null pointer.
   The runner allocates `max(BufferLength, 1)` bytes, passes `BufferLength`
-  unchanged, and reads at most `min(NameLengthPtr, BufferLength - 1)` characters.
+  unchanged, and reads at most `BufferLength - 1` bytes, stopping at the NUL
+  terminator (the buffer is bytes; `NameLengthPtr` is a character count and is
+  not a byte bound).
 - Replay test location and scenario filter:
-  `test-harness/src/function_baseline_replay.rs` (`--replay`), filtering the 16
+  `test-harness/src/function_baseline_replay.rs` (`--replay`), filtering the 17
   `flex`/`portable` scenarios below.
-- Registry: `"SQLGetCursorName"` is added to `KNOWN_CALLS` in this fixture
-  commit and deliberately **not** to `SUPPORTED_CALLS` (D2: the fixture adds no
-  replay assertion). When the entrypoint lands, add it to `SUPPORTED_CALLS` with
-  an `execute_step` arm.
-- `PENDING_REPLAY` entries this spec adds or removes: none. The 16 portable
-  scenarios are auto-pending on the missing replay mapping.
-- Golden list: when the mapping lands and the 16 scenarios go green, add them to
-  `replayable_scenarios_are_the_expected_set`; that test deliberately fails
-  until the new replayable set is acknowledged.
+- Registry: `"SQLSetCursorName"` and `"SQLGetCursorName"` are in `KNOWN_CALLS`
+  and `SUPPORTED_CALLS` with `execute_step` arms.
+- `PENDING_REPLAY` entries this spec adds or removes: none.
+- Golden list: the 16 existing `flex`/`portable` scenarios are in
+  `replayable_scenarios_are_the_expected_set`. The coder adds
+  `get_cursor_name_ansi_multibyte_truncation` to that list when the harness fix
+  lands; it is expected to replay green. The fix has two parts: the
+  `SQLSetCursorName` mapping must encode `args.cursorName` with
+  `crate::encode_ansi(text)` (CP_ACP, not `text.as_bytes()`), and the
+  `flex-odbc-test-harness` CLI binary must embed an application manifest with
+  `<activeCodePage>UTF-8</activeCodePage>` so the replay process runs with
+  CP_ACP 65001, matching the capture. If the fix reveals a real capture/host
+  deviation, record it in `docs/deferred.md` and move the scenario to
+  `PENDING_REPLAY` instead.
 - Assertions: `step_matches`. `match` includes `result` only for an explicitly
   set name (and for the null-buffer length); the generated-default scenarios
   match `return` only, because the generated text is unstable across captures.
-- Scenario outcomes: 16 flex/portable auto-pending (`after_set`,
+  The multibyte scenario matches `return`, `sql_state`, and `result` (text
+  `"ab"`, `nameLength` 5).
+- Scenario outcomes: 17 flex/portable — the 16 existing scenarios (`after_set`,
   `after_rename`, `prepared_after_set`, `after_execute`, `after_fetch`,
   `after_close_cursor`, `after_free_stmt_close`, `truncated`,
   `buffer_length_one`, `exact_fit`, `zero_buffer_length`, `null_buffer`,
   `default_allocated`, `default_prepared`, `default_after_execute`,
-  `after_disconnect`); 4 flex/dm reference-only (`null_handle`, `after_free`,
+  `after_disconnect`) are in the golden list, and
+  `get_cursor_name_ansi_multibyte_truncation` joins the golden list after the
+  coder's CP_ACP encoding and CLI manifest fix (no `PENDING_REPLAY` entry); 4
+  flex/dm reference-only (`null_handle`, `after_free`,
   `negative_buffer_length`, `sql_nts_buffer_length`).
-- Multibyte ANSI truncation (blocked): no fixture scenario was added, so the
-  golden set and `PENDING_REPLAY` are unchanged. When a DBCS-capable client
-  captures `get_cursor_name_ansi_multibyte_truncation`, classify it
-  `flex`/`portable`, but do not expect the current mapping to replay it
-  unchanged: `SQLSetCursorName` encodes `args.cursorName` with
-  `str::as_bytes()` (UTF-8) while the host decodes ANSI with CP_ACP, and
-  `SQLGetCursorName` decodes the result with `decode_ansi`; a non-ASCII name
-  needs the harness to encode the captured text in CP_ACP first. If it then
-  replays green, add it to `replayable_scenarios_are_the_expected_set`;
-  otherwise record a real capture/host deviation. It must not be added as a
-  `PENDING_REPLAY` entry before a capture exists, because that would invent its
-  expectation.
 
 ## Conflicts / pending
 - No reference/capture conflict. The zero `BufferLength` capture is consistent
@@ -234,26 +251,17 @@ DBCS-capable client.
   mirrors the existing `close_cursor_after_disconnect` scenario.
 - The `HY090` buffer-length cases carry the Driver Manager's message and are
   reference-only (`dm`); direct-FFI callers may differ.
-- **Multibyte ANSI truncation is uncaptured — capture blocker.** The reference
-  calls `BufferLength`/`NameLengthPtr` character counts; the ANSI ABI passes
-  `SQLCHAR` bytes in the client's CP_ACP, and the host copies the longest
-  whole-character ANSI prefix that fits `BufferLength - 1` bytes with `01004`
-  when the encoded name does not fit. The two readings coincide for every
-  ASCII capture. With `GetACP()` 1252 and a `SQL_Latin1_General_CP1_CI_AS`
-  server/database, no multibyte name can cross the ANSI boundary. Changing the
-  database collation alone does not help: the conversion uses the client's
-  per-process CP_ACP. So the byte-boundary rule stays a task decision backed by
-  unit tests, not a captured oracle, until a DBCS client runs the scenario.
-- **Smallest viable enablement:** run the baseline tool on a client whose
-  active code page is DBCS — for example a Windows VM with system locale
-  Chinese (Simplified, CP936) and a `Chinese_PRC_CI_AS` database — and capture
-  one scenario (`get_cursor_name_ansi_multibyte_truncation`, above). A
-  per-process alternative is an application manifest `activeCodePage=65001`
-  (UTF-8) on the capture tool, but that changes the code page for every ANSI
-  scenario and needs its own tooling review; it was not done in this
-  capture-only task.
-- **Deferred entry (applied in `docs/deferred.md`):** the 2026-12-05
-  "Multibyte ANSI cursor-name truncation is uncaptured" entry now records this
-  capture result — client `GetACP()` 1252, legacy SQLSRV32, server/database
-  `SQL_Latin1_General_CP1_CI_AS`, no `MSSQL_COLLATION` — and stays open,
-  pointing at the DBCS-client scenario.
+- **Multibyte ANSI truncation (resolved by capture).** The reference calls
+  `BufferLength`/`NameLengthPtr` character counts; the ANSI ABI passes
+  `SQLCHAR` bytes in the client's `CP_ACP`. With the tool's UTF-8 manifest
+  (`GetACP()` 65001), `"ab中cd"` read with `BufferLength` 4 captures
+  `SQL_SUCCESS_WITH_INFO`/`01004`, text `"ab"`, `NameLengthPtr` 5, which backs
+  the host's whole-character byte-truncation rule. The earlier blocker
+  (client `GetACP()` 1252, legacy SQLSRV32) is removed. The Driver Manager
+  behavior at `BufferLength` 5/6/7 is a DM quirk and is not captured.
+- **Deferred entry:** `DEF-2026-12-05-multibyte-ansi-cursor-name-truncation-is`
+  is resolved by this capture (archive updated; removed from
+  `docs/deferred/open.md`).
+- **Pending replay dependency:** `get_cursor_name_ansi_multibyte_truncation`
+  expects the coder's harness CP_ACP encoding fix and UTF-8 manifest in the
+  harness CLI (see Replay plan); it is not a `PENDING_REPLAY` deviation.

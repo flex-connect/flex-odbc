@@ -56,12 +56,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: a later ADR per remaining grant if a target data source requires it.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-oauth2-grants-beyond-code-pkce-client-cr`
 
-### DEF-2026-12-05-multibyte-ansi-cursor-name-truncation-is — Multibyte ANSI cursor-name truncation i… — open (capture blocked on a DBCS client)
-- Function: SQLGetCursorName
-- Task: sql-get-cursor-name-multibyte-ansi-capture
-- Needed: capture a non-ASCII (DBCS) cursor name on a client whose active code page is DB…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-05-multibyte-ansi-cursor-name-truncation-is`
-
 ### DEF-2026-12-05-the-wide-dm-path-access-violates-on-a-no — the wide DM path access-violates on a n… — open
 - Function: SQLNativeSql
 - Task: sql-native-sql-w-invalid-handle-direct-ffi

@@ -1351,7 +1351,7 @@ fn execute_step(
             let mut name = match step.args.get("cursorName") {
                 None | Some(serde_json::Value::Null) => None,
                 Some(serde_json::Value::String(text)) => {
-                    let mut bytes = text.as_bytes().to_vec();
+                    let mut bytes = crate::encode_ansi(text);
                     bytes.push(0);
                     Some(bytes)
                 }
@@ -4565,6 +4565,7 @@ mod tests {
             "get_cursor_name_after_free_stmt_close",
             "get_cursor_name_after_rename",
             "get_cursor_name_after_set",
+            "get_cursor_name_ansi_multibyte_truncation",
             "get_cursor_name_buffer_length_one",
             "get_cursor_name_default_after_execute",
             "get_cursor_name_default_allocated",
