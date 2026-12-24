@@ -152,7 +152,16 @@ scope, and the governing ADR/contract constraint.
   same tag and profile, with runs 2 and 3 compared against a baseline built
   from run 1 carrying per-phase tolerances at least the observed spread,
   report `0 regressed` with `--enforce`; the measured spreads are recorded
-  with the change.
+  with the change. Measured (2026-12-24, debug, 30 iterations, 5 warm-up):
+  local three runs — max spread `local.getdata.sint8` 2.43× (p95
+  14.6/9.8/23.8 µs; tolerance 242.86 %), `local.getdata.char_parts` 1.62×
+  (241.2/160.8/149.0 µs), `local.getdata.char` 1.45×, `local.getdata.wchar`
+  1.34×, every other phase ≤ 1.33× and tolerance 200 %; runs 2 and 3 against
+  the run-1 baseline reported `0 regressed`. Mock three runs (`--target mock
+  --library --scan-rows 250 --environments 2 --skip-lob`) — max normalized
+  spread `mock.wide.info` 2.39× (raw 1.70×, p95 4.4/3.0/5.1 µs; tolerance
+  239 %), every other phase ≤ 1.72× normalized (max raw 1.88×) and tolerance
+  200 %; runs 2 and 3 against the run-1 baseline reported `0 regressed`.
 
 ### P2 — The comparison key omits every setting that changes the workload (high)
 

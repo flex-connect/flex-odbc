@@ -48,10 +48,23 @@ const PHASES: [&str; 21] = [
 ];
 
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_flex-odbc-perf"))
-        .args(args)
-        .output()
-        .expect("the benchmark binary runs")
+    run_with_env(args, &[])
+}
+
+fn run_with_env(args: &[&str], env: &[(&str, Option<&str>)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_flex-odbc-perf"));
+    command.args(args).env_remove("MOCK_SIDECAR_MODE");
+    for (key, value) in env {
+        match value {
+            Some(value) => {
+                command.env(key, value);
+            }
+            None => {
+                command.env_remove(key);
+            }
+        }
+    }
+    command.output().expect("the benchmark binary runs")
 }
 
 fn read_report(path: &Path) -> Value {
@@ -817,10 +830,39 @@ fn mock_report_covers_phases() {
     assert_eq!(report["transport"], "library");
     assert_eq!(report["iterations"].as_u64(), Some(3));
     assert_eq!(report["warmup"].as_u64(), Some(1));
+    assert_eq!(report["scan_rows"].as_u64(), Some(250));
+    assert_eq!(report["environments"].as_u64(), Some(2));
+    assert_eq!(report["mock_mode"], "ok");
     assert_eq!(report["cargo_profile"], "debug");
     assert_eq!(report["machine_tag"]["target"], "mock");
     assert_eq!(report["machine_tag"]["transport"], "library");
+    assert_eq!(report["machine_tag"]["iterations"].as_u64(), Some(3));
+    assert_eq!(report["machine_tag"]["warmup"].as_u64(), Some(1));
+    assert_eq!(report["machine_tag"]["scan_rows"].as_u64(), Some(250));
+    assert_eq!(report["machine_tag"]["environments"].as_u64(), Some(2));
+    assert_eq!(report["machine_tag"]["mock_mode"], "ok");
+    assert!(
+        report["machine_tag"]["commit"]
+            .as_str()
+            .is_some_and(|commit| !commit.is_empty())
+    );
+    assert!(report["machine_tag"].get("dll_sha256").is_none());
+    assert!(report["machine_tag"].get("jar_sha256").is_none());
     assert_eq!(phase_names(&report), PHASES, "phase order");
+
+    // The warm-up child's stdout report is discarded and it never writes the
+    // `--out` file, so the directory holds exactly the recorded report.
+    let entries: Vec<String> = fs::read_dir(directory.path())
+        .expect("the temp directory lists")
+        .map(|entry| {
+            entry
+                .expect("a directory entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(entries, ["mock.json"], "exactly one report file is written");
 
     // The scan and LOB phases have their own sample counts; every other phase
     // runs once per iteration.
@@ -839,6 +881,251 @@ fn mock_report_covers_phases() {
         }
         assert_metrics(entry);
     }
+}
+
+#[test]
+fn mock_report_carries_workload_and_identity_keys() {
+    let directory = tempfile::tempdir().expect("a temp directory");
+    let out = directory.path().join("keys.json");
+    let args = [
+        "--target",
+        "mock",
+        "--library",
+        "--iterations",
+        "2",
+        "--warmup",
+        "1",
+        "--scan-rows",
+        "250",
+        "--environments",
+        "2",
+        "--out",
+        out.to_str().expect("a UTF-8 path"),
+    ];
+    let output = run(&args);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the mock run succeeds: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "--out keeps stdout empty");
+    let report = read_report(&out);
+    assert_eq!(report["scan_rows"].as_u64(), Some(250));
+    assert_eq!(report["environments"].as_u64(), Some(2));
+    assert_eq!(report["mock_mode"], "ok");
+    let tag = &report["machine_tag"];
+    assert!(
+        tag["commit"]
+            .as_str()
+            .is_some_and(|commit| !commit.is_empty())
+    );
+    for (key, expected) in [
+        ("iterations", 2u64),
+        ("warmup", 1),
+        ("scan_rows", 250),
+        ("environments", 2),
+    ] {
+        assert_eq!(tag[key].as_u64(), Some(expected), "tag {key}");
+        assert_eq!(tag[key], report[key], "tag {key} matches the report");
+    }
+    assert_eq!(tag["mock_mode"], "ok");
+    assert_eq!(tag["mock_mode"], report["mock_mode"]);
+
+    // `MOCK_SIDECAR_MODE=bench` is recorded in both the report and the tag.
+    let bench_out = directory.path().join("bench.json");
+    let bench_args = [
+        "--target",
+        "mock",
+        "--library",
+        "--iterations",
+        "2",
+        "--warmup",
+        "1",
+        "--scan-rows",
+        "250",
+        "--environments",
+        "2",
+        "--out",
+        bench_out.to_str().expect("a UTF-8 path"),
+    ];
+    let output = run_with_env(&bench_args, &[("MOCK_SIDECAR_MODE", Some("bench"))]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the bench run succeeds: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bench = read_report(&bench_out);
+    assert_eq!(bench["mock_mode"], "bench");
+    assert_eq!(bench["machine_tag"]["mock_mode"], "bench");
+}
+
+#[test]
+fn mock_scan_rows_mismatch_is_a_tag_mismatch() {
+    let directory = tempfile::tempdir().expect("a temp directory");
+    let baseline_out = directory.path().join("baseline.json");
+    let output = run(&[
+        "--target",
+        "mock",
+        "--library",
+        "--iterations",
+        "1",
+        "--warmup",
+        "0",
+        "--scan-rows",
+        "1000",
+        "--environments",
+        "1",
+        "--skip-lob",
+        "--out",
+        baseline_out.to_str().expect("a UTF-8 path"),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the baseline run succeeds: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let out = directory.path().join("mismatch.json");
+    let output = run(&[
+        "--target",
+        "mock",
+        "--library",
+        "--iterations",
+        "1",
+        "--warmup",
+        "0",
+        "--scan-rows",
+        "250",
+        "--environments",
+        "1",
+        "--skip-lob",
+        "--compare",
+        baseline_out.to_str().expect("a UTF-8 path"),
+        "--enforce",
+        "--out",
+        out.to_str().expect("a UTF-8 path"),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a tag mismatch never gates: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "--out keeps stdout empty");
+    let report = read_report(&out);
+    assert_eq!(report["comparison"]["matched"], false);
+    assert!(
+        report["comparison"]["phases"]
+            .as_array()
+            .expect("a phase array")
+            .is_empty()
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("machine tag mismatch; comparison skipped"),
+        "stderr {stderr:?}"
+    );
+}
+
+#[test]
+fn mock_missing_phase_exits_1() {
+    let directory = tempfile::tempdir().expect("a temp directory");
+    let baseline_out = directory.path().join("baseline.json");
+    let args = [
+        "--target",
+        "mock",
+        "--library",
+        "--iterations",
+        "1",
+        "--warmup",
+        "0",
+        "--scan-rows",
+        "250",
+        "--environments",
+        "1",
+        "--skip-lob",
+    ];
+    let mut baseline_args = args.to_vec();
+    baseline_args.extend(["--out", baseline_out.to_str().expect("a UTF-8 path")]);
+    let output = run(&baseline_args);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the baseline run succeeds: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let baseline = read_report(&baseline_out);
+
+    // A baseline missing a non-calibrator phase names the phase and the
+    // baseline side.
+    let mut missing_baseline = baseline.clone();
+    missing_baseline["phases"]
+        .as_array_mut()
+        .expect("a phase array")
+        .retain(|phase| phase["name"] != "mock.connect");
+    let missing_baseline_path = directory.path().join("missing-baseline.json");
+    fs::write(
+        &missing_baseline_path,
+        serde_json::to_string_pretty(&missing_baseline).expect("the baseline serializes"),
+    )
+    .expect("the missing baseline is written");
+    let out = directory.path().join("missing-run.json");
+    let mut compare_args = args.to_vec();
+    compare_args.extend([
+        "--compare",
+        missing_baseline_path.to_str().expect("a UTF-8 path"),
+        "--out",
+        out.to_str().expect("a UTF-8 path"),
+    ]);
+    let output = run(&compare_args);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty(), "stdout is empty");
+    assert!(!out.exists(), "no report is written");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("mock.connect"), "stderr {stderr:?}");
+    assert!(stderr.contains("baseline"), "stderr {stderr:?}");
+
+    // A baseline phase absent from the run (a full baseline against
+    // `--skip-lob`) names the phase and the run side.
+    let mut extra = baseline;
+    extra["phases"]
+        .as_array_mut()
+        .expect("a phase array")
+        .push(serde_json::json!({
+            "name": "mock.lob.getdata.page",
+            "samples": 50,
+            "p50_ns": 2100000.0,
+            "p95_ns": 2400000.0,
+            "p99_ns": 2500000.0,
+            "throughput_per_sec": 476190.5
+        }));
+    let extra_path = directory.path().join("extra.json");
+    fs::write(
+        &extra_path,
+        serde_json::to_string_pretty(&extra).expect("the baseline serializes"),
+    )
+    .expect("the extra baseline is written");
+    let out = directory.path().join("extra-run.json");
+    let mut compare_args = args.to_vec();
+    compare_args.extend([
+        "--compare",
+        extra_path.to_str().expect("a UTF-8 path"),
+        "--out",
+        out.to_str().expect("a UTF-8 path"),
+    ]);
+    let output = run(&compare_args);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty(), "stdout is empty");
+    assert!(!out.exists(), "no report is written");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("mock.lob.getdata.page"),
+        "stderr {stderr:?}"
+    );
+    assert!(stderr.contains("run"), "stderr {stderr:?}");
 }
 
 #[test]
@@ -930,6 +1217,20 @@ fn dll_transport_parity() {
     let library_report = read_report(&library_out);
     let dll_report = read_report(&dll_out);
     assert_eq!(dll_report["transport"], "dll");
+    let expected_digest = {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(fs::read(&dll).expect("the DLL reads"));
+        digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    assert_eq!(
+        dll_report["machine_tag"]["dll_sha256"].as_str(),
+        Some(expected_digest.as_str())
+    );
+    assert!(library_report["machine_tag"].get("dll_sha256").is_none());
+    assert!(dll_report["machine_tag"].get("jar_sha256").is_none());
     assert_eq!(phase_names(&library_report), phase_names(&dll_report));
     for name in ["mock.scan.getdata.call", "mock.scan.bindcol.call"] {
         assert_eq!(

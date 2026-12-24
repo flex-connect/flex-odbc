@@ -7,7 +7,7 @@
   "generated_at": "2026-12-20T16:15:31Z",
   "iterations": 30,
   "warmup": 5,
-  "tolerance_percent": 50.0,
+  "tolerance_percent": 200.0,
   "cargo_profile": "debug",
   "machine_tag": {
     "os": "windows",
