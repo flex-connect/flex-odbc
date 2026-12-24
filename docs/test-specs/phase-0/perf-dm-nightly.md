@@ -13,11 +13,11 @@ uploads the reports.
 spec: the mock target now has 28 phases (renamed scan page phases, new
 steady-state, block-cursor, and P9 phases) and the `Transport` trait carries
 `set_stmt_attr`, `fetch_scroll`, and `bind_parameter`. The checked-in DM
-baseline `tools/perf/baselines/mock-dm.json` still has 21 phases until the
-deferred elevated operator refresh (`DEF-2026-12-24-perf-mock-dm-baseline-stale`);
-`report::dm_baselines_are_valid` accepts that baseline as a prefix of
-`mock::PHASES` while the deferral is open, and the nightly DM compare is
-degraded until the refresh lands.
+baselines `tools/perf/baselines/mock-dm.json` (28 phases) and
+`tools/perf/baselines/java-h2-dm.json` (12 phases) were refreshed from the
+2026-12-24 nightly artifact (`perf-dm-baseline-refresh`), so
+`report::dm_baselines_are_valid` requires the exact `mock::PHASES` /
+`sidecar::PHASES` order and the nightly DM compare compares every phase.
 
 This is a **tooling fixture**, not an ODBC function capture. There is no SQL
 Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
@@ -684,20 +684,20 @@ Each `comparison.phases` entry carries `name`, `baseline_p95_ns`,
 floor (`report::GATE_FLOOR_NS`); such a phase is reported but can never set
 `regressed`, because at that scale the p95 measures timer granularity and
 syscall jitter rather than driver work. With the refreshed DM baselines the
-gated set is the mock `connect`, `prepare`, `execute`, `fetch.page`,
-`catalog.tables`, `wide.exec_direct`, `env.parallel`, `convert.query`,
-`convert.page`, `scan.getdata.page100`, `scan.bindcol.page100`, `lob.getdata.page`,
-and `lob.getdata.call` phases, and the sidecar `connect`, `prepare`, `execute`,
-`catalog.tables`, `wide.exec_direct`, and `env.parallel` phases; the handshake,
-single-row `getdata`/`bindcol`, `info.dbms`, `wide.info`, per-call scan, and
-the chosen calibrator phase are report-only. `env.parallel` is compared and
-gated (its baseline p95 is above the floor) and the calibrator phase
-(`mock.calibrate.cpu` / `sidecar.calibrate.cpu`) is report-only. The P9,
-steady-state, and block phases added by `perf-mock-phases` are report-only
-until the deferred DM baseline refresh records their p95 values
-(`DEF-2026-12-24-perf-mock-dm-baseline-stale`); the checked-in 21-phase
-`mock-dm.json` lacks them, so the nightly DM compare reports the missing phases
-(degraded) until that refresh lands.
+gated set is the mock `connect`, `prepare`, `execute`, `execute.param`,
+`fetch.page`, `getdata.small.steady`, `bindcol.small.steady`, `catalog.tables`,
+`catalog.tables1000`, `wide.exec_direct`, `columns200.fetch`, `env.parallel`,
+`convert.query`, `convert.page`, `scan.getdata.page100`,
+`scan.bindcol.page100`, `block.fetch`, `block.fetch_scroll`,
+`lob.getdata.page`, and `lob.getdata.call` phases, and the sidecar `connect`,
+`prepare`, `execute`, `getdata.row`, `catalog.tables`, `wide.exec_direct`, and
+`env.parallel` phases; the handshake, single-row `getdata`/`bindcol`,
+`info.dbms`, `wide.info`, per-call scan, and the chosen calibrator phase are
+report-only. `env.parallel` is compared and gated (its baseline p95 is above
+the floor) and the calibrator phase (`mock.calibrate.cpu` /
+`sidecar.calibrate.cpu`) is report-only. The P9, steady-state, and block
+phases added by `perf-mock-phases` are now recorded in the refreshed
+`mock-dm.json` and gated when their baseline p95 is at or above the floor.
 
 All other comparison behavior (per-phase `delta_percent`, strict `>` tolerance,
 zero-or-negative baseline p95 → delta 0, `--enforce` exit 3, `--require-match`
@@ -846,19 +846,18 @@ dependency-scan schedule and its `dependency_scan` guard.
   GitHub notifies the user who last modified the cron lines. Without
   `perf_compare`, the same job captures a fresh report for a baseline refresh.
 - The checked-in baselines `tools/perf/baselines/mock-dm.json` and
-  `java-h2-dm.json` carry the machine tag and the tolerance; the CPU model is
-  recorded but not matched, and the comparison is normalized by the target's
-  calibrator preference list (`mock.calibrate.cpu` then `mock.env.parallel`;
-  `sidecar.calibrate.cpu` then `sidecar.env.parallel`). The refreshed DM
-  baselines carry the new calibrator (`mock.calibrate.cpu` /
-  `sidecar.calibrate.cpu`), so the nightly normalizes by it; the fallback to
-  `env.parallel` remains for a legacy baseline that lacks it.
-  `mock-dm.json` still has the 21-phase mock list until the deferred elevated
-  operator refresh (`DEF-2026-12-24-perf-mock-dm-baseline-stale`); the mock
-  target now runs 28 phases, so the nightly DM compare is degraded (it reports
-  the missing phases) until that refresh lands. `dm_baselines_are_valid`
-  accepts the checked-in 21-phase mock baseline as a prefix of `mock::PHASES`
-  while the deferral is open.
+  `java-h2-dm.json` carry the machine tag and the tolerance; the CPU model and
+  the artifact identity keys (`commit`, `dll_sha256`, `jar_sha256`) are
+  recorded but not matched in a normalized comparison, and the comparison is
+  normalized by the target's calibrator preference list (`mock.calibrate.cpu`
+  then `mock.env.parallel`; `sidecar.calibrate.cpu` then
+  `sidecar.env.parallel`). The refreshed DM baselines carry the new calibrator
+  (`mock.calibrate.cpu` / `sidecar.calibrate.cpu`), so the nightly normalizes
+  by it; the fallback to `env.parallel` remains for a legacy baseline that
+  lacks it. `mock-dm.json` carries the 28 mock phases in `mock::PHASES` order
+  and `java-h2-dm.json` the 12 sidecar phases in `sidecar::PHASES` order;
+  `dm_baselines_are_valid` requires the exact order, and a phase missing from
+  either side is a hard failure (exit 1), never a silent skip.
   Promotion to a required check under the ADR 0016 §5 evidence rule stays an
   owner decision.
 - The job name is new and non-required; `Driver Manager tier`, `Build`,
@@ -914,7 +913,7 @@ driver registration or DSN.
 | `perf_script_environments` | script | `-Target mock -Environments 0`, `-Environments 0`, and `-Target local -Environments 2` each exit 2, stdout empty, and stderr names `-Environments`; `-Target mock -Iterations 2 -Warmup 0 -ScanRows 200 -Environments 2 -Out <temp>` exits 0 and the report's `mock.env.parallel` and `mock.calibrate.cpu` phases each have `samples == 2` (each phase records one sample per iteration; a stub `cargo` on `PATH` with `CARGO_BIN_EXE_flex-odbc-perf` unset records `--environments 2` on the tool command line) |
 | `perf_script_cargo_locked` | script | the script's cargo fallback is `cargo run --locked -q -p flex-odbc-perf -- ...` (a static check of the script text, or a stub `cargo` on `PATH` with `CARGO_BIN_EXE_flex-odbc-perf` unset records the arguments); the prebuilt `CARGO_BIN_EXE_flex-odbc-perf` branch is unchanged |
 | `comparison_normalizes_by_the_calibrator` | unit | with a calibrator preference list, the first candidate present in both the run and the baseline is chosen and recorded as `calibrator` with `scale`; a machine 1.6x slower with the same ratios reports every phase at a 0% delta and no regression; a phase 40% slower relative to the calibrator reports a 40% delta and exits 3 under `--enforce`; the chosen calibrator is not a compared phase and a sub-floor phase stays ungated; a legacy baseline lacking the new calibrator falls back to the next candidate (`env.parallel`); when no candidate is present in both, it is a runtime error (exit 1) naming the side; on a machine-tag mismatch, `calibrator` is the first candidate and no phases are compared; a different CPU model, `commit`, `dll_sha256`, or `jar_sha256` still matches when normalized (`UNMATCHED_TAG_KEYS = ["cpu", "commit", "dll_sha256", "jar_sha256"]`), while an absolute comparison still requires every key |
-| `dm_baselines_are_valid` | unit | both checked-in DM baselines parse; each carries tolerance 30.0, the target's phase count and order (`mock-dm.json` has the 21 mock names including `mock.calibrate.cpu`, `mock.convert.query`, `mock.convert.page`, `mock.lob.getdata.page`, and `mock.lob.getdata.call`, accepted as a prefix of `mock::PHASES` while `DEF-2026-12-24-perf-mock-dm-baseline-stale` is open; a 28-phase mock DM baseline is also accepted; a baseline whose names are not a prefix of `mock::PHASES` is rejected; 12 sidecar names including `sidecar.calibrate.cpu`), the target's calibrator phase (`mock.calibrate.cpu` / `sidecar.calibrate.cpu`), at least one phase at or above the gate floor, `target`/`transport "dm"`/`driver_registered true`/a non-empty `dm_version`; the DM baselines are operator-refreshed and the preference-list normalizes by the new calibrator |
+| `dm_baselines_are_valid` | unit | both checked-in DM baselines parse; each carries tolerance 200.0, the target's exact phase count and order (`mock-dm.json` has the 28 `mock::PHASES` names including `mock.calibrate.cpu`, `mock.convert.query`, `mock.convert.page`, `mock.lob.getdata.page`, and `mock.lob.getdata.call`; `java-h2-dm.json` has the 12 `sidecar::PHASES` names including `sidecar.calibrate.cpu`; a baseline whose names are not the exact target list is rejected), the target's calibrator phase (`mock.calibrate.cpu` / `sidecar.calibrate.cpu`), at least one phase at or above the gate floor, `target`/`transport "dm"`/`driver_registered true`/a non-empty `dm_version`; the DM baselines are operator-refreshed and the preference-list normalizes by the new calibrator |
 | `dm_mock_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out target\perf\mock-dm.json` (elevated) exits 0; the file parses with `mode "mock"`, `target "mock"`, `transport "dm"`, the 28 phase names in order (including `mock.calibrate.cpu`, the renamed `mock.scan.getdata.page100`/`mock.scan.bindcol.page100`, the steady-state, block, and P9 phases), `samples == iterations` for the 22 iteration-counted phases; the machine tag has a non-empty `dm_version` and `driver_registered == true`; `-VerifyCleanup` confirms the driver key, `ODBC Drivers` value, DSN key, and `ODBC Data Sources` value are gone; the stderr summary is captured |
 | `dm_java_h2_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup -Out target\perf\java-h2-dm.json` (elevated, jar built) exits 0; the file parses with `mode "sidecar"`, `target "sidecar"`, `transport "dm"`, the `--Sidecar` string, the 12 phase names in order (including `sidecar.calibrate.cpu`), `samples == iterations`; the machine tag has the DM fields with `driver_registered == true`; cleanup verified |
 
@@ -1075,16 +1074,12 @@ Per-scenario outcome:
   "mock.env.parallel"]`; `sidecar`: `["sidecar.calibrate.cpu",
   "sidecar.env.parallel"]`; `--local`: none). The checked-in DM baselines
   (`mock-dm.json`, `java-h2-dm.json`) are runner-tagged and operator-refreshed;
-  the refresh carries 21/12 phases with `mock.calibrate.cpu` /
+  the refreshed baselines carry 28/12 phases with `mock.calibrate.cpu` /
   `sidecar.calibrate.cpu`, so the nightly normalizes by the new calibrator and
   `env.parallel` is compared and gated. The fallback to `env.parallel` remains
-  for a legacy baseline that lacks the new calibrator. After
-  `perf-mock-phases` the mock target runs 28 phases; `mock-dm.json` stays at 21
-  until the deferred elevated operator refresh
-  (`DEF-2026-12-24-perf-mock-dm-baseline-stale`), `dm_baselines_are_valid`
-  accepts the 21-phase mock baseline as a prefix of `mock::PHASES` while the
-  deferral is open, and the nightly DM compare reports the missing phases
-  (degraded) until the refresh lands.
+  for a legacy baseline that lacks the new calibrator. `dm_baselines_are_valid`
+  requires the exact `mock::PHASES` / `sidecar::PHASES` order, and a phase
+  missing from either side is a hard failure (exit 1), never a silent skip.
   `tools/perf/baselines/java-h2.json` is regenerated on this machine with 12
   phases and `sidecar.calibrate.cpu`. When no candidate is present in both the
   run and the baseline, the runtime error names the side lacking a candidate;
@@ -1162,10 +1157,8 @@ baseline, report-only" outcome above; everything else in this spec still holds.
   200.0 when absent). The 2026-12-16 validation run landed on the baseline's
   own CPU model yet ran 15–25% faster (scale 0.85 mock, 0.75 sidecar), and its
   largest gated normalized delta was 17.7%; the 200% default leaves headroom
-  without silencing real regressions. The checked-in DM baselines still carry
-  their recorded 30.0 until the operator-run refresh
-  (`DEF-2026-12-24-perf-mock-dm-baseline-stale`) updates them. Each nightly
-  run uses `-Iterations 200`, so the gated p95 is the 190th of 200 samples
+  without silencing real regressions. The refreshed DM baselines carry 200.0.
+  Each nightly run uses `-Iterations 200`, so the gated p95 is the 190th of 200 samples
   rather than the second-highest of 30; the scan phases keep their page-level
   samples and ignore `--iterations`. It is adjusted as an owner decision when
   matched runs show the spread; a false alert is a tolerance change, never a
@@ -1183,17 +1176,16 @@ baseline, report-only" outcome above; everything else in this spec still holds.
      validates the enforced path before the pull request merges.
 
   The DM baselines are runner-tagged and operator-refreshed (DM registration
-  needs elevation); the refresh carries 21/12 phases with `mock.calibrate.cpu`
-  / `sidecar.calibrate.cpu`, so the nightly normalizes by the new calibrator
-  and `env.parallel` is compared and gated. The library baseline
-  `tools/perf/baselines/java-h2.json` is regenerated on this machine in this
-  task (library transport, this machine's tag) and carries 12 phases with
-  `sidecar.calibrate.cpu` and `tolerance_percent: 200.0`.
-  After `perf-mock-phases` the mock target runs 28 phases; the refresh should
-  capture 28 mock phases and 12 sidecar phases, and the checked-in 21-phase
-  `mock-dm.json` stays until the deferred elevated refresh
-  (`DEF-2026-12-24-perf-mock-dm-baseline-stale`) lands. Until then the nightly
-  DM compare reports the missing mock phases (degraded).
+  needs elevation); the refreshed baselines carry 28/12 phases with
+  `mock.calibrate.cpu` / `sidecar.calibrate.cpu`, so the nightly normalizes by
+  the new calibrator and `env.parallel` is compared and gated. The library
+  baseline `tools/perf/baselines/java-h2.json` is regenerated on this machine
+  in this task (library transport, this machine's tag) and carries 12 phases
+  with `sidecar.calibrate.cpu` and `tolerance_percent: 200.0`.
+  The 2026-12-24 refresh (`perf-dm-baseline-refresh`) captured 28 mock phases
+  and 12 sidecar phases from the nightly artifact and committed them with
+  `tolerance_percent: 200.0`; a phase missing from either side is a hard
+  failure (exit 1), never a silent skip.
 - **Notification.** GitHub sends scheduled-workflow notifications to the user
   who last modified the cron lines, at that account's notification email. No
   mail action, allowlist entry, or SMTP secret is involved, so nothing
