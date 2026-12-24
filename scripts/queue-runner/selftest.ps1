@@ -2046,6 +2046,14 @@ function Invoke-ToolingSelfTests {
         )
     }
     Assert-TlTrue (-not (Test-PendingArchitectRepair $reviewedRepair)) 'architect-repair-budget' 'a later reviewed event ends the repair'
+    $operatorFixedRepair = [pscustomobject]@{
+        stage = 'implemented'
+        progress = @(
+            [pscustomobject]@{ event = 'architect-repair'; detail = 'architect repair 1/3: build' },
+            [pscustomobject]@{ event = 'operator-fixed'; detail = 'operator: fixed outside the queue' }
+        )
+    }
+    Assert-TlTrue (-not (Test-PendingArchitectRepair $operatorFixedRepair)) 'architect-repair-budget' 'an operator-fixed event ends the repair'
     $normalAfter = [pscustomobject]@{
         stage = 'implemented'
         progress = @(
@@ -3718,6 +3726,38 @@ function Invoke-TriageSelfTests {
     Assert-TrEqual (@($record.progress | Where-Object { [string]$_.event -eq 'triage' }).Count) 1 'triage-repair-routing' 'a missing-signal refusal records one settling triage event'
     Write-Host 'PASS triage-repair-routing'
 
+    # --- repair-no-fix-block ------------------------------------------------
+    # A repair run that exits without a change blocks once with an operator
+    # marker instead of retrying the same brief; the operator fixes the branch
+    # outside the queue and runs -MarkReady to resume delivery.
+    $rnfDir = Join-Path $script:RepoRoot ('.local\selftest-repairblock-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $rnfDir | Out-Null
+    $rnfQueue = Join-Path $rnfDir 'tasks.json'
+    @{ updated_at = (Get-UtcNow); tasks = @([pscustomobject]@{
+                id = 'rnf'; status = 'claimed'; stage = 'implemented'; attempts = 1; queue = 1
+                claimed_at = '2026-12-10T00:00:00Z'; claimed_by_pid = 999; last_error = $null
+                progress = @([pscustomobject]@{ at = 't'; event = 'architect-repair'; detail = 'architect repair 1/3: checks failed' })
+            })
+    } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $rnfQueue -Encoding utf8
+    $savedQueuePath = $script:QueuePath
+    $savedLogPath = $script:LogPath
+    try {
+        $script:QueuePath = $rnfQueue
+        $script:LogPath = ''
+        Set-TaskRepairBlock 'rnf' 'architect repair made no change; fix the branch outside the queue and run -MarkReady rnf' 'architect repair exited without a change at stage implemented'
+        $record = Find-Task (Read-Queue) 'rnf'
+        Assert-TrEqual $record.status 'blocked' 'repair-no-fix-block' 'a repair with no change blocks the task'
+        Assert-TrTrue ([string]$record.last_error -like 'operator block: *') 'repair-no-fix-block' 'the block is an operator block'
+        Assert-TrTrue ($null -eq $record.claimed_at) 'repair-no-fix-block' 'the claim is cleared'
+        Assert-TrEqual (@($record.progress | Where-Object { [string]$_.event -eq 'repair-no-fix' }).Count) 1 'repair-no-fix-block' 'the repair-no-fix marker is recorded'
+        Assert-TrTrue (-not (Test-TaskNeedsTriage $record)) 'repair-no-fix-block' 'an operator repair block is not triaged'
+    } finally {
+        $script:QueuePath = $savedQueuePath
+        $script:LogPath = $savedLogPath
+        Remove-Item -LiteralPath $rnfDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS repair-no-fix-block'
+
     # --- triage-tooling-routing --------------------------------------------
     function Invoke-ToolingTriageCase($Fields, $VerdictFields) {
         $dir = Join-Path $script:RepoRoot ('.local\selftest-tooling-' + [guid]::NewGuid().ToString('N'))
@@ -4925,6 +4965,17 @@ function Invoke-FixtureFreezeSelfTests {
         Assert-FfTrue $r.Ok 'reviewer-tree-architect-repair-flow' ("expected the repair fix commit to pass; got Ok=$($r.Ok) Reason=$($r.Reason)")
         Write-Host 'PASS reviewer-tree-architect-repair-flow'
 
+        # An operator fix outside the queue records operator-fixed with the
+        # branch tip; the guard accepts it like a review-fix commit.
+        $operatorFixedTask = New-FfTask 'operator-fixed-flow' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $reviewFixInfo.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'architect-repair'; detail = 'architect repair 1/3: checks failed' },
+            [pscustomobject]@{ at = '2026-12-12T00:02:00Z'; event = 'operator-fixed'; detail = 'operator: replayed onto main; gate pass'; commit = $reviewFixTip }
+        )
+        $r = Test-ReviewerTreeUnchanged $operatorFixedTask $reviewFixRepo
+        Assert-FfTrue $r.Ok 'reviewer-tree-operator-fixed-flow' ("expected the operator fix commit to pass; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-operator-fixed-flow'
+
         # A stale runner's reviewer-tree-violation event recorded after the
         # review-fix-done does not invalidate the recorded fix commit: the
         # guard scans past the violation to the review-fix-done event.
@@ -5144,7 +5195,7 @@ function Invoke-SplitSelfTests {
             'Get-TaskBranchTip', 'Get-CiFailureExcerpt', 'Get-NormalizedFailureLine',
             'Get-CiFailureFingerprint', 'Add-ChecksFailedProgress', 'Get-DeliveryFailureInfo',
             'Get-IdenticalDeliveryBlock', 'Test-SensitivePath', 'Test-NegatedPrefix',
-            'Get-SensitiveDeliverableReason', 'Set-TaskFailure'
+            'Get-SensitiveDeliverableReason', 'Set-TaskFailure', 'Set-TaskRepairBlock'
         )
         'claude-invoke.ps1' = @(
             'Write-ProcessOutput', 'New-FlexJobObject', 'Add-ProcessToFlexJobObject',
@@ -5171,7 +5222,7 @@ function Invoke-SplitSelfTests {
             'Invoke-ArchitectConflictRepair', 'Test-ConflictRepairRace', 'Get-ConflictRepairBudgetDecision',
             'Get-ConflictRepairStateUpdate', 'Invoke-ConflictRepairCycle', 'Get-CommitRewriteKey',
             'Get-CommitSubject', 'Get-ReplayedCommit', 'Update-TaskReplayRecords',
-            'Sync-TaskReplayProgress', 'Sync-ReplayedTaskProgress', 'Get-UpstreamEquivalentCommits', 'Get-DeliveryPushState',
+            'Get-TaskReplayCommitMap', 'Sync-TaskReplayProgress', 'Sync-ReplayedTaskProgress', 'Get-UpstreamEquivalentCommits', 'Get-DeliveryPushState',
             'Invoke-PlainDeliveryPush', 'Push-BranchWithLease', 'Invoke-AmendedTipReplay',
             'Sync-DeliveryBranch', 'Test-BranchBehindBase', 'Get-StaleBaseRefreshDecision',
             'Invoke-StaleBaseRefresh', 'Invoke-ArchitectPrFollowUp', 'Wait-ForChecks',

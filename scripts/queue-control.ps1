@@ -48,6 +48,7 @@ docs/deferred/open.md and is no longer required for the task to close.
 .\scripts\queue-control.ps1 -ApplyProposal .\.local\queue\proposals\20261212-101500.json -AddsOnly
 .\scripts\queue-control.ps1 -Block 5-sqlgetcursornamew -Reason 'waiting on a decision'
 .\scripts\queue-control.ps1 -Unblock 5-sqlgetcursornamew
+.\scripts\queue-control.ps1 -MarkReady 5-sqlgetcursornamew -Detail 'operator: replayed onto main; gate pass'
 .\scripts\queue-control.ps1 -Done 5-sqlgetcursornamew
 .\scripts\queue-control.ps1 -Remove 5-sqlgetcursornamew
 .\scripts\queue-control.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
@@ -68,6 +69,7 @@ param(
     [string]$Block,
     [string]$Reason,
     [string]$Unblock,
+    [string]$MarkReady,
     [string]$Done,
     [string]$Checkpoint,
     [string]$ExcludeSubItem,
@@ -100,6 +102,7 @@ $controlSetLane = $SetLane
 $controlBlock = $Block
 $controlReason = $Reason
 $controlUnblock = $Unblock
+$controlMarkReady = $MarkReady
 $controlDone = $Done
 $controlCheckpoint = $Checkpoint
 $controlExcludeSubItem = $ExcludeSubItem
@@ -127,6 +130,7 @@ $SetLane = $controlSetLane
 $Block = $controlBlock
 $Reason = $controlReason
 $Unblock = $controlUnblock
+$MarkReady = $controlMarkReady
 $Done = $controlDone
 $Checkpoint = $controlCheckpoint
 $ExcludeSubItem = $controlExcludeSubItem
@@ -843,6 +847,78 @@ function Invoke-QueueControlSelfTests {
         Assert-QcTrue $threw 'unblock-status-guard' 'unblocking a claimed task is refused'
         Assert-QcTrue (Test-QcBytesEqual (Get-QcBytes $guardQueue) $bytes) 'unblock-status-guard' 'a refused unblock of a claimed task writes nothing'
         Write-Host 'PASS unblock-status-guard'
+
+        # --- mark-ready -----------------------------------------------------
+        $threw = $false
+        try { & $scriptPath -MarkReady 'finished-one' -QueuePath $guardQueue | Out-Null } catch { $threw = $true }
+        Assert-QcTrue $threw 'mark-ready' 'marking a done task ready is refused'
+        Assert-QcTrue (Test-QcBytesEqual (Get-QcBytes $guardQueue) $bytes) 'mark-ready' 'a refused mark-ready of a done task writes nothing'
+        $threw = $false
+        try { & $scriptPath -MarkReady 'held-one' -QueuePath $guardQueue | Out-Null } catch { $threw = $true }
+        Assert-QcTrue $threw 'mark-ready' 'marking a claimed task ready is refused'
+        Assert-QcTrue (Test-QcBytesEqual (Get-QcBytes $guardQueue) $bytes) 'mark-ready' 'a refused mark-ready of a claimed task writes nothing'
+
+        $mrRepo = Join-Path $testDir 'markready-repo'
+        New-Item -ItemType Directory -Path $mrRepo -Force | Out-Null
+        & git -C $mrRepo init -q -b main 2>$null
+        & git -C $mrRepo config user.name 'selftest'
+        & git -C $mrRepo config user.email 'selftest@example.invalid'
+        & git -C $mrRepo config core.autocrlf false
+        Set-Content -LiteralPath (Join-Path $mrRepo 'base.txt') -Value 'base' -Encoding utf8
+        & git -C $mrRepo add -- base.txt
+        & git -C $mrRepo commit -q -m 'base'
+        & git -C $mrRepo checkout -q -b feat/mr
+        Set-Content -LiteralPath (Join-Path $mrRepo 'fixture.txt') -Value 'fixture' -Encoding utf8
+        & git -C $mrRepo add -- fixture.txt
+        & git -C $mrRepo commit -q -m 'fixture commit'
+        $oldFixture = ((& git -C $mrRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Set-Content -LiteralPath (Join-Path $mrRepo 'impl.txt') -Value 'impl' -Encoding utf8
+        & git -C $mrRepo add -- impl.txt
+        & git -C $mrRepo commit -q -m 'implementation'
+        $oldImpl = ((& git -C $mrRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $mrRepo checkout -q main
+        Set-Content -LiteralPath (Join-Path $mrRepo 'main.txt') -Value 'main' -Encoding utf8
+        & git -C $mrRepo add -- main.txt
+        & git -C $mrRepo commit -q -m 'main advance'
+        $mainTip = ((& git -C $mrRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $mrRepo update-ref refs/remotes/origin/main $mainTip
+        & git -C $mrRepo checkout -q -b feat/mr-replay main
+        & git -C $mrRepo cherry-pick $oldFixture $oldImpl 2>$null | Out-Null
+        $newImpl = ((& git -C $mrRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $newFixture = ((& git -C $mrRepo rev-parse HEAD~1) | Select-Object -First 1).Trim()
+        & git -C $mrRepo branch -f feat/mr feat/mr-replay
+        & git -C $mrRepo checkout -q feat/mr
+        $mrQueue = Join-Path $testDir 'markready.json'
+        Write-QcJson $mrQueue ([pscustomobject]@{
+                version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @(
+                    [pscustomobject]@{
+                        id = 'mr'; title = 'mr'; status = 'blocked'; stage = 'implemented'; attempts = 3; queue = 1
+                        branch = 'feat/mr'; claimed_at = $null; claimed_by_pid = $null
+                        last_error = 'operator block: architect repair made no change'
+                        failure_signature = 'fp-old'; failure_tip = $oldImpl; failure_kind = 'deterministic'
+                        progress = @(
+                            [pscustomobject]@{ at = 't'; event = 'fixture-committed'; detail = 'fixture'; commit = $oldFixture },
+                            [pscustomobject]@{ at = 't'; event = 'reviewer-start'; detail = 'review'; tip = $oldImpl; status = '' },
+                            [pscustomobject]@{ at = 't'; event = 'architect-repair'; detail = 'architect repair 1/3: checks failed' }
+                        )
+                    }
+                )
+            })
+        & $scriptPath -MarkReady 'mr' -Detail 'operator: replayed onto main; gate pass' -QueuePath $mrQueue -RepoRoot $mrRepo | Out-Null
+        $task = Get-QcTask (Read-QcQueue $mrQueue) 'mr'
+        Assert-QcEqual $task.status 'pending' 'mark-ready' '-MarkReady returns the task to pending'
+        Assert-QcEqual $task.stage 'reviewed' 'mark-ready' '-MarkReady sets stage reviewed for delivery'
+        Assert-QcEqual $task.attempts 0 'mark-ready' '-MarkReady resets attempts'
+        Assert-QcEqual $task.last_error $null 'mark-ready' '-MarkReady clears last_error'
+        Assert-QcEqual $task.progress[-1].event 'operator-fixed' 'mark-ready' 'the operator-fixed event is recorded'
+        Assert-QcEqual $task.progress[-1].commit $newImpl 'mark-ready' 'the event records the branch tip'
+        Assert-QcEqual $task.progress[-1].detail 'operator: replayed onto main; gate pass' 'mark-ready' 'the detail is recorded'
+        $fixtureEvent = @($task.progress | Where-Object { $_.event -eq 'fixture-committed' })[0]
+        Assert-QcEqual $fixtureEvent.commit $newFixture 'mark-ready' 'the fixture commit is re-recorded to its replay'
+        $reviewerEvent = @($task.progress | Where-Object { $_.event -eq 'reviewer-start' })[0]
+        Assert-QcEqual $reviewerEvent.tip $newImpl 'mark-ready' 'the reviewer-start tip is re-recorded to the replay'
+        Assert-QcTrue (-not $task.PSObject.Properties['failure_signature']) 'mark-ready' 'the stale failure signature is cleared'
+        Write-Host 'PASS mark-ready'
     } finally {
         if (Test-Path -LiteralPath $testDir) { Remove-Item -Recurse -Force $testDir }
     }
@@ -933,6 +1009,52 @@ function Invoke-QueueControl {
             $lock.Dispose()
         }
         Write-Host "unblocked $Unblock"
+        return
+    }
+
+    if ($MarkReady) {
+        $lock = Enter-QueueLock
+        try {
+            $queue = Read-Queue
+            $task = Find-Task $queue $MarkReady
+            if (-not $task) { throw "No task with id '$MarkReady'." }
+            if ($task.status -eq 'done') {
+                throw "Task '$MarkReady' is done and cannot be marked ready."
+            }
+            if ($task.status -eq 'claimed') {
+                throw "Task '$MarkReady' is claimed (attempt $($task.attempts)); wait for the runner to release it before marking it ready."
+            }
+            if ([string]$task.stage -notin @('implemented', 'reviewed', 'pr_open')) {
+                throw "Task '$MarkReady' is at stage '$($task.stage)'; -MarkReady needs implemented, reviewed, or pr_open."
+            }
+            $branch = if ($task.PSObject.Properties['branch']) { ([string]$task.branch).Trim() } else { '' }
+            if (-not $branch) { throw "Task '$MarkReady' has no branch." }
+            # Refresh origin/main so the replay map sees the current base; an
+            # offline fetch is not fatal (the local ref is used).
+            try { [void](& git -C $script:RepoRoot fetch --quiet origin 2>$null) } catch { }
+            $tip = Get-TaskBranchTip $branch
+            if ([string]::IsNullOrWhiteSpace($tip)) {
+                throw "Task '$MarkReady' branch '$branch' has no resolvable tip."
+            }
+            # An operator replay rewrites the recorded fixture/reviewer SHAs.
+            # Re-record them by subject so the delivery guards accept the tip;
+            # an ambiguous or missing match stays stale and fails closed.
+            $map = Get-TaskReplayCommitMap $task $tip
+            if ($map.Count -gt 0) { [void](Update-TaskReplayRecords $task $map $tip) }
+            $task.status = 'pending'
+            $task.stage = 'reviewed'
+            $task.attempts = 0
+            $task.claimed_at = $null
+            $task.claimed_by_pid = $null
+            $task.last_error = $null
+            Clear-FailureFields $task
+            $detail = if ($Detail) { $Detail } else { 'operator: branch fixed outside the queue; ready for delivery' }
+            Add-TaskProgressEvent $task 'operator-fixed' $detail @{ commit = $tip }
+            Save-Queue $queue
+        } finally {
+            $lock.Dispose()
+        }
+        Write-Host "marked ready $MarkReady"
         return
     }
 
@@ -1056,7 +1178,7 @@ function Invoke-QueueControl {
         return
     }
 
-    throw 'queue-control needs one mode: -AddTask, -ApplyProposal, -Remove, -SetLane, -Block, -Unblock, -Done, -ExcludeSubItem, -Checkpoint, or -SelfTest.'
+    throw 'queue-control needs one mode: -AddTask, -ApplyProposal, -Remove, -SetLane, -Block, -Unblock, -MarkReady, -Done, -ExcludeSubItem, -Checkpoint, or -SelfTest.'
 }
 
 if ($MyInvocation.InvocationName -ne '.') { Invoke-QueueControl }

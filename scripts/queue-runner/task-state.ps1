@@ -87,6 +87,7 @@ function Get-EventLogFields([string]$Event, $Task = $null, [string]$Detail = '')
         'triage-fix' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'fix' } }
         'triage-fix-abandoned' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'abandon' } }
         'architect-repair' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'repair' } }
+        'operator-fixed' { return [pscustomobject]@{ Actor = 'operator'; Stage = 'ready' } }
         'architect-blocked' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'blocked' } }
         { $_ -in @('tooling-fix-queued', 'tooling-fix-merged') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'tooling' } }
         { $_ -in @('pr-conflict', 'pr-repair', 'pr-followup', 'branch-updated', 'tip-replayed') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'pr' } }
@@ -459,6 +460,31 @@ function Set-TaskFailure($task, [string]$Message) {
             $current.status = 'pending'
         }
         Save-Queue $queue
+    } finally {
+        $lock.Dispose()
+    }
+}
+
+# A repair run that exits without reaching reviewed/done found nothing it could
+# fix (or could not fix it minimally). Block once with an operator marker
+# instead of retrying the same brief; the operator fixes the branch outside the
+# queue and runs -MarkReady to resume delivery from the marker.
+function Set-TaskRepairBlock([string]$TaskId, [string]$Reason, [string]$Detail) {
+    $Reason = Remove-CredentialText $Reason
+    $Detail = Remove-CredentialText $Detail
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        $current = Find-Task $queue $TaskId
+        if ($current -and $current.status -eq 'claimed') {
+            $current.status = 'blocked'
+            $current | Add-Member -NotePropertyName last_error -NotePropertyValue ('operator block: {0}' -f $Reason) -Force
+            $current.claimed_at = $null
+            $current.claimed_by_pid = $null
+            Add-TaskProgressEvent $current 'repair-no-fix' $Detail
+            Add-TaskProgressEvent $current 'blocked' ('operator: {0}' -f $Reason)
+            Save-Queue $queue
+        }
     } finally {
         $lock.Dispose()
     }

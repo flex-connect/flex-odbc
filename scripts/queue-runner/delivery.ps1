@@ -1204,6 +1204,39 @@ function Update-TaskReplayRecords($Task, [hashtable]$CommitMap, [string]$NewTip)
     $changed
 }
 
+# Map the task's recorded fixture/reviewer/triage-fix/review-fix SHAs to their
+# replayed counterparts at $Tip. Pure: no queue IO; git reads only. A missing or
+# ambiguous subject match is left out so the guards fail closed.
+function Get-TaskReplayCommitMap($Task, [string]$Tip) {
+    $map = @{}
+    if ($null -eq $Task -or [string]::IsNullOrWhiteSpace($Tip)) { return $map }
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return $map }
+    $recorded = @()
+    foreach ($entry in @($Task.progress)) {
+        if ($null -eq $entry) { continue }
+        $eventName = ''
+        if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
+        if ($eventName -eq 'fixture-committed' -or $eventName -eq 'fixture_committed' -or $eventName -eq 'triage-fix' -or $eventName -eq 'review-fix-done') {
+            if ($entry.PSObject.Properties['commit']) {
+                $sha = ([string]$entry.commit).Trim()
+                if ($sha) { $recorded += $sha }
+            }
+        } elseif ($eventName -eq 'reviewer-start') {
+            if ($entry.PSObject.Properties['tip']) {
+                $sha = ([string]$entry.tip).Trim()
+                if ($sha) { $recorded += $sha }
+            }
+        }
+    }
+    foreach ($sha in @($recorded | Select-Object -Unique)) {
+        try {
+            $mapped = Get-ReplayedCommit $sha $Tip
+        } catch { $mapped = '' }
+        if ($mapped -and $mapped -ne $sha) { $map[$sha] = $mapped }
+    }
+    $map
+}
+
 # Re-record the task's fixture/reviewer/triage-fix/review-fix SHAs after a
 # runner replay rewrote the branch. A failed resolution leaves the SHA stale so
 # the guards fail closed instead of breaking delivery.
@@ -1218,32 +1251,7 @@ function Sync-TaskReplayProgress([string]$TaskId) {
         if ($task.PSObject.Properties['branch']) { $branch = ([string]$task.branch).Trim() }
         $tip = Get-TaskBranchTip $branch
         if ([string]::IsNullOrWhiteSpace($tip)) { return $false }
-        $recorded = @()
-        if ($task.PSObject.Properties['progress'] -and $task.progress) {
-            foreach ($entry in @($task.progress)) {
-                if ($null -eq $entry) { continue }
-                $eventName = ''
-                if ($entry.PSObject.Properties['event'] -and $null -ne $entry.event) { $eventName = ([string]$entry.event).Trim() }
-                if ($eventName -eq 'fixture-committed' -or $eventName -eq 'fixture_committed' -or $eventName -eq 'triage-fix' -or $eventName -eq 'review-fix-done') {
-                    if ($entry.PSObject.Properties['commit']) {
-                        $sha = ([string]$entry.commit).Trim()
-                        if ($sha) { $recorded += $sha }
-                    }
-                } elseif ($eventName -eq 'reviewer-start') {
-                    if ($entry.PSObject.Properties['tip']) {
-                        $sha = ([string]$entry.tip).Trim()
-                        if ($sha) { $recorded += $sha }
-                    }
-                }
-            }
-        }
-        $map = @{}
-        foreach ($sha in @($recorded | Select-Object -Unique)) {
-            try {
-                $mapped = Get-ReplayedCommit $sha $tip
-            } catch { $mapped = '' }
-            if ($mapped -and $mapped -ne $sha) { $map[$sha] = $mapped }
-        }
+        $map = Get-TaskReplayCommitMap $task $tip
         if ($map.Count -eq 0) { return $false }
         if (Update-TaskReplayRecords $task $map $tip) {
             Save-Queue $queue
@@ -2052,7 +2060,7 @@ function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot)
                 }
                 break
             }
-            if ($eventName -eq 'review-fix-done') {
+            if ($eventName -eq 'review-fix-done' -or $eventName -eq 'operator-fixed') {
                 $fixCommit = ''
                 if ($candidate.PSObject.Properties['commit']) { $fixCommit = ([string]$candidate.commit).Trim() }
                 if ($fixCommit) {

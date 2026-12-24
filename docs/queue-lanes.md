@@ -1305,6 +1305,11 @@ detected conflicting paths.
   clause ("not a protocol conflict"). A refusal keeps the task blocked with
   `triage escalate: architect repair refused: <reason>` and a settling
   `triage` event.
+  A repair run that exits without reaching `reviewed`/`done` (no change
+  committed) or exits non-zero blocks the task once with an operator marker
+  (`repair-no-fix` plus `blocked`, `last_error` starting `operator block:`)
+  instead of retrying the same brief. The operator fixes the branch outside
+  the queue and runs `-MarkReady <id>` to resume delivery from the marker.
 - `tooling` — queue a runner or tooling hotfix and leave the blocked task for
   it to unblock. Allowed only when the task is blocked at `reviewed` or
   `pr_open`, the failure is in the runner or its tooling rather than the task's
@@ -1390,7 +1395,8 @@ queue, and re-reads the file after acquiring it:
 
 - the claim loop (stale-claim reset, attempt exhaustion, lane selection, claim);
 - every `scripts/queue-control.ps1` mutation: `-AddTask`, `-ApplyProposal`,
-  `-Checkpoint`, `-SetLane`, `-Unblock`, `-Block`, `-Done`, and `-Remove`;
+  `-Checkpoint`, `-SetLane`, `-Unblock`, `-MarkReady`, `-Block`, `-Done`, and
+  `-Remove`;
 - the delivery writes (`pr-submitted`, `stage: pr_open`, merged, delivery
   failure);
 - `Set-TaskFailure` and the delivery progress events.
@@ -1411,8 +1417,8 @@ The initial empty-queue skeleton is created under the lock by
 `scripts/queue-control.ps1`.
 
 Do not hand-edit `tasks.json`; use `scripts/queue-control.ps1 -Checkpoint`,
-`-SetLane`, `-Unblock`, `-Block`, `-Done`, `-Remove`, `-AddTask`, or
-`-ApplyProposal`.
+`-SetLane`, `-Unblock`, `-MarkReady`, `-Block`, `-Done`, `-Remove`, `-AddTask`,
+or `-ApplyProposal`.
 
 ## Task order
 

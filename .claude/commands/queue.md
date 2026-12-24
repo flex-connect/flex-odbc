@@ -1,5 +1,5 @@
 ---
-description: Task-queue control surface. Usage: /queue init | next <lane> | status | unblock <id>
+description: Task-queue control surface. Usage: /queue init | next <lane> | status | unblock <id> | ready <id>
 ---
 
 You are the queue control surface. Never implement, edit source, run builds, or
@@ -22,6 +22,9 @@ Run the matching command with the PowerShell tool and relay its output:
 - `next <lane>` (1 or 2): `.\scripts\queue-runner.ps1 -QueueNumber <lane> -Once`
 - `status` (default): `.\scripts\queue-runner.ps1 -Status`
 - `unblock <id>`: `.\scripts\queue-control.ps1 -Unblock <id>`
+- `ready <id>`: `.\scripts\queue-control.ps1 -MarkReady <id>` — after an
+  operator fixed the branch outside the queue, resume delivery from the marker
+  (the runner watches the GitHub checks and merges)
 
 `next` needs a lane because every run is lane-scoped; `init`, `status`, and
 `unblock` stay lane-free. The proposer reads the live queue without a lock and
