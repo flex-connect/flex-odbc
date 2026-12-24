@@ -127,6 +127,23 @@ paths:
   `nullable` consistent (`true` iff the value is 1), so an older host never
   reports a nullable column as not nullable; for `SQL_NULLABLE_UNKNOWN` it sets
   `nullable = false` as the legacy best effort.
+- `Column` carries optional per-column detail metadata in `ColumnDetail detail = 7`:
+  the thirteen proto3 `optional` fields `type_name = 1`, `local_type_name = 2`,
+  `base_catalog_name = 3`, `base_schema_name = 4`, `base_table_name = 5`,
+  `base_column_name = 6`, `updatable = 7`, `searchable = 8`,
+  `case_sensitive = 9`, `auto_unique_value = 10`, `fixed_prec_scale = 11`,
+  `unsigned = 12`, and `num_prec_radix = 13` (ADR 0033). The message and every
+  field are additive with no `PROTOCOL_VERSION` bump: an absent `detail` or an
+  absent field takes the host's current derived fallback, a present value is
+  reported verbatim by `SQLColAttribute`/`SQLGetDescField` (no cross-validation
+  against `type_code`), and a present empty string is a value, not an absence.
+  `base_table_name` supplies both `SQL_DESC_TABLE_NAME` and
+  `SQL_DESC_BASE_TABLE_NAME`; `local_type_name` falls back to the supplied
+  `type_name`, then the host `type_name(type_code)`. A present `updatable`
+  outside 0/1/2, `searchable` outside 0/1/2/3, or `num_prec_radix` outside
+  0/2/10 is a malformed reply (`HY000`) that rejects the whole result; strings
+  and booleans have no malformed case. `SQLDescribeCol`/`SQLGetDescRec` do not
+  expose detail fields. The mock sidecar's default replies omit `detail`.
 - `SQL_USER_NAME` forwarding is negotiated by capability, not a protocol
   version bump: `HelloResponse.supports_user_name = 24` says the sidecar
   answers `get_info` InfoType 47 with the connection's database user as a text

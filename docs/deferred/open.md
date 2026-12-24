@@ -33,11 +33,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: none while every sidecar backend accepts `varchar(max)`/`text`; if a backend rejects them, capture from a fixture table with a `text` column or drop the case to `SQL_VARCHAR` and revisit the cross-impl row.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-21-longvarchar-200kb-capture-uses-text-type`
 
-### DEF-2026-12-21-column-detail-metadata-wire-rule — `.claude/rules/wire-protocol.md` lacks the `ColumnDetail` wire rule — open
-- Function: docs
-- Needed: an operator edit to `.claude/rules/wire-protocol.md` for the ADR 0033 `Column.detail = 7` / `ColumnDetail` wire contract (13 optional fields, additive with no `PROTOCOL_VERSION` bump, absent-field fallback, malformed numeric value `HY000`, `base_table_name` feeding both table names, `local_type_name` fallback); the lane cannot write `.claude/`. Draft: `docs/agent-changes/column-detail-metadata-wire-rule.md`.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-21-column-detail-metadata-wire-rule`
-
 ### DEF-2026-12-21-column-detail-metadata-behavior-rule — `.claude/rules/odbc-behavior.md` `SQLColAttribute` bullet still calls `TYPE_NAME` purely derived — open
 - Function: docs
 - Needed: an operator edit to `.claude/rules/odbc-behavior.md` for the ADR 0033 supplied `Column.detail` path (14 detail descriptor fields, phase-10 Part 3 fallback, malformed numeric value `HY000`); the lane cannot write `.claude/`. Draft: `docs/agent-changes/column-detail-metadata-behavior-rule.md`.
