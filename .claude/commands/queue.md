@@ -7,19 +7,25 @@ spawn tester/coder/reviewer agents yourself. All queue work runs in a fresh
 `claude -p` process through the runner, so the model context resets for every
 task; the runner then pushes, opens the PR, waits for CI, and merges. The queue
 is `.local/queue/tasks.json`; it is local, git-ignored state and the only
-source of truth across runs. Per-attempt logs are under `.local/queue/logs/`.
+source of truth across runs. Planning is proposal-only:
+`scripts/queue-proposer.ps1` reads the queue without a lock and writes a
+proposal; `scripts/queue-control.ps1` applies it and owns every other mutation
+and checkpoint. The runner only runs lanes and reports. Per-attempt logs are
+under `.local/queue/logs/`.
 
 Argument: `$ARGUMENTS`
 
 Run the matching command with the PowerShell tool and relay its output:
 
-- `init`: `.\scripts\queue-planner.ps1`
+- `init`: `.\scripts\queue-proposer.ps1`, then apply the printed proposal with
+  `.\scripts\queue-control.ps1 -ApplyProposal <proposal>`
 - `next <lane>` (1 or 2): `.\scripts\queue-runner.ps1 -QueueNumber <lane> -Once`
 - `status` (default): `.\scripts\queue-runner.ps1 -Status`
-- `unblock <id>`: `.\scripts\queue-runner.ps1 -Unblock <id>`
+- `unblock <id>`: `.\scripts\queue-control.ps1 -Unblock <id>`
 
 `next` needs a lane because every run is lane-scoped; `init`, `status`, and
-`unblock` stay lane-free.
+`unblock` stay lane-free. The proposer reads the live queue without a lock and
+never writes it; queue-control applies the proposal under the lock.
 
 After a command, report one or two lines: the tasks and their
 status/stage/attempts, or the single task the runner claimed and its result.

@@ -31,7 +31,8 @@ paths:
   `auth_config = 35`, `get_special_columns = 36`, `refresh_auth = 37`,
   `set_attribute = 38`, `get_attribute = 39`, `free_cursor = 40`,
   `more_results = 41`, the capability-gated `set_pos = 42`, the setup engine's
-  capability-gated `enumerate = 43`, the statement
+  capability-gated `enumerate = 43`, the capability-gated `browse_connect =
+  47`, the statement
   entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
   `free_stmt = 22`, and the out-of-band `cancel = 30` control entry. The host
   sends every envelope entry today: the lifecycle
@@ -40,8 +41,10 @@ paths:
   exchange (`auth_config`, `refresh_auth`), the attribute pass-through
   (`set_attribute`, `get_attribute`), `free_cursor`, `more_results`, `set_pos`
   (only when the sidecar advertised `supports_set_pos`; `SQL_POSITION` never
-  crosses the wire), and `enumerate` (only from the setup engine's explicit
-  probe, when the sidecar advertised `supports_enumeration`).
+  crosses the wire), `enumerate` (only from the setup engine's explicit
+  probe, when the sidecar advertised `supports_enumeration`), and
+  `browse_connect` (only when the sidecar advertised
+  `supports_browse_connect`).
   The catalog requests (`GetTablesRequest` through
   `GetSpecialColumnsRequest`) carry their filter strings as
   proto3 `optional` fields, so presence distinguishes the application's null
@@ -66,8 +69,11 @@ paths:
   adds no frame: the host assembles the chunks from `SQLParamData`/`SQLPutData`
   and sends the assembled value in the same list when the final `SQLParamData`
   executes. The host snapshots the APD at execution and omits unbound
-  numbers; a sidecar that counts markers may reject a count mismatch with
-  `07002`. `SetAttributeRequest` and `GetAttributeRequest` carry an
+  numbers; the host rejects a fewer-bound-than-markers count mismatch with
+  `07002` before the request (every distinct APD parameter number counts,
+  including data-at-execution and output-only bindings), and a sidecar that
+  counts markers may reject the remaining ordering or greater-than count
+  mismatches with `07002`. `SetAttributeRequest` and `GetAttributeRequest` carry an
   `AttributeScope`, the `connection_id`, the `statement_id` (statement scope
   only), and the raw ODBC `SQL_ATTR_*` identifier; a set also carries the
   application's `ValuePtr` as `integer` (the raw pointer/`SQLULEN`/
@@ -85,7 +91,7 @@ paths:
   means the batch is exhausted. The response
   carries `hello = 10`, `operation = 11`, `get_info = 12`,
   `describe_param = 13`, `auth_config = 14`, `refresh_auth = 15`,
-  `attribute = 16`, `enumerate = 17`, and `cancel = 30`.
+  `attribute = 16`, `enumerate = 17`, `browse_connect = 18`, and `cancel = 30`.
   `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
   batch with `has_more`. A `Cell` is `{ null = 1; reserved 2, 3; value = 4 }`:
@@ -127,6 +133,23 @@ paths:
   `nullable` consistent (`true` iff the value is 1), so an older host never
   reports a nullable column as not nullable; for `SQL_NULLABLE_UNKNOWN` it sets
   `nullable = false` as the legacy best effort.
+- `Column` carries optional per-column detail metadata in `ColumnDetail detail = 7`:
+  the thirteen proto3 `optional` fields `type_name = 1`, `local_type_name = 2`,
+  `base_catalog_name = 3`, `base_schema_name = 4`, `base_table_name = 5`,
+  `base_column_name = 6`, `updatable = 7`, `searchable = 8`,
+  `case_sensitive = 9`, `auto_unique_value = 10`, `fixed_prec_scale = 11`,
+  `unsigned = 12`, and `num_prec_radix = 13` (ADR 0033). The message and every
+  field are additive with no `PROTOCOL_VERSION` bump: an absent `detail` or an
+  absent field takes the host's current derived fallback, a present value is
+  reported verbatim by `SQLColAttribute`/`SQLGetDescField` (no cross-validation
+  against `type_code`), and a present empty string is a value, not an absence.
+  `base_table_name` supplies both `SQL_DESC_TABLE_NAME` and
+  `SQL_DESC_BASE_TABLE_NAME`; `local_type_name` falls back to the supplied
+  `type_name`, then the host `type_name(type_code)`. A present `updatable`
+  outside 0/1/2, `searchable` outside 0/1/2/3, or `num_prec_radix` outside
+  0/2/10 is a malformed reply (`HY000`) that rejects the whole result; strings
+  and booleans have no malformed case. `SQLDescribeCol`/`SQLGetDescRec` do not
+  expose detail fields. The mock sidecar's default replies omit `detail`.
 - `SQL_USER_NAME` forwarding is negotiated by capability, not a protocol
   version bump: `HelloResponse.supports_user_name = 24` says the sidecar
   answers `get_info` InfoType 47 with the connection's database user as a text
@@ -251,9 +274,9 @@ paths:
   does not matter and a response whose request already gave up is dropped. Each
   request carries its own deadline derived from the ODBC attribute that governs
   it (`None` waits without a deadline): `SQL_ATTR_LOGIN_TIMEOUT` for connect and
-  authentication, `SQL_ATTR_QUERY_TIMEOUT` for query operations, catalog
-  functions, and `SQLDescribeParam`, and `SQL_ATTR_CONNECTION_TIMEOUT` for
-  information calls (`SQLGetInfo`), connection attribute pass-through, and
+  authentication, `SQL_ATTR_QUERY_TIMEOUT` for query operations and catalog
+  functions, and `SQL_ATTR_CONNECTION_TIMEOUT` for information calls
+  (`SQLGetInfo`), `SQLDescribeParam`, connection attribute pass-through, and
   disconnect; the environment handshake is bounded by a fixed 30-second host
   constant. The host attaches the remaining deadline to the outgoing call as
   the gRPC `grpc-timeout` metadata (whole milliseconds, clamped to at least
@@ -292,32 +315,61 @@ paths:
   (dropping exact duplicates and capping at `max_items`, setting `truncated`
   when it drops any). A sidecar that does not advertise the bit never receives
   a probe.
+- Browse connection sequences are negotiated by capability, not a protocol
+  version bump: `HelloRequest.supports_browse_connect = 19` says the host can
+  send the browse request and `HelloResponse.supports_browse_connect = 26` says
+  the sidecar serves an iterative browse sequence. `Request.browse_connect =
+  47` carries `BrowseConnectRequest { connection_id, in_connection_string }`;
+  the reply is `BrowseConnectResponse { success, sql_state, error_message,
+  complete, out_connection_string, diagnostics }` (`browse_connect = 18`). The
+  host sends it only when the sidecar advertised the response bit; without the
+  bit `SQLBrowseConnect`/`SQLBrowseConnectW` return `HYC00` before any browse
+  request while remaining exported and reported supported by `SQLGetFunctions`.
+  The first valid call binds a sidecar connection with `alloc_connect` (plus
+  the recorded pre-connect attribute replay) and sends the merged DSN/explicit
+  browse string; continuation calls reuse the same `connection_id` and send no
+  additional `alloc_connect`. A `success = false` reply maps through its
+  diagnostics (reply records when non-empty, else the `sql_state`/`error_message`
+  fallback), terminates the sequence, releases the sidecar binding, and writes
+  no output string. `success = true, complete = false` returns `SQL_NEED_DATA`
+  and carries the next browse result string; `success = true, complete = true`
+  connects the DBC and carries the completed connection string. A malformed
+  or unexpected reply is `HY000`. A sidecar that does not advertise the bit
+  never receives `browse_connect`.
 - There is no separate disconnect frame: every operation is carried in the
   envelope, and an empty message is a protocol error.
 - Protobuf `string` fields are UTF-8. ANSI ODBC entrypoints receive characters
   in the active code page; use `platform::decode_ansi`/`encode_ansi` (`CP_ACP`)
   instead of assuming UTF-8.
-- SQL text is normalized host-side before it reaches the wire:
+- SQL text is normalized host-side before it reaches the wire by the
+  connection's `SqlDialect` profile (`tsql` default; `postgres` and `ansi`
+  are registered profiles, stage-1 pass-through with no rewrites):
   `ExecDirectRequest.query` and `PrepareRequest.query` carry the normalized
   ANSI subset in `docs/developer/sidecar-guide.md` §5b, not the application's
-  original text. There is no capability negotiation; `HelloResponse` field 12 (the
-  former `supports_normalized_sql`) is reserved. `SQLNativeSql` returns that
-  same normalized text host-locally, and text the normalizer does not
-  recognize is forwarded unchanged. Normalized SQL stays a UTF-8 `string`:
-  ANSI entrypoints decode `CP_ACP` once with `MB_ERR_INVALID_CHARS` and post
-  `SQL_ERROR`/`22018` on invalid input with no request (`SQLExecDirect`/
-  `SQLPrepare` send the normalized `String` directly; `SQLNativeSql` re-encodes
-  `CP_ACP`); wide wire entrypoints (`SQLExecDirectW`, `SQLPrepareW`) convert
-  with `String::from_utf16` and post `SQL_ERROR`/`22018` on a lone surrogate
-  with no request, while `SQLNativeSqlW` stays host-local and preserves lone
-  surrogates. A `[` starts a bracketed identifier only when the immediately
-  preceding code unit is start-of-input, whitespace, or one of
-  `( , . ; + - * / % = < > ! & | ^ ~ { } :`; otherwise it is a subscript and
-  passes through unchanged. Recursive rewrites are capped at
-  `MAX_ESCAPE_DEPTH` (64): the outermost 64 apply and the 65th and deeper pass
-  through verbatim. The TOP rewrite is disqualified by a top-level `OFFSET`,
-  `FETCH`, `LIMIT`, or a second top-level `TOP` (and by a top-level `;`,
-  `UNION`/`EXCEPT`/`INTERSECT`, `OPTION`, or `FOR`).
+  original text. `HelloResponse.supports_raw_sql = 17` is the sidecar opt-out:
+  when advertised, the host sends the application text unchanged (no rewrites,
+  no translator) while still validating encoding (ANSI entrypoints decode
+  `CP_ACP` once with `MB_ERR_INVALID_CHARS` and post `SQL_ERROR`/`22018` on
+  invalid input with no request; wide wire entrypoints convert with
+  `String::from_utf16` and post `SQL_ERROR`/`22018` on a lone surrogate with no
+  request). Absent/false (the proto3 default) means normalized; field 12 stays
+  reserved; there is no `PROTOCOL_VERSION` bump. `SQLNativeSql`/`SQLNativeSqlW`
+  return the text the host would put on the wire in both modes;
+  `SQLNativeSqlW` stays host-local and preserves lone surrogates. The
+  `SqlDialect` driver key, with a connection-string/DSN override, selects the
+  profile; an unknown value is a configuration error (`SQL_ERROR`/`IM001` on
+  connect with no request). `SQLNumParams` counts `?` markers with the
+  connection profile's preserved-construct rules. Normalized and raw SQL stay
+  a UTF-8 `string`. For the `tsql` profile, text the normalizer does not
+  recognize is forwarded unchanged; a `[` starts a bracketed identifier only
+  when the immediately preceding code unit is start-of-input, whitespace, or
+  one of `( , . ; + - * / % = < > ! & | ^ ~ { } :`; otherwise it is a subscript
+  and passes through unchanged (non-T-SQL profiles treat `[` as ordinary
+  text); recursive rewrites are capped at `MAX_ESCAPE_DEPTH` (64): the
+  outermost 64 apply and the 65th and deeper pass through verbatim; the TOP
+  rewrite is disqualified by a top-level `OFFSET`, `FETCH`, `LIMIT`, or a
+  second top-level `TOP` (and by a top-level `;`, `UNION`/`EXCEPT`/`INTERSECT`,
+  `OPTION`, or `FOR`).
 - A starter declares its gaps in `HelloResponse.unimplemented_functions`. The
   harness skips only a declared function whose call returns `HYC00`/`IM001`,
   never attributes a host-generated `HYC00` to a backend, and fails an

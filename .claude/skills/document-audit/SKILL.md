@@ -149,11 +149,11 @@ For each accepted code finding:
    `depends_on: []`, `status: "pending"`, and `stage: "fixture"`.
    Use `stage: "pr_open"` only when the finding already has an open PR.
 2. Append it with
-   `.\scripts\queue-runner.ps1 -AddTask .\.local\audit-queue\<id>.json`.
+   `.\scripts\queue-control.ps1 -AddTask .\.local\audit-queue\<id>.json`.
    `-AddTask` refuses an existing id, a non-pending status, and a branch that
    is not `feat/` or `fix/`.
-3. If the queue file does not exist, do not create one; print the ready-to-run
-   command in the deliverable and report it.
+3. If the queue file does not exist, `-AddTask` creates the default skeleton
+   under the queue lock; that is the only supported first create.
 
 Never queue a disputed finding. Doc-behind fixes stay in the audit PR and are
 not queued. A code finding that is not a bounded, testable change (a design

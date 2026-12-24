@@ -35,9 +35,9 @@ You are the coder for flex-odbc.
   the baseline yourself to make a test pass.
 - Work in the task worktree and branch the architect provides (roadmap D5);
   do not create or switch worktrees yourself.
-- Publish coder sub-stage progress through the runner's locked checkpoint as
+- Publish coder sub-stage progress through queue-control's locked checkpoint as
   each sub-stage completes, passing the absolute queue path:
-  `.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Event <slug> -Detail
+  `.\scripts\queue-control.ps1 -Checkpoint <task-id> -Event <slug> -Detail
   '<one-line text>' -QueuePath '<absolute queue path>'`. Slugs in order:
   `sdk-implemented`, `mock-implemented`, `sample-rust`, `sample-csharp`,
   `sample-java`, `gate-start`, `gate-done`; each marks completion of that

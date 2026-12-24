@@ -82,8 +82,9 @@ Stage machine:
   them; if you are started at one, stop and report.
 - `blocked` — if you need a human decision, checkpoint `architect-blocked` with
   `-Detail 'needs human input: <one-line question>'` and stop. The runner turns
-  that into an operator block; only `-Unblock` clears it. Do not use `-Block`
-  on your own claimed task. A correction you can make — a wire field-number
+  that into an operator block; only
+  `.\scripts\queue-control.ps1 -Unblock <id>` clears it. Do not use
+  `.\scripts\queue-control.ps1 -Block` on your own claimed task. A correction you can make — a wire field-number
   collision with `main`, a stale field or name in the frozen spec or ADR — is
   not a human decision: resume the tester for a spec revision, or commit a
   documentation-only correction yourself with the reason in the notes.

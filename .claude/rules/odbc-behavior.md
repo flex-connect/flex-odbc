@@ -111,7 +111,19 @@ defines no wide form (`SQLSetDescRec`).
   a null `StatementText` is `HY009`, and a `TextLength` that is zero or negative
   other than `SQL_NTS` is `HY090` (the length is `SQLINTEGER`, so lengths above
   `i16::MAX` are valid). The request carries the query, `max_rows =
-  PAGE_SIZE`, and the current APD bindings as `repeated Parameter`; a bound C
+  PAGE_SIZE`, and the current APD bindings as `repeated Parameter`; a
+  fewer-bound-than-markers count mismatch is `SQL_ERROR`/`07002` before any
+  round trip (markers are counted in the normalized query with the
+  connection's `ScanRules`, like `SQLNumParams`, and every distinct APD
+  parameter number counts — input, input/output, output-only, and
+  data-at-execution bindings; an output-only binding occupies a marker
+  position, and a DAE binding counts as bound, so 1 marker + 1 DAE binding
+  still returns `SQL_NEED_DATA` while 2 markers + 1 DAE binding is `07002`
+  before the DAE sequence starts; a parameter array writes processed count 0
+  and no status entries). The host does not implement the greater-than
+  direction, numbering/order alignment, or contiguity checks; those stay
+  sidecar-owned, and an output-only binding on a marker-free query still
+  succeeds; a bound C
   value that cannot be converted to its SQL type fails before the round trip:
   `HYC00` for a defined conversion this driver does not implement yet
   (`SQL_C_DEFAULT` to any target, and a character, exact-numeric, or
@@ -142,7 +154,9 @@ defines no wide form (`SQLSetDescRec`).
   `SQL_ERROR`/`HY010`, and an open cursor is `SQL_ERROR`/`24000`, both checked
   before any request. The `ExecuteRequest { connection_id, statement_id,
   max_rows: PAGE_SIZE, parameters }` re-runs the prepared query with the
-  current APD bindings (empty when nothing is bound); the host conversion
+  current APD bindings (empty when nothing is bound); the host enforces the
+  same fewer-bound-than-markers `SQL_ERROR`/`07002` rule before the request,
+  counting markers in the stored prepared query, and the host conversion
   errors are the same SQLSTATEs as `SQLExecDirect` and leave the statement
   unchanged. A successful reply installs
   the `Result` and first `Page` like `SQLExecDirect` while keeping the prepared
@@ -259,28 +273,94 @@ defines no wide form (`SQLSetDescRec`).
   the wire. It is exported and reported by `SQLGetFunctions` regardless of the
   capability. Validation order: an unexecuted statement is `HY010` and an
   executed statement with no open cursor is `24000`; an unknown
-  `Operation`/`LockType` is `HY092`; `SQL_ADD` and
-  `SQL_LOCK_EXCLUSIVE`/`SQL_LOCK_UNLOCK` are `HYC00`; a forward-only cursor is
-  `HY109`; a static cursor with no positioned rowset is `24000`; `RowNumber` 0
-  with `SQL_POSITION` is `HY109` and with the other operations is `HYC00`;
-  `RowNumber` past the rowset is `HY107`; a target row that was not fetched,
-  was deleted, or lies past the snapshot is `HY109` and its status element
-  becomes `SQL_ROW_ERROR`; UPDATE/DELETE at the effective
-  `SQL_CONCUR_READ_ONLY` is `HY092`; and REFRESH/UPDATE/DELETE without the
-  capability is `HYC00`. An UPDATE cell follows the reference: `SQL_NULL_DATA`
-  sends a null cell, `SQL_COLUMN_IGNORE` omits the column, a
-  data-at-execution length is `HYC00`, any other negative length is `HY090`, a
-  null data pointer on a column that is neither NULL nor ignored is `HY009`,
-  and no updatable column is `21S02`. The status array is updated
+  `Operation`/`LockType` is `HY092`; `SQL_LOCK_EXCLUSIVE`/`SQL_LOCK_UNLOCK` are
+  `HYC00`; `SQL_ADD` is the bulk-add alias when effective bulk write capability
+  is present (rowset size `N`, `RowNumber = 0` inserts all elements,
+  `RowNumber = n` inserts element `n`, `n = rowset_size + 1` is the extra
+  element, `n > rowset_size + 1` is `HY107`, `LockType` must be
+  `SQL_LOCK_NO_CHANGE`); without the capability it stays `HYC00` (routed before
+  the cursor checks, so a forward-only cursor is `HYC00`, not `HY109`, but
+  `bulk_position_undefined` still returns `HY109` first); a forward-only cursor
+  is `HY109`; a static cursor with no positioned rowset is `24000`; `RowNumber`
+  0 with `SQL_POSITION` is `HY109`; `RowNumber = 0` with
+  `SQL_REFRESH`/`SQL_UPDATE`/`SQL_DELETE` requires `supports_set_pos` and
+  effective bulk capability (existing cursor-shape checks — forward-only
+  `HY109`, no positioned rowset `24000` — precede it); `RowNumber` past the
+  rowset is `HY107`; a target row that was not fetched, was deleted, or lies
+  past the snapshot is `HY109` and its status element becomes `SQL_ROW_ERROR`;
+  UPDATE/DELETE at the effective `SQL_CONCUR_READ_ONLY` is `HY092`; and
+  REFRESH/UPDATE/DELETE without the capability is `HYC00`. The row-operation
+  array `SQL_ATTR_ROW_OPERATION_PTR` applies only to multirow
+  `SQL_UPDATE`/`SQL_DELETE` (`SQL_ROW_IGNORE` excludes an element; a null
+  pointer or any other value proceeds; `REFRESH_ROWS` targets all `N`), rows
+  with `SQL_ROW_NOROW`/`DELETED`/`ERROR` or not in the snapshot are per-row
+  `HY109` for update/delete and skipped for refresh (deleted status remains),
+  current row and `SQL_ATTR_ROW_NUMBER` are unchanged, and rows fetched is the
+  targeted count. After any wire-reaching bulk call, positioned `SQLSetPos`
+  returns `HY109`; the flag clears on `SQLFetch`/`SQLFetchScroll` (including
+  `SQL_NO_DATA`), cursor close, a new execute, and `SQLPrepare`. An UPDATE cell
+  follows the reference: `SQL_NULL_DATA` sends a null cell,
+  `SQL_COLUMN_IGNORE` omits the column, a data-at-execution length
+  (`SQL_DATA_AT_EXEC` or `SQL_LEN_DATA_AT_EXEC`) enters the single-row column
+  data-at-execution flow (returns `SQL_NEED_DATA` with no request;
+  `SQLParamData` reports the bound `TargetValuePtr` address, `SQLPutData`
+  supplies chunks, and the final `SQLParamData` performs the update;
+  `SQLCancel` ends the sequence), a null data pointer with length 0 is `HY009`
+  (host-defined: the reference is silent), a null data pointer with any other
+  non-NULL/non-ignore/non-data-at-execution length (including `SQL_NTS`) is
+  `HY090`, with a non-null data pointer `SQL_NTS` reads NUL-terminated data
+  for `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY` and any other negative length
+  is `HY090`, and no updatable column is `21S02`. `SQL_COLUMN_IGNORE` is `-6`
+  (`sqlext.h`: `SQL_IGNORE`, `SQL_COLUMN_IGNORE SQL_IGNORE` for ODBC 3.x; the
+  phase-9 constant was corrected from `-3`). Multirow
+  `SQLSetPos(SQL_UPDATE, RowNumber = 0)` and the `SQLSetPos(SQL_ADD)` alias
+  follow the same column data-at-execution flow for their targeted rows. The
+  status array is updated
   (`SQL_POSITION` unchanged; `SQL_REFRESH` `SQL_ROW_SUCCESS`; `SQL_UPDATE`
   `SQL_ROW_UPDATED`; `SQL_DELETE` `SQL_ROW_DELETED`; failure
   `SQL_ROW_ERROR`); a REFRESH reply installs its one-row `Page` and makes it
   the current row, and UPDATE/DELETE reply `affected_rows = 1`. Every operation
-  positions the cursor on `RowNumber` (ADR 0010 decision 13); UPDATE/DELETE
-  positioning is currently open in `docs/deferred/open.md`
-  (`DEF-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row`). A
+  positions the cursor on `RowNumber` (ADR 0010 decision 13), and UPDATE
+  refreshes the buffered row from the updated rowset element. A
   sidecar rejection is mapped through the reply, an unexpected reply is
   `HY000`, and a transport failure is `08S01` with the sidecar shut down.
+- `SQLBulkOperations` is ANSI only (no wide form): `SQL_ADD`,
+  `SQL_UPDATE_BY_BOOKMARK`, `SQL_DELETE_BY_BOOKMARK`, and
+  `SQL_FETCH_BY_BOOKMARK` over an open static snapshot, effective when the
+  sidecar advertises `supports_bulk_operations` with `supports_static_cursor`
+  (writes also need `supports_set_pos`; by-bookmark operations also need
+  `supports_bookmarks`). Fixed validation order: `SQL_INVALID_HANDLE`/need-data
+  `HY010` -> not executed `HY010` -> no open cursor `24000` -> invalid operation
+  `HY092` -> forward-only `HYC00` -> no effective capability `HYC00` ->
+  read-only write `HY092` (fetch allowed) -> by-bookmark with bookmarks off or
+  column 0 unbound `HY092` -> `SQL_ADD` bound column past the result `07009` ->
+  no updatable bound column `21S02` -> per-row bookmark/value rules (`HY111`
+  zero/null/out-of-range bookmark, `HY109` deleted bookmark, `SQL_NTS` accepted
+  as NUL-terminated on `SQL_C_CHAR`/`SQL_C_WCHAR`/`SQL_C_BINARY` with any
+  other negative length `HY090`, `HYC00` data-at-execution, `HY009` null data
+  pointer on a non-NULL/non-ignore column, per-row `21S02` all ignored;
+  `SQL_COLUMN_IGNORE` (-6) omits, `SQL_NULL_DATA` is null). One budgeted
+  `BulkRequest` maps per-row `BulkRowResult`s to row status
+  (`SQL_ROW_ADDED`/`UPDATED`/`DELETED`/`SUCCESS`/`SUCCESS_WITH_INFO`/`ERROR`),
+  rows fetched (`N` including errors), row-numbered diagnostics retained up to
+  `MAX_RECORDS` 16, and variable-mode bookmark write-back for inserted rows
+  (`SQL_UB_FIXED`/`SQL_UB_ON` writes none). Return code: `SQL_SUCCESS_WITH_INFO`
+  for any `01xxx` warning (any count) or non-`01xxx` error on some-but-not-all
+  rows; `SQL_ERROR` when every row fails (including `N = 1`) or on a
+  whole-call error. A wire-reaching call sets `bulk_position_undefined`; a
+  pre-request validation failure leaves it unchanged. `SQLSetPos` (any
+  operation, including `SQL_ADD`) returns `HY109` while set; fetch, cursor
+  close, execute, and prepare clear it. A bound column whose indicator is
+  `SQL_DATA_AT_EXEC` or `SQL_LEN_DATA_AT_EXEC(length)` enters the column
+  data-at-execution flow for `SQL_ADD`/`SQL_UPDATE_BY_BOOKMARK`: the call
+  returns `SQL_NEED_DATA` with no request or status/buffer/flag/cursor change,
+  `SQLParamData` reports each targeted cell's bound `TargetValuePtr` address
+  row-major (bound address + binding offset + (row - 1) x element size),
+  `SQLPutData` supplies chunks under the parameter rules, the final
+  `SQLParamData` assembles the values and performs the operation, and
+  `SQLCancel` ends the sequence; `SQL_DELETE_BY_BOOKMARK` and
+  `SQL_FETCH_BY_BOOKMARK` never enter `SQL_NEED_DATA`. `SQLExtendedFetch` then
+  `SQLBulkOperations` on one cursor is `HY010`.
 - Bookmarks are supported on a static (scrollable) cursor only, gated by the
   sidecar's `supports_bookmarks` hello bit (with `supports_static_cursor`;
   ADR 0010 decision 12). A bookmark is the row's 1-based position in the
@@ -350,10 +430,18 @@ defines no wide form (`SQLSetDescRec`).
   `BufferLength` bytes including the NUL, `StringLengthPtr` is the untruncated
   ANSI byte count, truncation is `SQL_SUCCESS_WITH_INFO`/`01004`, and a null
   `CharacterAttributePtr` writes no text but still sets the length. Derived
-  fields (`TYPE_NAME`, `DISPLAY_SIZE`, `OCTET_LENGTH`, the `SQL_COLUMN_*`
-  aliases, and the informational fields) follow the captured table in
+  fields (`DISPLAY_SIZE`, `OCTET_LENGTH`, the `SQL_COLUMN_*` aliases, and the
+  informational fields) follow the captured table in
   `docs/test-specs/phase-1/sql-col-attribute.md`; BIT is treated as exact
-  numeric. Null output pointers are guarded. The wide form, `SQLColAttributeW`,
+  numeric. The detail fields (`SQL_DESC_TYPE_NAME`, `SQL_DESC_LOCAL_TYPE_NAME`,
+  the base catalog/schema/table/column names, `SQL_DESC_UPDATABLE`,
+  `SQL_DESC_SEARCHABLE`, `SQL_DESC_CASE_SENSITIVE`,
+  `SQL_DESC_AUTO_UNIQUE_VALUE`, `SQL_DESC_FIXED_PREC_SCALE`,
+  `SQL_DESC_UNSIGNED`, `SQL_DESC_NUM_PREC_RADIX`) report the supplied
+  `Column.detail` value when present, else the derived fallback
+  (`docs/test-specs/phase-10/column-detail-metadata.md` Part 3); a present
+  malformed numeric detail value rejects the result with `HY000`. Null output
+  pointers are guarded. The wide form, `SQLColAttributeW`,
   writes `CharacterAttributePtr` as UTF-16LE and counts `BufferLength` and
   `StringLengthPtr` in **bytes** (not `SQLWCHAR` units, unlike
   `SQLDescribeColW`); `BufferLength` must be even, and a negative or odd value
@@ -490,9 +578,15 @@ defines no wide form (`SQLSetDescRec`).
   is reported is `HY010`. The final `SQLParamData` assembles the chunks and
   executes once, returning the execute code (`SQL_NO_DATA` for a zero-row
   searched DML); the sequence is cleared whether that execution succeeds or
-  fails. While a statement is in `SQL_NEED_DATA`, every other statement,
+  fails. Column data-at-execution for `SQLBulkOperations` and `SQLSetPos` is
+  implemented: the call returns `SQL_NEED_DATA`, `SQLParamData` reports the
+  bound `TargetValuePtr` address row-major, `SQLPutData` supplies column
+  chunks under the same rules, the final `SQLParamData` performs the
+  bulk/setpos operation, and `SQLCancel` ends the sequence. While a statement
+  is in `SQL_NEED_DATA`, every other statement,
   catalog, and descriptor entrypoint, `SQLSetConnectAttr`/`SQLSetConnectAttrW`,
-  `SQLDisconnect`, and `SQLFreeHandle(SQL_HANDLE_STMT)` are `HY010`.
+  `SQLSetEnvAttr`, `SQLDisconnect`, and `SQLFreeHandle(SQL_HANDLE_STMT)` are
+  `HY010`.
 - `SQLSetStmtAttr` and `SQLGetStmtAttr` answer the attributes the host's own
   machinery needs and forward every other identifier by raw `SQL_ATTR_*` id and
   value to the sidecar as `set_attribute`/`get_attribute`, which owns the
@@ -526,7 +620,11 @@ defines no wide form (`SQLSetDescRec`).
   `1..=65535` and rejects a larger value with `HY024`, leaving the stored value
   unchanged; the ARD header `SQL_DESC_ARRAY_SIZE` shares the cap (`HY092` on
   `SQLSetDescField`); the row binding offset, row status, and rows-fetched
-  pointers are stored in the descriptor headers.
+  pointers are stored in the descriptor headers; `SQL_ATTR_ROW_OPERATION_PTR`
+  is stored in the effective ARD header `SQL_DESC_ARRAY_STATUS_PTR` (any
+  address including null; shared with ARD `SQLSetDescField`/`SQLGetDescField`;
+  never forwarded; read at call time for multirow `SQLSetPos`, ignored by
+  `SQLBulkOperations` and `SQL_POSITION`).
   `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC` accept an explicitly
   allocated descriptor on the statement's connection (a null handle or the
   statement's own implicit handle reverts to the implicit descriptor; another
@@ -540,9 +638,24 @@ defines no wide form (`SQLSetDescRec`).
   both before the value check (only `SQL_ATTR_SIMULATE_CURSOR` is forwarded
   after that gate). Setting `SQL_ATTR_MAX_ROWS` while a cursor is open is
   `SQL_SUCCESS_WITH_INFO`/`01S02`: the open cursor keeps its limit and the new
-  value applies to later result sets. The sidecar owns the forwarded policy:
-  `SQL_ATTR_NOSCAN` stores off/on, async on is `HYC00`, `SQL_ATTR_AUTO_IPD`,
-  `SQL_ATTR_METADATA_ID`, `SQL_ATTR_MAX_LENGTH`, `SQL_ATTR_SIMULATE_CURSOR`,
+  value applies to later result sets. `SQL_ATTR_MAX_LENGTH` is host-owned: any
+  `SQLULEN` value is stored (default 0, no `01S02`/`HY024`) and caps
+  character/binary source bytes before conversion on the first `SQLGetData`
+  call per column and every `SQLFetch`/`SQLFetchScroll` bound column, returning
+  `SQL_SUCCESS` with the attribute value as the indicator and no `01004`/`01S07`
+  (a too-small `BufferLength` still warns `01004` and keeps that indicator).
+  `SQL_ATTR_ASYNC_ENABLE` is host-owned at statement and connection scope
+  (`SQL_ASYNC_ENABLE_OFF`/`ON` stored, `HY024` otherwise; statement override
+  else connection value; effective get at 4 bytes); with an effective ON the
+  async-capable wire operations run on a host worker through the single
+  per-environment data round-trip slot and return `SQL_STILL_EXECUTING` (2),
+  completing through polling the original function (arguments ignored after the
+  handle check) or `SQLCompleteAsync`; `SQLCancel`/`SQLCancelHandle` stay out
+  of band and complete the worker `HY008`, and other statement/connection calls
+  not in the reference allowed list are `HY010` while an operation is in
+  flight. The sidecar owns the forwarded policy:
+  `SQL_ATTR_NOSCAN` stores off/on, `SQL_ATTR_AUTO_IPD`,
+  `SQL_ATTR_METADATA_ID`, `SQL_ATTR_SIMULATE_CURSOR`,
   and the parameter-array/bookmark-pointer group are `HYC00`, an out-of-set
   discrete value is `HY024`, and an unknown identifier is `HY092`. A forward
   rejection is mapped from the reply, a transport failure is `08S01` with the
@@ -563,9 +676,13 @@ defines no wide form (`SQLSetDescRec`).
   a null pointer is `HY009`, a negative `BufferLength` is `HY090`, a set while
   a result set is pending is `24000`, a read before it was set is
   `SQL_NO_DATA`, truncation is `SQL_SUCCESS_WITH_INFO`/`01004`, and
-  `StringLengthPtr` gets the untruncated byte count. The sidecar owns the
+  `StringLengthPtr` gets the untruncated byte count. `SQL_ATTR_ASYNC_ENABLE` is
+  host-owned at connection scope (`SQL_ASYNC_ENABLE_OFF`/`ON` stored, `HY024`
+  otherwise, default OFF, 4-byte `SQLUINTEGER` get, works before connect and
+  after disconnect, no frame) and is the default for statements with no
+  statement-level override. The sidecar owns the
   forwarded policy (access mode, timeouts, quiet mode, packet size,
-  autocommit, transaction isolation, async enable, disconnect behavior,
+  autocommit, transaction isolation, disconnect behavior,
   automatic IPD, `SQL_ATTR_METADATA_ID`, and the Driver Manager attributes —
   `HYC00`/`HY024`/`HY092`); a failed forward leaves the host unchanged, and
   only a successful `SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT` set
@@ -611,6 +728,7 @@ defines no wide form (`SQLSetDescRec`).
   `SQL_DRIVER_ODBC_VER` (`"03.50"`), `SQL_ODBC_VER` (the empty string, the
   reference default for a driver), `SQL_MAX_CONCURRENT_ACTIVITIES` and its
   ODBC 2.0 alias `SQL_ACTIVE_STATEMENTS` (both InfoType 1, `SQLUSMALLINT` 1),
+  `SQL_ASYNC_MODE` (`SQL_AM_STATEMENT` 2, `SQLUINTEGER` 4 bytes),
   and `SQL_GETDATA_EXTENSIONS` (`SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER |
   SQL_GD_BLOCK`, `SQLUINTEGER` 7) are host-local; `SQL_DBMS_NAME` and
   `SQL_DBMS_VER` are forwarded to the sidecar through the `get_info` request.
@@ -628,9 +746,14 @@ defines no wide form (`SQLSetDescRec`).
   (adds `SQL_SCCO_LOCK` with positioned updates), `SQL_FETCH_DIRECTION` (adds
   `SQL_FD_FETCH_BOOKMARK` with bookmarks), `SQL_STATIC_SENSITIVITY`,
   `SQL_ROW_UPDATES`, the forward-only and static cursor attribute pairs
-  (`SQL_STATIC_CURSOR_ATTRIBUTES1` adds `SQL_CA1_BOOKMARK` with bookmarks and
+  (`SQL_STATIC_CURSOR_ATTRIBUTES1` adds `SQL_CA1_BOOKMARK` with bookmarks,
   `SQL_CA1_POS_POSITION`/`_POS_UPDATE`/`_POS_DELETE`/`_POS_REFRESH`/
-  `_LOCK_NO_CHANGE` with positioned updates; `SQL_STATIC_CURSOR_ATTRIBUTES2`
+  `_LOCK_NO_CHANGE` with positioned updates, `SQL_CA1_BULK_ADD` when effective
+  bulk write holds, `SQL_CA1_BULK_UPDATE_BY_BOOKMARK |
+  SQL_CA1_BULK_DELETE_BY_BOOKMARK` when effective bulk write and bookmarks
+  hold, and `SQL_CA1_BULK_FETCH_BY_BOOKMARK` when effective bulk read and
+  bookmarks hold (ADR 0040; no new multirow bit);
+  `SQL_STATIC_CURSOR_ATTRIBUTES2`
   adds `SQL_CA2_LOCK_CONCURRENCY` with positioned updates), the
   keyset/dynamic attribute pairs, `SQL_BOOKMARK_PERSISTENCE` (0), and
   `SQL_CURSOR_COMMIT_BEHAVIOR`/`SQL_CURSOR_ROLLBACK_BEHAVIOR`
@@ -665,9 +788,11 @@ defines no wide form (`SQLSetDescRec`).
   text and succeeds.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is 64 supported ids (92 exported symbols, 30 of
+  ids; the supported column is 65 supported ids (93 exported symbols, 30 of
   them wide forms that share ids with their ANSI forms), including the Driver
-  Manager's always-supported `SQLDataSources` and `SQLDrivers`. An individual
+  Manager's always-supported `SQLDataSources` and `SQLDrivers` and
+  `SQL_API_SQLBULKOPERATIONS = 24` (always true, including the ODBC 3.x bitmap
+  and the ODBC 2.x `array[24]`). An individual
   `FunctionId` returns `SQL_SUCCESS` with
   `SQL_TRUE`/`SQL_FALSE` (a defined but unimplemented function is `SQL_FALSE`);
   an undefined id is `SQL_ERROR`/`HY095`. `SQL_API_ODBC3_ALL_FUNCTIONS` (999)
@@ -846,7 +971,15 @@ defines no wide form (`SQLSetDescRec`).
   handle of any other type is `SQL_ERROR`/`HY092`; a null, freed, or
   `HandleType`-mismatched token is `SQL_INVALID_HANDLE`. Cursor and prepared
   state are preserved, and the call sends nothing to the sidecar.
-- `SQLSetEnvAttr` / `SQLGetEnvAttr` are host-local. `SQL_ATTR_ODBC_VERSION`
+- `SQLSetEnvAttr` / `SQLGetEnvAttr` are host-local. `SQLSetEnvAttr` returns
+  `SQL_ERROR`/`HY010` on the environment handle while any live statement under
+  any connection of the environment is in the streamed-output phase
+  (`SQL_PARAM_DATA_AVAILABLE`) or in `SQL_NEED_DATA`; the gate runs after
+  handle validation and diagnostic clear, before attribute/value validation
+  and any request or state change, and applies to every attribute id
+  (`SQL_ATTR_ODBC_VERSION`, `SQL_ATTR_OUTPUT_NTS`, `SQL_ATTR_CP_MATCH`,
+  unknown); `SQLGetEnvAttr` stays allowed, and behavior returns after the
+  phase ends. `SQL_ATTR_ODBC_VERSION`
   (`SQL_OV_ODBC2`/`SQL_OV_ODBC3`) is set before connections are allocated (a
   later set is `HY010`; an unknown version is `HY024`), and the getter
   defaults to `SQL_OV_ODBC3`. `SQL_ATTR_OUTPUT_NTS` accepts `SQL_TRUE` at any
