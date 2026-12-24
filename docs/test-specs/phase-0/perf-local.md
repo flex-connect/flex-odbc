@@ -32,6 +32,24 @@ implementation commit edits `scripts/perf.ps1` and adds tests and the release
 baselines. P11 and P14 were already satisfied by PR #812 (commit e79a7873);
 only P10 needs implementation.
 
+**Revision (perf-tag-identity-normalized, tooling).** After P3 added `commit`,
+`dll_sha256`, and `jar_sha256` to `MachineTag`, the nightly DM gate's tag
+matching rejected every run whose commit or artifact digest differed from the
+baseline. This revision treats those three keys as provenance, exactly like
+`cpu`: a **normalized** comparison (non-empty calibrator preference list, the
+mock and sidecar targets) ignores `cpu`, `commit`, `dll_sha256`, and
+`jar_sha256` entirely (value, presence, and absence); an **absolute**
+comparison (empty calibrator list, `--local`) still requires every key,
+including those four. The fixture commit edits this file, `perf-dm-nightly.md`,
+`perf-mock.md`, and `java-sidecar-perf-target.md` only. The coder's
+implementation commit edits `tools/perf/src/report.rs` only: the
+`UNMATCHED_TAG_KEYS` set, the doc comments on `UNMATCHED_TAG_KEYS`, `compare`,
+and `tag_matches`, and the unit tests named below. No ODBC reference fetch
+applies: the benchmark tag-matching rule is host tooling, the ODBC Programmer's
+Reference is silent on it, and there is no SQL Server scenario, capture,
+`REQUIRED_SCENARIOS` change, or `PENDING_REPLAY` work. No `docs/deferred.md`
+entry: there is no capture/reference deviation.
+
 ## Scope
 
 In scope:
@@ -59,6 +77,11 @@ applies to every target.
   tolerance and per-phase override, the warm-up process run, the completed
   report comparison key, the artifact identity keys, and the comparison and
   test requirements below.
+- The settled contract for task `perf-tag-identity-normalized`: normalized
+  comparisons ignore `cpu` and the identity keys (`commit`, `dll_sha256`,
+  `jar_sha256`); absolute comparisons require every key. No ODBC reference
+  fetch is needed: the reference is silent on benchmark tag matching, and this
+  is tooling, not an ODBC function.
 - `docs/adr/0016-performance-benchmarking.md`: the design. This task
   implements only the `--local` row of ADR 0016 §2 and the report-only stage
   of §8. The architect amends §6 to describe the workspace-membership decision
@@ -388,15 +411,27 @@ carried in the tag.
 
 - `matched` is true only when the current tag and the baseline tag are
   **symmetrically equal**: for every key in either tag, the key must be present
-  and equal in both tags. Except `cpu` when the comparison is normalized
-  (`UNMATCHED_TAG_KEYS = ["cpu"]`, the mock and sidecar calibrator comparison),
-  a key missing from either side is a mismatch, as is a different value. An
-  extra baseline key or an extra current key is therefore a mismatch. This
-  covers the identity keys (`commit`, `dll_sha256`, `jar_sha256`) and the
+  and equal in both tags. The exception is a **normalized** comparison (a
+  non-empty calibrator preference list: the mock and sidecar targets), where
+  `UNMATCHED_TAG_KEYS = ["cpu", "commit", "dll_sha256", "jar_sha256"]` — the
+  CPU model and the provenance identity keys `commit`, `dll_sha256`, and
+  `jar_sha256` — are recorded for provenance only and ignored entirely: a
+  different value, a key missing from either side, or a key present only on one
+  side all still match. An **absolute** comparison (an empty calibrator list,
+  `--local`) ignores nothing and requires every key, including `cpu` and the
+  three identity keys, to be present and equal on both sides. For every key
+  outside the normalized ignore set, a key missing from either side is a
+  mismatch, as is a different value, so an extra baseline key or an extra
+  current key is a mismatch. This covers the
   workload keys (`iterations`, `warmup`, `scan_rows`, `environments`,
-  `mock_mode`) as well as all existing keys. A mismatch is reported
-  (`comparison.matched = false`, `comparison.phases = []`) and is never a gate
-  failure.
+  `mock_mode`) and every existing key (`os`, `os_build`, `arch`, `logical_cores`,
+  `ram_bytes`, `rustc`, `cargo_profile`, and per-target keys). A mismatch is
+  reported (`comparison.matched = false`, `comparison.phases = []`) and is
+  never a gate failure. In `tools/perf/src/report.rs`, `tag_matches` keeps
+  gating the ignore set on `normalized`, and the doc comments on
+  `UNMATCHED_TAG_KEYS`, `compare`, and `tag_matches` state this rule: normalized
+  comparisons ignore `cpu` and the identity keys; absolute comparisons require
+  every key.
 - When `matched` is true, calibrator selection (the normalized targets only)
   requires a common candidate from the preference list; no common candidate is
   a runtime failure (exit 1) naming the side lacking one. Then every current
@@ -877,16 +912,35 @@ that spawns `env!("CARGO_BIN_EXE_flex-odbc-perf")`), all run with
 | `machine_tag_fields_present` | the built tag has non-empty `os`, `os_build`, `arch`, `cpu`, `rustc`, `commit`; `os == "windows"`; `logical_cores >= 1`; `ram_bytes > 0`; `cargo_profile` agrees with `cfg!(debug_assertions)`; `iterations`, `warmup`, `scan_rows`, `environments`, and `mock_mode` equal the run options; `dll_sha256`/`jar_sha256` are absent for a plain or `--library` run |
 | `report_json_round_trip` | serialize then deserialize a report; the JSON object has exactly the required top-level keys (`cargo_profile`, `generated_at`, `iterations`, `machine_tag`, `mode`, `phases`, `schema`, `scan_rows`, `environments`, `mock_mode`, `warmup`) and every phase has `name`, `samples`, `p50_ns`, `p95_ns`, `p99_ns`, `throughput_per_sec`; numeric metrics are JSON numbers (f64), not strings; the machine tag carries `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`, and `commit` (plus the exact per-target key lists in `mock_report_round_trip`/`sidecar_report_round_trip`) |
 | `per_phase_tolerance_and_default_200` | a baseline without a top-level `tolerance_percent` uses 200.0; a baseline phase with `tolerance_percent: Some(x)` uses `x` as the compared phase's `tolerance_percent` and regression threshold; equality with the effective tolerance is not a regression and a delta just above it is; the top-level `comparison.tolerance_percent` stays the baseline top-level value |
-| `symmetric_tag_match` | equal tags match; a current tag key missing from the baseline, a baseline tag key missing from the current tag, an extra baseline key, an extra current key, and a changed value each give `matched = false`; `cpu` is ignored only when the comparison is normalized (missing or changed `cpu` matches normalized, mismatches absolute) |
+| `symmetric_tag_match` | equal tags match; a current tag key missing from the baseline, a baseline tag key missing from the current tag, an extra baseline key, an extra current key, and a changed value each give `matched = false` in an absolute comparison; `cpu` is ignored only when the comparison is normalized (missing or changed `cpu` matches normalized, mismatches absolute) |
+| `normalized_ignores_identity_keys` | normalized (calibrator list `["cal"]`): tags differing only in `commit`, `dll_sha256`, or `jar_sha256` match — for each of the three keys, a changed current value matches, a key present only on the baseline (missing from the current tag) matches, and a key present only on the current tag (absent from the baseline) matches; absolute (empty calibrator list): the same changed value and each presence/absence difference for `commit`, `dll_sha256`, and `jar_sha256` give `matched = false`; the ignore set is provenance-only — a normalized mismatch in `cpu`-adjacent keys such as `cargo_profile`, `target`, `rustc`, or a workload key (`iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`) still gives `matched = false` |
 | `missing_phase_is_an_error` | with matched tags: a current phase absent from the baseline returns `Err` naming the phase and `baseline`; a baseline phase absent from the run returns `Err` naming the phase and `run`; the chosen calibrator is excluded from both checks; `comparison_normalizes_by_the_calibrator` is revised so the legacy fallback succeeds only when both sides lack the new calibrator (a run phase missing from the baseline is an error) |
 | `commit_resolution` | `FLEX_ODBC_PERF_COMMIT` set and non-empty overrides git; unset or empty falls back to the trimmed `git rev-parse HEAD`; a failing or unavailable git or empty output yields `"unknown"` |
-| `artifact_digest_presence_and_comparison` | `dll_sha256` is the lowercase hex SHA-256 of `PATH` for `--dll PATH` and of `FLEX_ODBC_DLL` for `--dm`, and absent for `--library`/`--local`; `jar_sha256` is present with the correct lowercase hex SHA-256 when a sidecar command has a whitespace-separated token ending in `.jar` that exists, and absent when no such token/file exists; changing `commit`, `dll_sha256`, or `jar_sha256` is a tag mismatch |
+| `artifact_digest_presence_and_comparison` | `dll_sha256` is the lowercase hex SHA-256 of `PATH` for `--dll PATH` and of `FLEX_ODBC_DLL` for `--dm`, and absent for `--library`/`--local`; `jar_sha256` is present with the correct lowercase hex SHA-256 when a sidecar command has a whitespace-separated token ending in `.jar` that exists, and absent when no such token/file exists; changing `commit`, `dll_sha256`, or `jar_sha256` is a tag mismatch in an absolute comparison (in `machine.rs`, unchanged) |
 | `mock_mode_mapping` | effective mock mode maps unset, empty, and any value other than `bench`/`bench-floor` to `"ok"`, `"bench"` to `"bench"`, and `"bench-floor"` to `"bench-floor"`; `--local` and `--target sidecar` report and tag `"none"` |
 | `warmup_argument_stripping` | the child-argument helper drops `--out` and its value, `--compare` and its value, `--enforce`, and `--require-match`, and preserves every other argument in order; the child environment sets `FLEX_ODBC_PERF_WARMUP_CHILD=1` |
 | `comparison_match_and_mismatch` | equal tags → `matched = true` and per-phase `delta_percent`; one changed tag field → `matched = false`, `phases` empty, and `--enforce` still exits 0; `delta > effective tolerance` → `regressed = true`, equality → false; `delta = 0` for a zero baseline p95; default with no top-level tolerance is 200.0 |
 | `cli_parsing_errors` | no args; `--enforce` without `--compare`; `--iterations 0`; `--warmup -1`; `--target mock`; `--dm`; `--library`; `--dll`; an unknown flag — each exits 2, names the offending flag, writes nothing to stdout, and writes the reason to stderr; `--help` exits 0 |
 | `generated_at_is_rfc3339_utc` | the string matches `YYYY-MM-DDTHH:MM:SSZ` and parses as a UTC instant (no date crate; assert the shape and the trailing `Z`) |
 | `java_h2_baseline_is_valid` (ignored) | `tools/perf/baselines/java-h2.json` has `tolerance_percent == 200.0` and `parse_baseline` returns 200.0; `mock-dm.json` and `java-h2-dm.json` keep 30.0 (`dm_baselines_are_valid`) |
+
+`normalized_ignores_identity_keys` assertions, one per line (unit test in
+`tools/perf/src/report.rs`, using a non-empty calibrator list such as `["cal"]`
+for normalized and `&[]` for absolute, matching the existing `tag()` /
+`baseline_for()` helpers):
+
+- normalized: a changed `commit` on the current tag still matches.
+- normalized: a changed `dll_sha256` on the current tag still matches.
+- normalized: a changed `jar_sha256` on the current tag still matches.
+- normalized: `commit` present only on the baseline (missing from the current tag) still matches.
+- normalized: `dll_sha256` present only on the baseline (missing from the current tag) still matches.
+- normalized: `jar_sha256` present only on the baseline (missing from the current tag) still matches.
+- normalized: `commit` present only on the current tag (absent from the baseline) still matches.
+- normalized: `dll_sha256` present only on the current tag (absent from the baseline) still matches.
+- normalized: `jar_sha256` present only on the current tag (absent from the baseline) still matches.
+- absolute: each of the three changed values (`commit`, `dll_sha256`, `jar_sha256`) gives `matched = false`.
+- absolute: each of the three presence/absence differences gives `matched = false`.
+- normalized: a changed matched key (`cargo_profile`, `target`, `rustc`, `iterations`, `warmup`, `scan_rows`, `environments`, or `mock_mode`) gives `matched = false`.
 
 One end-to-end acceptance test (integration test spawning
 `env!("CARGO_BIN_EXE_flex-odbc-perf")`):
@@ -896,7 +950,7 @@ One end-to-end acceptance test (integration test spawning
 | `local_report_covers_phases` | `--local --iterations 3 --warmup 1 --out <temp>` exits 0; the file parses; `schema == 1`, `mode == "local"`, `iterations == 3`, `warmup == 1`, `scan_rows == 1000000`, `environments == 4`, `mock_mode == "none"`, `cargo_profile == "debug"` (the spawned binary is a test build); machine tag `os == "windows"`, `logical_cores >= 1`, `ram_bytes > 0`, `iterations == 3`, `warmup == 1`, `scan_rows == 1000000`, `environments == 4`, `mock_mode == "none"`, and a non-empty `commit` (the machine tag carries it; there is no top-level `commit`), with no `dll_sha256`/`jar_sha256`; `phases` names equal the 26 names in the phase table, in order; every phase has `samples == 3` and finite non-negative metrics; exactly one report file is written (the warm-up child does not create or overwrite one) |
 | `local_fixture_sanity` | driving the same setup in-process: row 0 `SQLGetData(1, SQL_C_CHAR)` is `"Alice"`; row 1 `SQLGetData(6, SQL_C_SLONG)` is `SQL_SUCCESS` with indicator `SQL_NULL_DATA`; row 2 `SQLGetData(1, SQL_C_CHAR)` is `SQL_SUCCESS` with indicator 0; row 3 `char_parts` needs 43 calls as specified and reassembles 300 `x` bytes; `SQLGetTypeInfo(SQL_ALL_TYPES)` then seven fetches all succeed |
 | `report_carries_workload_and_identity_keys` | for `--local` and (in `perf-mock.md`) a mock run, the report carries `scan_rows`, `environments`, and `mock_mode` at top level (no top-level `commit`), and the machine tag carries `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`, and `commit` with the same values as the run |
-| `commit_mismatch_is_a_tag_mismatch` | a baseline whose `machine_tag.commit` differs from the run's gives `comparison.matched == false` with no compared phases, exits 0 even with `--enforce` (a tag mismatch never gates), and writes the report with the mismatch |
+| `commit_mismatch_is_a_tag_mismatch` | a baseline whose `machine_tag.commit` differs from the run's gives `comparison.matched == false` with no compared phases, exits 0 even with `--enforce` (a tag mismatch never gates), and writes the report with the mismatch; `--local` is absolute, so this stays green under the provenance rule |
 | `missing_phase_exits_1` | a matched-tag baseline with one non-calibrator phase removed (and the reverse: a baseline phase absent from the run) makes the binary exit 1, write no report, and name the missing phase and side on stderr; it is never a gate verdict |
 | `out_written_once_with_warmup` | a `--local --out <temp>` run exits 0, writes exactly one report (the warm-up child's stdout report is discarded and it never writes `<temp>`), and leaves stdout empty |
 
@@ -1010,6 +1064,11 @@ Acceptance matrix:
   documented here and reported to the architect.
 - Regression is frozen by `cargo test -p flex-odbc-perf` plus the gate
   commands, which must stay green.
+- The `perf-tag-identity-normalized` revision adds `normalized_ignores_identity_keys`
+  and keeps `symmetric_tag_match`, `commit_mismatch_is_a_tag_mismatch`, and
+  `artifact_digest_presence_and_comparison` green; all are host-only tooling
+  (`replay: none`, `portability: host`), run green in their own binary, and add
+  no SQL Server scenario, capture, or `PENDING_REPLAY` entry.
 
 Per-scenario outcome:
 
@@ -1019,10 +1078,11 @@ Per-scenario outcome:
 | `machine_tag_fields_present` | host-only tooling | red: package missing | **green** (updated for new keys) |
 | `report_json_round_trip` | host-only tooling | red: package missing | **green** (updated for new keys) |
 | `per_phase_tolerance_and_default_200` | host-only tooling | red: package missing | **green** |
-| `symmetric_tag_match` | host-only tooling | red: package missing | **green** |
+| `symmetric_tag_match` | host-only tooling | red: package missing | **green** (unchanged) |
+| `normalized_ignores_identity_keys` | host-only tooling (`replay: none`, `portability: host`) | red: `UNMATCHED_TAG_KEYS` omits the identity keys | **green** |
 | `missing_phase_is_an_error` | host-only tooling | red: package missing | **green** |
 | `commit_resolution` | host-only tooling | red: package missing | **green** |
-| `artifact_digest_presence_and_comparison` | host-only tooling | red: package missing | **green** |
+| `artifact_digest_presence_and_comparison` | host-only tooling | red: package missing | **green** (`machine.rs` absolute comparison, unchanged) |
 | `mock_mode_mapping` | host-only tooling | red: package missing | **green** |
 | `warmup_argument_stripping` | host-only tooling | red: package missing | **green** |
 | `comparison_match_and_mismatch` | host-only tooling | red: package missing | **green** (updated) |
@@ -1033,7 +1093,7 @@ Per-scenario outcome:
 | `local_report_covers_phases` | host-only tooling | red: `cargo run -p flex-odbc-perf` reports no such package | **green** (updated) |
 | `local_fixture_sanity` | host-only tooling | red: `cargo run -p flex-odbc-perf` reports no such package | **green** |
 | `report_carries_workload_and_identity_keys` | host-only tooling | red: fields absent | **green** |
-| `commit_mismatch_is_a_tag_mismatch` | host-only tooling | red: no `commit` key | **green** |
+| `commit_mismatch_is_a_tag_mismatch` | host-only tooling | red: no `commit` key | **green** (`--local` absolute, unchanged) |
 | `missing_phase_exits_1` | host-only tooling | red: missing phase silently skipped | **green** |
 | `out_written_once_with_warmup` | host-only tooling | red: no warm-up child / report count unchecked | **green** |
 | `.\scripts\perf.ps1` (report-only) | host-only tooling | red: script absent | **green** |
