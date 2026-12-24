@@ -10,7 +10,7 @@
 
 use std::ffi::c_void;
 
-use flex_odbc::odbc::convert::types::{SQL_C_CHAR, SQL_C_SLONG};
+use flex_odbc::odbc::convert::types::{SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_SLONG};
 use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
@@ -18,6 +18,8 @@ const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 const NORMAL_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 const NO_RESULT_QUERY: &[u8] =
     b"create table row_count_temp (id int not null, name varchar(20) null)\0";
+const INTERVAL_SQL_YEAR_QUERY: &[u8] = b"select 'INTERVAL ''123'' YEAR(3)' as iv_col\0";
+const INTERVAL_SQL_SECOND_QUERY: &[u8] = b"select 'INTERVAL ''59.163'' SECOND(3)' as iv_sec\0";
 
 /// A bound data buffer left at this sentinel means the driver wrote nothing.
 const SLONG_SENTINEL: i32 = 0x7F7F_7F7F;
@@ -499,6 +501,108 @@ fn retrieve_data_off_get_data() {
     );
     assert_eq!(text.as_deref(), Some("1"));
     assert_eq!(indicator, Some(1));
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// A bound interval column's fetch conversion uses the ARD
+/// `SQL_DESC_DATETIME_INTERVAL_PRECISION`/`SQL_DESC_PRECISION` overrides, as
+/// the `SQLGetData` `SQL_C_DEFAULT` path does.
+#[test]
+fn fetch_bound_interval_uses_ard_precision() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    let (return_code, ard) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS, "read the implicit ARD");
+
+    // Leading precision 1 rejects the three-digit YEAR interval.
+    assert_eq!(
+        set_desc_field_numeric(
+            ard,
+            1,
+            SQL_DESC_DATETIME_INTERVAL_PRECISION as SQLSMALLINT,
+            1,
+            0,
+        ),
+        SQL_SUCCESS
+    );
+    // Set the seconds precision before binding: a type-attribute write after
+    // `SQL_DESC_DATA_PTR` clears the effective data pointer.
+    assert_eq!(
+        set_desc_field_numeric(ard, 1, SQL_DESC_PRECISION as SQLSMALLINT, 2, 0),
+        SQL_SUCCESS
+    );
+    let mut data = [0u8; 28];
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: the fixed 28-byte SQL_INTERVAL_STRUCT buffer outlives the binding.
+    let bound = unsafe {
+        SQLBindCol(
+            stmt,
+            1,
+            SQL_C_DEFAULT,
+            data.as_mut_ptr().cast(),
+            28,
+            &mut indicator,
+        )
+    };
+    assert_eq!(bound, SQL_SUCCESS);
+
+    execute(stmt, INTERVAL_SQL_YEAR_QUERY);
+    assert_eq!(fetch(stmt), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "22015",
+        "ARD leading precision 1 overflows three digits",
+    );
+
+    assert_eq!(
+        set_desc_field_numeric(
+            ard,
+            1,
+            SQL_DESC_DATETIME_INTERVAL_PRECISION as SQLSMALLINT,
+            3,
+            0,
+        ),
+        SQL_SUCCESS
+    );
+    execute(stmt, INTERVAL_SQL_YEAR_QUERY);
+    assert_eq!(
+        fetch(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(indicator, 28);
+    assert_eq!(u32::from_le_bytes(data[8..12].try_into().unwrap()), 123);
+
+    execute(stmt, INTERVAL_SQL_SECOND_QUERY);
+    assert_eq!(
+        fetch(stmt),
+        SQL_SUCCESS_WITH_INFO,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "01S07",
+        "ARD seconds precision 2 truncates the fraction",
+    );
+    assert_eq!(indicator, 28);
+    assert_eq!(
+        u32::from_le_bytes(data[24..28].try_into().unwrap()),
+        160_000_000
+    );
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");

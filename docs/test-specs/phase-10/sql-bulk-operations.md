@@ -921,7 +921,7 @@ decisions 1–8 and these test surfaces:
 ## Scenarios
 
 One line each; all are host-only, reference-derived tests. Test-file ownership:
-`statement_bulk_operations.rs` (new) for 1–32, 48–59;
+`statement_bulk_operations.rs` (new) for 1–32, 48–59, 62;
 `statement_set_pos.rs` for 33–47; `sdk/abi-tests/tests/connect.rs` for 52;
 `samples/rust-sample` tests for 57; guards in `test-harness/tests/` for 58–59.
 Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
@@ -989,6 +989,7 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 - `bulk_operations_rust_sample_bulk_support` — sample hello advertises `supports_bulk_operations`; `bulk` requests are routed over the CSV snapshot; all seven operations and re-execute visibility work; advertised `set_pos` no longer returns `HYC00`; `UNIMPLEMENTED_FUNCTIONS` still excludes `SQLBulkOperations`/`SQLSetPos`.
 - `bulk_operations_csharp_java_dispatcher_updates` — `GovernedOperation`/`governedOperation` map `Bulk` to `"bulk"` and build-context ids; `server_operation_enum.rs` asserts 37 fields, `GOVERNED` 26 and `"bulk"` in the list; samples do not advertise `supports_bulk_operations`.
 - `bulk_operations_guard_test_and_docs_updates` — `statement_attributes.rs` row-operation test is the host-owned round-trip; `domain_types.rs` `CursorCapabilities` guard unchanged; docs listed in §6 updated; `DEF-2026-12-12-bulk-operations-are-out-of-v1` resolved/archived and the two `DEF-2026-12-22-*` entries present; operator drafts updated.
+- `bulk_operations_bound_numeric_uses_ard_precision_scale` — bulk mode, decimal column bound with `SQL_C_NUMERIC`, ARD `SQL_DESC_PRECISION` 5 / `SQL_DESC_SCALE` 2, struct magnitude 12345 with deliberate struct precision/scale bytes 9/7: `SQL_ADD` (or `SQL_UPDATE_BY_BOOKMARK`) succeeds and the raised `SetPosValue` decimal is 123.45, matching `SQLSetPos` UPDATE (`DEF-2026-12-23-sqlbulkoperations-numeric-ard-precision`); host-local test in `statement_bulk_operations.rs`, mirroring `set_pos_update_bound_numeric_uses_ard_scale` in `test-harness/tests/statement_set_pos.rs`.
 
 ## Expected outcomes
 
@@ -1055,6 +1056,7 @@ Tests needing the mock use the `bulk` mode; raw-gRPC tests use the
 | bulk_operations_rust_sample_bulk_support | advertises; seven ops; `set_pos` works; list unchanged |
 | bulk_operations_csharp_java_dispatcher_updates | `Bulk` → `"bulk"`; 37/26; no advertisement |
 | bulk_operations_guard_test_and_docs_updates | guards pass with new counts; docs/deferred/drafts updated |
+| bulk_operations_bound_numeric_uses_ard_precision_scale | `SQL_SUCCESS`; `SetPosValue` decimal 123.45 from ARD precision 5 / scale 2; struct precision/scale bytes ignored |
 
 ## Replay plan
 
@@ -1065,7 +1067,7 @@ entry, and none is auto-pending. There is no `REQUIRED_SCENARIOS` name and no
 `test-data/expected` change, and `SQLBulkOperations` is never captured against
 SQL Server.
 
-Per-scenario outcome: all 61 scenarios fail on the pre-Phase-10 tree (red
+Per-scenario outcome: all 62 scenarios fail on the pre-Phase-10 tree (red
 contract: export, capability, `bulk` mode, wire messages, and host paths are
 absent) and pass once the coder lands ADR 0040 decisions 1–8. Expected outcomes
 are asserted directly (no `step_matches`; no DriverApi methods). The two
@@ -1075,6 +1077,15 @@ round-1 revision scenarios added for
 in `statement_bulk_operations.rs` are red until that task's host rules land
 (multirow lock `HYC00`, `SQL_ADD` lock `HY092`, updated-mark consumption);
 their other assertions are green now.
+
+`bulk_operations_bound_numeric_uses_ard_precision_scale` covers
+`DEF-2026-12-23-sqlbulkoperations-numeric-ard-precision`: its host-local test in
+`test-harness/tests/statement_bulk_operations.rs` is red until the coder reads
+the ARD `SQL_DESC_PRECISION`/`SQL_DESC_SCALE` in the `SQLBulkOperations`
+bound-column `SQL_C_NUMERIC` path (today it uses the defaults 38/0) and green
+after, matching `SQLSetPos` UPDATE's `set_pos_update_bound_numeric_uses_ard_scale`.
+It has no `ScenarioDefinition`, no baseline capture, no `REQUIRED_SCENARIOS`
+name, and no golden-list or `PENDING_REPLAY` entry.
 
 Run with PowerShell 7 from the repo root, `--test-threads=1` because the tests
 mutate `MOCK_SIDECAR_*`:

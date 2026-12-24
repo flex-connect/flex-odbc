@@ -127,6 +127,24 @@ insertion-only):
   Phase 9 `fetch_scroll_executed_no_result` scenario. (`get_data_executed_no_result`
   is the SQLGetData counterpart; see `sql-get-data.md`.)
 
+Added by the bound-column ARD interval override spec revision (host-local, no
+capture; see the Replay plan):
+
+- `fetch_bound_interval_uses_ard_precision` (host-local) — bind an interval
+  column with `SQLBindCol` (`SQL_C_DEFAULT`, resolved from the interval SQL type
+  to the matching interval C target as in the `SQLGetData` test) and set the ARD
+  `SQL_DESC_DATETIME_INTERVAL_PRECISION`/`SQL_DESC_PRECISION` overrides, then
+  `SQLFetch`; proves the ARD overrides govern bound-column interval conversion
+  (`DEF-2026-12-23-sqlfetch-bound-interval-ard-precision`). Leading precision 1
+  rejects `INTERVAL '123' YEAR(3)` with `SQL_ERROR`/`22015`; leading precision 3
+  succeeds with the value 123; seconds precision 2 returns
+  `INTERVAL '59.163' SECOND(3)` with `SQL_SUCCESS_WITH_INFO`/`01S07` and 160 000
+  000 nanoseconds. Host-local test in `test-harness/tests/statement_fetch.rs`,
+  mirroring `get_data_default_interval_uses_ard_precision` in
+  `test-harness/tests/statement_get_data.rs`; mock queries
+  `select 'INTERVAL ''123'' YEAR(3)' as iv_col` and
+  `select 'INTERVAL ''59.163'' SECOND(3)' as iv_sec`.
+
 Already in the catalog and covered by this function:
 
 - `fetch_until_end` (flex / portable) — executes
@@ -156,7 +174,8 @@ scenarios in this slice.
 ## Expected outcomes
 
 From `test-data/expected/function-baselines.json` (828 scenarios; this table
-lists only this function's scenarios).
+lists only this function's scenarios, plus the host-local
+`fetch_bound_interval_uses_ard_precision` test which has no capture row).
 Only assert steps are asserted; `role: "setup"` steps are skipped by the
 matcher. Steps belonging to other functions are listed once to show the
 sequence; their behavior is specified by those functions' specs.
@@ -187,6 +206,9 @@ sequence; their behavior is specified by those functions' specs.
 | `close_cursor_then_fetch` | `fetch_2` | `SQLFetch(stmt)` | `SQL_ERROR` | `HY010` | return |
 | `fetch_executed_no_result` | `exec_direct` | `SQLExecDirect(stmt, "set nocount on")` | `SQL_SUCCESS` | — | return |
 | `fetch_executed_no_result` | `fetch` | `SQLFetch(stmt)` | `SQL_ERROR` | `24000` | return, sql_state |
+| `fetch_bound_interval_uses_ard_precision` | — | `SQLBindCol` interval column, ARD `SQL_DESC_DATETIME_INTERVAL_PRECISION` 1, `SQLFetch` | `SQL_ERROR` | `22015` | host-local (no capture) |
+| `fetch_bound_interval_uses_ard_precision` | — | same with ARD precision 3, `SQLFetch` | `SQL_SUCCESS`; value 123 | — | host-local (no capture) |
+| `fetch_bound_interval_uses_ard_precision` | — | `SQLBindCol` second column, ARD `SQL_DESC_PRECISION` 2, `SQLFetch` | `SQL_SUCCESS_WITH_INFO` | `01S07` | host-local (no capture) |
 
 Captured detail the coder needs:
 
@@ -300,6 +322,23 @@ reason and a `docs/deferred.md` entry instead.
 | Scenario | Classification | Fixture commit | After the 24000 fix |
 |---|---|---|---|
 | `fetch_executed_no_result` | flex / portable | explicit `PENDING_REPLAY` (host returns `HY010`) | **green**; enters the golden set |
+
+### Bound-column ARD interval override (`DEF-2026-12-23-sqlfetch-bound-interval-ard-precision`)
+
+- Host-local test only: `fetch_bound_interval_uses_ard_precision` in
+  `test-harness/tests/statement_fetch.rs` (mock sidecar). There is no
+  `ScenarioDefinition`, no `REQUIRED_SCENARIOS` name, no baseline capture and no
+  `test-data/expected` change; nothing is replayed, so the scenario has no
+  golden-list or `PENDING_REPLAY` entry. This spec revision adds or removes no
+  `PENDING_REPLAY` entry and does not change `replayable_scenarios_are_the_expected_set`.
+- `DriverApi` methods needed: none new (the test calls `SQLBindCol`,
+  `SQLSetDescField`, `SQLFetch`, and `SQLGetData` through the SDK directly).
+- Fixture commit: the test is red against today's host, which converts bound
+  interval columns with the defaults 2/6 instead of the ARD overrides; green
+  once the coder reads the ARD `SQL_DESC_DATETIME_INTERVAL_PRECISION`/
+  `SQL_DESC_PRECISION` overrides in the bound-column conversion path, matching
+  the `SQLGetData` `SQL_ARD_TYPE`/`SQL_C_DEFAULT` path. Expected outcome: the
+  three `fetch_bound_interval_uses_ard_precision` rows in Expected outcomes.
 
 ## Conflicts / pending
 

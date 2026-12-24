@@ -28,16 +28,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: the reference states the `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS`/`SQL_ALL_TABLE_TYPES` enumeration special semantics without saying whether `SQL_ATTR_METADATA_ID = SQL_TRUE` preserves them, while the identifier rule makes `%`/`_` literal. Flex resolves it as: under `SQL_TRUE`, `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS` (`"%"`) in an identifier argument are literal text (so `SQLTables("%", "", "")` does not enumerate and returns zero rows from the fixture catalog), and `TableType`/`SQL_ALL_TABLE_TYPES` is a value list and stays unaffected; the Power BI schema-level empty-string divergence applies only under `SQL_FALSE`. Documented in `docs/test-specs/phase-5/sql-attributes.md`; the architect may confirm or overturn the resolution.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sql-attr-metadata-id-all-special-values`
 
-### DEF-2026-12-23-sqlfetch-bound-interval-ard-precision — SQLFetch bound-column interval conversion ignores the ARD precision overrides — open
-- Function: SQLFetch, SQLBindCol
-- Needed: use the ARD `SQL_DESC_DATETIME_INTERVAL_PRECISION`/`SQL_DESC_PRECISION` overrides for bound-column interval conversion; `SQLFetch`/`SQLBindCol` currently uses the defaults 2/6, while the `SQLGetData` `SQL_ARD_TYPE`/`SQL_C_DEFAULT` path honors them.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sqlfetch-bound-interval-ard-precision`
-
-### DEF-2026-12-23-sqlbulkoperations-numeric-ard-precision — SQLBulkOperations bound-column `SQL_C_NUMERIC` input ignores the ARD precision and scale — open
-- Function: SQLBulkOperations
-- Needed: use the ARD `SQL_DESC_PRECISION`/`SQL_DESC_SCALE` for bound-column `SQL_C_NUMERIC` input instead of the default source precision 38 and scale 0; `SQLSetPos` UPDATE reads the ARD.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-23-sqlbulkoperations-numeric-ard-precision`
-
 ### DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate — `SQLSetEnvAttr` is not gated while a streamed output parameter is available — open (deviation)
 - Function: SQLSetEnvAttr
 - Needed: gate `SQLSetEnvAttr` (and consider `SQL_NEED_DATA` parity) with `HY010` while any statement on the environment has a streamed output parameter available, per the `SQL_PARAM_DATA_AVAILABLE` function list; the host currently allows it — `SQL_ATTR_OUTPUT_NTS` succeeds, `SQL_ATTR_ODBC_VERSION` fails `HY010` only because connections exist, `SQL_ATTR_CP_MATCH` is `HYC00`
