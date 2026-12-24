@@ -1563,13 +1563,17 @@ fn driver_connect_noprompt_explicit_driver_forwards_raw_and_echoes_raw() {
     assert_eq!(text(&out), raw);
     assert_eq!(length, raw.len() as SQLSMALLINT);
     let report = fixture.report();
-    // The echo above proves the exact raw string; the report redacts the
-    // password value.
+    // The echo above proves the exact raw string; the host sends Basic
+    // material and the wire string omits PWD.
     assert!(
         report
             .lines()
-            .any(|line| line == "DSN=Sales;DRIVER=App Driver;Server=explicit;UID=u;PWD=***;"),
+            .any(|line| line == "DSN=Sales;DRIVER=App Driver;Server=explicit;UID=u;"),
         "the raw input was not forwarded: {report}"
+    );
+    assert!(
+        !report.contains("PWD="),
+        "the structured Basic wire string must omit PWD: {report}"
     );
     assert!(!report.contains("dsn-server"), "a DSN value was forwarded");
     free_pair(env, dbc);
@@ -1810,11 +1814,15 @@ fn connect_resolution_unchanged_by_driver_suppression() {
         "{}",
         diagnostics(SQL_HANDLE_DBC, dbc)
     );
-    let expected = "DSN=Sales;DRIVER=flex-odbc;UID=u;PWD=***;Server=stored;";
+    let expected = "DSN=Sales;DRIVER=flex-odbc;UID=u;Server=stored;";
     let report = fixture.report();
     assert!(
         report.lines().any(|line| line == expected),
         "the DSN was not merged: {report}"
+    );
+    assert!(
+        !report.contains("PWD="),
+        "the structured Basic wire string must omit PWD: {report}"
     );
     free_pair(env, dbc);
 }
@@ -1834,11 +1842,15 @@ fn connect_w_resolution_unchanged_by_driver_suppression() {
         "{}",
         diagnostics(SQL_HANDLE_DBC, dbc)
     );
-    let expected = "DSN=Sales;DRIVER=flex-odbc;UID=u;PWD=***;Server=stored;";
+    let expected = "DSN=Sales;DRIVER=flex-odbc;UID=u;Server=stored;";
     let report = fixture.report();
     assert!(
         report.lines().any(|line| line == expected),
         "the DSN was not merged: {report}"
+    );
+    assert!(
+        !report.contains("PWD="),
+        "the structured Basic wire string must omit PWD: {report}"
     );
     free_pair(env, dbc);
 }
@@ -1931,8 +1943,12 @@ fn driver_connect_noprompt_resolves_a_known_dsn_and_echoes_the_completed_string(
     assert!(
         report
             .lines()
-            .any(|line| line == "DSN=Sales;DRIVER=flex-odbc;UID=u;PWD=***;Server=stored;"),
+            .any(|line| line == "DSN=Sales;DRIVER=flex-odbc;UID=u;Server=stored;"),
         "the completed string was not forwarded: {report}"
+    );
+    assert!(
+        !report.contains("PWD="),
+        "the structured Basic wire string must omit PWD: {report}"
     );
     assert!(fixture.sent_connect());
     free_pair(env, dbc);
@@ -1968,8 +1984,12 @@ fn driver_connect_w_noprompt_resolves_a_known_dsn_and_echoes_the_completed_strin
     assert!(
         report
             .lines()
-            .any(|line| line == "DSN=Sales;DRIVER=flex-odbc;UID=u;PWD=***;Server=stored;"),
+            .any(|line| line == "DSN=Sales;DRIVER=flex-odbc;UID=u;Server=stored;"),
         "the completed string was not forwarded: {report}"
+    );
+    assert!(
+        !report.contains("PWD="),
+        "the structured Basic wire string must omit PWD: {report}"
     );
     assert!(fixture.sent_connect());
     free_pair(env, dbc);
@@ -3017,8 +3037,16 @@ fn driver_connect_complete_28000_retry_prefill_blanks_password() {
         assert_eq!(report_count(&report, "request connect"), 2, "{report}");
         assert_eq!(
             report.lines().filter(|line| line.contains("PWD=")).count(),
-            1,
+            0,
             "the retry forwarded or re-sent a cleared password: {report}"
+        );
+        assert!(
+            report.lines().any(|line| line == "auth basic"),
+            "the first attempt must record Basic material: {report}"
+        );
+        assert!(
+            report.lines().any(|line| line == "auth uid_only"),
+            "the cleared-password retry must record UID-only material: {report}"
         );
         free_pair(env, dbc);
     }
@@ -3061,8 +3089,16 @@ fn driver_connect_complete_28000_retry_prefill_blanks_password() {
         assert_eq!(report_count(&report, "request connect"), 2, "{report}");
         assert_eq!(
             report.lines().filter(|line| line.contains("PWD=")).count(),
-            1,
+            0,
             "a blank retry password was forwarded: {report}"
+        );
+        assert!(
+            report.lines().any(|line| line == "auth basic"),
+            "the first attempt must record Basic material: {report}"
+        );
+        assert!(
+            report.lines().any(|line| line == "auth uid_only"),
+            "the blank-password retry must record UID-only material: {report}"
         );
         free_pair(env, dbc);
     }

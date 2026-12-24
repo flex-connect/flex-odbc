@@ -182,10 +182,14 @@ fn mock_serves_the_lifecycle_with_report_and_pid() {
     );
 
     let reported = files.reported();
-    let line = "DSN=mock;UID=user;PWD=***;";
+    let line = "DSN=mock;UID=user;";
     assert!(
         reported.lines().filter(|value| *value == line).count() >= 2,
-        "the report should show both redacted connection strings: {reported:?}"
+        "the report should show both wire connection strings: {reported:?}"
+    );
+    assert!(
+        !reported.contains("PWD="),
+        "the structured Basic wire string must omit PWD: {reported:?}"
     );
 }
 
