@@ -1904,6 +1904,14 @@ unsafe fn get_connect_attr<E: OdbcText>(
         );
         return SQL_ERROR;
     } else {
+        if crate::odbc::async_exec::connection_has_async_in_flight(&dbc) {
+            dbc.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: an asynchronous operation is in flight",
+            );
+            return SQL_ERROR;
+        }
         let env = dbc.env().clone();
         let reply = match request_attribute(
             &env,

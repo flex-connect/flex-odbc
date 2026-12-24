@@ -591,6 +591,44 @@ fn own_wide_statement(
     Some(units.into())
 }
 
+/// Resolve the statement and run every pre-request validation that precedes a
+/// read of the caller's statement text.
+///
+/// The handle/connection check, the active phase gate (`SQL_NEED_DATA` and the
+/// streamed-parameter phase), the null-pointer and length checks, and (for
+/// `SQLPrepare`/`SQLPrepareW`) the open-cursor gate all run before the text
+/// buffer is read, so a pre-request error returns synchronously without
+/// dereferencing the pointer. Returns the resolved context when the caller may
+/// read the text buffer.
+fn validate_statement_text(
+    statement_handle: SQLHSTMT,
+    text_is_null: bool,
+    text_length: SQLINTEGER,
+    open_cursor_gate: bool,
+) -> Result<StmtCtx, SQLRETURN> {
+    let ctx = StmtCtx::resolve_connected(statement_handle)?;
+    clear_statement_diags(&ctx.stmt);
+    if let Some(return_code) = active_phase_gate(&ctx.stmt) {
+        return Err(return_code);
+    }
+    if text_is_null {
+        ctx.stmt.diags().set(
+            SqlState::InvalidUseOfNullPointer,
+            0,
+            "Invalid use of null pointer",
+        );
+        return Err(SQL_ERROR);
+    }
+    if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
+        ctx.stmt.diags().invalid_length();
+        return Err(SQL_ERROR);
+    }
+    if open_cursor_gate && ctx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+        return Err(SQL_ERROR);
+    }
+    Ok(ctx)
+}
+
 /// Map a statement-text reader error: over-cap text is `HY000`, and any other
 /// invalid length is `HY090`.
 fn statement_text_error(stmt: &handles::Statement, error: DriverError) -> SQLRETURN {
@@ -616,27 +654,15 @@ unsafe fn exec_direct_entry(
     statement_text: *mut SQLCHAR,
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
-    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve_connected(statement_handle) else {
-        return SQL_INVALID_HANDLE;
+    let StmtCtx { stmt_id, stmt, dbc } = match validate_statement_text(
+        statement_handle,
+        statement_text.is_null(),
+        text_length,
+        false,
+    ) {
+        Ok(ctx) => ctx,
+        Err(return_code) => return return_code,
     };
-    clear_statement_diags(&stmt);
-    if let Some(return_code) = active_phase_gate(&stmt) {
-        return return_code;
-    }
-
-    if statement_text.is_null() {
-        stmt.diags().set(
-            SqlState::InvalidUseOfNullPointer,
-            0,
-            "Invalid use of null pointer",
-        );
-        return SQL_ERROR;
-    }
-
-    if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
-        stmt.diags().invalid_length();
-        return SQL_ERROR;
-    }
 
     // SAFETY: the caller guarantees the buffer is readable for
     // `text_length` bytes, or NUL-terminated for SQL_NTS.
@@ -670,10 +696,19 @@ pub unsafe extern "system" fn SQLExecDirect(
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
                 let handle_bits = statement_handle as usize;
                 let text_bits = statement_text as usize;
+                let ctx = match validate_statement_text(
+                    statement_handle,
+                    statement_text.is_null(),
+                    text_length,
+                    false,
+                ) {
+                    Ok(ctx) => ctx,
+                    Err(return_code) => return return_code,
+                };
                 let owned = own_ansi_statement(statement_text, text_length);
                 crate::odbc::async_exec::run_async_capable(
                     "SQLExecDirect",
-                    StmtCtx::resolve(statement_handle).ok().map(|ctx| ctx.stmt),
+                    Some(ctx.stmt),
                     move || {
                         let text_pointer =
                             owned.as_deref().map_or(text_bits as *mut SQLCHAR, |bytes| {
@@ -715,27 +750,15 @@ unsafe fn exec_direct_wide_entry(
     statement_text: *mut SQLWCHAR,
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
-    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve_connected(statement_handle) else {
-        return SQL_INVALID_HANDLE;
+    let StmtCtx { stmt_id, stmt, dbc } = match validate_statement_text(
+        statement_handle,
+        statement_text.is_null(),
+        text_length,
+        false,
+    ) {
+        Ok(ctx) => ctx,
+        Err(return_code) => return return_code,
     };
-    clear_statement_diags(&stmt);
-    if let Some(return_code) = active_phase_gate(&stmt) {
-        return return_code;
-    }
-
-    if statement_text.is_null() {
-        stmt.diags().set(
-            SqlState::InvalidUseOfNullPointer,
-            0,
-            "Invalid use of null pointer",
-        );
-        return SQL_ERROR;
-    }
-
-    if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
-        stmt.diags().invalid_length();
-        return SQL_ERROR;
-    }
 
     // SAFETY: the caller guarantees the buffer is readable for
     // `text_length` units, or NUL-terminated for SQL_NTS.
@@ -769,10 +792,19 @@ pub unsafe extern "system" fn SQLExecDirectW(
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
                 let handle_bits = statement_handle as usize;
                 let text_bits = statement_text as usize;
+                let ctx = match validate_statement_text(
+                    statement_handle,
+                    statement_text.is_null(),
+                    text_length,
+                    false,
+                ) {
+                    Ok(ctx) => ctx,
+                    Err(return_code) => return return_code,
+                };
                 let owned = own_wide_statement(statement_text, text_length);
                 crate::odbc::async_exec::run_async_capable(
                     "SQLExecDirectW",
-                    StmtCtx::resolve(statement_handle).ok().map(|ctx| ctx.stmt),
+                    Some(ctx.stmt),
                     move || {
                         let text_pointer = owned
                             .as_deref()
@@ -895,27 +927,15 @@ unsafe fn prepare_entry(
     statement_text: *mut SQLCHAR,
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
-    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve_connected(statement_handle) else {
-        return SQL_INVALID_HANDLE;
+    let StmtCtx { stmt_id, stmt, dbc } = match validate_statement_text(
+        statement_handle,
+        statement_text.is_null(),
+        text_length,
+        true,
+    ) {
+        Ok(ctx) => ctx,
+        Err(return_code) => return return_code,
     };
-    clear_statement_diags(&stmt);
-    if let Some(return_code) = active_phase_gate(&stmt) {
-        return return_code;
-    }
-
-    if statement_text.is_null() {
-        stmt.diags().set(
-            SqlState::InvalidUseOfNullPointer,
-            0,
-            "Invalid use of null pointer",
-        );
-        return SQL_ERROR;
-    }
-
-    if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
-        stmt.diags().invalid_length();
-        return SQL_ERROR;
-    }
 
     // SAFETY: the caller guarantees the buffer is readable for
     // `text_length` bytes, or NUL-terminated for SQL_NTS.
@@ -924,11 +944,6 @@ unsafe fn prepare_entry(
         Err(error) => return statement_text_error(&stmt, error),
     };
     crate::trace::note_text("statement_text", &crate::platform::decode_ansi(&bytes));
-    // The reference does not permit preparing over an open cursor, whether
-    // it was fetched or not; close it first.
-    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-        return SQL_ERROR;
-    }
 
     // Decode the validated CP_ACP bytes strictly and normalize once before
     // the wire (ADR 0017 §2, §7, ADR 0022 §4). Invalid input is `22018`
@@ -955,10 +970,19 @@ pub unsafe extern "system" fn SQLPrepare(
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
                 let handle_bits = statement_handle as usize;
                 let text_bits = statement_text as usize;
+                let ctx = match validate_statement_text(
+                    statement_handle,
+                    statement_text.is_null(),
+                    text_length,
+                    true,
+                ) {
+                    Ok(ctx) => ctx,
+                    Err(return_code) => return return_code,
+                };
                 let owned = own_ansi_statement(statement_text, text_length);
                 crate::odbc::async_exec::run_async_capable(
                     "SQLPrepare",
-                    StmtCtx::resolve(statement_handle).ok().map(|ctx| ctx.stmt),
+                    Some(ctx.stmt),
                     move || {
                         let text_pointer =
                             owned.as_deref().map_or(text_bits as *mut SQLCHAR, |bytes| {
@@ -1000,27 +1024,15 @@ unsafe fn prepare_wide_entry(
     statement_text: *mut SQLWCHAR,
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
-    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve_connected(statement_handle) else {
-        return SQL_INVALID_HANDLE;
+    let StmtCtx { stmt_id, stmt, dbc } = match validate_statement_text(
+        statement_handle,
+        statement_text.is_null(),
+        text_length,
+        true,
+    ) {
+        Ok(ctx) => ctx,
+        Err(return_code) => return return_code,
     };
-    clear_statement_diags(&stmt);
-    if let Some(return_code) = active_phase_gate(&stmt) {
-        return return_code;
-    }
-
-    if statement_text.is_null() {
-        stmt.diags().set(
-            SqlState::InvalidUseOfNullPointer,
-            0,
-            "Invalid use of null pointer",
-        );
-        return SQL_ERROR;
-    }
-
-    if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
-        stmt.diags().invalid_length();
-        return SQL_ERROR;
-    }
 
     // SAFETY: the caller guarantees the buffer is readable for
     // `text_length` units, or NUL-terminated for SQL_NTS.
@@ -1029,11 +1041,6 @@ unsafe fn prepare_wide_entry(
         Err(error) => return statement_text_error(&stmt, error),
     };
     crate::trace::note_text("statement_text", &String::from_utf16_lossy(&units));
-    // The reference does not permit preparing over an open cursor, whether
-    // it was fetched or not; close it first.
-    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-        return SQL_ERROR;
-    }
 
     // Normalize the validated code units and convert strictly to UTF-8
     // (ADR 0017 §2, §7, ADR 0022 §4). A lone surrogate is `22018` with no
@@ -1060,10 +1067,19 @@ pub unsafe extern "system" fn SQLPrepareW(
             guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
                 let handle_bits = statement_handle as usize;
                 let text_bits = statement_text as usize;
+                let ctx = match validate_statement_text(
+                    statement_handle,
+                    statement_text.is_null(),
+                    text_length,
+                    true,
+                ) {
+                    Ok(ctx) => ctx,
+                    Err(return_code) => return return_code,
+                };
                 let owned = own_wide_statement(statement_text, text_length);
                 crate::odbc::async_exec::run_async_capable(
                     "SQLPrepareW",
-                    StmtCtx::resolve(statement_handle).ok().map(|ctx| ctx.stmt),
+                    Some(ctx.stmt),
                     move || {
                         let text_pointer = owned
                             .as_deref()

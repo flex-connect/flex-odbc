@@ -3048,11 +3048,11 @@ fn check_deferred(root: &Path, failures: &mut Vec<String>) {
             let archive_row = text.lines().any(|line| {
                 line.contains("2026-12")
                     && line.contains("docs/deferred/archive/2026-12.md")
-                    && line.contains("391")
+                    && line.contains("392")
             });
             if !archive_row {
                 failures.push(
-                    "docs/deferred.md: the 2026-12 archive index row must stay 391".to_string(),
+                    "docs/deferred.md: the 2026-12 archive index row must stay 392".to_string(),
                 );
             }
         }

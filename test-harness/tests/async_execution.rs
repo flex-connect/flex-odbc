@@ -1549,6 +1549,48 @@ fn async_in_flight_function_gate() {
         },
         SQL_SUCCESS
     );
+    // A forwarded get_attribute needs the occupied data slot: HY010, no
+    // request. The host-owned connection attributes stay synchronous.
+    let attr_before = report_count(&config, "request get_attribute");
+    let mut access_mode: u32 = 0;
+    // SAFETY: all output cells are live for the call.
+    assert_eq!(
+        unsafe {
+            SQLGetConnectAttr(
+                dbc,
+                SQL_ATTR_ACCESS_MODE,
+                (&mut access_mode as *mut u32).cast(),
+                4,
+                &mut length,
+            )
+        },
+        SQL_ERROR
+    );
+    expect_diag(
+        &driver,
+        SQL_HANDLE_DBC,
+        dbc,
+        "HY010",
+        "forwarded get connect attr",
+    );
+    assert_eq!(report_count(&config, "request get_attribute"), attr_before);
+    let mut async_enable: u32 = 99;
+    // SAFETY: all output cells are live for the call.
+    assert_eq!(
+        unsafe {
+            SQLGetConnectAttr(
+                dbc,
+                SQL_ATTR_ASYNC_ENABLE,
+                (&mut async_enable as *mut u32).cast(),
+                4,
+                &mut length,
+            )
+        },
+        SQL_SUCCESS,
+        "host-owned ASYNC_ENABLE stays synchronous"
+    );
+    assert_eq!(async_enable, 0);
+
     let (info_rc, value, _) = info_u32(&driver, dbc, SQL_ASYNC_MODE, 4);
     assert_eq!(info_rc, SQL_SUCCESS);
     assert_eq!(value, SQL_AM_STATEMENT);
@@ -1692,6 +1734,178 @@ fn async_in_flight_function_gate() {
     );
     assert_eq!(driver.disconnect(other_dbc), SQL_SUCCESS);
     assert_eq!(driver.free_handle(SQL_HANDLE_DBC, other_dbc), SQL_SUCCESS);
+    free_all(&driver, env, dbc, stmt);
+}
+
+#[test]
+fn pre_request_validation_never_reads_statement_text() {
+    let config = mock();
+    let driver = LibraryDriver::default();
+    let (env, dbc, stmt) = allocate(&driver);
+
+    // A page-zero pointer would fault if any pre-request error path
+    // dereferenced it.
+    let bogus_ansi = 0x10usize as *mut SQLCHAR;
+    let bogus_wide = 0x10usize as *mut SQLWCHAR;
+    let bogus_handle = 0xDEAD_BEEF_usize as SQLHSTMT;
+    let frame_count = |line: &str| report_count(&config, line);
+    let statement_requests = || frame_count("request exec_direct") + frame_count("request prepare");
+    let requests_before = statement_requests();
+
+    // Invalid handle: all four entrypoints reject before reading the pointer.
+    // SAFETY: the handles are bogus/null and the pointers are never read.
+    unsafe {
+        assert_eq!(
+            SQLExecDirect(bogus_handle, bogus_ansi, NTS),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            SQLExecDirectW(bogus_handle, bogus_wide, NTS),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            SQLPrepare(bogus_handle, bogus_ansi, NTS),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            SQLPrepareW(bogus_handle, bogus_wide, NTS),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            SQLExecDirect(std::ptr::null_mut(), bogus_ansi, NTS),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            SQLPrepare(std::ptr::null_mut(), bogus_ansi, NTS),
+            SQL_INVALID_HANDLE
+        );
+    }
+    assert_eq!(
+        statement_requests(),
+        requests_before,
+        "invalid handle sent no statement request"
+    );
+
+    // Open cursor: SQLPrepare returns 24000 before reading the text pointer,
+    // in both ANSI and wide forms.
+    assert_eq!(exec(&driver, stmt, "select 1"), SQL_SUCCESS);
+    let requests_before = statement_requests();
+    // SAFETY: the handle is live and the pointers are never read.
+    unsafe {
+        assert_eq!(SQLPrepare(stmt, bogus_ansi, NTS), SQL_ERROR);
+    }
+    expect_diag(
+        &driver,
+        SQL_HANDLE_STMT,
+        stmt,
+        "24000",
+        "open cursor prepare ANSI",
+    );
+    // SAFETY: the handle is live and the pointers are never read.
+    unsafe {
+        assert_eq!(SQLPrepareW(stmt, bogus_wide, NTS), SQL_ERROR);
+    }
+    expect_diag(
+        &driver,
+        SQL_HANDLE_STMT,
+        stmt,
+        "24000",
+        "open cursor prepare wide",
+    );
+    assert_eq!(driver.free_stmt(stmt, SQL_CLOSE), SQL_SUCCESS);
+
+    // SQL_NEED_DATA: all four entrypoints return HY010 before reading the
+    // text pointer.
+    assert_eq!(
+        driver.bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_CHAR,
+            SQL_VARCHAR,
+            10,
+            0,
+            ParameterValuePointer::Token(7),
+            Some(10),
+            Some(SQL_DATA_AT_EXEC),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec(&driver, stmt, "select ?"), SQL_NEED_DATA);
+    // SAFETY: the handle is live and the pointers are never read.
+    unsafe {
+        assert_eq!(SQLExecDirect(stmt, bogus_ansi, NTS), SQL_ERROR);
+    }
+    expect_diag(
+        &driver,
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY010",
+        "need-data exec direct ANSI",
+    );
+    // SAFETY: the handle is live and the pointers are never read.
+    unsafe {
+        assert_eq!(SQLExecDirectW(stmt, bogus_wide, NTS), SQL_ERROR);
+    }
+    expect_diag(
+        &driver,
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY010",
+        "need-data exec direct wide",
+    );
+    // SAFETY: the handle is live and the pointers are never read.
+    unsafe {
+        assert_eq!(SQLPrepare(stmt, bogus_ansi, NTS), SQL_ERROR);
+    }
+    expect_diag(
+        &driver,
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY010",
+        "need-data prepare ANSI",
+    );
+    // SAFETY: the handle is live and the pointers are never read.
+    unsafe {
+        assert_eq!(SQLPrepareW(stmt, bogus_wide, NTS), SQL_ERROR);
+    }
+    expect_diag(
+        &driver,
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY010",
+        "need-data prepare wide",
+    );
+    assert_eq!(driver.cancel(stmt), SQL_SUCCESS);
+    assert_eq!(driver.free_stmt(stmt, SQL_RESET_PARAMS), SQL_SUCCESS);
+
+    // Disconnected connection: the statement handle is invalidated and the
+    // entrypoints return SQL_INVALID_HANDLE without reading the pointer.
+    let (second_dbc_return, second_dbc) = driver.alloc_handle(SQL_HANDLE_DBC, env);
+    assert_eq!(second_dbc_return, SQL_SUCCESS);
+    connect(&driver, second_dbc);
+    let (second_stmt_return, second_stmt) = driver.alloc_handle(SQL_HANDLE_STMT, second_dbc);
+    assert_eq!(second_stmt_return, SQL_SUCCESS);
+    assert_eq!(driver.disconnect(second_dbc), SQL_SUCCESS);
+    // SAFETY: the disconnected statement handle is stale; the pointers are
+    // never read.
+    unsafe {
+        assert_eq!(
+            SQLExecDirect(second_stmt, bogus_ansi, NTS),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            SQLPrepareW(second_stmt, bogus_wide, NTS),
+            SQL_INVALID_HANDLE
+        );
+    }
+    assert_eq!(driver.free_handle(SQL_HANDLE_DBC, second_dbc), SQL_SUCCESS);
+
+    assert_eq!(
+        statement_requests(),
+        requests_before,
+        "pre-request validation sent no statement request"
+    );
     free_all(&driver, env, dbc, stmt);
 }
 

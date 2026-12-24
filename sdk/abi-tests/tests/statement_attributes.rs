@@ -1221,6 +1221,8 @@ fn async_execution_through_the_dll() {
         unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
     let get_functions: Symbol<'_, GetFunctionsFn> =
         unsafe { library.get(b"SQLGetFunctions\0") }.expect("SQLGetFunctions");
+    let get_connect_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetConnectAttr\0") }.expect("SQLGetConnectAttr");
     let cancel: Symbol<'_, CancelFn> = unsafe { library.get(b"SQLCancel\0") }.expect("SQLCancel");
     let complete_async: Symbol<'_, CompleteAsyncFn> =
         unsafe { library.get(b"SQLCompleteAsync\0") }.expect("SQLCompleteAsync");
@@ -1355,6 +1357,23 @@ fn async_execution_through_the_dll() {
         assert_eq!(fetch(stmt), SQL_ERROR);
         assert_eq!(
             diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+        // A forwarded connection attribute would need the occupied data slot.
+        let mut access_mode: u32 = 0;
+        let mut length: i32 = 0;
+        assert_eq!(
+            get_connect_attr(
+                dbc,
+                SQL_ATTR_ACCESS_MODE,
+                (&mut access_mode as *mut u32).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
             *b"HY010"
         );
 
