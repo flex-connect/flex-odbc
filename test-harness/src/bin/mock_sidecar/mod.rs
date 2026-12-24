@@ -585,19 +585,18 @@ struct GoldenCase {
     rows: &'static [&'static [Option<&'static str>]],
 }
 
-/// The 200 KB LONGVARCHAR fixture query, the host normalizer's output.
-const LONGVARCHAR_200KB_SQL: &str =
-    "select cast(REPEAT(cast('a' as varchar(max)), 200000) as text) as long_text";
+/// The 20 KB LONGVARCHAR fixture query: pure ANSI SQL over the fixture table.
+const LONGVARCHAR_20KB_SQL: &str = "select long_text from longvarchar_fixture";
 
-/// The 200,000-byte cell `longvarchar_200kb` returns, computed rather than
+/// The 20,000-byte cell `longvarchar_20kb` returns, computed rather than
 /// carried as a source literal.
-static LONGVARCHAR_200KB_TEXT: LazyLock<String> = LazyLock::new(|| "a".repeat(200_000));
+static LONGVARCHAR_20KB_TEXT: LazyLock<String> = LazyLock::new(|| "a".repeat(20_000));
 
 impl GoldenCase {
-    /// The case's rows. Only `longvarchar_200kb` computes its cell.
+    /// The case's rows. Only `longvarchar_20kb` computes its cell.
     fn rows(&self) -> Vec<Vec<Option<&'static str>>> {
-        if self.sql == LONGVARCHAR_200KB_SQL {
-            return vec![vec![Some(LONGVARCHAR_200KB_TEXT.as_str())]];
+        if self.sql == LONGVARCHAR_20KB_SQL {
+            return vec![vec![Some(LONGVARCHAR_20KB_TEXT.as_str())]];
         }
         self.rows.iter().map(|row| row.to_vec()).collect()
     }
@@ -1232,7 +1231,7 @@ const GOLDEN_CASES: &[GoldenCase] = &[
         ]],
     },
     GoldenCase {
-        sql: LONGVARCHAR_200KB_SQL,
+        sql: LONGVARCHAR_20KB_SQL,
         columns: &[GoldenColumn {
             name: "long_text",
             type_code: SQL_LONGVARCHAR,
@@ -1240,7 +1239,7 @@ const GOLDEN_CASES: &[GoldenCase] = &[
             decimal_digits: 0,
             nullable: true,
         }],
-        // The 200,000-byte cell is computed by `GoldenCase::rows`.
+        // The 20,000-byte cell is computed by `GoldenCase::rows`.
         rows: &[],
     },
 ];

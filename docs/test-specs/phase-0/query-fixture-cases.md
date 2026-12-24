@@ -307,7 +307,7 @@ rather than emitting them. The rows below the header remain generated.
   `SQLExecDirect`, so no `SQLPrepare`/`SQLExecute` fallback was needed.
 - Sample selection for the parameterized case: the Java sample's default full
   `--queries` wave covers it (`QueryCatalog.BY_ID_PREFIX`); the C# and Rust CI
-  jobs still run `--case customer_types --case longvarchar_200kb`, so they do not.
+  jobs still run `--case customer_types --case longvarchar_20kb`, so they do not.
 - `PENDING_REPLAY` entries this spec adds or removes: none.
 - No function `ScenarioDefinition` is added and `REQUIRED_SCENARIOS` does not
   change.
@@ -318,10 +318,10 @@ rather than emitting them. The rows below the header remain generated.
   (`SQL_DOUBLE`) → 6 (`SQL_FLOAT`); `order_types.discount_rate` 8 → 6; and
   `country_revenue`'s `SUM(revenue)` type 3 / columnSize 10 / nullable false →
   type 3 / 38 / nullable true. The in-process CSV server uses the Rust schema,
-  so the CI Rust job (`--case customer_types --case longvarchar_200kb`) is affected too.
+  so the CI Rust job (`--case customer_types --case longvarchar_20kb`) is affected too.
 - Sample case selection (coder): the C# and Rust CI jobs and their
   `scripts/test.ps1` waves still run `--case customer_types --case
-  longvarchar_200kb`, not the full matrix, so they do not execute
+  longvarchar_20kb`, not the full matrix, so they do not execute
   `customer_lookup_by_id`. The Java sample runs
   the full `--queries` wave, the mock tier, and the host tier with the mock are
   the full-matrix acceptance.
@@ -335,7 +335,7 @@ rather than emitting them. The rows below the header remain generated.
 - The fixture commit is otherwise frozen: the v2 document, the case matrix, and
   the CSV views are not reopened for these implementation changes.
 - The reduced Rust starter implements only `customer_types` and
-  `longvarchar_200kb` (ADR 0015 decision 6), so `--library --queries` without a
+  `longvarchar_20kb` (ADR 0015 decision 6), so `--library --queries` without a
   sidecar cannot pass this matrix. The
   mock tier and `--library --queries --sidecar <mock>` are the acceptance gate.
 - Assertions: `query_fixture_schema.rs` checks the checked-in v2 document shape

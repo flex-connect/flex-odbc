@@ -29,6 +29,11 @@ internal static class DataLoader
             -- the catalog captures. The drop here clears a leftover from a
             -- scenario that failed before its cleanup.
             IF OBJECT_ID(N'dbo.usp_parameter_echo', N'P') IS NOT NULL DROP PROCEDURE dbo.usp_parameter_echo;
+            -- The query capture creates this table only for its own sequence
+            -- and drops it again, so it never appears in the catalog captures.
+            -- The drop here clears a leftover from a capture that failed before
+            -- its cleanup.
+            IF OBJECT_ID(N'dbo.longvarchar_fixture', N'U') IS NOT NULL DROP TABLE dbo.longvarchar_fixture;
             IF OBJECT_ID(N'dbo.orders', N'U') IS NOT NULL DROP TABLE dbo.orders;
             IF OBJECT_ID(N'dbo.customers', N'U') IS NOT NULL DROP TABLE dbo.customers;
             CREATE TABLE dbo.customers (

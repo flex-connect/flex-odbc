@@ -801,7 +801,7 @@ appends the minted TLS/token flags and waits for the child's
 the in-process Rust tier uses. `scripts/test.ps1` runs the release-DLL base
 lifecycle for the Rust, C#, and Java commands and the library
 `--replay --queries` waves for C# and Java; the reduced Rust starter (ADR
-0015) runs the base lifecycle plus `--queries --case customer_types --case longvarchar_200kb`. The
+0015) runs the base lifecycle plus `--queries --case customer_types --case longvarchar_20kb`. The
 `rust-sample`, `csharp-sample`, and `java-sample` CI jobs run the base
 lifecycle plus the sample's golden wave in DLL
 mode against each sample's server. Verified against origin/main binaries on

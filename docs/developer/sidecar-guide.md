@@ -1655,13 +1655,13 @@ cargo build --release -p flex-odbc
 cargo build -p flex-odbc-rust-sample
 cargo build -p flex-odbc-test-harness
 target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll `
-  --queries --case customer_types --case longvarchar_200kb --sidecar "target\debug\rust-sidecar.exe"
+  --queries --case customer_types --case longvarchar_20kb --sidecar "target\debug\rust-sidecar.exe"
 ```
 
 `--replay`, `--queries`, and `--parameters` are the golden suite. It runs
 against the mock in `test-harness/tests` and unchanged against the Java sample.
 The reduced Rust and C# starters declare their gaps (ADR 0015) and run the
-lifecycle plus `--queries --case customer_types --case longvarchar_200kb`; they
+lifecycle plus `--queries --case customer_types --case longvarchar_20kb`; they
 take no part in the function-replay wave. The full request matrix (every protocol-v1 body,
 connect/disconnect, statement lifecycle, fetch, catalog/`get_info`/
 `describe_param`, auth, cancel, the 64 MiB bound, and the bounded idle close) is
@@ -1771,7 +1771,7 @@ checks `CancelToken::is_cancelled` between rows so a statement cancel stops it.
 The C# sample uses Kestrel and ASP.NET Core gRPC; `Backend/ISidecarBackend.cs`
 is the implementer surface and `Server/Grpc*.cs` is the server. It is the
 reduced CSV starter (ADR 0015): it keeps the full `Backend` surface but answers
-only the `customer_types` and `longvarchar_200kb` queries, and it declares the catalog, attribute,
+only the `customer_types` and `longvarchar_20kb` queries, and it declares the catalog, attribute,
 execute, and `set_pos` gaps rather than implementing them (`HYC00`), with the
 retained `prepare`/`describe_param` marker probe. The Java
 sample uses Netty; `backend/SidecarBackend.java` is the implementer surface and

@@ -7,7 +7,7 @@
 //! The sidecar loads `customers.csv` and `orders.csv` from the directory named
 //! by `FLEX_ODBC_SAMPLE_DATA` at startup; a missing variable, file, or malformed
 //! file is a startup failure. The starter answers the `customer_types` and
-//! `longvarchar_200kb` fixture queries and returns `HYC00` for every other
+//! `longvarchar_20kb` fixture queries and returns `HYC00` for every other
 //! statement, catalog call, and forwarded attribute (ADR 0015).
 //!
 //! The crate follows the shared sample layout: `model` (domain data, no
@@ -34,7 +34,7 @@ mod test_support;
 
 use std::io;
 
-pub use backend::{CUSTOMER_TYPES_SQL, CsvBackend, LONGVARCHAR_200KB_SQL, router};
+pub use backend::{CUSTOMER_TYPES_SQL, CsvBackend, LONGVARCHAR_20KB_SQL, router};
 pub use model::{CancelCheck, CancelFlag};
 
 #[allow(dead_code)]

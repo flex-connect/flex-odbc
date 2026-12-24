@@ -110,7 +110,7 @@ Every host wait is bounded by the harness's own startup bound (60 s) and the
 |---|---|---|
 | base lifecycle | `flex-odbc-test-harness --dll <release dll> --sidecar <sample command>` | `PASS  <command>`; `all 1 sidecar(s) passed`; exit 0 |
 | lifecycle + golden (C#/Java) | `flex-odbc-test-harness --library --replay --queries --sidecar <sample command>` | `PASS  <command>` (lifecycle), replay summary ending `0 failed` with the checked-in pending set, query summary `3 passed, 0 failed`, `all 1 sidecar(s) passed`, exit 0 |
-| DLL starter wave (Rust only) | `flex-odbc-test-harness --dll <release dll> --queries --case customer_types --case longvarchar_200kb --sidecar <rust command>` | `PASS  <command>` (lifecycle), query summary `2 passed, 0 failed`, exit 0 |
+| DLL starter wave (Rust only) | `flex-odbc-test-harness --dll <release dll> --queries --case customer_types --case longvarchar_20kb --sidecar <rust command>` | `PASS  <command>` (lifecycle), query summary `2 passed, 0 failed`, exit 0 |
 
 Passing counts may grow with the checked-in baselines; the assertion is
 `0 failed` and no new pending entry, never a frozen count.

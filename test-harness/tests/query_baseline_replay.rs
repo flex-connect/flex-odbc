@@ -21,7 +21,7 @@ fn golden_queries_against_the_mock() {
         "customer_lookup_by_id",
         "customer_types",
         "empty_result",
-        "longvarchar_200kb",
+        "longvarchar_20kb",
         "many_rows",
         "order_types",
         "scalar_edge_values",

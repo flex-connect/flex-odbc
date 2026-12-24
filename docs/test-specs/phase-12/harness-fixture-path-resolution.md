@@ -171,7 +171,7 @@ Per-scenario outcome:
   reaped in a drop guard.
 - **In-process CSV server query shape.** The in-process CSV server is the Rust
   starter sample and implements only the `customer_types` and
-  `longvarchar_200kb` SQL shapes. The
+  `longvarchar_20kb` SQL shapes. The
   beside-exe fixtures use that shape with a distinctive customer name so the
   test also proves `FLEX_ODBC_SAMPLE_DATA` resolves to the beside-exe
   directory; the expected rows are schema-version-1 strings, so the query tier

@@ -920,9 +920,9 @@
         "normalized": "select 'abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij' as long_text, N'café' as accented_text"
       },
       {
-        "name": "golden.longvarchar_200kb",
-        "raw": "select cast({fn REPEAT(cast('a' as varchar(max)), 200000)} as text) as long_text",
-        "normalized": "select cast(REPEAT(cast('a' as varchar(max)), 200000) as text) as long_text"
+        "name": "golden.longvarchar_20kb",
+        "raw": "select long_text from longvarchar_fixture",
+        "normalized": "select long_text from longvarchar_fixture"
       },
       {
         "name": "replay.customer_id_and_name",
@@ -1392,6 +1392,11 @@
         "name": "ansi_pass_repeat",
         "input": "SELECT {fn REPEAT(name, 2)} FROM t",
         "expected": "SELECT {fn REPEAT(name, 2)} FROM t"
+      },
+      {
+        "name": "ansi_pass_longvarchar_tsql_spelling",
+        "input": "select cast({fn REPEAT(cast('a' as varchar(max)), 200000)} as text) as long_text",
+        "expected": "select cast({fn REPEAT(cast('a' as varchar(max)), 200000)} as text) as long_text"
       },
       {
         "name": "ansi_pass_replace",

@@ -181,7 +181,7 @@ the host normalizer, not a conformance tier.
 
 ### 6. C# and Rust starters
 
-- The all-types query and the 200 KB `LONGVARCHAR` query over the CSV fixture;
+- The all-types query and the 20 KB `LONGVARCHAR` query over the CSV fixture;
   every other statement or catalog call returns `HYC00` with a diagnostic.
 - Unimplemented functions return `HYC00` (optional feature not implemented),
   never `IM001` (the Driver Manager's "function not supported" classification).
@@ -250,7 +250,7 @@ replacement:
 - `scripts/test.ps1` and CI run the mock and Java through the full
   function-replay wave, strictly, and gate the C#/Rust starters on lifecycle
   plus their selected `--queries --case` (default `customer_types` and
-  `longvarchar_200kb`). The
+  `longvarchar_20kb`). The
   function-replay wave is not a starter gate: a starter answers `HYC00` for
   its unimplemented functions, so the full wave stays its implementer to-do
   list through the coverage table (§4). The unified run starts with lifecycle
