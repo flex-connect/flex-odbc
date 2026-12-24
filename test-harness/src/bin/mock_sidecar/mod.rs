@@ -81,10 +81,12 @@
 //!   request, `get-info-malformed` returns a successful reply with no
 //!   value, and `describe-param-malformed` returns a successful
 //!   `describe_param` reply whose SQL type the host cannot accept;
-//!   `exec-direct-wrong-body`, `fetch-wrong-body`, and
-//!   `disconnect-wrong-body` answer the named request with a well-formed
-//!   envelope carrying an unrelated body so the host's protocol-error
-//!   (`HY000`) path runs; `fetch-success-no-page` answers an execute with a
+//!   `exec-direct-wrong-body`, `fetch-wrong-body`,
+//!   `disconnect-wrong-body`, and `browse-wrong-body` answer the named
+//!   request with a well-formed envelope carrying an unrelated body so the
+//!   host's protocol-error (`HY000`) path runs; `browse-die` exits before
+//!   replying to a `browse_connect` request so the host sees a transport
+//!   failure; `fetch-success-no-page` answers an execute with a
 //!   batch that has more rows, then answers the follow-up fetch with a
 //!   successful operation that carries no page; `die-after-prepare` exits
 //!   after the successful prepare reply so the following `execute` fails
@@ -4309,6 +4311,7 @@ struct Dispatch {
     reply: Response,
     free_env: bool,
     die_after: bool,
+    die_now: bool,
     skip_reply: bool,
 }
 
@@ -4318,6 +4321,7 @@ impl Dispatch {
             reply,
             free_env: false,
             die_after: false,
+            die_now: false,
             skip_reply: false,
         }
     }
@@ -4473,6 +4477,7 @@ impl MockState {
 
         let mut free_env = false;
         let mut die_after = false;
+        let mut die_now = false;
         let mut skip_reply = false;
         let mut reply = match body {
             request::Body::Hello(hello_request) => {
@@ -4909,14 +4914,21 @@ impl MockState {
                             .and_then(|mut file| writeln!(file, "{logged}")),
                     );
                 }
-                handlers::browse::browse_connect_reply(
-                    request_id,
-                    browse.connection_id,
-                    &browse.in_connection_string,
-                    &mode,
-                    &session.connections,
-                    &mut session.browse,
-                )
+                if mode == "browse-wrong-body" {
+                    unexpected_body(request_id)
+                } else if mode == "browse-die" {
+                    die_now = true;
+                    unexpected_body(request_id)
+                } else {
+                    handlers::browse::browse_connect_reply(
+                        request_id,
+                        browse.connection_id,
+                        &browse.in_connection_string,
+                        &mode,
+                        &session.connections,
+                        &mut session.browse,
+                    )
+                }
             }
             request::Body::Disconnect(disconnect) => {
                 if mode == "disconnect-wrong-body" {
@@ -6716,6 +6728,7 @@ impl MockState {
             reply,
             free_env,
             die_after,
+            die_now,
             skip_reply,
         }
     }
@@ -7224,6 +7237,9 @@ mod grpc_mode {
                 std::process::exit(0);
             }
             let dispatch = self.state.dispatch(request);
+            if dispatch.die_now {
+                std::process::exit(0);
+            }
             if dispatch.skip_reply {
                 // `cancel-hang` holds the connect. The server SDK intercepts
                 // the cancel, so bound the hold and let teardown proceed.

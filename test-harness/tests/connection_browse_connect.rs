@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use flex_odbc::setup_engine::registry::{OdbcIni, Scope};
 use flex_odbc_test_harness::*;
@@ -848,6 +849,22 @@ fn browse_connect_other_connect_entrypoints_hy010_during_sequence() {
     assert_eq!(connect(dbc, &mut dsn, None, None), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY010", "SQLConnect during browse");
 
+    // SQLConnectW.
+    let mut wide_dsn: Vec<SQLWCHAR> = "mock".encode_utf16().chain(Some(0)).collect();
+    let return_code = unsafe {
+        SQLConnectW(
+            dbc,
+            wide_dsn.as_mut_ptr(),
+            SQL_NTS_LEN,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY010", "SQLConnectW during browse");
+
     // SQLDriverConnect.
     let mut input = b"DSN=mock;\0".to_vec();
     let mut connect_out = [0u8; 64];
@@ -989,6 +1006,155 @@ fn browse_connect_first_call_resolves_registered_dsn() {
     assert!(!merged.contains("dsn-server"), "{merged}");
     assert!(!merged.contains("dsn-secret"), "{merged}");
     assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn browse_connect_redacts_secret_wire_keys() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let record = temp.path().join("connection-strings.txt");
+    let sidecar = fixture();
+    sidecar.set_env(
+        "MOCK_SIDECAR_RECORD_CONNECTION_STRING",
+        &record.display().to_string(),
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 128];
+    let input = r"DSN=mock;UID=alice;PWD=secret;OAuth2ClientSecret=SENTINEL-client;OAuth2RefreshToken=SENTINEL-refresh;OAuth2AccessToken=SENTINEL-access;CertificatePassword=SENTINEL-cert;";
+
+    let (return_code, _) = browse_ansi_nts(dbc, input, &mut out);
+
+    assert_eq!(
+        return_code,
+        SQL_NEED_DATA,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let recorded = std::fs::read_to_string(&record).expect("record file");
+    let line = recorded
+        .lines()
+        .find(|line| line.starts_with("connection_string browse_connect "))
+        .unwrap_or_else(|| panic!("no browse_connect line: {recorded}"));
+    assert!(line.contains("DSN=mock;"), "{line}");
+    assert!(line.contains("UID=alice;"), "{line}");
+    assert!(line.contains("PWD=secret;"), "{line}");
+    for key in [
+        "OAuth2ClientSecret",
+        "OAuth2RefreshToken",
+        "OAuth2AccessToken",
+        "CertificatePassword",
+    ] {
+        assert!(!line.contains(key), "{key} crossed the wire: {line}");
+    }
+    for secret in [
+        "SENTINEL-client",
+        "SENTINEL-refresh",
+        "SENTINEL-access",
+        "SENTINEL-cert",
+    ] {
+        assert!(!line.contains(secret), "{secret} crossed the wire: {line}");
+    }
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn browse_connect_unexpected_reply_returns_hy000() {
+    let sidecar = fixture();
+    sidecar.set_mode("browse-wrong-body");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+    let mut input = b"DSN=mock;\0".to_vec();
+
+    let return_code = browse_ansi_raw(
+        dbc,
+        input.as_mut_ptr(),
+        SQL_NTS_LEN,
+        out.as_mut_ptr(),
+        out.len() as SQLSMALLINT,
+        &mut length,
+    );
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY000", "browse unexpected reply");
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert_eq!(request_count(&sidecar, "browse_connect"), 1);
+    assert_eq!(disconnect(dbc), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "not open after unexpected reply",
+    );
+    free_pair(env, dbc);
+}
+
+#[test]
+fn browse_connect_transport_failure_returns_08001() {
+    let sidecar = fixture();
+    sidecar.set_mode("browse-die");
+    let env = alloc_env();
+    let pid = sidecar.read_pid();
+    let dbc = alloc_connect(env);
+    let mut out = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+    let mut input = b"DSN=mock;\0".to_vec();
+
+    let return_code = browse_ansi_raw(
+        dbc,
+        input.as_mut_ptr(),
+        SQL_NTS_LEN,
+        out.as_mut_ptr(),
+        out.len() as SQLSMALLINT,
+        &mut length,
+    );
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "08001", "browse transport failure");
+    assert!(process_exited(pid), "the dead sidecar must exit");
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    free_pair(env, dbc);
+}
+
+#[test]
+fn browse_connect_login_timeout_returns_hyt00() {
+    let sidecar = fixture();
+    sidecar.set_mode("hang-browse-connect");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let set_timeout =
+        unsafe { SQLSetConnectAttr(dbc, SQL_ATTR_LOGIN_TIMEOUT, 1usize as SQLPOINTER, 0) };
+    assert_eq!(set_timeout, SQL_SUCCESS);
+    let mut out = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+    let mut input = b"DSN=mock;\0".to_vec();
+
+    let started = Instant::now();
+    let return_code = browse_ansi_raw(
+        dbc,
+        input.as_mut_ptr(),
+        SQL_NTS_LEN,
+        out.as_mut_ptr(),
+        out.len() as SQLSMALLINT,
+        &mut length,
+    );
+
+    assert_eq!(return_code, SQL_ERROR);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the login deadline took {:?}",
+        started.elapsed()
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYT00", "browse login timeout");
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert_eq!(disconnect(dbc), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "08003", "not open after timeout");
     free_pair(env, dbc);
 }
 

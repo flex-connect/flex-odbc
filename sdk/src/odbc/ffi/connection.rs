@@ -633,9 +633,6 @@ pub unsafe extern "system" fn SQLBrowseConnect(
                         string_length_2_ptr,
                     )
                 };
-                if write_return == SQL_ERROR {
-                    return SQL_ERROR;
-                }
                 if write_return == SQL_SUCCESS_WITH_INFO {
                     dbc.diags().truncated();
                     if need_data {
@@ -739,9 +736,6 @@ pub unsafe extern "system" fn SQLBrowseConnectW(
                         string_length_2_ptr,
                     )
                 };
-                if write_return == SQL_ERROR {
-                    return SQL_ERROR;
-                }
                 if write_return == SQL_SUCCESS_WITH_INFO {
                     dbc.diags().truncated();
                     if need_data {

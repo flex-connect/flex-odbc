@@ -272,7 +272,10 @@ fn send_browse_connect_request(dbc: &Connection, input: &str) -> BrowseConnectOu
     let env = dbc.env().clone();
     let login_deadline = dbc.attributes().login_timeout();
     let session = env.session_for_dbc(dbc);
-    let request_string = input.to_owned();
+    // Browse carries no structured auth material, so redact only the keys that
+    // never cross the wire (ADR 0009 decision 9); `PWD` stays.
+    let request_string =
+        auth::wire_connection_string(&ConnectionString::parse_lenient(input), false);
     let result = env.request_with_connection_then(
         dbc,
         move |connection_id| {
