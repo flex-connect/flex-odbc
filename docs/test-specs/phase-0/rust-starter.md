@@ -5,11 +5,11 @@ reduction, not a new ODBC entrypoint. There is no SQL Server capture, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no `PENDING_REPLAY` entry,
 and nothing under `tools/sqlserver-baseline/` or `test-data/expected/` changes.
 The Rust sample is cut to the existing `customer_types` all-types query and the
-200 KB `longvarchar_200kb` query (added by `longvarchar-200kb-fixture`) plus an
+20 KB `longvarchar_20kb` query (added by `longvarchar-200kb-fixture`) plus an
 `HYC00` default, except `prepare`/`describe_param`, which the harness lifecycle
 tier probes and the starter retains. Its gaps are advertised through
 `HelloResponse.unimplemented_functions`. The query texts are exported as
-`pub const CUSTOMER_TYPES_SQL` and `pub const LONGVARCHAR_200KB_SQL` so the
+`pub const CUSTOMER_TYPES_SQL` and `pub const LONGVARCHAR_20KB_SQL` so the
 sample and the harness tests share them.
 
 ## Normative sources
@@ -144,24 +144,24 @@ The sample exports its query texts so the literals cannot drift:
 ```rust
 // samples/rust-sample/src/lib.rs, re-exported by the crate
 pub const CUSTOMER_TYPES_SQL: &str = "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id";
-pub const LONGVARCHAR_200KB_SQL: &str =
-    "select cast(repeat(cast('a' as varchar(max)), 200000) as text) as long_text";
+pub const LONGVARCHAR_20KB_SQL: &str =
+    "select long_text from longvarchar_fixture";
 ```
 
 The `CUSTOMER_TYPES_SQL` value equals the `customer_types` `# query:` line in
-`test-data/expected/customers.csv`; `LONGVARCHAR_200KB_SQL` is the
-host-normalized form of the `longvarchar_200kb` `# query:` line in
-`test-data/expected/longvarchar_200kb.csv`. The sample's matcher and unit tests
+`test-data/expected/customers.csv`; `LONGVARCHAR_20KB_SQL` is the
+host-normalized form of the `longvarchar_20kb` `# query:` line in
+`test-data/expected/longvarchar_20kb.csv`. The sample's matcher and unit tests
 and the harness tests below (`use flex_odbc_rust_sample::CUSTOMER_TYPES_SQL`,
-`use flex_odbc_rust_sample::LONGVARCHAR_200KB_SQL`) all use them instead of a
+`use flex_odbc_rust_sample::LONGVARCHAR_20KB_SQL`) all use them instead of a
 second literal.
 
 | Test | Required change |
 |---|---|
 | `grpc_lifecycle_and_free_env_close` (`tests/grpc_conformance.rs`) | Execute `CUSTOMER_TYPES_SQL` instead of `select customer_id from customers order by customer_id`; the test only needs a successful query whose column 1 converts to non-NULL text. |
-| `grpc_query_tier_matches_the_captured_baselines` | Select the `customer_types` and `longvarchar_200kb` entries from `query_baselines::query_cases()` and assert two passing outcomes. |
+| `grpc_query_tier_matches_the_captured_baselines` | Select the `customer_types` and `longvarchar_20kb` entries from `query_baselines::query_cases()` and assert two passing outcomes. |
 | `grpc_function_replay_runs_against_the_server` | Rewrite (not delete) as `grpc_starter_transport_contract`: hello's exact 14-name `unimplemented_functions`; non-fixture `SQLExecDirect` and `SQLTables` are `SQL_ERROR`/`HYC00` with diagnostics. |
-| `cli_lifecycle_and_query_waves_pass` | Drop `--replay`; run `--library --queries --case customer_types --case longvarchar_200kb` and keep the lifecycle + `PASS  customer_types` + `PASS  longvarchar_200kb` + `2 passed, 0 failed` assertions. |
+| `cli_lifecycle_and_query_waves_pass` | Drop `--replay`; run `--library --queries --case customer_types --case longvarchar_20kb` and keep the lifecycle + `PASS  customer_types` + `PASS  longvarchar_20kb` + `2 passed, 0 failed` assertions. |
 | `cli_case_selects_one_query_case` | Run against the mock sidecar (`mock_sidecar()` + `run_cli_with_env`) so two passing cases prove selection and fixture-order preservation. |
 | `cli_case_requires_the_query_wave` | Pin the case name to `customer_types` explicitly instead of `cases[0]`. |
 | `cli_allow_unsupported_requires_a_replayed_function_wave` | Keep only the inert half (`--library --allow-unsupported` succeeds and runs the lifecycle). The strict half moves to `cli_allow_unsupported_rejects_a_strict_sidecar`, which already asserts the mock's `declares no unimplemented functions`; do not duplicate it. |
@@ -263,16 +263,16 @@ no SQLSTATE.
    `supports_bookmarks`, `supports_auth_refresh`, `supports_output_parameters`,
    `supports_integrated_auth`, `supports_set_pos`) stays unchanged.
 2. **Exactly two catalog keys.** The catalog stores the host normalizer's ANSI
-   output for the `customer_types` and `longvarchar_200kb` query-tier cases,
+   output for the `customer_types` and `longvarchar_20kb` query-tier cases,
    exactly:
 
    ```text
    select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id
-   select cast(repeat(cast('a' as varchar(max)), 200000) as text) as long_text
+   select long_text from longvarchar_fixture
    ```
 
    Those values are already the exported `CUSTOMER_TYPES_SQL` and
-   `LONGVARCHAR_200KB_SQL` and are host normalizer fixed points. There is no
+   `LONGVARCHAR_20KB_SQL` and are host normalizer fixed points. There is no
    raw T-SQL key, no dual catalog, no mode selection, and no raw-to-normalized
    fallback: a miss is a miss.
 3. **The sample-local `QueryNormalizer` is a comparison fold only.** The
@@ -302,9 +302,9 @@ no SQLSTATE.
 | Check | Sample | Expected |
 |---|---|---|
 | hello capability | Rust starter | no `supports_normalized_sql` field (field 12 reserved); every other bit unchanged |
-| `exec_direct` of the normalized keys | Rust starter | `SQL_SUCCESS`; the `customer_types` 7-column first page and the `longvarchar_200kb` 1-column first page |
+| `exec_direct` of the normalized keys | Rust starter | `SQL_SUCCESS`; the `customer_types` 7-column first page and the `longvarchar_20kb` 1-column first page |
 | raw T-SQL spelling at the backend | Rust starter | `SQL_ERROR`/`HYC00` with a diagnostic |
-| query tier (normalization unconditional) | Rust starter via the host | host sends the normalized text; `PASS  customer_types` and `PASS  longvarchar_200kb` |
+| query tier (normalization unconditional) | Rust starter via the host | host sends the normalized text; `PASS  customer_types` and `PASS  longvarchar_20kb` |
 
 ### Replay plan
 
@@ -357,11 +357,11 @@ required check — keep the key and name stable) sets them:
         with:
           sidecar-path: 'target\debug\rust-sidecar.exe'
           allow-unsupported: 'true'
-          case: 'customer_types,longvarchar_200kb'
+          case: 'customer_types,longvarchar_20kb'
 ```
 
 `samples_java` keeps its current `with:` block. `samples_csharp` now mirrors the
-Rust starter inputs (`allow-unsupported: 'true'` and `case: 'customer_types,longvarchar_200kb'`)
+Rust starter inputs (`allow-unsupported: 'true'` and `case: 'customer_types,longvarchar_20kb'`)
 after the phase-0 C# starter reduction; the job key and name stay unchanged.
 
 ### `scripts/sample-conformance.ps1`
@@ -371,14 +371,14 @@ after the phase-0 C# starter reduction; the job key and name stay unchanged.
   `allow-unsupported` input; the flag is the starter-tier switch). In starter
   mode the second invocation is query-only:
   `@('--queries') + repeated @('--case', <name>)`, defaulting the case list to
-  `customer_types` and `longvarchar_200kb` when `-Case` is empty. It sends no `--replay` and no
+  `customer_types` and `longvarchar_20kb` when `-Case` is empty. It sends no `--replay` and no
   `--allow-unsupported` (without `--replay` the flag is accepted and has no
   effect; see the harness contract).
 - Non-starter mode is today's path (`--replay --queries --parameters` plus the
   Java exclusion for `--allow-unsupported`), unchanged.
 - `-SelfTest` gains one starter-mode probe (the coder's guard): run the
-  starter path against the strict mock with `-Case customer_types,longvarchar_200kb`;
-  require exit 0, `PASS  customer_types` and `PASS  longvarchar_200kb` lines, and no
+  starter path against the strict mock with `-Case customer_types,longvarchar_20kb`;
+  require exit 0, `PASS  customer_types` and `PASS  longvarchar_20kb` lines, and no
   `declares no unimplemented functions` line. The strict message would appear
   if the script forwarded `--replay --allow-unsupported`, so the probe pins
   both the query-bearing selection and the dropped replay wave.
@@ -395,7 +395,7 @@ replay is carried by the harness tests (`function_baseline_replay.rs` and
   (`replay-rust`, `dll-replay-rust`) with query-only jobs,
   `@('--library', '--queries') + $rustCaseArgs` and
   `@('--dll', $Dll, '--queries') + $rustCaseArgs`, where `$rustCaseArgs` is the
-  caller's `-Case` when non-empty and `@('--case', 'customer_types', '--case', 'longvarchar_200kb')` otherwise.
+  caller's `-Case` when non-empty and `@('--case', 'customer_types', '--case', 'longvarchar_20kb')` otherwise.
   Neither sends `--replay`, `--parameters`, or `--allow-unsupported`.
 - The in-process server is the starter too, so `in-process-replay`
   (`@('--library', '--replay', '--queries', '--parameters')`) becomes
@@ -406,7 +406,7 @@ replay is carried by the harness tests (`function_baseline_replay.rs` and
   `--replay --queries --parameters`; the DLL-against-Rust block is
   `@('--queries') + $rustCaseArgs`; the sequential in-process replay
   (`cargo run ... --library --replay --queries --parameters`) likewise becomes
-  `cargo run ... --library --queries --case customer_types --case longvarchar_200kb`, and the
+  `cargo run ... --library --queries --case customer_types --case longvarchar_20kb`, and the
   `cargo run ... --library` lifecycle stays.
 - The lifecycle jobs (`lifecycle-*`, `library-lifecycle`) are unchanged.
 - No `--parameters` for the reduced starter: see C2.
@@ -429,7 +429,7 @@ fixture-backed backend.
 | `forwarded_attributes_are_hyc00` | same | Statement and connection `set`/`get` attribute handlers return `HYC00` with a non-empty message. |
 | `fetch_without_a_cursor_is_hyc00` | same | A fresh connected statement's `fetch` is `HYC00`. |
 | `lifecycle_get_info_reports_dbms_name_and_version` | same | `get_info` 17 returns `"flex-odbc CSV sample"`, 18 returns `"0.1.0"`, and another type is `HYC00`; an unconnected connection is `08003`. |
-| `CUSTOMER_TYPES_SQL` export | `samples/rust-sample/src/lib.rs` | The crate re-exports the query texts as `pub const CUSTOMER_TYPES_SQL: &str` and `pub const LONGVARCHAR_200KB_SQL: &str`; the sample and the harness tests import them (no second literal). |
+| `CUSTOMER_TYPES_SQL` export | `samples/rust-sample/src/lib.rs` | The crate re-exports the query texts as `pub const CUSTOMER_TYPES_SQL: &str` and `pub const LONGVARCHAR_20KB_SQL: &str`; the sample and the harness tests import them (no second literal). |
 | in-process SDK tests | `test-harness/tests/` and `test-harness/src/grpc_conformance.rs` | Apply the full inventory in "In-process SDK tests": lifecycle query, narrowed query tier, `grpc_starter_transport_contract`, CLI wave/case/allow-unsupported changes, idle-reuse constant, and the module doc. |
 | `sample_conformance_self_test_starter_mode` | `scripts/sample-conformance.ps1 -SelfTest` | The starter-mode probe described above passes. |
 
@@ -452,11 +452,11 @@ through `(6, Frank, US, 2023-06-30 23:59:59, 0.00, false, 1.0)`, ordered by
 | Invocation | Sidecar | Expected |
 |---|---|---|
 | lifecycle (`--library`/`--dll`, no tier flags) | reduced Rust starter | success, including the `prepare`/`describe_param` marker probe |
-| `--queries --case customer_types --case longvarchar_200kb` | reduced Rust starter | `PASS  customer_types` and `PASS  longvarchar_200kb`; 7 rows, 0 failed |
+| `--queries --case customer_types --case longvarchar_20kb` | reduced Rust starter | `PASS  customer_types` and `PASS  longvarchar_20kb`; 7 rows, 0 failed |
 | `--allow-unsupported` with no `--replay` | reduced Rust starter | accepted, no effect |
 | `--replay --allow-unsupported` | reduced Rust starter | non-zero (HostPreRoundTrip scenarios fail); not a gate (C1) |
 | starter mode (`-AllowUnsupported`) | `scripts/sample-conformance.ps1` | lifecycle + two query cases, no replay wave |
-| in-process `grpc_query_tier_matches_the_captured_baselines` | sample `CsvBackend` | two passing outcomes (`customer_types`, `longvarchar_200kb`) |
+| in-process `grpc_query_tier_matches_the_captured_baselines` | sample `CsvBackend` | two passing outcomes (`customer_types`, `longvarchar_20kb`) |
 | in-process `grpc_starter_transport_contract` | sample `CsvBackend` | hello 14 gaps; `HYC00` for a non-fixture `SQLExecDirect` and `SQLTables` |
 | default (`-SelfTest`, strict mock) | mock | unchanged strict behavior |
 
@@ -513,7 +513,7 @@ cargo build -q -p flex-odbc-rust-sample
 cargo test -q -p flex-odbc-test-harness --test grpc_conformance -- --test-threads=1
 cargo test -q -p flex-odbc-test-harness --test grpc_idle_reuse -- --test-threads=1
 cargo run -q -p flex-odbc-test-harness -- --library --sidecar 'target\debug\rust-sidecar.exe'
-cargo run -q -p flex-odbc-test-harness -- --library --queries --case customer_types --case longvarchar_200kb --sidecar 'target\debug\rust-sidecar.exe'
+cargo run -q -p flex-odbc-test-harness -- --library --queries --case customer_types --case longvarchar_20kb --sidecar 'target\debug\rust-sidecar.exe'
 cargo run -q -p flex-odbc-test-harness -- --library --allow-unsupported --sidecar 'target\debug\rust-sidecar.exe'
 .\scripts\sample-conformance.ps1 -SelfTest
 .\scripts\gate.ps1
@@ -524,7 +524,7 @@ The first six must pass; the `--allow-unsupported` line must succeed with no
 effect; the self-test and gate must be green; the last line must be empty. The
 `Rust sample` CI job must be green with only the new `with:` values, and the C#,
 Java, and mock jobs unchanged. A deliberate
-`--replay --allow-unsupported --queries --case customer_types --case longvarchar_200kb` run is expected
+`--replay --allow-unsupported --queries --case customer_types --case longvarchar_20kb` run is expected
 non-zero and is not acceptance (C1).
 
 ## Conflicts / pending
@@ -540,7 +540,7 @@ non-zero and is not acceptance (C1).
   `SQLFetch` without a cursor, so the 794-scenario wave cannot be green.
 - Disposition (architect decision, checkpointed): the function-replay tier is
   **not** a starter gate. The starter gate is lifecycle plus
-  `--queries --case customer_types --case longvarchar_200kb`; the full `--replay` wave stays the mock
+  `--queries --case customer_types --case longvarchar_20kb`; the full `--replay` wave stays the mock
   and Java obligation. This follows §1 (the SDK obligation is tested against
   the mock) and §8's "no longer implies that every sample implements every
   function". No baseline, `PENDING_REPLAY`, or attribution change is made.
@@ -587,7 +587,7 @@ non-zero and is not acceptance (C1).
   `prepare_execute_valid_select`/`exec_direct_valid_select` (`HYC00`;
   host-pre-round-trip calls never skip, #530).
 - Decision: `grpc_query_tier_matches_the_captured_baselines` selects
-  `customer_types` and `longvarchar_200kb` and asserts two passing outcomes.
+  `customer_types` and `longvarchar_20kb` and asserts two passing outcomes.
   `grpc_function_replay_runs_against_the_server` is **rewritten** as
   `grpc_starter_transport_contract` (hello's 14 declarations; `HYC00` for a
   non-fixture `SQLExecDirect` and for `SQLTables`), not deleted, so the
@@ -598,7 +598,7 @@ non-zero and is not acceptance (C1).
   expects a query or a replay breaks. The complete, normative inventory is the
   "In-process SDK tests" table above (lifecycle query, CLI waves, `--case`
   tests, `--allow-unsupported` split, `grpc_idle_reuse.rs`, module doc). The
-  query texts are the exported `CUSTOMER_TYPES_SQL` and `LONGVARCHAR_200KB_SQL`;
+  query texts are the exported `CUSTOMER_TYPES_SQL` and `LONGVARCHAR_20KB_SQL`;
   no second literal.
 - In-process `--replay` coverage after this amendment: none. The mock-based
   `function_baseline_replay.rs` and `cli_starts_each_sidecar_once_over_grpc`

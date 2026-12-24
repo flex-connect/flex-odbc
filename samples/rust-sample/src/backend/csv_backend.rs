@@ -1,4 +1,4 @@
-//! The reduced CSV starter backend: the `customer_types` and `longvarchar_200kb`
+//! The reduced CSV starter backend: the `customer_types` and `longvarchar_20kb`
 //! fixture queries and `HYC00` for every other data operation (ADR 0015
 //! decision 6).
 
@@ -34,7 +34,7 @@ use crate::view::{ResponseFactory, ResultProjection};
 use super::customer_snapshot::{self, BaseRow, SnapshotRows};
 use super::customer_types_provider::CustomerTypesPageProvider;
 use super::held_token::HeldToken;
-use super::longvarchar_200kb_provider::LongVarchar200KbPageProvider;
+use super::longvarchar_20kb_provider::LongVarchar20KbPageProvider;
 use super::type_info::{TypeInfoPageProvider, filtered_type_info, type_info_schema};
 
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
@@ -42,13 +42,12 @@ const SQL_ATTR_ODBC_VERSION: i32 = 200;
 /// The all-types fixture query the starter implements.
 pub const CUSTOMER_TYPES_SQL: &str = "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id";
 
-/// The 200 KB LONGVARCHAR fixture query, folded by `QueryNormalizer`.
-pub const LONGVARCHAR_200KB_SQL: &str =
-    "select cast(repeat(cast('a' as varchar(max)), 200000) as text) as long_text";
+/// The 20 KB LONGVARCHAR fixture query, folded by `QueryNormalizer`.
+pub const LONGVARCHAR_20KB_SQL: &str = "select long_text from longvarchar_fixture";
 
 /// The diagnostic every unimplemented data operation carries.
 const STARTER_GAP: &str =
-    "the Rust starter sample implements only the customer_types and longvarchar_200kb queries";
+    "the Rust starter sample implements only the customer_types and longvarchar_20kb queries";
 
 /// A CSV-backed starter backend with an in-memory connection table.
 #[derive(Debug)]
@@ -149,8 +148,8 @@ fn customer_types_schema() -> ResultSchema {
     ])
 }
 
-/// The `longvarchar_200kb` query's one ordered column.
-fn longvarchar_200kb_schema() -> ResultSchema {
+/// The `longvarchar_20kb` query's one ordered column.
+fn longvarchar_20kb_schema() -> ResultSchema {
     ResultSchema::new(vec![ColumnSpec::new(
         "long_text",
         -1,
@@ -166,9 +165,9 @@ fn is_customer_types(query: &str) -> bool {
     QueryNormalizer::normalize(query) == CUSTOMER_TYPES_SQL
 }
 
-/// Whether the text names the 200 KB LONGVARCHAR fixture query.
-fn is_longvarchar_200kb(query: &str) -> bool {
-    QueryNormalizer::normalize(query) == LONGVARCHAR_200KB_SQL
+/// Whether the text names the 20 KB LONGVARCHAR fixture query.
+fn is_longvarchar_20kb(query: &str) -> bool {
+    QueryNormalizer::normalize(query) == LONGVARCHAR_20KB_SQL
 }
 
 /// Validate a received `AuthMaterial` exactly as the wire-shape rules do.
@@ -704,10 +703,10 @@ impl CsvBackend {
                     None,
                 )
             }
-        } else if is_longvarchar_200kb(&request.query) {
+        } else if is_longvarchar_20kb(&request.query) {
             (
-                longvarchar_200kb_schema(),
-                Box::new(LongVarchar200KbPageProvider::new()),
+                longvarchar_20kb_schema(),
+                Box::new(LongVarchar20KbPageProvider::new()),
                 None,
             )
         } else {
@@ -856,7 +855,7 @@ mod tests {
         TypeInfoBackend,
     };
 
-    use super::{CUSTOMER_TYPES_SQL, CsvBackend, LONGVARCHAR_200KB_SQL, SQL_ATTR_ODBC_VERSION};
+    use super::{CUSTOMER_TYPES_SQL, CsvBackend, LONGVARCHAR_20KB_SQL, SQL_ATTR_ODBC_VERSION};
     use crate::model::{
         CancelCheck, CancelFlag, Customer, Decimal, PageProvider, SampleData, Timestamp,
     };
@@ -1093,13 +1092,12 @@ mod tests {
     }
 
     #[test]
-    fn longvarchar_200kb_result_matches_the_query_baseline() {
+    fn longvarchar_20kb_result_matches_the_query_baseline() {
         let (mut backend, id) = connected();
-        // The host sends the normalized text with REPEAT in upper case; the
-        // sample's fold matches it to the lowercase catalog key.
-        let host_sql =
-            "select cast(REPEAT(cast('a' as varchar(max)), 200000) as text) as long_text";
-        for (statement, text) in [(1, LONGVARCHAR_200KB_SQL), (2, host_sql)] {
+        // The host sends the normalized text; the sample's fold matches it to
+        // the catalog key.
+        let host_sql = "select long_text from longvarchar_fixture";
+        for (statement, text) in [(1, LONGVARCHAR_20KB_SQL), (2, host_sql)] {
             let reply = run_exec_direct(&mut backend, direct(id, statement, text));
             assert!(reply.success, "{}", reply.error_message);
 
@@ -1123,7 +1121,7 @@ mod tests {
             let cells = &first.rows[0].cells;
             assert_eq!(cells.len(), 1);
             let text = text_cell(&cells[0]);
-            assert_eq!(text.len(), 200_000);
+            assert_eq!(text.len(), 20_000);
             assert!(text.bytes().all(|byte| byte == b'a'));
 
             let exhausted = run_fetch(&mut backend, fetch_request(id, statement))
@@ -1135,9 +1133,9 @@ mod tests {
     }
 
     #[test]
-    fn longvarchar_200kb_provider_handles_cancel_and_empty_pages() {
-        use super::super::longvarchar_200kb_provider::LongVarchar200KbPageProvider;
-        let mut provider = LongVarchar200KbPageProvider::new();
+    fn longvarchar_20kb_provider_handles_cancel_and_empty_pages() {
+        use super::super::longvarchar_20kb_provider::LongVarchar20KbPageProvider;
+        let mut provider = LongVarchar20KbPageProvider::new();
         assert_eq!(provider.row_count(), Some(1));
 
         // A cancel observed before the row is built returns None.
@@ -1157,20 +1155,20 @@ mod tests {
         assert!(zero_size.rows.is_empty());
         assert!(!zero_size.has_more);
 
-        // The first page carries the one 200,000-byte cell.
+        // The first page carries the one 20,000-byte cell.
         let first = provider.fetch_page(0, 2, &never).expect("not cancelled");
         assert_eq!(first.rows.len(), 1);
         assert!(!first.has_more);
     }
 
     #[test]
-    fn longvarchar_200kb_static_cursor_and_prepare() {
+    fn longvarchar_20kb_static_cursor_and_prepare() {
         let (mut backend, id) = connected();
         let reply = run_exec_direct(
             &mut backend,
             ExecDirectRequest {
                 static_cursor: true,
-                ..direct(id, 1, LONGVARCHAR_200KB_SQL)
+                ..direct(id, 1, LONGVARCHAR_20KB_SQL)
             },
         );
         assert!(reply.success, "{}", reply.error_message);
@@ -1180,7 +1178,7 @@ mod tests {
         assert_eq!(page.rows.len(), 1);
         assert!(!page.has_more);
 
-        assert!(run_prepare(&mut backend, prepare_request(id, 2, LONGVARCHAR_200KB_SQL)).success);
+        assert!(run_prepare(&mut backend, prepare_request(id, 2, LONGVARCHAR_20KB_SQL)).success);
         let described = run_describe_param(&mut backend, describe_request(id, 2, 1));
         assert!(!described.success);
         assert_eq!(described.sql_state, "07009");

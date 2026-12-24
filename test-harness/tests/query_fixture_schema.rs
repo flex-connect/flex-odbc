@@ -117,7 +117,7 @@ fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
             "customer_lookup_by_id",
             "customer_types",
             "empty_result",
-            "longvarchar_200kb",
+            "longvarchar_20kb",
             "many_rows",
             "order_types",
             "scalar_edge_values",
@@ -229,9 +229,9 @@ fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
     let accented = wide.expected[0][1].as_deref().expect("accented text");
     assert!(!accented.is_ascii(), "wide_text needs a non-ASCII value");
 
-    // longvarchar_200kb: one 200,000-byte SQL_LONGVARCHAR row read as char,
+    // longvarchar_20kb: one 20,000-byte SQL_LONGVARCHAR row read as char,
     // forcing 01004 part reads across the 256-byte buffer.
-    let long = by_name("longvarchar_200kb");
+    let long = by_name("longvarchar_20kb");
     assert_eq!(long.read_as, ReadMode::Char);
     assert_eq!(long.exec_as, ExecMode::Char);
     assert_eq!(long.columns.len(), 1);
@@ -248,10 +248,10 @@ fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
     assert_eq!(long.expected.len(), 1);
     assert_eq!(long.expected[0].len(), 1);
     let long_value = long.expected[0][0].as_deref().expect("long value");
-    assert_eq!(long_value.len(), 200_000);
+    assert_eq!(long_value.len(), 20_000);
     assert!(
         long_value.bytes().all(|byte| byte == b'a'),
-        "longvarchar_200kb row must be 200,000 ASCII 'a' bytes"
+        "longvarchar_20kb row must be 20,000 ASCII 'a' bytes"
     );
 
     // unicode_wchar: SQL_C_WCHAR read of accented and emoji text.

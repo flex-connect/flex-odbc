@@ -884,7 +884,7 @@ layers as the Rust sample:
   `Data/` are protobuf-free; `View/` projects onto `Result`/`Page` and builds
   responses; `Backend/ISidecarBackend.cs` is the implementer surface, and
   `Backend/CsvBackend.cs` is the reduced CSV starter (two fixture queries,
-  `customer_types` and `longvarchar_200kb`, `HYC00` elsewhere, with the retained `prepare`/`describe_param`
+  `customer_types` and `longvarchar_20kb`, `HYC00` elsewhere, with the retained `prepare`/`describe_param`
   marker scan in `Model/MarkerScan.cs`); `Controller/RequestRouter.cs` owns
   envelope routing and the per-domain handlers, and `Server/Grpc*.cs` is the
   gRPC server loop, service, and session surface. There is no `OdbcBackend` and
@@ -958,7 +958,7 @@ each build only their own sidecar, and run the downloaded harness in DLL mode
 against one `--sidecar` command through `scripts/sample-conformance.ps1`. A
 no-tier invocation is now the unified run, so every sample selects its tiers
 explicitly: the Rust and C# starters run `--queries --case customer_types
---case longvarchar_200kb` (no function-replay wave, ADR 0015), and the Java sample keeps the strict
+--case longvarchar_20kb` (no function-replay wave, ADR 0015), and the Java sample keeps the strict
 `--replay --queries --parameters` tiers. The lifecycle is step 0 of each run.
 All three jobs run on Windows. `tests/` itself stays SDK-only (mock sidecar).
 
@@ -1142,7 +1142,7 @@ $env:FLEX_ODBC_CONFORMANCE_SIDECARS = @(
 ) -join "`n"
 # The reduced Rust starter (ADR 0015) runs the lifecycle plus its fixture query cases.
 cargo run -p flex-odbc-test-harness -- --library --queries --case customer_types `
-  --case longvarchar_200kb --sidecar "target\debug\rust-sidecar.exe"
+  --case longvarchar_20kb --sidecar "target\debug\rust-sidecar.exe"
 # The Java sample runs the strict tiers; a no-tier invocation is the unified run.
 cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --replay --queries --parameters `
   --sidecar "java -jar samples\java-sample\target\java-sidecar.jar"

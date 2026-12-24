@@ -89,12 +89,15 @@ internal static class QueryBaselines
 
         IntPtr environment = IntPtr.Zero;
         IntPtr connection = IntPtr.Zero;
+        bool fixtureCreated = false;
         try
         {
             environment = AllocHandle(Odbc.SQL_HANDLE_ENV, IntPtr.Zero, "SQLAllocHandle(ENV)");
             SetEnvAttr(environment);
             connection = AllocHandle(Odbc.SQL_HANDLE_DBC, environment, "SQLAllocHandle(DBC)");
             Connect(connection, connectionString);
+            CreateQueryFixtures(connection);
+            fixtureCreated = true;
 
             List<QueryCaseRecord> cases = new();
             foreach (string file in files)
@@ -139,12 +142,82 @@ internal static class QueryBaselines
         {
             if (connection != IntPtr.Zero)
             {
+                if (fixtureCreated)
+                {
+                    try
+                    {
+                        DropQueryFixtures(connection);
+                    }
+                    catch (Exception error)
+                    {
+                        Console.Error.WriteLine(
+                            $"warning: could not drop dbo.longvarchar_fixture: {error.Message}");
+                    }
+                }
                 Odbc.SQLDisconnect(connection);
                 Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_DBC, connection);
             }
             if (environment != IntPtr.Zero)
             {
                 Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_ENV, environment);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Create the query-tier fixture table the longvarchar case reads. The
+    /// table exists only for the query capture and is dropped afterwards, so
+    /// the function catalog captures never see it. SQL Server reports
+    /// <c>SQL_LONGVARCHAR</c> only for a <c>text</c> column; the query text
+    /// itself stays portable ANSI SQL.
+    /// </summary>
+    private static void CreateQueryFixtures(IntPtr connection)
+    {
+        IntPtr statement = IntPtr.Zero;
+        try
+        {
+            statement = AllocHandle(
+                Odbc.SQL_HANDLE_STMT,
+                connection,
+                "SQLAllocHandle(STMT)");
+            ExecDirect(
+                statement,
+                """
+                IF OBJECT_ID(N'dbo.longvarchar_fixture', N'U') IS NOT NULL DROP TABLE dbo.longvarchar_fixture;
+                CREATE TABLE dbo.longvarchar_fixture (long_text text NULL);
+                INSERT INTO dbo.longvarchar_fixture (long_text)
+                    VALUES (CAST(REPLICATE(CAST('a' AS varchar(max)), 20000) AS text));
+                """,
+                wide: false);
+        }
+        finally
+        {
+            if (statement != IntPtr.Zero)
+            {
+                Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_STMT, statement);
+            }
+        }
+    }
+
+    private static void DropQueryFixtures(IntPtr connection)
+    {
+        IntPtr statement = IntPtr.Zero;
+        try
+        {
+            statement = AllocHandle(
+                Odbc.SQL_HANDLE_STMT,
+                connection,
+                "SQLAllocHandle(STMT)");
+            ExecDirect(
+                statement,
+                "IF OBJECT_ID(N'dbo.longvarchar_fixture', N'U') IS NOT NULL DROP TABLE dbo.longvarchar_fixture;",
+                wide: false);
+        }
+        finally
+        {
+            if (statement != IntPtr.Zero)
+            {
+                Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_STMT, statement);
             }
         }
     }

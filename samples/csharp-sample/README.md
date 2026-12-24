@@ -5,10 +5,10 @@ protocol version 1 over the unary `Sidecar.Call` gRPC method on a TLS
 listener. The host opens one channel per ODBC environment and creates one
 application session per accepted channel. This is the reduced CSV starter
 (ADR 0015): it answers two fixture queries, `customer_types` and
-`longvarchar_200kb`; every other data operation, catalog request, forwarded
+`longvarchar_20kb`; every other data operation, catalog request, forwarded
 attribute, and `SQLSetPos` is `SQL_ERROR`/`HYC00` with a diagnostic (never
 `IM001`). The catalog has two keys, the host normalizer's ANSI output for
-`customer_types` and `longvarchar_200kb`; the host normalizes unconditionally
+`customer_types` and `longvarchar_20kb`; the host normalizes unconditionally
 (ADR 0017 §7), so an unnormalized T-SQL spelling misses and is `HYC00`.
 `prepare` and `describe_param` stay implemented so the harness lifecycle marker
 probe runs.
@@ -138,7 +138,7 @@ lifecycle plus its two query cases, not the function-replay wave:
 ```powershell
 $sidecar = "dotnet samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll"
 cargo run -p flex-odbc-test-harness -- --library --queries --case customer_types `
-  --case longvarchar_200kb --sidecar $sidecar
+  --case longvarchar_20kb --sidecar $sidecar
 ```
 
 ## Layers

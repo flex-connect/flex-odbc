@@ -663,7 +663,7 @@ mod tests {
         assert_eq!(wide.read_as, ReadMode::Char);
         assert_eq!(wide.exec_as, ExecMode::Wchar);
 
-        let long = by_name("longvarchar_200kb");
+        let long = by_name("longvarchar_20kb");
         assert_eq!(long.columns.len(), 1);
         assert_eq!(long.columns[0].name, "long_text");
         assert_eq!(
@@ -678,10 +678,10 @@ mod tests {
         assert_eq!(long.expected.len(), 1);
         assert_eq!(long.expected[0].len(), 1);
         let long_text = long.expected[0][0].as_deref().expect("long text");
-        assert_eq!(long_text.len(), 200_000);
+        assert_eq!(long_text.len(), 20_000);
         assert!(
             long_text.bytes().all(|byte| byte == b'a'),
-            "longvarchar_200kb row must be 200,000 ASCII 'a' bytes"
+            "longvarchar_20kb row must be 20,000 ASCII 'a' bytes"
         );
 
         for case in &cases {

@@ -5,14 +5,14 @@ mod csv_backend;
 mod customer_snapshot;
 mod customer_types_provider;
 mod held_token;
-mod longvarchar_200kb_provider;
+mod longvarchar_20kb_provider;
 mod type_info;
 
 use flex_odbc_server::{Capabilities, Router, RouterBuilder, RouterError, Shared};
 
 use crate::view::UNIMPLEMENTED_FUNCTIONS;
 
-pub use csv_backend::{CUSTOMER_TYPES_SQL, CsvBackend, LONGVARCHAR_200KB_SQL};
+pub use csv_backend::{CUSTOMER_TYPES_SQL, CsvBackend, LONGVARCHAR_20KB_SQL};
 
 /// Build the sample's capability-split router around one loaded backend.
 pub fn router(backend: CsvBackend) -> Result<Router, RouterError> {

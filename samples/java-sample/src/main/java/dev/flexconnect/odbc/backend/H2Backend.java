@@ -174,6 +174,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             createSchema(connection);
             seedCustomers(connection, data.customers());
             seedOrders(connection, data.orders());
+            seedLongVarcharFixture(connection);
             setDefaultSchema(connection);
             createAliases(connection);
         } catch (SQLException ex) {
@@ -202,6 +203,10 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 + "discount_rate DOUBLE PRECISION NOT NULL, "
                 + "quantity INTEGER NOT NULL, "
                 + "paid BOOLEAN NOT NULL)");
+            // The longvarchar_20kb query fixture reads one 20,000-byte cell
+            // from this table; the query text itself is portable ANSI.
+            statement.execute("create table dbo.longvarchar_fixture ("
+                + "long_text VARCHAR(20000) NOT NULL)");
         }
     }
 
@@ -270,6 +275,16 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 statement.addBatch();
             }
             statement.executeBatch();
+        }
+    }
+
+    /** Seed the one 20,000-byte ASCII {@code a} cell the longvarchar fixture reads. */
+    private static void seedLongVarcharFixture(java.sql.Connection connection)
+            throws SQLException {
+        String sql = "insert into dbo.longvarchar_fixture (long_text) values (?)";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, "a".repeat(20_000));
+            statement.executeUpdate();
         }
     }
 

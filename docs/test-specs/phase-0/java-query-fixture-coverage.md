@@ -4,7 +4,7 @@ The Java sample's catalog owns the descriptor of every checked-in query case,
 and its H2 backend executes the host-normalized text verbatim. This slice adds
 the five extended `test-data/expected/query-baselines.json` cases to the
 catalog and pins them with an in-process JUnit class (a sixth extended case,
-`longvarchar_200kb`, was added later by `longvarchar-200kb-fixture`):
+`longvarchar_20kb`, was added later by `longvarchar-200kb-fixture`):
 `empty_result`, `many_rows`, `scalar_edge_values`, `unicode_wchar`, and
 `wide_text`. Today `QueryCatalog.lookup` answers only the three legacy cases
 (`country_revenue`, `customer_types`, `order_types`); the five new keys fall
@@ -216,7 +216,7 @@ job). With a built jar:
 target\debug\flex-odbc-test-harness.exe --library --replay --queries --parameters `
   --case country_revenue --case customer_types --case order_types `
   --case empty_result --case many_rows --case scalar_edge_values `
-  --case unicode_wchar --case wide_text --case longvarchar_200kb `
+  --case unicode_wchar --case wide_text --case longvarchar_20kb `
   --sidecar "java -jar samples\java-sample\target\java-sidecar.jar"
 ```
 

@@ -903,6 +903,14 @@ fn ansi_profile_exec_direct_prepare_wire_text() {
         ("SELECT [col] FROM [t]", "SELECT [col] FROM [t]"),
         ("SELECT TOP 5 a FROM t", "SELECT TOP 5 a FROM t"),
         ("SELECT COUNT_BIG(*) FROM t", "SELECT COUNT_BIG(*) FROM t"),
+        // The old longvarchar_200kb capture's SQL Server spellings are not
+        // ANSI; the ansi profile must forward them unchanged so the sidecar
+        // owns the rejection (the portable longvarchar_20kb case uses a
+        // fixture table instead).
+        (
+            "select cast({fn REPEAT(cast('a' as varchar(max)), 200000)} as text) as long_text",
+            "select cast({fn REPEAT(cast('a' as varchar(max)), 200000)} as text) as long_text",
+        ),
     ];
     for (input, expected) in cases {
         exec_ansi(stmt, input);
@@ -954,6 +962,7 @@ fn ansi_profile_exec_direct_prepare_wire_text() {
         "SELECT [col] FROM [t]",
         "SELECT TOP 5 a FROM t",
         "SELECT COUNT_BIG(*) FROM t",
+        "select cast({fn REPEAT(cast('a' as varchar(max)), 200000)} as text) as long_text",
     ] {
         exec_ansi(stmt, input);
         assert_eq!(
@@ -1007,8 +1016,9 @@ fn sql_native_sql_ansi_profile() {
         "SELECT [col] FROM [t]",
         "SELECT TOP 5 a FROM t",
         "SELECT COUNT_BIG(*) FROM t",
+        "select cast({fn REPEAT(cast('a' as varchar(max)), 200000)} as text) as long_text",
     ] {
-        let (return_code, text, _) = native_sql_ansi(dbc, input, 64);
+        let (return_code, text, _) = native_sql_ansi(dbc, input, 256);
         assert_eq!(return_code, SQL_SUCCESS, "{input:?}");
         assert_eq!(text.as_deref(), Some(input), "{input:?}");
     }

@@ -10,7 +10,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend;
 
 /// <summary>
 /// The reduced CSV starter: the <c>customer_types</c> and
-/// <c>longvarchar_200kb</c> fixture queries and <c>HYC00</c> for every other
+/// <c>longvarchar_20kb</c> fixture queries and <c>HYC00</c> for every other
 /// data operation (ADR 0015 decision 6). It never answers
 /// <c>IM001</c>, the Driver Manager's classification, because this sample has
 /// no Driver Manager in front of it.
@@ -21,13 +21,12 @@ public sealed class CsvBackend : ISidecarBackend
     public const string CustomerTypesSql =
         "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id";
 
-    /// <summary>The 200 KB LONGVARCHAR fixture query, folded by QueryNormalizer.</summary>
-    public const string LongVarchar200KbSql =
-        "select cast(repeat(cast('a' as varchar(max)), 200000) as text) as long_text";
+    /// <summary>The 20 KB LONGVARCHAR fixture query, folded by QueryNormalizer.</summary>
+    public const string LongVarchar20KbSql = "select long_text from longvarchar_fixture";
 
     /// <summary>The diagnostic every unimplemented data operation carries.</summary>
     private const string StarterGap =
-        "the C# starter sample implements only the customer_types and longvarchar_200kb queries";
+        "the C# starter sample implements only the customer_types and longvarchar_20kb queries";
 
     public bool SupportsStaticCursor => true;
 
@@ -101,10 +100,10 @@ public sealed class CsvBackend : ISidecarBackend
         return QueryNormalizer.Normalize(query) == CustomerTypesSql;
     }
 
-    /// <summary>Whether the text names the 200 KB LONGVARCHAR fixture query.</summary>
-    private static bool IsLongVarchar200Kb(string query)
+    /// <summary>Whether the text names the 20 KB LONGVARCHAR fixture query.</summary>
+    private static bool IsLongVarchar20Kb(string query)
     {
-        return QueryNormalizer.Normalize(query) == LongVarchar200KbSql;
+        return QueryNormalizer.Normalize(query) == LongVarchar20KbSql;
     }
 
     /// <summary>Remove and release one statement's cursor.</summary>
@@ -425,11 +424,11 @@ public sealed class CsvBackend : ISidecarBackend
                 connectionId,
                 ResultProjection.ToResult(QueryCatalog.CustomerTypes));
         }
-        if (IsLongVarchar200Kb(query))
+        if (IsLongVarchar20Kb(query))
         {
             return ResponseFactory.SuccessWithResult(
                 connectionId,
-                ResultProjection.ToResult(QueryCatalog.LongVarchar200Kb));
+                ResultProjection.ToResult(QueryCatalog.LongVarchar20Kb));
         }
         return ResponseFactory.Success(connectionId);
     }
@@ -481,10 +480,10 @@ public sealed class CsvBackend : ISidecarBackend
             schema = QueryCatalog.CustomerTypes;
             provider = new CustomerTypesPageProvider(data);
         }
-        else if (IsLongVarchar200Kb(query))
+        else if (IsLongVarchar20Kb(query))
         {
-            schema = QueryCatalog.LongVarchar200Kb;
-            provider = new LongVarchar200KbPageProvider();
+            schema = QueryCatalog.LongVarchar20Kb;
+            provider = new LongVarchar20KbPageProvider();
         }
         else
         {

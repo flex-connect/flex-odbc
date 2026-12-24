@@ -328,9 +328,10 @@ query lives in the data, not in code.
 - `expected/wide_text.csv` — a 300-byte value (the 256-byte part read) and an
   accented value read as `SQL_C_CHAR`; `# execAs: wchar` runs the text through
   `SQLExecDirectW` so the N-prefixed literal survives the active code page.
-- `expected/longvarchar_200kb.csv` — one 200,000-byte `SQL_LONGVARCHAR` row
-  (type code -1, column size 2147483647), read as `SQL_C_CHAR`; forces `01004`
-  part reads across the 256-byte buffer.
+- `expected/longvarchar_20kb.csv` — one 20,000-byte `SQL_LONGVARCHAR` row
+  (type code -1, column size 2147483647) read from the `longvarchar_fixture`
+  table, read as `SQL_C_CHAR`; forces `01004` part reads across the 256-byte
+  buffer.
 - `expected/unicode_wchar.csv` — `# readAs: wchar` and `# execAs: wchar`:
   accented and emoji text executed wide and read as `SQL_C_WCHAR`.
 - `expected/many_rows.csv` — 147 ordered rows from a three-way cross join,
@@ -339,10 +340,10 @@ query lives in the data, not in code.
 
 `query_cases()` returns all ten cases (`country_revenue`,
 `customer_lookup_by_id`, `customer_types`, `order_types`, `scalar_edge_values`,
-`wide_text`, `longvarchar_200kb`, `unicode_wchar`, `many_rows`, `empty_result`;
+`wide_text`, `longvarchar_20kb`, `unicode_wchar`, `many_rows`, `empty_result`;
 the names come from each file's `# name:` line). The mock and the host tier with
 the mock run the full ten-case matrix, as does the Java sample; the reduced Rust
-and C# starters (ADR 0015) implement `customer_types` and `longvarchar_200kb`,
+and C# starters (ADR 0015) implement `customer_types` and `longvarchar_20kb`,
 and their CI waves run the query tier for those cases.
 
 ### SQL Server baselines
@@ -447,7 +448,7 @@ against the driver and asserts them with the baseline matcher:
 
 ```powershell
 cargo run -p flex-odbc-test-harness -- --library --queries --case customer_types `
-  --case longvarchar_200kb --sidecar "target\debug\rust-sidecar.exe"
+  --case longvarchar_20kb --sidecar "target\debug\rust-sidecar.exe"
 ```
 
 When a function is implemented, its scenarios move out of `PENDING_REPLAY`
@@ -457,7 +458,7 @@ against the mock in `test-harness/tests`, and unchanged against the Java sample
 here. Only the Java sample runs the function-replay wave; its default wave is
 `--strict-acceptance`. The Rust and C# samples are reduced starters (ADR 0015):
 each runs the lifecycle plus `--queries --case customer_types --case
-longvarchar_200kb` and takes no part in the function-replay wave.
+longvarchar_20kb` and takes no part in the function-replay wave.
 
 The tester workflow is in `.claude/skills/odbc-test-author/SKILL.md`; the
 `task-tester` agent follows it.

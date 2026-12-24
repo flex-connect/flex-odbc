@@ -16,8 +16,8 @@ public static class QueryCatalog
             new ColumnSpec("rating", 6, 53, 0, false),
         });
 
-    /// <summary>The <c>longvarchar_200kb</c> ordered columns.</summary>
-    public static ResultSchema LongVarchar200Kb { get; } = new(
+    /// <summary>The <c>longvarchar_20kb</c> ordered columns.</summary>
+    public static ResultSchema LongVarchar20Kb { get; } = new(
         new[]
         {
             new ColumnSpec("long_text", -1, 2_147_483_647, 0, true),

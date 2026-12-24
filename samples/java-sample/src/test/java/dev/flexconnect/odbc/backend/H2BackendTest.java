@@ -65,17 +65,22 @@ class H2BackendTest {
     }
 
     @Test
-    void loadCreatesTheSchemaAndBothTables() throws SQLException {
+    void loadCreatesTheSchemaAndFixtureTables() throws SQLException {
         H2Backend backend = H2Backend.load(TestData.dataDir());
         try (Connection connection = connect(backend)) {
             assertEquals(1, scalarLong(connection,
                 "select count(*) from information_schema.schemata"
                     + " where schema_name = 'dbo'"));
-            assertEquals(List.of("customers", "orders"), column(connection,
-                "select table_name from information_schema.tables"
-                    + " where table_schema = 'dbo' order by table_name"));
+            assertEquals(List.of("customers", "longvarchar_fixture", "orders"),
+                column(connection,
+                    "select table_name from information_schema.tables"
+                        + " where table_schema = 'dbo' order by table_name"));
             assertEquals(6, scalarLong(connection, "select count(*) from dbo.customers"));
             assertEquals(7, scalarLong(connection, "select count(*) from dbo.orders"));
+            assertEquals(1, scalarLong(connection,
+                "select count(*) from dbo.longvarchar_fixture"));
+            assertEquals(20_000, scalarLong(connection,
+                "select length(long_text) from dbo.longvarchar_fixture"));
         } finally {
             backend.close();
             backend.close();
@@ -86,9 +91,10 @@ class H2BackendTest {
     void identifiersAreFoldedToLowerCase() throws SQLException {
         H2Backend backend = H2Backend.load(TestData.dataDir());
         try (Connection connection = connect(backend)) {
-            assertEquals(List.of("customers", "orders"), column(connection,
-                "select table_name from information_schema.tables"
-                    + " where table_schema = 'dbo' order by table_name"));
+            assertEquals(List.of("customers", "longvarchar_fixture", "orders"),
+                column(connection,
+                    "select table_name from information_schema.tables"
+                        + " where table_schema = 'dbo' order by table_name"));
             assertEquals(
                 List.of("customer_id", "name", "country", "created_at",
                     "credit_limit", "active", "rating"),

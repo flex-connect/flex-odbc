@@ -49,7 +49,7 @@ $ErrorActionPreference = 'Stop'
 # (ADR 0015); the replay wave would fail on host-pre-round-trip scenarios.
 function Get-StarterQueryArgs {
     param([string[]]$Case = @())
-    $names = if ($Case.Count -gt 0) { $Case } else { @('customer_types', 'longvarchar_200kb') }
+    $names = if ($Case.Count -gt 0) { $Case } else { @('customer_types', 'longvarchar_20kb') }
     $arguments = @('--queries')
     foreach ($name in $names) { $arguments += @('--case', $name) }
     $arguments
@@ -137,14 +137,14 @@ function Invoke-SelfTest {
             # strict mock. A forwarded --replay --allow-unsupported would print
             # the strict-sidecar message, so this probe pins both the
             # query-bearing selection and the dropped replay wave.
-            $starterArgs = Get-StarterQueryArgs -Case @('customer_types', 'longvarchar_200kb')
+            $starterArgs = Get-StarterQueryArgs -Case @('customer_types', 'longvarchar_20kb')
             $exitCode = Invoke-SampleHarness -Harness $harness -Mode library -SidecarCommand $sidecar `
                 -ExtraArgs $starterArgs `
                 -RedirectStandardOutput $stdout -RedirectStandardError $stderr
             $output = (@(Get-Content -LiteralPath $stdout -ErrorAction SilentlyContinue) +
                        @(Get-Content -LiteralPath $stderr -ErrorAction SilentlyContinue)) -join "`n"
             if (($exitCode -ne 0) -or -not $output.Contains('PASS  customer_types') -or
-                -not $output.Contains('PASS  longvarchar_200kb') -or
+                -not $output.Contains('PASS  longvarchar_20kb') -or
                 $output.Contains('declares no unimplemented functions')) {
                 Write-Output 'self-test starter-mode: the query-only starter path did not run cleanly'
                 Write-Output ("  exit {0}: {1}" -f $exitCode, $output)

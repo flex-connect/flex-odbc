@@ -473,8 +473,8 @@ function Invoke-HarnessMatrix {
     # The reduced Rust and C# starters have no function-replay wave (ADR 0015):
     # their jobs run the query tier only, selecting the caller's cases or the
     # starter's implemented cases.
-    $rustCaseArgs = if ($Case.Count -gt 0) { $caseArgs } else { @('--case', 'customer_types', '--case', 'longvarchar_200kb') }
-    $csharpCaseArgs = if ($Case.Count -gt 0) { $caseArgs } else { @('--case', 'customer_types', '--case', 'longvarchar_200kb') }
+    $rustCaseArgs = if ($Case.Count -gt 0) { $caseArgs } else { @('--case', 'customer_types', '--case', 'longvarchar_20kb') }
+    $csharpCaseArgs = if ($Case.Count -gt 0) { $caseArgs } else { @('--case', 'customer_types', '--case', 'longvarchar_20kb') }
 
     # With no case selected, the Java sample's catalog covers the full extended
     # query fixture and runs the strict unified acceptance bar; a -Case
@@ -727,7 +727,7 @@ try {
             # invocation with no tier flag is now the unified run.
             $starterCaseArgs = @()
             foreach ($name in $Case) { $starterCaseArgs += @('--case', $name) }
-            if ($Case.Count -eq 0) { $starterCaseArgs = @('--case', 'customer_types', '--case', 'longvarchar_200kb') }
+            if ($Case.Count -eq 0) { $starterCaseArgs = @('--case', 'customer_types', '--case', 'longvarchar_20kb') }
             $exitCode = Invoke-SampleHarness -Harness $Harness -Mode library `
                 -SidecarCommand (New-SidecarCommandLine -Prefix '' -Path $Sidecar) `
                 -ExtraArgs (@('--queries') + $starterCaseArgs)
@@ -777,8 +777,8 @@ try {
             # with one, and --case rides every query-bearing invocation.
             $sequentialCaseArgs = @()
             foreach ($name in $Case) { $sequentialCaseArgs += @('--case', $name) }
-            $rustCaseArgs = if ($Case.Count -gt 0) { $sequentialCaseArgs } else { @('--case', 'customer_types', '--case', 'longvarchar_200kb') }
-            $csharpCaseArgs = if ($Case.Count -gt 0) { $sequentialCaseArgs } else { @('--case', 'customer_types', '--case', 'longvarchar_200kb') }
+            $rustCaseArgs = if ($Case.Count -gt 0) { $sequentialCaseArgs } else { @('--case', 'customer_types', '--case', 'longvarchar_20kb') }
+            $csharpCaseArgs = if ($Case.Count -gt 0) { $sequentialCaseArgs } else { @('--case', 'customer_types', '--case', 'longvarchar_20kb') }
             # The Java sample's catalog covers the full extended query fixture;
             # with no case named it runs the strict unified acceptance bar.
             $javaExtra = if ($Case.Count -gt 0) {
@@ -838,7 +838,7 @@ try {
                 throw "Harness (DLL, in-process) query tier failed with exit code $LASTEXITCODE"
             }
 
-            $inProcessExtra = @('--library', '--queries', '--case', 'customer_types', '--case', 'longvarchar_200kb')
+            $inProcessExtra = @('--library', '--queries', '--case', 'customer_types', '--case', 'longvarchar_20kb')
             cargo run -q -p flex-odbc-test-harness -- @inProcessExtra
             if ($LASTEXITCODE -ne 0) {
                 throw "In-process query tier failed with exit code $LASTEXITCODE"

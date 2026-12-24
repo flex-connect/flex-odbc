@@ -228,19 +228,18 @@ public class CsvBackendTests
     }
 
     /// <summary>
-    /// The captured <c>longvarchar_200kb</c> baseline: one LONGVARCHAR column
-    /// and one 200,000-byte row.
+    /// The captured <c>longvarchar_20kb</c> baseline: one LONGVARCHAR column
+    /// and one 20,000-byte row.
     /// </summary>
     [Fact]
-    public void LongVarchar200KbResultMatchesTheQueryBaseline()
+    public void LongVarchar20KbResultMatchesTheQueryBaseline()
     {
         (CsvBackend backend, ulong connectionId) = Connected();
 
-        string hostSql =
-            "select cast(REPEAT(cast('a' as varchar(max)), 200000) as text) as long_text";
+        string hostSql = "select long_text from longvarchar_fixture";
         foreach ((ulong statement, string text) in new[]
                  {
-                     (1UL, CsvBackend.LongVarchar200KbSql),
+                     (1UL, CsvBackend.LongVarchar20KbSql),
                      (2UL, hostSql),
                  })
         {
@@ -262,7 +261,7 @@ public class CsvBackendTests
             Page first = response.Page!;
             Row row = Assert.Single(first.Rows);
             Assert.Single(row.Cells);
-            Assert.Equal(200_000, row.Cells[0].Value.Text.Length);
+            Assert.Equal(20_000, row.Cells[0].Value.Text.Length);
             Assert.All(row.Cells[0].Value.Text, character => Assert.Equal('a', character));
 
             Page exhausted = backend.Fetch(connectionId, statement, 0).Page!;
@@ -272,9 +271,9 @@ public class CsvBackendTests
     }
 
     [Fact]
-    public void LongVarchar200KbProviderHandlesCancelAndEmptyPages()
+    public void LongVarchar20KbProviderHandlesCancelAndEmptyPages()
     {
-        var provider = new LongVarchar200KbPageProvider();
+        var provider = new LongVarchar20KbPageProvider();
         Assert.Equal(1, provider.RowCount);
 
         // A cancel observed before the row is built returns null.
@@ -291,11 +290,11 @@ public class CsvBackendTests
         Assert.Empty(zeroSize.Rows);
         Assert.False(zeroSize.HasMore);
 
-        // The first page carries the one 200,000-byte cell.
+        // The first page carries the one 20,000-byte cell.
         DataPage first = provider.FetchPage(0, 2, NeverCancelToken.Instance)!;
         DataRow row = Assert.Single(first.Rows);
         DataCell.TextCell cell = Assert.IsType<DataCell.TextCell>(Assert.Single(row.Cells));
-        Assert.Equal(200_000, cell.Value.Length);
+        Assert.Equal(20_000, cell.Value.Length);
         Assert.False(first.HasMore);
 
         // Row(1) is the long row; Row(2) is past the end.
@@ -304,14 +303,14 @@ public class CsvBackendTests
     }
 
     [Fact]
-    public void PrepareReturnsLongVarchar200KbMetadata()
+    public void PrepareReturnsLongVarchar20KbMetadata()
     {
         (CsvBackend backend, ulong connectionId) = Connected();
 
         OperationResponse response = backend.Prepare(
             connectionId,
             1,
-            CsvBackend.LongVarchar200KbSql);
+            CsvBackend.LongVarchar20KbSql);
 
         Assert.True(response.Success, response.ErrorMessage);
         Column column = Assert.Single(response.Result.Columns);
