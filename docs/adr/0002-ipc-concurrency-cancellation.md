@@ -380,9 +380,11 @@ Documented deviations from the reference:
 - **Notification mode.** Notification mode is not implemented. The event
   attributes (`SQL_ATTR_ASYNC_STMT_EVENT`, `SQL_ATTR_ASYNC_DBC_EVENT`) are not
   host-owned and are forwarded, so the sidecar rejects them as unknown
-  (`HY092`) rather than the reference's `S1118`; `SQL_ATTR_ASYNC_DBC_FUNCTION`
-  and `SQL_ATTR_ASYNC_DBC_CONTEXT` are Driver-Manager-only and connection-level
-  and are out of scope.
+  (`HY092`) rather than the reference's `S1118`; `SQL_ATTR_ASYNC_DBC_FUNCTIONS_ENABLE`
+  is connection-level and out of scope, and
+  `SQL_ATTR_ASYNC_DBC_PCALLBACK`/`SQL_ATTR_ASYNC_DBC_PCONTEXT` and
+  `SQL_ATTR_ASYNC_STMT_PCALLBACK`/`SQL_ATTR_ASYNC_STMT_PCONTEXT` are
+  Driver-Manager-only and out of scope.
 - **Cancel diagnostics.** The reference says `SQLCancel` on an async function
   clears the canceled function's diagnostic records and posts its own; flex
   leaves the original operation's diagnostic records in place (the cancel
