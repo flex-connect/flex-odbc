@@ -168,8 +168,12 @@ message OAuth2Auth {
 ```
 
 - When `auth` is present it is authoritative: the sidecar uses it and must not
-  parse credential keys out of `connection_string`. When absent, the sidecar
-  keeps the legacy parse.
+  parse credential keys out of `connection_string`. Structured authentication
+  is mandatory: there is no legacy connection-string credential path. `auth` is
+  absent only for the UID-only/anonymous carve-out (no secret) or when a
+  sidecar lacks `supports_auth_material` (material families then fail `IM001`
+  before `connect`); the sidecar never parses a credential key out of the
+  string.
 - Exactly one `kind` is set. A missing kind, an empty required field, or a
   `token_type` other than `Bearer` (case-insensitive) is a protocol error
   (`SQL_ERROR`/`HY000`). Required non-empty fields are `Basic.user`,
@@ -184,7 +188,8 @@ message OAuth2Auth {
   configuration (the provider `default_scope` or the token response's scope,
   and the effective issuer); there is no connection-string `OAuth2Scope` or
   `OAuth2Issuer` key.
-- The connection string is still forwarded unchanged and is never logged.
+- The connection string is forwarded redacted by `wire_connection_string` (all
+  seven secret keys dropped) and is never logged.
 
 ### 4. Auth-config exchange and capability negotiation (ADR 0009 §4)
 
@@ -211,11 +216,15 @@ message HelloResponse {
 - The OAuth2 family requires **both** bits: a sidecar that does not advertise
   `supports_auth_config` (including a material-only sidecar) is `IM001` for
   any OAuth2 family, even with a literal `OAuth2AccessToken`.
-- A sidecar with neither bit keeps the legacy path; an inferred bearer,
-  API-key, or OAuth2 family then fails `IM001`. Basic, UID-only, and anonymous
-  remain available through the connection string.
-- `AuthConfigRequest` carries `connection_id` and the raw connection string;
-  it carries no secret field and must not be logged.
+- A sidecar with neither bit has no legacy path: an inferred Basic, bearer,
+  API-key, OAuth2, integrated, or certificate family fails `IM001` before
+  `auth_config` or `connect`, so no credential-bearing frame is sent (Decision
+  8's `IM001` reuse). Only the UID-only and anonymous carve-out still
+  connects: neither carries a secret, `auth` is omitted, and `UID` stays in the
+  redacted string.
+- `AuthConfigRequest` carries `connection_id` and the redacted connection
+  string (`wire_connection_string`, all seven secret keys dropped); it carries
+  no secret field and must not be logged.
 
 ```proto
 message AuthConfigRequest {
@@ -391,8 +400,11 @@ Provider authority and merge rules:
 - Diagnostics name the key and never the value. A sidecar-owned OAuth2 key
   diagnostic names the key and says the sidecar owns OAuth2 provider
   configuration; it never echoes the supplied value.
-- The connection string is forwarded unchanged and never logged; no wire trace
-  may print it.
+- The connection string is forwarded redacted (`wire_connection_string` drops
+  all seven secret keys unconditionally at `auth_config` and `connect`) and is
+  never logged; no wire trace may print it. `browse_wire_connection_string`
+  keeps only the four OAuth2/certificate drop for the `browse_connect` residual
+  (`DEF-2026-12-24-browse-connect-pwd-residual`).
 - `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` never
   appear in diagnostics, trace output, `Debug`, any recorded or logged HTTP
   body, or the `SQLDriverConnect` output string.
@@ -426,7 +438,8 @@ Provider authority and merge rules:
 
 Implement the modes in the `README.md` shared contract in
 `test-harness/src/bin/mock_sidecar.rs`, following its existing single-mode
-fault-injection pattern. The default `ok` mode advertises neither auth bit.
+fault-injection pattern. The default `ok` mode advertises
+`supports_auth_material` only (no `supports_auth_config`).
 
 The mock's `auth_config` reply carries an `OAuth2Provider` message iff at least
 one `MOCK_SIDECAR_AUTH_OAUTH2_*` environment variable is set; with none set the
@@ -453,10 +466,12 @@ Sample routing defaults (all three CSV samples). Hello advertises
 `AnonymousAuth` and `BasicAuth`; any other received kind is rejected with
 `28000`. The samples validate a received `AuthMaterial` exactly as the mock
 does (exactly one kind, non-empty required fields, `Bearer` `token_type`
-case-insensitively) and reject a malformed one with `HY000`. When `auth` is
-absent, the sample keeps its legacy connection-string parse and its existing
-empty-string (`08001`) and `DSN=FAIL` (`28000`) checks. No sample logs the
-connection string or the material.
+case-insensitively) and reject a malformed one with `HY000`. Structured
+authentication is mandatory: when `auth` is absent the samples still parse the
+connection string for the UID-only/anonymous carve-out (no credential), while
+the host never sends Basic without `supports_auth_material` and returns
+`IM001` before `connect`; the existing empty-string (`08001`) and `DSN=FAIL`
+(`28000`) checks remain. No sample logs the connection string or the material.
 
 Files to change: `samples/rust-sample/src/controller/mod.rs`,
 `samples/rust-sample/src/view/response_factory.rs`,
@@ -521,7 +536,7 @@ Capability and merge (new `sdk/src/odbc/auth.rs`):
 | `auth_config_is_requested_only_when_advertised` | Both bits send `auth_config`; a config-only or material-only sidecar sends none. |
 | `connect_auth_is_sent_only_when_advertised` | `supports_auth_material=true` sets `auth`; false omits it. |
 | `material_bit_alone_permits_connect_auth_and_config_alone_is_ignored` | A material-only sidecar receives `auth` and no `auth_config`; a config-only sidecar receives neither. |
-| `sidecar_with_neither_bit_keeps_the_legacy_path` | Bearer/API-key/OAuth2 inferred is `IM001` (OAuth2 even with a literal `OAuth2AccessToken`); Basic/UID-only/anonymous stay available. |
+| `sidecar_with_neither_bit_makes_material_families_im001` | Basic, bearer, API-key, OAuth2, integrated, and certificate inferred are `IM001` before `auth_config`/`connect` (OAuth2 even with a literal `OAuth2AccessToken`); only the UID-only/anonymous carve-out stays available (no `auth`). |
 | `oauth2_requires_both_auth_capability_bits` | A material-only sidecar (no `supports_auth_config`) is `IM001` for any OAuth2 family, including a literal `OAuth2AccessToken`; no `auth_config` is sent. |
 | `empty_methods_list_means_no_auth_configuration` | For non-OAuth2 families the host uses its own inference; an OAuth2 selection with empty `methods` is `IM001`. |
 | `oauth2_selection_requires_a_provider_message` | An OAuth2 selection whose reply has no `OAuth2Provider` message is `IM001`. |
@@ -531,7 +546,7 @@ Capability and merge (new `sdk/src/odbc/auth.rs`):
 | `sidecar_provider_never_carries_a_secret` | The provider reply has no client secret, refresh token, or access token; the host takes none from it. |
 | `sidecar_required_anonymous_is_selected_when_no_family_key_is_present` | No application family + `required = ANONYMOUS` selects anonymous. |
 | `sidecar_required_family_without_a_material_source_is_im001` | No application family and `required = BASIC`, `UID_ONLY`, `BEARER`, or `API_KEY` is `IM001`; only `ANONYMOUS` and `OAUTH2` (with provider metadata) are satisfiable. |
-| `auth_config_request_carries_connection_id_and_raw_string_with_no_secret` | The request has only `connection_id` and the raw string. |
+| `auth_config_request_carries_connection_id_and_raw_string_with_no_secret` | The request has only `connection_id` and the redacted string (`wire_connection_string`, all seven secret keys dropped). |
 | `provider_default_flow_defaults_to_authorization_code` | `default_flow = UNSPECIFIED` selects authorization code. |
 | `provider_default_flow_selects_each_flow` | `default_flow` selects authorization_code, client_credentials, or device_code. |
 | `unknown_provider_flow_enum_is_im001` | An unknown `default_flow` enum value is `IM001`. |
@@ -573,7 +588,7 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `auth_config_success_false_reports_its_sqlstate_via_diag_rec` | Mock `auth-config-fail`: `SQL_ERROR` with the reply's state. |
 | `auth_config_expiry_reports_hyt00_via_diag_rec` | Mock `auth-config-hang` past `SQL_ATTR_LOGIN_TIMEOUT`: `SQL_ERROR`/`HYT00`. |
 | `malformed_auth_config_reply_reports_hy000_via_diag_rec` | Mock `auth-config-malformed`: `SQL_ERROR`/`HY000`. |
-| `legacy_sidecar_still_connects_with_uid_pwd` | Mock `auth-none`; UID/PWD connects through the legacy path. |
+| `legacy_sidecar_still_connects_with_uid_pwd` | Flipped (name retained): mock `auth-none`; `SQLConnect` with UID/PWD is `SQL_ERROR`/`IM001`; the report has no `request connect`. |
 | `out_connection_string_redacts_oauth2_secrets_via_dll` | `SQLDriverConnect` with the three OAuth2 secrets returns an output string with each replaced by `***`. |
 | `sidecar_owned_oauth2_key_reports_im001_via_diag_rec` | A representative sidecar-owned key (for example `OAuth2DiscoveryUrl`) is `SQL_ERROR`/`IM001` naming the key and sidecar ownership, with no `auth_config` or `connect`. |
 | `material_only_sidecar_oauth2_reports_im001_via_diag_rec` | Mock `auth-material-only` + OAuth2 (including literal `OAuth2AccessToken`): `SQL_ERROR`/`IM001`. |
@@ -588,12 +603,14 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `hello_capability_bits_are_read_from_the_sidecar` | Each mock auth mode exposes the expected bits. |
 | `auth_config_is_exchanged_once_before_connect` | The report shows one `auth_config` before `connect`. |
 | `connect_carries_the_inferred_family_authoritatively` | Mock `auth-both` + UID/PWD reports `auth basic` and connects. |
-| `auth_material_suppresses_connection_string_credential_parsing` | The report records the material kind; the connection string is still forwarded unchanged. |
+| `auth_material_suppresses_connection_string_credential_parsing` | The report records the material kind; the connection string is forwarded redacted (all seven secret keys dropped). |
 | `access_token_literal_is_sent_as_bearer_material` | The report shows `auth bearer` and never the token value. |
 | `api_key_name_and_value_are_sent` | The report shows `auth api_key <name>` and never the value; no location is sent. |
 | `api_key_without_a_name_uses_the_sidecar_default` | An absent or empty `ApiKeyName` reports the sidecar's default name. |
 | `removed_keys_are_rejected_before_connect` | A removed key posts `IM001` and the report has no `request connect`. |
-| `legacy_sidecar_without_bits_uses_the_connection_string` | Mock `auth-none`; Basic connects and no `auth_config` is sent. |
+| `legacy_sidecar_without_bits_uses_the_connection_string` | Flipped (name retained): mock `auth-none`; Basic UID/PWD is `SQL_ERROR`/`IM001`; no `request auth_config` and no `request connect`. |
+| `uid_only_and_anonymous_connect_without_the_material_bit` | Mock `auth-none`; UID-only (`DSN=mock;UID=user`) and anonymous (`DSN=mock`) return `SQL_SUCCESS`; no `request auth_config`, one `request connect`, no `auth` line; the report keeps `UID` for UID-only. |
+| `unparseable_connection_string_is_redacted_and_sends_no_material` | Mock `auth-both` + record knob; both `auth_config` and `connect` lines drop `PWD`/`ApiKey`/`AccessToken` and keep the bare and non-secret segments; no `auth` line. |
 | `inferred_structured_family_without_the_material_bit_is_im001` | Mock `auth-none` + bearer: `IM001` and no `connect`. |
 | `auth_config_success_false_posts_no_connect` | The report has no `request connect`. |
 | `empty_methods_list_uses_host_inference` | Mock `auth-config-empty`; UID/PWD connects Basic. |
@@ -626,7 +643,7 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | OAuth2 selection with empty `methods` or an absent `OAuth2Provider` message | `IM001` |
 | Invalid provider value: unknown `default_flow`/`client_auth`, default flow not in non-empty `flows`, unknown/`UNSPECIFIED` `flows` entry, non-https endpoint/`discovery_url`, invalid `redirect_uri` for authorization code, missing per-flow setting, `device_code` with `OAuth2ClientSecret` | `IM001` |
 | Invalid `OAuth2Provider.token_response_fields` name, reserved cross-name, or unknown expiry mode (read when `supports_auth_config`) | `IM001` |
-| Inferred bearer, API-key, or OAuth2 family with no `supports_auth_material` | `IM001` |
+| Any material family (Basic, bearer, API-key, OAuth2, integrated, certificate) with no `supports_auth_material` | `IM001` (no `auth_config` or `connect` frame; UID-only and anonymous are the carve-out and still connect) |
 | Sidecar rejects the material at connect | `28000` |
 | `AuthConfigResponse.success = false` | the reply's `sql_state` |
 | Malformed `AuthConfigResponse` (including out-of-enum `methods`/`required`) or `AuthMaterial` | `HY000` |

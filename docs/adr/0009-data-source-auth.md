@@ -13,7 +13,14 @@
   and client configuration (decisions 4-6, implemented by `3fdd0ef6`). The
   owner decision of 2026-12-24 declares the JWT bearer grant, token exchange,
   DPoP/token binding, and OAuth2 over mutual TLS explicitly not supported and
-  won't-do. The
+  won't-do. The owner decision of 2026-12-24 also makes structured
+  authentication mandatory: decisions 3, 4, and 9 drop the legacy
+  connection-string credential fallback and make the redaction unconditional,
+  with the matching decision 8 SQLSTATE row and the Alternatives/Consequences
+  compatibility sentences updated (implemented by `structured-auth-mandatory`;
+  grill notes `0009-data-source-auth-grill-notes.md`); no other decision
+  changes. The tonic `AsciiMetadataValue` Zeroize limitation is resolved by
+  the 2026-12-24 OOB fix (PR #987, commit `e74447dc`) and is not reopened. The
   remaining v1 limits are listed under [Implementation status](#implementation-status)
   and in [docs/deferred.md](../deferred.md).
 - **Date:** 2026-12-07
@@ -28,6 +35,10 @@
   independent and may be used together: a gRPC deployment can use mutual TLS
   or a bearer token between host and sidecar *and* OAuth2 between sidecar and
   data source.
+- **Amended by:** amended in place 2026-12-24 (structured authentication is
+  mandatory; decisions 3, 4, 8, and 9 and the Alternatives/Consequences
+  compatibility sentences; grill notes
+  `0009-data-source-auth-grill-notes.md`)
 - **Wire impact:** additive to protocol version 1. `ConnectRequest` gains an
   `AuthMaterial` field (`auth = 3`); the envelope gains an `auth_config`
   request/reply (`Request.auth_config = 35`, `Response.auth_config = 14`) and a
@@ -40,7 +51,13 @@
   and the `OAuth2ClientAuth` enum; no existing released field changes and no
   `PROTOCOL_VERSION` bump (the additions are gated by
   `supports_auth_config`). The unpublished `ApiKeyAuth.location` field and
-  `ApiKeyLocation` enum are removed (decision 3).
+  `ApiKeyLocation` enum are removed (decision 3). The 2026-12-24 amendment
+  adds no schema change — no proto field, request name, capability bit, or RPC
+  changes — but it changes wire content and compatibility: `PWD`, `ApiKey`,
+  and `AccessToken` no longer cross the wire in the connection string, and a
+  sidecar without `supports_auth_material` receives `IM001` for Basic instead
+  of the legacy string.
+- **Grill:** required — [notes](0009-data-source-auth-grill-notes.md)
 
 ## Context
 
@@ -198,9 +215,18 @@ attributes:
 
 `ConnectRequest` gains an optional `auth` field. When present it is
 **authoritative**: the sidecar uses it for the connection and must not parse
-credential keys out of `connection_string`. When absent, the sidecar keeps
-the legacy behavior of parsing the connection string, so an older host and a
-newer sidecar still interoperate.
+secret credential keys out of `connection_string`. Structured authentication
+is mandatory (owner decision 2026-12-24): all sidecars are ours and speak the
+secured gRPC protocol, so there is no legacy connection-string credential
+fallback. When `auth` is absent the sidecar must not parse secret credential
+keys out of `connection_string`; the host sends `auth` for every family that
+carries a secret or exchange and fails `IM001` before `auth_config` or
+`connect` when the sidecar does not advertise `supports_auth_material`
+(decision 4). A `UID`-only connect carries no secret: it sends `UidOnlyAuth`
+when the bit is advertised and otherwise the sidecar may read `UID` from the
+redacted connection string; an anonymous connect carries no credential. The
+connection string still crosses the wire for non-secret keys (DSN, server,
+database, and the like), redacted per decision 9.
 
 ```proto
 message ConnectRequest {
@@ -275,14 +301,22 @@ message HelloResponse {
 
 - The host sends `auth_config` only when the sidecar advertises
   `supports_auth_config`, and sends `ConnectRequest.auth` only when it
-  advertises `supports_auth_material`. Structured auth requires both bits;
-  `supports_auth_config` without `supports_auth_material` is ignored. The
-  OAuth2 family requires **both** bits: a sidecar that does not advertise
-  `supports_auth_config` (including one that advertises only
-  `supports_auth_material`) is `IM001` for any OAuth2 family, even with a
-  literal `OAuth2AccessToken`. A sidecar with neither keeps the legacy
-  connection-string path; an inferred bearer, API-key, or OAuth2 family then
-  fails with `IM001` (the sidecar cannot receive it).
+  advertises `supports_auth_material`. The full structured path (`auth_config`,
+  then `auth`) requires both bits; `ConnectRequest.auth` is gated by
+  `supports_auth_material` alone, and `supports_auth_config` without
+  `supports_auth_material` is ignored. The OAuth2 family requires **both**
+  bits: a sidecar that does not advertise `supports_auth_config` (including
+  one that advertises only `supports_auth_material`) is `IM001` for any OAuth2
+  family, even with a literal `OAuth2AccessToken`. There is no legacy
+  connection-string credential fallback (owner decision 2026-12-24): a
+  sidecar that does not advertise `supports_auth_material` is `IM001` before
+  `auth_config` or `connect` for every family that carries a secret or
+  exchange — Basic (`UID`/`PWD`), bearer, API key, OAuth2, integrated, and
+  certificate — and the host never sends their secret keys on the wire.
+  Integrated also requires `supports_integrated_auth` and certificate
+  `supports_certificate_auth` (ADR 0011 §4); a bit without
+  `supports_auth_material` is ignored. A `UID`-only or anonymous connect
+  carries no secret and may still send the redacted connection string.
 - `AuthConfigRequest` carries the `connection_id` and the redacted connection
   string (decision 9, **Redacted wire connection string**), the same text the
   sidecar receives on `connect`. The sidecar must not log it. The request
@@ -1053,7 +1087,7 @@ the client-credentials flow and a pre-acquired token do not.
 | Condition | SQLSTATE |
 |---|---|
 | Host auth configuration defect: a sidecar-owned OAuth2 provider key (naming the key and sidecar ownership), unknown provider `default_flow`/`client_auth`/`flows` entry, a provider `flows` list omitting the effective default flow, a missing required provider setting for the flow, provider non-https endpoint/`discovery_url`, invalid provider `redirect_uri` for authorization code, a `device_code` flow with a configured client secret, an invalid provider `token_response_fields` map (including reserved cross-name), `PWD` without `UID`, a removed credential key (naming the replacement), a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), issuer mismatch, an invalid `OAuth2Proxy` value or grammar, or an `https://` proxy | `IM001` |
-| Sidecar lacks the capability bits for a selected family: `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family; both `supports_auth_material` and `supports_auth_config` for any OAuth2 family (including a literal `OAuth2AccessToken`) | `IM001` |
+| Sidecar lacks the capability bits for a selected family: `supports_auth_material` for an inferred Basic (`UID`/`PWD`), bearer, API-key, OAuth2, integrated, or certificate family; `supports_integrated_auth` for integrated and `supports_certificate_auth` for certificate (ADR 0011 §4); both `supports_auth_material` and `supports_auth_config` for any OAuth2 family (including a literal `OAuth2AccessToken`) | `IM001` |
 | OAuth2 selected with an empty `methods` list or an absent `OAuth2Provider` message | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -1071,8 +1105,10 @@ the client-credentials flow and a pre-acquired token do not.
 
 `28000` is the ODBC "invalid authorization specification" state and is the
 default for a credential the data source rejects. `IM001` remains the repo's
-state for a host-side configuration defect (the same rule ADR 0008 §5 uses
-for transport material). `08001` is a connection-establishment failure;
+state for a host-side configuration defect and a sidecar capability gap (the
+same rule ADR 0008 §5 uses for transport material); the reference defines
+`IM001` as a Driver Manager state, so this reuse is a documented deviation.
+`08001` is a connection-establishment failure;
 expiry of the auth-config exchange's `SQL_ATTR_LOGIN_TIMEOUT` deadline is a
 timeout rather than a connection-establishment failure, so it is `HYT00`
 (a genuine channel, TLS, or protocol failure the host observes instead of
@@ -1102,15 +1138,23 @@ decision 6 and surface `28000` on the operation, not `08001` (see
   diagnostics and logs still never echo either, and the HTTP recorder keeps
   `device_code` by name only.
 - **Redacted wire connection string.** The host redacts the connection string
-  at both send sites (`auth_config` and `connect`) with
-  `wire_connection_string`: `OAuth2ClientSecret`, `OAuth2RefreshToken`,
-  `OAuth2AccessToken`, and `CertificatePassword` are dropped always; `PWD`,
-  `ApiKey`, and `AccessToken` are dropped when the connect carries structured
-  auth (`ConnectRequest.auth`). Every occurrence is dropped, brace-quoted
-  values are one segment, and all other segments keep their original text and
-  separators. The application's `OutConnectionString` echo is unchanged.
-  Neither the host nor the sidecar logs the received text, and no wire trace
-  may print it.
+  at the `auth_config` and `connect` send sites with
+  `wire_connection_string(completed)`: `OAuth2ClientSecret`,
+  `OAuth2RefreshToken`, `OAuth2AccessToken`, `CertificatePassword`, `PWD`,
+  `ApiKey`, and `AccessToken` are dropped always (owner decision 2026-12-24:
+  structured authentication is mandatory, so a secret never crosses the wire
+  in the connection string). Every occurrence is dropped, brace-quoted values
+  are one segment, and all other segments keep their original text and
+  separators. An unparseable connection string is inferred Anonymous and
+  sends no auth material; its lenient wire string is still redacted, so the
+  secret keys are dropped and the sidecar sees no credential (it may reject
+  the connect). `browse_connect` is the one residual: `BrowseConnectRequest`
+  has no auth material field, so `browse_wire_connection_string(completed)`
+  drops only the four OAuth2/certificate secrets and keeps `PWD`, `ApiKey`,
+  and `AccessToken` until a wire change adds structured auth to browse
+  (recorded as `DEF-2026-12-24-browse-connect-pwd-residual`). The
+  application's `OutConnectionString` echo is unchanged. Neither the host nor
+  the sidecar logs the received text, and no wire trace may print it.
 - **Launch trust.** Launch mode rejects a non-loopback `--bind` value
   (`InvalidLaunchArgs`/`IM001`, reason only), and the launcher re-checks the
   launch executable's path and DACL immediately before every spawn: write
@@ -1310,8 +1354,10 @@ one-shot named-pipe callback are removed. No wire change.
   opaque transport-auth blob).
 - **A `PROTOCOL_VERSION = 2` bump for auth.** Rejected: the additions are new
   optional fields and new oneof entries gated by hello capabilities. A v1
-  sidecar that does not advertise them never receives them, and the legacy
-  connection-string path is unchanged.
+  sidecar that does not advertise them never receives them. The 2026-12-24
+  amendment removes the legacy connection-string credential path without a
+  schema change: a sidecar that does not advertise `supports_auth_material`
+  is `IM001` for every secret-bearing family.
 - **Plaintext or loopback-exempt OAuth2 HTTP.** Rejected: tokens travel in
   the authorization code exchange and bearer headers; a local process could
   bind the endpoint and harvest them. Endpoints are HTTPS, including
@@ -1329,9 +1375,11 @@ one-shot named-pipe callback are removed. No wire change.
 
 ## Consequences and risks
 
-- The additions are additive and capability-gated, so existing pipe and gRPC
-  configurations, sidecars, and samples are unaffected until they advertise
-  the new bits.
+- The wire schema is additive and capability-gated. The 2026-12-24 amendment
+  makes structured authentication mandatory, so a sidecar that does not
+  advertise `supports_auth_material` is `IM001` for Basic, bearer, API key,
+  OAuth2, integrated, and certificate; `UID`-only and anonymous connects still
+  work. Existing sidecars must advertise the bit and accept `AuthMaterial`.
 - A sidecar that wants OAuth2 must implement the auth-config exchange and
   accept `AuthMaterial`; the CSV samples can advertise both and accept
   anonymous/basic without change to their data path. Because the sidecar owns
@@ -1386,6 +1434,13 @@ The design was accepted on 2026-12-07 and implemented by the Phase 8 tasks.
 There is no SQL Server capture for this phase; the frozen host contract is
 `docs/test-specs/phase-8/`.
 
+- **`structured-auth-mandatory` — 2026-12-24 amendment.** Makes structured
+  authentication mandatory: `Family::requires_auth_material()` includes
+  `Basic`, `wire_connection_string(completed)` drops `PWD`, `ApiKey`, and
+  `AccessToken` unconditionally at the `auth_config` and `connect` send sites,
+  and `browse_connect` keeps its four-key `browse_wire_connection_string`
+  residual (`DEF-2026-12-24-browse-connect-pwd-residual`). No proto or
+  wire-schema change.
 - **`8-auth-test-spec` — frozen.**
   `docs/test-specs/phase-8/README.md`, `auth-wire.md`, and `oauth-flows.md`
   name the required unit, ABI, and SDK-conformance cases.

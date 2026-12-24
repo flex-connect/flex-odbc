@@ -49,9 +49,9 @@ The family is inferred from the completed connection string; there is no
 `Authentication`/`AuthType` selector (ADR 0009, ADR 0011). The highest
 precedence family whose keys are present wins, and a selected family with a
 missing, invalid, or contradictory key is `IM001` (it never falls through to a
-weaker family). The connection string is forwarded unchanged and never logged;
-secrets are held behind `Secret`, named in diagnostics but never echoed, and
-redacted in `OutConnectionString`.
+weaker family). The connection string is forwarded redacted (ADR 0009 decision
+9) and never logged; secrets are held behind `Secret`, named in diagnostics but
+never echoed, and redacted in `OutConnectionString`.
 
 | Family | Keys | Status | Notes |
 |---|---|---|---|
@@ -60,15 +60,19 @@ redacted in `OutConnectionString`.
 | OAuth2 | any `OAuth2*` key | Supported | ADR 0009: interactive, device, and client-credentials flows, discovery, PKCE, refresh, and the protected token cache. |
 | API key | `ApiKey`, `ApiKeyName` | Supported | The sidecar owns header/query placement. |
 | Bearer | `AccessToken` | Supported | |
-| Basic | `UID` and `PWD` | Supported | `PWD` without `UID` is `IM001`. |
-| UID-only | `UID` without `PWD` | Supported | |
-| Anonymous | no credential key | Supported | |
+| Basic | `UID` and `PWD` | Supported | `PWD` without `UID` is `IM001`. Requires `supports_auth_material`; without it the connect is `IM001` before `auth_config` or `connect`. |
+| UID-only | `UID` without `PWD` | Supported | Carries no secret; sends `UidOnlyAuth` when `supports_auth_material` is advertised, otherwise the sidecar may read `UID` from the redacted string. |
+| Anonymous | no credential key | Supported | Carries no credential. |
 
-The integrated and certificate families are capability-gated: the host sends
-`ConnectRequest.auth` only when the sidecar advertises `supports_auth_material`,
-and `IntegratedAuth` also requires `supports_integrated_auth` while
-`CertificateAuth` also requires `supports_certificate_auth`. A missing bit is
-`IM001` (ADR 0011 decision 4).
+Structured authentication is mandatory (owner decision 2026-12-24): the host
+sends `ConnectRequest.auth` only when the sidecar advertises
+`supports_auth_material`, and a sidecar without it is `IM001` before
+`auth_config` or `connect` for Basic (`UID`/`PWD`), bearer, API key, OAuth2,
+integrated, and certificate. `IntegratedAuth` also requires
+`supports_integrated_auth` while `CertificateAuth` also requires
+`supports_certificate_auth`; a missing bit is `IM001` (ADR 0011 decision 4).
+`PWD`, `ApiKey`, and `AccessToken` never cross the wire in the connection
+string; `browse_connect` is the residual (`DEF-2026-12-24-browse-connect-pwd-residual`).
 
 ## Execute, fetch, and data retrieval
 

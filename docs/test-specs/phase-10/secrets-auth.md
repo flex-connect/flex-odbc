@@ -210,8 +210,11 @@ documentation, ADR 0009 decision 6):
   doubled `}}` escape; its trailing `;`, when present, is the segment's
   separator. Bare text (no `=`) is a non-pair segment.
 - **Structured auth.** `ConnectRequest.auth` is present. The host sends it
-  exactly when `AuthCapabilities::sends_connect_auth()` is true (the sidecar
-  advertised `supports_auth_material`).
+  when the sidecar advertised `supports_auth_material` and the selected family
+  has material to send: every family except an unparseable string, and except
+  the UID-only/anonymous carve-out when the material bit is absent (a UID-only
+  connect sends `UidOnlyAuth` when the bit is advertised, and an anonymous
+  connect sends `AnonymousAuth` when it is advertised).
 - **Sentinel.** A unique high-entropy literal (`SENTINEL-<part>-<key>` in
   tests) that must never appear in a place the test inspects.
 - **Mock request text.** The text the mock sidecar actually received, exposed
@@ -225,15 +228,21 @@ documentation, ADR 0009 decision 6):
 
 ### Contract
 
-Add to `sdk/src/odbc/auth.rs`:
+Add to `sdk/src/odbc/auth.rs` (implementation in `sdk/src/odbc/auth/echo.rs`):
 
 ```rust
 /// The connection-string text the sidecar receives: secret segments removed.
-pub fn wire_connection_string(completed: &str, auth_is_structured: bool) -> String
+pub fn wire_connection_string(completed: &str) -> String
+
+/// The `browse_connect` request text: only the four OAuth2/certificate
+/// secrets are removed; `PWD`, `ApiKey`, and `AccessToken` stay (residual).
+pub fn browse_wire_connection_string(completed: &str) -> String
 ```
 
-It walks `completed` with the existing `scan_segment` and copies it segment by
-segment. For a pair segment whose key matches (ASCII case-insensitive):
+`wire_connection_string` parses `completed` with `ConnectionString::parse_lenient`
+(so an unparseable or bare segment is preserved and never rejected) and copies
+it segment by segment. For a pair segment whose key matches (ASCII
+case-insensitive), every one of the seven keys is dropped unconditionally:
 
 | Key | Dropped when |
 |---|---|
@@ -241,9 +250,9 @@ segment. For a pair segment whose key matches (ASCII case-insensitive):
 | `OAuth2RefreshToken` | always |
 | `OAuth2AccessToken` | always |
 | `CertificatePassword` | always |
-| `PWD` | `auth_is_structured` |
-| `ApiKey` | `auth_is_structured` |
-| `AccessToken` | `auth_is_structured` |
+| `PWD` | always |
+| `ApiKey` | always |
+| `AccessToken` | always |
 
 - A dropped segment removes its key, `=`, value (including braces), and its
   own trailing `;`. Every other pair and bare segment keeps its original
@@ -259,19 +268,21 @@ segment. For a pair segment whose key matches (ASCII case-insensitive):
   returned unchanged. A missing key is not an error.
 - No other key is inspected. Unknown keys and bare text are copied verbatim.
 
-Both send sites use it with `auth_is_structured` equal to "structured auth is
-in play": `capabilities.sends_connect_auth() && parsed.is_some()` at the
-`auth_config` site (an unparseable string selects Anonymous and sends no
-material) and `auth.is_some()` at the `connect` site. They agree for every
-connect that carries material; if a later host-side validation fails after
-`auth_config`, that frame is already redacted (harmless). The connect site can
-use the material it built.
+Both send sites call `wire_connection_string` unconditionally:
 
-- `sdk/src/odbc/connect.rs` `auth_config` exchange (line 439): the
-  `auth_config_request` call receives `wire_connection_string(forwarded, ...)`.
-- `sdk/src/odbc/connect.rs` `ConnectRequest.connection_string` (line 580):
-  the field is `wire_connection_string(forwarded, ...)`.
+- `sdk/src/odbc/connect.rs` `resolve_auth_selection`: the `auth_config_request`
+  call receives `wire_connection_string(forwarded)`.
+- `sdk/src/odbc/connect.rs` `send_connect`: `ConnectRequest.connection_string`
+  is `wire_connection_string(forwarded)`.
 
+It runs for every connect, including when no structured auth is sent (a
+UID-only or anonymous carve-out, an unparseable string, or a sidecar without
+the material bit). `alloc_connect` and pre-connect attribute replay carry no
+connection string. `browse_connect` calls
+`browse_wire_connection_string(completed)` for
+`BrowseConnectRequest.in_connection_string`: it drops only the four
+OAuth2/certificate secrets and keeps `PWD`, `ApiKey`, and `AccessToken` (the
+browse residual, `DEF-2026-12-24-browse-connect-pwd-residual`).
 `auth_config_request` keeps its signature and copies whatever text it is
 given. `echo_connection_string` and `resolved_connection_string` are
 unchanged: the application still gets the completed string with `***`
@@ -293,9 +304,9 @@ RequestContext { method: MutualTls, principal: "sidecar", operation: "fetch", co
 
 `format_audit_line` is unchanged: it already omits the connection string.
 
-### Behavior matrix (unit redactor)
+### Behavior matrix (unit redactor: `wire_connection_string`)
 
-| # | Input (structured = true unless noted) | Output |
+| # | Input | Output |
 |---|---|---|
 | 1 | `OAuth2ClientSecret=s` | `` (empty) |
 | 2 | `OAuth2RefreshToken=s` | `` |
@@ -304,11 +315,11 @@ RequestContext { method: MutualTls, principal: "sidecar", operation: "fetch", co
 | 5 | `PWD=s` | `` |
 | 6 | `ApiKey=s` | `` |
 | 7 | `AccessToken=s` | `` |
-| 8 | `PWD=s`, structured = false | `PWD=s` |
-| 9 | `ApiKey=s`, structured = false | `ApiKey=s` |
-| 10 | `AccessToken=s`, structured = false | `AccessToken=s` |
-| 11 | `OAuth2ClientSecret=s`, structured = false | `` (always dropped) |
-| 12 | `pWd=s`, `Pwd=s`, `PWD=s` (structured) | `` |
+| 8 | `PWD=s;DSN=d` | `DSN=d` |
+| 9 | `ApiKey=s;DSN=d` | `DSN=d` |
+| 10 | `AccessToken=s;DSN=d` | `DSN=d` |
+| 11 | `OAuth2ClientSecret=s` | `` (always dropped) |
+| 12 | `pWd=s;Pwd=s;PWD=s` | `` |
 | 13 | `oAuTh2ClIeNtSeCrEt=s` | `` |
 | 14 | `DRIVER=x;PWD=s;UID=u` | `DRIVER=x;UID=u` |
 | 15 | `PWD=s;UID=u` | `UID=u` (no leading `;`) |
@@ -322,42 +333,107 @@ RequestContext { method: MutualTls, principal: "sidecar", operation: "fetch", co
 | 23 | `PWD=s;PWD=t` | `` |
 | 24 | `OAuth2AccessToken={a;b};DSN=d` | `DSN=d` |
 
+`browse_wire_connection_string` uses the same segment rules but drops only the
+four OAuth2/certificate secrets:
+
+| # | Input | Output |
+|---|---|---|
+| 25 | `OAuth2ClientSecret=s` | `` (empty) |
+| 26 | `OAuth2RefreshToken=s` | `` |
+| 27 | `OAuth2AccessToken=s` | `` |
+| 28 | `CertificatePassword=s` | `` |
+| 29 | `PWD=s;UID=u` | `PWD=s;UID=u` (kept) |
+| 30 | `ApiKey=s;AccessToken=t;DSN=d` | `ApiKey=s;AccessToken=t;DSN=d` (kept) |
+| 31 | `DSN=d;PWD=s;OAuth2RefreshToken=r;UID=u` | `DSN=d;PWD=s;UID=u` |
+| 32 | `PWD={a;b};ApiKey={c;d};DSN=d` | `PWD={a;b};ApiKey={c;d};DSN=d` (kept keys preserve braces) |
+| 33 | `OAuth2ClientSecret=s;OAuth2ClientSecret=t;DSN=d` | `DSN=d` |
+
+### Mandatory structured authentication (owner decision 2026-12-24)
+
+Structured authentication is mandatory: there is no legacy connection-string
+credential fallback, because every sidecar is ours and speaks the secured gRPC
+protocol.
+
+- `Family::requires_auth_material()` (`sdk/src/odbc/auth/infer.rs`) returns
+  true for `Integrated`, `Certificate`, `OAuth2`, `ApiKey`, `Bearer`, and
+  `Basic`; it returns false only for `UidOnly` and `Anonymous`.
+- A connect whose selected family carries a secret or exchange — Basic
+  (`UID`/`PWD`), bearer, API key, OAuth2, integrated, or certificate — against a
+  sidecar that does not advertise `supports_auth_material` fails
+  `SQL_ERROR`/`IM001` before `auth_config` or `connect`: no credential-bearing
+  frame is sent. `alloc_connect` and pre-connect attribute replay may already
+  have run. OAuth2 still requires both `supports_auth_material` and
+  `supports_auth_config`; integrated also requires `supports_integrated_auth`
+  and certificate `supports_certificate_auth`; a bit without
+  `supports_auth_material` is ignored (ADR 0011 §4).
+- **UID-only and anonymous carve-out.** A `UID`-only connect carries no
+  secret: it sends `UidOnlyAuth` when `supports_auth_material` is advertised;
+  otherwise it sends no `auth` material, the redacted connection string keeps
+  `UID` (not a secret), and the sidecar may read `UID` from it. The connect
+  still succeeds against a sidecar without `supports_auth_material`. An
+  anonymous connect carries no credential: it sends `AnonymousAuth` when the
+  bit is advertised and no material otherwise, and still succeeds against a
+  sidecar without the bit.
+- **Unparseable connection string.** Strict parsing
+  (`ConnectionString::parse`) fails, so the host infers `Anonymous` and sends no
+  auth material. The lenient wire string is still redacted by
+  `wire_connection_string`, so all seven secret keys are dropped and the sidecar
+  sees no credential. `auth_config` may run when both bits are advertised and
+  carries the redacted text. The sidecar may reject the connect; that is the
+  sidecar's reply, not a host `IM001`, and no new `IM001` heuristic is added.
+- **`browse_connect` residual.** `BrowseConnectRequest` has no auth material
+  field, so `browse_wire_connection_string` drops only the four
+  OAuth2/certificate secrets and keeps `PWD`, `ApiKey`, and `AccessToken` in
+  `in_connection_string` (recorded as
+  `DEF-2026-12-24-browse-connect-pwd-residual`). Do not change the browse
+  wire-redaction test's expectation that `PWD` stays.
+
 ### Test contract
 
 | Tier | Test | Assertion |
 |---|---|---|
 | unit `sdk/src/odbc/auth.rs` | `wire_connection_string_drops_always_secret_keys` | rows 1-4, 11, 24 |
-| unit | `wire_connection_string_drops_conditional_keys_only_when_structured` | rows 5-10 |
+| unit | `wire_connection_string_drops_remaining_secret_keys_unconditionally` | rows 5-10 (renamed from `wire_connection_string_drops_conditional_keys_only_when_structured`) |
 | unit | `wire_connection_string_key_match_is_ascii_case_insensitive` | rows 12-13 |
-| unit | `wire_connection_string_preserves_order_and_separators` | rows 14-16, 20, 22 |
+| unit | `wire_connection_string_preserves_order_and_separators` | rows 14-16, 19-20, 22 |
 | unit | `wire_connection_string_preserves_brace_quoted_segments` | rows 17-18, 24 |
 | unit | `wire_connection_string_empty_and_no_match` | rows 21-22 |
 | unit | `wire_connection_string_duplicate_key_drops_every_occurrence` | row 23 |
+| unit | `browse_wire_connection_string_drops_the_four_always_secret_keys` | rows 25-28, 31, 33 |
+| unit | `browse_wire_connection_string_keeps_pwd_api_key_and_access_token` | rows 29-32 |
+| unit `sdk/src/odbc/auth` | `sidecar_with_neither_bit_makes_material_families_im001` | `requires_auth_material()` is true for Basic, Integrated, Certificate, OAuth2, Bearer, and ApiKey and false for UidOnly and Anonymous (renamed from `sidecar_with_neither_bit_keeps_the_legacy_path`) |
 | unit `crates/flex-odbc-server` | `request_context_debug_redacts_connection_string` | both exact renderings above; a sentinel in the `Some` string is absent |
-| ABI `sdk/abi-tests/tests/wire_redaction.rs` (new) | `oauth2_client_secret_sentinel_never_reaches_the_sidecar` | `auth-both` mock; `MOCK_SIDECAR_RECORD_CONNECTION_STRING`; the `auth_config` line exists and contains no sentinel (the sidecar supplies no provider metadata, so the connect may fail `IM001` and the `connect` line may be absent) |
+| ABI `sdk/abi-tests/tests/wire_redaction.rs` | `oauth2_client_secret_sentinel_never_reaches_the_sidecar` | `auth-both` mock; `MOCK_SIDECAR_RECORD_CONNECTION_STRING`; the `auth_config` line exists and contains no sentinel (the sidecar supplies no provider metadata, so the connect may fail `IM001` and the `connect` line may be absent) |
 | ABI | `oauth2_refresh_token_sentinel_never_reaches_the_sidecar` | same; the `auth_config` line exists and contains no sentinel; no token request is made |
 | ABI | `oauth2_access_token_sentinel_never_reaches_the_sidecar` | `auth-both`; configure a minimal mock provider (`MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_ENDPOINT=https://token.invalid/token`) so the sidecar-authoritative model accepts the family and sends `connect`; `OAuth2AccessToken=<sentinel>`; both `auth_config` and `connect` lines present; sentinel absent from both |
 | ABI | `certificate_password_sentinel_never_reaches_the_sidecar` | `auth-both` (it advertises the certificate bit) + `CertificateFile=C:\temp\x.pfx;CertificatePassword=<sentinel>`; the `auth_config` line exists and contains no sentinel; the connect outcome is not asserted |
 | ABI | `pwd_sentinel_never_reaches_the_sidecar` | same, Basic family |
 | ABI | `api_key_sentinel_never_reaches_the_sidecar` | same, API-key family |
 | ABI | `access_token_sentinel_never_reaches_the_sidecar` | same, Bearer family |
+| ABI `sdk/abi-tests/tests/auth_abi.rs` | `legacy_sidecar_still_connects_with_uid_pwd` | flipped (name retained): `auth-none` mock; `SQLConnect` with UID/PWD is `SQL_ERROR`/`IM001`; the report has no `request connect` |
 | SDK conformance `test-harness/tests/auth_wire.rs` | `auth_config_and_connect_carry_the_redacted_connection_string` | `auth-both` + record knob; one certificate-family connect (`CertificateFile=C:\temp\x.pfx`) whose connection string also carries `DRIVER`, `DSN`, `UID`, a kept non-secret key (`Database=app`), and all seven secret keys; both `auth_config` and `connect` lines exist and keep the non-secret keys; none of the seven sentinels appears |
+| SDK conformance | `legacy_sidecar_without_bits_uses_the_connection_string` | flipped (name retained): `auth-none` mock; Basic UID/PWD is `SQL_ERROR`/`IM001`; no `request auth_config` and no `request connect` |
+| SDK conformance | `uid_only_and_anonymous_connect_without_the_material_bit` | `auth-none` mock; UID-only (`DSN=mock;UID=user`) and anonymous (`DSN=mock`) both return `SQL_SUCCESS`; no `request auth_config`, one `request connect`, no `auth` line; the report shows the redacted string with `UID` kept for UID-only |
+| SDK conformance | `unparseable_connection_string_is_redacted_and_sends_no_material` | `auth-both` + record knob; `DSN=mock;bare segment;UID=user;PWD=<sentinel>;ApiKey=<sentinel>;AccessToken=<sentinel>`; both `auth_config` and `connect` lines keep the bare and non-secret segments and drop `PWD`/`ApiKey`/`AccessToken`; no `auth` line; the connect succeeds through the mock's no-material path |
 
-The `auth_is_structured = false` branch is unit-only. `sends_auth_config()`
-requires both capability bits (`supports_auth_material` and
-`supports_auth_config`), and every family that uses `PWD`, `ApiKey`, or
-`AccessToken` requires the material bit before `connect`; an unparseable
-string selects Anonymous and sends no material, and an anonymous string
-carries none of them. The branch is still frozen and unit-tested so a future
-legacy path cannot regress it.
+The redactor has no conditional branch: all seven keys are dropped in every
+case, including an unparseable string and a connect with no structured auth
+(UID-only, anonymous, or a sidecar without the material bit). The
+UID-only/anonymous carve-out is proven end to end against `auth-none`, and
+`browse_connect` keeps its four-key residual (rows 25-33) until a wire change
+adds structured auth to browse.
 
 ### Files the coder may touch
 
-`sdk/src/odbc/auth.rs`, `sdk/src/odbc/connect.rs`,
+`sdk/src/odbc/auth.rs`, `sdk/src/odbc/auth/echo.rs`,
+`sdk/src/odbc/auth/infer.rs`, `sdk/src/odbc/auth/material.rs`,
+`sdk/src/odbc/connect.rs`,
 `crates/flex-odbc-server/src/authorization.rs`,
 `crates/flex-odbc-server/src/tests.rs`,
-`sdk/abi-tests/tests/wire_redaction.rs` (new),
+`sdk/abi-tests/tests/wire_redaction.rs`,
+`sdk/abi-tests/tests/auth_abi.rs`,
 `test-harness/src/bin/mock_sidecar.rs` (record knob),
+`test-harness/src/lib.rs` (`run_ok_path` signature ripple),
 `test-harness/tests/auth_wire.rs`. ADR 0009 is amended in this fixture
 revision.
 
@@ -365,8 +441,9 @@ revision.
 
 Items 1 (no secret in a request that does not need it; sentinel test) and 5
 (the completed connection string is untrusted input parsed by `scan_segment`;
-validate before use, never log). Item 2 applies to the conditional-key rule:
-the credential still crosses only as structured material.
+validate before use, never log). Item 2 applies to the unconditional-key rule:
+no secret key crosses the wire in the connection string, and Basic without
+`supports_auth_material` sends no credential-bearing frame.
 
 ## Part 2 — Sidecar-supplied OAuth names (G6-2, G6-3)
 
@@ -1004,7 +1081,10 @@ an ADR decision, or the frozen contract above. `Match` is exact unless stated.
 | Connect, material bit advertised, `OAuth2AccessToken` sentinel with minimal mock provider endpoint | `SQL_SUCCESS` | — | `auth_config` and `connect` texts contain no sentinel |
 | Connect, material bit advertised, `OAuth2ClientSecret`/`OAuth2RefreshToken`/`CertificatePassword` sentinel | `SQL_SUCCESS` or `SQL_ERROR` | `IM001` when the OAuth2 family has no endpoint | the `auth_config` text (and any `connect` text) contains no sentinel |
 | Connect, material bit advertised, `PWD`/`ApiKey`/`AccessToken` sentinel | `SQL_SUCCESS` | — | no sentinel on the wire |
-| Connect, no material bit, `PWD`/`ApiKey`/`AccessToken` sentinel | `SQL_ERROR` | `IM001` | no `auth_config` and no `connect` frame (the family requires the material bit); the redactor's false branch is unit-only |
+| Connect, no material bit, Basic (`UID`/`PWD`)/`ApiKey`/`AccessToken`/OAuth2/integrated/certificate sentinel | `SQL_ERROR` | `IM001` | no `auth_config` and no `connect` frame (the family requires the material bit; Basic included); no credential-bearing frame; the redactor has no conditional branch |
+| Connect, no material bit, UID-only or anonymous | `SQL_SUCCESS` | — | no `auth_config`, one `connect`, no `auth` material; the redacted string keeps `UID` (not a secret) |
+| Unparseable connection string with secret keys | sidecar's reply (mock `auth-both`: `SQL_SUCCESS`) | — | inferred Anonymous, no `auth` material, no new `IM001` heuristic; `wire_connection_string` still drops all seven keys from the lenient text |
+| `SQLBrowseConnect` with `PWD`/`ApiKey`/`AccessToken` | per browse contract | — | residual `DEF-2026-12-24-browse-connect-pwd-residual`: those three stay in `in_connection_string`; the four OAuth2/certificate secrets are dropped |
 | Cross-mapped token-response name (already satisfied on main) | `SQL_ERROR` | `IM001` | no `connect`, no token request; message names the category |
 | OAuth endpoint answers `307` | `SQL_ERROR` | `HY000` | exactly one request; body not re-sent (seam in the default gate; real-listener assertion in `winhttp_does_not_follow_a_307`, GH-runner only) |
 | Any auth `Debug` rendering with a sentinel | — | — | `<redacted>`; sentinel absent |
@@ -1055,18 +1135,21 @@ next approved batch.
 | 1 | Authenticode signature / `SidecarLaunchSha256` pin of the launch executable | deferred | The per-child SPKI pin and token are the current authentication (ADR 0021 §5, decision 9). A binary signature check is a separate change. |
 | 2 | Server principal is the fixed listener string; no mTLS peer identity | accepted | ADR 0007 §4a: deployments needing per-caller identity run one listener per principal. |
 | 3 | The session-lifetime `AsciiMetadataValue` cannot be zeroized | resolved | 2026-12-24 OOB fix: the header bytes are backed by a `Zeroizing<Vec<u8>>` owner via `Bytes::from_owner`, so they are wiped when the last clone drops; `set_sensitive(true)` stays set. |
-| 4 | Conditional keys (`PWD`, `ApiKey`, `AccessToken`) stay on the wire when the sidecar does not advertise `supports_auth_material` | accepted | Those families then fail `IM001` before `connect`; the host also leaves them in an unparseable string or when the config bit is absent, where no structured auth is sent. The keys are dropped whenever structured auth is present; the always-drop keys are removed in every case. |
-| 5 | `.claude/rules/wire-protocol.md` still describes the raw connection string on `auth_config`/`connect` | open | Operator-owned file (the lane cannot write `.claude/`); the architect records it for the operator. |
+| 4 | `browse_connect` keeps `PWD`, `ApiKey`, `AccessToken` in `BrowseConnectRequest.in_connection_string` | deferred (`DEF-2026-12-24-browse-connect-pwd-residual`) | `BrowseConnectRequest` has no auth material field, so `browse_wire_connection_string` drops only the four OAuth2/certificate secrets. All seven keys are now dropped unconditionally by `wire_connection_string` at `auth_config` and `connect`; Basic, OAuth2, API-key, bearer, certificate, and integrated materials all require `supports_auth_material` and fail `IM001` before `auth_config`/`connect` when it is absent. The unparseable-string and no-material cases (UID-only, anonymous) also carry a fully redacted string. The browse residual is resolved when browse gains structured auth. |
+| 5 | `.claude/rules/wire-protocol.md` still describes the raw connection string on `auth_config`/`connect` | open (operator draft ready) | Operator-owned file (the lane cannot write `.claude/`); the replacement text is in `docs/agent-changes/structured-auth-wire-rule.md` for the operator to apply. |
 | 6 | End-to-end 30x no-resend over a real HTTPS listener | resolved (2026-12-24, real-tls-307-no-resend-tier) | Landed `winhttp_does_not_follow_a_307` in `sdk/src/platform/winhttp.rs` (ignored by default, gate `FLEX_ODBC_REAL_TLS=1`): mints a test CA with `rcgen`, installs it in `Cert:\LocalMachine\Root`, serves a real loopback HTTPS listener answering 307, and asserts one request and one body sentinel; the GH-runner-only `TLS 307 tests` step in the `Unit tests` job runs it with an `if: always()` CA-cleanup step. The default gate still proves the status mapping and the option setting at the seam. The oauth-flows real-TLS/proxy cases remain a separate deferred follow-up. |
 
 ## Conflicts / pending
 
-- **ADR 0009 decisions 3, 4, 9 vs Part 1.** Resolved by this fixture
-  amendment: the ADR now specifies the redacted wire connection string (the
-  always-drop and conditional keys above) at both send sites, and the
-  sidecar-authoritative residual (G6-3 accepted by design; host endpoint
-  validation unchanged). This spec and the amended ADR agree; the coder
-  implements both.
+- **ADR 0009 decisions 3, 4, 8, 9 vs Part 1.** Resolved by this fixture
+  amendment: all seven secret keys are dropped unconditionally by
+  `wire_connection_string` at both send sites; structured authentication is
+  mandatory, with the UID-only/anonymous carve-out; `auth_config`/`connect`
+  failing `IM001` before either frame when `supports_auth_material` is absent
+  reuses the reference's `IM001` as a documented deviation (the reference
+  defines `IM001` as a Driver Manager state; ADR 0009 decision 8). Only the
+  `browse_connect` residual remains (`DEF-2026-12-24-browse-connect-pwd-residual`).
+  This spec and the amended ADR agree; the coder implements both.
 - **ADR 0007 §4a vs Part 7.** Resolved on main and by this fixture amendment:
   §4a and the phase-7 authorization spec already list `set_pos`,
   `more_results`, and `enumerate` as governed, carry the `EnumerateResponse`
@@ -1088,8 +1171,13 @@ next approved batch.
 
 ## Acceptance criteria
 
-- Part 1: no always-drop key and no conditional key (with structured auth)
-  reaches the mock; `RequestContext` `Debug` prints `Some("<redacted>")`.
+- Part 1: none of the seven secret keys reaches the mock on `auth_config` or
+  `connect` in any case (structured, unparseable, UID-only, anonymous, or
+  capability-gapped); `RequestContext` `Debug` prints `Some("<redacted>")`.
+  Basic, OAuth2, API-key, bearer, certificate, and integrated connects against a
+  sidecar without `supports_auth_material` are `SQL_ERROR`/`IM001` with no
+  `auth_config` or `connect` frame; UID-only and anonymous still connect; the
+  `browse_connect` four-key residual is recorded and unit-tested.
 - Part 2: Part 2(a) is already satisfied on main (no new code); G6-3 is
   accepted by design and no new provider-trust check is added.
 - Part 3: a 30x from a token, discovery, or device endpoint is `HY000` with

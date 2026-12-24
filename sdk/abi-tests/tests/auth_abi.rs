@@ -277,14 +277,34 @@ fn malformed_auth_config_reply_reports_hy000_via_diag_rec() {
 
 #[test]
 fn legacy_sidecar_still_connects_with_uid_pwd() {
-    with_mock_env("auth-none", &[], |library| {
-        let handles = alloc_pair(library);
-        assert_eq!(
-            sql_connect(library, handles.dbc, "user", "password"),
-            SQL_SUCCESS
-        );
-        free_pair(library, &handles);
-    });
+    // Historical name retained: structured authentication is mandatory, so
+    // Basic UID/PWD against a sidecar without `supports_auth_material` fails
+    // IM001 before `auth_config` or `connect`.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let report = dir.path().join("report.txt");
+    let report_text = report.display().to_string();
+    with_mock_env(
+        "auth-none",
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(
+                sql_connect(library, handles.dbc, "user", "password"),
+                SQL_ERROR
+            );
+            assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "IM001");
+            let recorded = std::fs::read_to_string(&report).unwrap_or_default();
+            assert!(
+                !recorded.lines().any(|line| line == "request auth_config"),
+                "no auth_config is sent without the material bit: {recorded}"
+            );
+            assert!(
+                !recorded.lines().any(|line| line == "request connect"),
+                "no connect is sent without the material bit: {recorded}"
+            );
+            free_pair(library, &handles);
+        },
+    );
 }
 
 #[test]
