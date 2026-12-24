@@ -4886,7 +4886,8 @@ function Invoke-SplitSelfTests {
             'Get-SafeTaskLogId', 'Start-TaskLog', 'Write-RunnerLog', 'Write-TaskBoundary',
             'Remove-CredentialText', 'Read-Queue', 'Get-TaskDependencyIds',
             'Find-DependencyCycle', 'Get-NormalizedTaskOrder', 'Save-Queue', 'Get-Tasks',
-            'Find-Task', 'Add-QueueTaskRecord', 'Get-TaskTouches', 'Test-PathPrefixOverlap',
+            'Find-Task', 'Get-QueueTaskCloses', 'ConvertTo-QueueTaskCloses', 'Add-QueueTaskRecord',
+            'Get-TaskTouches', 'Test-PathPrefixOverlap',
             'Test-TouchesDisjoint', 'Test-TaskRunnable', 'Get-MaxAttempts', 'Get-TaskTimeout',
             'Get-StageTimeout', 'Get-CheckWaitMinutes', 'Get-ConflictRepairAttempts',
             'Get-LeaseMinutes', 'ConvertTo-UtcDateTime', 'Get-ClaudePath', 'Enter-QueueLock',
@@ -4956,7 +4957,7 @@ function Invoke-SplitSelfTests {
             'Build-ArchitectPrFollowUpBrief', 'Get-BaseDeniedTools',
             'Get-ConflictRepairDeniedTools', 'Get-PrFollowUpDeniedTools',
             'Build-ArchitectRecoveryBrief', 'Get-ArchitectContext', 'Get-TaskCompact',
-            'Get-TriageTimeline', 'Get-LastCiConclusion'
+            'Get-DeferredOpenEntryTexts', 'Get-TriageTimeline', 'Get-LastCiConclusion'
         )
         'progress.ps1' = @(
             'Write-Tail', 'Format-TimeSpan', 'Get-TaskProgress', 'Get-ProgressTime',
