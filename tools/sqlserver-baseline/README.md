@@ -53,6 +53,12 @@ never written to the output.
   the child environment, not argv.
 - Output is deterministic: catalog order, indented JSON, no timestamps, LF line
   endings, and an atomic temp-file move.
+- The tool embeds `app.manifest`, whose Windows `activeCodePage` setting makes
+  the capture process's active code page UTF-8 (65001). ANSI ODBC calls
+  therefore pass and return UTF-8 bytes in `CP_ACP`, and `capturedWith`
+  records the active code page (`activeCodePage: 65001`). A `--capture` merge
+  refreshes `capturedWith` from the current run while leaving every other
+  scenario record unchanged.
 
 ## Scenario catalog
 

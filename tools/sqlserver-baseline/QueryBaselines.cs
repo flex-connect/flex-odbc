@@ -121,6 +121,7 @@ internal static class QueryBaselines
                 Server = capturedWith.Server,
                 Database = capturedWith.Database,
                 OdbcVersion = capturedWith.OdbcVersion,
+                ActiveCodePage = capturedWith.ActiveCodePage,
             };
             QueryBaselineDocument document = new()
             {

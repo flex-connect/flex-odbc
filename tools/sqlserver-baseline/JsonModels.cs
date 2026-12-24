@@ -21,6 +21,8 @@ internal sealed class CapturedWith
     public string Server { get; set; } = "";
     public string Database { get; set; } = "";
     public string OdbcVersion { get; set; } = "SQL_OV_ODBC3";
+    /// <summary>The capture process's active code page (GetACP); 65001 under the UTF-8 manifest.</summary>
+    public int ActiveCodePage { get; set; }
 }
 
 /// <summary>An ordered call sequence and the responses SQL Server returned for it.</summary>

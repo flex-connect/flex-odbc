@@ -123,7 +123,7 @@ internal static class Program
     {
         if (options.CapturedScenarios.Count > 0 || options.CapturedPhases.Count > 0)
         {
-            CaptureAndMerge(options, dataDir, connectionString);
+            CaptureAndMerge(options, dataDir, connectionString, capturedWith);
             return;
         }
 
@@ -200,7 +200,8 @@ internal static class Program
     private static void CaptureAndMerge(
         Options options,
         string dataDir,
-        string connectionString)
+        string connectionString,
+        CapturedWith capturedWith)
     {
         if (options.Scenario is not null || options.IsolatedScenarios.Count > 0)
         {
@@ -283,7 +284,7 @@ internal static class Program
         BaselineDocument document = new()
         {
             SchemaVersion = existing.SchemaVersion,
-            CapturedWith = existing.CapturedWith,
+            CapturedWith = capturedWith,
             Scenarios = merged,
         };
         WriteBaseline(fullPath, document);
@@ -397,6 +398,7 @@ internal static class Program
             Server = server,
             Database = database,
             Driver = driver,
+            ActiveCodePage = AnsiCodePage.CodePage,
         };
 
         IntPtr environment = IntPtr.Zero;

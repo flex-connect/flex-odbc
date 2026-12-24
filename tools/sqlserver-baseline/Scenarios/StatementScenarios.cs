@@ -1473,6 +1473,19 @@ internal static partial class Scenarios
             context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 64);
             context.Fetch(stmt, match: ["return", "result"]);
         }),
+        new("get_cursor_name_ansi_multibyte_truncation", 5, "flex", "portable", context =>
+        {
+            // The capture manifest sets CP_ACP to UTF-8 (65001). A name with a
+            // three-byte character read back into a 4-byte buffer leaves three
+            // bytes for text, which straddles that character. The reference
+            // counts BufferLength in characters (three fit); the driver's ANSI
+            // ABI truncates at a whole-character byte boundary instead, so the
+            // result is "ab" with NameLengthPtr 5 (the three characters) and
+            // 01004.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "ab中cd");
+            context.GetCursorName(stmt, bufferLength: 4, match: ["return", "sql_state", "result"]);
+        }),
     ];
 
     // The data-at-execution probe statements. The SELECT substitutes the

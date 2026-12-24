@@ -185,6 +185,7 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "get_cursor_name_after_free",
     "get_cursor_name_negative_buffer_length",
     "get_cursor_name_sql_nts_buffer_length",
+    "get_cursor_name_ansi_multibyte_truncation",
     "get_cursor_name_w_after_set",
     "get_cursor_name_w_after_rename",
     "get_cursor_name_w_prepared_after_set",
