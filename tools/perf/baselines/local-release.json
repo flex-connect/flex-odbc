@@ -1,0 +1,228 @@
+{
+  "schema": 1,
+  "mode": "local",
+  "generated_at": "2026-12-24T06:37:17Z",
+  "iterations": 30,
+  "warmup": 5,
+  "cargo_profile": "release",
+  "machine_tag": {
+    "os": "windows",
+    "os_build": "26300",
+    "arch": "x86_64",
+    "cpu": "AMD64 Family 25 Model 117 Stepping 2, AuthenticAMD",
+    "logical_cores": 16,
+    "ram_bytes": 51307216896,
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "cargo_profile": "release"
+  },
+  "phases": [
+    {
+      "name": "local.getdata.char",
+      "samples": 30,
+      "p50_ns": 5000.0,
+      "p95_ns": 5300.0,
+      "p99_ns": 8100.0,
+      "throughput_per_sec": 200000.0
+    },
+    {
+      "name": "local.getdata.wchar",
+      "samples": 30,
+      "p50_ns": 3800.0,
+      "p95_ns": 3900.0,
+      "p99_ns": 4000.0,
+      "throughput_per_sec": 263157.8947368421
+    },
+    {
+      "name": "local.getdata.sint8",
+      "samples": 30,
+      "p50_ns": 1200.0,
+      "p95_ns": 1300.0,
+      "p99_ns": 1400.0,
+      "throughput_per_sec": 833333.3333333334
+    },
+    {
+      "name": "local.getdata.uint8",
+      "samples": 30,
+      "p50_ns": 1300.0,
+      "p95_ns": 1400.0,
+      "p99_ns": 1400.0,
+      "throughput_per_sec": 769230.7692307692
+    },
+    {
+      "name": "local.getdata.sint16",
+      "samples": 30,
+      "p50_ns": 1400.0,
+      "p95_ns": 1600.0,
+      "p99_ns": 1600.0,
+      "throughput_per_sec": 714285.7142857143
+    },
+    {
+      "name": "local.getdata.uint16",
+      "samples": 30,
+      "p50_ns": 1500.0,
+      "p95_ns": 1600.0,
+      "p99_ns": 1600.0,
+      "throughput_per_sec": 666666.6666666666
+    },
+    {
+      "name": "local.getdata.sint32",
+      "samples": 30,
+      "p50_ns": 1500.0,
+      "p95_ns": 1600.0,
+      "p99_ns": 1600.0,
+      "throughput_per_sec": 666666.6666666666
+    },
+    {
+      "name": "local.getdata.uint32",
+      "samples": 30,
+      "p50_ns": 1500.0,
+      "p95_ns": 1600.0,
+      "p99_ns": 1600.0,
+      "throughput_per_sec": 666666.6666666666
+    },
+    {
+      "name": "local.getdata.sint64",
+      "samples": 30,
+      "p50_ns": 1500.0,
+      "p95_ns": 1600.0,
+      "p99_ns": 1600.0,
+      "throughput_per_sec": 666666.6666666666
+    },
+    {
+      "name": "local.getdata.uint64",
+      "samples": 30,
+      "p50_ns": 1500.0,
+      "p95_ns": 1600.0,
+      "p99_ns": 1600.0,
+      "throughput_per_sec": 666666.6666666666
+    },
+    {
+      "name": "local.getdata.float",
+      "samples": 30,
+      "p50_ns": 1600.0,
+      "p95_ns": 1700.0,
+      "p99_ns": 1800.0,
+      "throughput_per_sec": 625000.0
+    },
+    {
+      "name": "local.getdata.double",
+      "samples": 30,
+      "p50_ns": 1600.0,
+      "p95_ns": 1800.0,
+      "p99_ns": 1800.0,
+      "throughput_per_sec": 625000.0
+    },
+    {
+      "name": "local.getdata.bit",
+      "samples": 30,
+      "p50_ns": 1000.0,
+      "p95_ns": 1100.0,
+      "p99_ns": 1100.0,
+      "throughput_per_sec": 1000000.0
+    },
+    {
+      "name": "local.getdata.date",
+      "samples": 30,
+      "p50_ns": 600.0,
+      "p95_ns": 700.0,
+      "p99_ns": 700.0,
+      "throughput_per_sec": 1666666.6666666667
+    },
+    {
+      "name": "local.getdata.time",
+      "samples": 30,
+      "p50_ns": 800.0,
+      "p95_ns": 900.0,
+      "p99_ns": 1000.0,
+      "throughput_per_sec": 1250000.0
+    },
+    {
+      "name": "local.getdata.timestamp",
+      "samples": 30,
+      "p50_ns": 900.0,
+      "p95_ns": 1000.0,
+      "p99_ns": 1000.0,
+      "throughput_per_sec": 1111111.111111111
+    },
+    {
+      "name": "local.getdata.char_parts",
+      "samples": 30,
+      "p50_ns": 18300.0,
+      "p95_ns": 18600.0,
+      "p99_ns": 22900.0,
+      "throughput_per_sec": 54644.8087431694
+    },
+    {
+      "name": "local.getdata.char_parts_probe",
+      "samples": 30,
+      "p50_ns": 2500.0,
+      "p95_ns": 2600.0,
+      "p99_ns": 2600.0,
+      "throughput_per_sec": 400000.0
+    },
+    {
+      "name": "local.bindcol.fetch",
+      "samples": 30,
+      "p50_ns": 1800.0,
+      "p95_ns": 2000.0,
+      "p99_ns": 2100.0,
+      "throughput_per_sec": 555555.5555555555
+    },
+    {
+      "name": "local.descriptor.get",
+      "samples": 30,
+      "p50_ns": 200.0,
+      "p95_ns": 300.0,
+      "p99_ns": 300.0,
+      "throughput_per_sec": 5000000.0
+    },
+    {
+      "name": "local.descriptor.set",
+      "samples": 30,
+      "p50_ns": 100.0,
+      "p95_ns": 100.0,
+      "p99_ns": 100.0,
+      "throughput_per_sec": 10000000.0
+    },
+    {
+      "name": "local.descriptor.copy",
+      "samples": 30,
+      "p50_ns": 3100.0,
+      "p95_ns": 3200.0,
+      "p99_ns": 3200.0,
+      "throughput_per_sec": 322580.6451612903
+    },
+    {
+      "name": "local.metadata.typeinfo",
+      "samples": 30,
+      "p50_ns": 9400.0,
+      "p95_ns": 9800.0,
+      "p99_ns": 9900.0,
+      "throughput_per_sec": 106382.97872340426
+    },
+    {
+      "name": "local.metadata.describe",
+      "samples": 30,
+      "p50_ns": 52900.0,
+      "p95_ns": 53500.0,
+      "p99_ns": 77000.0,
+      "throughput_per_sec": 18903.59168241966
+    },
+    {
+      "name": "local.info",
+      "samples": 30,
+      "p50_ns": 103100.0,
+      "p95_ns": 121700.0,
+      "p99_ns": 196400.0,
+      "throughput_per_sec": 9699.321047526673
+    },
+    {
+      "name": "local.diagnostics",
+      "samples": 30,
+      "p50_ns": 7100.0,
+      "p95_ns": 7400.0,
+      "p99_ns": 7500.0,
+      "throughput_per_sec": 140845.0704225352
+    }
+  ]
+}

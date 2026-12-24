@@ -506,3 +506,228 @@ fn perf_script_cargo_locked() {
     );
     assert!(out.exists(), "the prebuilt run writes its report");
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn perf_script_profile() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let (stub_bin, args_file) = stub_cargo(directory.path());
+    let path = path_with_stub(&stub_bin);
+
+    // Invalid profiles are usage errors: exit 2, empty stdout, stderr names
+    // -Profile and the value, no report, and the stub cargo never runs. The
+    // match is case-sensitive, so `Release` is rejected.
+    for (value, expected_value) in [
+        ("bogus", Some("bogus")),
+        ("", None),
+        ("Release", Some("Release")),
+    ] {
+        let out = directory
+            .path()
+            .join(format!("invalid-{}.json", value.len()));
+        let output = run_with_env(
+            &["-Profile", value, "-Out", &out.display().to_string()],
+            &[
+                ("PATH", Some(path.as_str())),
+                ("CARGO_BIN_EXE_flex-odbc-perf", None),
+            ],
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "-Profile {value:?}: stderr {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "-Profile {value:?}: stdout is empty"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("-Profile"),
+            "-Profile {value:?}: stderr {stderr:?}"
+        );
+        if let Some(expected) = expected_value {
+            assert!(
+                stderr.contains(expected),
+                "-Profile {value:?}: stderr {stderr:?} names {expected}"
+            );
+        }
+        assert!(!out.exists(), "-Profile {value:?}: no report is written");
+        assert!(
+            !args_file.exists(),
+            "-Profile {value:?}: the stub cargo is never invoked"
+        );
+    }
+
+    // Stub-cargo argv for both targets: debug (default and explicit) is
+    // unchanged, release inserts `--release` at index 2, and the tool
+    // arguments after `--` are identical.
+    for target_args in [
+        vec!["-Target", "local"],
+        vec!["-Target", "mock", "-ScanRows", "200"],
+    ] {
+        let mut recorded: Vec<Vec<String>> = Vec::new();
+        for profile_args in [
+            vec![],
+            vec!["-Profile", "debug"],
+            vec!["-Profile", "release"],
+        ] {
+            if args_file.exists() {
+                fs::remove_file(&args_file).expect("the stub record is removed");
+            }
+            let out = directory
+                .path()
+                .join(format!("stub-{}.json", target_args[1]));
+            let mut args: Vec<String> = target_args.iter().map(|arg| (*arg).to_owned()).collect();
+            args.extend(profile_args.iter().map(|arg| (*arg).to_owned()));
+            args.extend([
+                "-Iterations".to_owned(),
+                "1".to_owned(),
+                "-Warmup".to_owned(),
+                "0".to_owned(),
+                "-Out".to_owned(),
+                out.display().to_string(),
+            ]);
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let output = run_with_env(
+                &refs,
+                &[
+                    ("PATH", Some(path.as_str())),
+                    ("CARGO_BIN_EXE_flex-odbc-perf", None),
+                ],
+            );
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "args {args:?}: stderr {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            recorded.push(recorded_args(&args_file));
+        }
+
+        // No -Profile and -Profile debug record identical debug argv.
+        assert_eq!(recorded[0], recorded[1], "target {target_args:?}");
+        assert_eq!(
+            &recorded[0][..6],
+            ["run", "--locked", "-q", "-p", "flex-odbc-perf", "--"],
+            "target {target_args:?}"
+        );
+        assert!(
+            !recorded[0].iter().any(|arg| arg == "--release"),
+            "target {target_args:?}: debug passes no --release"
+        );
+
+        // -Profile release inserts exactly one --release at index 2.
+        let release = &recorded[2];
+        assert_eq!(
+            &release[..7],
+            [
+                "run",
+                "--locked",
+                "--release",
+                "-q",
+                "-p",
+                "flex-odbc-perf",
+                "--"
+            ],
+            "target {target_args:?}"
+        );
+        assert_eq!(release[2], "--release");
+        assert_eq!(
+            release.iter().filter(|arg| *arg == "--release").count(),
+            1,
+            "target {target_args:?}"
+        );
+        assert_eq!(
+            &recorded[0][6..],
+            &release[7..],
+            "target {target_args:?}: tool arguments are identical"
+        );
+    }
+
+    // -Profile release without -Out leaves the default -Out path unchanged.
+    if args_file.exists() {
+        fs::remove_file(&args_file).expect("the stub record is removed");
+    }
+    let output = run_with_env(
+        &["-Profile", "release"],
+        &[
+            ("PATH", Some(path.as_str())),
+            ("CARGO_BIN_EXE_flex-odbc-perf", None),
+        ],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let args = recorded_args(&args_file);
+    let position = args
+        .iter()
+        .position(|arg| arg == "--out")
+        .expect("--out is passed");
+    let out_arg = PathBuf::from(&args[position + 1]);
+    let repo_root = {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .canonicalize()
+            .expect("the repository root exists");
+        let text = path.to_string_lossy();
+        PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+    };
+    assert_eq!(
+        out_arg,
+        repo_root.join(".local").join("perf").join("local.json")
+    );
+
+    // The prebuilt binary branch never invokes cargo for either profile and
+    // reports the binary's own cfg, not the requested profile.
+    if args_file.exists() {
+        fs::remove_file(&args_file).expect("the stub record is removed");
+    }
+    let out = directory.path().join("prebuilt-release.json");
+    let prebuilt = env!("CARGO_BIN_EXE_flex-odbc-perf");
+    let output = run_with_env(
+        &[
+            "-Target",
+            "mock",
+            "-Profile",
+            "release",
+            "-Iterations",
+            "1",
+            "-Warmup",
+            "0",
+            "-ScanRows",
+            "200",
+            "-Out",
+            &out.display().to_string(),
+        ],
+        &[
+            ("PATH", Some(path.as_str())),
+            ("CARGO_BIN_EXE_flex-odbc-perf", Some(prebuilt)),
+        ],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !args_file.exists(),
+        "the prebuilt binary runs without cargo for -Profile release"
+    );
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(&out).expect("the report is written"))
+            .expect("the report parses");
+    let expected_profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    assert_eq!(report["cargo_profile"], expected_profile);
+    assert_eq!(report["machine_tag"]["cargo_profile"], expected_profile);
+}

@@ -659,6 +659,60 @@ have `samples == iterations`; the scan and LOB phases have the counts defined
 in the phase table, never `iterations`. Every recorded sample is kept; there is
 no outlier discard. Write the report with a trailing newline.
 
+## `scripts/perf.ps1` mock wrapper and release baseline
+
+The mock wrapper is already implemented by PR #812 (commit e79a7873) and is
+not re-spec'd here; the full switch matrix is frozen in `perf-dm-nightly.md`,
+and `-Profile` is specified in `perf-local.md`. For `-Target mock`:
+
+- `-Target mock` (without `-Dm`) runs `--target mock --library ...` by
+  default; with `-Dll <path>` (and without `-Dm`) it selects the direct-DLL
+  transport: the path is resolved against the repository root when not rooted,
+  must name an existing file, is exported as `FLEX_ODBC_DLL`, and is passed as
+  `--dll <path>` instead of `--library`. `-Dm` stays the Driver Manager switch.
+- `-ScanRows N` (mock only, `>= 1`) is passed as `--scan-rows N`;
+  `-Environments N` (mock or java/h2, `>= 1`) is passed as
+  `--environments N`; when unbound the tool defaults (1,000,000 rows,
+  4 environments) apply.
+- The cargo fallback is `cargo run --locked -q -p flex-odbc-perf -- ...`
+  (`--release` after `--locked` with `-Profile release`); the prebuilt
+  `CARGO_BIN_EXE_flex-odbc-perf` branch runs that binary directly.
+- P11's acceptance is pinned by `perf_script_dll_mode`,
+  `perf_script_environments`, and `perf_script_cargo_locked` in
+  `tools/perf/tests/dm_script.rs`: `.\scripts\perf.ps1 -Target mock -Dll
+  <path>` yields the same 21-phase list as the raw command and a
+  `transport: "dll"` report.
+
+### Release baseline (`tools/perf/baselines/mock-release.json`)
+
+One checked-in release baseline, captured by the coder with the wrapper:
+
+```powershell
+.\scripts\perf.ps1 -Target mock -Profile release -Out tools/perf/baselines/mock-release.json
+```
+
+Library transport, defaults: 30 iterations, 5 warmup, `--scan-rows 1000000`,
+`--environments 4`, no `--skip-lob`. Required content: `schema: 1`,
+`mode: "mock"`, `target: "mock"`, `transport: "library"`, `iterations: 30`,
+`warmup: 5`, `cargo_profile: "release"`, `machine_tag.cargo_profile:
+"release"`, `machine_tag.target: "mock"`, `machine_tag.transport: "library"`,
+and all 21 phase names in `mock::PHASES` order. The 15 non-scan/non-LOB phases
+have `samples == 30`; the four `mock.scan.*` phases have `[8_000_000, 10_000,
+1_000_000, 10_000]` samples; the two `mock.lob.*` phases have `[50, 4_000]`.
+No `dll_sha256`, `jar_sha256`, `dm_version`, or `driver_registered` key (the
+run is library transport); `tolerance_percent` is optional (default 50.0). The
+existing debug baselines (`java-h2.json`, `mock-dm.json`, `java-h2-dm.json`)
+are unchanged. The local release baseline (`tools/perf/baselines/local-release.json`)
+is specified in `perf-local.md`.
+
+Cross-profile: `cargo_profile` is a machine-tag key, so a debug report
+compared against `mock-release.json` (or a release report against a debug
+baseline) is `matched: false` with an empty `comparison.phases` and never
+gates. P10 acceptance: three consecutive release mock runs on the same tag
+give a median `mock.execute` p95 of at most 620,250 ns (50% of the debug audit
+median 1,240,500 ns, per P6's acceptance); the coder cites the measured
+release values.
+
 ## Phases and timed call sequences
 
 `PAGE_SIZE = 500`. Setup (registry key, `GrpcCommandServer`, trust roots,
@@ -817,6 +871,10 @@ spawn `env!("CARGO_BIN_EXE_flex-odbc-perf")` or use `GrpcCommandServer`.
 | `mock_report_covers_phases` | integration | a `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` report parses; `schema == 1`, `mode == "mock"`, `target == "mock"`, `transport == "library"`, `iterations == 3`, `warmup == 1`, `cargo_profile == "debug"`; `phases` names equal the 21 names in the phase table in order; every phase outside the four scan phases and the two LOB phases (including `mock.calibrate.cpu`) has `samples == 3`; every metric is a finite non-negative JSON number |
 | `dll_without_trust_seam_is_rejected` | integration | `--target mock --dll <System32>\kernel32.dll --iterations 1` exits 1, writes no report, and its stderr contains `test trust seam absent` (the `--dll` transport must refuse a DLL without the ADR 0008 decision 11 seam instead of silently trusting the system store) |
 | `dll_transport_parity` | integration, `#[ignore]` | with `FLEX_ODBC_DLL` naming the `test-trust-roots` DLL, the same small workload (`--scan-rows 250 --iterations 1`) via `--library` and via `--dll` returns identical rows for the deterministic queries; requires the explicit DLL build below |
+| `perf_script_profile` | script (spec in `perf-local.md`) | `-Target mock -Profile release` records `["run", "--locked", "--release", "-q", "-p", "flex-odbc-perf", "--", "--target", "mock", "--library", ...]` via the stub cargo and leaves the tool arguments unchanged from debug; `-Profile bogus`/`''`/`Release` exit 2 naming `-Profile`; the prebuilt branch never invokes cargo and reports the binary's own cfg |
+| `release_baselines_are_valid` | integration (spec in `perf-local.md`) | `tools/perf/baselines/mock-release.json` parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "library"`, `cargo_profile "release"`, tag profile `"release"` and tag target/transport, 21 phases in order, `samples == 30` for the 15 non-scan/non-LOB phases, `[8_000_000, 10_000, 1_000_000, 10_000]` for `mock.scan.*`, `[50, 4_000]` for `mock.lob.*`, finite non-negative metrics, no `dll_sha256`/`jar_sha256`/`dm_version`/`driver_registered`; a debug-tag mock report compared against it is `matched == false` with no compared phases; the same test also validates `local-release.json` |
+| `adr_0016_names_dll_and_local_separately` | integration (spec in `perf-local.md`) | ADR 0016 §5 names `--local` and `--target mock --dll <path>` separately and contains no `--dll --local` or `--local --dll` (P14) |
+| P11 re-assertion (no new test) | existing script tests | `perf_script_dll_mode`, `perf_script_environments`, and `perf_script_cargo_locked` stay green |
 
 `dll_transport_parity` is `#[ignore]` so a plain `cargo test -p flex-odbc-perf`
 stays green without a built DLL; the acceptance matrix runs it explicitly.
@@ -840,6 +898,10 @@ cargo test -p flex-odbc-perf
 cargo clippy -p flex-odbc-perf --all-targets -- -D warnings
 cargo fmt --all -- --check
 
+# P10: the release baseline and the cross-profile mismatch.
+.\scripts\perf.ps1 -Target mock -Profile release -Out tools/perf/baselines/mock-release.json
+.\scripts\perf.ps1 -Target mock -Profile debug -Compare tools/perf/baselines/mock-release.json -Out target\perf\mock-debug-vs-release.json
+
 # The test-trust-roots DLL for --dll and the parity test.
 cargo build -q -p flex-odbc --features test-trust-roots --target-dir target\test-dll
 $env:FLEX_ODBC_DLL = "$PWD\target\test-dll\debug\flex_odbc.dll"
@@ -862,7 +924,9 @@ Acceptance matrix:
 | `--target mock --dll %FLEX_ODBC_DLL% ...` | exit 0; same schema with `transport "dll"` |
 | `--target mock --dll <release DLL>` | exit 1; stderr names the path and `test trust seam absent`; no report |
 | `--target mock` with neither/both transports | exit 2; stderr names the flag; no report |
-| `--local` (unchanged) | exit 0; the JSON keys and 25 phases are exactly `perf-local.md`'s; `machine_tag` has no `target`/`transport` |
+| `--local` (unchanged) | exit 0; the JSON keys and 26 phases are exactly `perf-local.md`'s; `machine_tag` has no `target`/`transport` |
+| `.\scripts\perf.ps1 -Target mock -Profile release -Out tools/perf/baselines/mock-release.json` | exit 0; baseline parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "library"`, `cargo_profile "release"`, 21 phases in order, no digest or DM keys |
+| `.\scripts\perf.ps1 -Target mock -Profile debug -Compare tools/perf/baselines/mock-release.json` | exit 0; `comparison.matched == false`, `comparison.phases == []` |
 | `cargo test -p flex-odbc-perf` | all non-ignored tests green |
 | `cargo test -p flex-odbc-perf -- --ignored` | `dll_transport_parity` green with `FLEX_ODBC_DLL` set |
 | `cargo clippy -p flex-odbc-perf --all-targets -- -D warnings` and `cargo fmt --all -- --check` | green |
@@ -898,6 +962,10 @@ Per-scenario outcome:
 | `mock_report_covers_phases` | host-only tooling | red: no mock target | **green** |
 | `dll_without_trust_seam_is_rejected` | host-only tooling | red: no `--dll` | **green** |
 | `dll_transport_parity` | host-only tooling | red: no `--dll` | **green** with `FLEX_ODBC_DLL` |
+| `perf_script_profile` | host-only tooling (`replay: none`, `portability: host`) | red: `-Profile` is an unknown parameter | **green** |
+| `release_baselines_are_valid` | host-only tooling (`replay: none`, `portability: host`) | red: `mock-release.json` and `local-release.json` do not exist | **green** |
+| `adr_0016_names_dll_and_local_separately` | host-only tooling (`replay: none`, `portability: host`) | red: the test does not exist (the ADR sentence landed in e79a7873) | **green** |
+| `perf_script_dll_mode` / `perf_script_environments` / `perf_script_cargo_locked` (P11 re-assertion) | host-only tooling (`replay: none`, `portability: host`) | already green since e79a7873 | **green** |
 
 ## Conflicts / pending
 
@@ -937,3 +1005,20 @@ Per-scenario outcome:
 - **No capture questions.** This is tooling with no SQL Server capture; the
   reference digests above are complete for the happy paths asserted, so there
   is no open capture question to escalate.
+- **P11/P14 already satisfied.** `-Target mock -Dll`, `-ScanRows`,
+  `-Environments`, and `--locked` are on `origin/main` from PR #812 (commit
+  e79a7873), pinned by the `dm_script.rs` tests; ADR 0016 §5 already names
+  `--local` and `--target mock --dll <path>` separately
+  (`docs/adr/0016-performance-benchmarking.md:148`). Only P10 (`-Profile` and
+  the release baselines) needs implementation.
+- **Baseline-refresh follow-up (P1–P3, PR #953 not on `origin/main`).**
+  `mock-release.json` is captured against the current tag keys only (no
+  `commit`, `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`,
+  or `dll_sha256`/`jar_sha256`). When `perf-measurement-integrity` (#953)
+  lands, symmetric tag matching makes it report `matched: false` until
+  re-captured, as the existing DM baselines will; re-capture then. Not a spec
+  defect.
+- **Release baseline transport.** `mock-release.json` is captured through the
+  library transport (`--library`), so it carries no `dll_sha256`; a future
+  direct-DLL release baseline would be a separate baseline (and needs the
+  test-trust-roots DLL), not a replacement for this one.
