@@ -588,6 +588,10 @@ function Get-ReplayMergeCheck([string]$Branch) {
     if (-not $Branch) { $result.Message = 'task branch missing'; return $result }
     try {
         & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            $result.Message = 'could not refresh origin/main (git fetch failed)'
+            return $result
+        }
         $mainTip = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet origin/main 2>$null) | Select-Object -First 1)).Trim()
         if (-not $mainTip) { $result.Message = 'could not resolve origin/main'; return $result }
         $result.MainTip = $mainTip
@@ -1006,6 +1010,32 @@ function Get-ConflictRepairBudgetDecision {
     return [pscustomobject]@{ Action = 'attempt'; Used = $Used + 1; RaceRetriesUsed = $RaceRetriesUsed }
 }
 
+# Apply a conflict-repair budget decision to the runner's repair state and
+# record the origin/main tip a successful repair was verified against. A race
+# retry leaves Used unchanged and increments RaceRetriesUsed; a non-race or a
+# race past the bound consumes an attempt; an exhausted budget changes nothing.
+# Idempotent for an already-applied decision so the cycle can call it before
+# the repair for the counters and after success for the verified main tip.
+# Pure; the runner writes the returned state.
+function Get-ConflictRepairStateUpdate {
+    param(
+        [pscustomobject]$Decision,
+        [int]$Used = 0,
+        [int]$RaceRetriesUsed = 0,
+        [bool]$RepairOk = $false,
+        [string]$BaseMainTip = ''
+    )
+    $nextUsed = if ($Decision.Action -eq 'attempt') { [int]$Decision.Used } else { $Used }
+    $nextRace = if ($Decision.Action -eq 'race-retry') { [int]$Decision.RaceRetriesUsed } else { $RaceRetriesUsed }
+    $nextMainTip = if ($RepairOk -and $BaseMainTip) { $BaseMainTip } else { '' }
+    [pscustomobject]@{
+        Action          = [string]$Decision.Action
+        Used            = $nextUsed
+        RaceRetriesUsed = $nextRace
+        BaseMainTip     = $nextMainTip
+    }
+}
+
 function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
     $queue = Read-Queue
     $task = Find-Task $queue $TaskId
@@ -1027,20 +1057,21 @@ function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
     $isRace = Test-ConflictRepairRace ([string]$script:ConflictRepairMainTip) $currentMain
     $raceBound = [int]$script:ConflictRepairRaceRetries
     $decision = Get-ConflictRepairBudgetDecision -Used ([int]$script:ConflictRepairsUsed) -Limit $limit -IsRace $isRace -RaceRetriesUsed ([int]$script:ConflictRepairRaceRetriesUsed) -RaceBound $raceBound
-    if ($decision.Action -eq 'exhausted') {
+    $state = Get-ConflictRepairStateUpdate -Decision $decision -Used ([int]$script:ConflictRepairsUsed) -RaceRetriesUsed ([int]$script:ConflictRepairRaceRetriesUsed)
+    if ($state.Action -eq 'exhausted') {
         $message = 'conflict repair attempts exhausted ({0}); {1}' -f $limit, $detail
         Add-DeliveryProgress $TaskId 'pr-repair' $message
         Write-RunnerLog ('    PR #{0}: {1}' -f $PrNumber, $message)
         return $message
     }
-    $raceRetry = ($decision.Action -eq 'race-retry')
+    $raceRetry = ($state.Action -eq 'race-retry')
     if ($raceRetry) {
-        $script:ConflictRepairRaceRetriesUsed = $decision.RaceRetriesUsed
-        $raceLabel = 'PR #{0} conflict repair race retry {1}/{2} (origin/main advanced since the last repair)' -f $PrNumber, $decision.RaceRetriesUsed, $raceBound
+        $script:ConflictRepairRaceRetriesUsed = $state.RaceRetriesUsed
+        $raceLabel = 'PR #{0} conflict repair race retry {1}/{2} (origin/main advanced since the last repair)' -f $PrNumber, $state.RaceRetriesUsed, $raceBound
         Write-RunnerLog ('    {0} for {1}' -f $raceLabel, $pathText)
         Add-DeliveryProgress $TaskId 'pr-repair' ($raceLabel + ': ' + $pathText)
     } else {
-        $script:ConflictRepairsUsed = $decision.Used
+        $script:ConflictRepairsUsed = $state.Used
         Write-RunnerLog ('    PR #{0}: conflict repair {1}/{2} for {3}' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $pathText)
     }
     $result = Invoke-ArchitectConflictRepair $TaskId $PrNumber $paths
@@ -1058,9 +1089,11 @@ function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
         Write-RunnerLog ('    PR #{0}: repair {1}/{2} - {3} (log: {4})' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $summary, $script:LogPath)
     }
     if ($result.Ok) {
-        if ($result.PSObject.Properties['BaseMainTip'] -and $result.BaseMainTip) {
-            $script:ConflictRepairMainTip = [string]$result.BaseMainTip
-        }
+        $baseTip = if ($result.PSObject.Properties['BaseMainTip']) { [string]$result.BaseMainTip } else { '' }
+        $final = Get-ConflictRepairStateUpdate -Decision $decision -Used ([int]$script:ConflictRepairsUsed) -RaceRetriesUsed ([int]$script:ConflictRepairRaceRetriesUsed) -RepairOk $true -BaseMainTip $baseTip
+        $script:ConflictRepairsUsed = $final.Used
+        $script:ConflictRepairRaceRetriesUsed = $final.RaceRetriesUsed
+        if ($final.BaseMainTip) { $script:ConflictRepairMainTip = $final.BaseMainTip }
         return $null
     }
     return $summary

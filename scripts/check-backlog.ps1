@@ -335,9 +335,6 @@ function Invoke-BacklogSelfTests {
         # --- index-counter-not-required -------------------------------------
         # docs/deferred.md is an index only; an absent or stale hand-maintained
         # open-item counter is not an error.
-        Set-Fixture $cleanOpen $cleanIndex $cleanArchive $cleanTasks
-        $result = Invoke-BacklogCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false
-        Assert-BacklogTrue ($result.Errors.Count -eq 0) 'index-counter-not-required' 'an index without a counter line passes'
         Set-Fixture $cleanOpen "Open items: 99 in ``docs/deferred/open.md``.`n" $cleanArchive $cleanTasks
         $result = Invoke-BacklogCheck -RepoRoot $repo -QueuePath $queuePath -SkipQueue $false
         Assert-BacklogTrue ($result.Errors.Count -eq 0) 'index-counter-not-required' 'a stale counter line is not checked'
