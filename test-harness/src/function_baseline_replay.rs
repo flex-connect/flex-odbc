@@ -1696,9 +1696,16 @@ fn execute_step(
         }
         "SQLNumResultCols" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
-            let (return_code, count) = driver.num_result_cols(handle);
-            let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
-                .then(|| serde_json::json!({ "columnCount": count }));
+            let (return_code, result) =
+                if step.args.get("output").and_then(serde_json::Value::as_str) == Some("null") {
+                    (driver.num_result_cols_null_output(handle), None)
+                } else {
+                    let (return_code, count) = driver.num_result_cols(handle);
+                    let result = (return_code == SQL_SUCCESS
+                        || return_code == SQL_SUCCESS_WITH_INFO)
+                        .then(|| serde_json::json!({ "columnCount": count }));
+                    (return_code, result)
+                };
             let sql_state = if return_code != SQL_SUCCESS {
                 resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
             } else {
@@ -4829,6 +4836,7 @@ mod tests {
             "num_result_cols_after_prepare_non_query",
             "num_result_cols_before_execute",
             "num_result_cols_country_revenue",
+            "num_result_cols_null_output_direct",
             "param_data_length_known_multi_chunk",
             "param_data_prepared_path",
             "param_data_two_parameters_order",

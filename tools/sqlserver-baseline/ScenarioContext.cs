@@ -1209,6 +1209,54 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
+    /// Record an expected host policy for an application-error path that no
+    /// ODBC capture can produce (here: the Windows Driver Manager and both SQL
+    /// Server drivers return SQL_SUCCESS for a null ColumnCountPtr instead of
+    /// the host's HY009). No ODBC call is made; the step is a host-policy
+    /// expectation, marked <c>origin: "host"</c>.
+    /// </summary>
+    internal short RecordHostPolicy(
+        string id,
+        string call,
+        Dictionary<string, object?> args,
+        string returnSymbol,
+        short returnCode,
+        string sqlState,
+        string[] match)
+    {
+        steps.Add(new StepRecord
+        {
+            Id = NextId(id),
+            Call = call,
+            Role = "assert",
+            Args = args,
+            Return = returnSymbol,
+            ReturnCode = returnCode,
+            SqlState = sqlState,
+            Origin = "host",
+            Match = [.. match],
+        });
+        return returnCode;
+    }
+
+    /// <summary>
+    /// The host's direct-FFI policy for a null ColumnCountPtr: SQL_ERROR/HY009.
+    /// The reference is silent and the DM/SQL Server capture is SQL_SUCCESS, so
+    /// no ODBC call can pin this; record the host-policy expectation instead.
+    /// </summary>
+    internal short NumResultColsNullOutputHostPolicy(IntPtr statement)
+    {
+        return RecordHostPolicy(
+            "num_result_cols_null_output",
+            "SQLNumResultCols",
+            Args(("handle", NameOf(statement)), ("output", "null")),
+            "SQL_ERROR",
+            Odbc.SQL_ERROR,
+            "HY009",
+            ["return", "sql_state"]);
+    }
+
+    /// <summary>
     /// Return the prepared statement's parameter-marker count. The reference
     /// defines the count as the IPD <c>SQL_DESC_COUNT</c> (the number of
     /// parameter markers in the statement), so the count is asserted when the

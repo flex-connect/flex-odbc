@@ -58,8 +58,3 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: no wide after-free scenario; `native_sql_w_null_handle` pins `SQL_INVALID_HANDL…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-05-the-wide-dm-path-access-violates-on-a-no`
 
-### DEF-2026-12-02-sqlnumresultcols-with-a-null-columncount — SQLNumResultCols with a null ColumnCoun… — open
-- Function: SQLNumResultCols
-- Needed: no behavior change. If a direct-FFI policy is ever wanted, capture it below the…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-02-sqlnumresultcols-with-a-null-columncount`
-

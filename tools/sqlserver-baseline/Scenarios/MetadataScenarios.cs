@@ -741,6 +741,18 @@ internal static partial class Scenarios
             context.ExecDirect(stmt, SelectTimeValue);
             context.DescribeCol(stmt, 1, out _);
         }),
+        new("num_result_cols_null_output_direct", 1, "flex", "portable", context =>
+        {
+            // The reference is silent on a null ColumnCountPtr and lists no
+            // HY009. The host's direct-FFI policy is SQL_ERROR/HY009 (the
+            // general ODBC null-output rule). The Driver Manager and the SQL
+            // Server drivers return SQL_SUCCESS with no write, so the DM
+            // capture (num_result_cols_null_output, flex/dm) is a documented
+            // deviation; record the host-policy expectation instead.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.NumResultColsNullOutputHostPolicy(stmt);
+        }),
     ];
 
     private static void NumericAttributes(

@@ -2848,7 +2848,8 @@ pub unsafe extern "system" fn SQLGetData(
 /// This is host-local: the count is the implementation row descriptor's record
 /// count and no request is sent to the sidecar. A statement that has not
 /// completed a successful execute, or whose cursor was closed, is
-/// `SQL_ERROR`/`HY010`; a successful non-query execute reports 0.
+/// `SQL_ERROR`/`HY010`; a successful non-query execute reports 0. A null
+/// `ColumnCountPtr` is `SQL_ERROR`/`HY009` after the state check.
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLNumResultCols(
     statement_handle: SQLHSTMT,
@@ -2877,13 +2878,20 @@ pub unsafe extern "system" fn SQLNumResultCols(
                     return SQL_ERROR;
                 };
 
-                // The reference does not define a null ColumnCountPtr, and the Driver
-                // Manager/SQL Server capture returns SQL_SUCCESS without writing, so a
-                // null pointer is left untouched.
-                if !column_count_ptr.is_null() {
-                    // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
-                    unsafe { *column_count_ptr = count };
+                // The reference is silent on a null ColumnCountPtr; the direct-FFI
+                // host policy is `HY009` (the general ODBC null-output rule). The
+                // state check above runs first, so a never-executed statement with a
+                // null pointer is `HY010`.
+                if column_count_ptr.is_null() {
+                    stmt.diags().set(
+                        SqlState::InvalidUseOfNullPointer,
+                        0,
+                        "Invalid use of null pointer: ColumnCountPtr is null",
+                    );
+                    return SQL_ERROR;
                 }
+                // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
+                unsafe { *column_count_ptr = count };
                 SQL_SUCCESS
             })
         },

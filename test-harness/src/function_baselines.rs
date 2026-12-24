@@ -514,6 +514,7 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "num_result_cols_after_free_stmt_close",
     "num_result_cols_after_disconnect",
     "num_result_cols_null_output",
+    "num_result_cols_null_output_direct",
     "num_result_cols_invalid_handle",
     "describe_col_bookmark_zero",
     "describe_col_column_out_of_range",

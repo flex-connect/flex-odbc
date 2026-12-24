@@ -1705,6 +1705,9 @@ pub trait DriverApi {
     /// `SQLNumResultCols`: the return code and the reported column count.
     fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT);
 
+    /// `SQLNumResultCols` with a null `ColumnCountPtr`: the return code.
+    fn num_result_cols_null_output(&self, stmt: SQLHSTMT) -> SQLRETURN;
+
     /// `SQLDescribeCol`: the return code plus the name (`None` when the name
     /// buffer is null), untruncated name length, concise type, column size,
     /// decimal digits, and nullability.
@@ -2604,6 +2607,10 @@ impl DriverApi for LibraryDriver {
 
     fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
         num_result_cols(stmt)
+    }
+
+    fn num_result_cols_null_output(&self, stmt: SQLHSTMT) -> SQLRETURN {
+        num_result_cols_null_output(stmt)
     }
 
     fn describe_col(
@@ -4482,6 +4489,12 @@ impl DriverApi for DllDriver {
         (return_code, count)
     }
 
+    fn num_result_cols_null_output(&self, stmt: SQLHSTMT) -> SQLRETURN {
+        // SAFETY: the statement handle is live; the driver must not write
+        // through the null output pointer.
+        unsafe { (self.num_result_cols)(stmt, std::ptr::null_mut()) }
+    }
+
     fn describe_col(
         &self,
         stmt: SQLHSTMT,
@@ -6169,6 +6182,13 @@ pub fn num_result_cols(stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
     // SAFETY: the statement handle is live and the output pointer is valid.
     let return_code = unsafe { SQLNumResultCols(stmt, &mut count) };
     (return_code, count)
+}
+
+/// `SQLNumResultCols` with a null `ColumnCountPtr`: the return code.
+pub fn num_result_cols_null_output(stmt: SQLHSTMT) -> SQLRETURN {
+    // SAFETY: the statement handle is live; the driver must not write through
+    // the null output pointer.
+    unsafe { SQLNumResultCols(stmt, std::ptr::null_mut()) }
 }
 
 /// `SQLDescribeCol`: the return code plus the name, untruncated name length,
