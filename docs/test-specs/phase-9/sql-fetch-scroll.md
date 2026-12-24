@@ -2809,7 +2809,7 @@ code pass.
   (`DEF-2026-12-15-sqlgetdescrec-rejects-populated-implicit`).** No scenario
   or capture exists for the record; the reference-first record-0 contract and
   its host-only tests are in "Bookmark descriptor record" -> "Host-only
-  coverage" below (existing ABI tests plus the new
+  coverage" above (existing ABI tests plus the new
   `get_desc_rec_bookmark_record_through_the_dll`). This replay plan's golden
   and `PENDING_REPLAY` sets, and the phase-5 `get_desc_rec_bookmark_rec_number_application`
   / `get_desc_rec_w_bookmark_rec_number_application` entries, are unchanged.
