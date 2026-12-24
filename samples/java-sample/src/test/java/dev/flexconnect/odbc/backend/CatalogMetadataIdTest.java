@@ -21,6 +21,7 @@ import dev.flexconnect.odbc.model.TableFilters;
 import dev.flexconnect.odbc.model.TablePrivilegeFilters;
 import dev.flexconnect.odbc.model.TablePrivilegesCatalog;
 import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.Row;
 import dev.flexconnect.odbc.support.TestData;
 import org.junit.jupiter.api.Test;
 
@@ -125,18 +126,42 @@ class CatalogMetadataIdTest {
             true).isEmpty());
 
         assertEquals(2, StatisticsCatalog.rows(
-            new StatisticsFilters("\"\"", "", "CUSTOMERS  ", 1, 0), true).size());
+            new StatisticsFilters("FLEX_ODBC_TEST  ", "DBO  ", "CUSTOMERS  ", 1, 0), true).size());
+        assertEquals(2, StatisticsCatalog.rows(
+            new StatisticsFilters(
+                "  \"flex_odbc_test\"  ", "\"dbo\"", "\"orders\"", 1, 0), true).size());
         assertTrue(StatisticsCatalog.rows(
-            new StatisticsFilters("", "", "c%", 1, 0), true).isEmpty());
+            new StatisticsFilters("flex_odbc_test", "dbo", "\"CUSTOMERS\"", 1, 0), true).isEmpty());
         assertTrue(StatisticsCatalog.rows(
-            new StatisticsFilters("flex_odbc_test", "dbo", "customers", 1, 0), true).isEmpty());
+            new StatisticsFilters("flex_odbc_test", "dbo", "%", 1, 0), true).isEmpty());
+        assertTrue(StatisticsCatalog.rows(
+            new StatisticsFilters("flex_odbc_test", "dbo", "customer_", 1, 0), true).isEmpty());
+        assertTrue(StatisticsCatalog.rows(
+            new StatisticsFilters("", "", "CUSTOMERS  ", 1, 0), true).isEmpty());
+        assertEquals(2, StatisticsCatalog.rows(
+            new StatisticsFilters(null, null, "customers", 1, 0), false).size());
+        assertTrue(StatisticsCatalog.rows(
+            new StatisticsFilters("flex_odbc_test", "dbo", "customers", 1, 0), false).isEmpty());
 
         assertEquals(1, SpecialColumnsCatalog.rows(
-            new SpecialColumnFilters("", "  \"\"  ", "CUSTOMERS  ", 1, 0, 0), true).size());
+            new SpecialColumnFilters("FLEX_ODBC_TEST  ", "DBO  ", "CUSTOMERS  ", 1, 0, 0), true)
+            .size());
         assertEquals(1, SpecialColumnsCatalog.rows(
-            new SpecialColumnFilters("", "", "\"customers\"", 1, 0, 0), true).size());
+            new SpecialColumnFilters(
+                "  \"flex_odbc_test\"  ", "\"dbo\"", "\"orders\"", 1, 0, 0), true).size());
         assertTrue(SpecialColumnsCatalog.rows(
-            new SpecialColumnFilters("", "", "\"CUSTOMERS\"", 1, 0, 0), true).isEmpty());
+            new SpecialColumnFilters("flex_odbc_test", "dbo", "\"CUSTOMERS\"", 1, 0, 0), true)
+            .isEmpty());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters("flex_odbc_test", "dbo", "customers", 2, 0, 0), true)
+            .isEmpty());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters("", "", "CUSTOMERS  ", 1, 0, 0), true).isEmpty());
+        assertEquals(1, SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(null, null, "customers", 1, 0, 0), false).size());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters("flex_odbc_test", "dbo", "customers", 1, 0, 0), false)
+            .isEmpty());
 
         assertEquals(1, ProceduresCatalog.rows(
             new ProceduresFilters("", "DBO  ", "USP_ORDERS  "), true).size());
@@ -162,21 +187,48 @@ class CatalogMetadataIdTest {
             .isEmpty());
 
         assertEquals(5, TablePrivilegesCatalog.rows(
-            new TablePrivilegeFilters("", "DBO  ", "CUSTOMERS  "), true).size());
+            new TablePrivilegeFilters("FLEX_ODBC_TEST  ", "DBO  ", "CUSTOMERS  "), true).size());
         assertEquals(5, TablePrivilegesCatalog.rows(
-            new TablePrivilegeFilters("\"\"", "\"dbo\"", "\"orders\""), true).size());
+            new TablePrivilegeFilters(
+                "  \"flex_odbc_test\"  ", "\"dbo\"", "\"orders\""), true).size());
         assertTrue(TablePrivilegesCatalog.rows(
-            new TablePrivilegeFilters("", "dbo", "c%"), true).isEmpty());
+            new TablePrivilegeFilters("flex_odbc_test", "dbo", "\"CUSTOMERS\""), true)
+            .isEmpty());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters("flex_odbc_test", "dbo", "c%"), true).isEmpty());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters("", "DBO  ", "CUSTOMERS  "), true).isEmpty());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters("\"\"", "\"dbo\"", "\"orders\""), true).isEmpty());
+        assertEquals(5, TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters(null, "d%", "customer_"), false).size());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters("flex_odbc_test", "dbo", "customers"), false).isEmpty());
 
         assertEquals(4, ColumnPrivilegesCatalog.rows(
-            new ColumnPrivilegeFilters("", "DBO  ", "CUSTOMERS  ", "CUSTOMER_ID  "), true)
-            .size());
+            new ColumnPrivilegeFilters(
+                "FLEX_ODBC_TEST  ", "DBO  ", "CUSTOMERS  ", "CUSTOMER_ID  "), true).size());
         assertEquals(4, ColumnPrivilegesCatalog.rows(
             new ColumnPrivilegeFilters(
-                "\"\"", "\"dbo\"", "\"customers\"", "\"active\""),
+                "  \"flex_odbc_test\"  ", "\"dbo\"", "\"customers\"", "\"active\""),
             true).size());
         assertTrue(ColumnPrivilegesCatalog.rows(
-            new ColumnPrivilegeFilters("", "dbo", "customers", "%"), true).isEmpty());
+            new ColumnPrivilegeFilters("flex_odbc_test", "dbo", "customers", "\"ACTIVE\""), true)
+            .isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters("flex_odbc_test", "dbo", "customers", "%"), true)
+            .isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters("", "DBO  ", "CUSTOMERS  ", "CUSTOMER_ID  "), true)
+            .isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(
+                "\"\"", "\"dbo\"", "\"customers\"", "\"active\""), true).isEmpty());
+        assertEquals(4, ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(null, "dbo", "customers", "name"), false).size());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters("flex_odbc_test", "dbo", "customers", "active"), false)
+            .isEmpty());
     }
 
     @Test
@@ -203,10 +255,22 @@ class CatalogMetadataIdTest {
                 "flex_odbc_test", "dbo", null, MAX_ROWS)
                 .getSqlState());
             assertEquals("HY009", backend.getStatistics(
-                connectionId, STATEMENT_ID, null, "", "customers", 1, 0, MAX_ROWS)
+                connectionId, STATEMENT_ID, null, "dbo", "customers", 1, 0, MAX_ROWS)
+                .getSqlState());
+            assertEquals("HY009", backend.getStatistics(
+                connectionId, STATEMENT_ID, "flex_odbc_test", null, "customers", 1, 0, MAX_ROWS)
+                .getSqlState());
+            assertEquals("HY009", backend.getStatistics(
+                connectionId, STATEMENT_ID, "flex_odbc_test", "dbo", null, 1, 0, MAX_ROWS)
                 .getSqlState());
             assertEquals("HY009", backend.getSpecialColumns(
-                connectionId, STATEMENT_ID, "", null, "customers", 1, 0, 0, MAX_ROWS)
+                connectionId, STATEMENT_ID, null, "dbo", "customers", 1, 0, 0, MAX_ROWS)
+                .getSqlState());
+            assertEquals("HY009", backend.getSpecialColumns(
+                connectionId, STATEMENT_ID, "flex_odbc_test", null, "customers", 1, 0, 0,
+                MAX_ROWS).getSqlState());
+            assertEquals("HY009", backend.getSpecialColumns(
+                connectionId, STATEMENT_ID, "flex_odbc_test", "dbo", null, 1, 0, 0, MAX_ROWS)
                 .getSqlState());
             assertEquals("HY009", backend.getProcedures(
                 connectionId, STATEMENT_ID, "", "dbo", null, MAX_ROWS).getSqlState());
@@ -214,9 +278,24 @@ class CatalogMetadataIdTest {
                 connectionId, STATEMENT_ID, "", "dbo", "usp_customers", null, MAX_ROWS)
                 .getSqlState());
             assertEquals("HY009", backend.getTablePrivileges(
-                connectionId, STATEMENT_ID, "", "dbo", null, MAX_ROWS).getSqlState());
+                connectionId, STATEMENT_ID, null, "dbo", "customers", MAX_ROWS).getSqlState());
+            assertEquals("HY009", backend.getTablePrivileges(
+                connectionId, STATEMENT_ID, "flex_odbc_test", null, "customers", MAX_ROWS)
+                .getSqlState());
+            assertEquals("HY009", backend.getTablePrivileges(
+                connectionId, STATEMENT_ID, "flex_odbc_test", "dbo", null, MAX_ROWS)
+                .getSqlState());
             assertEquals("HY009", backend.getColumnPrivileges(
-                connectionId, STATEMENT_ID, "", "dbo", "customers", null, MAX_ROWS)
+                connectionId, STATEMENT_ID, null, "dbo", "customers", "name", MAX_ROWS)
+                .getSqlState());
+            assertEquals("HY009", backend.getColumnPrivileges(
+                connectionId, STATEMENT_ID, "flex_odbc_test", null, "customers", "name",
+                MAX_ROWS).getSqlState());
+            assertEquals("HY009", backend.getColumnPrivileges(
+                connectionId, STATEMENT_ID, "flex_odbc_test", "dbo", null, "name", MAX_ROWS)
+                .getSqlState());
+            assertEquals("HY009", backend.getColumnPrivileges(
+                connectionId, STATEMENT_ID, "flex_odbc_test", "dbo", "customers", null, MAX_ROWS)
                 .getSqlState());
 
             // A statement override beats the connection value in both directions.
@@ -236,6 +315,108 @@ class CatalogMetadataIdTest {
                 connectionId, 2, null, "dbo", "customers", null, MAX_ROWS);
             assertEquals("HY009", inherited.getSqlState());
             backend.freeCursor(connectionId, 2);
+            backend.freeConnect(connectionId);
+        } finally {
+            backend.close();
+        }
+    }
+
+    @Test
+    void reconciledCatalogsServeMockRowsUnderTrue() {
+        H2Backend backend = TestData.backend();
+        try {
+            long connectionId = backend.allocConnect().getConnectionId();
+            assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+            assertTrue(backend.setAttribute(
+                connectionId, STATEMENT_ID, SQL_ATTR_METADATA_ID, 1L).getSuccess());
+
+            OperationResponse statistics = backend.getStatistics(
+                connectionId, STATEMENT_ID,
+                "FLEX_ODBC_TEST  ", "DBO  ", "CUSTOMERS  ", 1, 0, MAX_ROWS);
+            assertTrue(statistics.getSuccess());
+            assertEquals(2, statistics.getPage().getRowsCount());
+            Row tableStatistic = statistics.getPage().getRows(0);
+            assertTrue(tableStatistic.getCells(0).getNull());
+            assertTrue(tableStatistic.getCells(1).getNull());
+            assertEquals("customers", tableStatistic.getCells(2).getValue().getText());
+            assertEquals(0, tableStatistic.getCells(6).getValue().getInteger());
+            assertTrue(backend.freeCursor(connectionId, STATEMENT_ID).getSuccess());
+
+            OperationResponse noStatistics = backend.getStatistics(
+                connectionId, STATEMENT_ID, "", "", "customers", 1, 0, MAX_ROWS);
+            assertTrue(noStatistics.getSuccess());
+            assertTrue(noStatistics.getPage().getRowsList().isEmpty());
+            assertTrue(backend.freeCursor(connectionId, STATEMENT_ID).getSuccess());
+
+            OperationResponse specialColumns = backend.getSpecialColumns(
+                connectionId, STATEMENT_ID,
+                "  \"flex_odbc_test\"  ", "\"dbo\"", "\"customers\"", 1, 0, 0, MAX_ROWS);
+            assertTrue(specialColumns.getSuccess());
+            assertEquals(1, specialColumns.getPage().getRowsCount());
+            assertEquals(
+                "customer_id",
+                specialColumns.getPage().getRows(0).getCells(1).getValue().getText());
+            assertTrue(backend.freeCursor(connectionId, STATEMENT_ID).getSuccess());
+
+            OperationResponse noSpecialColumns = backend.getSpecialColumns(
+                connectionId, STATEMENT_ID, "", "", "customers", 1, 0, 0, MAX_ROWS);
+            assertTrue(noSpecialColumns.getSuccess());
+            assertTrue(noSpecialColumns.getPage().getRowsList().isEmpty());
+            assertTrue(backend.freeCursor(connectionId, STATEMENT_ID).getSuccess());
+
+            OperationResponse tablePrivileges = backend.getTablePrivileges(
+                connectionId, STATEMENT_ID,
+                "flex_odbc_test", "dbo", "CUSTOMERS  ", MAX_ROWS);
+            assertTrue(tablePrivileges.getSuccess());
+            assertEquals(5, tablePrivileges.getPage().getRowsCount());
+            Row tablePrivilege = tablePrivileges.getPage().getRows(0);
+            assertTrue(tablePrivilege.getCells(0).getNull());
+            assertEquals("dbo", tablePrivilege.getCells(1).getValue().getText());
+            assertEquals("customers", tablePrivilege.getCells(2).getValue().getText());
+            assertEquals("DELETE", tablePrivilege.getCells(5).getValue().getText());
+            assertTrue(backend.freeCursor(connectionId, STATEMENT_ID).getSuccess());
+
+            OperationResponse noTablePrivileges = backend.getTablePrivileges(
+                connectionId, STATEMENT_ID, "\"\"", "\"dbo\"", "\"orders\"", MAX_ROWS);
+            assertTrue(noTablePrivileges.getSuccess());
+            assertTrue(noTablePrivileges.getPage().getRowsList().isEmpty());
+            assertTrue(backend.freeCursor(connectionId, STATEMENT_ID).getSuccess());
+
+            OperationResponse columnPrivileges = backend.getColumnPrivileges(
+                connectionId, STATEMENT_ID,
+                "FLEX_ODBC_TEST  ", "DBO  ", "CUSTOMERS  ", "CUSTOMER_ID  ", MAX_ROWS);
+            assertTrue(columnPrivileges.getSuccess());
+            assertEquals(4, columnPrivileges.getPage().getRowsCount());
+            Row columnPrivilege = columnPrivileges.getPage().getRows(0);
+            assertTrue(columnPrivilege.getCells(0).getNull());
+            assertEquals("dbo", columnPrivilege.getCells(1).getValue().getText());
+            assertEquals("customers", columnPrivilege.getCells(2).getValue().getText());
+            assertEquals("customer_id", columnPrivilege.getCells(3).getValue().getText());
+            assertEquals("INSERT", columnPrivilege.getCells(6).getValue().getText());
+            assertTrue(backend.freeCursor(connectionId, STATEMENT_ID).getSuccess());
+
+            OperationResponse noColumnPrivileges = backend.getColumnPrivileges(
+                connectionId, STATEMENT_ID,
+                "flex_odbc_test", "dbo", "customers", "%", MAX_ROWS);
+            assertTrue(noColumnPrivileges.getSuccess());
+            assertTrue(noColumnPrivileges.getPage().getRowsList().isEmpty());
+            assertTrue(backend.freeCursor(connectionId, STATEMENT_ID).getSuccess());
+
+            // SQL_FALSE keeps the catalog-less sample and its pattern rules.
+            assertTrue(backend.setAttribute(
+                connectionId, STATEMENT_ID, SQL_ATTR_METADATA_ID, 0L).getSuccess());
+            OperationResponse falseStatistics = backend.getStatistics(
+                connectionId, STATEMENT_ID, null, null, "customers", 1, 0, MAX_ROWS);
+            assertTrue(falseStatistics.getSuccess());
+            assertEquals(2, falseStatistics.getPage().getRowsCount());
+            assertTrue(backend.freeCursor(connectionId, STATEMENT_ID).getSuccess());
+
+            OperationResponse falseTablePrivileges = backend.getTablePrivileges(
+                connectionId, STATEMENT_ID, null, "d%", "customer_", MAX_ROWS);
+            assertTrue(falseTablePrivileges.getSuccess());
+            assertEquals(5, falseTablePrivileges.getPage().getRowsCount());
+            assertTrue(backend.freeCursor(connectionId, STATEMENT_ID).getSuccess());
+
             backend.freeConnect(connectionId);
         } finally {
             backend.close();

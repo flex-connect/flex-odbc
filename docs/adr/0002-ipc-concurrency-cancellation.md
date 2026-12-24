@@ -4,12 +4,25 @@
   cancellation are implemented (ADR 0007 decision 7 moves the deadline source to
   the ODBC timeout attributes). Section 7 is superseded by ADR 0007 decision 6
   (gRPC-only); sidecar reuse and idle shutdown are closed as option C (#22).
+  Amended 2026-12-24: §8 records the host-local statement-level asynchronous
+  execution design (grill notes
+  `0002-ipc-concurrency-cancellation-grill-notes.md`); no other section
+  changes.
 - **Date:** 2026-11-30
 - **Deciders:** project owner
 - **Related:** #1 (timeouts and cancellation), #22 (sidecar reuse and idle shutdown), #4 (Linux/unixODBC)
 - **Amends:** 0001 (serialization rationale in section 1, dispatch ordering in section 3)
 - **Amended by:** 0007 (remote/gRPC transport: sections 2 and 7 for a
-  transport with native deadlines; the pipe behavior here is unchanged)
+  transport with native deadlines; the pipe behavior here is unchanged); and
+  amended in place 2026-12-24 (§8: statement-level asynchronous execution is
+  host-local; grill notes
+  `0002-ipc-concurrency-cancellation-grill-notes.md`)
+- **Wire impact:** §4 added `CancelRequest`/`CancelResponse`, the
+  `supports_cancel` hello bits, and the `Request`/`Response` body field 30; the
+  2026-12-24 §8 amendment adds none — statement-level asynchronous execution
+  runs over the existing unary `Sidecar.Call` with no new proto field, request
+  name, capability bit, or RPC.
+- **Grill:** required — [notes](0002-ipc-concurrency-cancellation-grill-notes.md)
 
 ## Context
 
@@ -303,13 +316,84 @@ removed. ADR 0007 decision 6 makes gRPC the only transport, and decision 7
 replaces the per-environment `IpcTimeoutMs` deadline with the ODBC timeout
 attributes while preserving the session-fate change from kill to cancel.
 
-### 8. Asynchronous execution is out of scope
+### 8. Statement-level asynchronous execution is host-local
 
-Do not implement `SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`,
-`SQLCompleteAsync`, or notification mode. The Driver Manager rules above are
-recorded as the future design constraint. A future async design must map
-polling onto the sidecar without server streaming and keep `SQLCancel` callable
-out of band.
+Statement-level asynchronous execution (`SQL_ATTR_ASYNC_ENABLE`,
+`SQL_STILL_EXECUTING`, `SQLCompleteAsync`, and `SQL_ASYNC_MODE =
+SQL_AM_STATEMENT`) is implemented host-locally over the existing single data
+round-trip slot; notification mode is not implemented. With effective
+`SQL_ATTR_ASYNC_ENABLE` ON, an async-capable statement operation runs its
+normal synchronous body until the first sidecar request would be sent; a probe
+unwinds that body (dropping its locks and guards), and a host worker thread
+reruns the same body to completion, returning `SQL_STILL_EXECUTING` (2) to the
+caller. Pre-request state changes therefore run twice; the body's pre-request
+side effects must be idempotent. The worker takes the DBC's bound session's
+single data round-trip slot (per-environment for the default session; section
+1 serialization is preserved), publishes the existing sidecar in-flight record
+and a statement-level async record (original function, running flag, final
+return code), and completes through polling with the original function
+(arguments ignored after the handle check) or `SQLCompleteAsync`.
+`SQLCancel`/`SQLCancelHandle` remain out of band (section 4) and cancel the
+worker's request; the completed operation reports `SQL_ERROR`/`HY008` when the
+cancel wins. There is no server streaming and no wire protocol change.
+
+The async-capable set is `SQLExecDirect`/`W`, `SQLPrepare`/`W`, `SQLExecute`,
+`SQLMoreResults` (only when it sends a request), the ten catalog functions and
+their `W` forms, `SQLFetch`/`SQLFetchScroll` (only when a page fetch is
+needed), and `SQLDescribeParam`. Host-local functions, `SQLExtendedFetch`,
+`SQLSetPos` wire operations, `SQLBulkOperations`, and `SQLParamData` stay
+synchronous in this slice.
+
+While an async operation is in flight on a statement, the original function,
+`SQLCompleteAsync`, `SQLCancel`/`SQLCancelHandle` on that statement, and the
+reference's allowed list are callable without `HY010`; every other statement
+or connection operation on the in-flight statement or its connection is
+`SQL_ERROR`/`HY010` (the per-connection in-flight gate), and any allowed call
+on that connection that would need the occupied data round-trip slot is
+`HY010`. Descriptor entrypoints are host-local and are not gated. Calls on
+other connections in the environment are not blocked by the gate; they
+serialize through the single data slot. The gate clears only when the
+application retrieves the final return code (poll or `SQLCompleteAsync`);
+`SQLCancel` alone does not clear it.
+
+Documented deviations from the reference:
+
+- **Per-connection gate.** The reference's polling page allows calls on other
+  statements of the same connection (its prose says "any other statements" and
+  its example runs `SQLExecDirect(hstmt2, ...)` on `hdbc1`); flex deliberately
+  returns `HY010` for them and allows only the list above.
+- **Allowed list and the occupied slot.** The reference's allowed list includes
+  `SQLGetInfo`, `SQLNativeSql`, `SQLDataSources`, and `SQLDrivers`, while its
+  own example marks `SQLGetInfo` on the associated connection as `HY010`; flex
+  lets host-local allowed calls succeed and returns `HY010` for any allowed
+  call that would need the occupied data slot.
+- **`SQL_ATTR_ASYNC_ENABLE` scope.** The reference's `SQLSetStmtAttr` page says
+  the statement attribute is read-only for statement-level drivers and equals
+  the connection value at allocation time, while its polling page says to set
+  it with `SQLSetStmtAttr`; flex stores a statement override over a connection
+  default and accepts the connection-scope value at any time (the reference
+  says it must be set before there is an active statement).
+- **`SQLCompleteAsync`.** The reference marks it ODBC 3.8 and says it is only
+  implemented in the Driver Manager; flex implements it host-locally so direct
+  FFI and ABI callers can complete a polling operation (a 3.8-vs-3.5
+  conformance gap).
+- **Notification mode.** Notification mode is not implemented. The event
+  attributes (`SQL_ATTR_ASYNC_STMT_EVENT`, `SQL_ATTR_ASYNC_DBC_EVENT`) are not
+  host-owned and are forwarded, so the sidecar rejects them as unknown
+  (`HY092`) rather than the reference's `S1118`; `SQL_ATTR_ASYNC_DBC_FUNCTION`
+  and `SQL_ATTR_ASYNC_DBC_CONTEXT` are Driver-Manager-only and connection-level
+  and are out of scope.
+- **Cancel diagnostics.** The reference says `SQLCancel` on an async function
+  clears the canceled function's diagnostic records and posts its own; flex
+  leaves the original operation's diagnostic records in place (the cancel
+  resets only the `SQL_DIAG_ROW_COUNT` header), and the original operation owns
+  `HY008`. `HY018` (server declined cancel) is not implemented; the host maps
+  the cancel reply's success/failure and the original operation reports
+  `HY008`.
+- **`SQL_MAX_ASYNC_CONCURRENT_STATEMENTS`.** `SQLGetInfo(10022)` returns the
+  reference default 0 (the host's default for a defined InfoType it does not
+  override); the single data slot still serializes in-flight async work, and
+  the per-connection gate allows one in-flight async operation per connection.
 
 ### 9. Sidecar lifetime and idle shutdown
 
@@ -371,5 +455,8 @@ in #22. The Windows Job Object
   notice as `08S01`.
 - Sidecar reuse and idle shutdown: **obsolete** (the pipe process was removed
   by ADR 0007 decision 6; #22 is closed as option C).
-- ODBC asynchronous execution: not scheduled; out of scope in #1.
+- ODBC asynchronous execution: statement-level polling landed host-locally in
+  Phase 5 (`SQL_ATTR_ASYNC_ENABLE` at statement and connection scope,
+  `SQL_STILL_EXECUTING`, `SQLCompleteAsync`, and `SQL_ASYNC_MODE =
+  SQL_AM_STATEMENT`); notification mode is not implemented; no wire change.
 - Remote/gRPC transport: landed as ADR 0007; gRPC is the only transport.
