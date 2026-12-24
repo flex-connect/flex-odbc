@@ -26,9 +26,9 @@ it can replace the bullet standalone (or after that draft was applied).
   record number, and the record fields `SQLSTATE`, `NATIVE`, `MESSAGE_TEXT`,
   `SQL_DIAG_CLASS_ORIGIN`, `SQL_DIAG_ROW_NUMBER`, and
   `SQL_DIAG_COLUMN_NUMBER`. `SQL_DIAG_CLASS_ORIGIN` is the sidecar's value or
-  the derived default: `"ODBC 3.0"` for class `IM` or `HY` (including `HYTxx`;
-  the reference is ambiguous for `HY`, a documented deviation) and `"ISO 9075"`
-  for every other class. `SQL_DIAG_ROW_NUMBER` (`SQLLEN`) and
+  the derived default: `"ODBC 3.0"` for class `IM` only and `"ISO 9075"` for
+  every other class, including class `HY` and the `HYTxx` subclasses (ADR
+  0035). `SQL_DIAG_ROW_NUMBER` (`SQLLEN`) and
   `SQL_DIAG_COLUMN_NUMBER` (`SQLINTEGER`) report the record's row/column or
   `SQL_NO_ROW_NUMBER`/`SQL_NO_COLUMN_NUMBER` (-1) when unset.
   `SQLGetDiagFieldW` mirrors the ANSI form for the implemented fields
@@ -81,9 +81,9 @@ it can replace the bullet standalone (or after that draft was applied).
   `MESSAGE_TEXT`, `SQL_DIAG_CLASS_ORIGIN`, `SQL_DIAG_SUBCLASS_ORIGIN`,
   `SQL_DIAG_CONNECTION_NAME`, `SQL_DIAG_SERVER_NAME`, `SQL_DIAG_ROW_NUMBER`,
   and `SQL_DIAG_COLUMN_NUMBER`. `SQL_DIAG_CLASS_ORIGIN` is the sidecar's value
-  or the derived default: `"ODBC 3.0"` for class `IM` or `HY` (including
-  `HYTxx`; the reference is ambiguous for `HY`, a documented deviation) and
-  `"ISO 9075"` for every other class. `SQL_DIAG_SUBCLASS_ORIGIN` is `"ODBC 3.0"`
+  or the derived default: `"ODBC 3.0"` for class `IM` only and `"ISO 9075"` for
+  every other class, including class `HY` and the `HYTxx` subclasses (ADR
+  0035). `SQL_DIAG_SUBCLASS_ORIGIN` is `"ODBC 3.0"`
   for the reference's 42-code list (including `HY095`/`HYT00`/`HYT01`/`IM001`-`IM012`
   except `IM009`) and `"ISO 9075"` otherwise. `SQL_DIAG_CONNECTION_NAME` is the
   DSN name, else the fail-closed redacted connection string, else empty (empty

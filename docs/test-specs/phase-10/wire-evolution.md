@@ -472,10 +472,10 @@ Pinned bytes (`wire.rs`; coder adds):
     reference's broader ODBC-specific list (`01S00`, `07S01`, `HYT00`, ...) is
     its `SQL_DIAG_SUBCLASS_ORIGIN` row and does not govern the class origin.
     ADR 0035 decides class `HY` → `"ISO 9075"`: ISO/IEC 9075-3 (SQL/CLI)
-    subclause 5.3.7 defines class `HY` as "CLI-specific condition". The host
-    currently returns `"ODBC 3.0"` for class `HY`; the implementation
-    follow-up changes `default_class_origin` and the unit test. The wide form
-    counts bytes (existing rule).
+    subclause 5.3.7 defines class `HY` as "CLI-specific condition"; task
+    `sql-diag-class-origin-hy-iso` implements this derivation (explicit
+    sidecar values still pass through unchanged). The wide form counts bytes
+    (existing rule).
   - Existing `NUMBER`, `RETURNCODE`, `SQLSTATE`, `MESSAGE_TEXT`, and
     `CURSOR_ROW_COUNT` behavior is unchanged; unknown identifiers stay
     `SQL_ERROR`; past the end stays `SQL_NO_DATA`.
@@ -490,7 +490,7 @@ Pinned bytes (`wire.rs`; coder adds):
 | unit | `push` after `set(error)` keeps `SQL_ERROR` | last return code unchanged |
 | unit | multi-record order within a rank oldest-first; 17th evicts the newest warning before any error (all-error FIFO keeps the newest 16); rank order error/class 02/warning; `SQL_ERROR` preserved | order, length 16 (D4 in `diagnostic-completeness.md`) |
 | unit | `SQL_DIAG_ROW_NUMBER`/`COLUMN_NUMBER` zero → -1 | -1 |
-| unit | class origin derivation `IM001`→`ODBC 3.0`; `HY000`/`HYT00`→`ISO 9075` (ADR 0035; the host currently returns `ODBC 3.0` pending the implementation follow-up); `01S02`/`42S02`/`22003`→`ISO 9075`; explicit passthrough | exact strings |
+| unit | class origin derivation `IM001`→`ODBC 3.0`; `HY000`/`HYT00`/`HYT01`→`ISO 9075` (ADR 0035); `01S02`/`42S02`/`22003`→`ISO 9075`; explicit passthrough | exact strings |
 | SDK conformance | `MOCK_SIDECAR_DIAGNOSTIC_MULTI=1`: warning reply with `01004`, `01S07`, `01S02` | `SQLGetDiagRec` 1..=3 in order; native/row/column via `SQLGetDiagField`; class origin `ISO 9075` for all three (class `01`) |
 | SDK conformance | `MOCK_SIDECAR_DIAGNOSTIC_ERROR_WITH_WARNING=1` | `SQL_ERROR`; records preserved |
 | SDK conformance | `SQLGetDiagField` record 0 / unknown field / past end | `SQL_ERROR` / `SQL_ERROR` / `SQL_NO_DATA` |

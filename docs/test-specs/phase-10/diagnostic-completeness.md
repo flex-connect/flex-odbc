@@ -1053,3 +1053,9 @@ No DM change is required. The message prefix is visible through `odbc32.dll`
 8. **Lowercasing/upper-casing or repairing malformed sidecar SQLSTATEs** is out
    of scope; a rejected raw value is replaced by the severity fallback and
    recorded in the message text.
+9. **`SQL_DIAG_CLASS_ORIGIN` for class `HY`** follows ADR 0035: `"ISO 9075"`
+   for class `HY`/`HYTxx`, `"ODBC 3.0"` for class `IM` only, and an explicit
+   sidecar value passes through unchanged. Task `sql-diag-class-origin-hy-iso`
+   implements it; this spec's fields and behavior are otherwise unchanged. The
+   existing `diag_message_prefix_through_the_dll` HY092 class-origin assertion
+   reads `"ISO 9075"` (was `"ODBC 3.0"`).
