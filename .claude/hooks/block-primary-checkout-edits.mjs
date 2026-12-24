@@ -106,7 +106,7 @@ if (
   process.stderr.write(
     `Blocked: ${repoRoot} is a harness-managed worktree.\n` +
       'Task worktrees live under .worktrees/<name>; create one there with ' +
-      '`git worktree add`.\n',
+      '`git worktree add` and remove it after its PR merges.\n',
   );
   process.exit(2);
 }
@@ -117,6 +117,8 @@ if (!samePath(repoRoot, primaryRoot)) process.exit(0);
 
 process.stderr.write(
   `Blocked: ${targetPath} is in the primary checkout (${primaryRoot}).\n` +
-    'Edit files in a linked worktree instead: .worktrees/<name>.\n',
+    'Edit files in a linked worktree instead: .worktrees/<name> ' +
+    '(`git worktree add .worktrees/<name> -b <feat|fix>/<slug>`; remove it ' +
+    'with `git worktree remove` after its PR merges).\n',
 );
 process.exit(2);

@@ -340,7 +340,12 @@ checkout is never used for agent work. Sequential tester → coder → reviewer
 share the task's worktree and branch because they hand off commits in order;
 agents running at the same time get disjoint worktrees and branches. The
 branch and worktree are deleted once the PR merges. Queue-runner tasks always
-run in their dedicated `.worktrees\lane<N>` worktrees.
+run in their dedicated `.worktrees\lane<N>` worktrees, which the runner owns.
+Any other agent-created worktree lives under `.worktrees\<slug>`; the agent
+that creates it owns its cleanup and removes it with `git worktree remove`
+(and deletes the branch) after its PR merges or closes.
+`scripts\cleanup-local.ps1` removes merged, clean ad-hoc worktrees as a
+backstop.
 
 Same-tree parallelism stays rejected for two pairs, even though the gate now
 overlaps the PR with review:

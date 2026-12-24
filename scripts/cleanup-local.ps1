@@ -15,6 +15,14 @@ list protects lane state and `.local\queue`, and the lanes are reported.
 re-pointing the machine-wide driver registration can disrupt a lane's tests.
 `-Force` downgrades the refusals to loud warnings.
 
+Ad-hoc agent worktrees under `.worktrees\<slug>` (anything other than the
+protected `.worktrees\lane1`/`.worktrees\lane2` keep paths) are removed once
+their `feat/*` or `fix/*` branch is confirmed merged and the worktree is clean;
+removing the worktree lets the merged-branch prune delete the branch too. A
+merged worktree with uncommitted changes is skipped with a warning. Empty
+leftover directories under `.worktrees\` that git no longer registers are
+removed.
+
 Target cleanup runs across every worktree (or only the ones named by
 `-Worktree`):
 
@@ -68,7 +76,8 @@ limits branch pruning to the named branches; `-NoPruneBranches` skips it.
 .NOTES
 Never removes a lane worktree (`.worktrees\lane1`, `.worktrees\lane2`) or
 `.local\queue`. Squash-merged branches are not ancestry-merged, so the `gh`
-fallback cannot see them.
+fallback cannot see them. Ad-hoc agent worktrees (`.worktrees\<slug>`) are
+removed only when their branch is confirmed merged and the tree is clean.
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -304,6 +313,66 @@ function Get-MergedInfo([string]$Branch) {
         return [pscustomobject]@{ Merged = $true; Detail = 'ancestry-merged into origin/main' }
     }
     return [pscustomobject]@{ Merged = $false; Detail = 'not ancestry-merged (squash merges need gh)' }
+}
+
+# Ad-hoc agent worktrees live directly under .worktrees\<slug> beside the lane
+# worktrees. The agent that creates one owns its cleanup (roadmap D5): once its
+# branch is merged and the tree is clean, cleanup-local removes the worktree so
+# the merged-branch prune can delete the branch too. Lane worktrees, protected
+# keep paths, the current worktree, and non-feat/fix branches are never
+# selected.
+function Get-MergedAdHocWorktreeEntries {
+    param([object[]]$Worktrees, [string]$PrimaryRoot, [string]$Current, [string[]]$KeepPaths)
+    $adhocRoot = Get-Norm (Join-Path $PrimaryRoot '.worktrees')
+    $entries = [System.Collections.Generic.List[object]]::new()
+    foreach ($entry in @($Worktrees)) {
+        if (-not $entry -or -not $entry.Path -or -not $entry.Branch) { continue }
+        $wt = Get-Norm $entry.Path
+        if (-not (Test-Under $wt $adhocRoot)) { continue }
+        if ($wt -ieq $adhocRoot) { continue }
+        if ($Current -and $wt -ieq (Get-Norm $Current)) { continue }
+        $protected = $false
+        foreach ($keep in @($KeepPaths)) {
+            if ((Test-Under $wt $keep) -or (Test-Under $keep $wt)) { $protected = $true; break }
+        }
+        if ($protected) { continue }
+        if ($entry.Branch -notmatch '^(feat|fix)/') { continue }
+        $merged = Get-MergedInfo $entry.Branch
+        if (-not $merged.Merged) { continue }
+        $dirty = @(& git -C $wt status --porcelain 2>$null)
+        if ($LASTEXITCODE -ne 0) { continue }
+        $entries.Add([pscustomobject]@{
+                Path = $wt
+                Branch = $entry.Branch
+                Dirty = $dirty.Count -gt 0
+                Detail = $merged.Detail
+            })
+    }
+    $entries
+}
+
+# Empty directories under .worktrees\ that git no longer registers (a removed
+# worktree or a failed add leaves one behind). Only truly empty directories
+# outside the keep list and the current worktree are selected.
+function Get-EmptyAdHocWorktreeDirs {
+    param([string]$PrimaryRoot, [string]$Current, [string[]]$KeepPaths, [string[]]$RegisteredPaths)
+    $adhocRoot = Join-Path $PrimaryRoot '.worktrees'
+    if (-not (Test-Path -LiteralPath $adhocRoot)) { return @() }
+    $registered = @($RegisteredPaths | ForEach-Object { Get-Norm $_ })
+    $dirs = [System.Collections.Generic.List[string]]::new()
+    foreach ($dir in @(Get-ChildItem -LiteralPath $adhocRoot -Directory -Force -ErrorAction SilentlyContinue)) {
+        $norm = Get-Norm $dir.FullName
+        if ($Current -and $norm -ieq (Get-Norm $Current)) { continue }
+        $protected = $false
+        foreach ($keep in @($KeepPaths)) {
+            if ((Test-Under $norm $keep) -or (Test-Under $keep $norm)) { $protected = $true; break }
+        }
+        if ($protected) { continue }
+        if ($registered -contains $norm) { continue }
+        if (@(Get-ChildItem -LiteralPath $norm -Force -ErrorAction SilentlyContinue).Count -gt 0) { continue }
+        $dirs.Add($norm)
+    }
+    $dirs
 }
 
 function Get-DirBytes([string]$Path) {
@@ -659,6 +728,74 @@ function Invoke-SelfTest {
         }
         $oldAll = @(Get-OldLogStamps -Root $logs -Keep 0 | ForEach-Object Name | Sort-Object)
         if ($oldAll.Count -ne 3) { throw 'self-test: KeepLogStamps 0 did not select every stamp' }
+
+        # Ad-hoc worktree selection: merged+clean is selected, merged+dirty is
+        # flagged, unmerged and protected lane worktrees are ignored, and an
+        # empty unregistered directory is selected.
+        $wtRepo = Join-Path $root 'wt-repo'
+        New-Item -ItemType Directory -Force -Path $wtRepo | Out-Null
+        & git -C $wtRepo init -q -b main 2>$null
+        & git -C $wtRepo config user.name 'selftest'
+        & git -C $wtRepo config user.email 'selftest@example.invalid'
+        & git -C $wtRepo config core.autocrlf false
+        Set-Content -LiteralPath (Join-Path $wtRepo 'base.txt') -Value 'base' -Encoding utf8
+        & git -C $wtRepo add -- base.txt
+        & git -C $wtRepo commit -q -m 'base'
+        $wtRoot = Join-Path $wtRepo '.worktrees'
+        New-Item -ItemType Directory -Force -Path $wtRoot | Out-Null
+        function Add-MergedWorktree {
+            param([string]$Name, [switch]$Dirty)
+            $path = Join-Path $wtRoot $Name
+            & git -C $wtRepo worktree add -q -b "feat/$Name" $path 2>$null
+            Set-Content -LiteralPath (Join-Path $path "$Name.txt") -Value $Name -Encoding utf8
+            & git -C $path add -- "$Name.txt"
+            & git -C $path commit -q -m "$Name work"
+            & git -C $wtRepo merge -q --ff-only "feat/$Name" 2>$null
+            & git -C $wtRepo update-ref refs/remotes/origin/main HEAD
+            if ($Dirty) { Set-Content -LiteralPath (Join-Path $path 'untracked.txt') -Value 'u' -Encoding utf8 }
+        }
+        Add-MergedWorktree 'merged-clean'
+        Add-MergedWorktree 'merged-dirty' -Dirty
+        Add-MergedWorktree 'lane1'
+        $unmergedPath = Join-Path $wtRoot 'unmerged'
+        & git -C $wtRepo worktree add -q -b feat/unmerged $unmergedPath 2>$null
+        Set-Content -LiteralPath (Join-Path $unmergedPath 'wip.txt') -Value 'w' -Encoding utf8
+        & git -C $unmergedPath add -- wip.txt
+        & git -C $unmergedPath commit -q -m 'unmerged work'
+        New-Item -ItemType Directory -Force -Path (Join-Path $wtRoot 'empty-stale') | Out-Null
+
+        $savedPrimary = $Primary
+        $savedGh = $script:GhAvailable
+        $savedMerged = $script:MergedByAncestry
+        try {
+            $Primary = $wtRepo
+            $script:GhAvailable = $false
+            $script:MergedByAncestry = $null
+            $wts = @(Get-Worktrees)
+            $keepPaths = @((Join-Path $wtRoot 'lane1'))
+            $other = Join-Path $wtRoot 'other'
+            $entries = @(Get-MergedAdHocWorktreeEntries -Worktrees $wts -PrimaryRoot $wtRepo -Current $other -KeepPaths $keepPaths)
+            $names = @($entries | ForEach-Object { Split-Path -Leaf $_.Path } | Sort-Object)
+            if (($names -join ',') -ne 'merged-clean,merged-dirty') {
+                throw "self-test: unexpected merged ad-hoc worktrees: $($names -join ',')"
+            }
+            if (-not (($entries | Where-Object { (Split-Path -Leaf $_.Path) -eq 'merged-dirty' }).Dirty)) {
+                throw 'self-test: merged-dirty was not flagged dirty'
+            }
+            if (($entries | Where-Object { (Split-Path -Leaf $_.Path) -eq 'merged-clean' }).Dirty) {
+                throw 'self-test: merged-clean was flagged dirty'
+            }
+            $emptyDirs = @(Get-EmptyAdHocWorktreeDirs -PrimaryRoot $wtRepo -Current $other -KeepPaths $keepPaths `
+                    -RegisteredPaths @($wts | ForEach-Object { $_.Path }))
+            $emptyNames = @($emptyDirs | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object)
+            if (($emptyNames -join ',') -ne 'empty-stale') {
+                throw "self-test: unexpected empty ad-hoc dirs: $($emptyNames -join ',')"
+            }
+        } finally {
+            $script:GhAvailable = $savedGh
+            $script:MergedByAncestry = $savedMerged
+            $Primary = $savedPrimary
+        }
         Write-Host 'cleanup-local self-test passed.'
     } finally {
         Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
@@ -769,6 +906,19 @@ foreach ($entry in $Worktrees) {
 }
 $LocalBranches = @(& git -C $Primary for-each-ref --format='%(refname:short)' 'refs/heads/feat/' 'refs/heads/fix/' |
     Where-Object { $_ })
+
+$AdHocEntries = @(Get-MergedAdHocWorktreeEntries -Worktrees $Worktrees -PrimaryRoot $Primary -Current $CurrentWorktree -KeepPaths $Keep)
+foreach ($entry in $AdHocEntries) {
+    if ($entry.Dirty) {
+        $Skipped.Add("$($entry.Path) (dirty merged worktree; commit or discard changes first)")
+        Write-Warning "$($entry.Path) is merged ($($entry.Detail)) but has uncommitted changes; skipping its removal."
+        continue
+    }
+    if ($WorktreeTargets -notcontains $entry.Path) { $WorktreeTargets += $entry.Path }
+}
+$EmptyAdHocDirs = @(Get-EmptyAdHocWorktreeDirs -PrimaryRoot $Primary -Current $CurrentWorktree -KeepPaths $Keep `
+        -RegisteredPaths @($Worktrees | ForEach-Object { $_.Path }))
+$PathTargets += $EmptyAdHocDirs
 
 Write-Host "Primary worktree: $Primary"
 Write-Host 'Plan:'
