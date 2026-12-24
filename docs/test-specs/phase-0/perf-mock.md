@@ -22,8 +22,8 @@ steady-state small phases, block-cursor phases, a 200-column row fetch, a
 transport entrypoints those phases drive. The exact 28-phase order, sample
 counts, acceptance arithmetic, and tests are below. The `perf-mock-phases`
 fixture commit is docs/spec-only; the coder implements it and re-captures
-`mock-release.json`. `mock-dm.json` stays at 21 phases until a deferred
-operator refresh (`DEF-2026-12-24-perf-mock-dm-baseline-stale`).
+`mock-release.json`. `mock-dm.json` was refreshed to the 28 phases from the
+2026-12-24 nightly artifact (`perf-dm-baseline-refresh`).
 
 This is a **tooling** fixture, not an ODBC function capture. There is no SQL
 Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
@@ -1311,13 +1311,12 @@ optional (default 200.0). The existing debug baselines (`java-h2.json`,
 `mock-dm.json`, `java-h2-dm.json`) are unchanged by P10
 (`java-h2.json`'s `tolerance_percent` is raised to 200.0 by P1–P3). The local
 release baseline (`tools/perf/baselines/local-release.json`) is specified in
-`perf-local.md`. The DM baseline `tools/perf/baselines/mock-dm.json` stays at
-21 phases until the deferred elevated operator refresh
-(`DEF-2026-12-24-perf-mock-dm-baseline-stale`); `report::dm_baselines_are_valid`
-accepts the checked-in 21-phase mock DM baseline as a prefix of `mock::PHASES`
-while that deferral is open, and the nightly DM compare is degraded (it
-reports the missing phases) until the refresh lands. The coder does not
-hand-edit `mock-dm.json`.
+`perf-local.md`. The DM baseline `tools/perf/baselines/mock-dm.json` was
+refreshed to the 28 `mock::PHASES` names from the 2026-12-24 nightly artifact
+(`perf-dm-baseline-refresh`); `report::dm_baselines_are_valid` requires the
+exact `mock::PHASES` order, and a phase missing from either side is a hard
+failure (exit 1), never a silent skip. The coder does not hand-edit
+`mock-dm.json`.
 
 Cross-profile: `cargo_profile` is a machine-tag key, so a debug report
 compared against `mock-release.json` (or a release report against a debug
@@ -1731,7 +1730,7 @@ spawn `env!("CARGO_BIN_EXE_flex-odbc-perf")` or use `GrpcCommandServer`.
 | `server_columns200_result` | unit | `result::result("select * from perf_columns200")` has 200 columns `col_001`..`col_200` with family `(j-1)%8`; `row_count` is 1; `row(1)` cells match the deterministic row-1 values; `page_at` returns one page of 1 row with `has_more false` |
 | `server_bulk_catalog_pages` | unit | `get_tables` with `schema == Some("perf_bulk")` returns page 1 of 500 rows (`perf_table_0001`..`perf_table_0500`, `first_row 1`, `has_more true`) and inserts cursor `next_row 501`; `fetch` returns page 2 of 500 rows (`perf_table_0501`..`perf_table_1000`, `first_row 501`, `has_more false`); all-null filters still return the 1-row `perf_table` catalog with `has_more false`; row types are `"TABLE"`, other columns NULL |
 | `server_parameter_execute` | unit | `prepare`/`execute` of `select n from perf_small where n = ?` succeeds with and without a parameter and returns the 10-row `perf_small` result (the mock ignores the parameter value); an unknown query is still `42000` |
-| `dm_baselines_are_valid` | unit | the checked-in 21-phase `tools/perf/baselines/mock-dm.json` phase names are accepted as a prefix of `mock::PHASES` (deferral `DEF-2026-12-24-perf-mock-dm-baseline-stale`); a baseline whose names are not a prefix of `mock::PHASES` is rejected; a 28-phase mock DM baseline is accepted |
+| `dm_baselines_are_valid` | unit | the checked-in `tools/perf/baselines/mock-dm.json` carries the 28 `mock::PHASES` names in order; a baseline whose names are not the exact `mock::PHASES` list is rejected |
 | `dm_connection_text_counts` | unit | `workload::dm_connection_text` reports the mock phase counts 18 / 28 / 12 (workload / mock / sidecar) |
 | `ci_smoke_command` | integration | `--target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob --out <temp>` exits 0; 26 non-LOB phases in order; every non-scan/non-LOB phase has `samples == 1`; scan samples are `1600`, `2`, `200`, `2`; the 200-column row, 1,000-row catalog, steady, block, and parameter phases all succeed |
 | `parallel_environments` | integration | the same run's `mock.env.parallel` and `mock.calibrate.cpu` each have `samples == 2` and finite non-negative metrics; with `--environments 1` it also succeeds |
@@ -1937,14 +1936,13 @@ Per-scenario outcome:
   (stale, not edited by the tester). ADR 0010 decision 15 makes `SQLGetData`
   on a forward-only cursor with rowset size > 1 `HY109`, which is why the block
   phases read bound columns only. Recorded for the architect; no spec change.
-- **DM baseline deferral.** `tools/perf/baselines/mock-dm.json` stays at 21
-  phases; it needs an elevated DM run (not available in the lane), so the
-  refresh is deferred as `DEF-2026-12-24-perf-mock-dm-baseline-stale` in
-  `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md`.
-  `report::dm_baselines_are_valid` accepts the checked-in 21-phase mock DM
-  baseline as a prefix of `mock::PHASES` while the deferral is open, and the
-  nightly DM compare is degraded (it reports the missing phases) until the
-  refresh lands. The tester never hand-edits `mock-dm.json`.
+- **DM baseline refresh.** `tools/perf/baselines/mock-dm.json` was refreshed
+  to the 28 `mock::PHASES` names from the 2026-12-24 nightly artifact
+  (`perf-dm-baseline-refresh`); the elevated DM run is not available in the
+  lane, so the refresh is operator-run. `report::dm_baselines_are_valid`
+  requires the exact `mock::PHASES` order, and a phase missing from either
+  side is a hard failure (exit 1), never a silent skip. The tester never
+  hand-edits `mock-dm.json`.
 - **`SQL_ATTR_ROWS_FETCHED_PTR` is one `SQLULEN`, not a 10-element array.**
   The brief says "set `SQL_ATTR_ROWS_FETCHED_PTR` and
   `SQL_ATTR_ROW_STATUS_PTR` to 10-element arrays"; the reference defines

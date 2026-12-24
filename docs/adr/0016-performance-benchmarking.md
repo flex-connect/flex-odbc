@@ -254,10 +254,9 @@ nightly job in §5 and the "DM numbers are not gated" rule in §4.
   per-phase `tolerance_percent` override, carried in the baseline file. The
   2026-12-16 validation run landed on the baseline's own CPU model yet ran
   15–25% faster, and its largest gated normalized delta was 17.7%, so the 200%
-  default leaves headroom without silencing real regressions. The checked-in DM
-  baselines still carry their recorded 30.0 until the operator-run refresh
-  (`DEF-2026-12-24-perf-mock-dm-baseline-stale`) updates them. It is adjusted
-  from the spread of matched runs as an owner decision.
+  default leaves headroom without silencing real regressions. The refreshed DM
+  baselines carry 200.0. It is adjusted from the spread of matched runs as an
+  owner decision.
 
 ## Consequences
 
