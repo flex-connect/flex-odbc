@@ -23,26 +23,33 @@ use flex_odbc_perf::mock::client::{Dll, Linked, Transport};
 use flex_odbc_perf::mock::result::{QUERY_CONVERT, QUERY_SCAN};
 use flex_odbc_test_support::{DllTrustRootsGuard, DriverConfigFixture, GrpcCommandServer};
 
-const PHASES: [&str; 21] = [
+const PHASES: [&str; 28] = [
     "mock.env.handshake",
     "mock.connect",
     "mock.prepare",
     "mock.execute",
+    "mock.execute.param",
     "mock.fetch.page",
     "mock.getdata.small",
+    "mock.getdata.small.steady",
     "mock.bindcol.small",
+    "mock.bindcol.small.steady",
     "mock.catalog.tables",
+    "mock.catalog.tables1000",
     "mock.info.dbms",
     "mock.wide.exec_direct",
     "mock.wide.info",
+    "mock.columns200.fetch",
     "mock.env.parallel",
     "mock.calibrate.cpu",
     "mock.convert.query",
     "mock.convert.page",
     "mock.scan.getdata.call",
-    "mock.scan.getdata.page",
+    "mock.scan.getdata.page100",
     "mock.scan.bindcol.call",
-    "mock.scan.bindcol.page",
+    "mock.scan.bindcol.page100",
+    "mock.block.fetch",
+    "mock.block.fetch_scroll",
     "mock.lob.getdata.page",
     "mock.lob.getdata.call",
 ];
@@ -121,6 +128,20 @@ fn run_mock_scan(directory: &Path, iterations: &str, environments: &str) -> Valu
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(output.stdout.is_empty(), "--out keeps stdout empty");
+    read_report(&out)
+}
+
+fn run_out(directory: &Path, name: &str, args: &[&str]) -> Value {
+    let out = directory.join(name);
+    let mut full = args.to_vec();
+    full.extend(["--out", out.to_str().expect("a UTF-8 path")]);
+    let output = run(&full);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the mock run succeeds: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     read_report(&out)
 }
 
@@ -600,7 +621,7 @@ fn convert_phase_sample_counts() {
     );
 
     let report = read_report(&out);
-    assert_eq!(phase_names(&report), PHASES, "21 phases in order");
+    assert_eq!(phase_names(&report), PHASES, "28 phases in order");
     for name in ["mock.convert.query", "mock.convert.page"] {
         let entry = phase(&report, name);
         assert_eq!(entry["samples"].as_u64(), Some(3), "{name}");
@@ -608,9 +629,9 @@ fn convert_phase_sample_counts() {
     }
     for (name, expected) in [
         ("mock.scan.getdata.call", 2000u64),
-        ("mock.scan.getdata.page", 3),
+        ("mock.scan.getdata.page100", 3),
         ("mock.scan.bindcol.call", 250),
-        ("mock.scan.bindcol.page", 3),
+        ("mock.scan.bindcol.page100", 3),
         ("mock.lob.getdata.page", 50),
         ("mock.lob.getdata.call", 4000),
     ] {
@@ -717,10 +738,16 @@ fn scan_phase_sample_counts() {
 
     assert_eq!(phase(&report, "mock.scan.getdata.call")["samples"], 2000);
     assert_eq!(phase(&report, "mock.scan.bindcol.call")["samples"], 250);
-    assert_eq!(phase(&report, "mock.scan.getdata.page")["samples"], 3);
-    assert_eq!(phase(&report, "mock.scan.bindcol.page")["samples"], 3);
+    assert_eq!(phase(&report, "mock.scan.getdata.page100")["samples"], 3);
+    assert_eq!(phase(&report, "mock.scan.bindcol.page100")["samples"], 3);
 
     let names = phase_names(&report);
+    assert!(
+        !names
+            .iter()
+            .any(|name| name == "mock.scan.getdata.page" || name == "mock.scan.bindcol.page"),
+        "no .page scan name"
+    );
     let scan: Vec<&String> = names
         .iter()
         .filter(|name| name.starts_with("mock.scan."))
@@ -729,11 +756,190 @@ fn scan_phase_sample_counts() {
         scan,
         [
             "mock.scan.getdata.call",
-            "mock.scan.getdata.page",
+            "mock.scan.getdata.page100",
             "mock.scan.bindcol.call",
-            "mock.scan.bindcol.page",
+            "mock.scan.bindcol.page100",
         ]
     );
+}
+
+#[test]
+fn steady_phase_sample_counts() {
+    let directory = tempfile::tempdir().expect("a temp directory");
+    let report = run_out(
+        directory.path(),
+        "steady.json",
+        &[
+            "--target",
+            "mock",
+            "--library",
+            "--iterations",
+            "3",
+            "--warmup",
+            "1",
+            "--scan-rows",
+            "250",
+            "--environments",
+            "2",
+        ],
+    );
+    for name in ["mock.getdata.small.steady", "mock.bindcol.small.steady"] {
+        let entry = phase(&report, name);
+        assert_eq!(entry["samples"].as_u64(), Some(3), "{name}");
+        assert_metrics(entry);
+    }
+
+    for scan_rows in ["50", "1"] {
+        let file_name = format!("steady-{scan_rows}.json");
+        let report = run_out(
+            directory.path(),
+            &file_name,
+            &[
+                "--target",
+                "mock",
+                "--library",
+                "--iterations",
+                "1",
+                "--warmup",
+                "0",
+                "--scan-rows",
+                scan_rows,
+                "--environments",
+                "1",
+            ],
+        );
+        for name in ["mock.getdata.small.steady", "mock.bindcol.small.steady"] {
+            assert_eq!(
+                phase(&report, name)["samples"].as_u64(),
+                Some(1),
+                "{name} with scan_rows {scan_rows}"
+            );
+        }
+    }
+}
+
+#[test]
+fn block_phase_sample_counts() {
+    let directory = tempfile::tempdir().expect("a temp directory");
+    let report = run_out(
+        directory.path(),
+        "block.json",
+        &[
+            "--target",
+            "mock",
+            "--library",
+            "--iterations",
+            "3",
+            "--warmup",
+            "1",
+            "--scan-rows",
+            "250",
+            "--environments",
+            "2",
+        ],
+    );
+    for name in ["mock.block.fetch", "mock.block.fetch_scroll"] {
+        let entry = phase(&report, name);
+        assert_eq!(entry["samples"].as_u64(), Some(3), "{name}");
+        assert_metrics(entry);
+    }
+
+    let _ = run_out(
+        directory.path(),
+        "block-95.json",
+        &[
+            "--target",
+            "mock",
+            "--library",
+            "--iterations",
+            "2",
+            "--warmup",
+            "0",
+            "--scan-rows",
+            "95",
+            "--environments",
+            "1",
+        ],
+    );
+}
+
+#[test]
+fn p9_phase_sample_counts() {
+    let directory = tempfile::tempdir().expect("a temp directory");
+    let report = run_out(
+        directory.path(),
+        "p9.json",
+        &[
+            "--target",
+            "mock",
+            "--library",
+            "--iterations",
+            "3",
+            "--warmup",
+            "1",
+            "--scan-rows",
+            "250",
+            "--environments",
+            "2",
+        ],
+    );
+    for name in [
+        "mock.execute.param",
+        "mock.catalog.tables1000",
+        "mock.columns200.fetch",
+    ] {
+        let entry = phase(&report, name);
+        assert_eq!(entry["samples"].as_u64(), Some(3), "{name}");
+        assert_metrics(entry);
+    }
+}
+
+#[test]
+fn ci_smoke_command() {
+    let directory = tempfile::tempdir().expect("a temp directory");
+    let report = run_out(
+        directory.path(),
+        "smoke.json",
+        &[
+            "--target",
+            "mock",
+            "--library",
+            "--iterations",
+            "1",
+            "--warmup",
+            "0",
+            "--scan-rows",
+            "200",
+            "--environments",
+            "1",
+            "--skip-lob",
+        ],
+    );
+    let names = phase_names(&report);
+    assert_eq!(names, PHASES[..26], "26 non-LOB phases in order");
+    for name in &PHASES[..26] {
+        let entry = phase(&report, name);
+        let expected = match *name {
+            "mock.scan.getdata.call" => 1600,
+            "mock.scan.getdata.page100" => 2,
+            "mock.scan.bindcol.call" => 200,
+            "mock.scan.bindcol.page100" => 2,
+            _ => 1,
+        };
+        assert_eq!(entry["samples"].as_u64(), Some(expected), "{name}");
+        assert_metrics(entry);
+    }
+    for name in [
+        "mock.columns200.fetch",
+        "mock.catalog.tables1000",
+        "mock.getdata.small.steady",
+        "mock.bindcol.small.steady",
+        "mock.block.fetch",
+        "mock.block.fetch_scroll",
+        "mock.execute.param",
+    ] {
+        assert!(names.iter().any(|present| present == name), "{name}");
+    }
 }
 
 #[test]
@@ -764,9 +970,10 @@ fn skip_lob_omits_the_lob_phases() {
     );
     let report = read_report(&out);
     let names = phase_names(&report);
-    assert_eq!(names.len(), 19, "19 non-LOB phases");
+    assert_eq!(names.len(), 26, "26 non-LOB phases");
     assert_eq!(names, PHASES[..PHASES.len() - 2]);
     assert!(names.iter().any(|name| name == "mock.calibrate.cpu"));
+    assert!(names.iter().any(|name| name == "mock.block.fetch"));
     assert!(!names.iter().any(|name| name.starts_with("mock.lob.")));
 }
 
@@ -822,6 +1029,7 @@ fn mock_report_covers_phases() {
         "the mock run succeeds: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(output.stdout.is_empty(), "stdout is empty with --out");
 
     let report = read_report(&out);
     assert_eq!(report["schema"].as_u64(), Some(1));
@@ -868,9 +1076,9 @@ fn mock_report_covers_phases() {
     // runs once per iteration.
     let fixed_count = [
         "mock.scan.getdata.call",
-        "mock.scan.getdata.page",
+        "mock.scan.getdata.page100",
         "mock.scan.bindcol.call",
-        "mock.scan.bindcol.page",
+        "mock.scan.bindcol.page100",
         "mock.lob.getdata.page",
         "mock.lob.getdata.call",
     ];

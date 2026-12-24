@@ -8,7 +8,9 @@
 //! constructs each result and page per request, `bench` clones a prebuilt
 //! result and first page from a per-session cache, and `bench-floor` answers
 //! the query-execution requests with an empty success (no result, no page).
-//! `get_info` and the catalog requests are the same in every mode.
+//! `get_info` and the catalog requests are the same in every mode. `--serve`
+//! also honors `MOCK_SIDECAR_SCAN_ROWS` (default [`SCAN_ROWS`]) for the
+//! `perf_scan` row count, so the client's `--scan-rows` bounds the result.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -51,6 +53,16 @@ impl Mode {
             _ => Self::Ok,
         }
     }
+}
+
+/// The `perf_scan` row count named by `MOCK_SIDECAR_SCAN_ROWS`; unset, empty,
+/// non-numeric, and zero values fall back to [`SCAN_ROWS`].
+fn scan_rows_from_env_value(value: Option<&str>) -> usize {
+    value
+        .filter(|value| !value.is_empty())
+        .and_then(|value| value.parse().ok())
+        .filter(|rows: &usize| *rows > 0)
+        .unwrap_or(SCAN_ROWS)
 }
 
 /// The options the hidden `--serve` mode parses.
@@ -102,14 +114,10 @@ pub fn serve(options: &ServeOptions) -> Result<(), String> {
             .as_deref()
             .unwrap_or("ok"),
     );
-    let bound = flex_odbc_server::bind(
-        config,
-        PerfFactory {
-            scan_rows: SCAN_ROWS,
-            mode,
-        },
-    )
-    .map_err(|error| error.to_string())?;
+    let scan_rows =
+        scan_rows_from_env_value(std::env::var("MOCK_SIDECAR_SCAN_ROWS").ok().as_deref());
+    let bound = flex_odbc_server::bind(config, PerfFactory { scan_rows, mode })
+        .map_err(|error| error.to_string())?;
     eprintln!("grpc listening on {}", bound.local_addr());
     bound.serve_blocking().map_err(|error| error.to_string())
 }
@@ -590,10 +598,35 @@ impl SessionHandler for PerfSession {
             request::Body::GetTables(GetTablesRequest {
                 connection_id,
                 statement_id,
+                schema,
+                max_rows,
+                max_bytes,
                 ..
             }) => {
                 if let Err((state, message)) = self.require_open(connection_id) {
                     return self.error(request_id, state, message, connection_id);
+                }
+                if schema.as_deref() == Some("perf_bulk") {
+                    let result = result::catalog_result();
+                    let page_size = Self::page_size(max_rows);
+                    let Some((page, next_row)) = result::page_at(
+                        result::QUERY_BULK_CATALOG,
+                        1,
+                        page_size,
+                        max_bytes,
+                        self.scan_rows,
+                    ) else {
+                        return self.error(request_id, "42000", "unknown query", connection_id);
+                    };
+                    self.prepared.remove(&(connection_id, statement_id));
+                    self.cursors.insert(
+                        (connection_id, statement_id),
+                        Cursor {
+                            query: result::QUERY_BULK_CATALOG.to_owned(),
+                            next_row,
+                        },
+                    );
+                    return self.result_page(request_id, connection_id, result, page);
                 }
                 let (result, page) = result::catalog();
                 self.prepared.remove(&(connection_id, statement_id));
@@ -723,6 +756,28 @@ mod tests {
         }
     }
 
+    fn assert_bulk_row(cells: &[flex_odbc_proto::Cell], index: u64) {
+        assert_eq!(cells.len(), 5, "bulk row {index} column count");
+        for column in [0, 1, 4] {
+            assert!(
+                cells[column].null,
+                "bulk row {index} column {column} is not NULL"
+            );
+        }
+        match kind(&cells[2]) {
+            value::Kind::Text(name) => {
+                assert_eq!(name, &format!("perf_table_{index:04}"), "bulk row {index}");
+            }
+            _ => panic!("bulk row {index} TABLE_NAME is not text"),
+        }
+        match kind(&cells[3]) {
+            value::Kind::Text(table_type) => {
+                assert_eq!(table_type, "TABLE", "bulk row {index} TABLE_TYPE");
+            }
+            _ => panic!("bulk row {index} TABLE_TYPE is not text"),
+        }
+    }
+
     fn request(request_id: u64, body: request::Body) -> Request {
         Request {
             protocol_version: 1,
@@ -821,6 +876,179 @@ mod tests {
         // Row 1 and row 1250 are exactly the deterministic all-family values.
         assert_deterministic_row(&first.rows[0].cells, 1);
         assert_deterministic_row(&third.rows[249].cells, 1250);
+    }
+
+    #[test]
+    fn server_bulk_catalog_pages() {
+        let mut session = PerfSession::new(250);
+        let connection_id = connect(&mut session);
+        let reply = session.call_with_token(request(
+            3,
+            request::Body::GetTables(GetTablesRequest {
+                connection_id,
+                statement_id: 1,
+                schema: Some("perf_bulk".to_owned()),
+                max_rows: PAGE_SIZE as u32,
+                ..GetTablesRequest::default()
+            }),
+        ));
+        let op = operation(&reply);
+        assert!(op.success, "{}", op.sql_state);
+        assert_eq!(op.result.as_ref().expect("catalog result").columns.len(), 5);
+        let first = op.page.as_ref().expect("page 1");
+        assert_eq!(
+            (first.first_row, first.row_count, first.has_more),
+            (1, 500, true)
+        );
+        assert_eq!(first.rows.len(), 500);
+        assert_bulk_row(&first.rows[0].cells, 1);
+        assert_bulk_row(&first.rows[499].cells, 500);
+        let cursor = session
+            .cursors
+            .get(&(connection_id, 1))
+            .expect("bulk cursor");
+        assert_eq!(cursor.query, result::QUERY_BULK_CATALOG);
+        assert_eq!(cursor.next_row, 501);
+
+        let reply = session.call_with_token(request(
+            4,
+            request::Body::Fetch(FetchRequest {
+                connection_id,
+                statement_id: 1,
+                max_rows: PAGE_SIZE as u32,
+                ..FetchRequest::default()
+            }),
+        ));
+        let op = operation(&reply);
+        assert!(op.success, "{}", op.sql_state);
+        let second = op.page.as_ref().expect("page 2");
+        assert_eq!(
+            (second.first_row, second.row_count, second.has_more),
+            (501, 500, false)
+        );
+        assert_eq!(second.rows.len(), 500);
+        assert_bulk_row(&second.rows[0].cells, 501);
+        assert_bulk_row(&second.rows[499].cells, 1000);
+        assert_eq!(
+            session
+                .cursors
+                .get(&(connection_id, 1))
+                .expect("bulk cursor")
+                .next_row,
+            1001
+        );
+
+        // All-null filters still serve the one-row small catalog.
+        let reply = session.call_with_token(request(
+            5,
+            request::Body::GetTables(GetTablesRequest {
+                connection_id,
+                statement_id: 2,
+                max_rows: PAGE_SIZE as u32,
+                ..GetTablesRequest::default()
+            }),
+        ));
+        let op = operation(&reply);
+        assert!(op.success, "{}", op.sql_state);
+        let small = op.page.as_ref().expect("small catalog page");
+        assert_eq!(
+            (small.first_row, small.row_count, small.has_more),
+            (1, 1, false)
+        );
+        match kind(&small.rows[0].cells[2]) {
+            value::Kind::Text(name) => assert_eq!(name, "perf_table"),
+            _ => panic!("small catalog TABLE_NAME is not text"),
+        }
+        match kind(&small.rows[0].cells[3]) {
+            value::Kind::Text(table_type) => assert_eq!(table_type, "TABLE"),
+            _ => panic!("small catalog TABLE_TYPE is not text"),
+        }
+        for column in [0, 1, 4] {
+            assert!(
+                small.rows[0].cells[column].null,
+                "small catalog column {column}"
+            );
+        }
+        assert_eq!(
+            session
+                .cursors
+                .get(&(connection_id, 2))
+                .expect("small catalog cursor")
+                .next_row,
+            2
+        );
+    }
+
+    #[test]
+    fn server_parameter_execute() {
+        let mut session = PerfSession::new(250);
+        let connection_id = connect(&mut session);
+        let reply = session.call_with_token(request(
+            3,
+            request::Body::Prepare(PrepareRequest {
+                connection_id,
+                statement_id: 1,
+                query: result::QUERY_SMALL_PARAM.to_owned(),
+            }),
+        ));
+        assert!(operation(&reply).success, "prepare parameterized query");
+
+        let parameter = flex_odbc_proto::Parameter {
+            number: 1,
+            sql_type: i32::from(flex_odbc::odbc::convert::types::SQL_INTEGER),
+            value: Some(flex_odbc_proto::Cell {
+                null: false,
+                value: Some(flex_odbc_proto::Value {
+                    kind: Some(value::Kind::Integer(1)),
+                }),
+            }),
+            input_output_type: 0,
+            ..Default::default()
+        };
+        for (request_id, parameters) in [(4, Vec::new()), (5, vec![parameter])] {
+            let reply = session.call_with_token(request(
+                request_id,
+                request::Body::Execute(ExecuteRequest {
+                    connection_id,
+                    statement_id: 1,
+                    max_rows: PAGE_SIZE as u32,
+                    parameters,
+                    ..ExecuteRequest::default()
+                }),
+            ));
+            let op = operation(&reply);
+            assert!(op.success, "{}", op.sql_state);
+            let result = op.result.as_ref().expect("small result");
+            assert_eq!(result.columns.len(), 1);
+            assert_eq!(result.columns[0].name, "n");
+            let page = op.page.as_ref().expect("small page");
+            assert_eq!(
+                (page.first_row, page.row_count, page.has_more),
+                (1, 10, false)
+            );
+            assert_eq!(page.rows.len(), 10);
+            for (index, row) in page.rows.iter().enumerate() {
+                match kind(&row.cells[0]) {
+                    value::Kind::Integer(value) => {
+                        assert_eq!(*value, (index + 1) as i64, "row {}", index + 1);
+                    }
+                    _ => panic!("row {} is not an integer", index + 1),
+                }
+            }
+        }
+
+        // An unknown query is still 42000.
+        let reply = session.call_with_token(request(
+            6,
+            request::Body::Prepare(PrepareRequest {
+                connection_id,
+                statement_id: 2,
+                query: "select n from unknown".to_owned(),
+            }),
+        ));
+        let op = operation(&reply);
+        assert!(!op.success);
+        assert_eq!(op.sql_state, "42000");
     }
 
     #[test]
@@ -1196,5 +1424,18 @@ mod tests {
             assert!(!first.success, "first_page {label}");
             assert_eq!(first.sql_state, "42000", "first_page {label}");
         }
+    }
+
+    /// `MOCK_SIDECAR_SCAN_ROWS` falls back to `SCAN_ROWS` when unset, empty,
+    /// non-numeric, or zero, and accepts a positive integer otherwise.
+    #[test]
+    fn mock_scan_rows_mapping() {
+        assert_eq!(scan_rows_from_env_value(None), SCAN_ROWS);
+        assert_eq!(scan_rows_from_env_value(Some("")), SCAN_ROWS);
+        assert_eq!(scan_rows_from_env_value(Some("abc")), SCAN_ROWS);
+        assert_eq!(scan_rows_from_env_value(Some("-5")), SCAN_ROWS);
+        assert_eq!(scan_rows_from_env_value(Some("0")), SCAN_ROWS);
+        assert_eq!(scan_rows_from_env_value(Some("1")), 1);
+        assert_eq!(scan_rows_from_env_value(Some("250")), 250);
     }
 }

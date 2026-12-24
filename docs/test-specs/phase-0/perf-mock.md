@@ -15,15 +15,29 @@ workload keys (`iterations`, `warmup`, `scan_rows`, `environments`,
 comparison requires symmetric tag equality and rejects a phase missing from
 either side.
 
+Task `perf-mock-phases` (performance findings P7, P8, P9, P12) revises the
+mock phase set from 21 to 28 phases, renames the two scan page phases, adds
+steady-state small phases, block-cursor phases, a 200-column row fetch, a
+1,000-row catalog reply, and a parameterized `SQLExecute`, and adds the
+transport entrypoints those phases drive. The exact 28-phase order, sample
+counts, acceptance arithmetic, and tests are below. The `perf-mock-phases`
+fixture commit is docs/spec-only; the coder implements it and re-captures
+`mock-release.json`. `mock-dm.json` stays at 21 phases until a deferred
+operator refresh (`DEF-2026-12-24-perf-mock-dm-baseline-stale`).
+
 This is a **tooling** fixture, not an ODBC function capture. There is no SQL
 Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
 new baseline JSON, no `PENDING_REPLAY` work, and no change under
-`tools/sqlserver-baseline/`, `test-data/expected/`, `docs/deferred.md`, `sdk/`,
-`proto/`, `samples/`, or the conformance mock (`test-harness/`). The tester
+`tools/sqlserver-baseline/`, `test-data/expected/`, `sdk/`, `proto/`,
+`samples/`, or the conformance mock (`test-harness/`). The original
+`0-perf-mock` fixture changed no `docs/deferred.md`; the `perf-mock-phases`
+revision adds one deferred item for the DM baseline refresh. The tester
 artifacts for the measurement-integrity revision are this spec,
 `perf-local.md`, and the P1/P2/P3 resolved lines in
-`docs/performance/agreed-findings.md`. The coder implements the spec; this
-spec does not implement it.
+`docs/performance/agreed-findings.md`; the `perf-mock-phases` tester artifacts
+are this spec, `perf-local.md`, `perf-dm-nightly.md`, the P7/P8/P9/P12
+resolved lines in `docs/performance/agreed-findings.md`, and the deferred
+item. The coder implements the spec; this spec does not implement it.
 
 ## Scope
 
@@ -41,7 +55,18 @@ In scope:
   process run, top-level `scan_rows`/`environments`/`mock_mode`, tag
   `iterations`/`warmup`/`scan_rows`/`environments`/`mock_mode`/`commit` and
   optional `dll_sha256`, symmetric tag matching, and the missing-phase error;
-- the phases and tests below.
+- the 28-phase set, the two renamed scan page phases (`page100`), the
+  steady-state small phases (P12), the block-cursor phases (P8), the
+  parameterized execute, 1,000-row catalog, and 200-column row phases (P9);
+- the transport additions `SQLSetStmtAttr`, `SQLFetchScroll`, and
+  `SQLBindParameter` in the `Transport` trait, the linked and `--dll`
+  implementations, the DM transport's resolved entrypoints, and the `Recorder`
+  test double;
+- the new deterministic results (`perf_columns200`, the bulk catalog, the
+  parameterized small query), the `get_tables` schema-filter branch, the scan
+  `page100` measurement change, and the acceptance arithmetic;
+- the tests below, the 28-phase `mock-release.json` re-capture, and the
+  deferred DM baseline refresh.
 
 Out of scope (later tasks): `--target <sidecar>` (Java/H2), the scheduled
 Driver Manager job (`perf-dm-nightly.md`), and any change to the conformance
@@ -58,9 +83,25 @@ crate still builds it; the shared report/tag/comparison rules live in
   tolerance and per-phase override, the warm-up process run, the completed
   report comparison key, the artifact identity keys, and the comparison and
   test requirements below.
+- The settled contract for task `perf-mock-phases`: performance findings P7,
+  P8, P9, and P12 in `docs/performance/agreed-findings.md` (the 28-phase order,
+  the scan `page100` measurement and arithmetic, the steady-state small
+  phases, the block-cursor phases, the remaining P9 families, and the deferred
+  DM baseline refresh).
 - `docs/adr/0016-performance-benchmarking.md`: the design. This task implements
   the `--target mock` row of ADR 0016 §2 and the direct-DLL half of §5; it does
-  not implement `--dm`, the sidecar target, or a scheduled job.
+  not implement `--dm`, the sidecar target, or a scheduled job. `perf-mock-phases`
+  adds phases inside the same mock target and does not change ADR 0016's mode
+  or gate rules.
+- `docs/adr/0010-scroll-fetch.md` (decisions 5, 6, 7, and 15): rowset size,
+  row status array, rows-fetched buffer, `SQLExtendedFetch`, and block
+  `SQLGetData`. Decision 15 makes a forward-only block rowset's `SQLGetData`
+  `HY109` and advertises `SQL_GD_BLOCK` for a scrollable block rowset.
+- `docs/adr/0002` (per-environment single data round trip and bounded IPC) and
+  `docs/adr/0004` (parameter conversion and binding): the serialization and
+  parameter rules the new phases exercise.
+- `docs/conversion-matrix.md`: the SQL/C conversion targets used by the
+  200-column row and the steady/block phases.
 - `docs/test-specs/phase-0/perf-local.md`: the crate, CLI, report schema,
   machine tag, comparison, percentile, and report-only conventions this task
   extends. Where this spec is silent, `perf-local.md` governs.
@@ -72,7 +113,12 @@ crate still builds it; the shared report/tag/comparison rules live in
   `GrpcCommandServer`, `DriverConfigFixture`, `DllTrustRootsGuard`.
 - `.claude/rules/wire-protocol.md` and `.claude/rules/odbc-behavior.md`: the
   request/reply envelope and the host-local behavior of every entrypoint the
-  benchmark drives.
+  benchmark drives. Where `.claude/rules/odbc-behavior.md` states
+  `SQL_GETDATA_EXTENSIONS` as 7, the host actually returns 23; see
+  Conflicts/pending.
+- `proto/statement.proto` (`GetTablesRequest` fields `catalog`, `schema`,
+  `table`, `table_type`, `max_rows`, `max_bytes`): the four catalog filters are
+  forwarded verbatim to the perf sidecar, which branches on `schema`.
 
 This task adds no ODBC entrypoint, return code, or SQLSTATE. The reference
 digests below are reproduced so the coder does not fetch them, and so the
@@ -92,6 +138,11 @@ URLs:
 - [SQLBindCol Function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17)
 - [SQLGetInfo Function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17) (the reference defines no separate `SQLGetInfoW` page; the wide form shares this Returns/SQLSTATE and adds the `BufferLength` even rule below)
 - [SQLTables Function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqltables-function?view=sql-server-ver17)
+- [SQLFetchScroll Function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetchscroll-function?view=sql-server-ver17)
+- [SQLSetStmtAttr Function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17)
+- [SQLBindParameter Function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
+- [SQLExecute Function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecute-function?view=sql-server-ver17)
+- [SQLPrepare Function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlprepare-function?view=sql-server-ver17)
 
 ### SQLGetData (reused verbatim from `perf-local.md`)
 
@@ -322,8 +373,420 @@ length is ignored); this host forwards a null filter as unconstrained.
 
 *NameLength4* [Input] Length in characters of \**TableType*.
 
-The benchmark passes all four filters as null pointers, so the reply is the
-unconstrained catalog.
+The benchmark passes all four filters as null pointers for
+`mock.catalog.tables`, so the reply is the unconstrained 1-row catalog, and
+passes `SchemaName = "perf_bulk"` with the other three filters null for
+`mock.catalog.tables1000`, so the reply is the 1,000-row bulk catalog. The
+host forwards all four filters verbatim; the perf sidecar branches on the exact
+schema string and ignores the other filters (see the server contract).
+
+### SQLFetchScroll
+
+#### Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NO_DATA, SQL_STILL_EXECUTING,
+SQL_ERROR, or SQL_INVALID_HANDLE.
+
+#### SQLSTATE (compact: the success/boundary rows relied on)
+
+When **SQLFetchScroll** returns either SQL_ERROR or SQL_SUCCESS_WITH_INFO, an
+associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a
+HandleType of SQL_HANDLE_STMT and a Handle of StatementHandle. The return code
+associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01004 | String data, right truncated | String or binary data returned for a column resulted in the truncation of nonblank character or non-NULL binary data. If it was a string value, it was right-truncated. |
+| 01S06 | Attempt to fetch before the result set returned the first rowset | The requested rowset overlapped the start of the result set when FetchOrientation was SQL_FETCH_PRIOR, the current position was beyond the first row, and the number of the current row is less than or equal to the rowset size. ... (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07006 | Restricted data type attribute violation | The data value of a column in the result set could not be converted to the data type specified by *TargetType* in **SQLBindCol**. ... |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| 22002 | Indicator variable required but not supplied | NULL data was fetched into a column whose *StrLen_or_IndPtr* set by **SQLBindCol** (or SQL_DESC_INDICATOR_PTR set by **SQLSetDescField** or **SQLSetDescRec**) was a null pointer. |
+| 24000 | Invalid cursor state | The *StatementHandle* was in an executed state but no result set was associated with the *StatementHandle*. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY010 | Function sequence error | ... (DM) The specified *StatementHandle* was not in an executed state. The function was called without first calling **SQLExecDirect**, **SQLExecute** or a catalog function. ... |
+| HY106 | Fetch type out of range | ... The value of the SQL_ATTR_CURSOR_TYPE statement attribute was SQL_CURSOR_FORWARD_ONLY, and the value of argument FetchOrientation was not SQL_FETCH_NEXT. The value of the SQL_ATTR_CURSOR_SCROLLABLE statement attribute was SQL_NONSCROLLABLE, and the value of argument FetchOrientation was not SQL_FETCH_NEXT. |
+| HY111 | Invalid bookmark value | The argument FetchOrientation was SQL_FETCH_BOOKMARK, and the bookmark pointed to by the value in the SQL_ATTR_FETCH_BOOKMARK_PTR statement attribute was not valid or was a null pointer. |
+| HYC00 | Optional feature not implemented | The driver or data source does not support the conversion specified by the combination of the *TargetType* in **SQLBindCol** and the SQL data type of the corresponding column. |
+| HYT00 | Timeout expired | The query timeout period expired before the data source returned the requested result set. The timeout period is set through SQLSetStmtAttr, SQL_ATTR_QUERY_TIMEOUT. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+
+#### Argument rules
+
+*StatementHandle* [Input] Statement handle.
+
+*FetchOrientation* [Input] Type of fetch: SQL_FETCH_NEXT, SQL_FETCH_PRIOR,
+SQL_FETCH_FIRST, SQL_FETCH_LAST, SQL_FETCH_ABSOLUTE, SQL_FETCH_RELATIVE,
+SQL_FETCH_BOOKMARK. For more information, see "Positioning the Cursor" in the
+"Comments" section.
+
+*FetchOffset* [Input] Number of the row to fetch. The interpretation of this
+argument depends on the value of the *FetchOrientation* argument. For more
+information, see "Positioning the Cursor" in the "Comments" section.
+
+**SQL_FETCH_NEXT:** Return the next rowset. This is equivalent to calling
+**SQLFetch**. **SQLFetchScroll** ignores the value of *FetchOffset*.
+
+The SQL_ATTR_ROW_ARRAY_SIZE statement attribute specifies the number of rows in
+the rowset. If the rowset being fetched by **SQLFetchScroll** overlaps the end
+of the result set, **SQLFetchScroll** returns a partial rowset. That is, if S +
+R - 1 is greater than L, where S is the starting row of the rowset being
+fetched, R is the rowset size, and L is the last row in the result set, then
+only the first L - S + 1 rows of the rowset are valid. The remaining rows are
+empty and have a status of SQL_ROW_NOROW.
+
+After **SQLFetchScroll** returns, the current row is the first row of the
+rowset.
+
+Furthermore, if the cursor is forward-only and FetchOrientation is not
+SQL_FETCH_NEXT, **SQLFetchScroll** returns SQLSTATE HY106 (Fetch type out of
+range).
+
+**SQLFetchScroll** returns data in bound columns in the same way as
+**SQLFetch**. ... **SQLFetchScroll** uses the same formula to determine the
+address of data and length/indicator buffers as **SQLFetch**. ...
+**SQLFetchScroll** sets values in the row status array in the same manner as
+SQLFetch. ... **SQLFetchScroll** returns the number of rows fetched in the rows
+fetched buffer in the same manner as **SQLFetch**.
+
+If no columns are bound, **SQLFetchScroll** does not return data but does move
+the block cursor to the specified position. Whether data can be retrieved from
+unbound columns of a block cursor with **SQLGetData** depends on the driver.
+This capability is supported if a call to **SQLGetInfo** returns the
+SQL_GD_BLOCK bit for the SQL_GETDATA_EXTENSIONS information type.
+
+**SQLFetchScroll** returns errors and warnings in the same manner as
+**SQLFetch**.
+
+### SQLSetStmtAttr
+
+#### Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+#### SQLSTATE (compact: the success/boundary rows relied on)
+
+When **SQLSetStmtAttr** returns SQL_ERROR or SQL_SUCCESS_WITH_INFO, an
+associated SQLSTATE value may be obtained by calling **SQLGetDiagRec** with a
+*HandleType* of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*. The return
+code associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 01S02 | Option value changed | The driver did not support the value specified in *ValuePtr*, or the value specified in *ValuePtr* was invalid because of implementation working conditions, so the driver substituted a similar value. (**SQLGetStmtAttr** can be called to determine the temporarily substituted value.) ... The statement attributes that can be changed are: SQL_ATTR_CONCURRENCY SQL_ATTR_CURSOR_TYPE SQL_ATTR_KEYSET_SIZE SQL_ATTR_MAX_LENGTH SQL_ATTR_MAX_ROWS SQL_ATTR_QUERY_TIMEOUT SQL_ATTR_ROW_ARRAY_SIZE SQL_ATTR_SIMULATE_CURSOR (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 24000 | Invalid cursor state | The *Attribute* was SQL_ATTR_CONCURRENCY, SQL_ATTR_CURSOR_TYPE, SQL_ATTR_SIMULATE_CURSOR, or SQL_ATTR_USE_BOOKMARKS, and the cursor was open. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY009 | Invalid use of null pointer | The *Attribute* argument identified a statement attribute that required a string attribute, and the *ValuePtr* argument was a null pointer. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. ... |
+| HY011 | Attribute cannot be set now | The *Attribute* was SQL_ATTR_CONCURRENCY, SQL_ATTR_CURSOR_TYPE, SQL_ATTR_SIMULATE_CURSOR, or SQL_ATTR_USE_BOOKMARKS, and the statement was prepared. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY017 | Invalid use of an automatically allocated descriptor handle | (DM) The *Attribute* argument was SQL_ATTR_IMP_ROW_DESC or SQL_ATTR_IMP_PARAM_DESC. ... |
+| HY024 | Invalid attribute value | Given the specified *Attribute* value, an invalid value was specified in *ValuePtr*. ... |
+| HY090 | Invalid string or buffer length | (DM) *\*ValuePtr* is a character string, and the *StringLength* argument was less than 0 but was not SQL_NTS. |
+| HY092 | Invalid attribute/option identifier | (DM) The value specified for the argument *Attribute* was not valid for the version of ODBC supported by the driver. (DM) The value specified for the argument *Attribute* was a read-only attribute. |
+| HYC00 | Optional feature not implemented | The value specified for the argument *Attribute* was a valid ODBC statement attribute for the version of ODBC supported by the driver but was not supported by the driver. ... |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+
+#### Argument rules
+
+*StatementHandle* [Input] Statement handle.
+
+*Attribute* [Input] Option to set, listed in "Comments."
+
+*ValuePtr* [Input] Value to be associated with *Attribute*. Depending on the
+value of *Attribute*, *ValuePtr* will be one of the following:
+
+- An ODBC descriptor handle.
+- A SQLUINTEGER value.
+- A SQLULEN value.
+- A pointer to one of the following:
+
+    - A null-terminated character string.
+    - A binary buffer.
+    - A value or array of type SQLLEN, SQLULEN, or SQLUSMALLINT.
+    - A driver-defined value.
+
+If the *Attribute* argument is a driver-specific value, *ValuePtr* may be a
+signed integer.
+
+*StringLength* [Input] If *Attribute* is an ODBC-defined attribute and
+*ValuePtr* points to a character string or a binary buffer, this argument
+should be the length of *\*ValuePtr*. If *Attribute* is an ODBC-defined
+attribute and *ValuePtr* is an integer, *StringLength* is ignored.
+
+Statement attributes for a statement remain in effect until they are changed by
+another call to **SQLSetStmtAttr** or until the statement is dropped by calling
+**SQLFreeHandle**. Calling **SQLFreeStmt** with the SQL_CLOSE, SQL_UNBIND, or
+SQL_RESET_PARAMS option does not reset statement attributes.
+
+SQL_ATTR_ROW_ARRAY_SIZE (ODBC 3.0): An SQLULEN value that specifies the number
+of rows returned by each call to **SQLFetch** or **SQLFetchScroll**. It is also
+the number of rows in a bookmark array used in a bulk bookmark operation in
+**SQLBulkOperations**. The default value is 1. If the specified rowset size
+exceeds the maximum rowset size supported by the data source, the driver
+substitutes that value and returns SQLSTATE 01S02 (Option value changed). For
+more information, see Rowset Size. Setting this statement attribute sets the
+SQL_DESC_ARRAY_SIZE field in the ARD header.
+
+SQL_ATTR_ROW_STATUS_PTR (ODBC 3.0): An SQLUSMALLINT * value that points to an
+array of SQLUSMALLINT values containing row status values after a call to
+**SQLFetch** or **SQLFetchScroll**. The array has as many elements as there are
+rows in the rowset. This statement attribute can be set to a null pointer, in
+which case the driver does not return row status values. This attribute can be
+set at any time, but the new value is not used until the next time
+**SQLBulkOperations**, **SQLFetch**, **SQLFetchScroll**, or **SQLSetPos** is
+called. For more information, see Number of Rows Fetched and Status. Setting
+this statement attribute sets the SQL_DESC_ARRAY_STATUS_PTR field in the IRD
+header. This attribute is mapped by an ODBC *2.x* driver to the *rgbRowStatus*
+array in a call to **SQLExtendedFetch**.
+
+SQL_ATTR_ROWS_FETCHED_PTR (ODBC 3.0): An SQLULEN * value that points to a buffer
+in which to return the number of rows fetched after a call to **SQLFetch** or
+**SQLFetchScroll**; the number of rows affected by a bulk operation performed
+by a call to **SQLSetPos** with an *Operation* argument of SQL_REFRESH; or the
+number of rows affected by a bulk operation performed by **SQLBulkOperations**.
+This number includes error rows. For more information, see Number of Rows
+Fetched and Status. Setting this statement attribute sets the
+SQL_DESC_ROWS_PROCESSED_PTR field in the IRD header. If the call to
+**SQLFetch** or **SQLFetchScroll** that fills in the buffer pointed to by this
+attribute does not return SQL_SUCCESS or SQL_SUCCESS_WITH_INFO, the contents of
+the buffer are undefined.
+
+Host rules (verified against `sdk/src/odbc/attributes.rs`): the host stores
+`SQL_ATTR_ROW_ARRAY_SIZE` with the `SQL_ROWSET_SIZE` alias and accepts
+`1..=65535`; a larger value is `SQL_ERROR`/`HY024` and leaves the stored value
+unchanged. The host stores `SQL_ATTR_ROW_STATUS_PTR` and
+`SQL_ATTR_ROWS_FETCHED_PTR` in the IRD header; both are honored by the
+block-rowset fetch path.
+
+### SQLBindParameter
+
+#### Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+#### SQLSTATE (compact: the success/boundary rows relied on)
+
+When **SQLBindParameter** returns SQL_ERROR or SQL_SUCCESS_WITH_INFO, an
+associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a
+*HandleType* of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*. The return
+code associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07006 | Restricted data type attribute violation | The data type identified by the *ValueType* argument cannot be converted to the data type identified by the *ParameterType* argument. Notice that this error may be returned by **SQLExecDirect**, **SQLExecute**, or **SQLPutData** at execution time, instead of by **SQLBindParameter**. |
+| 07009 | Invalid descriptor index | (DM) The value specified for the argument *ParameterNumber* was less than 1. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory that is required to support execution or completion of the function. |
+| HY003 | Invalid application buffer type | The value specified by the argument *ValueType* was not a valid C data type or SQL_C_DEFAULT. |
+| HY004 | Invalid SQL data type | The value specified for the argument *ParameterType* was neither a valid ODBC SQL data type identifier nor a driver-specific SQL data type identifier supported by the driver. |
+| HY009 | Invalid argument value | (DM) The argument *ParameterValuePtr* was a null pointer, the argument *StrLen_or_IndPtr* was a null pointer, and the argument *InputOutputType* was not SQL_PARAM_OUTPUT. (DM) SQL_PARAM_OUTPUT, where the argument *ParameterValuePtr* was a null pointer, the C type was char or binary, and the BufferLength (*cbValueMax*) was greater than 0. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. ... |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY021 | Inconsistent descriptor information | ... The value specified for the argument *DecimalDigits* was outside the range of values supported by the data source for a column of the SQL data type specified by the *ParameterType* argument. |
+| HY090 | Invalid string or buffer length | (DM) The value in *BufferLength* was less than 0. (See the description of the SQL_DESC_DATA_PTR field in **SQLSetDescField**.) |
+| HY104 | Invalid precision or scale value | The value specified for the argument *ColumnSize* or *DecimalDigits* was outside the range of values supported by the data source for a column of the SQL data type specified by the *ParameterType* argument. |
+| HY105 | Invalid parameter type | (DM) The value specified for the argument *InputOutputType* was invalid. (See "Comments.") |
+| HYC00 | Optional feature not implemented | The driver or data source does not support the conversion specified by the combination of the value specified for the argument *ValueType* and the driver-specific value specified for the argument *ParameterType*. ... |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+
+#### Argument rules
+
+*StatementHandle* [Input] Statement handle.
+
+*ParameterNumber* [Input] Parameter number, ordered sequentially in increasing
+parameter order, starting at 1.
+
+*InputOutputType* [Input] The type of the parameter. For more information, see
+"*InputOutputType* Argument" in "Comments."
+
+*ValueType* [Input] The C data type of the parameter. For more information, see
+"*ValueType* Argument" in "Comments."
+
+*ParameterType* [Input] The SQL data type of the parameter. For more
+information, see "*ParameterType* Argument" in "Comments."
+
+*ColumnSize* [Input] The size of the column or expression of the corresponding
+parameter marker. For more information, see "*ColumnSize* Argument" in
+"Comments."
+
+*DecimalDigits* [Input] The decimal digits of the column or expression of the
+corresponding parameter marker. For more information about column size, see
+Column Size, Decimal Digits, Transfer Octet Length, and Display Size.
+
+*ParameterValuePtr* [Deferred Input] A pointer to a buffer for the parameter's
+data. For more information, see "*ParameterValuePtr* Argument" in "Comments."
+
+*BufferLength* [Input/Output] Length of the *ParameterValuePtr* buffer in
+bytes. For more information, see "*BufferLength* Argument" in "Comments."
+
+*StrLen_or_IndPtr* [Deferred Input] A pointer to a buffer for the parameter's
+length. For more information, see "*StrLen\_or\_IndPtr* Argument" in
+"Comments."
+
+An application calls **SQLBindParameter** to bind each parameter marker in a
+SQL statement. Bindings remain in effect until the application calls
+**SQLBindParameter** again, calls **SQLFreeStmt** with the SQL_RESET_PARAMS
+option, or calls **SQLSetDescField** to set the SQL_DESC_COUNT header field of
+the APD to 0.
+
+If *ParameterNumber* in the call to **SQLBindParameter** is greater than the
+value of SQL_DESC_COUNT, **SQLSetDescField** is called to increase the value of
+SQL_DESC_COUNT to *ParameterNumber*.
+
+The *InputOutputType* argument specifies the type of the parameter. This
+argument sets the SQL_DESC_PARAMETER_TYPE field of the IPD. All parameters in
+SQL statements that do not call procedures, such as **INSERT** statements, are
+input parameters. ...
+
+Host rules (verified against `.claude/rules/odbc-behavior.md` and the SDK
+constants): `SQL_PARAM_INPUT` is 1, `SQL_C_SLONG` is -16, `SQL_INTEGER` is 4.
+The host snapshots the APD bindings on each `SQLExecDirect`/`SQLExecute`,
+converts the C value to the bound SQL type, and sends them as
+`repeated Parameter { number, sql_type, value, input_output_type }` with
+`input_output_type` 0 for input, 2 for input/output, and 4 for output. A
+`SQL_C_SLONG` value of 1 bound to `SQL_INTEGER` with `ColumnSize` 10 and
+`DecimalDigits` 0 sends `Parameter { number: 1, sql_type: SQL_INTEGER (4),
+value: integer 1, input_output_type: 0 }`. An output-capable binding requires
+`HelloResponse.supports_output_parameters` (else `HYC00` before any request);
+the perf sidecar advertises false, and the parameter phase binds input only.
+
+### SQLExecute
+
+#### Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NEED_DATA, SQL_STILL_EXECUTING,
+SQL_ERROR, SQL_NO_DATA, SQL_INVALID_HANDLE, or SQL_PARAM_DATA_AVAILABLE.
+
+#### SQLSTATE (compact: the success/boundary rows relied on)
+
+When **SQLExecute** returns either SQL_ERROR or SQL_SUCCESS_WITH_INFO, an
+associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a
+*HandleType* of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*. The return
+code associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 01S02 | Option value changed | A specified statement attribute was invalid because of implementation working conditions, so a similar value was temporarily substituted. ... (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07002 | COUNT field incorrect | The number of parameters specified in **SQLBindParameter** was less than the number of parameters in the SQL statement contained in *\*StatementText*. ... |
+| 07006 | Restricted data type attribute violation | The data value identified by the *ValueType* argument in **SQLBindParameter** for the bound parameter could not be converted to the data type identified by the *ParameterType* argument in **SQLBindParameter**. ... |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| 22001 | String data, right truncation | The assignment of a character or binary value to a column resulted in the truncation of nonblank (character) or non-null (binary) characters or bytes. |
+| 22002 | Indicator variable required but not supplied | NULL data was bound to an output parameter whose *StrLen_or_IndPtr* set by **SQLBindParameter** was a null pointer. |
+| 22003 | Numeric value out of range | The prepared statement associated with the *StatementHandle* contained a bound numeric parameter, and the parameter value caused the whole (as opposed to fractional) part of the number to be truncated when assigned to the associated table column. ... |
+| 22018 | Invalid character value for cast specification | *\*StatementText* contained a C type that was an exact or approximate numeric, a datetime, or an interval data type; the SQL type of the column was a character data type; and the value in the column was not a valid literal of the bound C type. ... |
+| 24000 | Invalid cursor state | A cursor was positioned on the *StatementHandle* by **SQLFetch** or **SQLFetchScroll**. ... A cursor was open on the *StatementHandle*. ... |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY008 | Operation canceled | ... |
+| HY010 | Function sequence error | ... (DM) The *StatementHandle* was not prepared. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY090 | Invalid string or buffer length | ... |
+| HY105 | Invalid parameter type | The value specified for the argument *InputOutputType* in **SQLBindParameter** was SQL_PARAM_OUTPUT, and the parameter was an input parameter. |
+| HYC00 | Optional feature not implemented | ... |
+| HYT00 | Timeout expired | ... |
+| HYT01 | Connection timeout expired | ... |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+
+#### Argument rules
+
+*StatementHandle* [Input] Statement handle.
+
+**SQLExecute** executes a statement prepared by **SQLPrepare**. After the
+application processes or discards the results from a call to **SQLExecute**, the
+application can call **SQLExecute** again with new parameter values. For more
+information about prepared execution, see Prepared Execution.
+
+To execute a **SELECT** statement more than once, the application must call
+**SQLCloseCursor** before reexecuting the **SELECT** statement.
+
+If the value of the SQL_ATTR_PARAMSET_SIZE statement attribute is greater than
+1 and the SQL statement contains at least one parameter marker, **SQLExecute**
+executes the SQL statement once for each set of parameter values in the arrays
+pointed to by the *\*ParameterValuePtr* argument in the calls to
+**SQLBindParameter**. ...
+
+**SQLExecute** can return any SQLSTATE that can be returned by **SQLPrepare**,
+based on when the data source evaluates the SQL statement associated with the
+statement.
+
+Host rules (verified against `.claude/rules/odbc-behavior.md`): a statement
+that was not prepared is `SQL_ERROR`/`HY010`; an open cursor is
+`SQL_ERROR`/`24000`, both checked before any request. The host sends
+`ExecuteRequest { connection_id, statement_id, max_rows: PAGE_SIZE, parameters }`
+re-running the prepared query with the current APD bindings. A successful reply
+installs the `Result` and first `Page` while keeping the prepared state, so the
+statement is re-executable after its cursor is closed (`SQLFreeStmt(SQL_CLOSE)`
+or `SQLCloseCursor`). The perf sidecar ignores `parameters` and returns the
+prepared query's result (see the server contract).
+
+### SQLPrepare
+
+#### Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or
+SQL_INVALID_HANDLE.
+
+#### SQLSTATE (compact: the success/boundary rows relied on)
+
+When **SQLPrepare** returns SQL_ERROR or SQL_SUCCESS_WITH_INFO, an associated
+SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a *HandleType*
+of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*. The return code
+associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 01S02 | Option value changed | A specified statement attribute was invalid because of implementation working conditions, so a similar value was temporarily substituted. ... (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| 24000 | Invalid cursor state | (DM) A cursor was open on the *StatementHandle*, and **SQLFetch** or **SQLFetchScroll** had been called. A cursor was open on the *StatementHandle*, but **SQLFetch** or **SQLFetchScroll** had not been called. |
+| 42000 | Syntax error or access violation | *\*StatementText* contained a SQL statement that was not preparable or contained a syntax error. *\*StatementText* contained a statement for which the user did not have the required privileges. |
+| 42S02 | Base table or view not found | ... *\*StatementText* contained a **SELECT** statement, and a specified table name or view name did not exist. ... |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY008 | Operation canceled | ... |
+| HY009 | Invalid use of null pointer | (DM) *StatementText* was a null pointer. |
+| HY010 | Function sequence error | ... |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY090 | Invalid string or buffer length | (DM) The argument *TextLength* was less than or equal to 0 but not equal to SQL_NTS. |
+| HYC00 | Optional feature not implemented | The concurrency setting was invalid for the type of cursor defined. ... |
+| HYT00 | Timeout expired | ... |
+| HYT01 | Connection timeout expired | ... |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+
+#### Argument rules
+
+*StatementHandle* [Input] Statement handle.
+
+*StatementText* [Input] SQL text string.
+
+*TextLength* [Input] Length of *\*StatementText* in characters.
+
+The application calls **SQLPrepare** to send a SQL statement to the data source
+for preparation. ... The application can include one or more parameter markers
+in the SQL statement. To include a parameter marker, the application embeds a
+question mark (?) into the SQL string at the appropriate position.
+
+The prepared statement associated with the statement handle can be re-executed
+by calling **SQLExecute** until the application frees the statement with a call
+to **SQLFreeStmt** with the SQL_DROP option or until the statement handle is
+used in a call to **SQLPrepare**, **SQLExecDirect**, or one of the catalog
+functions (**SQLColumns**, **SQLTables**, and so on).
+
+Host rules (verified against `.claude/rules/odbc-behavior.md`): a null
+`StatementText` is `HY009`; a zero or negative `TextLength` other than
+`SQL_NTS` is `HY090`; an open cursor on the statement is `SQL_ERROR`/`24000`
+before any request. A successful reply installs the IRD from
+`OperationResponse.result`, records the prepared query, and opens no cursor; the
+perf sidecar validates the query through `result::result` at prepare and
+returns its metadata (empty for a non-query).
 
 ## Crate and dependency contract
 
@@ -430,8 +893,11 @@ flex-odbc-perf --serve --tls-cert PATH --tls-key PATH --bind ADDR --token-file P
 ## Server contract (`--serve`)
 
 The perf sidecar is started once per run by
-`flex_odbc_test_support::GrpcCommandServer::start` with the command
-`"<executable>" --serve`. `GrpcCommandServer` mints a self-signed certificate
+`flex_odbc_test_support::GrpcCommandServer::start_with_env` with the command
+`"<executable>" --serve` and the environment variable
+`MOCK_SIDECAR_SCAN_ROWS` set to the run's `--scan-rows` value (the server
+serves that many `perf_scan` rows; unset or invalid falls back to 1,000,000).
+`GrpcCommandServer` mints a self-signed certificate
 (`localhost`, `127.0.0.1`) and a token, writes both to a temporary directory,
 and appends `--tls-cert <pem> --tls-key <pem> --bind 127.0.0.1:0 --token-file
 <path>`. The executable is `std::env::current_exe()` at runtime and
@@ -477,20 +943,33 @@ One `SessionFactory` creates one session per accepted channel. The handler:
   (`"connection not open"`), matching the existing mock's shapes;
 - returns `SessionReply { response, close: true }` for `free_env` so the SDK
   closes the channel; every other reply has `close: false`;
-- advertises `supports_static_cursor: false`, `supports_bookmarks: false`,
-  and no auth capabilities in the `hello` reply.
+- advertises `supports_static_cursor: false`, `supports_set_pos: false`,
+  `supports_bookmarks: false`, and no auth or output-parameter capabilities in
+  the `hello` reply.
 
 **SDK fact (see Conflicts/pending).** `flex-odbc-server` forces
 `hello.supports_cancel = true` on the reply (`service.rs`). The perf sidecar
 therefore advertises cancel support it does not use; the benchmark never sends
 a cancel. `supports_static_cursor` is not forced and is advertised false.
+`supports_set_pos` and `supports_bookmarks` are advertised false.
+
+`perf-mock-phases` adds no request type. The existing `prepare`, `execute`, and
+`exec_direct` handlers already serve every query known to `result::result`
+(`select * from perf_columns200` and `select n from perf_small where n = ?`
+included); `prepare` validates the query through `result::result` and returns
+its metadata, and `execute` ignores the request's `parameters` (the mock
+ignores the bound parameter value; see Results). The `get_tables` handler gains
+one branch: when the forwarded `schema` filter is exactly `Some("perf_bulk")`,
+it serves the 1,000-row bulk catalog; every other filter set (including all
+null filters) serves the unchanged 1-row `perf_table` catalog. The other three
+filters are ignored by the mock.
 
 Reply shapes are identical to the existing conformance mock's for these
 entries (the proto is unchanged):
 
 | Request | Reply |
 | --- | --- |
-| `hello` | `HelloResponse { version: 1, implementation: "perf-sidecar", supports_cancel: false (forced true by the SDK), supports_static_cursor: false, supports_bookmarks: false, all auth/set-pos/output-parameter bits false }` |
+| `hello` | `HelloResponse { version: 1, implementation: "perf-sidecar", supports_cancel: false (forced true by the SDK), supports_static_cursor: false, supports_set_pos: false, supports_bookmarks: false, all auth/output-parameter bits false }` |
 | `alloc_env` | success `OperationResponse` with `connection_id: 0` |
 | `set_env_attr` | success `OperationResponse` (the host only sets `SQL_ATTR_ODBC_VERSION` to 3 here) |
 | `alloc_connect` | success `OperationResponse { connection_id }`, inserting `connections[id] = false` |
@@ -498,14 +977,14 @@ entries (the proto is unchanged):
 | `disconnect` | success `OperationResponse { connection_id }`, setting `connections[id] = false` |
 | `free_connect` | success `OperationResponse { connection_id }`, removing the connection and its statements/cursors |
 | `free_env` | success `OperationResponse { connection_id: 0 }`, `close: true` |
-| `prepare` | success `OperationResponse` carrying `result: Some(<small result metadata>)`, no page; stores the normalized query per statement |
-| `execute` | success `OperationResponse` carrying the prepared query's `result` and first `Page` |
+| `prepare` | success `OperationResponse` carrying `result: Some(<the known query's result metadata>)`, no page; stores the normalized query per statement |
+| `execute` | success `OperationResponse` carrying the prepared query's `result` and first `Page`; the request's `parameters` are ignored |
 | `exec_direct` | success `OperationResponse` carrying the query's `result` and first `Page` |
 | `fetch` | success `OperationResponse` carrying the statement cursor's next `Page` |
 | `free_stmt` | success `OperationResponse`, drops the statement's prepared text and cursor |
 | `free_cursor` | success `OperationResponse`, drops the cursor page but keeps prepared text |
 | `get_info` | `GetInfoResponse { success: true, value: Some(Text("perf-mock")) }` for `SQL_DBMS_NAME` (17); `08003` when not connected; `HYC00` for any other InfoType |
-| `get_tables` | success `OperationResponse` carrying the five-column catalog and its first `Page` |
+| `get_tables` | success `OperationResponse` carrying the five-column catalog and its first `Page`: the 1,000-row bulk catalog (`perf_table_0001`..`perf_table_1000`, page 1 500 rows `has_more true`, cursor `next_row: 501`) when `schema == Some("perf_bulk")`; otherwise the unchanged 1-row `perf_table` catalog (`has_more false`, cursor `next_row: 2`) |
 
 The `OperationResponse` success fields are `success: true`, empty
 `sql_state`/`error_message`, and `status = OperationStatus::Success`.
@@ -518,12 +997,17 @@ matches the normalized query text (trimmed, lowercased) exactly:
 | Query | Result | Rows |
 | --- | --- | --- |
 | `select n from perf_small` | column `n` `SQL_INTEGER` (4), `column_size` 10, `decimal_digits` 0, not nullable | 10 |
+| `select n from perf_small where n = ?` | column `n` `SQL_INTEGER` (4), `column_size` 10, `decimal_digits` 0, not nullable; the bound parameter is ignored and the result is the same as `select n from perf_small` | 10 |
 | `select n from perf_pages` | column `n` `SQL_INTEGER` (4) | 250 |
 | `select n from perf_row` | the eight all-family columns | 1 |
+| `select * from perf_columns200` | 200 columns `col_001`..`col_200` cycling the eight all-family types (see below) | 1 |
 | `select n from perf_scan` | the eight all-family columns | `--scan-rows` (default 1,000,000) |
 
 Any other query is an operation failure `42000` (`"unknown query"`). This is a
-tooling double, not a SQL engine.
+tooling double, not a SQL engine. The bulk `SQLTables` catalog is not a client
+query; it is an internal catalog source served by the `get_tables` branch (see
+below) and recognized by the page/cursor machinery so the second page is
+served through `fetch`.
 
 ### Eight all-family columns
 
@@ -564,6 +1048,43 @@ So row 1 is `"row-1"`, not-bit, `0.01`, `1`, `0.125`, `01:00:00` on
 2023-01-15, bytes `01 00 00 00`; row 101 is `"row-101"`, etc. Tests assert the
 first and last rows exactly.
 
+### 200-column row (`select * from perf_columns200`)
+
+The query returns one row of 200 columns. Column `j` (1-based, `j = 1..=200`)
+has name `format!("col_{j:03}")` (`col_001`..`col_200`) and takes the family
+`(j - 1) % 8` from the eight all-family columns in the order of the table above
+(varchar, wvarchar, bit, decimal, integer, double, timestamp, binary). Its
+`type_code`, `column_size`, `decimal_digits`, and `nullable` are that family's
+values from the table; the cell is that family's deterministic row-1 value
+(the "Deterministic cell values" table with `i = 1`): `row-1`, `row-1`, bit 0,
+decimal `0.01`, integer `1`, double `0.125`, timestamp 2023-01-15 01:00:00,
+binary bytes `01 00 00 00`. Thus column 1 is varchar `col_001`, column 8 is
+binary `col_008`, column 9 is varchar `col_009`, ..., column 193 is varchar
+`col_193`, column 200 is binary `col_200`. Every column is non-NULL.
+
+`result::result`/`row_count`/`row`/`page_at` must know this query:
+`result::result` returns the 200-column metadata, `row_count` is 1, `row(1)`
+returns the 200 cells, and `page_at` serves the single page (`first_row` 1,
+`row_count` 1, `has_more` false). The server's existing `prepare`/`execute`/
+`exec_direct` handlers need no new request handling.
+
+### Bulk catalog (`SQLTables` with `SchemaName = "perf_bulk"`)
+
+The five catalog columns are the same metadata as the small catalog
+(`TABLE_CAT`, `TABLE_SCHEM`, `TABLE_NAME` `SQL_WVARCHAR` 128; `TABLE_TYPE`
+`SQL_VARCHAR` 32; `REMARKS` `SQL_VARCHAR` 254; all nullable). The bulk catalog
+has 1,000 rows; row `i` (1-based, `i = 1..=1000`) is `[NULL, NULL,
+format!("perf_table_{i:04}"), "TABLE", NULL]`, i.e. `perf_table_0001` through
+`perf_table_1000`, `TABLE_TYPE` `"TABLE"`, and NULL in `TABLE_CAT`,
+`TABLE_SCHEM`, and `REMARKS`. The 1,000 rows are served in two 500-row pages by
+the page rules below: page 1 rows 1..=500 (`first_row` 1, `row_count` 500,
+`has_more` true) and page 2 rows 501..=1000 (`first_row` 501, `row_count` 500,
+`has_more` false). The statement cursor records the next 1-based row, so after
+page 1 its state is `next_row = 501`; a `fetch` request returns page 2 and
+leaves `next_row = 1001`. The small catalog (`schema` other than `Some("perf_bulk")`)
+remains the 1-row `perf_table` result with `has_more` false and cursor
+`next_row = 2`.
+
 ### Pages
 
 The host requests `PAGE_SIZE = 500` rows (`sdk/src/odbc/mod.rs`). A result of
@@ -571,7 +1092,8 @@ The host requests `PAGE_SIZE = 500` rows (`sdk/src/odbc/mod.rs`). A result of
 
 - page `k` (1-based) carries rows `(k-1)*500 + 1 ..= min(k*500, R)`;
 - `Page { first_row: (k-1)*500 + 1, row_count: rows_on_page, has_more: k < P }`;
-- the first page (`k = 1`) is returned by `execute`/`exec_direct`;
+- the first page (`k = 1`) is returned by `execute`/`exec_direct` (and by
+  `SQLTables` for the catalog);
 - pages `2..=P` are returned to a `fetch` request, one page per request;
 - the last page has `has_more: false`; once it is buffered the host sends no
   further `fetch` (a `SQLFetch` past the last row is host-local
@@ -579,7 +1101,9 @@ The host requests `PAGE_SIZE = 500` rows (`sdk/src/odbc/mod.rs`). A result of
 
 For `--scan-rows 250`: one page of 250 rows (`first_row` 1, `row_count` 250,
 `has_more` false). For the default 1,000,000 rows: `P = 2,000` pages, all 500
-rows except none short.
+rows except none short. `perf_columns200` is one page of 1 row. The bulk
+catalog is two pages of 500 rows each (`first_row` 1 and 501, `has_more` true
+then false).
 
 ## Report schema
 
@@ -656,7 +1180,7 @@ the mock-specific workload values:
   baseline p95, `--enforce` exit 3, report-only exit 0) is unchanged.
 
 Full example (`--scan-rows 250`, `--environments 2`, `--iterations 3`,
-`--warmup 1`, `--transport library`; values illustrative, all 21 phases
+`--warmup 1`, `--transport library`; values illustrative, all 28 phases
 shown; `dll_sha256`/`jar_sha256` absent for `--library`):
 
 ```json
@@ -665,7 +1189,7 @@ shown; `dll_sha256`/`jar_sha256` absent for `--library`):
   "mode": "mock",
   "target": "mock",
   "transport": "library",
-  "generated_at": "2026-12-23T14:05:09Z",
+  "generated_at": "2026-12-24T14:05:09Z",
   "iterations": 3,
   "warmup": 1,
   "scan_rows": 250,
@@ -695,31 +1219,42 @@ shown; `dll_sha256`/`jar_sha256` absent for `--library`):
     { "name": "mock.connect", "samples": 3, "p50_ns": 840000.0, "p95_ns": 900000.0, "p99_ns": 910000.0, "throughput_per_sec": 1190476.2 },
     { "name": "mock.prepare", "samples": 3, "p50_ns": 410000.0, "p95_ns": 430000.0, "p99_ns": 440000.0, "throughput_per_sec": 2439024.4 },
     { "name": "mock.execute", "samples": 3, "p50_ns": 430000.0, "p95_ns": 450000.0, "p99_ns": 460000.0, "throughput_per_sec": 2325581.4 },
+    { "name": "mock.execute.param", "samples": 3, "p50_ns": 440000.0, "p95_ns": 460000.0, "p99_ns": 470000.0, "throughput_per_sec": 2272727.3 },
     { "name": "mock.fetch.page", "samples": 3, "p50_ns": 460000.0, "p95_ns": 480000.0, "p99_ns": 490000.0, "throughput_per_sec": 2173913.0 },
     { "name": "mock.getdata.small", "samples": 3, "p50_ns": 12500.0, "p95_ns": 13000.0, "p99_ns": 13100.0, "throughput_per_sec": 80000.0 },
+    { "name": "mock.getdata.small.steady", "samples": 3, "p50_ns": 850000.0, "p95_ns": 875500.0, "p99_ns": 884000.0, "throughput_per_sec": 1176.5 },
     { "name": "mock.bindcol.small", "samples": 3, "p50_ns": 6200.0, "p95_ns": 6600.0, "p99_ns": 6700.0, "throughput_per_sec": 161290.3 },
+    { "name": "mock.bindcol.small.steady", "samples": 3, "p50_ns": 45000.0, "p95_ns": 46800.0, "p99_ns": 47300.0, "throughput_per_sec": 22222.2 },
     { "name": "mock.catalog.tables", "samples": 3, "p50_ns": 450000.0, "p95_ns": 470000.0, "p99_ns": 480000.0, "throughput_per_sec": 2222222.2 },
+    { "name": "mock.catalog.tables1000", "samples": 3, "p50_ns": 4200000.0, "p95_ns": 4500000.0, "p99_ns": 4600000.0, "throughput_per_sec": 238095.2 },
     { "name": "mock.info.dbms", "samples": 3, "p50_ns": 420000.0, "p95_ns": 440000.0, "p99_ns": 450000.0, "throughput_per_sec": 2380952.4 },
     { "name": "mock.wide.exec_direct", "samples": 3, "p50_ns": 470000.0, "p95_ns": 490000.0, "p99_ns": 500000.0, "throughput_per_sec": 2127660.0 },
     { "name": "mock.wide.info", "samples": 3, "p50_ns": 430000.0, "p95_ns": 450000.0, "p99_ns": 460000.0, "throughput_per_sec": 2325581.4 },
+    { "name": "mock.columns200.fetch", "samples": 3, "p50_ns": 680000.0, "p95_ns": 720000.0, "p99_ns": 730000.0, "throughput_per_sec": 1470588.2 },
     { "name": "mock.env.parallel", "samples": 3, "p50_ns": 3900000.0, "p95_ns": 4200000.0, "p99_ns": 4250000.0, "throughput_per_sec": 256410.3 },
     { "name": "mock.calibrate.cpu", "samples": 3, "p50_ns": 3900000.0, "p95_ns": 4100000.0, "p99_ns": 4200000.0, "throughput_per_sec": 256410.3 },
     { "name": "mock.convert.query", "samples": 3, "p50_ns": 8200000.0, "p95_ns": 8500000.0, "p99_ns": 8600000.0, "throughput_per_sec": 121951.2 },
     { "name": "mock.convert.page", "samples": 3, "p50_ns": 2100000.0, "p95_ns": 2200000.0, "p99_ns": 2250000.0, "throughput_per_sec": 476190.5 },
     { "name": "mock.scan.getdata.call", "samples": 2000, "p50_ns": 2100.0, "p95_ns": 3400.0, "p99_ns": 4200.0, "throughput_per_sec": 476190.5 },
-    { "name": "mock.scan.getdata.page", "samples": 3, "p50_ns": 470000.0, "p95_ns": 495000.0, "p99_ns": 500000.0, "throughput_per_sec": 2127660.0 },
+    { "name": "mock.scan.getdata.page100", "samples": 3, "p50_ns": 1680000.0, "p95_ns": 1720000.0, "p99_ns": 1740000.0, "throughput_per_sec": 595.2 },
     { "name": "mock.scan.bindcol.call", "samples": 250, "p50_ns": 900.0, "p95_ns": 1600.0, "p99_ns": 2200.0, "throughput_per_sec": 1111111.1 },
-    { "name": "mock.scan.bindcol.page", "samples": 3, "p50_ns": 440000.0, "p95_ns": 470000.0, "p99_ns": 480000.0, "throughput_per_sec": 2272727.3 },
+    { "name": "mock.scan.bindcol.page100", "samples": 3, "p50_ns": 90000.0, "p95_ns": 95000.0, "p99_ns": 98000.0, "throughput_per_sec": 11111.1 },
+    { "name": "mock.block.fetch", "samples": 3, "p50_ns": 90000.0, "p95_ns": 95000.0, "p99_ns": 97000.0, "throughput_per_sec": 11111.1 },
+    { "name": "mock.block.fetch_scroll", "samples": 3, "p50_ns": 92000.0, "p95_ns": 97000.0, "p99_ns": 99000.0, "throughput_per_sec": 10869.6 },
     { "name": "mock.lob.getdata.page", "samples": 50, "p50_ns": 2100000.0, "p95_ns": 2400000.0, "p99_ns": 2500000.0, "throughput_per_sec": 476190.5 },
     { "name": "mock.lob.getdata.call", "samples": 4000, "p50_ns": 45000.0, "p95_ns": 60000.0, "p99_ns": 70000.0, "throughput_per_sec": 22222.2 }
   ]
 }
 ```
 
-`phases` is ordered exactly as the phase table below. Non-scan, non-LOB phases
-have `samples == iterations`; the scan and LOB phases have the counts defined
-in the phase table, never `iterations`. Every recorded sample is kept; there is
-no outlier discard. Write the report with a trailing newline.
+`phases` is ordered exactly as the phase table below. The 22 non-scan,
+non-LOB phases (including the two steady-state small phases and the two block
+phases) have `samples == iterations`; the four scan phases and the two LOB
+phases have the counts defined in the phase table, never `iterations`. Every
+recorded sample is kept; there is no outlier discard. No report field is added
+for the steady or block per-row metrics; acceptance computes them from
+`p50_ns`/`p95_ns` (see the acceptance arithmetic). Write the report with a
+trailing newline.
 
 ## `scripts/perf.ps1` mock wrapper and release baseline
 
@@ -742,12 +1277,13 @@ and `-Profile` is specified in `perf-local.md`. For `-Target mock`:
 - P11's acceptance is pinned by `perf_script_dll_mode`,
   `perf_script_environments`, and `perf_script_cargo_locked` in
   `tools/perf/tests/dm_script.rs`: `.\scripts\perf.ps1 -Target mock -Dll
-  <path>` yields the same 21-phase list as the raw command and a
+  <path>` yields the same 28-phase list as the raw command and a
   `transport: "dll"` report.
 
 ### Release baseline (`tools/perf/baselines/mock-release.json`)
 
-One checked-in release baseline, captured by the coder with the wrapper:
+One checked-in release baseline, re-captured by the coder with the wrapper
+after the 28 phases land:
 
 ```powershell
 .\scripts\perf.ps1 -Target mock -Profile release -Out tools/perf/baselines/mock-release.json
@@ -758,15 +1294,26 @@ Library transport, defaults: 30 iterations, 5 warmup, `--scan-rows 1000000`,
 `mode: "mock"`, `target: "mock"`, `transport: "library"`, `iterations: 30`,
 `warmup: 5`, `cargo_profile: "release"`, `machine_tag.cargo_profile:
 "release"`, `machine_tag.target: "mock"`, `machine_tag.transport: "library"`,
-and all 21 phase names in `mock::PHASES` order. The 15 non-scan/non-LOB phases
-have `samples == 30`; the four `mock.scan.*` phases have `[8_000_000, 10_000,
-1_000_000, 10_000]` samples; the two `mock.lob.*` phases have `[50, 4_000]`.
-No `dll_sha256`, `jar_sha256`, `dm_version`, or `driver_registered` key (the
-run is library transport); `tolerance_percent` is optional (default 200.0).
-The existing debug baselines (`java-h2.json`, `mock-dm.json`, `java-h2-dm.json`)
-are unchanged by P10 (`java-h2.json`'s `tolerance_percent` is raised to 200.0
-by P1–P3). The local release baseline
-(`tools/perf/baselines/local-release.json`) is specified in `perf-local.md`.
+and all 28 phase names in `mock::PHASES` order. The 22 non-scan/non-LOB phases
+(including `mock.execute.param`, the two steady-state small phases,
+`mock.catalog.tables1000`, `mock.columns200.fetch`, `mock.block.fetch`, and
+`mock.block.fetch_scroll`) have `samples == 30`; the four `mock.scan.*` phases
+have, in phase order, `8_000_000` (`mock.scan.getdata.call`), `10_000`
+(`mock.scan.getdata.page100`), `1_000_000` (`mock.scan.bindcol.call`), and
+`10_000` (`mock.scan.bindcol.page100`) samples; the two `mock.lob.*` phases
+have `[50, 4_000]`. No `dll_sha256`, `jar_sha256`, `dm_version`, or
+`driver_registered` key (the run is library transport); `tolerance_percent` is
+optional (default 200.0). The existing debug baselines (`java-h2.json`,
+`mock-dm.json`, `java-h2-dm.json`) are unchanged by P10
+(`java-h2.json`'s `tolerance_percent` is raised to 200.0 by P1–P3). The local
+release baseline (`tools/perf/baselines/local-release.json`) is specified in
+`perf-local.md`. The DM baseline `tools/perf/baselines/mock-dm.json` stays at
+21 phases until the deferred elevated operator refresh
+(`DEF-2026-12-24-perf-mock-dm-baseline-stale`); `report::dm_baselines_are_valid`
+accepts the checked-in 21-phase mock DM baseline as a prefix of `mock::PHASES`
+while that deferral is open, and the nightly DM compare is degraded (it
+reports the missing phases) until the refresh lands. The coder does not
+hand-edit `mock-dm.json`.
 
 Cross-profile: `cargo_profile` is a machine-tag key, so a debug report
 compared against `mock-release.json` (or a release report against a debug
@@ -780,13 +1327,56 @@ release values.
 
 `PAGE_SIZE = 500`. Setup (registry key, `GrpcCommandServer`, trust roots,
 one long-lived connected environment/connection used by the small phases) is
-outside every clock and outside every reset. Each non-scan, non-LOB phase runs
+outside every clock and outside every reset. Each non-scan, non-LOB phase (22
+phases: all phases except the four scan phases and the two LOB phases) runs
 `warmup` unrecorded samples then `iterations` recorded ones; a sample is one
 execution of the timed call sequence, timed with `std::time::Instant` and
 stored in nanoseconds. Scan and LOB phases run once (no warm-up) and their
 samples are per call or per page. The two `mock.convert.*` phases are specified
 in `perf-datatype-conversion.md`: they honor `--iterations`/`--warmup` and
 allocate their own environment and connection like the scan phases.
+
+The 28-phase order, module ownership, and sample counts are fixed:
+
+| # | Phase | Module | Samples |
+| --- | --- | --- | --- |
+| 1 | `mock.env.handshake` | `workload` | `iterations` |
+| 2 | `mock.connect` | `workload` | `iterations` |
+| 3 | `mock.prepare` | `workload` | `iterations` |
+| 4 | `mock.execute` | `workload` | `iterations` |
+| 5 | `mock.execute.param` | `workload` | `iterations` |
+| 6 | `mock.fetch.page` | `workload` | `iterations` |
+| 7 | `mock.getdata.small` | `workload` | `iterations` |
+| 8 | `mock.getdata.small.steady` | `workload` | `iterations` |
+| 9 | `mock.bindcol.small` | `workload` | `iterations` |
+| 10 | `mock.bindcol.small.steady` | `workload` | `iterations` |
+| 11 | `mock.catalog.tables` | `workload` | `iterations` |
+| 12 | `mock.catalog.tables1000` | `workload` | `iterations` |
+| 13 | `mock.info.dbms` | `workload` | `iterations` |
+| 14 | `mock.wide.exec_direct` | `workload` | `iterations` |
+| 15 | `mock.wide.info` | `workload` | `iterations` |
+| 16 | `mock.columns200.fetch` | `workload` | `iterations` |
+| 17 | `mock.env.parallel` | `workload` | `iterations` |
+| 18 | `mock.calibrate.cpu` | `workload` | `iterations` |
+| 19 | `mock.convert.query` | `convert` | `iterations` |
+| 20 | `mock.convert.page` | `convert` | `iterations` |
+| 21 | `mock.scan.getdata.call` | `scan` | `scan_rows * 8` |
+| 22 | `mock.scan.getdata.page100` | `scan` | `ceil(scan_rows / 100)` |
+| 23 | `mock.scan.bindcol.call` | `scan` | `scan_rows` |
+| 24 | `mock.scan.bindcol.page100` | `scan` | `ceil(scan_rows / 100)` |
+| 25 | `mock.block.fetch` | `scan` (block) | `iterations` |
+| 26 | `mock.block.fetch_scroll` | `scan` (block) | `iterations` |
+| 27 | `mock.lob.getdata.page` | `lob` | `50` |
+| 28 | `mock.lob.getdata.call` | `lob` | `4_000` |
+
+`mock::PHASES` is the 28 names in this order; `workload::PHASES` is the 18
+names 1-18, `convert::PHASES` the 2 names 19-20, `scan::PHASES` the 6 names
+21-26 (the four scan phases plus the two block phases), and `lob::PHASES` the
+2 names 27-28. `mock::run` emits them in exactly that concatenation order;
+`PHASES[16] == "mock.env.parallel"`, `PHASES[17] == "mock.calibrate.cpu"`, and
+`PHASES[26..]` are the two LOB phases. The block phases may live in a
+`block` helper inside `scan.rs` or a `scan` submodule, but they are in
+`scan::PHASES` and are non-scan (`samples == iterations`).
 
 Every `--target mock` benchmark run (`Parsed::Run`) first performs the
 discarded warm-up process run specified in `perf-local.md` ("Warm-up process
@@ -825,26 +1415,34 @@ allocates its own fresh statement where the table says so. Connection string is
 | `mock.connect` | `SQLAllocHandle(SQL_HANDLE_DBC, shared_env, &dbc)`, `SQLDriverConnect(dbc, "DSN=mock;", SQL_NTS, NULL, 0, NULL, SQL_DRIVER_NOPROMPT)`, `SQLDisconnect(dbc)`, `SQLFreeHandle(SQL_HANDLE_DBC, dbc)` | none |
 | `mock.prepare` | one `SQLPrepare(stmt, "select n from perf_small", SQL_NTS)` | none (no cursor is open; a later prepare replaces the text) |
 | `mock.execute` | one `SQLExecute(stmt)` on the statement prepared with `select n from perf_small` | `SQLFreeStmt(stmt, SQL_CLOSE)` (§ sends `free_cursor`) |
+| `mock.execute.param` | one `SQLExecute(stmt)` on the statement prepared with `select n from perf_small where n = ?` and bound with one input parameter (§ P9) | `SQLFreeStmt(stmt, SQL_CLOSE)` |
 | `mock.fetch.page` | one `SQLFetch(stmt)` that consumes the 501st row and so sends the `fetch` request for page 2 of `select n from perf_pages` | `SQLFreeStmt(stmt, SQL_CLOSE)`, `SQLExecute(stmt)`, then 500 `SQLFetch` calls to drain page 1 |
 | `mock.getdata.small` | one `SQLFetch(stmt)` then one `SQLGetData` per column of `select n from perf_row` with the C targets below | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
+| `mock.getdata.small.steady` | the eight `SQLGetData` calls of each timed row (rows 51..=100 at the default window; § P12) of the 100-row window of `perf_scan`, summed over the rows | `SQLFreeStmt(stmt, SQL_CLOSE)`, `SQLExecute(stmt)`, drain the first `head` rows (50 at the default window) including their eight `SQLGetData` reads (§ P12) |
 | `mock.bindcol.small` | one `SQLFetch(stmt)` writing the eight ARD bindings on `select n from perf_row` | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
+| `mock.bindcol.small.steady` | the bound `SQLFetch` calls of each timed row (rows 51..=100 at the default window; § P12) of the 100-row window of `perf_scan`, summed over the rows | `SQLFreeStmt(stmt, SQL_CLOSE)`, `SQLExecute(stmt)`, drain the first `head` rows (50 at the default window) with bound fetches (§ P12) |
 | `mock.catalog.tables` | `SQLTables(stmt, NULL, SQL_NTS, NULL, SQL_NTS, NULL, SQL_NTS, NULL, SQL_NTS)`, then one `SQLFetch(stmt)` | `SQLFreeStmt(stmt, SQL_CLOSE)` |
+| `mock.catalog.tables1000` | one `SQLTables(stmt, NULL, SQL_NTS, "perf_bulk", SQL_NTS, NULL, SQL_NTS, NULL, SQL_NTS)` plus draining all 1,000 rows with bound `SQLFetch` (§ P9) | `SQLFreeStmt(stmt, SQL_CLOSE)` |
 | `mock.info.dbms` | `SQLGetInfo(dbc, SQL_DBMS_NAME, buf[256], 256, &len)` on the shared connection | none |
 | `mock.wide.exec_direct` | `SQLExecDirectW(stmt, L"select n from perf_small", SQL_NTS)` | `SQLFreeStmt(stmt, SQL_CLOSE)` |
 | `mock.wide.info` | `SQLGetInfoW(dbc, SQL_DBMS_NAME, buf[256], 256, &len)` on the shared connection | none |
+| `mock.columns200.fetch` | one `SQLFetch(stmt)` of `select * from perf_columns200`, then `SQLGetData` for all 200 columns (§ P9) | `SQLFreeStmt(stmt, SQL_CLOSE)`, `SQLExecute(stmt)` |
 | `mock.env.parallel` | spawn `--environments` threads, each doing env alloc → `SQL_OV_ODBC3` → DBC alloc → driver connect → disconnect → DBC free → ENV free; join all; the sample is the wall-clock spawn-to-join duration | none |
 | `mock.calibrate.cpu` | fixed CPU work in the benchmark process (no driver call, no I/O, no allocation), deterministic, `std::hint::black_box`; one sample is one execution of the fixed work | none |
 | `mock.convert.query` | one `SQLExecDirect` of the `perf_convert` query, then fetch every row and read every column with its non-default `SQLGetData` target (`perf-datatype-conversion.md`) | `SQLFreeStmt(stmt, SQL_CLOSE)` |
 | `mock.convert.page` | one page of `SQLFetch` calls over the 500 bound rows of the `perf_convert` query (one page, no round trip) | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
 | `mock.scan.getdata.call` | each `SQLGetData` call of the scan variant is one sample | scan runs once; see below |
-| `mock.scan.getdata.page` | reading one page of the scan variant is one sample | scan runs once |
+| `mock.scan.getdata.page100` | one 100-row window of the scan variant is one sample; `SQLFetch` advances outside the clock and the window times the eight `SQLGetData` calls per row summed (§ Scan contract) | scan runs once |
 | `mock.scan.bindcol.call` | each `SQLFetch` call of the bound scan variant is one sample | scan runs once |
-| `mock.scan.bindcol.page` | reading one page of the bound scan variant is one sample | scan runs once |
+| `mock.scan.bindcol.page100` | one 100-row window of the bound scan variant is one sample; the window times the bound `SQLFetch` calls (§ Scan contract) | scan runs once |
+| `mock.block.fetch` | one 100-row block page: 10 `SQLFetch(stmt)` calls at row array size 10, each returning 10 rows (§ Block cursor phases) | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
+| `mock.block.fetch_scroll` | one 100-row block page: 10 `SQLFetchScroll(stmt, SQL_FETCH_NEXT, 0)` calls at row array size 10, each returning 10 rows (§ Block cursor phases) | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
 | `mock.lob.getdata.page` | reading one page of the `perf_lob` result (20 rows, each streamed with `SQLGetData`) is one sample; 50 samples | the LOB query executes once per variant; no per-sample reset |
 | `mock.lob.getdata.call` | each data-bearing `SQLGetData` call of the `perf_lob` stream is one sample (4 calls per row); 4,000 samples | the LOB query executes once per variant; no per-sample reset |
 
-Buffer and binding table for `mock.getdata.small`, the scan, and
-`mock.bindcol.small` (`Column` = position 1-8):
+Buffer and binding table for `mock.getdata.small`, the scan, the steady-state
+small phases, `mock.bindcol.small`, `mock.columns200.fetch`, and the block
+phases (`Column` = position 1-8):
 
 | Column | C target | Buffer / indicator |
 | --- | --- | --- |
@@ -857,10 +1455,23 @@ Buffer and binding table for `mock.getdata.small`, the scan, and
 | `timestamp_col` | `SQL_C_TYPE_TIMESTAMP` | 16-byte `#[repr(C)]` struct (`TIMESTAMP_STRUCT`); indicator 16 |
 | `binary_col` | `SQL_C_CHAR` | 16 bytes; indicator = converted bytes (hex text) |
 
-`SQLBindCol` is called in setup for `mock.bindcol.small` and the bound scan
-variant; `SQLExecute`/`SQLExecDirect` preserves ARD bindings, so the
+`SQLBindCol` is called in setup for `mock.bindcol.small`, `mock.bindcol.small.steady`,
+the bound scan variant, `mock.columns200.fetch` (read path below), and the
+block phases; `SQLExecute`/`SQLExecDirect` preserves ARD bindings, so the
 per-iteration reset does not re-bind. The date/time struct definitions mirror
 `perf-local.md` (`TIMESTAMP_STRUCT` is `i16, u16, u16, u16, u16, u16, u32`).
+
+Array-mode binding for the block phases (column-wise, `SQL_ATTR_ROW_ARRAY_SIZE =
+10`, `SQL_ATTR_ROW_BIND_TYPE = SQL_BIND_BY_COLUMN`): each column's data buffer
+is 10 elements of the C target's size (`varchar_col` and `wvarchar_col` 10 ×
+64 bytes, `binary_col` 10 × 16 bytes, fixed targets 10 × their C size), and
+each column has a 10-element `[SQLLEN; 10]` indicator array (stride 8 bytes).
+`SQL_ATTR_ROW_STATUS_PTR` points to a `[SQLUSMALLINT; 10]` array;
+`SQL_ATTR_ROWS_FETCHED_PTR` points to one `SQLULEN` (the reference defines it
+as a single `SQLULEN *`, not an array). The eight columns are the same eight
+as the table above. A short last rowset at small `--scan-rows` keeps the same
+10-element arrays: valid rows get `SQL_ROW_SUCCESS`, the unused tail elements
+`SQL_ROW_NOROW`, and `SQL_ATTR_ROWS_FETCHED_PTR` counts only the valid rows.
 
 `mock.info.dbms`/`mock.wide.info` use `SQL_DBMS_NAME` (17), which the host
 forwards, so the reply is the served `"perf-mock"` text (8 bytes plus NUL,
@@ -876,22 +1487,176 @@ ignore `--iterations`):
 - `mock.scan.getdata.call`: `SQLFetch` each row and run the eight `SQLGetData`
   calls above; every individual `SQLGetData` call is one sample. Samples =
   `scan_rows * 8` (8,000,000 at the default).
-- `mock.scan.getdata.page`: sample is the read of one fixed 100-row
-  measurement window (`SCAN_PAGE_ROWS`) via `SQLFetch` + `SQLGetData`,
-  including the `fetch` round trip when the window is reached; page 1's data
-  arrived with `execute`. Samples = `P`.
+- `mock.scan.getdata.page100`: sample is one fixed 100-row measurement window
+  (`SCAN_PAGE_ROWS = 100`). The `SQLFetch` calls that advance the cursor over
+  the window (including the `fetch` round trip when the window reaches a new
+  host page; page 1's data arrived with `execute`) run **outside** the clock.
+  The window clock starts after the last advancing `SQLFetch` and times the
+  eight `SQLGetData` calls per row, summed over the window's rows (up to
+  `SCAN_PAGE_ROWS`; the last window may be shorter). Samples =
+  `ceil(scan_rows / SCAN_PAGE_ROWS)`.
 - `mock.scan.bindcol.call`: bind the eight columns once, then `SQLFetch` every
   row; every individual `SQLFetch` call is one sample. Samples = `scan_rows`.
-- `mock.scan.bindcol.page`: sample is the read of one fixed 100-row
-  measurement window via bound `SQLFetch`; includes the window's `fetch` round
-  trip when reached. Samples = `P`.
+- `mock.scan.bindcol.page100`: sample is one fixed 100-row measurement window
+  of the bound scan variant; the window times the bound `SQLFetch` calls over
+  the window's rows (including any `fetch` round trip; the last window may be
+  shorter). Samples = `ceil(scan_rows / SCAN_PAGE_ROWS)`.
 
 `P = ceil(scan_rows / SCAN_PAGE_ROWS)` with `SCAN_PAGE_ROWS = 100`, independent
 of the host page size. A scan phase's report entry has
 `samples = P` or `samples = scan_rows * 8` / `scan_rows` as above, and the
 normalized metrics. `--warmup` does not apply to a scan phase; the scan's own
 pre-pass is the one execution. The scan is one pass per variant, so the four
-scan phases are four executions of the query.
+scan phases are four executions of the query. `mock.scan.getdata.page100` and
+`mock.scan.bindcol.page100` are the renamed `.page` phases; the `.page` names
+no longer exist in `mock::PHASES`, `scan::PHASES`, or a report.
+
+Scan acceptance arithmetic (P7; the coder records the three-run measured values
+in the implementation commit): with `SCAN_PAGE_ROWS = 100`, the per-row bound
+cost implied by a window sample is `p50(bindcol.page100) / 100` and the
+per-call bound cost is `p50(bindcol.call)`; the acceptance requires
+`p50(bindcol.page100) / 100` within 20% of `p50(bindcol.call)`. For the
+getdata window the window sums 100 rows × 8 calls, so the implied per-call cost
+is `p50(getdata.page100) / 800` and the acceptance requires
+`p50(getdata.page100) / 100` within 20% of `8 * p50(getdata.call)`. Both
+comparisons use the same run's report entries. When a short final window makes
+the sample count non-uniform, the acceptance uses the median `p50` values as
+reported (the coder records the observed values; a default `--scan-rows
+1000000` run has 10,000 full windows).
+
+### Steady-state small phases (P12)
+
+`mock.getdata.small.steady` and `mock.bindcol.small.steady` are non-scan
+phases: they run `measure(iterations, warmup, reset, timed)` with
+`samples == iterations` (30 default), and honor `--iterations`/`--warmup`. Both
+use the first `window = min(scan_rows, 100)` rows of `select n from perf_scan`
+so the same `scan_rows` tag keys their data size. Let
+`head = min(50, window - 1)` (50 at the default window) and
+`rows_timed = min(50, window - head)`; the timed rows are the 1-based rows
+`head + 1 ..= head + rows_timed` (window 100: head 50, rows_timed 50, rows
+51..=100). The 50-row head keeps the timed rows past the measured
+post-`SQLExecute` cold region: the 2026-12-24 audit-tag probe over the old
+timed loop (rows 11..=90) showed ~31–32 µs/row for rows 11..=26, a decay from
+29.8 to 19.8 µs over rows 27..=36, ~18 µs through row 42, and a flat 16.8–17.3
+µs/row from row 43 onward; page-install/first-touch cost, not RPC or
+`SQLGetData` cost. Edge cases are deterministic and `rows_timed >= 1` for
+every `scan_rows >= 1`: scan_rows 100 (and 250, 1,000,000) → window 100, head
+50, rows_timed 50, rows 51..=100; scan_rows 50 → window 50, head 49,
+rows_timed 1, row 50; scan_rows 10 → window 10, head 9, rows_timed 1, row 10;
+scan_rows 1 → window 1, head 0, rows_timed 1, row 1. No phase divides by zero.
+
+- Reset (outside the clock): `SQLFreeStmt(stmt, SQL_CLOSE)` (§ sends
+  `free_cursor`), `SQLExecute(stmt)` to re-run `select n from perf_scan`, then
+  advance through the first `head` rows. For `getdata.small.steady` the drain
+  reads all eight `SQLGetData` cells of each drained row; for
+  `bindcol.small.steady` the drain is bound `SQLFetch` calls (reading the
+  bound cells). The drain includes the first advancing `SQLFetch`; its purpose
+  is to leave the cursor on row `head` (row 50 at the default window) with the
+  IPC stream, host page buffer, and per-row cache warm, paying the
+  page-install/first-touch cold cost outside the clock.
+- Timed (inside the clock): for `getdata.small.steady`, advance the `SQLFetch`
+  calls for the timed rows outside the clock, and time only the eight
+  `SQLGetData` calls per timed row (same C targets as the buffer table),
+  summed over the `rows_timed` rows. For `bindcol.small.steady`, time the
+  bound `SQLFetch` calls for the `rows_timed` timed rows. The timed rows are
+  at most rows 51..=100, so they stay inside the first 500-row host page
+  installed by the reset's `SQLExecute` and no `fetch` round trip occurs in
+  the timed window. The clock stops after the last timed row; the cursor is
+  closed by the next reset.
+- Each phase reports the usual sample vector; the per-row value is derived at
+  comparison/read time as `p50_ns / rows_timed` (and `p95_ns / rows_timed`);
+  no new report field is added.
+- Acceptance (unchanged): `getdata.small.steady` per-row p50
+  (`p50_ns / rows_timed`) within 20% of `8 * p50(mock.scan.getdata.call)`.
+  The cold-region evidence behind the 50-row head: at the old head 10 the
+  timed rows 11..=90 had a three-run median p50 of 1,849,700 ns over 80 rows =
+  23,121 ns/row against `8 * 2,100 = 16,800 ns` (+37.6%), because rows 11..~42
+  were still in the cold region; rows 43 onward are flat at 16.8–17.3 µs/row,
+  so the revised timed rows 51..=100 sit past the cold region. For
+  `bindcol.small.steady`, the coder records the per-row p50 against
+  `p50(mock.scan.bindcol.call)` (at the old window: 1,540,200 ns / 80 =
+  19,252 ns/row against 11,500 ns, +67.4%) and the cold `mock.bindcol.small`
+  p50 (old window: 26,700 ns); the steady phase is report-only where no 20%
+  bound is stated, and the coder records the three-run measured values in the
+  implementation commit.
+
+### Block cursor phases (P8)
+
+`mock.block.fetch` and `mock.block.fetch_scroll` are non-scan phases in
+`scan::PHASES`: one sample is one 100-row block page per iteration
+(`samples == iterations`, 30 default), and they honor `--iterations`/`--warmup`.
+Setup (outside every clock): allocate a fresh statement, set
+`SQL_ATTR_ROW_ARRAY_SIZE` to 10, set `SQL_ATTR_ROW_STATUS_PTR` to the
+10-element status array and `SQL_ATTR_ROWS_FETCHED_PTR` to one `SQLULEN` (see
+the array-mode binding above), bind the eight columns
+array-mode (column-wise, 10 elements each), and `SQLPrepare(stmt, "select n
+from perf_scan", SQL_NTS)`. Reset (outside the clock): `SQLFreeStmt(stmt,
+SQL_CLOSE)`, then `SQLExecute(stmt)`. Timed (one sample): 10 `SQLFetch(stmt)`
+calls for `mock.block.fetch`, or 10 `SQLFetchScroll(stmt, SQL_FETCH_NEXT, 0)`
+calls for `mock.block.fetch_scroll`; each call must return `SQL_SUCCESS`,
+report 10 rows fetched, and mark all 10 status elements `SQL_ROW_SUCCESS`
+(except a short last rowset at small `--scan-rows`, where the valid rows are
+`SQL_ROW_SUCCESS`, the tail is `SQL_ROW_NOROW`, and rows fetched is the valid
+count). `R = min(scan_rows, 100)` rows are read per sample with
+`calls = ceil(R / 10)` fetch calls (10 at scan_rows ≥ 100; at CI smoke
+`scan_rows = 200`, R = 100 and 10 calls). The coder also deterministically
+checks one bound cell of the first rowset (e.g. `integer_col` of row 1 is 1)
+so the block path is known to have written the data.
+
+Only bound columns are read; `SQLGetData` is not used on a block rowset (a
+forward-only cursor with rowset size > 1 makes `SQLGetData` `HY109`; see the
+`SQLGetData` host rule). Static/scroll cursors, `SQLSetPos`, and bookmarks are
+out of scope (U-8): the mock `hello` advertises `supports_static_cursor: false`,
+`supports_set_pos: false`, and `supports_bookmarks: false`, and the block
+phases use only `SQL_FETCH_NEXT`. `SQLFetchScroll` with `SQL_FETCH_NEXT` shares
+the forward-only positioning path with `SQLFetch`, so both phases cross the
+same wire path.
+
+Block acceptance (P8): three-run median p95 for each new phase on the audit tag
+(debug, default command), plus the per-row ratio to `mock.scan.bindcol.call`:
+`(p95(block.fetch) / 100) / p95(mock.scan.bindcol.call)` and the same for
+`mock.block.fetch_scroll`; the coder records both the p50 and p95 ratios in
+the implementation commit. No speed change is required by this fixture.
+
+### P9 phases
+
+- `mock.execute.param`: setup prepares `select n from perf_small where n = ?`
+  and binds parameter 1 with `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT,
+  SQL_C_SLONG, SQL_INTEGER, 10, 0, &value, 4, &indicator)` where
+  `value: i32 = 1` and `indicator: SQLLEN = 4`. Reset is
+  `SQLFreeStmt(stmt, SQL_CLOSE)`; the timed sample is one `SQLExecute(stmt)`.
+  The host converts the bound input and sends `parameters`; the mock sidecar
+  ignores the parameter value and serves the 10-row `perf_small` result, which
+  the coder documents as mock-only behavior. Non-scan, `samples == iterations`.
+- `mock.catalog.tables1000`: setup binds the five catalog columns to ANSI
+  `SQL_C_CHAR` buffers sized `128, 128, 128, 32, 254` bytes with five `SQLLEN`
+  indicators (matching the five columns `TABLE_CAT`, `TABLE_SCHEM`,
+  `TABLE_NAME`, `TABLE_TYPE`, `REMARKS`). Reset is `SQLFreeStmt(stmt,
+  SQL_CLOSE)`; the timed sample is one `SQLTables(stmt, NULL, SQL_NTS,
+  "perf_bulk", SQL_NTS, NULL, SQL_NTS, NULL, SQL_NTS)` followed by draining all
+  1,000 rows with bound `SQLFetch` calls (page 1 has 500 rows from the
+  `SQLTables` reply, page 2 is one `fetch` round trip; `has_more` is true on
+  page 1 and false on page 2; the cursor starts at `next_row` 501 after page
+  1 and ends at 1,001). The coder deterministically checks row 1
+  (`perf_table_0001`, `"TABLE"`, NULL catalog/schema/remarks), row 500
+  (`perf_table_0500`), row 501 (`perf_table_0501`), and row 1,000
+  (`perf_table_1000`). `mock.catalog.tables` stays the 1-row `perf_table`
+  reply. Non-scan, `samples == iterations`.
+- `mock.columns200.fetch`: setup prepares and binds nothing; `SQLExecDirect`
+  is not used per iteration, instead the statement is prepared with `select *
+  from perf_columns200` outside the clock and reset is `SQLFreeStmt(stmt,
+  SQL_CLOSE)`, `SQLExecute(stmt)`. The timed sample is one `SQLFetch(stmt)`
+  followed by 200 `SQLGetData` calls, one per column `col_001`..`col_200`,
+  using the C target of the column's family (the eight C targets in the
+  buffer table, cycling `(j - 1) % 8` for column `j`); the coder checks the
+  deterministic row-1 cells of representative columns (e.g. `col_001`,
+  `col_008`, `col_009`, `col_200`). The mock result must know the query in
+  `result::result`, `row_count`, `row`, and `page_at`. Non-scan,
+  `samples == iterations`.
+
+The P9 coder records three-run median p95 for each new phase on the audit tag
+(debug, default command) in the implementation commit; no speed change is
+required by this fixture.
 
 ### Metrics
 
@@ -915,14 +1680,26 @@ covered by the SDK and conformance suites and are not timed.
 | --- | --- | --- | --- |
 | `SQLAllocHandle(ENV)` / `SQLFreeHandle(ENV)` | `SQL_SUCCESS` | none | n/a (tooling) |
 | `SQLAllocHandle(DBC)` / `SQLDriverConnect("DSN=mock;")` / `SQLDisconnect` / `SQLFreeHandle(DBC)` | `SQL_SUCCESS` | none | n/a |
-| `SQLPrepare("select n from perf_small")` | `SQL_SUCCESS` | none | n/a |
+| `SQLPrepare("select n from perf_small")` / `SQLPrepare("select n from perf_small where n = ?")` / `SQLPrepare("select n from perf_scan")` / `SQLPrepare("select * from perf_columns200")` | `SQL_SUCCESS` | none | n/a |
 | `SQLExecute` | `SQL_SUCCESS` | none | n/a |
-| `SQLFetch` (row / page 2 / scan) | `SQL_SUCCESS` | none | n/a |
-| `SQLGetData` (eight targets) | `SQL_SUCCESS` | none | n/a |
-| `SQLBindCol` (eight targets) | `SQL_SUCCESS` | none | n/a |
+| `SQLBindParameter` (param 1, `SQL_PARAM_INPUT`, `SQL_C_SLONG` → `SQL_INTEGER`, value 1) | `SQL_SUCCESS` | none | n/a |
+| `SQLFetch` (row / page 2 / scan / 200-column row / steady / block) | `SQL_SUCCESS` | none | n/a |
+| `SQLFetchScroll(stmt, SQL_FETCH_NEXT, 0)` (block) | `SQL_SUCCESS` | none | n/a |
+| `SQLGetData` (eight targets / 200 columns / steady) | `SQL_SUCCESS` | none | n/a |
+| `SQLBindCol` (eight targets / array mode / catalog) | `SQL_SUCCESS` | none | n/a |
+| `SQLSetStmtAttr` (`SQL_ATTR_ROW_ARRAY_SIZE` 10, `SQL_ATTR_ROW_STATUS_PTR`, `SQL_ATTR_ROWS_FETCHED_PTR`) | `SQL_SUCCESS` | none | n/a |
 | `SQLTables` (all null filters) + `SQLFetch` | `SQL_SUCCESS` | none | n/a |
+| `SQLTables` (`SchemaName = "perf_bulk"`) + 1,000 bound `SQLFetch` | `SQL_SUCCESS` | none | n/a |
 | `SQLGetInfo`/`SQLGetInfoW` (`SQL_DBMS_NAME`) | `SQL_SUCCESS` | none | n/a |
 | `SQLExecDirectW("select n from perf_small")` | `SQL_SUCCESS` | none | n/a |
+
+For the block phases each `SQLFetch`/`SQLFetchScroll` call in a full 100-row
+sample returns `SQL_SUCCESS` with 10 rows fetched and all 10 status elements
+`SQL_ROW_SUCCESS`; a short last rowset (small `--scan-rows`) returns
+`SQL_SUCCESS` with the valid rows `SQL_ROW_SUCCESS`, the unused tail
+`SQL_ROW_NOROW`, and rows fetched equal to the valid count. The steady-state
+drain and reset calls and the P9 deterministic checks are setup assertions:
+any non-`SQL_SUCCESS` return or mismatched cell aborts with stderr and exit 1.
 
 The `mock.calibrate.cpu` phase makes no ODBC call and has no expected-outcome
 row.
@@ -940,20 +1717,30 @@ spawn `env!("CARGO_BIN_EXE_flex-odbc-perf")` or use `GrpcCommandServer`.
 | `server_page_boundaries` | unit | with `scan_rows = 1250`, execute page 1 is `first_row 1`, `row_count 500`, `has_more true`; fetch page 2 is `first_row 501`, `row_count 500`, `has_more true`; fetch page 3 is `first_row 1001`, `row_count 250`, `has_more false`; row 1 is exactly the deterministic values above and row 1250 too |
 | `server_echoes_request_id` | unit | every reply's `request_id` equals its request's, for `hello`, `alloc_env`, `alloc_connect`, `connect`, `prepare`, `execute`, `exec_direct`, `fetch`, `free_stmt`, `free_cursor`, `get_info`, `get_tables`, and `free_env`; the reply's `protocol_version` is 1 |
 | `mock_report_round_trip` | unit | a report with `mode "mock"`, `target "mock"`, `transport "library"` (and with `"dll"`) serializes and deserializes; the JSON has exactly the required top-level keys (`cargo_profile`, `generated_at`, `iterations`, `machine_tag`, `mode`, `phases`, `schema`, `scan_rows`, `environments`, `mock_mode`, `target`, `transport`, `warmup`) plus optional `comparison`; `machine_tag` carries `target`/`transport`, `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`, `commit`, and (for `"dll"` only) `dll_sha256`, never `jar_sha256`; a `--local` report's `machine_tag` has no `target`/`transport`, has `mock_mode: "none"`, `scan_rows: 1000000`, `environments: 4`, a `commit`, and no digest keys; comparison matches only a baseline with the same symmetric tag and mismatches a local baseline |
-| `mock_phase_table` | unit | `crate::mock::PHASES` has 21 names in the phase-table order (including `mock.calibrate.cpu` after `mock.env.parallel` and the two `mock.lob.*` phases last), `crate::mock::CALIBRATOR == "mock.calibrate.cpu"`, and `crate::mock::workload::PHASES` has 13 names |
+| `mock_phase_table` | unit | `crate::mock::PHASES` has 28 names in the phase-table order (including `mock.execute.param` after `mock.execute`, the two `.steady` phases, `mock.catalog.tables1000`, `mock.columns200.fetch`, the renamed `mock.scan.getdata.page100`/`mock.scan.bindcol.page100`, `mock.block.fetch`/`mock.block.fetch_scroll` before the two `mock.lob.*` phases last), `crate::mock::CALIBRATOR == "mock.calibrate.cpu"`, `crate::mock::workload::PHASES` has 18 names, `crate::mock::convert::PHASES` has 2, `crate::mock::scan::PHASES` has 6 (the four scan names plus the two block names), and `crate::mock::lob::PHASES` has 2 |
 | `mock_mode_mapping` | unit | the shared `mock_mode` mapping (also listed in `perf-local.md`): unset/empty/`"ok"`/other → `"ok"`, `"bench"` → `"bench"`, `"bench-floor"` → `"bench-floor"`; `--local` and `--target sidecar` report/tag `"none"`; the mock report and tag record the effective value |
-| `scan_phase_sample_counts` | integration | `--target mock --library --iterations 2 --warmup 0 --scan-rows 250 --environments 2 --out <temp>` exits 0; `mock.scan.getdata.call` samples `2000`, `mock.scan.bindcol.call` `250`, both `.page` phases `3`; the four scan phase names are present and ordered as in the phase table |
+| `scan_phase_sample_counts` | integration | `--target mock --library --iterations 2 --warmup 0 --scan-rows 250 --environments 2 --out <temp>` exits 0; `mock.scan.getdata.call` samples `2000`, `mock.scan.bindcol.call` `250`, both `.page100` phases `3`; the four scan phase names are present and ordered as in the phase table, and no `.page` name appears |
+| `steady_state_window_math` | unit | the steady-state window helper: `scan_rows` 100 (and 250, 1,000,000; `window = min(scan_rows, 100)`) → `head 50`, `rows_timed 50`, rows `51..=100`; 50 → `head 49`, `rows_timed 1`, row `50`; 10 → `head 9`, `rows_timed 1`, row `10`; 1 → `head 0`, `rows_timed 1`, row `1`; no zero `rows_timed` for any `scan_rows >= 1` |
+| `steady_phase_sample_counts` | integration | `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` exits 0; `mock.getdata.small.steady` and `mock.bindcol.small.steady` each have `samples == 3` and finite non-negative metrics; with `--scan-rows 50` (rows_timed 1, row 50) and `--scan-rows 1` (rows_timed 1, row 1) the run still exits 0 (window clamp) |
+| `block_phase_sample_counts` | integration | `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` exits 0; `mock.block.fetch` and `mock.block.fetch_scroll` each have `samples == 3` and finite non-negative metrics; a `--scan-rows 95 --iterations 2` run also exits 0 (short last rowset: 10 calls, last 5 rows `SQL_ROW_SUCCESS`, 5 `SQL_ROW_NOROW`) |
+| `p9_phase_sample_counts` | integration | the same `--iterations 3 --warmup 1 --scan-rows 250` run's `mock.execute.param`, `mock.catalog.tables1000`, and `mock.columns200.fetch` each have `samples == 3` and finite non-negative metrics; the P9 deterministic checks pass |
+| `server_columns200_result` | unit | `result::result("select * from perf_columns200")` has 200 columns `col_001`..`col_200` with family `(j-1)%8`; `row_count` is 1; `row(1)` cells match the deterministic row-1 values; `page_at` returns one page of 1 row with `has_more false` |
+| `server_bulk_catalog_pages` | unit | `get_tables` with `schema == Some("perf_bulk")` returns page 1 of 500 rows (`perf_table_0001`..`perf_table_0500`, `first_row 1`, `has_more true`) and inserts cursor `next_row 501`; `fetch` returns page 2 of 500 rows (`perf_table_0501`..`perf_table_1000`, `first_row 501`, `has_more false`); all-null filters still return the 1-row `perf_table` catalog with `has_more false`; row types are `"TABLE"`, other columns NULL |
+| `server_parameter_execute` | unit | `prepare`/`execute` of `select n from perf_small where n = ?` succeeds with and without a parameter and returns the 10-row `perf_small` result (the mock ignores the parameter value); an unknown query is still `42000` |
+| `dm_baselines_are_valid` | unit | the checked-in 21-phase `tools/perf/baselines/mock-dm.json` phase names are accepted as a prefix of `mock::PHASES` (deferral `DEF-2026-12-24-perf-mock-dm-baseline-stale`); a baseline whose names are not a prefix of `mock::PHASES` is rejected; a 28-phase mock DM baseline is accepted |
+| `dm_connection_text_counts` | unit | `workload::dm_connection_text` reports the mock phase counts 18 / 28 / 12 (workload / mock / sidecar) |
+| `ci_smoke_command` | integration | `--target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob --out <temp>` exits 0; 26 non-LOB phases in order; every non-scan/non-LOB phase has `samples == 1`; scan samples are `1600`, `2`, `200`, `2`; the 200-column row, 1,000-row catalog, steady, block, and parameter phases all succeed |
 | `parallel_environments` | integration | the same run's `mock.env.parallel` and `mock.calibrate.cpu` each have `samples == 2` and finite non-negative metrics; with `--environments 1` it also succeeds |
-| `skip_lob_omits_the_lob_phases` | integration | `--target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob --out <temp>` exits 0; the report's phase names are the 19 non-LOB names in order (including `mock.calibrate.cpu`) and contain no `mock.lob.*` phase |
+| `skip_lob_omits_the_lob_phases` | integration | `--target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob --out <temp>` exits 0; the report's phase names are the 26 non-LOB names in order (including `mock.calibrate.cpu`, the steady and block phases, and the P9 phases) and contain no `mock.lob.*` phase |
 | `wide_phases_succeed` | integration | the same run's `mock.wide.exec_direct` and `mock.wide.info` are present with finite non-negative metrics (the run asserts their `SQL_SUCCESS`) |
-| `mock_report_covers_phases` | integration | a `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` report parses; `schema == 1`, `mode == "mock"`, `target == "mock"`, `transport == "library"`, `iterations == 3`, `warmup == 1`, `scan_rows == 250`, `environments == 2`, `mock_mode == "ok"` (with `MOCK_SIDECAR_MODE` unset), `cargo_profile == "debug"`; `machine_tag` carries `target`, `transport`, `iterations == 3`, `warmup == 1`, `scan_rows == 250`, `environments == 2`, `mock_mode == "ok"`, and non-empty `commit`, and no `dll_sha256`/`jar_sha256` for `--library`; `phases` names equal the 21 names in the phase table in order; every phase outside the four scan phases and the two LOB phases (including `mock.calibrate.cpu`) has `samples == 3`; every metric is a finite non-negative JSON number; the run exits 0 with stdout empty and writes exactly one report file (the warm-up child does not overwrite it) |
+| `mock_report_covers_phases` | integration | a `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` report parses; `schema == 1`, `mode == "mock"`, `target == "mock"`, `transport == "library"`, `iterations == 3`, `warmup == 1`, `scan_rows == 250`, `environments == 2`, `mock_mode == "ok"` (with `MOCK_SIDECAR_MODE` unset), `cargo_profile == "debug"`; `machine_tag` carries `target`, `transport`, `iterations == 3`, `warmup == 1`, `scan_rows == 250`, `environments == 2`, `mock_mode == "ok"`, and non-empty `commit`, and no `dll_sha256`/`jar_sha256` for `--library`; `phases` names equal the 28 names in the phase table in order; every phase outside the four scan phases and the two LOB phases (22 phases, including `mock.calibrate.cpu`) has `samples == 3`; every metric is a finite non-negative JSON number; the run exits 0 with stdout empty and writes exactly one report file (the warm-up child does not overwrite it) |
 | `mock_report_carries_workload_and_identity_keys` | integration | `--target mock --library --iterations 2 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` exits 0; the report top level carries `scan_rows: 250`, `environments: 2`, `mock_mode: "ok"` (and with `MOCK_SIDECAR_MODE=bench` in the environment, both report and tag carry `"bench"`), and no top-level `commit`; the tag carries `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`, and `commit` with the same values |
 | `mock_scan_rows_mismatch_is_a_tag_mismatch` | integration | a baseline built from a `--scan-rows 1000` mock run compared against a `--scan-rows 1000000` run gives `comparison.matched == false` with no compared phases and exits 0 even with `--enforce` (the two runs differ in the tag's `scan_rows` key) |
 | `mock_missing_phase_exits_1` | integration | with otherwise matching tags, a baseline missing a non-calibrator mock phase (or a baseline phase the run does not have, e.g. a full baseline against `--skip-lob`) makes the binary exit 1, write no report, and name the missing phase and side on stderr; never a gate verdict |
 | `dll_without_trust_seam_is_rejected` | integration | `--target mock --dll <System32>\kernel32.dll --iterations 1` exits 1, writes no report, and its stderr contains `test trust seam absent` (the `--dll` transport must refuse a DLL without the ADR 0008 decision 11 seam; the warm-up child fails with this error and the parent propagates the child's stderr) |
 | `dll_transport_parity` | integration, `#[ignore]` | with `FLEX_ODBC_DLL` naming the `test-trust-roots` DLL, the same small workload (`--scan-rows 250 --iterations 1`) via `--library` and via `--dll` returns identical rows for the deterministic queries; requires the explicit DLL build below; the `--dll` report carries `dll_sha256` equal to the lowercase hex SHA-256 of that DLL and the `--library` report has no `dll_sha256` |
 | `perf_script_profile` | script (spec in `perf-local.md`) | `-Target mock -Profile release` records `["run", "--locked", "--release", "-q", "-p", "flex-odbc-perf", "--", "--target", "mock", "--library", ...]` via the stub cargo and leaves the tool arguments unchanged from debug; `-Profile bogus`/`''`/`Release` exit 2 naming `-Profile`; the prebuilt branch never invokes cargo and reports the binary's own cfg |
-| `release_baselines_are_valid` | integration (spec in `perf-local.md`) | `tools/perf/baselines/mock-release.json` parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "library"`, `cargo_profile "release"`, tag profile `"release"` and tag target/transport, 21 phases in order, `samples == 30` for the 15 non-scan/non-LOB phases, `[8_000_000, 10_000, 1_000_000, 10_000]` for `mock.scan.*`, `[50, 4_000]` for `mock.lob.*`, finite non-negative metrics, no `dll_sha256`/`jar_sha256`/`dm_version`/`driver_registered`; a debug-tag mock report compared against it is `matched == false` with no compared phases; the same test also validates `local-release.json` |
+| `release_baselines_are_valid` | integration (spec in `perf-local.md`) | `tools/perf/baselines/mock-release.json` parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "library"`, `cargo_profile "release"`, tag profile `"release"` and tag target/transport, 28 phases in order, `samples == 30` for the 22 non-scan/non-LOB phases, `8_000_000` (`mock.scan.getdata.call`), `10_000` (`mock.scan.getdata.page100`), `1_000_000` (`mock.scan.bindcol.call`), `10_000` (`mock.scan.bindcol.page100`), `[50, 4_000]` for `mock.lob.*`, finite non-negative metrics, no `dll_sha256`/`jar_sha256`/`dm_version`/`driver_registered`; a debug-tag mock report compared against it is `matched == false` with no compared phases; the same test also validates `local-release.json` |
 | `adr_0016_names_dll_and_local_separately` | integration (spec in `perf-local.md`) | ADR 0016 §5 names `--local` and `--target mock --dll <path>` separately and contains no `--dll --local` or `--local --dll` (P14) |
 | P11 re-assertion (no new test) | existing script tests | `perf_script_dll_mode`, `perf_script_environments`, and `perf_script_cargo_locked` stay green |
 
@@ -983,6 +1770,13 @@ cargo fmt --all -- --check
 .\scripts\perf.ps1 -Target mock -Profile release -Out tools/perf/baselines/mock-release.json
 .\scripts\perf.ps1 -Target mock -Profile debug -Compare tools/perf/baselines/mock-release.json -Out target\perf\mock-debug-vs-release.json
 
+# P7/P8/P9/P12: three default debug runs on the audit tag (median p95 for the
+# new phases and the scan/block ratios recorded in the implementation commit).
+1..3 | ForEach-Object { .\scripts\perf.ps1 -Target mock -Profile debug -Out "target\perf\mock-phases-$_.json" }
+
+# CI smoke: one iteration, short scan, no LOB.
+cargo run -q -p flex-odbc-perf -- --target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob --out target\perf\mock-smoke.json
+
 # The test-trust-roots DLL for --dll and the parity test.
 cargo build -q -p flex-odbc --features test-trust-roots --target-dir target\test-dll
 $env:FLEX_ODBC_DLL = "$PWD\target\test-dll\debug\flex_odbc.dll"
@@ -1001,12 +1795,15 @@ Acceptance matrix:
 
 | Command | Expected |
 | --- | --- |
-| `--target mock --library ... --out target/perf/mock.json` | exit 0; stdout empty; the file parses with `mode "mock"`, `target "mock"`, `transport "library"`, top-level `scan_rows`/`environments`/`mock_mode` (no top-level `commit`), tag `iterations`/`warmup`/`scan_rows`/`environments`/`mock_mode`/`commit`, all 21 phases in order, `mock.scan.*` sample counts per `--scan-rows`; stderr carries the summary; one discarded warm-up child runs first (each of the warm-up child and the recorded run starts and reaps its own `--serve` sidecar sequentially) |
+| `--target mock --library ... --out target/perf/mock.json` | exit 0; stdout empty; the file parses with `mode "mock"`, `target "mock"`, `transport "library"`, top-level `scan_rows`/`environments`/`mock_mode` (no top-level `commit`), tag `iterations`/`warmup`/`scan_rows`/`environments`/`mock_mode`/`commit`, all 28 phases in order, non-scan/non-LOB `samples == iterations`, `mock.scan.*` sample counts per `--scan-rows`; stderr carries the summary; one discarded warm-up child runs first (each of the warm-up child and the recorded run starts and reaps its own `--serve` sidecar sequentially) |
+| `--target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob` (CI smoke) | exit 0; 26 non-LOB phases in order; non-scan/non-LOB `samples == 1`; scan samples `1600`, `2`, `200`, `2`; all new phases succeed |
 | `--target mock --dll %FLEX_ODBC_DLL% ...` | exit 0; same schema with `transport "dll"` and `dll_sha256` equal to the DLL's SHA-256 (no `jar_sha256`) |
 | `--target mock --dll <release DLL>` | exit 1; stderr names the path and `test trust seam absent` (propagated from the warm-up child); no report |
 | `--target mock` with neither/both transports | exit 2; stderr names the flag; no report |
 | `--local` (shared contract from `perf-local.md`) | exit 0; the JSON keys and 26 phases are exactly `perf-local.md`'s, including `scan_rows: 1000000`, `environments: 4`, `mock_mode: "none"`, and the new tag keys; `machine_tag` has no `target`/`transport` and no digest keys |
-| `.\scripts\perf.ps1 -Target mock -Profile release -Out tools/perf/baselines/mock-release.json` | exit 0; baseline parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "library"`, `cargo_profile "release"`, 21 phases in order, no digest or DM keys |
+| `.\scripts\perf.ps1 -Target mock -Profile release -Out tools/perf/baselines/mock-release.json` | exit 0; baseline parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "library"`, `cargo_profile "release"`, 28 phases in order, `samples == 30` for the 22 non-scan/non-LOB phases, `[8_000_000, 10_000, 1_000_000, 10_000]` for the four scan phases in phase order, `[50, 4_000]` for `mock.lob.*`, no digest or DM keys |
+| three default debug runs on the audit tag (`perf.ps1 -Target mock -Profile debug`) | exit 0 each; the implementation commit records the three-run median p95 for `mock.execute.param`, `mock.catalog.tables1000`, `mock.columns200.fetch`, `mock.getdata.small.steady`, `mock.bindcol.small.steady`, `mock.block.fetch`, `mock.block.fetch_scroll`, and the P7 scan acceptance values (`p50(bindcol.page100)/100` vs `p50(bindcol.call)`, `p50(getdata.page100)/100` vs `8 * p50(getdata.call)`, each within 20%) and the P8 block/bindcol ratios |
+| `--target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob` | exit 0; CI smoke passes with the 26 non-LOB phases and the short scan windows |
 | `.\scripts\perf.ps1 -Target mock -Profile debug -Compare tools/perf/baselines/mock-release.json` | exit 0; `comparison.matched == false`, `comparison.phases == []` |
 | `cargo test -p flex-odbc-perf` | all non-ignored tests green |
 | `cargo test -p flex-odbc-perf -- --ignored` | `dll_transport_parity` green with `FLEX_ODBC_DLL` set |
@@ -1017,7 +1814,9 @@ Acceptance matrix:
 
 - No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no new baseline JSON,
   no `PENDING_REPLAY` entry, and no `docs/deferred.md` change: there is no
-  captured ODBC behavior in this task.
+  captured ODBC behavior in this task. `perf-mock-phases` adds one deferred
+  item to `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md`
+  (`DEF-2026-12-24-perf-mock-dm-baseline-stale`, the DM baseline refresh).
 - Classification: every phase and every test is a host-only tooling fixture
   (`replay: none`, `portability: host`). All run green in their own binary
   after implementation; the two that need a built DLL are explicit acceptance
@@ -1025,9 +1824,9 @@ Acceptance matrix:
   the production DLL only for the manual acceptance command).
 - No SQL Server capture, no new baseline JSON, no deviation entry. Regression
   is frozen by `cargo test -p flex-odbc-perf`, the explicit `--ignored` parity
-  run, and the gate exclusion, all of which must stay green. Temp comparison
-  baselines live under each test's `tempfile` directory, never
-  `test-data/expected/`.
+  run, the CI smoke command, and the gate exclusion, all of which must stay
+  green. Temp comparison baselines live under each test's `tempfile`
+  directory, never `test-data/expected/`.
 
 Per-scenario outcome:
 
@@ -1036,21 +1835,31 @@ Per-scenario outcome:
 | `cli_mock_matrix` | host-only tooling | red: `--target mock` errors "not implemented" | **green** |
 | `server_page_boundaries` | host-only tooling | red: no server module | **green** |
 | `server_echoes_request_id` | host-only tooling | red: no server module | **green** |
+| `server_columns200_result` | host-only tooling (`replay: none`, `portability: host`) | red: `perf_columns200` is an unknown query | **green** |
+| `server_bulk_catalog_pages` | host-only tooling (`replay: none`, `portability: host`) | red: `get_tables` ignores the schema filter and serves 1 row | **green** |
+| `server_parameter_execute` | host-only tooling (`replay: none`, `portability: host`) | red: the parameter query is an unknown query | **green** |
 | `mock_report_round_trip` | host-only tooling | red: report lacks `mode`/`target`/`transport` and new keys | **green** (updated) |
-| `mock_phase_table` | host-only tooling | red: `PHASES` has 20 names and `CALIBRATOR` is `mock.env.parallel` | **green** |
+| `mock_phase_table` | host-only tooling (`replay: none`, `portability: host`) | red: `PHASES` has 21 names (no steady/block/P9 phases, old `.page` names) | **green** (updated: 28 names) |
 | `mock_mode_mapping` | host-only tooling | red: `mock_mode` absent | **green** |
-| `scan_phase_sample_counts` | host-only tooling | red: no scan | **green** |
+| `scan_phase_sample_counts` | host-only tooling (`replay: none`, `portability: host`) | red: the `.page100` names and measurement do not exist | **green** (updated) |
+| `steady_state_window_math` | host-only tooling (`replay: none`, `portability: host`) | red: no steady-state helper | **green** |
+| `steady_phase_sample_counts` | host-only tooling (`replay: none`, `portability: host`) | red: no steady-state phases | **green** |
+| `block_phase_sample_counts` | host-only tooling (`replay: none`, `portability: host`) | red: no block phases or transport wrappers | **green** |
+| `p9_phase_sample_counts` | host-only tooling (`replay: none`, `portability: host`) | red: no P9 phases or result/catalog/parameter queries | **green** |
+| `ci_smoke_command` | host-only tooling (`replay: none`, `portability: host`) | red: `--skip-lob` run has 19 phases and no new phases | **green** |
 | `parallel_environments` | host-only tooling | red: no `--environments` | **green** |
-| `skip_lob_omits_the_lob_phases` | host-only tooling | red: no `--skip-lob` | **green** |
+| `skip_lob_omits_the_lob_phases` | host-only tooling (`replay: none`, `portability: host`) | red: no `--skip-lob` | **green** (updated: 26 non-LOB names) |
 | `wide_phases_succeed` | host-only tooling | red: no mock target | **green** |
-| `mock_report_covers_phases` | host-only tooling | red: no mock target | **green** (updated) |
+| `mock_report_covers_phases` | host-only tooling (`replay: none`, `portability: host`) | red: no mock target | **green** (updated: 28 phases, 22 non-scan/non-LOB) |
 | `mock_report_carries_workload_and_identity_keys` | host-only tooling | red: workload/identity fields absent | **green** |
 | `mock_scan_rows_mismatch_is_a_tag_mismatch` | host-only tooling | red: scan_rows absent / tags compared one way | **green** |
 | `mock_missing_phase_exits_1` | host-only tooling | red: missing phase silently skipped | **green** |
 | `dll_without_trust_seam_is_rejected` | host-only tooling | red: no `--dll` | **green** (warm-up child failure propagates) |
 | `dll_transport_parity` | host-only tooling | red: no `--dll` | **green** with `FLEX_ODBC_DLL` |
 | `perf_script_profile` | host-only tooling (`replay: none`, `portability: host`) | red: `-Profile` is an unknown parameter | **green** |
-| `release_baselines_are_valid` | host-only tooling (`replay: none`, `portability: host`) | red: `mock-release.json` and `local-release.json` do not exist | **green** |
+| `dm_baselines_are_valid` | host-only tooling (`replay: none`, `portability: host`) | red: `dm_baselines_are_valid` requires 28 names and rejects the checked-in 21-phase baseline | **green** |
+| `dm_connection_text_counts` | host-only tooling (`replay: none`, `portability: host`) | red: `dm_connection_text` reports 13/21 | **green** |
+| `release_baselines_are_valid` | host-only tooling (`replay: none`, `portability: host`) | red: `mock-release.json` and `local-release.json` do not exist | **green** (updated: 28 phases) |
 | `adr_0016_names_dll_and_local_separately` | host-only tooling (`replay: none`, `portability: host`) | red: the test does not exist (the ADR sentence landed in e79a7873) | **green** |
 | `perf_script_dll_mode` / `perf_script_environments` / `perf_script_cargo_locked` (P11 re-assertion) | host-only tooling (`replay: none`, `portability: host`) | already green since e79a7873 | **green** |
 
@@ -1113,6 +1922,91 @@ Per-scenario outcome:
     answered the run.
   - `jar_sha256` is absent for `--target mock` by contract; only
     `--target sidecar` records it (documented in `perf-local.md`).
+
+### `perf-mock-phases` settled details (2026-12-24)
+
+- **Host `SQL_GETDATA_EXTENSIONS` is 23, not 7.** The brief assumed
+  `SQL_GD_BLOCK` is not advertised and a block-rowset `SQLGetData` would be
+  `HY109`/`HYC00`. The host actually returns `SQL_GD_ANY_COLUMN |
+  SQL_GD_ANY_ORDER | SQL_GD_BLOCK | SQL_GD_OUTPUT_PARAMS` (23)
+  (`sdk/src/odbc/info.rs`); `.claude/rules/odbc-behavior.md` still says 7
+  (stale, not edited by the tester). ADR 0010 decision 15 makes `SQLGetData`
+  on a forward-only cursor with rowset size > 1 `HY109`, which is why the block
+  phases read bound columns only. Recorded for the architect; no spec change.
+- **DM baseline deferral.** `tools/perf/baselines/mock-dm.json` stays at 21
+  phases; it needs an elevated DM run (not available in the lane), so the
+  refresh is deferred as `DEF-2026-12-24-perf-mock-dm-baseline-stale` in
+  `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md`.
+  `report::dm_baselines_are_valid` accepts the checked-in 21-phase mock DM
+  baseline as a prefix of `mock::PHASES` while the deferral is open, and the
+  nightly DM compare is degraded (it reports the missing phases) until the
+  refresh lands. The tester never hand-edits `mock-dm.json`.
+- **`SQL_ATTR_ROWS_FETCHED_PTR` is one `SQLULEN`, not a 10-element array.**
+  The brief says "set `SQL_ATTR_ROWS_FETCHED_PTR` and
+  `SQL_ATTR_ROW_STATUS_PTR` to 10-element arrays"; the reference defines
+  rows-fetched as a single `SQLULEN *` and the host writes one `SQLULEN`. The
+  spec uses one `SQLULEN` for rows fetched and a `[SQLUSMALLINT; 10]` for the
+  row status array.
+- **Module and order.** The block phases live in `scan::PHASES` (after the four
+  scan names, before LOB) but are non-scan (`samples == iterations`).
+  `mock.columns200.fetch` is a workload phase, not a `mock.wide.*` phase, and
+  stays before `mock.env.parallel`. `mock::run` concatenates workload (18),
+  convert (2), scan (6, including block), lob (2). The `mock.lob.*` phases stay
+  last so `--skip-lob` is a prefix.
+- **Short-rowset and steady-window edges.** At small `--scan-rows` the block
+  phases fetch `R = min(scan_rows, 100)` rows in `ceil(R / 10)` calls; the
+  last rowset marks unused tail elements `SQL_ROW_NOROW` and rows fetched is
+  the valid count. The steady phases use `window = min(scan_rows, 100)`,
+  `head = min(50, window - 1)`, `rows_timed = min(50, window - head)`, timed
+  rows `head+1 ..= head+rows_timed` (scan_rows 100/250/1,000,000: rows
+  51..=100; 50: row 50; 10: row 10; 1: row 1). These edges keep the CI smoke
+  command (`--scan-rows 200 --iterations 1 --skip-lob`) green.
+- **P9 read paths.** `mock.columns200.fetch` reads the 200 columns with
+  `SQLGetData` (one call per column, family C target cycling) rather than 200
+  `SQLBindCol` bindings; `mock.catalog.tables1000` binds the five catalog
+  columns to ANSI `SQL_C_CHAR` buffers; `mock.execute.param` binds
+  `SQL_PARAM_INPUT` `SQL_C_SLONG` value 1 with indicator 4. The mock sidecar
+  ignores the bound parameter value and the `SchemaName = "perf_bulk"` branch
+  matches the exact schema string (the host forwards filters verbatim). P9's
+  LOB family was already covered by `mock.lob.getdata.page`/`.call`, so no new
+  LOB phase is added.
+- **Renamed scan phases and measurement.** `mock.scan.getdata.page` and
+  `mock.scan.bindcol.page` become `mock.scan.getdata.page100` and
+  `mock.scan.bindcol.page100`. `getdata.page100` now advances `SQLFetch`
+  outside the clock and times only the eight `SQLGetData` calls per row summed
+  over the window; `bindcol.page100` times the bound `SQLFetch` calls over the
+  window. The P7 acceptance arithmetic compares `p50(bindcol.page100)/100` with
+  `p50(bindcol.call)` and `p50(getdata.page100)/100` with
+  `8 * p50(getdata.call)`, each within 20%, using one run's values; the coder
+  records the three-run measured values in the implementation commit. The
+  historical specs (`perf-page-size.md`, `perf-datatype-conversion.md`,
+  `perf-ci-per-push.md`) are not rewritten.
+- **Steady-state cold-cache effect.** The coder's probe on the audit tag
+  (three default debug runs, `target/perf/mock-phases-{1,2,3}.json`) showed
+  the old head 10 timed rows 11..=90 still inside a post-`SQLExecute`
+  page-install/first-touch cold region, not RPC or `SQLGetData` cost: per-row
+  cost was ~31–32 µs for rows 11..=26, decayed 29.8→19.8 µs over rows 27..=36,
+  ~18 µs through row 42, and was flat 16.8–17.3 µs/row from row 43 onward; the
+  same cold effect appears at the start of a freshly fetched page 2 (rows
+  501..=530), and a 10 ms sleep after execute does not remove it. The old
+  window therefore failed the 20% bound: `getdata.small.steady` p50 median
+  1,849,700 ns / 80 = 23,121 ns/row vs `8 * 2,100 = 16,800 ns` (+37.6%), and
+  `bindcol.small.steady` p50 median 1,540,200 ns / 80 = 19,252 ns/row vs
+  `mock.scan.bindcol.call` 11,500 ns (+67.4%; cold `mock.bindcol.small` p50
+  26,700 ns). The revised window uses `head = min(50, window - 1)` and
+  `rows_timed = min(50, window - head)`, so the timed rows 51..=100 at the
+  default window sit past the cold region (they stay inside the reset's first
+  500-row page, so no `fetch` round trip occurs); the reset drains `head` rows
+  including cell reads outside the clock. The acceptance bound is unchanged:
+  `getdata.small.steady` per-row p50 (`p50_ns / rows_timed`) within 20% of
+  `8 * p50(mock.scan.getdata.call)`; for `bindcol.small.steady` the coder
+  records the per-row p50 against `p50(mock.scan.bindcol.call)` and the cold
+  `mock.bindcol.small` value, and documents the observed effect per phase.
+- **Baselines.** `mock-release.json` is re-captured by the coder with 28 phases
+  and the renamed scan keys; `tools/perf/tests/release_baselines.rs` asserts 28
+  names, 22 non-scan/non-LOB phases with `samples == 30`, and the scan counts
+  `8_000_000 / 10_000 / 1_000_000 / 10_000` in phase order. `mock-dm.json`,
+  `java-h2.json`, and `java-h2-dm.json` are not touched by the tester.
 - **No capture questions.** This is tooling with no SQL Server capture; the
   reference digests above are complete for the happy paths asserted, so there
   is no open capture question to escalate.
@@ -1122,13 +2016,13 @@ Per-scenario outcome:
   `--local` and `--target mock --dll <path>` separately
   (`docs/adr/0016-performance-benchmarking.md:148`). Only P10 (`-Profile` and
   the release baselines) needs implementation.
-- **Baseline-refresh follow-up (P1–P3, PR #953 not on `origin/main`).**
-  `mock-release.json` is captured against the current tag keys only (no
+- **Baseline-refresh follow-up (P1–P3, landed as #953 / 50ac1402).**
+  The checked-in `mock-release.json` predates the P2/P3 tag keys (no
   `commit`, `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`,
-  or `dll_sha256`/`jar_sha256`). When `perf-measurement-integrity` (#953)
-  lands, symmetric tag matching makes it report `matched: false` until
-  re-captured, as the existing DM baselines will; re-capture then. Not a spec
-  defect.
+  or `dll_sha256`/`jar_sha256`), so symmetric tag matching makes it report
+  `matched: false` until re-captured; `perf-mock-phases` re-captures it with
+  the 28 phases (see Baselines above), as the existing DM baselines will need
+  re-capturing. Not a spec defect.
 - **Release baseline transport.** `mock-release.json` is captured through the
   library transport (`--library`), so it carries no `dll_sha256`; a future
   direct-DLL release baseline would be a separate baseline (and needs the

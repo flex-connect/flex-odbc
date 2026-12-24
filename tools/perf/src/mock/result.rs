@@ -27,9 +27,16 @@ pub const SCAN_PAGE_ROWS: usize = 100;
 pub const SCAN_ROWS: usize = 1_000_000;
 
 pub const QUERY_SMALL: &str = "select n from perf_small";
+/// The parameterized small query; the mock ignores the bound parameter.
+pub const QUERY_SMALL_PARAM: &str = "select n from perf_small where n = ?";
 pub const QUERY_PAGES: &str = "select n from perf_pages";
 pub const QUERY_ROW: &str = "select n from perf_row";
 pub const QUERY_SCAN: &str = "select n from perf_scan";
+/// The P9 200-column row query.
+pub const QUERY_COLUMNS200: &str = "select * from perf_columns200";
+/// The internal cursor key for the bulk `SQLTables` catalog; not a client
+/// query (`result()` rejects it).
+pub const QUERY_BULK_CATALOG: &str = "select * from perf_bulk_catalog";
 
 /// The P9 LOB query: one `LONGVARCHAR` column of [`LOB_ROW_BYTES`] bytes per
 /// row, so a row-count-only page would exceed the 64 MiB transport bound.
@@ -187,11 +194,26 @@ fn column_nullable(
     }
 }
 
+/// The eight all-family column shapes in family order: name, SQL type,
+/// `column_size`, `decimal_digits`.
+fn family_shape(family: usize) -> (&'static str, i16, u64, i32) {
+    match family % 8 {
+        0 => ("varchar_col", SQL_VARCHAR, 32, 0),
+        1 => ("wvarchar_col", SQL_WVARCHAR, 32, 0),
+        2 => ("bit_col", SQL_BIT, 1, 0),
+        3 => ("decimal_col", SQL_DECIMAL, 10, 2),
+        4 => ("integer_col", SQL_INTEGER, 10, 0),
+        5 => ("double_col", SQL_DOUBLE, 15, 0),
+        6 => ("timestamp_col", SQL_TYPE_TIMESTAMP, 23, 3),
+        _ => ("binary_col", SQL_VARBINARY, 8, 0),
+    }
+}
+
 /// The result metadata of a known query, or `None` for an unknown query.
 pub fn result(query: &str) -> Option<ResultMeta> {
     let query = query.trim().to_lowercase();
     let columns = match query.as_str() {
-        QUERY_SMALL | QUERY_PAGES => vec![column("n", SQL_INTEGER, 10, 0)],
+        QUERY_SMALL | QUERY_SMALL_PARAM | QUERY_PAGES => vec![column("n", SQL_INTEGER, 10, 0)],
         QUERY_CUSTOMERS_SMALL => vec![column("customer_id", SQL_INTEGER, 10, 0)],
         QUERY_CUSTOMERS_ROW => vec![
             column("customer_id", SQL_INTEGER, 10, 0),
@@ -203,16 +225,23 @@ pub fn result(query: &str) -> Option<ResultMeta> {
             column("rating", SQL_FLOAT, 53, 0),
         ],
         QUERY_LOB => vec![column("lob", SQL_LONGVARCHAR, LOB_ROW_BYTES as u64, 0)],
-        QUERY_ROW | QUERY_SCAN => vec![
-            column("varchar_col", SQL_VARCHAR, 32, 0),
-            column("wvarchar_col", SQL_WVARCHAR, 32, 0),
-            column("bit_col", SQL_BIT, 1, 0),
-            column("decimal_col", SQL_DECIMAL, 10, 2),
-            column("integer_col", SQL_INTEGER, 10, 0),
-            column("double_col", SQL_DOUBLE, 15, 0),
-            column("timestamp_col", SQL_TYPE_TIMESTAMP, 23, 3),
-            column("binary_col", SQL_VARBINARY, 8, 0),
-        ],
+        QUERY_ROW | QUERY_SCAN => (0..8)
+            .map(|family| {
+                let (name, type_code, column_size, decimal_digits) = family_shape(family);
+                column(name, type_code, column_size, decimal_digits)
+            })
+            .collect(),
+        QUERY_COLUMNS200 => (1..=200)
+            .map(|j| {
+                let (_, type_code, column_size, decimal_digits) = family_shape((j - 1) % 8);
+                column(
+                    &format!("col_{j:03}"),
+                    type_code,
+                    column_size,
+                    decimal_digits,
+                )
+            })
+            .collect(),
         QUERY_CONVERT => vec![
             column("order_id", SQL_BIGINT, 19, 0),
             column("invoice_id", SQL_BIGINT, 19, 0),
@@ -240,9 +269,11 @@ pub fn result(query: &str) -> Option<ResultMeta> {
 pub fn row_count(query: &str, scan_rows: usize) -> Option<u64> {
     let query = query.trim().to_lowercase();
     match query.as_str() {
-        QUERY_SMALL => Some(10),
+        QUERY_SMALL | QUERY_SMALL_PARAM => Some(10),
         QUERY_PAGES => Some(750),
         QUERY_ROW => Some(1),
+        QUERY_COLUMNS200 => Some(1),
+        QUERY_BULK_CATALOG => Some(1_000),
         QUERY_CUSTOMERS_SMALL | QUERY_CUSTOMERS_ROW => Some(6),
         QUERY_SCAN => Some(scan_rows as u64),
         QUERY_CONVERT => Some(PAGE_SIZE as u64),
@@ -362,11 +393,33 @@ fn lob_text(index: u64) -> String {
     text
 }
 
+/// The eight deterministic all-family cells of one 1-based row.
+fn all_family_cells(i: u64) -> Vec<Cell> {
+    vec![
+        text(&format!("row-{i}")),
+        text(&format!("row-{i}")),
+        bit(i.is_multiple_of(2)),
+        decimal((i % 1_000_000) as i64, 2),
+        integer(i as i64),
+        double(i as f64 / 8.0),
+        timestamp(
+            2023,
+            1,
+            15,
+            ((i / 3600) % 24) as u32,
+            ((i / 60) % 60) as u32,
+            (i % 60) as u32,
+            0,
+        ),
+        binary(&[i as u8, (i >> 8) as u8, (i >> 16) as u8, (i >> 24) as u8]),
+    ]
+}
+
 /// One 1-based row of a known query.
 pub fn row(query: &str, index: u64) -> Option<Row> {
     let query = query.trim().to_lowercase();
     let cells = match query.as_str() {
-        QUERY_SMALL | QUERY_PAGES => vec![integer(index as i64)],
+        QUERY_SMALL | QUERY_SMALL_PARAM | QUERY_PAGES => vec![integer(index as i64)],
         QUERY_CUSTOMERS_SMALL => vec![integer(index as i64)],
         QUERY_CUSTOMERS_ROW => customer_row(index)?,
         QUERY_CONVERT => convert_row(index)?,
@@ -376,25 +429,24 @@ pub fn row(query: &str, index: u64) -> Option<Row> {
             }
             vec![text(&lob_text(index))]
         }
-        QUERY_ROW | QUERY_SCAN => {
-            let i = index;
+        QUERY_ROW | QUERY_SCAN => all_family_cells(index),
+        QUERY_COLUMNS200 => {
+            if index != 1 {
+                return None;
+            }
+            let families = all_family_cells(1);
+            (0..200).map(|j| families[j % 8].clone()).collect()
+        }
+        QUERY_BULK_CATALOG => {
+            if index == 0 || index > 1_000 {
+                return None;
+            }
             vec![
-                text(&format!("row-{i}")),
-                text(&format!("row-{i}")),
-                bit(i.is_multiple_of(2)),
-                decimal((i % 1_000_000) as i64, 2),
-                integer(i as i64),
-                double(i as f64 / 8.0),
-                timestamp(
-                    2023,
-                    1,
-                    15,
-                    ((i / 3600) % 24) as u32,
-                    ((i / 60) % 60) as u32,
-                    (i % 60) as u32,
-                    0,
-                ),
-                binary(&[i as u8, (i >> 8) as u8, (i >> 16) as u8, (i >> 24) as u8]),
+                null(),
+                null(),
+                text(&format!("perf_table_{index:04}")),
+                text("TABLE"),
+                null(),
             ]
         }
         _ => return None,
@@ -511,8 +563,8 @@ pub fn page_at(
     ))
 }
 
-/// The five-column `SQLTables` catalog and its single-row page.
-pub fn catalog() -> (ResultMeta, Page) {
+/// The five-column `SQLTables` catalog metadata.
+pub fn catalog_result() -> ResultMeta {
     let column = |name: &str, type_code: i16, column_size: u64| Column {
         name: name.to_owned(),
         type_code: i32::from(type_code),
@@ -522,7 +574,7 @@ pub fn catalog() -> (ResultMeta, Page) {
         nullability: None,
         detail: None,
     };
-    let result = ResultMeta {
+    ResultMeta {
         columns: vec![
             column("TABLE_CAT", SQL_WVARCHAR, 128),
             column("TABLE_SCHEM", SQL_WVARCHAR, 128),
@@ -530,7 +582,12 @@ pub fn catalog() -> (ResultMeta, Page) {
             column("TABLE_TYPE", SQL_VARCHAR, 32),
             column("REMARKS", SQL_VARCHAR, 254),
         ],
-    };
+    }
+}
+
+/// The five-column `SQLTables` catalog and its single-row page.
+pub fn catalog() -> (ResultMeta, Page) {
+    let result = catalog_result();
     let page = Page {
         rows: vec![Row {
             bookmark: 0,
@@ -1053,6 +1110,36 @@ mod tests {
     #[test]
     fn page_at_unknown_query_is_none() {
         assert!(page_at("select n from unknown", 1, PAGE_SIZE, 0, 0).is_none());
+    }
+
+    #[test]
+    fn server_columns200_result() {
+        let meta = result(QUERY_COLUMNS200).expect("columns200 result");
+        assert_eq!(meta.columns.len(), 200);
+        for (index, col) in meta.columns.iter().enumerate() {
+            let j = index + 1;
+            assert_eq!(col.name, format!("col_{j:03}"), "column name {j}");
+            let (_, type_code, column_size, decimal_digits) = family_shape(index % 8);
+            assert_eq!(col.type_code, i32::from(type_code), "column {j} type");
+            assert_eq!(col.column_size, column_size, "column {j} size");
+            assert_eq!(
+                col.decimal_digits, decimal_digits,
+                "column {j} decimal digits"
+            );
+        }
+        assert_eq!(row_count(QUERY_COLUMNS200, 0), Some(1));
+        let row = row(QUERY_COLUMNS200, 1).expect("columns200 row 1");
+        assert_eq!(row.cells.len(), 200);
+        let expected = all_family_cells(1);
+        for (index, cell) in row.cells.iter().enumerate() {
+            assert_eq!(cell, &expected[index % 8], "cell {}", index + 1);
+        }
+        let (page, next) = page_at(QUERY_COLUMNS200, 1, PAGE_SIZE, 0, 0).expect("columns200 page");
+        assert_eq!(
+            (page.first_row, page.row_count, page.has_more, next),
+            (1, 1, false, 2)
+        );
+        assert_eq!(page.rows.len(), 1);
     }
 
     #[test]
