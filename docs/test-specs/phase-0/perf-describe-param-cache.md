@@ -98,8 +98,21 @@ the round trip and invalidated by the statement's query-state transitions:
   `reset_execution` (`exec.rs:1390`) but keeps the same prepared query, so it
   does **not** invalidate; a later `SQLCloseCursor` / `SQLFreeStmt(SQL_CLOSE)`
   reaches `close_cursor` and does. Statement free drops the cache with the
-  statement. `SQLExecDirect` reaches `begin_exec_direct` (`exec.rs:444`) before
-  its request, including the parameter-array path.
+  statement.
+- Direct execute paths. A normal `SQLExecDirect` (scalar, or a parameter array
+  with at least one proceeded set) reaches `begin_exec_direct`
+  (`exec.rs:444`) via `run_exec_direct` (`exec.rs:413-444`) before its
+  request. **Exception: the all-ignored parameter-array `SQLExecDirect` path.**
+  `exec_direct` returns at `exec.rs:190-193` through
+  `array::finish_all_ignored(..., Some(&query))` (`array.rs:172-191`) before
+  `begin_exec_direct` is reached; it calls `stmt.mark_executed(0)` and
+  `stmt.mark_direct_executed(query)`, replacing the statement's query with no
+  execute request. It must invalidate the describe cache too — invalidate in
+  `finish_all_ignored` when `direct_query.is_some()`, or immediately before
+  the all-ignored return in `exec_direct` — so a cached record for the old
+  prepared query cannot survive. The prepared `SQLExecute` all-ignored path
+  (`exec.rs:1291-1294`, `finish_all_ignored(..., None)`) keeps the prepared
+  query and its metadata, so it does **not** invalidate.
 - `sdk/src/odbc/ffi/statement/exec.rs` `describe_param`: keep
   `clear_statement_diags`, `need_data_gate`, the `can_describe` `HY010` gate,
   and the `parameter_number < 1` `07009` gate first, unchanged, so no cache
@@ -153,7 +166,7 @@ change. The cache changes only whether a subsequent identical call sends a
 | Async path: one worker request, poll semantics, synchronous `HY010`/`07009` gates, no request for a host-rejected call | `async_execution.rs::async_describe_param_async` (`:1107-1217`) |
 | Null output pointers are guarded and write nothing | `describe_param` output guards (`exec.rs:3016-3037`); asserted on a cache hit in the new test below |
 | `SQLDescribeParam` stays a sidecar-attributed function | `grpc_conformance.rs::skip_predicate_attribution_and_state` (`:1633`) |
-| Prepared cache invalidation on re-prepare / direct execute / cursor close / catalog reset | new tests below |
+| Cache invalidation on re-prepare / direct execute (including the all-ignored parameter-array `SQLExecDirect` path, which replaces the query via `mark_direct_executed`) / cursor close / catalog reset; prepared all-ignored `SQLExecute` keeps the prepared query and its cache | new tests below |
 | Existing `SQLDescribeParam` replay scenarios (function baselines) keep their results | `test-harness` function replay; no `PENDING_REPLAY` change |
 
 **Stale expectation to revise.** `stmt_state_conformance.rs`
@@ -182,6 +195,7 @@ and does not compile until the helper methods exist.
 | new: `describe_param_reuses_cached_metadata_for_repeated_calls` (`test-harness/tests/statement_bind_parameter.rs`) | SDK/integration (mock sidecar, `MOCK_SIDECAR_REPORT`) | Prepare `select * from customers where name = ? and id = ?`; call `describe_param(stmt, 1)` three times, each returns `(SQL_SUCCESS, SQL_VARCHAR, 10, 0, SQL_NULLABLE)` and the report contains exactly one `request describe_param`; call `describe_param(stmt, 2)` twice, each returns size 20 and the count is 2; call `SQLDescribeParam` with all four output pointers null for parameter 1, returns `SQL_SUCCESS`, count stays 2 (cache hit, null outputs guarded) |
 | new: `describe_param_reasks_after_reprepare` (`test-harness/tests/statement_bind_parameter.rs`) | SDK/integration | Prepare a 2-marker query; `describe_param(stmt, 2)` succeeds with size 20 (count 1); re-prepare a 1-marker query; `describe_param(stmt, 2)` is `SQL_ERROR`/`07009` (count 2, no stale 20); re-prepare the original 2-marker query; `describe_param(stmt, 2)` succeeds with size 20 (count 3); re-prepare the same text again; `describe_param(stmt, 2)` succeeds with size 20 and count 4 (re-prepare invalidates even for identical text) |
 | new: `describe_param_reasks_after_exec_direct_and_cursor_close` (`test-harness/tests/statement_bind_parameter.rs`) | SDK/integration | Prepare a 2-marker query; `describe_param(1)` and `describe_param(2)` succeed (size 10 and 20; count 2); `SQLExecDirect` a 1-marker query (bind its parameter); `describe_param(2)` is `SQL_ERROR`/`07009` (count 3, no stale 20); `describe_param(1)` succeeds with size 10 (count 4); `SQLCloseCursor`; `describe_param(1)` is `SQL_ERROR`/`HY010` (no stale hit after close). Separately, on a prepared statement with a bound parameter: prepare, `describe_param(1)` succeeds (count +1), `SQLExecute` succeeds, `describe_param(1)` still hits the cache with no new frame (count unchanged), `SQLCloseCursor` succeeds, `describe_param(1)` succeeds and count increases by 1 (close invalidates) |
+| new: `describe_param_reasks_after_an_all_ignored_direct_execute` (`test-harness/tests/statement_parameter_arrays.rs`, next to `parameter_array_all_sets_ignored_sends_no_request` at `:756`) | SDK/integration (mock sidecar, `MOCK_SIDECAR_REPORT`) | Prepare a 2-marker query; `describe_param(stmt, 2)` succeeds (size 20; count 1); bind one integer parameter array, set `SQL_ATTR_PARAMSET_SIZE` > 1 with every operation `SQL_PARAM_IGNORE`; `SQLExecDirect` a 1-marker query succeeds with no execute request (statuses all `SQL_PARAM_UNUSED`, processed 0); `describe_param(stmt, 2)` succeeds and the report gains one `request describe_param` (count 2) — the cache did not survive the all-ignored direct execute, so no stale hit; a repeat `describe_param(stmt, 2)` is served from the refreshed cache (count stays 2). Note: because the all-ignored execute sends no frame, the mock's stored prepared query still answers the new request, so the assertion is the new frame count, not a changed metadata value. Also pin the prepared complement on a fresh statement in the same test: prepare a 1-marker query, `describe_param(stmt, 1)` (count 1), all-ignored parameter-array `SQLExecute` succeeds with no request, and `describe_param(stmt, 1)` returns the same metadata with count still 1 (prepared query kept, no invalidation) |
 | new: `describe_param_does_not_cache_failure_replies` (`test-harness/tests/statement_bind_parameter.rs`) | SDK/integration | Prepare a 1-marker query; `describe_param(stmt, 2)` twice, each `SQL_ERROR`/`07009` and count 2; a second case with `config.set_mode("describe-param-malformed")` before allocating the environment calls `describe_param(stmt, 1)` twice, each `SQL_ERROR`/`HY000` and count 2 (no failure or malformed reply is cached) |
 | new: `a_describe_param_cache_entry_is_reused_and_invalidated` (`sdk/src/odbc/ffi/statement/mod.rs`, next to `a_bound_fetch_reuses_the_binding_buffer` at `:1486`; or the `handles/statement.rs` test module) | unit (white-box) | With a connected statement: cache empty; store metadata for parameter 1 at the current generation → lookup returns it, generation unchanged; storing a newer record for the same parameter replaces it; storing with a stale generation (capture generation, bump via `mark_prepared`, then store) is rejected; each of `mark_prepared`, `clear_prepared`, `close_cursor`, `begin_exec_direct(false)`, and `begin_catalog_call` bumps the generation and clears the entry; concurrent bounded store/lookup/invalidate across two threads does not panic and never returns a record from an old generation |
 | update: `catalog_uses_query_timeout_and_describe_param_uses_connection_timeout` (`test-harness/tests/stmt_state_conformance.rs:1664-1792`) | SDK/integration | After the first successful `describe_param(1)` under the 30 s connection timeout, re-prepare the same statement before setting the 1 s connection timeout (or use a freshly prepared statement); the following `describe_param(1)` must send a request and return `SQL_ERROR`/`HYT01` |
@@ -203,6 +217,7 @@ cargo test -q -p flex-odbc --lib -- --test-threads=1
 cargo build -q -p flex-odbc-test-harness
 cargo test -q -p flex-odbc-test-harness --test statement_bind_parameter -- --test-threads=1
 cargo test -q -p flex-odbc-test-harness --test stmt_state_conformance -- --test-threads=1
+cargo test -q -p flex-odbc-test-harness --test statement_parameter_arrays -- --test-threads=1
 cargo test -q -p flex-odbc-test-harness --test async_execution -- --test-threads=1
 cargo test -q -p flex-odbc-test-harness --test ipc_deadline -- --test-threads=1
 cargo test -q -p flex-odbc-test-harness --test grpc_conformance -- --test-threads=1
@@ -234,6 +249,8 @@ behavior-preservation contract above.
   needed), `sdk/src/odbc/ffi/statement/mod.rs` (white-box unit test).
 - Tests/helpers: `test-harness/tests/statement_bind_parameter.rs`,
   `test-harness/tests/stmt_state_conformance.rs` (timeout-test revision),
+  `test-harness/tests/statement_parameter_arrays.rs` (all-ignored direct-execute
+  and prepared-execute cache tests),
   `test-harness/tests/grpc_conformance.rs` and, if needed for the stub,
   `test-harness/src/grpc_conformance.rs`, and
   `sdk/abi-tests/tests/statement_descriptor.rs`.
