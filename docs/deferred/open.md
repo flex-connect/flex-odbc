@@ -3,12 +3,6 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
-### DEF-2026-12-24-tonic-bearer-metadata-zeroize — tonic `AsciiMetadataValue` has no `Zeroize`, so the session-lifetime bearer metadata copy is not wiped on drop — accepted
-- Function: security
-- Tracking: https://github.com/grpc/grpc-rust/issues/3170
-- Needed: accepted limitation: tonic 0.14.11's `AsciiMetadataValue` has no `Zeroize` implementation, so the session-lifetime `authorization: Bearer` metadata copy in `sdk/src/ipc/grpc.rs` (`Shared.token`) is not wiped on drop; the source `String` is zeroized and `set_sensitive(true)` is set. Revisit when tonic adds `Zeroize`.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-24-tonic-bearer-metadata-zeroize`
-
 ### DEF-2026-12-24-perf-ci-stage2-compare-enforce — CI perf job is report-only; Stage 2 compare/enforce and runner-captured release baselines are not implemented — open
 - Function: ci
 - Needed: Stage 2 landed in `perf-ci-stage2` (runner-captured release baselines, merge-base `-Compare ... -Enforce -RequireMatch` in the non-required CI `perf` job, `commit` and `cpu` ignored in every comparison); remaining: collect 20 green enforced runs across ≥2 runner images before proposing Stage 3, and the owner decision for the required-check promotion.
@@ -21,7 +15,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-17-secrets-auth-hardening-accepted-limitati — Secrets/auth hardening accepted limitat… — accepted
 - Function: cross-cutting
-- Needed: accepted limitation: bearer metadata has no `Zeroize` in tonic; keys drop…
+- Needed: accepted limitation: legacy keys cross the wire only when no structured auth is sent…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-secrets-auth-hardening-accepted-limitati`
 
 ### DEF-2026-12-15-sqlgetdescrec-rejects-populated-implicit — SQLGetDescRec rejects populated implici… — capture deviation

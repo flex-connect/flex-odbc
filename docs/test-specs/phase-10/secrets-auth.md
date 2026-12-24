@@ -542,9 +542,9 @@ server output; parse nothing from it).
    path; `is_fatal`/routing behavior is unchanged. No change is needed for this
    item; keep the reviewer grep below.
 2. **Bearer metadata.** The `AsciiMetadataValue` built from the token calls
-   `set_sensitive(true)` before it is stored in `Shared.token`. The
-   per-connect `String` zeroize (#595) stays. The session-lifetime
-   `AsciiMetadataValue` remains an accepted limitation (no `Zeroize` in tonic).
+   `set_sensitive(true)` before it is stored in `Shared.token`. The header
+   bytes are owned by a `Zeroizing<Vec<u8>>` handed to `Bytes::from_owner`, so
+   the buffer is wiped when the last clone drops (2026-12-24 OOB fix).
 3. **Token file and PEM buffers.** `read_token_file` stays `Secret<String>`
    (#740). `read_material` returns `Zeroizing<Vec<u8>>` (or the caller wraps
    it in `Zeroizing`) so certificate and key bytes are wiped when dropped.
@@ -1054,7 +1054,7 @@ next approved batch.
 |---|---|---|---|
 | 1 | Authenticode signature / `SidecarLaunchSha256` pin of the launch executable | deferred | The per-child SPKI pin and token are the current authentication (ADR 0021 §5, decision 9). A binary signature check is a separate change. |
 | 2 | Server principal is the fixed listener string; no mTLS peer identity | accepted | ADR 0007 §4a: deployments needing per-caller identity run one listener per principal. |
-| 3 | The session-lifetime `AsciiMetadataValue` cannot be zeroized | accepted | Third-party tonic type has no `Zeroize`; `set_sensitive(true)` marks it, and the `String` it came from is wiped (#595). |
+| 3 | The session-lifetime `AsciiMetadataValue` cannot be zeroized | resolved | 2026-12-24 OOB fix: the header bytes are backed by a `Zeroizing<Vec<u8>>` owner via `Bytes::from_owner`, so they are wiped when the last clone drops; `set_sensitive(true)` stays set. |
 | 4 | Conditional keys (`PWD`, `ApiKey`, `AccessToken`) stay on the wire when the sidecar does not advertise `supports_auth_material` | accepted | Those families then fail `IM001` before `connect`; the host also leaves them in an unparseable string or when the config bit is absent, where no structured auth is sent. The keys are dropped whenever structured auth is present; the always-drop keys are removed in every case. |
 | 5 | `.claude/rules/wire-protocol.md` still describes the raw connection string on `auth_config`/`connect` | open | Operator-owned file (the lane cannot write `.claude/`); the architect records it for the operator. |
 | 6 | End-to-end 30x no-resend over a real HTTPS listener | resolved (2026-12-24, real-tls-307-no-resend-tier) | Landed `winhttp_does_not_follow_a_307` in `sdk/src/platform/winhttp.rs` (ignored by default, gate `FLEX_ODBC_REAL_TLS=1`): mints a test CA with `rcgen`, installs it in `Cert:\LocalMachine\Root`, serves a real loopback HTTPS listener answering 307, and asserts one request and one body sentinel; the non-required GH job `real_tls_307` runs it with an `if: always()` CA-cleanup step. The default gate still proves the status mapping and the option setting at the seam. The oauth-flows real-TLS/proxy cases remain a separate deferred follow-up. |

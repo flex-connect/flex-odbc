@@ -139,6 +139,10 @@ through the normal roles.
   (`sdk/src/ipc/grpc.rs:274-289`). The session-lifetime `AsciiMetadataValue`
   remains the documented accepted limitation; `set_sensitive(true)` on it and
   the other residue sites are folded into G6-5 of the Grok intake below.
+- **Status update (2026-12-24, OOB fix):** the session-lifetime
+  `AsciiMetadataValue` is now backed by a `Bytes` whose `Zeroizing` owner wipes
+  the header bytes when the last clone drops (`sdk/src/ipc/grpc.rs`,
+  `token_metadata`); `set_sensitive(true)` stays set.
 
 ### S4 — low — Rust shared server bearer compare is not constant-time
 
