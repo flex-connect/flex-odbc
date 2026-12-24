@@ -68,7 +68,7 @@ public final class ColumnPrivilegesCatalog {
                     || filters.column() == null) {
                 return List.of();
             }
-            if (!TableCatalog.identifierMatchesAbsent(filters.catalog())
+            if (!TableCatalog.identifierMatches(filters.catalog(), TableCatalog.CATALOG)
                     || !TableCatalog.identifierMatches(filters.schema(), SAMPLE_SCHEMA)) {
                 return List.of();
             }

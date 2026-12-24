@@ -32,6 +32,9 @@ Methods are named after the ODBC entrypoint without the `SQL` prefix:
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlclosecursor-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/retrieving-output-parameters-using-sqlgetdata?view=sql-server-ver17
+  (the `SQL_PARAM_DATA_AVAILABLE` function-sequence whitelist, fetched
+  2026-12-24)
 
 ## Reference digest
 
@@ -357,6 +360,35 @@ handle-lifetime consequence: the reference's Returns rule says "If
 **SQLFreeHandle** returns SQL\_ERROR, the handle is still valid." A gated free
 therefore leaves the statement handle and its need-data state intact.
 
+`set_env_attr` — SQLSetEnvAttr, the `SQL_PARAM_DATA_AVAILABLE` whitelist
+(fetched 2026-12-24, verbatim):
+
+> After **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** returns SQL\_PARAM\_DATA\_AVAILABLE, a function sequence error will result if an application calls a function that is not in the following list:
+>
+> - **SQLAllocHandle** / **SQLAllocHandleStd**
+> - **SQLDataSources** / **SQLDrivers**
+> - **SQLGetInfo** / **SQLGetFunctions**
+> - **SQLGetConnectAttr** / **SQLGetEnvAttr** / **SQLGetDescField** / **SQLGetDescRec**
+> - **SQLNumParams**
+> - **SQLDescribeParam**
+> - **SQLNativeSql**
+> - **SQLParamData**
+> - **SQLMoreResults**
+> - **SQLGetDiagField** / **SQLGetDiagRec**
+> - **SQLCancel**
+> - **SQLCancelHandle** (with statement handle)
+> - **SQLFreeStmt** (with Option = SQL\_CLOSE, SQL\_DROP or SQL\_UNBIND)
+> - **SQLCloseCursor**
+> - **SQLDisconnect**
+> - **SQLFreeHandle** (with HandleType = SQL\_HANDLE\_STMT)
+> - **SQLGetStmtAttr**
+
+`SQLSetEnvAttr` is not in the list (`SQLGetEnvAttr` is), and the SQLSetEnvAttr
+page's `HY010` row ("Function sequence error") is the SQLSTATE for a function
+called out of sequence. The gate is environment-wide: any live statement under
+any connection allocated on the environment triggers it, in either the
+streamed-output phase or the `SQL_NEED_DATA` phase.
+
 ## Decision sources
 
 - ADR 0002 decision 1: one data request in flight per environment. The host
@@ -535,6 +567,15 @@ SQL\_SUCCESS\_WITH\_INFO.)". Therefore:
     `SQLSetConnectAttr` and `SQLSetConnectAttrW` return `SQL_ERROR`/`HY010` on
     the DBC handle after the handle and connection gates and before any request
     or state change.
+12. `SQLSetEnvAttr` returns `SQL_ERROR`/`HY010` on the ENV handle while ANY
+    live statement under ANY connection of the environment is in
+    `SQL_NEED_DATA` or has a streamed output parameter available (the
+    `SQL_PARAM_DATA_AVAILABLE` phase). The gate runs after handle validation
+    and diagnostic clear, and before attribute/value validation and before any
+    request or state change, for every attribute id (`SQL_ATTR_ODBC_VERSION`,
+    `SQL_ATTR_OUTPUT_NTS`, `SQL_ATTR_CP_MATCH`, and unknown ids). After the
+    phase ends the existing setter behavior returns. `SQLGetEnvAttr` stays
+    allowed during both phases.
 
 ## Scenarios
 
@@ -595,6 +636,11 @@ SDK conformance — `test-harness/tests/transport_failures.rs` (mock `die-after-
 SDK conformance — `test-harness/tests/need_data_gate.rs` (mock `ok`):
 
 - `need_data`: `need_data_blocks_the_statement_entrypoints_through_the_dll` — `SQLPrepare` + a `SQL_DATA_AT_EXEC` binding, `SQLExecute` returns `SQL_NEED_DATA`, each gated statement entrypoint returns `SQL_ERROR`/`HY010`, `SQLSetConnectAttr` and `SQLSetConnectAttrW` return `SQL_ERROR`/`HY010` on the DBC handle with no new `request set_attribute` report line, `SQLFreeHandle(STMT)` is `SQL_ERROR`/`HY010`, then `SQLParamData`/`SQLPutData` finish the sequence and the handles free; no wait.
+- `set_env_attr`: `set_env_attr_is_hy010_during_need_data_phase` — with a statement in `SQL_NEED_DATA` on a connection of the environment, `SQLSetEnvAttr` for `SQL_ATTR_ODBC_VERSION`, `SQL_ATTR_OUTPUT_NTS` (`SQL_TRUE`), `SQL_ATTR_CP_MATCH`, and an unknown id is `SQL_ERROR`/`HY010` on the ENV handle with no new `request set_env_attr` report line and no state change; a second connection on the same environment also triggers the gate; `SQLGetEnvAttr` stays `SQL_SUCCESS`; after `SQLParamData`/`SQLPutData` finish the sequence, `SQL_ATTR_OUTPUT_NTS` `SQL_TRUE` is `SQL_SUCCESS`, `SQL_ATTR_CP_MATCH` is `HYC00`, and an unknown id is `HY092`; no wait.
+
+SDK conformance — `test-harness/tests/statement_streamed_output.rs` (mock `ok`):
+
+- `set_env_attr`: `set_env_attr_is_hy010_during_streamed_output_phase` — while a live statement under a connection of the environment has a streamed output parameter available (`SQL_PARAM_DATA_AVAILABLE`), `SQLSetEnvAttr` for `SQL_ATTR_ODBC_VERSION`, `SQL_ATTR_OUTPUT_NTS` (`SQL_TRUE`), `SQL_ATTR_CP_MATCH`, and an unknown id is `SQL_ERROR`/`HY010` on the ENV handle with no new `request set_env_attr` report line and no state change; a statement on another connection of the same environment also triggers the gate; `SQLGetEnvAttr` stays `SQL_SUCCESS`; after the streamed output is consumed, `SQL_ATTR_OUTPUT_NTS` `SQL_TRUE` is `SQL_SUCCESS`, `SQL_ATTR_CP_MATCH` is `HYC00`, and an unknown id is `HY092`; no wait.
 
 ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
 
@@ -631,6 +677,10 @@ ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
 | each gated entrypoint in need-data | `SQL_ERROR` | `HY010` | STMT | n/a |
 | `SQLSetConnectAttr` in need-data | `SQL_ERROR`, no request | `HY010` | DBC | n/a |
 | `SQLSetConnectAttrW` in need-data | `SQL_ERROR`, no request | `HY010` | DBC | n/a |
+| `SQLSetEnvAttr` in need-data (any connection of the env) | `SQL_ERROR`, no request, no state change | `HY010` | ENV | n/a |
+| `SQLSetEnvAttr` in streamed-output phase (any connection of the env) | `SQL_ERROR`, no request, no state change | `HY010` | ENV | n/a |
+| `SQLGetEnvAttr` in either phase | `SQL_SUCCESS` | none | ENV | n/a |
+| `SQLSetEnvAttr` after the phase ends | existing behavior: OUTPUT_NTS true `SQL_SUCCESS`; CP_MATCH `HYC00`; unknown `HY092` | — / `HYC00` / `HY092` | ENV | n/a |
 | `SQLFreeHandle(STMT)` in need-data | `SQL_ERROR`, handle valid | `HY010` | STMT | n/a |
 | `SQLFreeHandle(STMT)` with `free-stmt-fail` | `SQL_SUCCESS`; token invalid; env `08S01`; report has `free_stmt` | `08S01` on ENV | STMT | n/a |
 | second connection after the failed statement release | `SQL_SUCCESS` | none | STMT | n/a |
@@ -654,8 +704,9 @@ ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
   `sdk/src/ipc/grpc.rs`; server unit tests
   in `crates/flex-odbc-server/src/tests.rs`; SDK conformance in
   `test-harness/tests/ipc_deadline.rs`, `statement_execute.rs`,
-  `statement_free.rs`, `connection_release.rs`, `transport_failures.rs`, and
-  `need_data_gate.rs`; ABI in `sdk/abi-tests/tests/timeouts.rs`. No scenario
+  `statement_free.rs`, `connection_release.rs`, `transport_failures.rs`,
+  `need_data_gate.rs`, and `statement_streamed_output.rs`; ABI in
+  `sdk/abi-tests/tests/timeouts.rs`. No scenario
   filter. The deferred-notice test in `sdk/src/sidecar.rs` installs the test
   sidecar into an `Environment` through the registry and asserts
   `env.diags().records()`, the sink `SQLGetDiagRec(SQL_HANDLE_ENV, ...)` reads.
@@ -663,6 +714,16 @@ ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
   and the `PENDING_REPLAY` table are unchanged. The SQL Server baseline tool is
   not run.
 - `PENDING_REPLAY` entries this spec adds or removes: none.
+- **Environment-wide `SQLSetEnvAttr` gate
+  (`DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate`).** No replay scenario;
+  host-local tests `set_env_attr_is_hy010_during_need_data_phase` in
+  `test-harness/tests/need_data_gate.rs` and
+  `set_env_attr_is_hy010_during_streamed_output_phase` in
+  `test-harness/tests/statement_streamed_output.rs` (plus the after-phase
+  assertions in `test-harness/tests/environment_attributes.rs`, named in
+  `docs/test-specs/phase-5/sql-get-env-attr.md`). Outcome: red until the host
+  adds the environment-wide scan and gate; green after implementation.
+  `replay: n/a`, `portability: n/a` (host-local mock-sidecar tests).
 - Assertions: `IpcError::Timeout` variants, `NotifyOutcome::Deferred`, frame
   order on the writer channel, elapsed-time bounds, `SQLGetDiagRec` SQLSTATEs,
   `SQLNumResultCols`, mock report line counts, and the `grpc-timeout` metadata.
@@ -684,7 +745,10 @@ ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
     uncancellable queued request), the need-data gate conformance test (the
     statement gates return `SQL_SUCCESS` and the DBC-level
     `SQLSetConnectAttr`/`SQLSetConnectAttrW` calls return `SQL_SUCCESS` and
-    forward the attribute), the ABI free test, the two revised server
+    forward the attribute), the two environment-wide `SQLSetEnvAttr` gate
+    conformance tests (`set_env_attr_is_hy010_during_need_data_phase` and
+    `set_env_attr_is_hy010_during_streamed_output_phase`: `SQLSetEnvAttr`
+    succeeds or returns the pre-gate SQLSTATE instead of `HY010`), the ABI free test, the two revised server
     tests, the completed-cancel server test, the Part 4 SDK conformance test,
     the failed-statement/connection-release conformance tests (the send failure
     is not observable and the second connection is not asserted), the
@@ -784,6 +848,13 @@ final shape; if a name changes, the test changes with it. Every seam is an
   `set_connect_attr` (shared by `SQLSetConnectAttr` and `SQLSetConnectAttrW`)
   checks `has_pending_need_data(&dbc)` and posts `HY010` on the DBC handle
   before any request or state change.
+- The environment-wide phase gate is a behavior change, not a new API:
+  `SQLSetEnvAttr` in `sdk/src/odbc/ffi/env.rs` checks, after handle validation
+  and `diags.clear` and before attribute/value validation or any request, every
+  live connection in `env.connections()` and every live statement on each
+  connection for `has_data_at_execution()` or `has_streamed_phase()` (the same
+  predicates the connection-level gate uses), and posts `HY010` on the ENV
+  handle for every attribute id. `SQLGetEnvAttr` keeps its path unchanged.
 - `SQLDisconnect`'s transport, unexpected-response, and sidecar-error arms tear
   down locally and return `SQL_SUCCESS_WITH_INFO`/`01002`; the timeout arm is
   unchanged.
@@ -835,3 +906,13 @@ final shape; if a name changes, the test changes with it. Every seam is an
 - This slice resolves `DEF-2026-12-16-a-deferred-teardown-notice-s-failed-writ`
   (the deferred notice's failed write is now recorded on the environment
   handle); the deferred entry itself is closed outside this fixture.
+- **Resolved deviation (`DEF-2026-12-23-sqlsetenvattr-streamed-phase-gate`).**
+  `SQLSetEnvAttr` is gated to `SQL_ERROR`/`HY010` while any live statement
+  under any connection of the environment has a streamed output parameter
+  available (`SQL_PARAM_DATA_AVAILABLE`) or is in `SQL_NEED_DATA`. The
+  reference's `SQL_PARAM_DATA_AVAILABLE` whitelist above omits `SQLSetEnvAttr`
+  and includes `SQLGetEnvAttr`; the SQL_NEED_DATA gate is the same parity rule
+  as the connection and statement gates. The reference is silent on validation
+  order, so the host runs the gate after handle validation and diagnostic
+  clear and before attribute/value validation, for every attribute id. No
+  capture applies, so no `PENDING_REPLAY` entry is added.

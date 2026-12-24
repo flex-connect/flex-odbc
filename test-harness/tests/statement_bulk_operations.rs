@@ -656,15 +656,33 @@ fn bulk_operations_value_rules_are_per_row() {
     cursor.execute();
     cursor.fetch_first();
     cursor.set_bookmarks(&[1, 2, 3]);
-    // Row 1 good, row 2 negative length HY090, row 3 data-at-exec HYC00.
+    // Row 1 good, row 2 negative length HY090, row 3 data-at-execution enters
+    // the column data-at-execution flow.
     cursor.ind[0] = 4;
     cursor.ind[1] = -5;
     cursor.ind[2] = SQL_LEN_DATA_AT_EXEC_OFFSET - 1;
     cursor.rows[..4].copy_from_slice(b"Amy\0");
-    assert_eq!(bulk(cursor.stmt, 5), SQL_SUCCESS_WITH_INFO);
+    cursor.rows[NAME_WIDTH..NAME_WIDTH + 4].copy_from_slice(b"Bad\0");
+    cursor.rows[NAME_WIDTH * 2..NAME_WIDTH * 2 + 4].copy_from_slice(b"Dae\0");
+    let before = bulk_requests(&sidecar);
+    assert_eq!(bulk(cursor.stmt, 5), SQL_NEED_DATA);
+    assert_eq!(bulk_requests(&sidecar), before);
+    let (return_code, token) = param_data(cursor.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, cursor.rows.as_ptr() as usize + NAME_WIDTH * 2);
+    assert_eq!(put_data(cursor.stmt, Some(b"Dae"), 3), SQL_SUCCESS);
+    let (return_code, _) = param_data(cursor.stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS_WITH_INFO,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before + 1);
     assert_eq!(cursor.status[0], SQL_ROW_UPDATED);
     assert_eq!(cursor.status[1], SQL_ROW_ERROR);
-    assert_eq!(cursor.status[2], SQL_ROW_ERROR);
+    assert_eq!(cursor.status[2], SQL_ROW_UPDATED);
+    expect_state(cursor.stmt, "HY090", "negative length row");
     cursor.teardown(env, dbc);
 }
 
@@ -2403,53 +2421,1167 @@ fn bulk_operations_add_does_not_join_buffered_page() {
     cursor.teardown(env, dbc);
 }
 
+const TWO_COLUMN_QUERY: &[u8] = b"select customer_id, name from customers order by customer_id\0";
+
+fn bulk_requests(sidecar: &SidecarConfig) -> usize {
+    sidecar
+        .reported()
+        .lines()
+        .filter(|line| *line == "request bulk")
+        .count()
+}
+
+fn raw_param_data(stmt: SQLHSTMT, value: *mut SQLPOINTER) -> SQLRETURN {
+    // SAFETY: the statement handle is live and the output cell is either null
+    // (an intentional HY009) or writable.
+    unsafe { SQLParamData(stmt, value) }
+}
+
+fn slot_text(bytes: &[u8]) -> String {
+    let end = bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TwoColumnSlot {
+    bookmark: u64,
+    bookmark_ind: SQLLEN,
+    id: [u8; 8],
+    id_ind: SQLLEN,
+    name: [u8; 16],
+    name_ind: SQLLEN,
+    _padding: [u8; 8],
+}
+
 #[test]
-fn bulk_operations_data_at_execution_is_hyc00() {
+fn bulk_operations_data_at_execution_need_data() {
     let sidecar = mock();
     sidecar.set_mode("bulk");
     let env = alloc_env();
     let dbc = alloc_connect(env);
     connect(dbc);
-    // SQL_ADD.
-    let mut cursor = Cursor::new(dbc, 1);
-    writable(cursor.stmt);
-    cursor.execute();
-    cursor.fetch_first();
-    cursor.ind.fill(SQL_LEN_DATA_AT_EXEC_OFFSET);
-    assert_eq!(bulk(cursor.stmt, SQL_ADD), SQL_ERROR);
-    expect_state(cursor.stmt, "HYC00", "ADD data-at-exec");
-    assert_eq!(cursor.status, [SQL_ROW_ERROR]);
-    assert_eq!(free_handle(SQL_HANDLE_STMT, cursor.stmt), SQL_SUCCESS);
 
-    // SQL_UPDATE_BY_BOOKMARK.
+    // SQL_ADD with SQL_DATA_AT_EXEC: NEED_DATA, no request, no state change.
     let mut cursor = Cursor::new(dbc, 1);
     writable(cursor.stmt);
     cursor.execute();
     cursor.fetch_first();
-    cursor.set_bookmarks(&[1]);
-    cursor.ind.fill(SQL_LEN_DATA_AT_EXEC_OFFSET);
-    assert_eq!(bulk(cursor.stmt, 5), SQL_ERROR);
-    expect_state(cursor.stmt, "HYC00", "UPDATE_BY_BOOKMARK data-at-exec");
-    assert_eq!(cursor.status, [SQL_ROW_ERROR]);
-    assert_eq!(free_handle(SQL_HANDLE_STMT, cursor.stmt), SQL_SUCCESS);
+    let before_row = get_ulen(cursor.stmt, SQL_ATTR_ROW_NUMBER).1;
+    let status_before = cursor.status.clone();
+    let fetched_before = cursor.fetched;
+    let rows_before = cursor.rows.clone();
+    cursor.ind.fill(SQL_DATA_AT_EXEC);
+    let before_reports = bulk_requests(&sidecar);
+    assert_eq!(
+        bulk(cursor.stmt, SQL_ADD),
+        SQL_NEED_DATA,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before_reports);
+    assert_eq!(cursor.status, status_before);
+    assert_eq!(cursor.fetched, fetched_before);
+    assert_eq!(cursor.rows, rows_before);
+    let (return_code, token) = param_data(cursor.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, cursor.rows.as_ptr() as usize);
+    assert_eq!(put_data(cursor.stmt, Some(b"Zoe"), 3), SQL_SUCCESS);
+    let (return_code, _) = param_data(cursor.stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before_reports + 1);
+    assert_eq!(cursor.status, [SQL_ROW_ADDED]);
+    assert_eq!(cursor.fetched, 1);
+    assert_eq!(cursor.rows, rows_before);
+    assert_eq!(get_ulen(cursor.stmt, SQL_ATTR_ROW_NUMBER).1, before_row);
+    assert_eq!(
+        set_pos(
+            cursor.stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_state(cursor.stmt, "HY109", "flag set after ADD DAE");
+    cursor.set_bookmarks(&[7]);
+    assert_eq!(
+        bulk(cursor.stmt, SQL_FETCH_BY_BOOKMARK),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.rows(), ["Zoe"]);
+    expect_success(free_handle(SQL_HANDLE_STMT, cursor.stmt), "free STMT");
 
-    // Multirow SQLSetPos(SQL_UPDATE).
+    // SQL_LEN_DATA_AT_EXEC(length) (-104 for length 4).
+    let mut cursor2 = Cursor::new(dbc, 1);
+    writable(cursor2.stmt);
+    cursor2.execute();
+    cursor2.fetch_first();
+    cursor2.rows.fill(0);
+    cursor2.rows[..4].copy_from_slice(b"Mia\0");
+    cursor2.ind.fill(-104);
+    assert_eq!(bulk(cursor2.stmt, SQL_ADD), SQL_NEED_DATA);
+    let (return_code, token) = param_data(cursor2.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, cursor2.rows.as_ptr() as usize);
+    assert_eq!(put_data(cursor2.stmt, Some(b"Mia"), 3), SQL_SUCCESS);
+    let (return_code, _) = param_data(cursor2.stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor2.stmt)
+    );
+    assert_eq!(cursor2.status, [SQL_ROW_ADDED]);
+    assert_eq!(cursor2.fetched, 1);
+    assert_eq!(cursor2.bookmarks, [7]);
+
+    // SQL_UPDATE_BY_BOOKMARK follows the same flow and sets the flag.
+    cursor2.set_bookmarks(&[1]);
+    cursor2.rows.fill(0);
+    cursor2.rows[..7].copy_from_slice(b"Alicia\0");
+    cursor2.ind.fill(SQL_DATA_AT_EXEC);
+    let before_update = bulk_requests(&sidecar);
+    assert_eq!(bulk(cursor2.stmt, SQL_UPDATE_BY_BOOKMARK), SQL_NEED_DATA);
+    assert_eq!(bulk_requests(&sidecar), before_update);
+    let (return_code, token) = param_data(cursor2.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, cursor2.rows.as_ptr() as usize);
+    assert_eq!(put_data(cursor2.stmt, Some(b"Alicia"), 6), SQL_SUCCESS);
+    let (return_code, _) = param_data(cursor2.stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor2.stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before_update + 1);
+    assert_eq!(cursor2.status, [SQL_ROW_UPDATED]);
+    assert_eq!(cursor2.fetched, 1);
+    assert_eq!(
+        set_pos(
+            cursor2.stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_state(
+        cursor2.stmt,
+        "HY109",
+        "flag set after UPDATE_BY_BOOKMARK DAE",
+    );
+    cursor2.fetch_first();
+    assert_eq!(cursor2.rows(), ["Alicia"]);
+
+    // An operation with no data-at-execution cell never returns NEED_DATA.
+    cursor2.rows.fill(0);
+    cursor2.rows[..4].copy_from_slice(b"Non\0");
+    cursor2.ind.fill(3);
+    let before_direct = bulk_requests(&sidecar);
+    assert_eq!(
+        bulk(cursor2.stmt, SQL_ADD),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor2.stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before_direct + 1);
+    assert_eq!(cursor2.status, [SQL_ROW_ADDED]);
+
+    expect_success(free_handle(SQL_HANDLE_STMT, cursor2.stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn bulk_operations_data_at_execution_multiple_columns_and_binding_offset() {
+    let sidecar = mock();
+    sidecar.set_mode("bulk");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    // Row-wise binding with a 64-byte stride and a 64-byte binding offset:
+    // rowset element 1 is slot 1, element 2 is slot 2.
+    let stmt = statement(dbc);
+    static_cursor(stmt);
+    writable(stmt);
+    variable_bookmarks(stmt);
+    rowset(stmt, 2);
+    let mut slots = [TwoColumnSlot {
+        bookmark: 0,
+        bookmark_ind: 0,
+        id: [0; 8],
+        id_ind: 0,
+        name: [0; 16],
+        name_ind: 0,
+        _padding: [0; 8],
+    }; 3];
+    let stride = std::mem::size_of::<TwoColumnSlot>() as isize;
+    assert_eq!(stride, 64);
+    let offset: SQLLEN = stride;
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ROW_BIND_TYPE, stride),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_BIND_OFFSET_PTR,
+            std::ptr::addr_of!(offset).cast_mut().cast(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        bind_column(
+            stmt,
+            0,
+            SQL_C_VARBOOKMARK,
+            std::ptr::addr_of_mut!(slots[0].bookmark).cast(),
+            8,
+            std::ptr::addr_of_mut!(slots[0].bookmark_ind),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        bind_column(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            std::ptr::addr_of_mut!(slots[0].id).cast(),
+            8,
+            std::ptr::addr_of_mut!(slots[0].id_ind),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        bind_column(
+            stmt,
+            2,
+            SQL_C_CHAR,
+            std::ptr::addr_of_mut!(slots[0].name).cast(),
+            16,
+            std::ptr::addr_of_mut!(slots[0].name_ind),
+        ),
+        SQL_SUCCESS
+    );
+    let mut status = [SQL_ROW_NOROW; 2];
+    let mut fetched: SQLULEN = 99;
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, status.as_mut_ptr().cast()),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROWS_FETCHED_PTR,
+            std::ptr::addr_of_mut!(fetched).cast(),
+        ),
+        SQL_SUCCESS
+    );
+    let mut query = TWO_COLUMN_QUERY.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_FIRST, 0),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(slot_text(&slots[1].id), "1");
+    assert_eq!(slot_text(&slots[1].name), "Alice");
+    assert_eq!(slot_text(&slots[2].id), "2");
+    assert_eq!(slot_text(&slots[2].name), "Bob");
+
+    for slot in slots.iter_mut().skip(1) {
+        slot.bookmark_ind = SQL_DATA_AT_EXEC;
+        slot.id_ind = SQL_DATA_AT_EXEC;
+        slot.name_ind = SQL_DATA_AT_EXEC;
+    }
+    slots[1].id.fill(0);
+    slots[1].id[..4].copy_from_slice(b"101\0");
+    slots[1].name.fill(0);
+    slots[1].name[..4].copy_from_slice(b"Zoe\0");
+    slots[2].id.fill(0);
+    slots[2].id[..4].copy_from_slice(b"102\0");
+    slots[2].name.fill(0);
+    slots[2].name[..4].copy_from_slice(b"Yan\0");
+    let before_add = bulk_requests(&sidecar);
+    assert_eq!(
+        bulk(stmt, SQL_ADD),
+        SQL_NEED_DATA,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before_add);
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, std::ptr::addr_of!(slots[1].id) as usize);
+    // The application's marker is readable at the returned token address.
+    assert_eq!(
+        // SAFETY: the token points into the live slots array.
+        unsafe { std::slice::from_raw_parts(token as *const u8, 4) },
+        b"101\0"
+    );
+    assert_eq!(put_data(stmt, Some(b"101"), 3), SQL_SUCCESS);
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, std::ptr::addr_of!(slots[1].name) as usize);
+    assert_eq!(put_data(stmt, Some(b"Zoe"), 3), SQL_SUCCESS);
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, std::ptr::addr_of!(slots[2].id) as usize);
+    assert_eq!(put_data(stmt, Some(b"102"), 3), SQL_SUCCESS);
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, std::ptr::addr_of!(slots[2].name) as usize);
+    assert_eq!(put_data(stmt, Some(b"Yan"), 3), SQL_SUCCESS);
+    let (return_code, _) = param_data(stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before_add + 1);
+    assert_eq!(status, [SQL_ROW_ADDED, SQL_ROW_ADDED]);
+    assert_eq!(fetched, 2);
+    assert_eq!(slots[1].bookmark, 7);
+    assert_eq!(slots[2].bookmark, 8);
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_state(stmt, "HY109", "flag set after row-wise ADD DAE");
+    slots[1].bookmark = 7;
+    slots[1].bookmark_ind = 8;
+    slots[2].bookmark = 8;
+    slots[2].bookmark_ind = 8;
+    assert_eq!(
+        bulk(stmt, SQL_FETCH_BY_BOOKMARK),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(slot_text(&slots[1].id), "101");
+    assert_eq!(slot_text(&slots[1].name), "Zoe");
+    assert_eq!(slot_text(&slots[2].id), "102");
+    assert_eq!(slot_text(&slots[2].name), "Yan");
+
+    // SQL_COLUMN_IGNORE and column 0 are never data-at-execution cells.
+    slots[1].bookmark_ind = SQL_DATA_AT_EXEC;
+    slots[2].bookmark_ind = SQL_DATA_AT_EXEC;
+    slots[1].id_ind = SQL_COLUMN_IGNORE;
+    slots[2].id_ind = SQL_COLUMN_IGNORE;
+    slots[1].name.fill(0);
+    slots[1].name[..5].copy_from_slice(b"Zoe2\0");
+    slots[2].name.fill(0);
+    slots[2].name[..5].copy_from_slice(b"Yan2\0");
+    slots[1].name_ind = SQL_DATA_AT_EXEC;
+    slots[2].name_ind = SQL_DATA_AT_EXEC;
+    let before_ignored = bulk_requests(&sidecar);
+    assert_eq!(bulk(stmt, SQL_UPDATE_BY_BOOKMARK), SQL_NEED_DATA);
+    assert_eq!(bulk_requests(&sidecar), before_ignored);
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, std::ptr::addr_of!(slots[1].name) as usize);
+    assert_eq!(put_data(stmt, Some(b"Zoe2"), 4), SQL_SUCCESS);
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, std::ptr::addr_of!(slots[2].name) as usize);
+    assert_eq!(put_data(stmt, Some(b"Yan2"), 4), SQL_SUCCESS);
+    let (return_code, _) = param_data(stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before_ignored + 1);
+    assert_eq!(status, [SQL_ROW_UPDATED, SQL_ROW_UPDATED]);
+    assert_eq!(fetched, 2);
+    slots[1].bookmark_ind = 8;
+    slots[2].bookmark_ind = 8;
+    assert_eq!(bulk(stmt, SQL_FETCH_BY_BOOKMARK), SQL_SUCCESS);
+    assert_eq!(slot_text(&slots[1].id), "101");
+    assert_eq!(slot_text(&slots[1].name), "Zoe2");
+    assert_eq!(slot_text(&slots[2].id), "102");
+    assert_eq!(slot_text(&slots[2].name), "Yan2");
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+
+    // Column-wise binding: SQL_C_SLONG stride 4, SQL_C_CHAR BufferLength 16,
+    // and the variable bookmark BufferLength 8.
+    let stmt = statement(dbc);
+    static_cursor(stmt);
+    writable(stmt);
+    variable_bookmarks(stmt);
+    rowset(stmt, 2);
+    let mut bookmarks = [0u64; 2];
+    let mut bookmark_ind = [0 as SQLLEN; 2];
+    let mut ids = [0i32; 2];
+    let mut id_ind = [0 as SQLLEN; 2];
+    let mut names = [0u8; 32];
+    let mut name_ind = [0 as SQLLEN; 2];
+    assert_eq!(
+        bind_column(
+            stmt,
+            0,
+            SQL_C_VARBOOKMARK,
+            bookmarks.as_mut_ptr().cast(),
+            8,
+            bookmark_ind.as_mut_ptr(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        bind_column(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            ids.as_mut_ptr().cast(),
+            0,
+            id_ind.as_mut_ptr(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        bind_column(
+            stmt,
+            2,
+            SQL_C_CHAR,
+            names.as_mut_ptr().cast(),
+            16,
+            name_ind.as_mut_ptr(),
+        ),
+        SQL_SUCCESS
+    );
+    let mut status = [SQL_ROW_NOROW; 2];
+    let mut fetched: SQLULEN = 99;
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, status.as_mut_ptr().cast()),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROWS_FETCHED_PTR,
+            std::ptr::addr_of_mut!(fetched).cast(),
+        ),
+        SQL_SUCCESS
+    );
+    let mut query = TWO_COLUMN_QUERY.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_FIRST, 0), SQL_SUCCESS);
+    assert_eq!(ids, [1, 2]);
+    assert_eq!(slot_text(&names[..16]), "Alice");
+    assert_eq!(slot_text(&names[16..]), "Bob");
+    bookmark_ind.fill(SQL_DATA_AT_EXEC);
+    id_ind.fill(SQL_DATA_AT_EXEC);
+    name_ind.fill(SQL_DATA_AT_EXEC);
+    let before_column_add = bulk_requests(&sidecar);
+    assert_eq!(bulk(stmt, SQL_ADD), SQL_NEED_DATA);
+    assert_eq!(bulk_requests(&sidecar), before_column_add);
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, ids.as_ptr() as usize);
+    assert_eq!(put_data(stmt, Some(&201i32.to_le_bytes()), 4), SQL_SUCCESS);
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, names.as_ptr() as usize);
+    assert_eq!(put_data(stmt, Some(b"Mia"), 3), SQL_SUCCESS);
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, ids.as_ptr() as usize + 4);
+    assert_eq!(put_data(stmt, Some(&202i32.to_le_bytes()), 4), SQL_SUCCESS);
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, names.as_ptr() as usize + 16);
+    assert_eq!(put_data(stmt, Some(b"Ned"), 3), SQL_SUCCESS);
+    let (return_code, _) = param_data(stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before_column_add + 1);
+    assert_eq!(status, [SQL_ROW_ADDED, SQL_ROW_ADDED]);
+    assert_eq!(fetched, 2);
+    assert_eq!(bookmarks, [7, 8]);
+    bookmarks = [7, 8];
+    bookmark_ind.fill(8);
+    assert_eq!(bulk(stmt, SQL_FETCH_BY_BOOKMARK), SQL_SUCCESS);
+    assert_eq!(ids, [201, 202]);
+    assert_eq!(slot_text(&names[..16]), "Mia");
+    assert_eq!(slot_text(&names[16..]), "Ned");
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+
+    // SQL_NULL_DATA is not a data-at-execution cell.
+    let mut null_cursor = Cursor::new(dbc, 2);
+    writable(null_cursor.stmt);
+    null_cursor.execute();
+    null_cursor.fetch_first();
+    null_cursor.ind.fill(SQL_DATA_AT_EXEC);
+    null_cursor.ind[0] = SQL_NULL_DATA;
+    null_cursor.bookmark_ind.fill(SQL_DATA_AT_EXEC);
+    null_cursor.rows.fill(0);
+    null_cursor.rows[NAME_WIDTH..NAME_WIDTH + 4].copy_from_slice(b"Dae\0");
+    let before_null = bulk_requests(&sidecar);
+    assert_eq!(bulk(null_cursor.stmt, SQL_ADD), SQL_NEED_DATA);
+    assert_eq!(bulk_requests(&sidecar), before_null);
+    let (return_code, token) = param_data(null_cursor.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, null_cursor.rows.as_ptr() as usize + NAME_WIDTH);
+    assert_eq!(put_data(null_cursor.stmt, Some(b"Dae"), 3), SQL_SUCCESS);
+    let (return_code, _) = param_data(null_cursor.stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, null_cursor.stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before_null + 1);
+    assert_eq!(null_cursor.status, [SQL_ROW_ADDED, SQL_ROW_ADDED]);
+    assert_eq!(null_cursor.fetched, 2);
+    assert_eq!(null_cursor.bookmarks, [7, 8]);
+    null_cursor.set_bookmarks(&[7, 8]);
+    assert_eq!(bulk(null_cursor.stmt, SQL_FETCH_BY_BOOKMARK), SQL_SUCCESS);
+    assert_eq!(null_cursor.ind, [SQL_NULL_DATA, 3]);
+    assert_eq!(null_cursor.rows(), ["", "Dae"]);
+    expect_success(free_handle(SQL_HANDLE_STMT, null_cursor.stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn bulk_operations_data_at_execution_chunking_and_param_data_rules() {
+    let sidecar = mock();
+    sidecar.set_mode("bulk");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
     let mut cursor = Cursor::new(dbc, 1);
     writable(cursor.stmt);
     cursor.execute();
     cursor.fetch_first();
-    cursor.ind.fill(SQL_LEN_DATA_AT_EXEC_OFFSET);
+
+    // Outside a sequence SQLPutData and SQLParamData are HY010.
+    assert_eq!(put_data(cursor.stmt, Some(b"x"), 1), SQL_ERROR);
+    expect_state(cursor.stmt, "HY010", "put_data outside sequence");
+    assert_eq!(param_data(cursor.stmt).0, SQL_ERROR);
+    expect_state(cursor.stmt, "HY010", "param_data outside sequence");
+
+    // SQL_LEN_DATA_AT_EXEC(2) (-102) with a 5-byte value: NEED_LONG_DATA_LEN
+    // is "N", so the macro length is ignored and the value is chunked.
+    cursor.ind.fill(-102);
+    let before_chunks = bulk_requests(&sidecar);
+    assert_eq!(bulk(cursor.stmt, SQL_ADD), SQL_NEED_DATA);
+    assert_eq!(bulk_requests(&sidecar), before_chunks);
+    // PutData before the token is reported is HY010.
+    assert_eq!(put_data(cursor.stmt, Some(b"x"), 1), SQL_ERROR);
+    expect_state(cursor.stmt, "HY010", "put_data before token");
+    let (return_code, token) = param_data(cursor.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, cursor.rows.as_ptr() as usize);
+    // A second SQLParamData without SQLPutData is HY010.
+    assert_eq!(param_data(cursor.stmt).0, SQL_ERROR);
+    expect_state(cursor.stmt, "HY010", "double param_data");
+    // A null ValuePtrPtr while active is HY009.
+    assert_eq!(raw_param_data(cursor.stmt, std::ptr::null_mut()), SQL_ERROR);
+    expect_state(cursor.stmt, "HY009", "null ValuePtrPtr");
+    assert_eq!(put_data(cursor.stmt, None, SQL_DEFAULT_PARAM), SQL_ERROR);
+    expect_state(cursor.stmt, "07S01", "default parameter");
+    assert_eq!(put_data(cursor.stmt, None, 1), SQL_ERROR);
+    expect_state(cursor.stmt, "HY009", "null DataPtr non-zero length");
+    assert_eq!(put_data(cursor.stmt, Some(b"x"), -7), SQL_ERROR);
+    expect_state(cursor.stmt, "HY090", "negative length");
+    assert_eq!(put_data(cursor.stmt, Some(b"He"), 2), SQL_SUCCESS);
+    assert_eq!(
+        put_data(cursor.stmt, Some(b"llo\0"), SQL_NTS as SQLLEN),
+        SQL_SUCCESS
+    );
+    let (return_code, _) = param_data(cursor.stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before_chunks + 1);
+    assert_eq!(cursor.status, [SQL_ROW_ADDED]);
+    assert_eq!(cursor.fetched, 1);
+    assert_eq!(cursor.bookmarks, [7]);
+    cursor.set_bookmarks(&[7]);
+    assert_eq!(bulk(cursor.stmt, SQL_FETCH_BY_BOOKMARK), SQL_SUCCESS);
+    assert_eq!(cursor.rows(), ["Hello"]);
+
+    // SQL_NULL_DATA supplies a NULL cell; data after NULL is HY020.
+    cursor.ind.fill(SQL_DATA_AT_EXEC);
+    assert_eq!(bulk(cursor.stmt, SQL_ADD), SQL_NEED_DATA);
+    let (return_code, token) = param_data(cursor.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, cursor.rows.as_ptr() as usize);
+    assert_eq!(put_data(cursor.stmt, None, SQL_NULL_DATA), SQL_SUCCESS);
+    assert_eq!(put_data(cursor.stmt, Some(b"x"), 1), SQL_ERROR);
+    expect_state(cursor.stmt, "HY020", "data after null");
+    let (return_code, _) = param_data(cursor.stmt);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(cursor.bookmarks, [8]);
+    cursor.set_bookmarks(&[8]);
+    assert_eq!(bulk(cursor.stmt, SQL_FETCH_BY_BOOKMARK), SQL_SUCCESS);
+    assert_eq!(cursor.ind, [SQL_NULL_DATA]);
+    assert_eq!(
+        cursor.rows(),
+        ["Hello"],
+        "NULL leaves the data buffer untouched"
+    );
+
+    // NULL after data is HY020; the supplied value still completes.
+    cursor.rows.fill(0);
+    cursor.rows[..4].copy_from_slice(b"Zed\0");
+    cursor.ind.fill(SQL_DATA_AT_EXEC);
+    assert_eq!(bulk(cursor.stmt, SQL_ADD), SQL_NEED_DATA);
+    let (return_code, token) = param_data(cursor.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, cursor.rows.as_ptr() as usize);
+    assert_eq!(put_data(cursor.stmt, Some(b"Zed"), 3), SQL_SUCCESS);
+    assert_eq!(put_data(cursor.stmt, None, SQL_NULL_DATA), SQL_ERROR);
+    expect_state(cursor.stmt, "HY020", "null after data");
+    let (return_code, _) = param_data(cursor.stmt);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(cursor.bookmarks, [9]);
+    cursor.set_bookmarks(&[9]);
+    assert_eq!(bulk(cursor.stmt, SQL_FETCH_BY_BOOKMARK), SQL_SUCCESS);
+    assert_eq!(cursor.rows(), ["Zed"]);
+    expect_success(free_handle(SQL_HANDLE_STMT, cursor.stmt), "free STMT");
+
+    // A fixed-width C type second SQLPutData call is HY019.
+    let stmt = statement(dbc);
+    static_cursor(stmt);
+    writable(stmt);
+    rowset(stmt, 1);
+    let mut id: i32 = 0;
+    let mut id_ind: SQLLEN = 0;
+    assert_eq!(
+        bind_column(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            std::ptr::addr_of_mut!(id).cast(),
+            0,
+            std::ptr::addr_of_mut!(id_ind),
+        ),
+        SQL_SUCCESS
+    );
+    let mut status = [SQL_ROW_NOROW; 1];
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, status.as_mut_ptr().cast()),
+        SQL_SUCCESS
+    );
+    let mut query = ID_QUERY.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    id_ind = SQL_DATA_AT_EXEC;
+    assert_eq!(bulk(stmt, SQL_ADD), SQL_NEED_DATA);
+    let (return_code, token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, std::ptr::addr_of!(id) as usize);
+    assert_eq!(put_data(stmt, Some(&5i32.to_le_bytes()), 4), SQL_SUCCESS);
+    assert_eq!(put_data(stmt, Some(&6i32.to_le_bytes()), 4), SQL_ERROR);
+    expect_state(stmt, "HY019", "fixed width second chunk");
+    let (return_code, _) = param_data(stmt);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(status, [SQL_ROW_ADDED]);
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+
+    // SQL_NEED_LONG_DATA_LEN reports "N".
+    let (return_code, bytes, length) = get_info(dbc, 111, 16, false);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(length, 1);
+    assert_eq!(bytes[0], b'N');
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn bulk_operations_data_at_execution_cancel_and_final_failure() {
+    // Cancel during the column sequence, then a host conversion error at
+    // completion.
+    {
+        let sidecar = mock();
+        sidecar.set_mode("bulk");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        connect(dbc);
+        let mut cursor = Cursor::new(dbc, 2);
+        writable(cursor.stmt);
+        cursor.execute();
+        cursor.fetch_first();
+        let before_row = get_ulen(cursor.stmt, SQL_ATTR_ROW_NUMBER).1;
+        let status_before = cursor.status.clone();
+        let fetched_before = cursor.fetched;
+        let rows_before = cursor.rows.clone();
+        cursor.ind.fill(SQL_DATA_AT_EXEC);
+        let before_reports = bulk_requests(&sidecar);
+        assert_eq!(bulk(cursor.stmt, SQL_ADD), SQL_NEED_DATA);
+        assert_eq!(bulk_requests(&sidecar), before_reports);
+        assert_eq!(cancel(cursor.stmt), SQL_SUCCESS);
+        assert_eq!(
+            bulk_requests(&sidecar),
+            before_reports,
+            "cancel sends no bulk request"
+        );
+        assert_eq!(cursor.status, status_before);
+        assert_eq!(cursor.fetched, fetched_before);
+        assert_eq!(cursor.rows, rows_before);
+        assert_eq!(get_ulen(cursor.stmt, SQL_ATTR_ROW_NUMBER).1, before_row);
+        assert_eq!(param_data(cursor.stmt).0, SQL_ERROR);
+        expect_state(cursor.stmt, "HY010", "cancel cleared the sequence");
+        // The flag was not set, so SQLSetPos works.
+        assert_eq!(
+            set_pos(
+                cursor.stmt,
+                1,
+                SQL_POSITION as SQLUSMALLINT,
+                SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+            ),
+            SQL_SUCCESS
+        );
+        // A later SQLBulkOperations succeeds.
+        cursor.rows.fill(0);
+        cursor.rows[..4].copy_from_slice(b"Cat\0");
+        cursor.rows[NAME_WIDTH..NAME_WIDTH + 4].copy_from_slice(b"Dog\0");
+        cursor.ind.fill(3);
+        assert_eq!(
+            bulk(cursor.stmt, SQL_ADD),
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+        );
+        assert_eq!(cursor.status, [SQL_ROW_ADDED, SQL_ROW_ADDED]);
+        assert_eq!(cursor.fetched, 2);
+        assert_eq!(cursor.bookmarks, [7, 8]);
+        expect_success(free_handle(SQL_HANDLE_STMT, cursor.stmt), "free STMT");
+
+        // A host conversion error at completion sends no request, sets the
+        // row status ERROR, and clears the sequence.
+        let stmt = statement(dbc);
+        static_cursor(stmt);
+        writable(stmt);
+        rowset(stmt, 1);
+        let mut buffer = [0u8; 8];
+        let mut indicator: SQLLEN = 0;
+        assert_eq!(
+            bind_column(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as SQLLEN,
+                std::ptr::addr_of_mut!(indicator),
+            ),
+            SQL_SUCCESS
+        );
+        let mut status = [SQL_ROW_NOROW; 1];
+        assert_eq!(
+            set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, status.as_mut_ptr().cast()),
+            SQL_SUCCESS
+        );
+        let mut query = ID_QUERY.to_vec();
+        assert_eq!(
+            exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        indicator = SQL_DATA_AT_EXEC;
+        assert_eq!(bulk(stmt, SQL_ADD), SQL_NEED_DATA);
+        let before_conversion = bulk_requests(&sidecar);
+        let (return_code, token) = param_data(stmt);
+        assert_eq!(return_code, SQL_NEED_DATA);
+        assert_eq!(token, buffer.as_ptr() as usize);
+        assert_eq!(put_data(stmt, Some(b"abc"), 3), SQL_SUCCESS);
+        let (return_code, _) = param_data(stmt);
+        assert_eq!(return_code, SQL_ERROR);
+        expect_state(stmt, "22018", "assembled conversion error");
+        assert_eq!(
+            bulk_requests(&sidecar),
+            before_conversion,
+            "conversion error sends no bulk request"
+        );
+        assert_eq!(status, [SQL_ROW_ERROR]);
+        assert_eq!(diag_row_number(stmt, 1), 1);
+        assert_eq!(param_data(stmt).0, SQL_ERROR);
+        expect_state(stmt, "HY010", "sequence cleared after conversion error");
+        expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+        expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+        expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+    }
+
+    // Mixed per-row failure: SWI, [ADDED, ERROR], row number 2.
+    {
+        let sidecar = mock();
+        sidecar.set_mode("bulk");
+        sidecar.set_env("MOCK_SIDECAR_BULK_FAIL_ROW", "2");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        connect(dbc);
+        let mut cursor = Cursor::new(dbc, 2);
+        writable(cursor.stmt);
+        cursor.execute();
+        cursor.fetch_first();
+        cursor.ind.fill(SQL_DATA_AT_EXEC);
+        assert_eq!(bulk(cursor.stmt, SQL_ADD), SQL_NEED_DATA);
+        let (return_code, token) = param_data(cursor.stmt);
+        assert_eq!(return_code, SQL_NEED_DATA);
+        assert_eq!(token, cursor.rows.as_ptr() as usize);
+        assert_eq!(put_data(cursor.stmt, Some(b"Aaa"), 3), SQL_SUCCESS);
+        let (return_code, token) = param_data(cursor.stmt);
+        assert_eq!(return_code, SQL_NEED_DATA);
+        assert_eq!(token, cursor.rows.as_ptr() as usize + NAME_WIDTH);
+        assert_eq!(put_data(cursor.stmt, Some(b"Bbb"), 3), SQL_SUCCESS);
+        let (return_code, _) = param_data(cursor.stmt);
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS_WITH_INFO,
+            "{}",
+            diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+        );
+        assert_eq!(cursor.status, [SQL_ROW_ADDED, SQL_ROW_ERROR]);
+        assert_eq!(cursor.fetched, 2);
+        expect_state(cursor.stmt, "HY000", "mixed per-row failure");
+        assert_eq!(diag_row_number(cursor.stmt, 1), 2);
+        assert_eq!(param_data(cursor.stmt).0, SQL_ERROR);
+        expect_state(cursor.stmt, "HY010", "sequence cleared after mixed failure");
+        assert_eq!(
+            set_pos(
+                cursor.stmt,
+                1,
+                SQL_POSITION as SQLUSMALLINT,
+                SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+            ),
+            SQL_ERROR
+        );
+        expect_state(cursor.stmt, "HY109", "flag set after wire-reaching ADD");
+        cursor.teardown(env, dbc);
+    }
+
+    // All rows fail, rowset size 1: SQL_ERROR with the per-row SQLSTATE.
+    {
+        let sidecar = mock();
+        sidecar.set_mode("bulk");
+        sidecar.set_env("MOCK_SIDECAR_BULK_FAIL_ROW", "all");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        connect(dbc);
+        let mut cursor = Cursor::new(dbc, 1);
+        writable(cursor.stmt);
+        cursor.execute();
+        cursor.fetch_first();
+        cursor.ind.fill(SQL_DATA_AT_EXEC);
+        assert_eq!(bulk(cursor.stmt, SQL_ADD), SQL_NEED_DATA);
+        let (return_code, token) = param_data(cursor.stmt);
+        assert_eq!(return_code, SQL_NEED_DATA);
+        assert_eq!(token, cursor.rows.as_ptr() as usize);
+        assert_eq!(put_data(cursor.stmt, Some(b"Bad"), 3), SQL_SUCCESS);
+        let (return_code, _) = param_data(cursor.stmt);
+        assert_eq!(return_code, SQL_ERROR);
+        expect_state(cursor.stmt, "HY000", "all-fail per-row");
+        assert_eq!(cursor.status, [SQL_ROW_ERROR]);
+        assert_eq!(cursor.fetched, 1);
+        assert_eq!(diag_row_number(cursor.stmt, 1), 1);
+        cursor.teardown(env, dbc);
+    }
+
+    // Whole-call failure: SQL_ERROR with the sidecar SQLSTATE, unchanged
+    // statuses/rows-fetched/buffers, and the flag set.
+    {
+        let sidecar = mock();
+        sidecar.set_mode("bulk");
+        sidecar.set_env("MOCK_SIDECAR_BULK_WHOLE_FAIL", "1");
+        sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "42000");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        connect(dbc);
+        let mut cursor = Cursor::new(dbc, 1);
+        writable(cursor.stmt);
+        cursor.execute();
+        cursor.fetch_first();
+        let status_before = cursor.status.clone();
+        let fetched_before = cursor.fetched;
+        let rows_before = cursor.rows.clone();
+        cursor.ind.fill(SQL_DATA_AT_EXEC);
+        assert_eq!(bulk(cursor.stmt, SQL_ADD), SQL_NEED_DATA);
+        let (return_code, _) = param_data(cursor.stmt);
+        assert_eq!(return_code, SQL_NEED_DATA);
+        assert_eq!(put_data(cursor.stmt, Some(b"Bad"), 3), SQL_SUCCESS);
+        let (return_code, _) = param_data(cursor.stmt);
+        assert_eq!(return_code, SQL_ERROR);
+        expect_state(cursor.stmt, "42000", "whole-call failure");
+        assert_eq!(cursor.status, status_before);
+        assert_eq!(cursor.fetched, fetched_before);
+        assert_eq!(cursor.rows, rows_before);
+        assert_eq!(
+            set_pos(
+                cursor.stmt,
+                1,
+                SQL_POSITION as SQLUSMALLINT,
+                SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+            ),
+            SQL_ERROR
+        );
+        expect_state(cursor.stmt, "HY109", "flag set after whole failure");
+        cursor.teardown(env, dbc);
+    }
+}
+
+#[test]
+fn set_pos_multirow_update_data_at_execution_need_data() {
+    let sidecar = mock();
+    sidecar.set_mode("bulk");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    // Row operation array [PROCEED, IGNORE]: only row 1 is targeted.
+    let mut cursor = Cursor::new(dbc, 2);
+    writable(cursor.stmt);
+    cursor.execute();
+    cursor.fetch_first();
+    let before_row = get_ulen(cursor.stmt, SQL_ATTR_ROW_NUMBER).1;
+    let status_before = cursor.status.clone();
+    let fetched_before = cursor.fetched;
+    let rows_before = cursor.rows.clone();
+    let mut operations = [SQL_ROW_PROCEED, SQL_ROW_IGNORE];
+    assert_eq!(
+        set_pointer(
+            cursor.stmt,
+            SQL_ATTR_ROW_OPERATION_PTR,
+            operations.as_mut_ptr().cast(),
+        ),
+        SQL_SUCCESS
+    );
+    cursor.ind.fill(SQL_DATA_AT_EXEC);
+    let before_reports = bulk_requests(&sidecar);
     assert_eq!(
         set_pos(
             cursor.stmt,
             0,
             SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_NEED_DATA,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before_reports);
+    assert_eq!(cursor.status, status_before);
+    assert_eq!(cursor.fetched, fetched_before);
+    assert_eq!(cursor.rows, rows_before);
+    let (return_code, token) = param_data(cursor.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, cursor.rows.as_ptr() as usize);
+    assert_eq!(put_data(cursor.stmt, Some(b"Row1New"), 7), SQL_SUCCESS);
+    let (return_code, _) = param_data(cursor.stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before_reports + 1);
+    assert_eq!(cursor.status, [SQL_ROW_UPDATED, SQL_ROW_SUCCESS]);
+    assert_eq!(cursor.fetched, 1);
+    assert_eq!(cursor.rows, rows_before);
+    assert_eq!(get_ulen(cursor.stmt, SQL_ATTR_ROW_NUMBER).1, before_row);
+    cursor.fetch_first();
+    assert_eq!(cursor.rows(), ["Row1New", "Bob"]);
+    expect_success(free_handle(SQL_HANDLE_STMT, cursor.stmt), "free STMT");
+
+    // Two targeted rows: tokens in row order, both values assembled.
+    let mut two = Cursor::new(dbc, 2);
+    writable(two.stmt);
+    two.execute();
+    two.fetch_first();
+    two.ind.fill(SQL_DATA_AT_EXEC);
+    let before_two = bulk_requests(&sidecar);
+    assert_eq!(
+        set_pos(
+            two.stmt,
+            0,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_NEED_DATA
+    );
+    assert_eq!(bulk_requests(&sidecar), before_two);
+    let (return_code, token) = param_data(two.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, two.rows.as_ptr() as usize);
+    assert_eq!(put_data(two.stmt, Some(b"First"), 5), SQL_SUCCESS);
+    let (return_code, token) = param_data(two.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, two.rows.as_ptr() as usize + NAME_WIDTH);
+    assert_eq!(put_data(two.stmt, Some(b"Second"), 6), SQL_SUCCESS);
+    let (return_code, _) = param_data(two.stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, two.stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before_two + 1);
+    assert_eq!(two.status, [SQL_ROW_UPDATED, SQL_ROW_UPDATED]);
+    assert_eq!(two.fetched, 2);
+    two.fetch_first();
+    assert_eq!(two.rows(), ["First", "Second"]);
+    expect_success(free_handle(SQL_HANDLE_STMT, two.stmt), "free STMT");
+
+    // NOROW/DELETED/ERROR elements are not targeted; they remain per-row
+    // failures in the final result.
+    let mut mixed = Cursor::new(dbc, 4);
+    writable(mixed.stmt);
+    mixed.execute();
+    mixed.fetch_first();
+    mixed.status.copy_from_slice(&[
+        SQL_ROW_SUCCESS,
+        SQL_ROW_NOROW,
+        SQL_ROW_DELETED,
+        SQL_ROW_ERROR,
+    ]);
+    mixed.ind.fill(SQL_DATA_AT_EXEC);
+    assert_eq!(
+        set_pos(
+            mixed.stmt,
+            0,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_NEED_DATA
+    );
+    let (return_code, token) = param_data(mixed.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, mixed.rows.as_ptr() as usize);
+    assert_eq!(put_data(mixed.stmt, Some(b"OnlyRow1"), 8), SQL_SUCCESS);
+    let (return_code, _) = param_data(mixed.stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS_WITH_INFO,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, mixed.stmt)
+    );
+    assert_eq!(
+        mixed.status,
+        [SQL_ROW_UPDATED, SQL_ROW_ERROR, SQL_ROW_ERROR, SQL_ROW_ERROR]
+    );
+    assert_eq!(mixed.fetched, 4);
+    assert_eq!(diag_row_number(mixed.stmt, 1), 2);
+    expect_success(free_handle(SQL_HANDLE_STMT, mixed.stmt), "free STMT");
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn set_pos_sql_add_alias_data_at_execution_need_data() {
+    let sidecar = mock();
+    sidecar.set_mode("bulk");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let mut cursor = Cursor::new(dbc, 2);
+    writable(cursor.stmt);
+    cursor.execute();
+    cursor.fetch_first();
+    let before_row = get_ulen(cursor.stmt, SQL_ATTR_ROW_NUMBER).1;
+    let status_before = cursor.status.clone();
+    let fetched_before = cursor.fetched;
+    let rows_before = cursor.rows.clone();
+    cursor.ind.fill(SQL_DATA_AT_EXEC);
+    cursor.bookmark_ind.fill(SQL_DATA_AT_EXEC);
+    let before_reports = bulk_requests(&sidecar);
+    assert_eq!(
+        set_pos(
+            cursor.stmt,
+            0,
+            SQL_ADD as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT,
+        ),
+        SQL_NEED_DATA,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before_reports);
+    assert_eq!(cursor.status, status_before);
+    assert_eq!(cursor.fetched, fetched_before);
+    assert_eq!(cursor.rows, rows_before);
+    let (return_code, token) = param_data(cursor.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, cursor.rows.as_ptr() as usize);
+    assert_eq!(put_data(cursor.stmt, Some(b"NewOne"), 6), SQL_SUCCESS);
+    let (return_code, token) = param_data(cursor.stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(token, cursor.rows.as_ptr() as usize + NAME_WIDTH);
+    assert_eq!(put_data(cursor.stmt, Some(b"NewTwo"), 6), SQL_SUCCESS);
+    let (return_code, _) = param_data(cursor.stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(bulk_requests(&sidecar), before_reports + 1);
+    assert_eq!(cursor.status, [SQL_ROW_ADDED, SQL_ROW_ADDED]);
+    assert_eq!(cursor.fetched, 2);
+    assert_eq!(cursor.bookmarks, [7, 8]);
+    assert_eq!(cursor.bookmark_ind, [8, 8]);
+    assert_eq!(get_ulen(cursor.stmt, SQL_ATTR_ROW_NUMBER).1, before_row);
+    assert_eq!(
+        set_pos(
+            cursor.stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
             SQL_LOCK_NO_CHANGE as SQLUSMALLINT
         ),
         SQL_ERROR
     );
-    expect_state(cursor.stmt, "HYC00", "multirow update data-at-exec");
-    assert_eq!(cursor.status, [SQL_ROW_ERROR]);
+    expect_state(cursor.stmt, "HY109", "flag set after SQL_ADD alias DAE");
+    cursor.set_bookmarks(&[7, 8]);
+    assert_eq!(
+        bulk(cursor.stmt, SQL_FETCH_BY_BOOKMARK),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, cursor.stmt)
+    );
+    assert_eq!(cursor.rows(), ["NewOne", "NewTwo"]);
     cursor.teardown(env, dbc);
 }
 

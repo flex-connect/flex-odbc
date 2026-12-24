@@ -3,19 +3,29 @@
 The Java sample's `TableCatalog`, `ColumnCatalog`, `PrimaryKeyCatalog`, and
 `ForeignKeyCatalog` declare no catalog or schema and reject every non-null
 catalog/schema filter, so catalog calls filtered by `flex_odbc_test`/`dbo`
-return empty result sets. This fixture changes the four catalogs to report
+return empty result sets. This fixture changes those four catalogs to report
 `flex_odbc_test` and `dbo`, honor the reference's filter and pattern semantics
 per function, and makes the H2 in-memory database resolve the three-part name
-`"flex_odbc_test"."dbo"."customers"`. Statistics, procedures,
-procedure-columns, special-columns, table-privileges, and
-column-privileges are out of scope and keep today's rows and tests.
+`"flex_odbc_test"."dbo"."customers"`.
+
+The Phase 5 closeout task `sql-attr-metadata-id-async-adr-closeout`
+(`DEF-2026-12-23-java-catalog-identity-statistics-privileges`) extends this
+fixture to the four remaining sample catalogs, `StatisticsCatalog`,
+`SpecialColumnsCatalog`, `TablePrivilegesCatalog`, and
+`ColumnPrivilegesCatalog`. Under `SQL_ATTR_METADATA_ID = SQL_TRUE` their
+catalog filter matches `flex_odbc_test` and their schema filter matches `dbo`
+through `TableCatalog.identifierMatches`; their row values stay exactly as the
+mock sidecar reports them. `SQL_FALSE` keeps the catalog-less sample behavior.
+`SQLProcedures` and `SQLProcedureColumns` remain out of scope and keep today's
+rows and tests.
 
 This is Power BI gap 2 of 3. It is sample-only: no ODBC entrypoint, SQLSTATE
 surface, wire message, host, proto, or baseline changes. No ODBC reference
 capture is used and `test-data/expected/*` is untouched. The normative source
-for behavior is the four reference pages below plus the repo's
+for behavior is the eight reference pages below plus the repo's
 `.claude/rules/odbc-behavior.md` entries for `SQLTables`, `SQLColumns`,
-`SQLPrimaryKeys`, and the literal-value catalog functions.
+`SQLPrimaryKeys`, the literal-value catalog functions, and
+`SQL_ATTR_METADATA_ID`.
 
 ## Reference
 
@@ -23,19 +33,33 @@ for behavior is the four reference pages below plus the repo's
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolumns-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlprimarykeys-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlforeignkeys-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlstatistics-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlspecialcolumns-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqltableprivileges-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolumnprivileges-function?view=sql-server-ver17
 - `.claude/rules/odbc-behavior.md`: the `SQLTables`, `SQLColumns`, and
-  `SQLPrimaryKeys` bullets, and the `SQLForeignKeys`/other catalog bullet.
+  `SQLPrimaryKeys` bullets, the `SQLForeignKeys`/other catalog bullet, and the
+  `SQLSetStmtAttr` `SQL_ATTR_METADATA_ID` note.
 - ADR 0015 §2 (catalog-owned metadata, the `dbo` H2 schema) and §7
   (three-part names note, reconciled in "Conflicts resolved").
 - Task goal `java-catalog-identity` in the queue record: report
   `TABLE_CAT = flex_odbc_test` and `TABLE_SCHEM = dbo`, honor the exact and
   wildcard filters, keep null-filter behavior, and resolve the three-part name.
+- Phase 5 closeout task `sql-attr-metadata-id-async-adr-closeout` in the queue
+  record: close `DEF-2026-12-23-java-catalog-identity-statistics-privileges`
+  by reconciling the four remaining catalog models with the mock sidecar under
+  `SQL_TRUE`, without changing their reported rows or `SQL_FALSE` behavior.
 
 ## Reference digest
 
-Verbatim from the pages above (fetched once for this task). The pages are the
+Verbatim from the pages above (fetched once per page). The original four pages
+were fetched for the phase-0 fixture; the four catalog pages used by the Phase 5
+closeout reconciliation were fetched once during that task. The pages are the
 ODBC 3.x SQL Server view; the rules the fixture relies on are the same in the
-generic ODBC reference.
+generic ODBC reference. The full verbatim SQLSTATE tables for the four catalog
+pages are also reused in `docs/test-specs/phase-5/sql-statistics.md`,
+`sql-special-columns.md`, `sql-table-privileges.md`, and
+`sql-column-privileges.md` §Reference digest.
 
 ### SQLTables
 
@@ -480,15 +504,128 @@ PKTABLE_CAT, PKTABLE_SCHEM, PKTABLE_NAME, and KEY_SEQ.
 | PK_NAME (ODBC 2.0) | 13 | Varchar | Primary key name. NULL if not applicable to the data source. |
 | DEFERRABILITY (ODBC 3.0) | 14 | Smallint | SQL_INITIALLY_DEFERRED, SQL_INITIALLY_IMMEDIATE, SQL_NOT_DEFERRABLE. |
 
+### SQLStatistics
+
+From the `SQLStatistics` page (fetched once for this task).
+
+#### Returns
+
+> `SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO`, `SQL_STILL_EXECUTING`, `SQL_ERROR`, or `SQL_INVALID_HANDLE`.
+
+#### SQLSTATE (applicable rows)
+
+`HY009` — Invalid use of null pointer:
+
+> The *TableName* argument was a null pointer. The `SQL_ATTR_METADATA_ID` statement attribute was set to `SQL_TRUE`, the *CatalogName* argument was a null pointer, and the `SQL_CATALOG_NAME` *InfoType* returns that catalog names are supported. (DM) The `SQL_ATTR_METADATA_ID` statement attribute was set to `SQL_TRUE`, and the *SchemaName* argument was a null pointer.
+
+The page also lists `01000`, `08S01`, `24000`, `40001`, `40003`, `HY000`, `HY001`, `HY008`, `HY010`, `HY013`, `HY090`, `HY100`, `HY101`, `HY117`, `HYC00`, `HYT00`, `HYT01`, `IM001`, `IM017`, and `IM018`; the full rows are in the phase-5 digest.
+
+#### Applicable argument rules
+
+> If the `SQL_ATTR_METADATA_ID` statement attribute is set to `SQL_TRUE`, *CatalogName* is treated as an identifier and its case isn't significant. If it's `SQL_FALSE`, *CatalogName* is an ordinary argument; it's treated literally, and its case is significant.
+
+The same `SQL_TRUE` identifier / `SQL_FALSE` ordinary-argument rule applies to *SchemaName* and *TableName*. *CatalogName* and *SchemaName* can't contain a string search pattern; *TableName* "can't be a null pointer" and can't contain a string search pattern. *Unique* is `SQL_INDEX_UNIQUE` or `SQL_INDEX_ALL`; *Reserved* is `SQL_QUICK` or `SQL_ENSURE` and affects `CARDINALITY`/`PAGES` only.
+
+> `SQLStatistics` returns information about a single table as a standard result set, ordered by `NON_UNIQUE`, `TYPE`, `INDEX_QUALIFIER`, `INDEX_NAME`, and `ORDINAL_POSITION`.
+
+If the row corresponds to a table, `TYPE` is `SQL_TABLE_STAT` and `NON_UNIQUE`, `INDEX_QUALIFIER`, `INDEX_NAME`, `ORDINAL_POSITION`, `COLUMN_NAME`, and `ASC_OR_DESC` are `NULL`.
+
+### SQLSpecialColumns
+
+From the `SQLSpecialColumns` page (fetched once for this task).
+
+#### Returns
+
+> SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+#### SQLSTATE (applicable rows)
+
+`HY009` — Invalid use of null pointer:
+
+> The *TableName* argument was a null pointer. The SQL_ATTR_METADATA_ID statement attribute was set to SQL_TRUE, the *CatalogName* argument was a null pointer, and the SQL_CATALOG_NAME *InfoType* returns that catalog names are supported. (DM) The SQL_ATTR_METADATA_ID statement attribute was set to SQL_TRUE, and the *SchemaName* argument was a null pointer.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| HY097 | Column type out of range | (DM) An invalid *IdentifierType* value was specified. |
+| HY098 | Scope type out of range | (DM) An invalid *Scope* value was specified. |
+| HY099 | Nullable type out of range | (DM) An invalid *Nullable* value was specified. |
+
+The page also lists the shared catalog SQLSTATEs whose full rows are in the phase-5 digest.
+
+#### Applicable argument rules
+
+> If the SQL_ATTR_METADATA_ID statement attribute is set to SQL_TRUE, *CatalogName* is treated as an identifier and its case is not significant. If it is SQL_FALSE, *CatalogName* is an ordinary argument; it is treated literally, and its case is significant.
+
+The same rule applies to *SchemaName* and *TableName*; *TableName* "cannot be a null pointer". *IdentifierType* is `SQL_BEST_ROWID` or `SQL_ROWVER`; *Scope* is `SQL_SCOPE_CURROW`, `SQL_SCOPE_TRANSACTION`, or `SQL_SCOPE_SESSION`; *Nullable* is `SQL_NO_NULLS` or `SQL_NULLABLE`.
+
+> If the *IdentifierType*, *Scope*, or *Nullable* arguments specify characteristics that are not supported by the data source, **SQLSpecialColumns** returns an empty result set.
+
+> **SQLSpecialColumns** returns the results as a standard result set, ordered by SCOPE.
+
+### SQLTablePrivileges
+
+From the `SQLTablePrivileges` page (fetched once for this task).
+
+#### Returns
+
+> SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+#### SQLSTATE (applicable rows)
+
+`HY009` — Invalid use of null pointer:
+
+> The SQL_ATTR_METADATA_ID statement attribute was set to SQL_TRUE, the *CatalogName* argument was a null pointer, and the SQL_CATALOG_NAME *InfoType* returns that catalog names are supported. (DM) The SQL_ATTR_METADATA_ID statement attribute was set to SQL_TRUE, and the *SchemaName* or *TableName* argument was a null pointer.
+
+The page also lists the shared catalog SQLSTATEs whose full rows are in the phase-5 digest.
+
+#### Applicable argument rules
+
+> If the SQL_ATTR_METADATA_ID statement attribute is set to SQL_TRUE, *CatalogName* is treated as an identifier and its case is not significant. If it is SQL_FALSE, *CatalogName* is an ordinary argument; it is treated literally, and its case is significant.
+
+*SchemaName* and *TableName* are string search patterns when the attribute is `SQL_FALSE`; when it is `SQL_TRUE`, each is "treated as an identifier and its case is not significant". *CatalogName* "cannot contain a string search pattern".
+
+> **SQLTablePrivileges** returns the results as a standard result set, ordered by TABLE_CAT, TABLE_SCHEM, TABLE_NAME, PRIVILEGE, and GRANTEE.
+
+### SQLColumnPrivileges
+
+From the `SQLColumnPrivileges` page (fetched once for this task).
+
+#### Returns
+
+> SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+#### SQLSTATE (applicable rows)
+
+`HY009` — Invalid use of null pointer:
+
+> The *TableName* argument was a null pointer. The SQL_ATTR_METADATA_ID statement attribute was set to SQL_TRUE, the *CatalogName* argument was a null pointer, and the SQL_CATALOG_NAME *InfoType* returns that catalog names are supported. (DM) The SQL_ATTR_METADATA_ID statement attribute was set to SQL_TRUE, and the *SchemaName* or *ColumnName* argument was a null pointer.
+
+The page also lists the shared catalog SQLSTATEs whose full rows are in the phase-5 digest.
+
+#### Applicable argument rules
+
+> If the SQL_ATTR_METADATA_ID statement attribute is set to SQL_TRUE, *CatalogName* is treated as an identifier and its case is not significant. If it is SQL_FALSE, *CatalogName* is an ordinary argument; it is treated literally, and its case is significant.
+
+*SchemaName* and *TableName* follow the same `SQL_TRUE` identifier / `SQL_FALSE` ordinary-argument rule; *TableName* "cannot be a null pointer". *ColumnName* is a string search pattern under `SQL_FALSE` and "treated as an identifier and its case is not significant" under `SQL_TRUE`.
+
+> **SQLColumnPrivileges** returns the results as a standard result set, ordered by TABLE_CAT, TABLE_SCHEM, TABLE_NAME, COLUMN_NAME, and PRIVILEGE.
+
 ## Scope decision
 
-The four catalog models are the only changed behavior. The wire layer continues
-to forward the filters verbatim and to serve the catalog rows with the existing
-paging, cursor, and diagnostic behavior. The identity strings are exactly
+The four original catalog models (`TableCatalog`, `ColumnCatalog`,
+`PrimaryKeyCatalog`, `ForeignKeyCatalog`) report the identity and keep their
+existing filter rules. The Phase 5 closeout extends scope to the four remaining
+sample catalog models (`StatisticsCatalog`, `SpecialColumnsCatalog`,
+`TablePrivilegesCatalog`, `ColumnPrivilegesCatalog`) for `SQL_TRUE` only. They
+keep their reported rows, column layouts, and `SQL_FALSE` behavior; their
+catalog and schema identifiers are reconciled with the mock sidecar
+(`flex_odbc_test` and `dbo`) through `TableCatalog.identifierMatches`.
+`SQLProcedures` and `SQLProcedureColumns` remain out of scope and keep their
+current rows, catalogs, and tests. The wire layer continues to forward the
+filters verbatim and to serve the catalog rows with the existing paging,
+cursor, and diagnostic behavior. The identity strings are exactly
 `flex_odbc_test` and `dbo`; no row count, schema/column descriptor, or SQLSTATE
-changes. `SQLStatistics`, `SQLProcedures`, `SQLProcedureColumns`,
-`SQLSpecialColumns`, `SQLTablePrivileges`, and `SQLColumnPrivileges` keep their
-current rows, catalogs, and tests.
+changes.
 
 - `SQLTables`: `catalog`, `schema`, and `table` are search patterns; `tableType`
   is the comma-separated value list with an empty list applying no restriction.
@@ -500,18 +637,48 @@ current rows, catalogs, and tests.
   unconstrained, and a non-null one must equal `flex_odbc_test`/`dbo`. A null
   table selects one of the reference's modes; both null yields no rows at the
   model (the host rejects them with `HY009`).
+- `SQLStatistics` (`SQL_TRUE`): `catalog`, `schema`, and `table` are identifier
+  arguments. The catalog identifier matches `flex_odbc_test`, the schema
+  identifier matches `dbo`, and the table identifier matches `customers` or
+  `orders`. Rows stay as reported: two rows per matching table with
+  `TABLE_CAT` and `TABLE_SCHEM` NULL (the table statistic and the unique
+  primary-key index).
+- `SQLSpecialColumns` (`SQL_TRUE`): `catalog`, `schema`, and `table` are
+  identifier arguments matching the same identity. Only `SQL_BEST_ROWID` with
+  `SQL_SCOPE_CURROW` returns the primary-key column; the eight reference columns
+  have no catalog or schema column and keep their current values.
+- `SQLTablePrivileges` (`SQL_TRUE`): `catalog`, `schema`, and `table` are
+  identifier arguments matching the same identity. Rows stay as reported: five
+  privileges per matching table with `TABLE_CAT` NULL and `TABLE_SCHEM` `dbo`.
+- `SQLColumnPrivileges` (`SQL_TRUE`): `catalog`, `schema`, `table`, and
+  `column` are identifier arguments matching the same identity. Rows stay as
+  reported: four privileges per matching column with `TABLE_CAT` NULL and
+  `TABLE_SCHEM` `dbo`, ordered by table, column, and privilege.
 
-Pattern matching uses the existing `%` (zero or more) and `_` (exactly one)
-matcher. A null filter is unconstrained; a zero-length filter matches only an
-empty name, so it selects no sample row because every row has the identity
-catalog/schema. Literal filters are case-sensitive equality, so `%` and `_`
-match themselves.
+For the original four catalogs, pattern matching uses the existing `%` (zero
+or more) and `_` (exactly one) matcher under `SQL_FALSE`. A null filter is
+unconstrained; a zero-length filter matches only an empty name, so it selects
+no sample row because every row has the identity catalog/schema. Literal
+filters are case-sensitive equality, so `%` and `_` match themselves.
 
-`SQL_ATTR_METADATA_ID` was not modeled by the sample catalog for this fixture;
-the catalog assumes the default `SQL_FALSE`, which is the pattern/literal
-behavior above. Phase 5 adds statement/connection support and the `SQL_TRUE`
-identifier semantics to the Java full backend (`docs/test-specs/phase-5/sql-attributes.md`),
-without changing these scenarios.
+For the four reconciled catalogs, the `SQL_TRUE` identifier matcher is
+`TableCatalog.identifierMatches`: a nondelimited value drops trailing spaces
+and folds case-insensitively; a `"`-delimited value is literal and
+case-sensitive after outer-space trim; `%` and `_` are literal characters; a
+zero-length identifier matches only the empty name. A null identifier argument
+is rejected by the full backend with `HY009` before the model runs; the model
+methods return no rows for a null or unmatched identifier.
+
+`SQL_ATTR_METADATA_ID` was not modeled by the original four catalogs; they
+assume the default `SQL_FALSE`, which is the pattern/literal behavior above.
+Phase 5 adds statement/connection support and the `SQL_TRUE` identifier
+semantics to the Java full backend
+(`docs/test-specs/phase-5/sql-attributes.md`). The four reconciled catalogs
+apply those semantics under `SQL_TRUE` and keep the catalog-less sample under
+`SQL_FALSE` (`StatisticsCatalog` and `SpecialColumnsCatalog` require a null
+catalog and null schema; `TablePrivilegesCatalog` and
+`ColumnPrivilegesCatalog` require a null catalog and `dbo` schema, with their
+pattern/literal rules unchanged).
 
 ## Implementation
 
@@ -535,7 +702,14 @@ The implementation is the coder's; this fixture pins the behavior only.
    database keeps its unique `flex_odbc_<n>` name, and `;NAME=...` is not a
    supported setting. That is one way to satisfy both this requirement and the
    URL/independence invariants; the mechanism is the coder's choice.
-5. Wire behavior, attribute pass-through, and every other catalog are
+5. `StatisticsCatalog.rows` and `SpecialColumnsCatalog.rows` switch their
+   `SQL_TRUE` catalog/schema checks from `identifierMatchesAbsent` to
+   `identifierMatches` against `flex_odbc_test` and `dbo`. `TablePrivilegesCatalog.rows`
+   and `ColumnPrivilegesCatalog.rows` keep their existing schema identifier
+   match against `dbo` and switch the catalog check from
+   `identifierMatchesAbsent` to `identifierMatches` against `flex_odbc_test`.
+   Their row construction and `SQL_FALSE` branches are unchanged.
+6. Wire behavior, attribute pass-through, and every other catalog are
    unchanged.
 
 ## Tests
@@ -576,16 +750,24 @@ One line per scenario. All are in-process JUnit 5 tests; none is a captured
 | 29 | `getForeignKeysReturnsTheSamplePair` (revised) | `backend/H2WireBackendTest` | wire `SQLForeignKeys` cells 0/1/4/5 are the identity |
 | 30 | `getForeignKeyTableIsLiteralAndModeSelecting` (revised) | `backend/H2WireBackendTest` | exact identity filters match in both modes; `%` patterns and wrong literals select nothing; the `dbo`/`orders` FK mode now returns the pair |
 | 31 | `threePartCatalogQualifiedSqlExecutes` (new) | `backend/H2WireBackendTest` | `select customer_id from "flex_odbc_test"."dbo"."customers" order by customer_id` executes on H2 and returns the fixture rows |
+| 32 | `statisticsTrueMatchesTheReconciledIdentity` (new) | `model/CatalogIdentityTest` | `SQLStatistics` under `SQL_TRUE` matches catalog `flex_odbc_test`, schema `dbo`, and table identifier (case-insensitive/trailing-trim, quoted literal); `%`/`_` are literal; empty/null identifiers return no rows; rows keep NULL catalog/schema; `SQL_FALSE` unchanged |
+| 33 | `specialColumnsTrueMatchesTheReconciledIdentity` (new) | `model/CatalogIdentityTest` | `SQLSpecialColumns` under `SQL_TRUE` matches the same reconciled identity; quoted wrong case, `%`/`_`, empty/null identifiers, invalid identifier type, and other scope return no rows; rows keep the 8-column shape; `SQL_FALSE` unchanged |
+| 34 | `tablePrivilegesTrueMatchesTheReconciledIdentity` (new) | `model/CatalogIdentityTest` | `SQLTablePrivileges` under `SQL_TRUE` matches the same reconciled identity; quoted wrong case, `%`/`_`, empty/null identifiers return no rows; rows keep NULL catalog and `dbo` schema; `SQL_FALSE` unchanged |
+| 35 | `columnPrivilegesTrueMatchesTheReconciledIdentity` (new) | `model/CatalogIdentityTest` | `SQLColumnPrivileges` under `SQL_TRUE` matches the same reconciled identity on all four names; quoted wrong case, `%`/`_`, empty/null identifiers return no rows; rows keep NULL catalog and `dbo` schema; `SQL_FALSE` unchanged |
+| 36 | `remainingCatalogsApplyIdentifierSemantics` (revised) | `backend/CatalogMetadataIdTest` | the four reconciled catalogs match `flex_odbc_test`/`dbo` and identifier table/column names, reject wrong-quoted/`%`/`_`/empty values, and keep `SQL_FALSE`; primary/foreign keys, procedures, and procedure columns keep their prior identifier rules |
+| 37 | `reconciledCatalogsServeMockRowsUnderTrue` (new) | `backend/CatalogMetadataIdTest` | the full Java backend returns mock-identical row counts and cell values for the four catalogs under `SQL_TRUE` (2/1/5/4 rows); statistics (2) and special columns (1) fit one page, while the table-privilege, column-privilege, and `SQL_FALSE` table-privilege results assert a 2-row first page with `hasMore` (the Java `PagePolicy.PAGE_ROWS` page size) and drain the remaining pages with `backend.fetch` before asserting 5/4/5 rows; zero rows for empty/quoted-empty/`%` queries; keeps the `SQL_FALSE` catalog-less sample and cell assertions |
+| 38 | `backendResolvesScopeAndRejectsNullIdentifiersUnderTrue` (revised) | `backend/CatalogMetadataIdTest` | every null identifier argument position of the four reconciled catalogs (and the other catalogs) is `HY009` under `SQL_TRUE`; statement override/inheritance behavior unchanged |
 
 Unchanged and kept green: `getTablesPagesWithFetch`,
 `getTablesRequiresConnectedConnection`, `getTablesClearsThePreparedStatement`,
 `getColumnsAppliesTheTableAndColumnFilters`, `getColumnsPagesWithFetch`,
 `getColumnsRequiresConnectedConnection`, `getColumnsClearsThePreparedAndTableState`,
-the statistics/procedures/special-columns/privileges tests, the batch/cursor/
-attribute/parameter tests in `H2WireBackendTest`, `CatalogSeamParityTest`,
-`WireBackendParityTest`, `H2BackendTest` (including the URL and per-load
-independence invariants), `H2QueryPathTest`, `H2ProceduresEscapesTest`,
-`H2QueryFixtureCoverageTest`, and the controller/server tests.
+the existing `SQL_FALSE` statistics/procedures/special-columns/privileges tests
+in `H2WireBackendTest`, the batch/cursor/attribute/parameter tests in
+`H2WireBackendTest`, `CatalogSeamParityTest`, `WireBackendParityTest`,
+`H2BackendTest` (including the URL and per-load independence invariants),
+`H2QueryPathTest`, `H2ProceduresEscapesTest`, `H2QueryFixtureCoverageTest`, and
+the controller/server tests.
 
 ## Expected outcomes
 
@@ -622,6 +804,13 @@ independence invariants), `H2QueryPathTest`, `H2ProceduresEscapesTest`,
 | 29 | cells 0/1/4/5 are the identity |
 | 30 | each correct mode returns 1; `c%`, `flex%`, `d%`, a wrong catalog, and an inconsistent pair return 0 |
 | 31 | `SQL_SUCCESS`; one `customer_id` column; 2 rows starting at 1 |
+| 32 | case-insensitive/trailing-trim and quoted identifiers for `customers`/`orders` return 2 rows with NULL catalog/schema, table statistic `TYPE` 0 and index `PK_*` rows; `"CUSTOMERS"`, `%`, `customer_`, `customer_%`, empty, quoted-empty, and null identifiers return 0; `SQL_FALSE` null/null `customers` returns 2, while a non-null catalog returns 0 |
+| 33 | case-insensitive/trailing-trim and quoted identifiers return 1 row (`customer_id` or `order_id`) with unchanged 8 cells; wrong quoted case, wrong schema case, `%`, `custom%`, `customer_`, empty/null identifiers, identifier type 2, and scope 1 return 0; `SQL_FALSE` null/null returns 1 |
+| 34 | case-insensitive/trailing-trim and quoted identifiers return 5 privilege rows (`DELETE` through `UPDATE`) with NULL catalog and `dbo` schema/grantor/grantee; wrong quoted case, `%`, `c%`, `customer_`, empty/null identifiers return 0; `SQL_FALSE` null/`d%`/`customer_` returns 5 |
+| 35 | case-insensitive/trailing-trim and quoted identifiers return 4 privilege rows (`INSERT` through `UPDATE`) with NULL catalog, `dbo` schema, and the matched column; `"ACTIVE"`, `"CUSTOMERS"`, `"DBO"`, wildcards, empty, and null identifiers return 0; `SQL_FALSE` null/`dbo`/`customers`/`name` returns 4 |
+| 36 | the four catalogs match `flex_odbc_test`/`dbo` under `SQL_TRUE` and reject wrong-quoted, wildcard, and empty values; primary/foreign keys, procedures, and procedure columns keep the previously pinned identifier results; each `SQL_FALSE` contrast returns the catalog-less sample |
+| 37 | backend returns 2 statistics rows and 1 special-column row (`customer_id`) from their single page; the table-privilege, column-privilege, and `SQL_FALSE` table-privilege responses start with a 2-row page and `hasMore`, then drain via `backend.fetch` to 5 rows (NULL catalog, `dbo`), 4 rows (NULL catalog, `dbo`, `customer_id`), and 5 `SQL_FALSE` rows; empty, quoted-empty, and `%` queries return 0; `SQL_FALSE` null/null statistics returns 2 |
+| 38 | each null catalog/schema/table (and column) identifier for statistics, special columns, table privileges, and column privileges returns `HY009` under `SQL_TRUE`; the statement override, connection override, and child-statement inheritance checks stay green |
 
 ## Test pin (normative)
 
@@ -714,21 +903,75 @@ Round 1 kept the oracle unchanged and corrected test mechanics only:
   (`CatalogIdentityTest,H2WireBackendTest`, 115 tests) and the full JUnit suite
   are green.
 
+### Phase 5 closeout test pin
+
+For the Phase 5 closeout (`DEF-2026-12-23-java-catalog-identity-statistics-privileges`),
+measured on this branch before the four-model implementation:
+
+```text
+mvn -B -q -f samples\java-sample\pom.xml test-compile
+  PASS
+
+mvn -B -f samples\java-sample\pom.xml test "-Dtest=CatalogIdentityTest,CatalogMetadataIdTest,H2WireBackendTest"
+  H2WireBackendTest:    Tests run: 102, Failures: 0, Errors: 0
+  CatalogIdentityTest:  Tests run: 31,  Failures: 4, Errors: 0
+  CatalogMetadataIdTest: Tests run: 4, Failures: 2, Errors: 0
+  Total:                Tests run: 137, Failures: 6, Errors: 0
+```
+
+Red scenarios and their first error line:
+
+```text
+CatalogIdentityTest.statisticsTrueMatchesTheReconciledIdentity
+  expected: <2> but was: <0>
+CatalogIdentityTest.specialColumnsTrueMatchesTheReconciledIdentity
+  expected: <1> but was: <0>
+CatalogIdentityTest.tablePrivilegesTrueMatchesTheReconciledIdentity
+  expected: <5> but was: <0>
+CatalogIdentityTest.columnPrivilegesTrueMatchesTheReconciledIdentity
+  expected: <4> but was: <0>
+CatalogMetadataIdTest.remainingCatalogsApplyIdentifierSemantics
+  expected: <2> but was: <0>
+CatalogMetadataIdTest.reconciledCatalogsServeMockRowsUnderTrue
+  expected: <2> but was: <0>
+```
+
+Scenarios 1-31 and 38, the existing `SQL_FALSE` tests in
+`H2WireBackendTest`, and the HY009/override tests are green before the
+four-model change. After the coder's change all 38 scenarios run green.
+
+Round 1 fixture revision (coder-raised test staging defect): the Java backend
+pages at `PagePolicy.PAGE_ROWS` = 2 regardless of a larger `MAX_ROWS`, so
+scenario 37's `reconciledCatalogsServeMockRowsUnderTrue` now asserts the first
+2-row page with `hasMore` for the table-privilege, column-privilege, and
+`SQL_FALSE` table-privilege results and drains the rest with `backend.fetch`
+before asserting the 5/4/5 totals; statistics (2 rows) and special columns
+(1 row) remain single-page. Cell assertions and the `SQL_FALSE` contrast are
+unchanged, and no model, host, mock, or replay baseline changes.
+
 ## Replay plan
 
 - `DriverApi` methods needed: none; this task does not touch the harness.
 - New `ScenarioDefinition`s: none. Every scenario is an in-process JUnit test,
-  so none carries a `replay`/`portability` value. Classification for all 31
+  so none carries a `replay`/`portability` value. Classification for all 38
   scenarios is **n/a** (not `flex`, not `portable`, not `dm`, not `server`);
   nothing enters the golden replay set or `PENDING_REPLAY`.
 - `REQUIRED_SCENARIOS` entries added or removed: none.
 - `PENDING_REPLAY` entries added or removed: none. `docs/deferred.md` has no
   entry for this fixture; no capture or reference conflict exists.
-- Per-scenario outcome, before implementation: scenarios 1, 2, 3, 5, 6, 7, 10,
-  11, 15, 16, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, and 31 are red as listed
-  above. Scenarios 4, 8, 9, 12, 13, 14, 17, 18, 19, and 20 are green before and
-  after; they pin unchanged null/zero-length/literal behavior.
-- Per-scenario outcome, after implementation: all 31 run green.
+- `DEF-2026-12-23-java-catalog-identity-statistics-privileges` is closed by
+  scenarios 32-38 in `CatalogIdentityTest` and `CatalogMetadataIdTest`; these
+  are Java sample JUnit tests, not replay scenarios. The grouped task's other
+  two closures (`DEF-2026-12-23-sql-attr-metadata-id-all-special-values` and
+  `DEF-2026-12-23-odbc-async-adr-0002-amendment`) and their test mapping are in
+  `docs/test-specs/phase-5/sql-attributes.md` §Replay plan.
+- Per-scenario outcome, before the Phase 5 closeout model change: scenarios
+  1-31 and 38 are green in the current tree (the original fixture's
+  implementation is already present); scenarios 32-37 are red as listed in the
+  closeout pin above. Scenarios 32-37 are the new reconciled-identity model and
+  backend assertions; scenario 38 pins the unchanged backend HY009 and scope
+  behavior.
+- Per-scenario outcome, after implementation: all 38 run green.
 - Assertions: the Java tests are the oracle; no capture, mock, SQL Server
   baseline, or `test-data/expected/*` file is involved.
 - Every existing flex/portable scenario in the repository stays green; this
@@ -740,13 +983,13 @@ Run from the lane worktree root in PowerShell:
 
 ```powershell
 mvn -B -q -f samples\java-sample\pom.xml test-compile
-mvn -B -q -f samples\java-sample\pom.xml test "-Dtest=CatalogIdentityTest,H2WireBackendTest"
+mvn -B -q -f samples\java-sample\pom.xml test "-Dtest=CatalogIdentityTest,CatalogMetadataIdTest,H2WireBackendTest"
 mvn -B -q -f samples\java-sample\pom.xml test
 ```
 
 Before implementation, the first command passes and the focused run fails only
-on the scenarios above. After implementation, all three commands pass. The
-coder keeps the existing `H2BackendTest` URL/independence invariants green.
+on scenarios 32-37. After implementation, all three commands pass. The coder
+keeps the existing `H2BackendTest` URL/independence invariants green.
 
 ## Conflicts resolved
 
@@ -764,10 +1007,20 @@ coder keeps the existing `H2BackendTest` URL/independence invariants green.
   pins exact literal equality and does not exercise case for primary keys; all
   sample names are lowercase, so no scenario depends on the difference.
 - **`SQL_ATTR_METADATA_ID`.** The reference defines identifier treatment when
-  it is `SQL_TRUE`. This phase-0 fixture assumed the default `SQL_FALSE`
-  pattern/literal behavior and sets no attribute; phase 5 implements the
-  attribute at statement and connection scope in the host, mock, and Java full
-  backend (`docs/test-specs/phase-5/sql-attributes.md`).
+  it is `SQL_TRUE`. The original phase-0 fixture assumed the default
+  `SQL_FALSE` pattern/literal behavior and sets no attribute; phase 5 implements
+  the attribute at statement and connection scope in the host, mock, and Java
+  full backend (`docs/test-specs/phase-5/sql-attributes.md`). The closeout
+  reconciles the four remaining sample catalogs under `SQL_TRUE`: their
+  catalog/schema identifiers match the mock's `flex_odbc_test`/`dbo` via
+  `TableCatalog.identifierMatches`, while their row values and `SQL_FALSE`
+  branches stay unchanged (scenarios 32-38).
+- **Statistics/special-columns/privilege row values.** The architect's
+  reconciliation decision is that the Java sample keeps the row values the mock
+  sidecar reports: statistics rows have NULL `TABLE_CAT`/`TABLE_SCHEM`; special
+  columns has no catalog/schema columns; table-privileges and column-privileges
+  rows have NULL `TABLE_CAT` and `dbo` `TABLE_SCHEM`. Only the `SQL_TRUE`
+  identifier matching changes.
 - No SQL Server capture and no reference ambiguity are involved;
   `test-data/expected/*`, the SQL Server baseline, the mock, the harness,
   `sdk/`, and `proto/` are untouched.

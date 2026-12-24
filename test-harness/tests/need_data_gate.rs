@@ -42,6 +42,29 @@ fn report_count(report: &str, line: &str) -> usize {
         .count()
 }
 
+fn connect_dbc(dbc: SQLHDBC) {
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    expect_success(connected, "connect");
+}
+
+fn get_env_attr_uinteger(env: SQLHENV, attribute: SQLINTEGER) -> (SQLRETURN, SQLUINTEGER) {
+    let mut value: SQLUINTEGER = 0;
+    // SAFETY: the environment handle is live and the buffer is SQLUINTEGER
+    // wide.
+    let return_code = unsafe {
+        SQLGetEnvAttr(
+            env,
+            attribute,
+            std::ptr::addr_of_mut!(value).cast(),
+            std::mem::size_of::<SQLUINTEGER>() as SQLINTEGER,
+            std::ptr::null_mut(),
+        )
+    };
+    (return_code, value)
+}
+
 #[test]
 fn need_data_blocks_the_statement_entrypoints_through_the_dll() {
     let sidecar = SidecarConfig::new(std::path::Path::new(env!(
@@ -217,5 +240,171 @@ fn need_data_blocks_the_statement_entrypoints_through_the_dll() {
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn set_env_attr_is_hy010_during_need_data_phase() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    // Store ODBC 2 before connections so a rejected phase call can be checked
+    // against an unchanged stored version.
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC2 as SQLLEN),
+        SQL_SUCCESS
+    );
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let (return_code, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    expect_success(return_code, "alloc STMT");
+    let mut query = NULLABLE.to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let mut indicator: SQLLEN = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_CHAR,
+            SQL_INTEGER,
+            0,
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        execute(stmt),
+        SQL_NEED_DATA,
+        "execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let before_report = sidecar.reported();
+    for (attribute, value) in [
+        (SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3 as SQLLEN),
+        (SQL_ATTR_OUTPUT_NTS, SQL_TRUE as SQLLEN),
+        (SQL_ATTR_CP_MATCH, SQL_CP_STRICT_MATCH as SQLLEN),
+        (12_345, SQL_TRUE as SQLLEN),
+    ] {
+        assert_eq!(
+            set_env_attr(env, attribute, value),
+            SQL_ERROR,
+            "attribute {attribute}"
+        );
+        expect_sqlstate(SQL_HANDLE_ENV, env, "HY010", "env set during need data");
+    }
+    assert_eq!(
+        sidecar.reported(),
+        before_report,
+        "phase gate sends no sidecar request"
+    );
+    // The getter stays allowed and the stored state is unchanged.
+    assert_eq!(
+        get_env_attr_uinteger(env, SQL_ATTR_ODBC_VERSION),
+        (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER)
+    );
+    assert_eq!(
+        get_env_attr_uinteger(env, SQL_ATTR_OUTPUT_NTS),
+        (SQL_SUCCESS, SQL_TRUE as SQLUINTEGER)
+    );
+
+    // Finish the first sequence.
+    let (return_code, _token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(put_data(stmt, Some(b"1"), 1), SQL_SUCCESS);
+    let (return_code, _token) = param_data(stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // A second connection on the same environment triggers the gate too.
+    let dbc2 = alloc_connect(env);
+    connect_dbc(dbc2);
+    let (return_code, stmt2) = alloc_handle(SQL_HANDLE_STMT, dbc2);
+    expect_success(return_code, "alloc second STMT");
+    let mut query2 = NULLABLE.to_vec();
+    assert_eq!(
+        prepare(stmt2, Some(query2.as_mut_slice()), NTS),
+        SQL_SUCCESS
+    );
+    let mut indicator2: SQLLEN = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        bind_parameter(
+            stmt2,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_CHAR,
+            SQL_INTEGER,
+            0,
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut indicator2,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(execute(stmt2), SQL_NEED_DATA);
+    let before_second = sidecar.reported();
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_OUTPUT_NTS, SQL_TRUE as SQLLEN),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_ENV, env, "HY010", "second connection need data");
+    assert_eq!(sidecar.reported(), before_second);
+    assert_eq!(
+        get_env_attr_uinteger(env, SQL_ATTR_ODBC_VERSION),
+        (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER)
+    );
+    let (return_code, _token) = param_data(stmt2);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    assert_eq!(put_data(stmt2, Some(b"1"), 1), SQL_SUCCESS);
+    let (return_code, _token) = param_data(stmt2);
+    assert_eq!(return_code, SQL_SUCCESS);
+
+    // After the phase ends, the existing behavior returns; the rejected phase
+    // calls left the stored state unchanged.
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_OUTPUT_NTS, SQL_TRUE as SQLLEN),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_CP_MATCH, SQL_CP_STRICT_MATCH as SQLLEN),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_ENV, env, "HYC00", "cp match after phase");
+    assert_eq!(set_env_attr(env, 12_345, SQL_TRUE as SQLLEN), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_ENV,
+        env,
+        "HY092",
+        "unknown attribute after phase",
+    );
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3 as SQLLEN),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_ENV, env, "HY010", "version after connection");
+    assert_eq!(
+        get_env_attr_uinteger(env, SQL_ATTR_ODBC_VERSION),
+        (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER)
+    );
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt2), "free second STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc2), "free second DBC");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }

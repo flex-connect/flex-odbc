@@ -413,10 +413,11 @@ application calls `SQLFetch`; no server streaming or prefetch (ADR 0002).
 reuse is implemented.** ODBC async (`SQL_ATTR_ASYNC_ENABLE`,
 `SQL_STILL_EXECUTING`, `SQLCompleteAsync`) landed as host-local statement-level
 polling (`SQL_ASYNC_MODE = SQL_AM_STATEMENT`) over the existing single data
-round-trip slot with no wire change; the ADR 0002 §8 amendment is deferred
-(`DEF-2026-12-23-odbc-async-adr-0002-amendment`). The per-environment channel
-closes after an idle timeout and reopens transparently on the next call
-(#22, ADR 0007 §5).
+round-trip slot with no wire change; the ADR 0002 §8 amendment landed
+2026-12-24 (grill notes
+`docs/adr/0002-ipc-concurrency-cancellation-grill-notes.md`). The
+per-environment channel closes after an idle timeout and reopens transparently
+on the next call (#22, ADR 0007 §5).
 
 **D16 — tests and the scenario catalog are divided by domain; scripts are
 pipeline orchestration.** Protos are flat domain files with one shared package;
@@ -538,18 +539,20 @@ static-cursor bookmarks (decision 12), and positioned
 `SQL_POSITION`/`SQL_REFRESH`/`SQL_UPDATE`/`SQL_DELETE` through `SQLSetPos`
 (decision 13) are implemented. Phase 10 (ADR 0040) adds `SQLBulkOperations`,
 the multirow `SQLSetPos` row-operation array, and the `SQLSetPos(SQL_ADD)`
-alias; data-at-execution columns and optimistic concurrency stay deferred.
+alias; column data-at-execution is implemented and optimistic concurrency
+stays deferred.
 
 ### Explicitly out of scope / future
 
 These are not phases and have no implementation or capture today:
 
-- **Bulk data-at-execution and optimistic concurrency** — data-at-execution
-  columns in bulk operations (`HYC00`,
-  `DEF-2026-12-22-bulk-data-at-execution-need-data`) and version/value
-  comparison for `SQL_CONCUR_VALUES`/`SQL_CONCUR_ROWVER`. `SQLBulkOperations`
-  and the multirow `SQLSetPos` row-operation array landed in Phase 10
-  (ADR 0040); positioned updates landed in Phase 9 (ADR 0010 decision 13).
+- **Bulk optimistic concurrency** — version/value comparison for
+  `SQL_CONCUR_VALUES`/`SQL_CONCUR_ROWVER`. Column data-at-execution for
+  `SQLBulkOperations`/`SQLSetPos` landed in the `data-at-execution-phase-gaps`
+  follow-up (`DEF-2026-12-22-bulk-data-at-execution-need-data` resolved);
+  `SQLBulkOperations` and the multirow `SQLSetPos` row-operation array landed
+  in Phase 10 (ADR 0040); positioned updates landed in Phase 9 (ADR 0010
+  decision 13).
 - **Setup dialog and connect prompting** — designed in ADR 0005 and
   `docs/setup-dialog-plan.md`, and implemented in phases 1–4: the setup
   engine, `ConfigDSN`/`ConfigDSNW` (headless and generic dialog), all four
@@ -644,7 +647,7 @@ The setup dialog and connect prompting are implemented per ADR 0005 and
 | Read timeouts and `SQLCancel`/`SQLCancelHandle` | #1, ADR 0002 (landed over gRPC; sidecar interruption deferred) |
 | Idle channel reuse and shutdown | #22 (landed; ADR 0007 §5) |
 | Unix reaping | #4 |
-| ODBC async execution | Phase 5 statement-level polling landed host-locally; ADR 0002 §8 amendment deferred (`DEF-2026-12-23-odbc-async-adr-0002-amendment`) |
+| ODBC async execution | Phase 5 statement-level polling landed host-locally; ADR 0002 §8 amended 2026-12-24 (grill notes `docs/adr/0002-ipc-concurrency-cancellation-grill-notes.md`) |
 | gRPC transport and server SDKs | ADR 0007, ADR 0008; gRPC-only transport, the Rust SDK, the full C#/Java conformance matrix, the server-side authorization decision point, and explicit intermediate-chain loading landed (Phase 7); remote audit shipping remains operator-owned |
 | Pull/unary fetch | Phase 2; ADR 0002 |
 | Driver Manager end-to-end conformance (Windows DM now, unixODBC in #4) | "Driver Manager end-to-end testing"; CI provisioning; Phases 4–5 |

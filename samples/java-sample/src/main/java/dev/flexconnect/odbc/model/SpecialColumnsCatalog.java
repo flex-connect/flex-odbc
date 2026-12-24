@@ -60,8 +60,8 @@ public final class SpecialColumnsCatalog {
             return List.of();
         }
         if (metadataId) {
-            if (!TableCatalog.identifierMatchesAbsent(filters.catalog())
-                    || !TableCatalog.identifierMatchesAbsent(filters.schema())) {
+            if (!TableCatalog.identifierMatches(filters.catalog(), TableCatalog.CATALOG)
+                    || !TableCatalog.identifierMatches(filters.schema(), TableCatalog.SCHEMA)) {
                 return List.of();
             }
             return SAMPLE_PRIMARY_KEYS.stream()

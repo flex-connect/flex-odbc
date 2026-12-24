@@ -211,11 +211,11 @@ is not a conflict.
   text has trailing spaces removed and is folded to uppercase with
   case-insensitive matching, a `"`-delimited string is literal between the
   delimiters, `%`/`_` are literal characters, and `TableType` remains an
-  unaffected value list. The documented resolution for `SQL_ALL_CATALOGS`/
-  `SQL_ALL_SCHEMAS` under `SQL_TRUE` is literal `%` (no enumeration; recorded as
-  `DEF-2026-12-23-sql-attr-metadata-id-all-special-values`), and the sample
-  schema-level enumeration applies only under `SQL_FALSE`. The scenarios are
-  the phase-5 catalog table (`tables_metadata_id_true_*`) — no new capture.
+  unaffected value list. Under `SQL_TRUE`, `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS`
+  are literal `%` (no enumeration); the architect confirmed this resolution on
+  2026-12-24 (evidence in `docs/test-specs/phase-5/sql-attributes.md`), and the
+  sample schema-level enumeration applies only under `SQL_FALSE`. The scenarios
+  are the phase-5 catalog table (`tables_metadata_id_true_*`) — no new capture.
 - The `SQL_ALL_CATALOGS` catalog form is in scope: `sql_tables_all_catalogs`
   calls `("%", "", "", "")` and captures the catalog list. The sample backends'
   schema-level enumeration (below) is a documented divergence, not the

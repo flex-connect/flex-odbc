@@ -1487,9 +1487,10 @@ pub unsafe extern "system" fn SQLParamData(
                         dae.is_reported(),
                         dae.is_supplied(),
                         dae.is_last_parameter(),
+                        dae.is_column_session(),
                     )
                 });
-                if let Some((reported, supplied, is_last)) = flags {
+                if let Some((reported, supplied, is_last, column_session)) = flags {
                     if reported && !supplied {
                         stmt.diags().set(
                             SqlState::FunctionSequenceError,
@@ -1498,7 +1499,9 @@ pub unsafe extern "system" fn SQLParamData(
                         );
                         return SQL_ERROR;
                     }
-                    if reported && supplied && is_last {
+                    // A column session defers its conversion and per-row
+                    // results to the bulk or SQLSetPos completion path.
+                    if reported && supplied && is_last && !column_session {
                         let validation = stmt.with_data_at_execution(|dae| {
                             let wide_decimal = dbc.capabilities().supports_wide_decimal;
                             let reserve =
@@ -1670,6 +1673,63 @@ unsafe fn streamed_param_data(
     }
 }
 
+/// Finish a column data-at-execution session by running the bulk or setpos
+/// operation the session retained.
+fn complete_column_data_at_execution(
+    dbc: &handles::Connection,
+    stmt: &handles::Statement,
+    statement_id: usize,
+    completion: &handles::ColumnDaeCompletion,
+    assembled: &handles::ColumnDaeValues,
+) -> SQLRETURN {
+    match completion {
+        handles::ColumnDaeCompletion::Bulk { operation } => {
+            super::bulk::complete_bulk_operations(stmt, dbc, statement_id, *operation, assembled)
+        }
+        handles::ColumnDaeCompletion::SetPosAdd {
+            row_number,
+            lock_type,
+        } => super::bulk::complete_set_pos_add_alias(
+            stmt,
+            dbc,
+            statement_id,
+            *row_number,
+            *lock_type,
+            assembled,
+        ),
+        handles::ColumnDaeCompletion::SetPosMultirow {
+            operation,
+            position,
+            lock_type,
+        } => super::bulk::complete_set_pos_multirow(
+            stmt,
+            dbc,
+            statement_id,
+            *operation,
+            *position,
+            *lock_type,
+            assembled,
+        ),
+        handles::ColumnDaeCompletion::SetPosUpdate {
+            row_number,
+            index,
+            absolute,
+            lock_type,
+        } => super::fetch::complete_set_pos_update(
+            stmt,
+            dbc,
+            statement_id,
+            super::fetch::SetPosTarget {
+                row_number: *row_number,
+                index: *index,
+                absolute: *absolute,
+                lock_type: *lock_type,
+            },
+            assembled,
+        ),
+    }
+}
+
 /// Assemble the data-at-execution values into the parameter snapshot and run
 /// the statement the session retained.
 fn finish_data_at_execution(
@@ -1678,6 +1738,10 @@ fn finish_data_at_execution(
     statement_id: usize,
     state: &handles::DataAtExecutionState,
 ) -> SQLRETURN {
+    if let handles::DataAtExecutionTarget::Columns(completion) = &state.target {
+        let assembled = state.column_values();
+        return complete_column_data_at_execution(dbc, stmt, statement_id, completion, &assembled);
+    }
     let wide_decimal = dbc.capabilities().supports_wide_decimal;
     let reserve = data_at_execution_reserve(dbc, stmt, statement_id, &state.target);
     let bindings = &state.bindings;
@@ -1733,6 +1797,9 @@ fn finish_data_at_execution(
                 parameter_warning: values.warning,
                 array: Some(&execution),
             }),
+            handles::DataAtExecutionTarget::Columns(_) => {
+                unreachable!("column data-at-execution sessions return above")
+            }
         };
     }
     let assembled = state.assembled_values();
@@ -1774,6 +1841,9 @@ fn finish_data_at_execution(
             parameter_warning: values.warning,
             array: None,
         }),
+        handles::DataAtExecutionTarget::Columns(_) => {
+            unreachable!("column data-at-execution sessions return above")
+        }
     }
 }
 
@@ -1810,6 +1880,8 @@ fn data_at_execution_reserve(
                 row_limit: stmt.attributes().max_rows() as u64,
             }))
         }
+        // A column session never builds an execute request.
+        handles::DataAtExecutionTarget::Columns(_) => 0,
     }
 }
 

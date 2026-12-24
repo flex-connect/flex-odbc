@@ -37,11 +37,12 @@ pub use registry::{
 pub(crate) use registry::{alloc_env_object, env_object, free_environment_object, is_live};
 pub(crate) use statement::AsyncPoll;
 pub use statement::{
-    ColumnFilters, ColumnPrivilegeFilters, DataAtExecutionParameter, DataAtExecutionState,
-    DataAtExecutionTarget, ForeignKeyFilters, ParamDataOutcome, ParamDataStep, PrimaryKeyFilters,
-    ProcedureColumnFilters, ProceduresFilters, RowNumberState, SpecialColumnFilters, Statement,
-    StatisticsFilters, StreamedOrdinal, StreamedParamDataStep, StreamedParameter, StreamedSet,
-    TableFilters, TablePrivilegeFilters, UNKNOWN_ROW_COUNT,
+    ColumnDaeCompletion, ColumnDaeValues, ColumnFilters, ColumnPrivilegeFilters,
+    DataAtExecutionColumn, DataAtExecutionParameter, DataAtExecutionState, DataAtExecutionTarget,
+    ForeignKeyFilters, ParamDataOutcome, ParamDataStep, PrimaryKeyFilters, ProcedureColumnFilters,
+    ProceduresFilters, RowNumberState, SpecialColumnFilters, Statement, StatisticsFilters,
+    StreamedOrdinal, StreamedParamDataStep, StreamedParameter, StreamedSet, TableFilters,
+    TablePrivilegeFilters, UNKNOWN_ROW_COUNT,
 };
 
 use std::sync::{Mutex, MutexGuard};

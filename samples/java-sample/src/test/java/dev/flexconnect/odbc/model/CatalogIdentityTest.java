@@ -11,16 +11,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The sample catalog's identity and filter semantics: {@code flex_odbc_test} is
- * the catalog and {@code dbo} the schema for the table, column, primary-key,
- * and foreign-key catalogs. Each function's filters follow the reference:
- * {@code SQLTables} treats all three names as search patterns, {@code
- * SQLColumns} treats the catalog as a literal and the rest as patterns, and
- * {@code SQLPrimaryKeys}/{@code SQLForeignKeys} treat every name as a literal.
- * A null filter is unconstrained and a zero-length filter matches only the
- * empty name. The one exception is {@code SQLTables}' Power BI schema
- * enumeration: an empty schema together with an empty table under a concrete
- * catalog returns one schema row (flex-powerbi-connector required-changes
- * §4.1), while an empty schema with a null table keeps the literal rule.
+ * the catalog and {@code dbo} the schema for every catalog function. Each
+ * function's filters follow the reference: {@code SQLTables} treats all three
+ * names as search patterns, {@code SQLColumns} treats the catalog as a literal
+ * and the rest as patterns, and {@code SQLPrimaryKeys}/{@code SQLForeignKeys}
+ * treat every name as a literal. A null filter is unconstrained and a
+ * zero-length filter matches only the empty name. The one exception is {@code
+ * SQLTables}' Power BI schema enumeration: an empty schema together with an
+ * empty table under a concrete catalog returns one schema row
+ * (flex-powerbi-connector required-changes §4.1), while an empty schema with a
+ * null table keeps the literal rule.
+ *
+ * <p>{@code SQLStatistics}, {@code SQLSpecialColumns},
+ * {@code SQLTablePrivileges}, and {@code SQLColumnPrivileges} keep their
+ * sample row values (NULL catalog, statistics/special-columns rows without a
+ * schema, privilege rows with the {@code dbo} schema). Under
+ * {@code SQL_ATTR_METADATA_ID = SQL_TRUE} they reconcile with the mock
+ * sidecar: catalog and schema filters are identifiers matched against
+ * {@code flex_odbc_test} and {@code dbo}, while the other name filters use the
+ * same identifier rules. {@code SQL_FALSE} keeps the catalog-less behavior.
  */
 class CatalogIdentityTest {
     private static final String CATALOG = "flex_odbc_test";
@@ -393,6 +402,257 @@ class CatalogIdentityTest {
             new ForeignKeyFilters(null, null, "orders", null, null, "customers")).isEmpty());
         assertTrue(ForeignKeyCatalog.rows(
             new ForeignKeyFilters(CATALOG, SCHEMA, "orders", null, null, "customers"))
+            .isEmpty());
+    }
+
+    // SQLStatistics
+
+    @Test
+    void statisticsTrueMatchesTheReconciledIdentity() {
+        List<DataRow> rows = StatisticsCatalog.rows(
+            new StatisticsFilters("FLEX_ODBC_TEST  ", "DBO  ", "CUSTOMERS  ", 1, 0), true);
+
+        assertEquals(2, rows.size());
+        assertEquals(DataCell.NULL, rows.get(0).cells().get(0));
+        assertEquals(DataCell.NULL, rows.get(0).cells().get(1));
+        assertEquals("customers", text(rows.get(0).cells().get(2)));
+        assertEquals(DataCell.NULL, rows.get(0).cells().get(3));
+        assertEquals(DataCell.integer(0), rows.get(0).cells().get(6));
+        assertEquals(DataCell.integer(6), rows.get(0).cells().get(10));
+        assertEquals(DataCell.integer(1), rows.get(0).cells().get(11));
+        assertEquals(DataCell.integer(0), rows.get(1).cells().get(3));
+        assertEquals("PK_customers", text(rows.get(1).cells().get(5)));
+        assertEquals(DataCell.integer(1), rows.get(1).cells().get(6));
+        assertEquals("customer_id", text(rows.get(1).cells().get(8)));
+        assertEquals("A", text(rows.get(1).cells().get(9)));
+
+        List<DataRow> orders = StatisticsCatalog.rows(
+            new StatisticsFilters(
+                "  \"flex_odbc_test\"  ", "\"dbo\"", "\"orders\"", 0, 0), true);
+        assertEquals(2, orders.size());
+        assertEquals("orders", text(orders.get(0).cells().get(2)));
+        assertEquals("PK_orders", text(orders.get(1).cells().get(5)));
+
+        // A quoted identifier is case-sensitive; wildcards are literal; the
+        // empty identifier matches only the empty name.
+        assertTrue(StatisticsCatalog.rows(
+            new StatisticsFilters(CATALOG, SCHEMA, "\"CUSTOMERS\"", 1, 0), true).isEmpty());
+        assertTrue(StatisticsCatalog.rows(
+            new StatisticsFilters(CATALOG, SCHEMA, "%", 1, 0), true).isEmpty());
+        assertTrue(StatisticsCatalog.rows(
+            new StatisticsFilters(CATALOG, SCHEMA, "customer_", 1, 0), true).isEmpty());
+        assertTrue(StatisticsCatalog.rows(
+            new StatisticsFilters(CATALOG, SCHEMA, "customer_%", 1, 0), true).isEmpty());
+        assertTrue(StatisticsCatalog.rows(
+            new StatisticsFilters("", SCHEMA, "customers", 1, 0), true).isEmpty());
+        assertTrue(StatisticsCatalog.rows(
+            new StatisticsFilters("\"\"", SCHEMA, "customers", 1, 0), true).isEmpty());
+        assertTrue(StatisticsCatalog.rows(
+            new StatisticsFilters(CATALOG, "", "customers", 1, 0), true).isEmpty());
+        assertTrue(StatisticsCatalog.rows(
+            new StatisticsFilters(CATALOG, SCHEMA, "", 1, 0), true).isEmpty());
+        assertTrue(StatisticsCatalog.rows(
+            new StatisticsFilters(null, SCHEMA, "customers", 1, 0), true).isEmpty());
+        assertTrue(StatisticsCatalog.rows(
+            new StatisticsFilters(CATALOG, null, "customers", 1, 0), true).isEmpty());
+        assertTrue(StatisticsCatalog.rows(
+            new StatisticsFilters(CATALOG, SCHEMA, null, 1, 0), true).isEmpty());
+
+        // SQL_FALSE keeps the catalog-less sample.
+        assertEquals(2, StatisticsCatalog.rows(
+            new StatisticsFilters(null, null, "customers", 1, 0), false).size());
+        assertTrue(StatisticsCatalog.rows(
+            new StatisticsFilters(CATALOG, SCHEMA, "customers", 1, 0), false).isEmpty());
+    }
+
+    // SQLSpecialColumns
+
+    @Test
+    void specialColumnsTrueMatchesTheReconciledIdentity() {
+        List<DataRow> rows = SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters("FLEX_ODBC_TEST  ", "DBO  ", "CUSTOMERS  ", 1, 0, 0),
+            true);
+
+        assertEquals(1, rows.size());
+        assertEquals(DataCell.integer(0), rows.get(0).cells().get(0));
+        assertEquals("customer_id", text(rows.get(0).cells().get(1)));
+        assertEquals(DataCell.integer(4), rows.get(0).cells().get(2));
+        assertEquals("INTEGER", text(rows.get(0).cells().get(3)));
+        assertEquals(DataCell.integer(10), rows.get(0).cells().get(4));
+        assertEquals(DataCell.integer(4), rows.get(0).cells().get(5));
+        assertEquals(DataCell.integer(0), rows.get(0).cells().get(6));
+        assertEquals(DataCell.integer(1), rows.get(0).cells().get(7));
+
+        List<DataRow> orders = SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(
+                "  \"flex_odbc_test\"  ", "\"dbo\"", "\"orders\"", 1, 0, 0), true);
+        assertEquals(1, orders.size());
+        assertEquals("order_id", text(orders.get(0).cells().get(1)));
+
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(CATALOG, SCHEMA, "\"CUSTOMERS\"", 1, 0, 0), true)
+            .isEmpty());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(CATALOG, "\"DBO\"", "customers", 1, 0, 0), true)
+            .isEmpty());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(CATALOG, SCHEMA, "%", 1, 0, 0), true).isEmpty());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(CATALOG, SCHEMA, "custom%", 1, 0, 0), true).isEmpty());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(CATALOG, SCHEMA, "customer_", 1, 0, 0), true).isEmpty());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters("", SCHEMA, "customers", 1, 0, 0), true).isEmpty());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters("\"\"", SCHEMA, "customers", 1, 0, 0), true).isEmpty());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(CATALOG, "", "customers", 1, 0, 0), true).isEmpty());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(CATALOG, SCHEMA, "", 1, 0, 0), true).isEmpty());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(null, SCHEMA, "customers", 1, 0, 0), true).isEmpty());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(CATALOG, null, "customers", 1, 0, 0), true).isEmpty());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(CATALOG, SCHEMA, null, 1, 0, 0), true).isEmpty());
+
+        // IdentifierType and Scope still gate the result.
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(CATALOG, SCHEMA, "customers", 2, 0, 0), true).isEmpty());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(CATALOG, SCHEMA, "customers", 1, 1, 0), true).isEmpty());
+
+        // SQL_FALSE keeps the catalog-less sample.
+        assertEquals(1, SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(null, null, "customers", 1, 0, 0), false).size());
+        assertTrue(SpecialColumnsCatalog.rows(
+            new SpecialColumnFilters(CATALOG, SCHEMA, "customers", 1, 0, 0), false).isEmpty());
+    }
+
+    // SQLTablePrivileges
+
+    @Test
+    void tablePrivilegesTrueMatchesTheReconciledIdentity() {
+        List<DataRow> rows = TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters("FLEX_ODBC_TEST  ", "DBO  ", "CUSTOMERS  "), true);
+
+        assertEquals(5, rows.size());
+        assertEquals(DataCell.NULL, rows.get(0).cells().get(0));
+        assertEquals("dbo", text(rows.get(0).cells().get(1)));
+        assertEquals("customers", text(rows.get(0).cells().get(2)));
+        assertEquals("dbo", text(rows.get(0).cells().get(3)));
+        assertEquals("dbo", text(rows.get(0).cells().get(4)));
+        assertEquals("DELETE", text(rows.get(0).cells().get(5)));
+        assertEquals("YES", text(rows.get(0).cells().get(6)));
+        assertEquals("UPDATE", text(rows.get(4).cells().get(5)));
+
+        List<DataRow> orders = TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters(
+                "  \"flex_odbc_test\"  ", "\"dbo\"", "\"orders\""), true);
+        assertEquals(5, orders.size());
+        assertEquals("orders", text(orders.get(0).cells().get(2)));
+        assertEquals("UPDATE", text(orders.get(4).cells().get(5)));
+
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters(CATALOG, SCHEMA, "\"CUSTOMERS\""), true).isEmpty());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters(CATALOG, "\"DBO\"", "customers"), true).isEmpty());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters(CATALOG, SCHEMA, "%"), true).isEmpty());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters(CATALOG, SCHEMA, "c%"), true).isEmpty());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters(CATALOG, SCHEMA, "customer_"), true).isEmpty());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters("", SCHEMA, "customers"), true).isEmpty());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters("\"\"", SCHEMA, "customers"), true).isEmpty());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters(CATALOG, "", "customers"), true).isEmpty());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters(CATALOG, SCHEMA, ""), true).isEmpty());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters(null, SCHEMA, "customers"), true).isEmpty());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters(CATALOG, null, "customers"), true).isEmpty());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters(CATALOG, SCHEMA, null), true).isEmpty());
+
+        // SQL_FALSE keeps the catalog-less sample and its pattern filters.
+        assertEquals(5, TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters(null, "d%", "customer_"), false).size());
+        assertTrue(TablePrivilegesCatalog.rows(
+            new TablePrivilegeFilters(CATALOG, SCHEMA, "customers"), false).isEmpty());
+    }
+
+    // SQLColumnPrivileges
+
+    @Test
+    void columnPrivilegesTrueMatchesTheReconciledIdentity() {
+        List<DataRow> rows = ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(
+                "FLEX_ODBC_TEST  ", "DBO  ", "CUSTOMERS  ", "CUSTOMER_ID  "), true);
+
+        assertEquals(4, rows.size());
+        assertEquals(DataCell.NULL, rows.get(0).cells().get(0));
+        assertEquals("dbo", text(rows.get(0).cells().get(1)));
+        assertEquals("customers", text(rows.get(0).cells().get(2)));
+        assertEquals("customer_id", text(rows.get(0).cells().get(3)));
+        assertEquals("dbo", text(rows.get(0).cells().get(4)));
+        assertEquals("dbo", text(rows.get(0).cells().get(5)));
+        assertEquals("INSERT", text(rows.get(0).cells().get(6)));
+        assertEquals("YES", text(rows.get(0).cells().get(7)));
+        assertEquals("UPDATE", text(rows.get(3).cells().get(6)));
+
+        List<DataRow> active = ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(
+                "  \"flex_odbc_test\"  ", "\"dbo\"", "\"customers\"", "\"active\""), true);
+        assertEquals(4, active.size());
+        assertEquals("active", text(active.get(0).cells().get(3)));
+
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(CATALOG, SCHEMA, "customers", "\"ACTIVE\""), true)
+            .isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(CATALOG, SCHEMA, "\"CUSTOMERS\"", "active"), true)
+            .isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(CATALOG, "\"DBO\"", "customers", "active"), true)
+            .isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(CATALOG, SCHEMA, "%", "active"), true).isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(CATALOG, SCHEMA, "c%", "active"), true).isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(CATALOG, SCHEMA, "customers", "%"), true).isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(CATALOG, SCHEMA, "customers", "customer_%"), true)
+            .isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters("", SCHEMA, "customers", "active"), true).isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters("\"\"", SCHEMA, "customers", "active"), true)
+            .isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(CATALOG, "", "customers", "active"), true).isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(CATALOG, SCHEMA, "", "active"), true).isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(CATALOG, SCHEMA, "customers", ""), true).isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(null, SCHEMA, "customers", "active"), true).isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(CATALOG, null, "customers", "active"), true).isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(CATALOG, SCHEMA, null, "active"), true).isEmpty());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(CATALOG, SCHEMA, "customers", null), true).isEmpty());
+
+        // SQL_FALSE keeps the catalog-less sample and its column pattern.
+        assertEquals(4, ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(null, "dbo", "customers", "name"), false).size());
+        assertTrue(ColumnPrivilegesCatalog.rows(
+            new ColumnPrivilegeFilters(CATALOG, SCHEMA, "customers", "active"), false)
             .isEmpty());
     }
 }
