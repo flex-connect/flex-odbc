@@ -713,6 +713,74 @@ fn native_sql_w_preserves_lone_surrogate() {
     assert_eq!(sidecar.reported(), before, "SQLNativeSqlW sends nothing");
 }
 
+/// `SQLNativeSqlW` returns `SQL_INVALID_HANDLE` for a disconnected-then-freed
+/// DBC and a never-issued token on the direct-FFI path, matching the ANSI form
+/// and sending no sidecar request (the wide DM path crashes on these handles;
+/// the crash is DM-owned).
+#[test]
+fn native_sql_w_invalid_handle_direct_ffi() {
+    let sidecar = config();
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    assert_eq!(
+        disconnect(dbc),
+        SQL_SUCCESS,
+        "disconnect: {}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS, "free DBC");
+    let never_issued = 0xDEAD_BEEF_usize as SQLHDBC;
+    let before = sidecar.reported();
+
+    for handle in [dbc, never_issued] {
+        let mut text = wide("SELECT 1");
+        text.push(0);
+        let mut output = [0xAAAAu16; 64];
+        let mut length: SQLINTEGER = 1234;
+        // SAFETY: the handle is either freed or never issued so the host
+        // rejects it before touching the output; the input is valid and
+        // NUL-terminated and the output buffer and length pointer are valid.
+        let return_code = unsafe {
+            SQLNativeSqlW(
+                handle,
+                text.as_mut_ptr(),
+                NTS,
+                output.as_mut_ptr(),
+                output.len() as SQLINTEGER,
+                &mut length,
+            )
+        };
+        assert_eq!(
+            return_code, SQL_INVALID_HANDLE,
+            "SQLNativeSqlW on {handle:p}"
+        );
+
+        // The ANSI form shares the same handle gate and returns the same code.
+        let mut input = b"SELECT 1\0".to_vec();
+        let mut ansi_output = [0xAAu8; 64];
+        let mut ansi_length: SQLINTEGER = 1234;
+        // SAFETY: same as above; the host rejects the handle before any write.
+        let ansi_code = unsafe {
+            SQLNativeSql(
+                handle,
+                input.as_mut_ptr(),
+                NTS,
+                ansi_output.as_mut_ptr(),
+                ansi_output.len() as SQLINTEGER,
+                &mut ansi_length,
+            )
+        };
+        assert_eq!(ansi_code, SQL_INVALID_HANDLE, "SQLNativeSql on {handle:p}");
+    }
+
+    assert_eq!(
+        sidecar.reported(),
+        before,
+        "invalid handles must send no sidecar request"
+    );
+}
+
 /// Valid non-ASCII `CP_ACP` text decodes once and reaches the mock as UTF-8.
 #[test]
 fn exec_direct_ansi_non_ascii_round_trips() {

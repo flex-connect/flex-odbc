@@ -2110,7 +2110,10 @@ pub unsafe extern "system" fn SQLNativeSql(
 /// round-tripping through UTF-8, so a lone surrogate survives end to end.
 /// `TextLength1` and `BufferLength` are unit counts; `TextLength2Ptr` is
 /// the untruncated unit count of the returned text. Validation order: the
-/// handle (`SQL_INVALID_HANDLE`), the open connection (`08003`), then the
+/// handle (a null, freed, or never-issued DBC token is `SQL_INVALID_HANDLE`
+/// through the shared `DbcCtx::resolve` gate, matching the ANSI form; the
+/// Windows Driver Manager crashes on the wide stale-handle path, a DM-owned
+/// defect), the open connection (`08003`), then the
 /// arguments (null input `HY009`, negative `TextLength1` other than `SQL_NTS`
 /// `HY090`, negative `BufferLength` only when `OutStatementText` is non-null
 /// `HY090`).
