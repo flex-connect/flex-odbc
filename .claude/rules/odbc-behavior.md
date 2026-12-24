@@ -349,10 +349,18 @@ defines no wide form (`SQLSetDescRec`).
   `BufferLength` bytes including the NUL, `StringLengthPtr` is the untruncated
   ANSI byte count, truncation is `SQL_SUCCESS_WITH_INFO`/`01004`, and a null
   `CharacterAttributePtr` writes no text but still sets the length. Derived
-  fields (`TYPE_NAME`, `DISPLAY_SIZE`, `OCTET_LENGTH`, the `SQL_COLUMN_*`
-  aliases, and the informational fields) follow the captured table in
+  fields (`DISPLAY_SIZE`, `OCTET_LENGTH`, the `SQL_COLUMN_*` aliases, and the
+  informational fields) follow the captured table in
   `docs/test-specs/phase-1/sql-col-attribute.md`; BIT is treated as exact
-  numeric. Null output pointers are guarded. The wide form, `SQLColAttributeW`,
+  numeric. The detail fields (`SQL_DESC_TYPE_NAME`, `SQL_DESC_LOCAL_TYPE_NAME`,
+  the base catalog/schema/table/column names, `SQL_DESC_UPDATABLE`,
+  `SQL_DESC_SEARCHABLE`, `SQL_DESC_CASE_SENSITIVE`,
+  `SQL_DESC_AUTO_UNIQUE_VALUE`, `SQL_DESC_FIXED_PREC_SCALE`,
+  `SQL_DESC_UNSIGNED`, `SQL_DESC_NUM_PREC_RADIX`) report the supplied
+  `Column.detail` value when present, else the derived fallback
+  (`docs/test-specs/phase-10/column-detail-metadata.md` Part 3); a present
+  malformed numeric detail value rejects the result with `HY000`. Null output
+  pointers are guarded. The wide form, `SQLColAttributeW`,
   writes `CharacterAttributePtr` as UTF-16LE and counts `BufferLength` and
   `StringLengthPtr` in **bytes** (not `SQLWCHAR` units, unlike
   `SQLDescribeColW`); `BufferLength` must be even, and a negative or odd value
