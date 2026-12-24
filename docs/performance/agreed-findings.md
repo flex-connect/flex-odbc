@@ -301,10 +301,12 @@ scope, and the governing ADR/contract constraint.
   `baseline-mock-release.json`), and passes `-Compare <baseline> -Enforce
   -RequireMatch` to both the `--local` and `--target mock --dll` runs (exit 3
   names a regression, exit 4 a machine-tag mismatch). The job stays
-  non-required. `commit` is ignored in every comparison
-  (`ALWAYS_UNMATCHED_TAG_KEYS`); `--local` stays absolute and matches `cpu`,
-  `os_build`, `logical_cores`, `ram_bytes`, `rustc`, and the workload keys, so
-  a different runner CPU model exits 4 and asks for a refresh. The release
+  non-required. `commit` and `cpu` are ignored in every comparison
+  (`ALWAYS_UNMATCHED_TAG_KEYS`); `--local` stays absolute and matches
+  `os_build`, `logical_cores`, `ram_bytes`, `rustc`, and the workload keys.
+  The first enforced run on `main` (run 51664359145) landed on a different
+  hosted CPU model (`AMD64 Family 25 Model 1` vs `Model 17`) and exited 4, so
+  `cpu` joined `commit` as provenance-only. The release
   baselines are re-captured on the `windows-latest` runner by the
   `perf_release_capture` dispatch job in `.github/workflows/perf-benchmark.yml`
   (the mock baseline is the DLL transport, matching the job) and committed

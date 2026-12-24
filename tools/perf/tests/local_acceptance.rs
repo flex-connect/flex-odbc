@@ -219,7 +219,7 @@ fn local_report_covers_phases() {
 
     // One changed machine-tag field is a reported mismatch, never a gate.
     let mut mismatch = matching.clone();
-    mismatch["machine_tag"]["cpu"] = Value::from("a different cpu");
+    mismatch["machine_tag"]["rustc"] = Value::from("rustc other");
     let mismatch_path = directory.path().join("mismatch.json");
     write_baseline(&mismatch_path, &mismatch);
     let mismatch_out = directory.path().join("mismatch-run.json");
@@ -383,7 +383,7 @@ fn report_carries_workload_and_identity_keys() {
 }
 
 #[test]
-fn commit_mismatch_is_not_a_tag_mismatch() {
+fn commit_and_cpu_mismatch_is_not_a_tag_mismatch() {
     let directory = tempfile::tempdir().expect("a temp directory");
     let (mut baseline, _) = run_local_baseline(directory.path(), "baseline.json");
     baseline["tolerance_percent"] = Value::from(50.0);
@@ -395,6 +395,7 @@ fn commit_mismatch_is_not_a_tag_mismatch() {
         phase["p95_ns"] = Value::from(1.0e12);
     }
     baseline["machine_tag"]["commit"] = Value::from("fedcba9876543210fedcba9876543210fedcba98");
+    baseline["machine_tag"]["cpu"] = Value::from("a different cpu");
     let baseline_path = directory.path().join("commit-mismatch.json");
     write_baseline(&baseline_path, &baseline);
     let out = directory.path().join("mismatch-run.json");
@@ -413,14 +414,14 @@ fn commit_mismatch_is_not_a_tag_mismatch() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "a commit difference does not gate: {}",
+        "a commit or cpu difference does not gate: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(output.stdout.is_empty(), "--out keeps stdout empty");
     let report = read_report(&out);
     assert_eq!(
         report["comparison"]["matched"], true,
-        "commit is ignored in every comparison"
+        "commit and cpu are ignored in every comparison"
     );
     assert_eq!(
         report["comparison"]["phases"]

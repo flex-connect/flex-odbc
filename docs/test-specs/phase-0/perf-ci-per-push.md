@@ -43,14 +43,24 @@ enforces them, still non-required (ADR 0016 §8 Stage 2):
   dispatch) and committed through a reviewed PR. The mock baseline is the DLL
   transport (`-Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile
   release`), matching the job.
-- `commit` is ignored in every comparison (`ALWAYS_UNMATCHED_TAG_KEYS`), so the
-  per-push HEAD does not mismatch the baseline; `--local` stays absolute and
-  matches `cpu`, `os_build`, `logical_cores`, `ram_bytes`, `rustc`, and the
-  workload keys, so a different runner CPU model exits 4 and asks for a
-  refresh. The mock comparison stays normalized by `mock.calibrate.cpu`.
+- `commit` and `cpu` are ignored in every comparison
+  (`ALWAYS_UNMATCHED_TAG_KEYS`), so the per-push HEAD and the hosted pool's
+  mixed CPU models do not mismatch the baseline; `--local` stays absolute and
+  matches `os_build`, `logical_cores`, `ram_bytes`, `rustc`, and the workload
+  keys. The mock comparison stays normalized by `mock.calibrate.cpu`.
 - The job stays non-required; promotion to a required check remains the owner
   decision after 20 consecutive green enforced runs across at least two runner
   images (ADR 0016 §5).
+
+**Revision (Stage 2 follow-up, 2026-12-24).** The first enforced run on `main`
+(run 51664359145) landed on a runner with `AMD64 Family 25 Model 1` while the
+baseline was captured on `AMD64 Family 25 Model 17`, with identical OS build,
+core count, RAM, and rustc; the local step exited 4 on the CPU model alone.
+`cpu` is now ignored in every comparison, like `commit`
+(`ALWAYS_UNMATCHED_TAG_KEYS = ["commit", "cpu"]`), so the hosted pool's mixed
+CPU models do not mismatch the baseline; `--local` still matches `os_build`,
+`logical_cores`, `ram_bytes`, `rustc`, and the workload keys, and the 200%
+default tolerance absorbs the model difference. No workflow change.
 
 ## Scope
 

@@ -129,11 +129,19 @@ the run passes `--require-match`, which the nightly gate does (decision 9).
 Amendment (owner decision, 2026-12-24, Stage 2): `commit` is provenance only
 and is ignored in **every** comparison, absolute and normalized, because the
 git HEAD changes on every push and would otherwise make every per-push run a
-tag mismatch. `cpu`, `dll_sha256`, and `jar_sha256` stay ignored only in a
-normalized comparison. The per-push `--local` comparison remains absolute and
-matches `cpu`, `os_build`, `logical_cores`, `ram_bytes`, `rustc`, and the
-workload keys, so a different runner CPU model is a tag mismatch (exit 4) that
-asks for a baseline refresh rather than a silent comparison across machines.
+tag mismatch. `dll_sha256` and `jar_sha256` stay ignored only in a normalized
+comparison. The per-push `--local` comparison remains absolute and matches
+`os_build`, `logical_cores`, `ram_bytes`, `rustc`, and the workload keys.
+
+Amendment (owner decision, 2026-12-24, after the first enforced run on `main`):
+`cpu` is also provenance only and is ignored in **every** comparison. The
+first enforced run on `main` (run 51664359145) landed on a runner with
+`AMD64 Family 25 Model 1` while the baseline was captured on `AMD64 Family 25
+Model 17`, with identical OS build, core count, RAM, and rustc; the absolute
+`--local` comparison exited 4 on the CPU model alone. The hosted
+`windows-latest` pool mixes CPU models (decision 9), so an absolute CPU match
+cannot hold for the per-push job either. The 200% default tolerance absorbs
+the model difference; the run's only gated phase (`local.info`) was +34%.
 
 Checked-in baselines are machine-tagged. The direct-DLL numbers gate. The
 nightly Driver Manager numbers gate against their own machine-tagged baselines
