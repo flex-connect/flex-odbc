@@ -431,7 +431,8 @@ From ADR 0009 §9:
   path is frozen in ADR 0009 decision 6 and `auth-refresh-wire.md`; the lane-1
   tasks `8-oauth-refresh-wire` and `8-oauth-refresh-samples` implement it.
 - JWT bearer grant, token exchange, DPoP/token binding, and OAuth2 over
-  mutual TLS to the data source. The device authorization grant contract is
+  mutual TLS to the data source are explicitly not supported and won't be done
+  (owner decision 2026-12-24). The device authorization grant contract is
   frozen in `oauth-device-code.md` and is implemented by the follow-up
   `8-oauth-device-code`.
 - Certificate-based data-source authentication (ADR 0011 accepted 2026-12-11;

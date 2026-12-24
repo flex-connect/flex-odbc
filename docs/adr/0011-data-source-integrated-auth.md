@@ -582,5 +582,8 @@ establishment is `08001`.
   seeded from the same CSVs; none runs real SSPI. They accept and route
   `IntegratedAuth`. A real data-source backend owns the SSPI exchange.
   The mock scripts the exchange outcomes, so the default gate stays hermetic.
+  The owner decision of 2026-12-24 keeps the samples accept-and-route only
+  (won't-do / by design): the host contract is verified against the mock
+  sidecar, and the samples' own tests cover accepting and recording the marker.
 - ADR 0008 and the gRPC transport are unchanged; this ADR does not add
   certificate-store support to the host→sidecar transport.
