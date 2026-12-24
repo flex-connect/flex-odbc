@@ -239,6 +239,12 @@ values replaced by `***` (`PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken`,
 `OAuth2RefreshToken`, `AccessToken`, `ApiKey`, `CertificatePassword`). For the
 default string this is `DSN=mock;UID=user;PWD=***;`.
 
+Phase-10 update (`mock-default-auth-material`): the default mock mode now
+advertises `supports_auth_material`, so the host sends structured Basic material
+and the wire connection string omits `PWD`; the default report line is
+`DSN=mock;UID=user;` (followed by `auth basic`). The phase-10 spec
+`docs/test-specs/phase-10/mock-default-auth-material.md` supersedes this line.
+
 Configured strings are threaded through the lifecycle, replay, query, and
 parameter tiers on both the in-process CSV and `--sidecar` paths:
 
@@ -370,7 +376,7 @@ variables before applying their own.
 | `lifecycle_mock_gate_switches_between_mock_and_real_driver_modes` | `run_ok_path` passes with `mock:true` and the default string; passes with `mock:true`, a custom string, and `report:true` (the redacted custom line appears); passes with `mock:false` and a custom string; passes with `mock:false` and `connect-success-with-info`; passes with `mock:false`, a registered `UserDsnFixture` DSN, and configured UID/PWD; passes with `mock:false` and no DSN (SQLConnect skipped); panics (caught) with `mock:true` and the DSN-resolved string, proving the exact-echo gate. |
 | `cli_connection_strings_and_user_dsn_end_to_end` | With `MOCK_SIDECAR_REPORT` set: `--connection-string` and `--queries-connection-string` reach the lifecycle (at least two redacted lines) and query tier; `--connection-string` + `--dsn-key` + `--user-dsn` with a copied mock binary under another name runs real-driver mode, passes, and the report shows the resolved DSN values with `PWD` redacted; the same invocation with the bundled mock command runs mock mode and fails the exact echo (lifecycle failed, non-zero exit); `--replay-connection-string` reaches the replay tier in a selected scenario. No password appears in stdout, stderr, or the report. |
 | `cli_connection_precedence_merges_environment_and_flags` | Base and queries env vars are merged with CLI flags: `--connection-string` overrides the base env var, a queries env var overrides the base (lifecycle uses the base CLI string, query uses the env string), and a queries CLI flag overrides the queries env var; `--lifecycle-connection-string` is accepted and used by the lifecycle in a non-DM run. |
-| `cli_defaults_unchanged_with_no_new_flags` | A run with no new flags behaves as before on the in-process CSV path and against the bundled mock: lifecycle and query summaries pass, the report carries the default `DSN=mock;UID=user;PWD=***;` lines and `DSN=queries;`, and non-selected tier env vars are ignored without error. |
+| `cli_defaults_unchanged_with_no_new_flags` | A run with no new flags behaves as before on the in-process CSV path and against the bundled mock: lifecycle and query summaries pass, the report carries the default `DSN=mock;UID=user;` lines (phase-10: the wire string omits `PWD`) and `DSN=queries;`, and non-selected tier env vars are ignored without error. |
 
 ## Expected outcomes
 
