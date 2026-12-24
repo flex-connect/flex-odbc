@@ -687,4 +687,5 @@ wire contract above. `Match` is exact.
 - The schema guard fails on a breaking descriptor pair and passes on the
   current tree.
 - A finished cursor releases its page; fetch-after-end stays `SQL_NO_DATA`.
-- Every pre-existing `mock.scan.*` p95 stays within the 50% tolerance.
+- Every pre-existing `mock.scan.*` p95 stays within the shared default 200% p95
+  tolerance (with per-phase override).

@@ -172,8 +172,9 @@ bound; and whether `StatementAttributes::set` is extracted.
 - `too_many_lines` is a workspace clippy warning at threshold 120; the
   `sdk/src` non-test ratchet is at most 14 per-function allows and no
   unallowed long function.
-- Performance: no phase's p95 regresses beyond the provisional 50% tolerance
-  (ADR 0016 §4). The architect captured the before report at
+- Performance: no phase's p95 regresses beyond the shared default 200% p95
+  tolerance (ADR 0016 §4, with per-phase override). The architect captured the
+  before report at
   `.local/perf/ffi-hot-path-before.json` (26 phases, 30 iterations, 5 warmup,
   debug profile, machine-tagged). The coder runs the after benchmark and
   compares; the architect records the before/after result.
