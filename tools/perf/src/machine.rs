@@ -335,6 +335,44 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::expect_used)]
+    fn artifact_digest_missing_file_errors() {
+        let directory = tempfile::tempdir().expect("a temp directory");
+        let missing = directory.path().join("does-not-exist.dll");
+        assert!(!missing.exists());
+
+        let mut dll_tag = detect(30, 5, 1_000_000, 4, "none");
+        let dll_error = apply_artifact_identity(
+            &mut dll_tag,
+            &TransportChoice::Dll(missing.clone()),
+            None,
+            None,
+        )
+        .expect_err("a missing DLL path is an error");
+        assert!(dll_error.contains(&missing.display().to_string()));
+        assert!(dll_error.contains("failed to read"));
+        assert!(dll_error.contains("for hashing"));
+
+        let mut dm_tag = detect(30, 5, 1_000_000, 4, "none");
+        let dm_error = apply_artifact_identity(
+            &mut dm_tag,
+            &TransportChoice::Dm,
+            None,
+            Some(missing.as_path()),
+        )
+        .expect_err("a missing DM path is an error");
+        assert!(dm_error.contains(&missing.display().to_string()));
+        assert!(dm_error.contains("failed to read"));
+        assert!(dm_error.contains("for hashing"));
+
+        let mut library_tag = detect(30, 5, 1_000_000, 4, "none");
+        apply_artifact_identity(&mut library_tag, &TransportChoice::Library, None, None)
+            .expect("the library identity succeeds");
+        assert_eq!(library_tag.dll_sha256, None);
+        assert_eq!(library_tag.jar_sha256, None);
+    }
+
+    #[test]
     fn commit_resolution() {
         assert_eq!(
             resolve_commit(Some("abc123"), || Some("def456".to_owned())),

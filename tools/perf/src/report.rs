@@ -257,12 +257,12 @@ const UNMATCHED_TAG_KEYS: [&str; 1] = ["cpu"];
 
 /// Compare the current run against a validated baseline.
 ///
-/// `matched` is true only when every key the baseline tag records equals the
-/// current tag's value, and every optional key the current tag records
-/// (`target`, `transport`, `sidecar`, `dm_version`, `driver_registered`) is
-/// present and equal in the baseline tag. A mismatch produces no phase entries
-/// and never gates; `calibrator` is then the first candidate (absent when the
-/// preference list is empty).
+/// `matched` is true only on symmetric tag equality: every key on either side
+/// must be present and equal on both sides, except that the
+/// [`UNMATCHED_TAG_KEYS`] (`cpu`) are ignored when the comparison is
+/// normalized. A mismatch produces no phase entries and never gates;
+/// `calibrator` is then the first candidate (absent when the preference list is
+/// empty).
 ///
 /// `calibrators` is the preference list of calibrator phase names. The first
 /// name present in both the run and the baseline is chosen and recorded as
@@ -272,7 +272,9 @@ const UNMATCHED_TAG_KEYS: [&str; 1] = ["cpu"];
 /// calibrator phase itself is the scale and is not compared, and the CPU model
 /// joins the [`UNMATCHED_TAG_KEYS`] set because the ratio already accounts for
 /// it. An empty preference list is an absolute comparison: no calibrator, a
-/// scale of `1.0`, and the CPU model must match. When no candidate is present
+/// scale of `1.0`, and the CPU model must match. Every phase on either side,
+/// other than the chosen calibrator, must be present on both sides; a phase
+/// missing from either side is a runtime error. When no candidate is present
 /// in both sides it is a runtime failure naming the side lacking one.
 pub fn compare(
     current: &MachineTag,
