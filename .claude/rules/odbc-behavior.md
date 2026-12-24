@@ -276,9 +276,8 @@ defines no wide form (`SQLSetDescRec`).
   `SQL_ROW_UPDATED`; `SQL_DELETE` `SQL_ROW_DELETED`; failure
   `SQL_ROW_ERROR`); a REFRESH reply installs its one-row `Page` and makes it
   the current row, and UPDATE/DELETE reply `affected_rows = 1`. Every operation
-  positions the cursor on `RowNumber` (ADR 0010 decision 13); UPDATE/DELETE
-  positioning is currently open in `docs/deferred/open.md`
-  (`DEF-2026-12-20-sqlsetpos-update-delete-do-not-position-the-row`). A
+  positions the cursor on `RowNumber` (ADR 0010 decision 13), and UPDATE
+  refreshes the buffered row from the updated rowset element. A
   sidecar rejection is mapped through the reply, an unexpected reply is
   `HY000`, and a transport failure is `08S01` with the sidecar shut down.
 - Bookmarks are supported on a static (scrollable) cursor only, gated by the

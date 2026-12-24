@@ -33,11 +33,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: an operator edit to `.claude/rules/wire-protocol.md` moving `SQLDescribeParam` from the `SQL_ATTR_QUERY_TIMEOUT` group to the `SQL_ATTR_CONNECTION_TIMEOUT` group in the data-dispatch deadline bullet; the lane cannot write `.claude/`. Draft: `docs/agent-changes/describe-param-timeout-wire-rule.md`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-describe-param-timeout-wire-rule`
 
-### DEF-2026-12-22-claude-rules-odbc-behavior-sqlsetpos-positioning — `.claude/rules/odbc-behavior.md` `SQLSetPos` bullet still says UPDATE/DELETE positioning is open — open
-- Function: docs
-- Needed: an operator edit to `.claude/rules/odbc-behavior.md` replacing the `SQLSetPos` bullet's open-positioning fragment with the implemented behavior (every operation positions on `RowNumber`; UPDATE refreshes the buffered row from the updated rowset element); the lane cannot write `.claude/`. Draft: `docs/agent-changes/sqlsetpos-positioning-rule.md`.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-22-claude-rules-odbc-behavior-sqlsetpos-positioning`
-
 ### DEF-2026-12-21-longvarchar-200kb-capture-uses-text-type — 200 KB LONGVARCHAR query case captures SQL Server `text`/`varchar(max)` spellings — open
 - Function: cross-cutting
 - Needed: none while every sidecar backend accepts `varchar(max)`/`text`; if a backend rejects them, capture from a fixture table with a `text` column or drop the case to `SQL_VARCHAR` and revisit the cross-impl row.
