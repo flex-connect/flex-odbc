@@ -142,11 +142,15 @@ impl LaunchMaterial {
         params
             .subject_alt_names
             .push(rcgen::SanType::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST)));
-        let signing_key = rcgen::KeyPair::generate().map_err(|error| {
-            launch_material_error(format!(
-                "the server certificate key could not be generated: {error}"
-            ))
-        })?;
+        // Pin the algorithm: rcgen's `generate()` default changed from P-256 to
+        // P-384 in 0.14.12, and the leaf's signature algorithm is part of the
+        // launch material contract.
+        let signing_key =
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(|error| {
+                launch_material_error(format!(
+                    "the server certificate key could not be generated: {error}"
+                ))
+            })?;
         let cert = params.self_signed(&signing_key).map_err(|error| {
             launch_material_error(format!(
                 "the server certificate could not be generated: {error}"
