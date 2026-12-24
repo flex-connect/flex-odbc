@@ -128,11 +128,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: none for the host. The DM tier accepts `01004` or no record and prints a `NOTE`…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-the-dm-posts-no-01004-for-a-truncated-sq`
 
-### DEF-2026-12-07-vendor-oauth2-presets-are-not-built-into — Vendor OAuth2 presets are not built int… — open
-- Function: security
-- Needed: add vendor presets only if a sidecar cannot supply the metadata; they are non-s…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-07-vendor-oauth2-presets-are-not-built-into`
-
 ### DEF-2026-12-07-oauth2-grants-beyond-code-pkce-client-cr — OAuth2 grants beyond code+PKCE, client … — open
 - Function: security
 - Needed: a later ADR per remaining grant if a target data source requires it.
