@@ -698,26 +698,27 @@ scope, and the governing ADR/contract constraint.
   it under the same lock and filter order as `bound_columns()`, `FetchPlan`
   takes it in `new` (`fetch.rs:59`) and restores it from `Drop`
   (`fetch.rs:113`) on every return path including errors. The measured
-  three-run accepted set (`target/perf/p13-release-{4,5,6}.json`, release
+  three-run accepted set (`target/perf/p13-release-{7,8,9}.json`, release
   profile, library transport, iterations 30, warmup 5, scan_rows 1,000,000,
-  environments 4) records `mock.scan.bindcol.call` p95 **3,700 / 3,800 /
-  3,700 ns** (median **3,700 ns**, spread **1.03×**, bound **≤ 4,320 ns**)
-  and p50 **1,700 / 1,700 / 1,700 ns**, against the release baseline p95
-  4,800 ns / p50 2,100 ns at `0ec007dc` and the P10 original p95 3,200 ns at
-  `11fe615e`; the phase keeps 1,000,000 samples and
-  `p50(bindcol.page100)/100` is 1,642 / 1,641 / 1,647 ns, within 20 % of the
-  1,700 ns call p50. Machine tag: windows build 26300, x86_64, AMD64 Family 25
-  Model 117 Stepping 2, 16 logical cores, 51,307,216,896 bytes RAM,
-  `rustc 1.100.1 (20ddd0171 2026-11-25)`, commit
-  `cb0e94d53938a88edf5c9bc12f0a1bf8be211c01` (the fixture commit under the
-  implementation tree; the runner records the implementation commit on top).
-  Pinned by the new white-box unit test
+  environments 4, implementation commit `a68fcc37`) records
+  `mock.scan.bindcol.call` p95 **3,800 / 3,800 / 3,800 ns** (median
+  **3,800 ns**, spread **1.00×**, bound **≤ 4,320 ns**) and p50 **1,700 /
+  1,700 / 1,700 ns**, against the release baseline p95 4,800 ns / p50 2,100 ns
+  at `0ec007dc` and the P10 original p95 3,200 ns at `11fe615e`; the phase
+  keeps 1,000,000 samples and `p50(bindcol.page100)/100` is 1,753 / 1,647 /
+  1,728 ns, within 20 % of the 1,700 ns call p50. Machine tag: windows build
+  26300, x86_64, AMD64 Family 25 Model 117 Stepping 2, 16 logical cores,
+  51,307,216,896 bytes RAM, `rustc 1.100.1 (20ddd0171 2026-11-25)`, commit
+  `a68fcc3781d978591a46e753637a4c50c1857ac4` (every report's
+  `machine_tag.commit`). Pinned by the new white-box unit test
   `a_bound_fetch_reuses_the_binding_buffer` (`sdk/src/odbc/ffi/statement/mod.rs:1486`),
-  which snapshots the binding buffer's capacity and address across two fetches,
-  a failed fetch, and a later fetch. The earlier consecutive set
-  (`target/perf/p13-release-{1,2,3}.json`) measured p95 3,800 / 4,500 /
-  3,800 ns (median 3,800 ns, spread 1.18×; the 4,500 ns run missed the 1.1×
-  spread bound), so the consecutive rerun 4-6 is the accepted set.
+  which snapshots the binding buffer's capacity and address after two fetches,
+  a failed fetch, and a later fetch and asserts the capacity is non-zero. The
+  earlier consecutive set (`target/perf/p13-release-{1,2,3}.json`) measured p95
+  3,800 / 3,900 / 4,800 ns (median 3,900 ns, spread 1.26×; the 4,800 ns run
+  missed the 1.1× spread bound), and its consecutive rerun 4-6 measured 3,800 /
+  4,600 / 3,800 ns (median 3,800 ns, spread 1.21×; the 4,600 ns run missed
+  the bound), so the consecutive rerun 7-9 is the accepted set.
 
 ### P14 — ADR 0016 names a mode the CLI cannot express (low)
 

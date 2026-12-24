@@ -1549,6 +1549,10 @@ mod tests {
             SQL_SUCCESS
         );
         let first = statement.fetch_bindings_snapshot();
+        assert!(
+            first.0 > 0,
+            "the bound-column buffer is restored to the statement"
+        );
         // SAFETY: as above.
         assert_eq!(
             unsafe { SQLFetch(handles::to_handle(stmt.get())) },
@@ -1566,6 +1570,7 @@ mod tests {
             SQL_ERROR
         );
         let failed = statement.fetch_bindings_snapshot();
+        assert!(failed.0 > 0, "the bound-column buffer survives an error");
         assert_eq!(first.0, failed.0, "the binding capacity survives an error");
         assert_eq!(first.1, failed.1, "the binding buffer survives an error");
 
