@@ -13,11 +13,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: an operator edit to `.claude/rules/odbc-behavior.md` (`SQLExecDirect`/`SQLExecute` bullets) and `.claude/rules/wire-protocol.md` (parameter sentence) for the host-local fewer-bound-than-markers `07002` pre-check (marker scan with `ScanRules`, all distinct APD parameter numbers including data-at-execution and output-only bindings, no request on mismatch, sidecar retains ordering/greater-than/per-parameter-number checks); the lane cannot write `.claude/`. Draft: `docs/agent-changes/host-local-07002-rule.md`.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-24-claude-rules-odbc-behavior-host-local-07002`
 
-### DEF-2026-12-24-perf-tolerance-docs-stale — other perf specs and ADR 0016 still state the old 50%/30% p95 tolerance — open
-- Function: docs
-- Needed: refresh the stale tolerance statements outside `perf-local.md`/`perf-mock.md`: `docs/test-specs/phase-0/java-sidecar-perf-target.md` (50% provisional tolerance, default 50.0), `docs/test-specs/phase-0/perf-dm-nightly.md` (default 50.0), and ADR 0016 §4/§8 (30%); the shared contract in `docs/test-specs/phase-0/perf-local.md` now sets the default to 200% with a per-phase override.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-24-perf-tolerance-docs-stale`
-
 ### DEF-2026-12-24-claude-rules-odbc-behavior-data-at-execution — `.claude/rules/odbc-behavior.md` still says `SQLSetPos` data-at-execution is `HYC00` and omits the `SQLSetEnvAttr` phase gate — open
 - Function: docs
 - Needed: an operator edit to `.claude/rules/odbc-behavior.md` for the column data-at-execution flow in `SQLSetPos`/`SQLBulkOperations` (`SQL_NEED_DATA`, `SQLParamData` bound-address tokens, `SQLPutData` chunks, final `SQLParamData` performing the operation) and the environment-wide `SQLSetEnvAttr` `HY010` gate during the streamed-output and `SQL_NEED_DATA` phases; the lane cannot write `.claude/`. Draft: `docs/agent-changes/bulk-operations-behavior-rule.md`.
