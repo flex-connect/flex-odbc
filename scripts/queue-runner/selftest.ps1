@@ -1206,6 +1206,32 @@ function Invoke-RepairSelfTests {
         Assert-RpTrue (-not [bool]$fetchFail.Conflict) 'replay-merge-check' 'a failed fetch is not a conflict'
         Assert-RpTrue ([string]$fetchFail.Message) 'replay-merge-check' 'a failed fetch reports a message'
 
+        # A stale origin/main ref must not be verified against when the refresh
+        # fails: break the remote after fetching so origin/main still resolves.
+        $staleRemote = Join-Path $temp 'stale-origin.git'
+        $staleRepo = Join-Path $temp 'stale-origin'
+        & git init --bare --quiet $staleRemote
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git init --bare stale-origin failed'
+        & git init --quiet $staleRepo
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git init stale-origin failed'
+        & git -C $staleRepo config user.name test
+        & git -C $staleRepo config user.email test@example.com
+        & git -C $staleRepo symbolic-ref HEAD refs/heads/main
+        New-RpCommit $staleRepo 'a.txt' 'a' 'stale origin init'
+        & git -C $staleRepo remote add origin $staleRemote
+        & git -C $staleRepo push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git push stale origin main failed'
+        & git -C $staleRepo fetch --quiet origin
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'replay-merge-check' 'git fetch stale origin failed'
+        Assert-RpTrue ([bool]((& git -C $staleRepo rev-parse --verify --quiet origin/main 2>$null) | Select-Object -First 1)) 'replay-merge-check' 'the stale origin/main ref exists'
+        & git -C $staleRepo checkout -q -b fix/stale-fetch
+        & git -C $staleRepo remote set-url origin (Join-Path $temp 'missing-origin.git')
+        $script:RepoRoot = $staleRepo
+        $staleFail = Get-ReplayMergeCheck 'fix/stale-fetch'
+        Assert-RpTrue (-not [bool]$staleFail.Ok) 'replay-merge-check' 'a stale-ref fetch failure is not Ok'
+        Assert-RpTrue (-not [bool]$staleFail.Conflict) 'replay-merge-check' 'a stale-ref fetch failure is not a conflict'
+        Assert-RpTrue ([string]$staleFail.Message -match 'fetch|refresh') 'replay-merge-check' ("a stale-ref fetch failure reports a fetch-failure message (message: {0})" -f $staleFail.Message)
+
         $noMainRemote = Join-Path $temp 'no-main.git'
         $noMainRepo = Join-Path $temp 'no-main'
         & git init --bare --quiet $noMainRemote
