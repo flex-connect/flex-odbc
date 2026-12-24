@@ -945,9 +945,10 @@ fn parameter_array_processed_count_is_the_error_set_on_a_partial_array() {
 
 #[test]
 fn parameter_array_processed_count_is_zero_on_a_pre_execution_error() {
-    // A 07002 marker-count mismatch: processed count 0, no status entries.
+    // A 07002 marker-count mismatch: host-local before any request, processed
+    // count 0, no status entries.
     {
-        let _config = SidecarConfig::new(std::path::Path::new(env!(
+        let config = SidecarConfig::new(std::path::Path::new(env!(
             "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
         )));
         let (env, dbc, stmt) = statement_with_env();
@@ -963,6 +964,7 @@ fn parameter_array_processed_count_is_zero_on_a_pre_execution_error() {
         let mut processed: SQLULEN = 99;
         assert_eq!(set_processed(stmt, &mut processed), SQL_SUCCESS);
 
+        let before = config.reported();
         let mut query = b"select name from customers where customer_id = ? and name = ?\0".to_vec();
         assert_eq!(
             exec_direct(stmt, Some(query.as_mut_slice()), NTS),
@@ -973,6 +975,11 @@ fn parameter_array_processed_count_is_zero_on_a_pre_execution_error() {
         assert_eq!(
             statuses, [99; 3],
             "no status entries on a pre-execution error"
+        );
+        assert_eq!(
+            config.reported(),
+            before,
+            "the host-local 07002 check must send no request"
         );
         free_statement(env, dbc, stmt);
     }
@@ -1169,6 +1176,7 @@ fn parameter_array_marker_count_mismatch_is_07002_per_parameter_number() {
     assert_eq!(set_processed(stmt, &mut processed), SQL_SUCCESS);
 
     let mut query = b"select name from customers where customer_id = ? and name = ?\0".to_vec();
+    let before = config.reported();
     assert_eq!(
         exec_direct(stmt, Some(query.as_mut_slice()), NTS),
         SQL_ERROR
@@ -1176,9 +1184,10 @@ fn parameter_array_marker_count_mismatch_is_07002_per_parameter_number() {
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "07002", "marker count mismatch");
     assert_eq!(processed, 0);
     assert_eq!(statuses, [99; 3], "no status entries");
-    assert!(
-        !config.reported().contains("parameter_array"),
-        "the mock rejects before reporting a set: {}",
+    assert_eq!(
+        config.reported(),
+        before,
+        "the host-local 07002 check must send no request: {}",
         config.reported()
     );
     free_statement(env, dbc, stmt);
