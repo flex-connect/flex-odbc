@@ -153,6 +153,19 @@ try {
         Write-StageTiming 'backlog' $backlogTimer
     }
 
+    # The cumulative backlog audit ledger must keep every prior id and agree
+    # with the deferred log and queue. This runs for docs-only changes too.
+    $backlogAuditTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        Write-Host "Checking backlog audit ledger..." -ForegroundColor Cyan
+        & (Join-Path $PSScriptRoot 'check-backlog-audit.ps1') -BaselineRef $mergeBase
+        if ($LASTEXITCODE -ne 0) {
+            throw "backlog audit ledger check failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Write-StageTiming 'backlog-audit' $backlogAuditTimer
+    }
+
     # The docs export surface, secret scan, and Rust line budget run for
     # docs-only changes too, because the docs and scripts are the change.
     $docsExportTimer = [System.Diagnostics.Stopwatch]::StartNew()

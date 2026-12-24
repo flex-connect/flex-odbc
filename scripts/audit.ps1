@@ -4,8 +4,8 @@ Run one flex-odbc audit with a cumulative-ledger guard.
 
 .DESCRIPTION
 Starts one `claude -p` process that invokes the document-audit,
-architecture-audit, security-audit, workflow-audit, memory-audit, or
-performance-audit skill. Before the run it snapshots the tracked deliverable;
+architecture-audit, security-audit, workflow-audit, memory-audit,
+performance-audit, or backlog-audit skill. Before the run it snapshots the tracked deliverable;
 after the run it verifies with `scripts/check-audit-deliverable.ps1` that every
 prior finding ID is still present. On a timeout, a nonzero exit, or a lost
 finding, it restores the snapshot and fails, so a repeated or scheduled run
@@ -33,6 +33,12 @@ read-only for tracked files except the cumulative ledger; the only other writes
 are report-only benchmark artifacts under `.local/perf/`. Accepted bounded code
 findings are queued with their measurement contract; tooling-only, baseline,
 protocol/ADR, and `.claude/` findings are not queued.
+`backlog` delegates to `scripts/backlog-audit.ps1`: it runs the deterministic
+backlog scan, then the backlog-audit skill, and updates
+`docs/deferred/backlog-audit.md` with a verdict, Priority, Effort, and evidence
+for every open item. It runs in the dedicated audit worktree when the current
+checkout is the primary checkout or on `main`; `-Queue`/`-NoQueue` do not apply
+because the audit is add-only for the queue.
 
 .PARAMETER Queue
 The default: accepted code findings are added with
@@ -56,11 +62,13 @@ audit runs, and no document, log, snapshot, or queue changes.
 .\scripts\audit.ps1 -Kind memory -WhatIf
 .\scripts\audit.ps1 -Kind performance -TimeoutMinutes 180
 .\scripts\audit.ps1 -Kind performance -WhatIf
+.\scripts\audit.ps1 -Kind backlog
+.\scripts\audit.ps1 -Kind backlog -WhatIf
 .\scripts\audit.ps1 -Kind document -WhatIf
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateSet('document', 'architecture', 'security', 'workflow', 'memory', 'performance')][string]$Kind = 'document',
+    [ValidateSet('document', 'architecture', 'security', 'workflow', 'memory', 'performance', 'backlog')][string]$Kind = 'document',
     [string]$ClaudePath = '',
     [int]$TimeoutMinutes = 120,
     [switch]$Queue,
@@ -81,6 +89,15 @@ $auditTimeoutMinutes = if ($Kind -eq 'performance' -and -not $PSBoundParameters.
     $TimeoutMinutes
 }
 $auditQueue = -not [bool]$NoQueue
+
+if ($Kind -eq 'backlog') {
+    $forward = @{}
+    if ($ClaudePath) { $forward.ClaudePath = $ClaudePath }
+    if ($PSBoundParameters.ContainsKey('TimeoutMinutes')) { $forward.TimeoutMinutes = $TimeoutMinutes }
+    if ($WhatIfPreference) { $forward.WhatIf = $true }
+    & (Join-Path $PSScriptRoot 'backlog-audit.ps1') @forward
+    exit $LASTEXITCODE
+}
 
 # The runner's entrypoint does not run when the file is dot-sourced. Its
 # functions are the shared process/logging helpers.

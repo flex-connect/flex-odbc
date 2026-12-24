@@ -326,7 +326,7 @@
       </div>
       <div class="top-actions">
         <span id="live" class="live"><span class="live-dot"></span><span id="live-text">Connecting…</span></span>
-        <button id="consolidate-btn" class="btn" type="button" title="Scan the backlog and ask the queue proposer for a consolidation proposal (proposal only)">Consolidate</button>
+        <button id="groom-btn" class="btn" type="button" title="Run the backlog audit on demand: deterministic scan, then cartographer and evaluator">Groom</button>
         <button id="refresh-btn" class="btn" type="button">Refresh</button>
         <button id="theme-btn" class="btn" type="button" aria-label="Toggle color theme">Dark</button>
       </div>
@@ -422,13 +422,13 @@
   </details>
 
   <details class="help card">
-    <summary>Consolidate</summary>
+    <summary>Groom</summary>
     <div class="help-body">
-      <div>Deferred items are linked to queue tasks deterministically: a <code>- Task: &lt;id&gt;</code> field on the DEF entry, a DEF id named in a task's goal/notes/title, or a conservative id-token match. A deferred item linked to an open or claimed task is <strong>covered</strong>; one linked only to done tasks is <strong>stale</strong> (needs cleanup). Covered and stale items are hidden from the default view and the “Open items” count; tick <strong>Show covered/stale</strong> to include them.</div>
+      <div>Deferred items are linked to queue tasks deterministically: a <code>- Task: &lt;id&gt;</code> field on the DEF entry, a DEF id named in a task's goal/notes/title, a task's <code>closes</code> array, or a conservative id-token match. A deferred item linked to an open or claimed task is <strong>covered</strong>; one linked only to done tasks is <strong>stale</strong> (needs cleanup). Covered and stale items are hidden from the default view and the “Open items” count; tick <strong>Show covered/stale</strong> to include them.</div>
       <ul>
-        <li><strong>Consolidate</strong> first runs the local reconciliation scan (no LLM, no mutation) and writes <code>.local/queue/backlog-scan.json</code>, then runs <code>scripts/backlog-consolidate.ps1</code>, which asks the queue proposer agent for a consolidation proposal.</li>
-        <li>It writes a proposal under <code>.local/queue/proposals/</code> and a report under <code>.local/queue/consolidate-reports/</code>, and never edits the queue or <code>docs/</code>; apply the queue part with <code>scripts/queue-control.ps1 -ApplyProposal</code>.</li>
-        <li><code>scripts/check-backlog.ps1</code> enforces the same rules in the gate and CI.</li>
+        <li><strong>Groom</strong> first runs the local reconciliation scan (no LLM, no mutation) and writes <code>.local/queue/backlog-scan.json</code>, then runs <code>scripts/backlog-audit.ps1</code> on demand: the backlog cartographer and evaluator compare the deferred log, archive, roadmap, and queue against the current code, design, and git history, and update <code>docs/deferred/backlog-audit.md</code>.</li>
+        <li>The audit is cumulative: it keeps prior verdicts and evidence, re-verifies them, and records Priority and Effort for every open item. It never edits the queue; accepted code findings are queued separately with <code>scripts/queue-control.ps1 -AddTask</code>.</li>
+        <li><code>scripts/check-backlog.ps1</code> and <code>scripts/check-backlog-audit.ps1</code> enforce the ledger and audit invariants in the gate and CI.</li>
       </ul>
     </div>
   </details>
@@ -1538,15 +1538,15 @@
     renderLive();
   }
 
-  // ---------------------------------------------------------------- render: consolidate
+  // ---------------------------------------------------------------- render: groom
   function renderGroomStatus() {
     const el = document.getElementById('groom-status');
     const g = state.groom;
-    const st = g.status && g.status.consolidate;
+    const st = g.status && g.status.audit;
     const running = !!(st && st.running);
-    const btn = document.getElementById('consolidate-btn');
+    const btn = document.getElementById('groom-btn');
     btn.disabled = running || g.loading;
-    btn.textContent = running || g.loading ? 'Consolidating…' : 'Consolidate';
+    btn.textContent = running || g.loading ? 'Grooming…' : 'Groom';
     const stateName = st ? (st.state || 'idle') : 'idle';
     if (!g.error && !g.loading && (!st || stateName === 'idle')) {
       el.hidden = true;
@@ -1554,22 +1554,19 @@
     }
     const body = [];
     if (g.error) {
-      body.push(h('div', { class: 'status-line' }, 'Consolidate failed: ' + g.error));
+      body.push(h('div', { class: 'status-line' }, 'Groom failed: ' + g.error));
     } else if (running) {
-      body.push(h('div', { class: 'status-line' }, h('strong', {}, 'Consolidating…'), st.pid ? ` · pid ${st.pid}` : ''));
+      body.push(h('div', { class: 'status-line' }, h('strong', {}, 'Grooming…'), st.pid ? ` · pid ${st.pid}` : ''));
     } else if (g.loading) {
       body.push(h('div', { class: 'status-line' }, h('strong', {}, 'Starting…')));
     } else if (stateName === 'done') {
-      body.push(h('div', { class: 'status-line' }, h('strong', {}, 'Consolidation done')));
+      body.push(h('div', { class: 'status-line' }, h('strong', {}, 'Groom done')));
     } else if (stateName === 'failed') {
-      body.push(h('div', { class: 'status-line' }, h('strong', {}, 'Consolidation failed'),
+      body.push(h('div', { class: 'status-line' }, h('strong', {}, 'Groom failed'),
         st.exit_code != null ? ` · exit ${st.exit_code}` : ''));
     }
-    if (st && st.proposal_path) {
-      body.push(h('div', { class: 'status-line' }, 'Proposal: ', h('code', {}, st.proposal_path)));
-    }
-    if (st && st.report_path) {
-      body.push(h('div', { class: 'status-line' }, 'Report: ', h('code', {}, st.report_path)));
+    if (st && st.deliverable_path) {
+      body.push(h('div', { class: 'status-line' }, 'Audit: ', h('code', {}, st.deliverable_path)));
     }
     if (st && st.error) body.push(h('div', { class: 'status-line' }, 'Error: ' + st.error));
     if (st && st.log_tail && (stateName === 'failed' || st.error)) {
@@ -1636,7 +1633,7 @@
   function scheduleGroomPoll() {
     const g = state.groom;
     if (g.timer) { clearTimeout(g.timer); g.timer = null; }
-    const st = g.status && g.status.consolidate;
+    const st = g.status && g.status.audit;
     if (st && st.running) {
       g.timer = setTimeout(loadGroomStatus, 3000);
     }
@@ -1667,7 +1664,7 @@
       if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
       await loadGroomStatus();
     } catch (err) {
-      g.error = err.message || 'consolidation failed to start';
+      g.error = err.message || 'backlog audit failed to start';
     } finally {
       g.loading = false;
       renderGroomStatus();
@@ -1723,7 +1720,7 @@
       render();
     });
     document.getElementById('refresh-btn').addEventListener('click', () => poll());
-    document.getElementById('consolidate-btn').addEventListener('click', () => runGroom());
+    document.getElementById('groom-btn').addEventListener('click', () => runGroom());
     document.getElementById('theme-btn').addEventListener('click', () => {
       const next = currentTheme() === 'dark' ? 'light' : 'dark';
       try { localStorage.setItem('backlog-theme', next); } catch (e) { /* ignore */ }

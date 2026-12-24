@@ -85,12 +85,14 @@ SQL.LOG
 # (or the document-cartographer and document-evaluator agents, the
 # security-cartographer and security-evaluator agents, the
 # workflow-cartographer and workflow-evaluator agents, the
-# memory-cartographer and memory-evaluator agents, or the
-# performance-cartographer and performance-evaluator agents); only the actionable
+# memory-cartographer and memory-evaluator agents, the
+# performance-cartographer and performance-evaluator agents, or the
+# backlog-cartographer and backlog-evaluator agents); only the actionable
 # deliverables (docs/architecture/agreed-findings.md,
 # docs/architecture/doc-code-audit.md, docs/security/agreed-findings.md,
-# docs/workflow/agreed-findings.md, docs/memory/agreed-findings.md, and
-# docs/performance/agreed-findings.md) are tracked.
+# docs/workflow/agreed-findings.md, docs/memory/agreed-findings.md,
+# docs/performance/agreed-findings.md, and docs/deferred/backlog-audit.md) are
+# tracked.
 docs/architecture/code-map.md
 docs/architecture/design-review.md
 docs/architecture/doc-map.md
@@ -103,6 +105,8 @@ docs/memory/memory-map.md
 docs/memory/memory-review.md
 docs/performance/performance-map.md
 docs/performance/performance-review.md
+docs/deferred/backlog-map.md
+docs/deferred/backlog-review.md
 
 # ==========================================
 # 🌍 OS & IDE
