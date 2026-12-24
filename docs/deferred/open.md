@@ -8,6 +8,11 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: an elevated operator refresh of `tools/perf/baselines/mock-dm.json` to the 28 mock phases (the `perf-mock-phases` additions and renamed scan page phases) via the nightly `perf-benchmark.yml` report-only dispatch and the capture-and-refresh steps in `docs/test-specs/phase-0/perf-dm-nightly.md`; until then `report::dm_baselines_are_valid` accepts the 21-phase baseline as a prefix of `mock::PHASES` and the nightly DM compare reports the missing phases (degraded).
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-24-perf-mock-dm-baseline-stale`
 
+### DEF-2026-12-24-claude-rules-odbc-behavior-host-local-07002 — `.claude/rules/odbc-behavior.md` and `wire-protocol.md` do not state the host-local `07002` rule — open
+- Function: docs
+- Needed: an operator edit to `.claude/rules/odbc-behavior.md` (`SQLExecDirect`/`SQLExecute` bullets) and `.claude/rules/wire-protocol.md` (parameter sentence) for the host-local fewer-bound-than-markers `07002` pre-check (marker scan with `ScanRules`, all distinct APD parameter numbers including data-at-execution and output-only bindings, no request on mismatch, sidecar retains ordering/greater-than/per-parameter-number checks); the lane cannot write `.claude/`. Draft: `docs/agent-changes/host-local-07002-rule.md`.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-24-claude-rules-odbc-behavior-host-local-07002`
+
 ### DEF-2026-12-24-perf-tolerance-docs-stale — other perf specs and ADR 0016 still state the old 50%/30% p95 tolerance — open
 - Function: docs
 - Needed: refresh the stale tolerance statements outside `perf-local.md`/`perf-mock.md`: `docs/test-specs/phase-0/java-sidecar-perf-target.md` (50% provisional tolerance, default 50.0), `docs/test-specs/phase-0/perf-dm-nightly.md` (default 50.0), and ADR 0016 §4/§8 (30%); the shared contract in `docs/test-specs/phase-0/perf-local.md` now sets the default to 200% with a per-phase override.
@@ -122,16 +127,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: SQLNativeSql
 - Needed: no wide after-free scenario; `native_sql_w_null_handle` pins `SQL_INVALID_HANDL…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-05-the-wide-dm-path-access-violates-on-a-no`
-
-### DEF-2026-12-02-parameter-markers-are-captured-bind-exec — Parameter markers are captured; bind/ex… — sidecar-dependent `07002` open
-- Function: SQLPrepare
-- Needed: the `SQLBindParameter`/`SQLExecute` capture is resolved; the sidecar-dependent …
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-02-parameter-markers-are-captured-bind-exec`
-
-### DEF-2026-12-02-server-side-prepare-validation-is-deferr — Server-side prepare validation is defer… — open
-- Function: SQLPrepare
-- Needed: the `SQLPrepare` slice stores the query and must not fabricate a prepare-time v…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-02-server-side-prepare-validation-is-deferr`
 
 ### DEF-2026-12-02-sqlnumresultcols-with-a-null-columncount — SQLNumResultCols with a null ColumnCoun… — open
 - Function: SQLNumResultCols
